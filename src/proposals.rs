@@ -105,6 +105,10 @@ pub struct Proposal {
     /// made before 0.4.4 has none and shows as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
+    /// A promote (#75): the space and file it came from, and its suggested reviewers in this space
+    /// ("promote from sam", "suggested reviewer: Sales lead" on its card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promote: Option<crate::promote::Origin>,
 }
 
 /// What a run taught, as its proposal keeps it. Only the steps a claim cites, each at most 300

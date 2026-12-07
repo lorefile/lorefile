@@ -53,7 +53,26 @@ The files are then yours: add a field, a rule or an entity as you like.
 lorefile new me --from pack:personal --param owner=Sam
 ```
 
-That writes one `ontology.yaml` that `uses:` this pack. Nothing is copied, so a later version of the pack reaches you. The cost: a used definition is read-only, so to add rows you write the entity again in your space, with your rows, and `validate` reports each one as an override (W147). For one person that is more work than a copy; for many spaces on one shared base it is the point.
+That writes one `ontology.yaml` that `uses:` this pack. Nothing is copied, so a later version of the pack reaches you. A used definition is read-only; to add your own rows and fields, turn on the `extend` preview (Lorefile 0.4.4):
+
+```bash
+lorefile preview on extend --dir me
+```
+
+Then tell your agent about your projects, accounts, folders, routines and sites, as above: each `set_row` lands in a file of your own beside the pack's entity (`types/project.yaml`, which says `extend: true`), and waits for your Accept. A field of your own goes there too:
+
+```yaml
+# me/types/project.yaml
+entity: Project
+extend: true                 # adds to the pack's Project; its fields, rules and updates still apply
+properties:
+  rate: { type: number, unit: USD }
+instances:
+  - { project_id: acme-site, name: Acme Shop site, status: active, rate: 90 }
+  - { project_id: home, name: The house move, status: paused }
+```
+
+`validate` says what is the pack's and what is yours ("Project: 5 fields from pack personal, 1 added here · 2 rows here"), and nothing is an override. To change or remove one of the pack's fields you still write the entity again in your space, and `validate` reports it as an override (W147). Without the preview, `set_row` on a pack entity says to turn it on.
 
 A param's value can't hold a quote, so a name like O'Neil is written without the apostrophe in `--param`, or edited into the copied file by hand.
 

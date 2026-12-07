@@ -84,6 +84,18 @@ lorefile preview off                         command
 lorefile preview off <name>                  a value, required
 lorefile preview on                          command
 lorefile preview on <name>                   a value, required
+lorefile propose                             command
+lorefile propose promote                     command
+lorefile propose promote --action            a value
+lorefile propose promote --by                a value
+lorefile propose promote --decision          a value
+lorefile propose promote --entity            a value
+lorefile propose promote --function          a value
+lorefile propose promote --guardrail         a value
+lorefile propose promote --metric            a value
+lorefile propose promote --reason            a value
+lorefile propose promote --term              a value
+lorefile propose promote --to                a value, required
 lorefile query                               command
 lorefile query --limit                       a value
 lorefile query <sql>                         a value, required

@@ -109,6 +109,10 @@ fn without_not_here(mut d: Json) -> Json {
     if let Some(o) = d.as_object_mut() {
         o.remove("not_here");
         o.remove("not_here_words");
+        // where a definition comes from (#75) is the other thing a flat copy can't say: it has no bases
+        for k in ["comes_from", "shadows", "same_as", "promote_to"] {
+            o.remove(k);
+        }
     }
     d
 }

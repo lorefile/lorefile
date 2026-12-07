@@ -642,6 +642,8 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
     let mut j = json!({
         "trust": trust,
         "manifest": ont.manifest,
+        // each base loaded, with the listed base that brought it (#75): Settings' "Where definitions come from"
+        "through": ont.through,
         "stats": ont.stats(),
         "types": types,
         "proposals_pending": pending,
@@ -908,6 +910,15 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
         extra["summary"] = json!(summary);
         extra["checked_with"] = json!(running);
         edit::apply_many(&st.dir, edit, &st.report, &[(rel.to_string(), crate::changes::seen_text(&text, running))], &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, Some(("space", "checked_with")))
+    } else if path == "/api/remove_copy" {
+        // "Remove my copy" (W168, #75): this space's copy taken out, through the save gate
+        match crate::promote::remove_copy_files(&st.ont, str_field(body, "kind"), str_field(body, "name")) {
+            Ok((files, summary)) => {
+                extra["summary"] = json!(summary);
+                edit::apply_files(&st.dir, edit, &st.report, &files, &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, None)
+            }
+            Err(e) => Outcome { refused: Some(e), ..Default::default() },
+        }
     } else if path == "/api/people" {
         let who = edit::sentence(&crate::trust::who_said(&by));
         match str_field(body, "op") {
@@ -2791,6 +2802,44 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         return;
     }
 
+    // Promote (#75): one definition of this space queued in the inbox of a space it builds on, found
+    // through the registry (never a path from the request). Nothing in this space is written.
+    if method == Method::Post && path == "/api/promote" {
+        let resp = if !write_allowed(&req) {
+            json_response_private(403, &json!({ "error": WRITE_REFUSED }))
+        } else if !json_body {
+            json_response_private(415, &json!({ "error": "send the body as application/json" }))
+        } else {
+            let to = str_field(&body, "to").trim().to_string();
+            let (target, root) = {
+                let r = lock(reg);
+                (r.resolve(Some(&to)).ok().and_then(|id| r.info(&id).cloned()), r.root.clone())
+            };
+            match (target, read(&slot)) {
+                (Some(t), Ok(st)) => {
+                    let from_id = st.dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| space_id.clone());
+                    let by = page_by(&body);
+                    let decision = Some(str_field(&body, "decision").trim()).filter(|d| !d.is_empty());
+                    let ask = crate::promote::Ask { kind: str_field(&body, "kind"), name: str_field(&body, "name"), decision, reason: str_field(&body, "reason"), via: &by, include_private: body.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
+                    let target = crate::promote::Target { id: &t.id, dir: &t.dir, shipped: t.builtin };
+                    match crate::promote::promote(&st.ont, &from_id, &target, &root, &ask) {
+                        Ok(p) => {
+                            let mut j = crate::promote::answer(&p, &t.id);
+                            j["ok"] = json!(true);
+                            json_response_private(200, &j)
+                        }
+                        Err(e) => json_response_private(409, &json!({ "error": format!("{} (nothing was queued)", e) })),
+                    }
+                }
+                (None, _) => json_response_private(404, &json!({ "error": format!("there is no space `{}` here: promote goes up into a space this server holds that {} builds on (nothing was queued)", to, space_id) })),
+                (_, Err(e)) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+            }
+        };
+        touched();
+        let _ = req.respond(resp);
+        return;
+    }
+
     // the People screen: names from this space, plus (on the page only) names from the other spaces
     // this server serves, never shipped examples
     if method == Method::Get && (path == "/api/people" || path == "/api/people/plan") {
@@ -2831,7 +2880,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     // a time; requests that only read go on with the space as it was until the write lands.
     let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle");
     let is_write = as_tool
-        || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people" || path == "/api/seen" || path == "/api/migrate"))
+        || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people" || path == "/api/seen" || path == "/api/migrate" || path == "/api/remove_copy"))
         || (method == Method::Delete && path == "/api/file");
     if is_write {
         // a space in an older format is read, never saved to, until a person migrates it (W157);

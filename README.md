@@ -869,7 +869,7 @@ An import, a bundle from an agent, or any proposal of more than 20 files opens o
 
 ### Finding things with Layers
 
-In a space of 3,000 guardrails, "show me the guardrails" is still 3,000. Layers is how you narrow it down until it is small enough to act on. Carry on from the import above; if no server is running yet:
+In a space of 3,000 guardrails, "show me the guardrails" is still 3,000. Layers is how you narrow it down until it is small enough to act on. (Where a definition comes from in a space built on others is something else: its "from" chip, [Spaces](#spaces-one-server-many-ontologies).) Carry on from the import above; if no server is running yet:
 
 ```bash
 lorefile serve --dir spaces --allow-edit
@@ -1887,11 +1887,12 @@ terms:
 
 ### Previews
 
-A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. **0.4.0 ships none**, and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
+A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. 0.4.0 to 0.4.3 shipped none; 0.4.4 ships `extend@1` ([Add to a used entity](#add-to-a-used-entity)), and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
 
 ```
 $ lorefile preview list
-Lorefile 0.4.0 has no previews. A preview is a feature being tried out; when one ships, `lorefile preview on <name>` turns it on for a space.
+extend@1               since 0.4.4  off  used in 0 places
+    Add fields and rows to an entity from a used pack or space (`extend: true` on an entity), without copying it.
 This space turns on: nothing
 ```
 
@@ -2055,7 +2056,53 @@ params:                                    # declared by client-base, filled her
 - **Before:** three packs in one space were nine errors (two `Campaign`s, two `pause_campaign`s, two "ROAS"es), so a client space was a copy with things renamed by hand, and every pack update meant rebuilding each client. **After:** nothing is copied; the used files are read where they are each time the space loads. A `prefix:` renames all of a base's names and every reference to them inside it.
 - `{{name}}` takes a param's value in every file (a binding's table `"{{dataset}}.orders"`, a filter, a rule). A variant whose `when` reads only params (`connector_tool == "airbyte"`) and is false here is left out, and `describe` says so. A param nobody filled, or a value the base doesn't allow, is W148. A param's declaration takes `description`, `values`, `default` or `value`; another key (`vlaues:`) is refused in format 5 (E001), and only warned about in a format 4 space (W165).
 - A definition the space writes under a used name overrides it, and `validate` says so (W147) with the base version's fingerprint. Recorded on purpose in `ontology.yaml`, `overrides: [{ kind: metric, name: revenue, base: 1a2b3c4d5e6f }]`, it is said no more, until the base's definition changes underneath: then W151 says so, with the new fingerprint to record once the space's is brought up to date.
-- `lorefile new acme --from client-base --param connector_tool=fivetran --param dataset=acme_shop` makes the client space in one command (`--from pack:shopify` builds on a pack; `lorefile new me --from pack:personal --param owner=Sam` builds one person's space on the personal pack, though copying `@personal` is the better start when agents should add your rows).
+- **Which one wins** (0.4.4, #75). This space wins; then the first base listed in `uses:`, with every base it builds on, wins over the next. A base brings its own bases with it: when `top` uses `[mid, acme-org]` and `mid` uses `deep`, deep's definitions win over acme-org's, because mid is listed first. When two bases define one name, W147 names both and the path ("entity Lead is in two bases: space deep's (through space mid) is used and space acme-org's is shadowed, because space mid is listed before space acme-org in `uses:`, and a base brings its own bases with it") instead of calling it this space's override; to use the other, list its base first or write the definition here. The order is the one Lorefile always had, now stated: reversing it would change which rule applies in a space whose bases clash. `describe` says where each definition comes from (`comes_from`: "space acme-sales", "space deep (through space mid)", "this space (overrides pack personal)"; the parts are also `overrides`, `shadows` and `same_as`), and so does the page's "from" chip; Settings › Where definitions come from lists the order.
+- `lorefile new acme --from client-base --param connector_tool=fivetran --param dataset=acme_shop` makes the client space in one command (`--from pack:shopify` builds on a pack; `lorefile new me --from pack:personal --param owner=Sam` builds one person's space on the personal pack, and with the `extend` preview its rows can be added there too, [below](#add-to-a-used-entity)).
+
+#### Add to a used entity
+
+Preview `extend` (0.4.4, #71). A used definition is read-only, and a space definition with the same name replaces it in full: a one-row `entity: Routine` loses every pack field. With the preview on, an entity that says `extend: true` adds fields and rows to the used entity of the same name instead, and nothing is copied, so the pack's fields, rules and later updates still apply:
+
+```yaml
+# ontology.yaml
+preview: [extend@1]            # lorefile preview on extend
+
+# types/my-rows.yaml
+entity: Project
+extend: true                   # adds to pack personal's Project; nothing is replaced
+properties:
+  rate: { type: number, unit: USD }
+instances:
+  - { project_id: acme-site, name: Acme Shop site, status: active, rate: 90 }
+```
+
+```
+$ lorefile validate --dir me
+warn  W153: preview `extend@1` is on: it may change or be withdrawn before Lorefile 0.5, …
+✓ valid · 7 types · 5 relationships · 6 rules · 4 actions · 0 sources · 0 errors · 1 warnings
+  Project: 5 fields from pack personal, 1 added here · 1 row here
+```
+
+- No override, so no W147. A rule from the pack runs over the added rows as over its own.
+- `set_row` from an agent on a used entity writes into the space's extension file, and makes `types/<entity>.yaml` the first time; `add_property` adds a field the same way. Until the preview is on, it says so ("Project comes from pack personal; turn on the `extend` preview (`lorefile preview on extend`) to add to it here, or copy the entity") instead of a file error.
+- `describe` marks each added field (`added_in`, "(added here)") and says what the extension adds (`extension_words`); `instances` says where each row comes from in `row_from`, a list beside `rows` (`pack personal`, or the space's file), so a field of the row's own called `from` keeps its value; `where` names the file.
+- Only additive: an extension holds `properties:` and `instances:`. A field or a row key the used entity already has, a key field, any other key (`source:`, `description:` …), an entity no base defines and a second file extending one entity are E044. A row whose key the base reads through a binding readable here (a CSV, parquet or DuckDB file in the space) is left out of every answer, so the base's row is always the one a check finds; `validate --rows` names it (E044), and `set_row` on that key is refused. Rows that stay in a warehouse Lorefile doesn't read can't be compared here: keep an extension's keys apart from the base's there. A base's own extension that finds nothing in that base's `uses:` is E044 there, and never lands on another base's entity of the same name.
+- What an extension adds is shown with the entity, so an extension under `private/` of an entity that is shown is E044 and laid on nowhere: put a private field in a shared extension file with `private: true`, or copy the entity into `private/`. Changing or removing a pack field still needs a copy (an override). A later pack version that adds a field of the same name is E044 too, naming both: rename yours, or copy the entity.
+- The extension is the space's own file: Share pushes its rows, and a private field it adds is private as any other (W161).
+
+#### Promote a definition to a base
+
+0.4.4, #75. A promote moves one of this space's definitions, or one decided fact of it, up into a space it builds on, as a proposal that waits in that space's inbox for a person there. Nothing changes in either space until they accept it.
+
+```
+$ lorefile propose promote --dir sam --term "qualified lead" --to acme-sales
+Queued in acme-sales as p-20261207-151000-1 (promote from sam): it waits there for a person; suggested reviewer: Sales lead.
+```
+
+- `--entity`, `--term`, `--metric`, `--action`, `--guardrail` or `--function` names it; `--decision <id>` promotes one decided fact as an `add_decision` on the base's own definition of that name. `--to` is a space beside this one that this space uses, found as `uses: {space}` finds it. An agent sends `propose_patch` with `{ op: promote, kind, name, to }`, and the page has a **Promote to …** button on each of this space's definitions; both find the space among the ones the server holds.
+- The proposal carries the definition as this space writes it, its decided facts too, and replaces the base's own older definition in place (a diff on its card) or adds a new one. Its card says "promote from sam" and the suggested reviewer: the reviewer of the area it sits in there (`reviewer:` on the area, or its area's for a sub-area), read before the change and after it. Its review names whoever made it ("Sam says: …") and lists each decided fact it brings. It is a suggestion: anyone signed in there may accept it, as for every proposal, until approvals bind a reviewer (#76).
+- Refused: into a pack (its definitions are the release's), into a space this one doesn't build on, under a `prefix:`, a definition that comes from a base, and a private definition unless asked with `include_private` (`--include-private`); then it lands private.
+- After it is accepted, this space's copy is the same as the base's: W168 says "word qualified lead is the same as space acme-sales's; remove this copy", and the page's **Remove my copy** takes it out through the save gate, so the base's is read here again. It is a change in this space, with its own history, so it is a second step.
 
 The examples and packs ship inside the binary and are listed as read-only spaces whose ids start with `@` (`@ecommerce`, `@supply-chain-parquet`, `@meta-ads`), except to an agent on `--tools core` (`--examples` lists them there too), so you can open one to see how it is done and copy it. They are written out under `<dir>/.lorefile/examples/` at start (that folder hides itself from git); `--no-examples` leaves them out.
 
@@ -2085,8 +2132,11 @@ lorefile validate [--layout] [--all] [--rows] [--area A] [--path P] [--seen]   c
 lorefile migrate [--dry-run [--all]] [--leave-waiting] [--nobody-words] [--to N] [--preview NAME]   move a space (each space of a folder,
                                a base first) to format 5 as one commit; --dry-run lists every change and writes nothing,
                                --all lists every file; --to 4 --dry-run reports what format 4 can't hold
-lorefile preview [list | on <name> | off <name>]   the previews this copy has (none in 0.4.0), and turning one on or off
+lorefile preview [list | on <name> | off <name>]   the previews this copy has (`extend` in 0.4.4), and turning one on or off
 lorefile new <name> --from <space> [--param k=v]   make a space built on another (`uses:`), its params filled
+lorefile propose promote --<kind> <name> [--decision ID] --to <space> [--by NAME] [--reason "…"]   one of this space's
+                               definitions (entity, term, metric, action, guardrail, function), or one decided fact of it,
+                               queued in the inbox of a space it builds on, for a person there
 lorefile summary               the Markdown agents load into context; --task "refund an order" and --max-words 500
                                (40 or more; compact under 100) give what bears on one task within that many words
 lorefile describe <name>       entity / relationship / action / rule / source / metric / function / area
@@ -2409,7 +2459,7 @@ t.revoke("lm-studio")?;
 | W144 | A recipe sums, counts or averages a table a metric declares `must_fix` for without pinning each of those columns (in its filter, as a parameter, or as its `window`) |
 | W145 | A metric's `time`, `window` or `cohort` can't be right: a field its entity lacks, a zone that is no zone, a default outside its values, a direction other than before/after, a span that isn't one |
 | W146 | A derived metric adds or subtracts numbers of different basis without `combines:` those bases, or of different units; or `combines:` with no `decided:` behind it |
-| W147 | A definition this space writes under a name a used pack or space already defines: this space's overrides it, and a change to the base's won't reach it (record it in `overrides:` with the base's fingerprint) |
+| W147 | A definition this space writes under a name a used pack or space already defines: this space's overrides it, and a change to the base's won't reach it (record it in `overrides:` with the base's fingerprint). Two bases that define one name: the first listed in `uses:` is used and the other is shadowed, named both |
 | W148 | A `{{param}}` in a binding or a metric's recipe that nobody filled, or a param's value (plain, `{ value: … }` or `{ default: … }`) the base that declares it doesn't allow |
 | W149 | A copy with no key, a `lag:` that is no span or an authority other than `copy`; `rows:` or a link's `resolved:` in another word, or `resolved: elsewhere` beside a `via:` or a table of its own; a composite key whose binding names another number of columns than the entity has key fields |
 | W150 | A rule's `defined()` or `accepted()` names a space not beside this one, a definition that space hasn't, or is no reference; `metric("x")` names no metric |
@@ -2424,6 +2474,7 @@ t.revoke("lm-studio")?;
 | E041 | A shared file that needs a definition kept in `private/`, so the shared copy would not compile without that folder |
 | E042 | A word outside a closed list (format 5): a link's `cardinality` is one of one-to-one, one-to-many, many-to-one, many-to-many; a field's `sensitivity` one of public, internal, restricted, personal. A format 4 space read by 0.4.0 is moved in memory instead, as `migrate` would write it |
 | E043 | YAML that format 5 doesn't read: a tag, an anchor or alias, a merge key, or a second document in one file, with its line ([Plain YAML](#plain-yaml)) |
+| E044 | An entity that says `extend: true` (preview `extend`) and can't add to the used entity: no pack or space in `uses:` defines it; a field or a row key the used entity already has; a key field; a key other than `properties:` and `instances:`; or two files extending one entity ([Add to a used entity](#add-to-a-used-entity)) |
 | W153 | A preview is on: it may change or be withdrawn before the next version that changes the format (0.5), and copies older than the one it arrived in will not read this space |
 | W154 | A preview is on and nothing in the space uses it: take it out of `preview:` so older copies read the space again |
 | W155 | A key under `extra:` is spelled like a real key of that definition (`extra.severity` on a guardrail): no check reads it, so a rule written there does nothing |
@@ -2437,6 +2488,7 @@ t.revoke("lm-studio")?;
 | W163 | `retired:` that doesn't add up: `use:` names nothing or something retired, or a definition not retired still points at a retired one, such as a word that means a retired entity ([Retired definitions](#retired-definitions)) |
 | W164 | A rule compares a field that may be empty with `""` (`x != ""`), which a missing value passes: write `filled(x)` ([A rule](#a-rule)). Not for a field marked `required: true`, a rule that already handles null, or a space older than format 5 |
 | W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it (E001), so W165 is only said of an older space |
+| W168 | A definition this space writes that is the same, word for word, as the one a used pack or space defines (after a promote, say), and not recorded in `overrides:`: remove this copy, and the base's is read here. It takes W147's place for such a copy; a copy recorded on purpose, to pin it, stays silent ([Promote a definition to a base](#promote-a-definition-to-a-base)) |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs

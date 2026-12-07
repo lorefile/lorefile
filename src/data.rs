@@ -51,6 +51,11 @@ pub struct QueryResult {
 pub struct DataLayer<'a> {
     ont: &'a Ontology,
     cache: RefCell<HashMap<String, Vec<Record>>>,
+    /// For an entity this space extends (#71): the file each row of `cache` comes from, in order.
+    origins: RefCell<HashMap<String, Vec<String>>>,
+    /// For an entity this space extends: each extension row left out because the base already has
+    /// its key, inline or through its binding, as (key, file).
+    clashes: RefCell<HashMap<String, Vec<(String, String)>>>,
     #[cfg(feature = "duckdb")]
     db: OnceCell<std::result::Result<Arc<Db>, String>>,
     /// The server's place for this space's DuckDB: the first layer that opens it leaves it there
@@ -250,6 +255,32 @@ pub fn filter_keeps(filter: &IndexMap<String, OneOrMany<serde_yaml::Value>>, get
 
 /// What a masked value shows instead of itself.
 pub const MASKED: &str = "•••";
+
+/// Where each row `instances` lists comes from, for an entity this space extends (`extend: true`,
+/// #71): the base's label (`pack personal`) for its rows, the space's file for each it adds, one
+/// entry per row shown (`skip` rows in, `take` long). Beside the rows as `row_from`, never inside
+/// one, so a field of the row's own called `from` keeps its value (the 0.4.4 review, ontology 1).
+/// `None` for any other entity.
+pub fn row_from(ont: &Ontology, data: &DataLayer, type_name: &str, skip: usize, take: usize) -> Option<Vec<String>> {
+    let origins = data.row_origins(type_name);
+    if origins.is_empty() {
+        return None;
+    }
+    Some(origins.iter().skip(skip).take(take).map(|f| ont.layer_of(f).unwrap_or_else(|| f.clone())).collect())
+}
+
+/// `row_from` in one line for the command line's text: "rows 1–5 from space org, 6–7 from types/lead.yaml".
+pub fn row_from_words(from: &[String]) -> String {
+    let mut runs: Vec<(usize, usize, &str)> = Vec::new();
+    for (i, f) in from.iter().enumerate() {
+        match runs.last_mut() {
+            Some((_, end, g)) if *g == f.as_str() => *end = i + 1,
+            _ => runs.push((i + 1, i + 1, f.as_str())),
+        }
+    }
+    let parts: Vec<String> = runs.iter().map(|(a, b, f)| if a == b { format!("{} from {}", a, f) } else { format!("{}–{} from {}", a, b, f) }).collect();
+    format!("rows {}", parts.join(", "))
+}
 
 /// Rows as people and agents read them (`instances`, the page): a personal or restricted field's
 /// value masked (format 4), null kept null so "is it filled in" still reads. A check reads the
@@ -508,6 +539,8 @@ impl<'a> DataLayer<'a> {
         DataLayer {
             ont,
             cache: RefCell::new(HashMap::new()),
+            origins: RefCell::new(HashMap::new()),
+            clashes: RefCell::new(HashMap::new()),
             #[cfg(feature = "duckdb")]
             db: OnceCell::new(),
             #[cfg(feature = "duckdb")]
@@ -907,19 +940,85 @@ impl<'a> DataLayer<'a> {
             self.cache.borrow_mut().insert(t.name.clone(), rows.clone());
             return Ok(rows);
         }
+        let mut bound: Vec<Record> = Vec::new();
         if let Some((src, binding)) = self.binding_of(t) {
             if src.kind.eq_ignore_ascii_case("csv") {
-                rows.extend(self.csv_rows(src, binding, &props)?);
+                bound.extend(self.csv_rows(src, binding, &props)?);
             } else if duck_kind(&src.kind) {
                 #[cfg(feature = "duckdb")]
                 {
                     let db = self.db()?;
-                    rows.extend(db.rows(&t.name, duck::MAX_INSTANCE_ROWS)?.into_iter().map(|r| normalise(r, &props)));
+                    bound.extend(db.rows(&t.name, duck::MAX_INSTANCE_ROWS)?.into_iter().map(|r| normalise(r, &props)));
                 }
             }
         }
+        let rows = if t.row_from.is_empty() {
+            rows.extend(bound);
+            rows
+        } else {
+            self.lay_extension(t, rows, bound)
+        };
         self.cache.borrow_mut().insert(t.name.clone(), rows.clone());
         Ok(rows)
+    }
+
+    /// The rows of an entity this space extends (#71): the base's own first (inline, then through
+    /// its binding), then each row an extension adds, except one whose key the base already has,
+    /// which is left out and kept in `clashes` (`validate --rows` names it, E044). So a key always
+    /// finds the base's row, and an extension only adds (the 0.4.4 review, engineer 1).
+    fn lay_extension(&self, t: &TypeDef, inline: Vec<Record>, bound: Vec<Record>) -> Vec<Record> {
+        let keys = t.key_properties();
+        let key_of = |r: &Record| -> Option<String> {
+            if keys.is_empty() {
+                return None;
+            }
+            let parts: Option<Vec<String>> = keys.iter().map(|k| r.get(k.as_str()).filter(|v| !v.is_null()).map(crate::ontology::yaml_words_json)).collect();
+            parts.map(|p| p.join("|").to_lowercase())
+        };
+        let mut base: Vec<Record> = Vec::new();
+        let mut added: Vec<(Record, String)> = Vec::new();
+        for (i, r) in inline.into_iter().enumerate() {
+            match t.row_from.get(i).filter(|f| **f != t.file) {
+                Some(f) => added.push((r, f.clone())),
+                None => base.push(r),
+            }
+        }
+        let mut origins: Vec<String> = vec![t.file.clone(); base.len() + bound.len()];
+        base.extend(bound);
+        let taken: std::collections::HashSet<String> = base.iter().filter_map(&key_of).collect();
+        let mut clashes = Vec::new();
+        for (r, f) in added {
+            match key_of(&r) {
+                Some(k) if taken.contains(&k) => clashes.push((keys.iter().map(|x| r.get(x.as_str()).map(crate::ontology::yaml_words_json).unwrap_or_default()).collect::<Vec<_>>().join("|"), f)),
+                _ => {
+                    base.push(r);
+                    origins.push(f);
+                }
+            }
+        }
+        self.origins.borrow_mut().insert(t.name.clone(), origins);
+        self.clashes.borrow_mut().insert(t.name.clone(), clashes);
+        base
+    }
+
+    /// The file each row `instances` lists comes from, in its order, for an entity this space
+    /// extends (#71); empty for any other entity.
+    pub fn row_origins(&self, type_name: &str) -> Vec<String> {
+        let Some(t) = self.ont.type_(type_name) else { return Vec::new() };
+        if t.row_from.is_empty() || self.instances(&t.name).is_err() {
+            return Vec::new();
+        }
+        self.origins.borrow().get(&t.name).cloned().unwrap_or_default()
+    }
+
+    /// The extension rows `instances` leaves out because the base already has their key, as
+    /// (key, file): what `validate --rows` says (E044).
+    pub fn row_clashes(&self, type_name: &str) -> Vec<(String, String)> {
+        let Some(t) = self.ont.type_(type_name) else { return Vec::new() };
+        if t.row_from.is_empty() || self.instances(&t.name).is_err() {
+            return Vec::new();
+        }
+        self.clashes.borrow().get(&t.name).cloned().unwrap_or_default()
     }
 
     /// Find one row by its key value (or by `name` / `id` as a fallback).
@@ -1178,6 +1277,11 @@ impl<'a> DataLayer<'a> {
                 let hint = j["hint"].as_str().map(|h| format!("{}. {}", words, h)).unwrap_or_else(|| words.clone());
                 j["hint"] = json!(hint);
             }
+        }
+        // an entity this space extends (#71): its added rows live in the space's file, beside the base's
+        if let (Some(w), Some(file)) = (self.ont.extension_words(t), t.extension.as_ref()) {
+            j["extension"] = json!(file);
+            j["extension_words"] = json!(format!("{}. Rows this space adds are in {}; `set_row` writes there.", w, file));
         }
         Ok(j)
     }

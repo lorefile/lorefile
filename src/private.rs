@@ -291,8 +291,10 @@ impl PrivateSet {
             }
             // its own fields; a parent's and a field set's are copies, settled in step 5
             for (f, spec) in t.own_properties() {
-                if let Some(w) = mark(&t.file, spec.normalize().private) {
-                    s.add(Item::new(Kind::Field, format!("{}.{}", t.name, f)), w, &t.file, Some(ent.clone()));
+                // a field an extension adds (#71) is written in this space's file, not the base's
+                let file = t.added.get(f).unwrap_or(&t.file);
+                if let Some(w) = mark(file, spec.normalize().private) {
+                    s.add(Item::new(Kind::Field, format!("{}.{}", t.name, f)), w, file, Some(ent.clone()));
                 }
             }
         }
