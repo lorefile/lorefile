@@ -448,7 +448,8 @@ fn merge_partial(base: Option<&str>, theirs: &str, takes: &dyn Fn(&str, &str) ->
             }
         }
     }
-    serde_yaml::to_string(&Yaml::Mapping(out)).map_err(|e| e.to_string())
+    // in the style of main's file (the proposal's for a new one): its indent and lists kept (#63)
+    crate::patch::write_yaml(base.filter(|b| !b.trim().is_empty()).unwrap_or(theirs), &Yaml::Mapping(out))
 }
 
 // ---------------------------------------------------------------------------

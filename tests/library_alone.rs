@@ -501,6 +501,139 @@ fn open_refuses_what_load_refuses_and_makes_no_folder() {
     }
 }
 
+// ---------------- the tool set and the caller of a session (#55) ----------------
+
+use lorefile::ToolSet;
+
+fn names_of(tools: &[Json]) -> Vec<String> {
+    tools.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+fn refusal<T>(r: Result<T, Error>) -> String {
+    match r {
+        Err(Error::Refused { message }) => message,
+        Err(other) => panic!("{:?}", other),
+        Ok(_) => panic!("not refused"),
+    }
+}
+
+#[test]
+fn a_core_session_offers_the_five_and_refuses_the_rest_by_name() {
+    let (_s, dir) = Scratch::copy("session-core", "examples/ecommerce", "shop");
+    let mut session = McpSession::open(&dir, &McpOptions::new().tools(ToolSet::Core)).unwrap();
+    let init = session_initialize(&mut session);
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(text.starts_with("This Lorefile server holds one ontology space, 'shop'. Call `summary` first: it says what"), "the core text: {}", text);
+    assert!(!text.contains("shipped example") && !text.contains("propose_bundle"), "{}", text);
+    let tools = session_tools(&mut session);
+    assert_eq!(names_of(&tools), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+    assert_eq!(names_of(&tools), ToolSet::Core.names());
+    assert!(tools.iter().all(|t| t["inputSchema"]["properties"].get("space").is_none()), "one space, no `space`");
+    let (error, text) = session_tool(&mut session, "describe", json!({ "name": "Order" }));
+    assert!(error);
+    assert_eq!(text, ["`describe` is not offered here: this session was opened with --tools core. It offers: summary, where_is, constraints_for, validate, propose_patch."]);
+    let (error, _) = session_tool(&mut session, "where_is", json!({ "type": "Order" }));
+    assert!(!error);
+    // a list sends exactly those, in its order
+    let mut two = McpSession::open(&dir, &McpOptions::new().tools(ToolSet::Only(vec!["validate".into(), "summary".into()]))).unwrap();
+    assert_eq!(names_of(&session_tools(&mut two)), ["validate", "summary"]);
+    // read only still leaves out propose_patch
+    let mut read = McpSession::open(&dir, &McpOptions::new().tools(ToolSet::Core).read_only()).unwrap();
+    assert_eq!(names_of(&session_tools(&mut read)), ["summary", "where_is", "constraints_for", "validate"]);
+    // and the default is every tool
+    let mut all = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    assert!(session_tools(&mut all).len() > 15);
+}
+
+#[test]
+fn tool_set_takes_the_words_tools_takes_and_refuses_in_a_librarys_words() {
+    assert_eq!(ToolSet::default(), ToolSet::All);
+    assert_eq!(ToolSet::parse("all").unwrap(), ToolSet::All);
+    assert_eq!(ToolSet::parse(" stable ").unwrap(), ToolSet::Stable);
+    assert_eq!(ToolSet::parse("core").unwrap(), ToolSet::Core);
+    assert_eq!(ToolSet::parse(" summary , validate,summary").unwrap(), ToolSet::Only(vec!["summary".into(), "validate".into()]));
+    assert_eq!(refusal(ToolSet::parse("core,summary")), "tools: `core` is a whole set. Give it alone, or give tool names only.");
+    let unknown = refusal(ToolSet::parse("summaryy"));
+    assert!(unknown.starts_with("tools: no tool is called `summaryy`. The tools are: spaces, search, list, ") && unknown.ends_with(". The sets are: all, stable, core."), "{}", unknown);
+    assert_eq!(refusal(ToolSet::parse("  ")), "tools needs a set: all, stable, core, or tool names with commas between them (summary,validate)");
+    // it serializes as --tools writes it
+    for (set, word) in [(ToolSet::All, "all"), (ToolSet::Stable, "stable"), (ToolSet::Core, "core"), (ToolSet::Only(vec!["summary".into(), "validate".into()]), "summary,validate")] {
+        assert_eq!(serde_json::to_value(&set).unwrap(), json!(word));
+        assert_eq!(ToolSet::parse(word).unwrap(), set);
+    }
+    let all = ToolSet::All.names();
+    assert_eq!(all[0], "spaces");
+    assert!(all.contains(&"propose_bundle".to_string()) && all.contains(&"learn_run".to_string()));
+    assert_eq!(ToolSet::Stable.names(), ["spaces", "search", "list", "describe", "constraints_for", "validate", "where_is", "summary", "match_file", "learn_file", "propose_patch"]);
+    // a list made by hand is checked when a session opens
+    let (_s, dir) = Scratch::copy("session-badset", "examples/ecommerce", "shop");
+    assert!(refusal(McpSession::open(&dir, &McpOptions::new().tools(ToolSet::Only(vec!["nope".into()])))).starts_with("tools: no tool is called `nope`."));
+    assert!(refusal(McpSession::open(&dir, &McpOptions::new().tools(ToolSet::Only(Vec::new())))).starts_with("tools needs a set"));
+    assert!(ToolSet::Only(vec!["nope".into()]).names().is_empty());
+}
+
+/// `validate(send_report)` through a session, with or without the agent's own `caller`.
+fn send_report(s: &mut McpSession, caller: Option<&str>) -> Json {
+    let mut args = json!({ "action": "send_report", "inputs": { "report": { "report_id": "R-1", "status": "final" } } });
+    if let Some(c) = caller {
+        args["caller"] = json!(c);
+    }
+    let (error, text) = session_tool(s, "validate", args);
+    assert!(!error, "{:?}", text);
+    serde_json::from_str(&text[0]).unwrap()
+}
+
+#[test]
+fn acts_as_binds_the_caller_of_every_check() {
+    let (_s, dir) = Scratch::copy("session-as", "tests/fixtures/verdicts/spaces/callers", "callers");
+    let mut session = McpSession::open(&dir, &McpOptions::new().acts_as("reporting-agent")).unwrap();
+    let j = send_report(&mut session, None);
+    assert_eq!(j["verdict"], "pass", "{}", j);
+    assert_eq!(j["caller"], json!({ "name": "reporting-agent", "known_by": "connection", "allowed": true }));
+    let j = send_report(&mut session, Some("marketing-agent"));
+    assert_eq!((j["verdict"].as_str(), j["caller"]["name"].as_str()), (Some("pass"), Some("reporting-agent")), "{}", j);
+    assert!(j["notes"].as_array().unwrap().iter().any(|n| n == "caller \"marketing-agent\" ignored: this connection is reporting-agent"), "{}", j);
+    // bound to another name, it fails whatever the agent says
+    let mut other = McpSession::open(&dir, &McpOptions::new().tools(ToolSet::Core).acts_as("marketing-agent")).unwrap();
+    let j = send_report(&mut other, Some("reporting-agent"));
+    assert_eq!(j["verdict"], "fail", "{}", j);
+    assert_eq!(j["caller"], json!({ "name": "marketing-agent", "known_by": "connection", "allowed": false }));
+    // without acts_as the caller is taken as said
+    let mut plain = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    assert_eq!(send_report(&mut plain, Some("marketing-agent"))["caller"]["known_by"], "said");
+    // a name `--as` refuses is refused at open, in its words, about acts_as
+    assert_eq!(refusal(McpSession::open(&dir, &McpOptions::new().acts_as("nobody"))), "`nobody` means no agent at all. Leave out acts_as to act as no caller.");
+    assert_eq!(refusal(McpSession::open(&dir, &McpOptions::new().acts_as("  "))), "acts_as needs a name, like support-agent");
+    assert!(refusal(McpSession::open(&dir, &McpOptions::new().acts_as("ops@acme.example"))).contains("is an address"));
+    assert!(refusal(McpSession::open(&dir, &McpOptions::new().acts_as(&"a".repeat(61)))).contains("at most 60 characters"));
+    assert!(refusal(McpSession::open(&dir, &McpOptions::new().acts_as("bot<script>"))).contains("letters, digits, spaces"));
+    // refused before the folder is read: nothing is made
+    let gone = dir.join("nowhere");
+    assert!(matches!(McpSession::open(&gone, &McpOptions::new().acts_as("nobody")), Err(Error::Refused { .. })));
+    assert!(!gone.exists());
+}
+
+/// #68: a session's bound caller is in what it proposes: `via`'s tail and `Waiting::caller`.
+#[test]
+fn a_sessions_bound_caller_names_what_it_proposes() {
+    let (_s, dir) = Scratch::copy("session-as-propose", "examples/ecommerce", "shop");
+    let mut session = McpSession::open(&dir, &McpOptions::new().acts_as("support-agent")).unwrap();
+    session_initialize(&mut session);
+    let (error, text) = session_tool(&mut session, "propose_patch", json!({ "op": "add_term", "term": "patron", "means": "Customer", "reason": "The shop floor says patron." }));
+    assert!(!error, "{:?}", text);
+    let mut plain = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    session_initialize(&mut plain);
+    let (error, text) = session_tool(&mut plain, "propose_patch", json!({ "op": "add_term", "term": "guest", "means": "Customer", "reason": "The café says guest." }));
+    assert!(!error, "{:?}", text);
+    let waiting = Space::load(&dir).unwrap().proposals().unwrap();
+    assert_eq!(waiting.len(), 2);
+    let bound = waiting.iter().find(|w| w.caller.is_some()).expect("the bound session's proposal");
+    assert_eq!((bound.via.as_str(), bound.caller.as_deref()), ("agent via MCP (Test Client) as support-agent", Some("support-agent")));
+    let other = waiting.iter().find(|w| w.caller.is_none()).unwrap();
+    assert_eq!(other.via, "agent via MCP (Test Client)");
+    assert_eq!(serde_json::to_value(bound).unwrap()["caller"], "support-agent");
+}
+
 // ---------------- is_stale and refresh (#39) ----------------
 
 fn hours_ago(h: u64) -> std::time::SystemTime {

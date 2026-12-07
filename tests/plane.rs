@@ -235,6 +235,19 @@ fn proposed_changed_and_waiting_are_amber_and_graded_is_green() {
     let agent = p["agents"].as_array().unwrap().iter().find(|a| a["seen"] == "activity").unwrap_or_else(|| panic!("{}", p["agents"]));
     assert_eq!((agent["waiting"].as_u64(), agent["light"].as_str()), (Some(1), Some("amber")), "{}", agent);
     assert!(agent["recent"].as_array().unwrap().iter().any(|r| r["entity"] == "PromoSale" && r["how"] == "proposed"), "{}", agent);
+    // the same agent with a caller a person bound (`--as`, #68): the same card, not a second one
+    let cards = p["agents"].as_array().unwrap().len();
+    let id = agent["id"].clone();
+    let mut bound = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["mcp", "--dir", sp.0.to_str().unwrap(), "--no-examples", "--as", "Assistant"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = bound.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_patch","arguments":{"ops":[{"op":"add_term","term":"promo row","means":"PromoSale"}],"reason":"the team says it"}}})).unwrap();
+    }
+    let _ = bound.wait_with_output();
+    let p = plane(port, "/api/plane");
+    assert_eq!(p["agents"].as_array().unwrap().len(), cards, "{}", p["agents"]);
+    let agent = p["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap_or_else(|| panic!("{}", p["agents"]));
+    assert_eq!(agent["waiting"].as_u64(), Some(2), "{}", agent);
 }
 
 #[test]

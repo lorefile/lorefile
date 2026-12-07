@@ -879,7 +879,7 @@ impl Space {
         }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
-        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, definitions, seen, shown_private: self.private }
+        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, definitions, seen, shown_private: self.private }
     }
 
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
@@ -919,7 +919,7 @@ fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Wai
     // a file that holds or names a private definition goes unnamed too: its path may be one
     let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
     let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
-    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, areas: None, definitions: None, seen: String::new(), shown_private: false }
+    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, areas: None, definitions: None, seen: String::new(), shown_private: false }
 }
 
 /// Whether a proposal holds or names a private definition: a file under `private/`, a file that
@@ -1804,8 +1804,13 @@ pub struct Waiting {
     pub summary: String,
     /// \[experimental\] The proposer's sentence; empty when the proposal is held back.
     pub reason: String,
-    /// \[experimental\] Who proposed it: `"agent via library (shop-assistant)"`.
+    /// \[experimental\] Who proposed it: `"agent via library (shop-assistant)"`, or with the caller
+    /// a person bound to the connection, `"agent via MCP (Claude Code) as Assistant"`.
     pub via: String,
+    /// \[experimental\] The caller a person bound to the connection that proposed it, which its
+    /// checks ran as ([`McpOptions::acts_as`], `lorefile mcp --as`, a named token's `--as`, "Acts
+    /// as"); `None` when none was bound, and for a proposal made before 0.4.4.
+    pub caller: Option<String>,
     /// \[experimental\] When it was proposed.
     pub created_at: String,
     /// \[experimental\] What an accept would write today, each file before and after; text held
@@ -2012,10 +2017,115 @@ impl Error {
 // needs none.
 // ---------------------------------------------------------------------------------------------
 
+/// \[experimental\] Which tools an MCP caller is offered (#55): every one (the default), the
+/// stable ones, the five `core` ones with short descriptions for a small local model, or the ones
+/// named. A set changes what a caller is offered and may call, never what a tool does or answers;
+/// a tool left out is refused by name when called. Needs no feature.
+///
+/// It takes and serializes to the words `lorefile mcp --tools` takes, so an app's settings can keep
+/// one string: `"all"`, `"stable"`, `"core"`, or tool names with commas between them
+/// (`"summary,validate"`).
+///
+/// ```
+/// use lorefile::ToolSet;
+/// assert_eq!(ToolSet::parse("core")?, ToolSet::Core);
+/// assert_eq!(ToolSet::Core.names(), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+/// assert_eq!(ToolSet::parse("summary, validate")?.names(), ["summary", "validate"]);
+/// assert_eq!(serde_json::to_string(&ToolSet::parse("summary,validate")?).unwrap(), "\"summary,validate\"");
+/// # Ok::<(), lorefile::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(into = "String")]
+#[non_exhaustive]
+pub enum ToolSet {
+    /// Every tool, as 0.4.1 offers them (the default).
+    #[default]
+    All,
+    /// The stable tools (`stability/mcp.txt`).
+    Stable,
+    /// The five core tools, `summary`, `where_is`, `constraints_for`, `validate` and
+    /// `propose_patch`, with short descriptions; with the built-in examples left out of `space`.
+    Core,
+    /// These tools by name, in this order.
+    Only(Vec<String>),
+}
+
+impl ToolSet {
+    /// \[experimental\] The same words `lorefile mcp --tools` takes: `all`, `stable`, `core`, or
+    /// tool names with commas between them (spaces around a name are dropped, a name given twice
+    /// counts once).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with `--tools`'s sentence, which names the tools and the sets: for an
+    /// empty set, a name that is no tool, and `all`, `stable` or `core` inside a list.
+    pub fn parse(text: &str) -> Result<ToolSet, Error> {
+        Ok(ToolSet::from_internal(crate::mcp::ToolSet::parse(text).map_err(tools_refusal)?))
+    }
+
+    /// \[experimental\] The names this set may offer, in `tools/list`'s order (a list keeps its own
+    /// order). `spaces` is offered only where several spaces are served, and a caller that may
+    /// only read is offered no propose tool.
+    pub fn names(&self) -> Vec<String> {
+        match self.internal() {
+            Ok(set) => set.names(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// The program's own set, or why it is not one (a list naming no tool, or one that isn't).
+    fn internal(&self) -> Result<crate::mcp::ToolSet, Error> {
+        match self {
+            ToolSet::All => Ok(crate::mcp::ToolSet::All),
+            ToolSet::Stable => Ok(crate::mcp::ToolSet::Stable),
+            ToolSet::Core => Ok(crate::mcp::ToolSet::Core),
+            // a list made by hand is read as `--tools` reads it, so it holds tools only
+            ToolSet::Only(names) => crate::mcp::ToolSet::parse(&names.join(",")).map_err(tools_refusal),
+        }
+    }
+
+    fn from_internal(set: crate::mcp::ToolSet) -> ToolSet {
+        match set {
+            crate::mcp::ToolSet::All => ToolSet::All,
+            crate::mcp::ToolSet::Stable => ToolSet::Stable,
+            crate::mcp::ToolSet::Core => ToolSet::Core,
+            crate::mcp::ToolSet::Only(names) => ToolSet::Only(names),
+        }
+    }
+}
+
+/// As `--tools` writes it: `core`, or `summary,validate`.
+impl From<ToolSet> for String {
+    fn from(set: ToolSet) -> String {
+        match set {
+            ToolSet::All => "all".into(),
+            ToolSet::Stable => "stable".into(),
+            ToolSet::Core => "core".into(),
+            ToolSet::Only(names) => names.join(","),
+        }
+    }
+}
+
+/// A caller's name a person binds (`McpOptions::acts_as`, `TokenSpec::acts_as`), checked as `--as`
+/// checks it, refused in its words about `acts_as`.
+fn bound_caller(name: &str) -> Result<String, Error> {
+    match crate::approvals::acts_as_flag(name) {
+        Ok(Some(n)) => Ok(n),
+        Ok(None) => Err(Error::Refused { message: "acts_as needs a name, like support-agent".into() }),
+        Err(message) => Err(Error::Refused { message: message.replace("--as", "acts_as") }),
+    }
+}
+
+/// `--tools`'s refusal for a library: the same sentence, about `tools` rather than the flag.
+fn tools_refusal(message: String) -> Error {
+    Error::Refused { message: message.replacen("--tools", "tools", 1) }
+}
+
 /// \[experimental\] How [`Server::start`] runs the server: needs the `serve` feature.
 ///
 /// The defaults: `127.0.0.1`, a port the system picks, edits off (the page shows and can't
-/// accept), OAuth off, and the tokens kept in `.lorefile/auth.toml` (made on the first start).
+/// accept), OAuth off, every tool offered, and the tokens kept in `.lorefile/auth.toml` (made on
+/// the first start).
 #[cfg(feature = "serve")]
 #[derive(Clone, Default)]
 pub struct ServeOptions {
@@ -2027,6 +2137,7 @@ pub struct ServeOptions {
     redirects: Vec<String>,
     login_token: Option<String>,
     agent_token: Option<String>,
+    tools: ToolSet,
 }
 
 /// It never prints a token.
@@ -2043,6 +2154,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("redirects", &self.redirects)
             .field("login_token", &given(&self.login_token))
             .field("agent_token", &given(&self.agent_token))
+            .field("tools", &String::from(self.tools.clone()))
             .finish()
     }
 }
@@ -2106,6 +2218,230 @@ impl ServeOptions {
         self.agent_token = Some(token.to_string());
         self
     }
+
+    /// \[experimental\] The tools agents are offered (default [`ToolSet::All`]), as `lorefile serve
+    /// --tools`. A named token made with a set of its own keeps its own set; a token that may only
+    /// read is offered no propose tool, whatever the set.
+    pub fn tools(mut self, set: ToolSet) -> ServeOptions {
+        self.tools = set;
+        self
+    }
+}
+
+/// \[experimental\] What a named agent token may do (#56). Needs the `serve` feature. It serializes
+/// as `lorefile token add --level` takes it: `"read"`, `"propose"`, `"direct"`.
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum TokenLevel {
+    /// It reads and checks, and is offered no propose tool.
+    Read,
+    /// What it suggests always waits for a person.
+    Propose,
+    /// What it suggests is written straight in, marked unverified, on a server started with
+    /// [`ServeOptions::allow_edit`]; on any other server it waits for a person, as `propose`.
+    Direct,
+}
+
+/// \[experimental\] What a new token may do, for [`Tokens::add`] (#56): the same choices as
+/// `lorefile token add`'s flags. Needs the `serve` feature.
+///
+/// ```
+/// use lorefile::{TokenSpec, ToolSet};
+/// let spec = TokenSpec::read().tools(ToolSet::Core);
+/// let nightly = TokenSpec::propose().acts_as("words-bot").private(true);
+/// # let _ = (spec, nightly);
+/// ```
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone)]
+pub struct TokenSpec {
+    level: TokenLevel,
+    private: bool,
+    acts_as: Option<String>,
+    tools: Option<ToolSet>,
+}
+
+#[cfg(feature = "serve")]
+impl TokenSpec {
+    /// \[experimental\] A token that reads and checks (`--level read`), acting as no caller, without
+    /// private definitions, offered the server's tools.
+    pub fn read() -> TokenSpec {
+        TokenSpec { level: TokenLevel::Read, private: false, acts_as: None, tools: None }
+    }
+
+    /// \[experimental\] A token whose suggestions wait for a person (`--level propose`).
+    pub fn propose() -> TokenSpec {
+        TokenSpec { level: TokenLevel::Propose, ..TokenSpec::read() }
+    }
+
+    /// \[experimental\] A token whose clean suggestions are written straight in, marked unverified,
+    /// on a server started with [`ServeOptions::allow_edit`] (`--level direct`); on any other server
+    /// they wait for a person.
+    pub fn direct() -> TokenSpec {
+        TokenSpec { level: TokenLevel::Direct, ..TokenSpec::read() }
+    }
+
+    /// \[experimental\] Whether it may pass `include_private: true` (`--private`; default no).
+    pub fn private(mut self, yes: bool) -> TokenSpec {
+        self.private = yes;
+        self
+    }
+
+    /// \[experimental\] The caller its checks carry (`--as`), `known_by: connection`. Without it the
+    /// token acts as no caller. [`Tokens::add`] refuses a name `--as` refuses.
+    pub fn acts_as(mut self, name: &str) -> TokenSpec {
+        self.acts_as = Some(name.to_string());
+        self
+    }
+
+    /// \[experimental\] The tools it is offered (`--tools`), wider or narrower than the server's;
+    /// without it, the server's set ([`ServeOptions::tools`]).
+    pub fn tools(mut self, set: ToolSet) -> TokenSpec {
+        self.tools = Some(set);
+        self
+    }
+}
+
+/// \[experimental\] One named token as [`Tokens::list`] gives it (#56): never the token, never its
+/// hash. Needs the `serve` feature.
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct TokenRow {
+    /// Its name: 1 to 40 of `a-z`, `0-9`, `-`, `_` and `.`.
+    pub name: String,
+    /// What it may do.
+    pub level: TokenLevel,
+    /// Whether it may pass `include_private: true`.
+    pub private: bool,
+    /// The caller its checks carry, if a person bound one.
+    pub acts_as: Option<String>,
+    /// Its own tools, if it was made with a set; `None` when it takes the server's, and also for
+    /// a set this Lorefile no longer reads (that token is turned off until it is made again).
+    pub tools: Option<ToolSet>,
+    /// When it was made, RFC 3339.
+    pub created: String,
+    /// When a server last took it, RFC 3339; `None` if never.
+    pub last_used: Option<String>,
+}
+
+/// \[experimental\] The named agent tokens of a folder (#56): what `lorefile token add`, `list` and
+/// `revoke` do, for an app that starts a [`Server`] and has its own screen for connections. Needs
+/// the `serve` feature.
+///
+/// One token per tool that doesn't sign in with OAuth (LM Studio, Open WebUI, a nightly script).
+/// A token is returned once by [`Tokens::add`] and never kept in clear: the folder's
+/// `.lorefile/tokens.json` keeps its SHA-256 only. Every change takes the same lock as `lorefile
+/// token`, and a [`Server`] already running on the folder takes a token added or revoked here
+/// from its next request.
+///
+/// ```no_run
+/// use lorefile::{Tokens, TokenSpec, ToolSet};
+/// let t = Tokens::open("me/")?;
+/// let secret = t.add("lm-studio", &TokenSpec::read().tools(ToolSet::Core))?; // show it once
+/// for row in t.list()? {
+///     println!("{} {:?} {:?}", row.name, row.level, row.last_used);
+/// }
+/// t.revoke("lm-studio")?;
+/// # let _ = secret;
+/// # Ok::<(), lorefile::Error>(())
+/// ```
+#[cfg(feature = "serve")]
+pub struct Tokens {
+    root: std::path::PathBuf,
+}
+
+/// It shows the folder only.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens").field("dir", &self.root).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Tokens {
+    /// \[experimental\] The tokens of `dir`, the folder a [`Server`] starts on: a space folder, or a
+    /// folder of spaces. Reads and makes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for a folder that isn't there (it is not made).
+    pub fn open(dir: impl AsRef<std::path::Path>) -> Result<Tokens, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        Ok(Tokens { root: dir.to_path_buf() })
+    }
+
+    /// \[experimental\] Make a token: the token itself, to show the person once (it starts `lft_`).
+    /// Lorefile keeps only its hash. Makes `.lorefile/` when it isn't there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with `lorefile token add`'s sentence, for a name that isn't 1 to 40 of
+    /// `a-z`, `0-9`, `-`, `_` and `.` starting with a letter or a digit, a name in use, a 101st
+    /// token, an `acts_as` name `--as` refuses, or a [`ToolSet::Only`] naming no tool or one that
+    /// isn't; [`Error::Io`] when `tokens.json` can't be locked, read or saved.
+    pub fn add(&self, name: &str, spec: &TokenSpec) -> Result<String, Error> {
+        let acts_as = spec.acts_as.as_deref().map(bound_caller).transpose()?;
+        let tools = spec.tools.as_ref().map(|t| t.internal()).transpose()?;
+        crate::tokens::add(&self.root, name, token_level(spec.level), spec.private, acts_as.as_deref(), tools.as_ref()).map_err(token_error)
+    }
+
+    /// \[experimental\] Every token, in the order they were made. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when `tokens.json` can't be read (a server then takes no named token).
+    pub fn list(&self) -> Result<Vec<TokenRow>, Error> {
+        let rows = crate::tokens::list(&self.root).map_err(|message| Error::Io { message })?;
+        Ok(rows
+            .into_iter()
+            .map(|r| TokenRow {
+                name: r.name,
+                level: match r.level {
+                    crate::tokens::Level::Read => TokenLevel::Read,
+                    crate::tokens::Level::Propose => TokenLevel::Propose,
+                    crate::tokens::Level::Direct => TokenLevel::Direct,
+                },
+                private: r.private,
+                acts_as: r.acts_as,
+                tools: r.tools.and_then(|t| crate::mcp::ToolSet::parse(&t).ok()).map(ToolSet::from_internal),
+                created: r.created,
+                last_used: r.last_used,
+            })
+            .collect())
+    }
+
+    /// \[experimental\] Take a token out: a running server refuses it from its next request.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name no token has; [`Error::Io`] when `tokens.json` can't be locked,
+    /// read or saved.
+    pub fn revoke(&self, name: &str) -> Result<(), Error> {
+        crate::tokens::revoke(&self.root, name).map_err(token_error)
+    }
+}
+
+#[cfg(feature = "serve")]
+fn token_level(level: TokenLevel) -> crate::tokens::Level {
+    match level {
+        TokenLevel::Read => crate::tokens::Level::Read,
+        TokenLevel::Propose => crate::tokens::Level::Propose,
+        TokenLevel::Direct => crate::tokens::Level::Direct,
+    }
+}
+
+#[cfg(feature = "serve")]
+fn token_error(f: crate::tokens::Fail) -> Error {
+    match f {
+        crate::tokens::Fail::Refused(message) => Error::Refused { message },
+        crate::tokens::Fail::Io(message) => Error::Io { message },
+    }
 }
 
 /// \[experimental\] A running server: the one `lorefile serve` runs, in this process, on threads of
@@ -2140,14 +2476,16 @@ impl Server {
     /// with the program's sentence, for a token the program refuses (characters it can't hold, an
     /// agent token under 16 characters, the two tokens the same), a `public_url` or return address
     /// it refuses, a login token under 16 characters on an address other than this machine's
-    /// (`0.0.0.0`, a network address), OAuth with a login token under 32 characters, or a space
-    /// in `dir` that uses a pack this build left out (the `choose-packs` feature), with the
-    /// sentence [`Space::load`] gives; [`Error::Io`] when the port can't be bound.
+    /// (`0.0.0.0`, a network address), OAuth with a login token under 32 characters, a
+    /// [`ToolSet::Only`] that names no tool or one that isn't, or a space in `dir` that uses a
+    /// pack this build left out (the `choose-packs` feature), with the sentence [`Space::load`]
+    /// gives; [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let dir = dir.as_ref();
         if !dir.is_dir() {
             return Err(Error::NotFound { dir: dir.to_path_buf() });
         }
+        let tools = options.tools.internal()?;
         let refused = |message: String| Error::Refused { message };
         let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
         let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
@@ -2173,7 +2511,7 @@ impl Server {
         }
         let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
         let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, crate::mcp::ToolSet::All).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 
@@ -2227,6 +2565,8 @@ impl Server {
 pub struct McpOptions {
     allow_private: bool,
     read_only: bool,
+    tools: ToolSet,
+    acts_as: Option<String>,
 }
 
 impl McpOptions {
@@ -2247,6 +2587,23 @@ impl McpOptions {
         self.read_only = true;
         self
     }
+
+    /// \[experimental\] The tools the client is offered (default [`ToolSet::All`]), as `lorefile mcp
+    /// --tools`: a tool left out is refused by name when called. [`McpOptions::read_only`] still
+    /// leaves out the propose tools.
+    pub fn tools(mut self, set: ToolSet) -> McpOptions {
+        self.tools = set;
+        self
+    }
+
+    /// \[experimental\] The caller every check of this session carries, as `lorefile mcp --as`: an
+    /// action's `may_be_called_by` is answered for this name, `known_by: connection`, and a
+    /// `caller` the client passes is ignored with a note. Set it from your app's settings, never
+    /// from what the client says. [`McpSession::open`] refuses a name `--as` refuses.
+    pub fn acts_as(mut self, name: &str) -> McpOptions {
+        self.acts_as = Some(name.to_string());
+        self
+    }
 }
 
 /// \[experimental\] One MCP client's conversation with one space, answered in your process: the
@@ -2264,6 +2621,10 @@ pub struct McpSession {
     reg: std::sync::Mutex<crate::spaces::Registry>,
     only: String,
     options: McpOptions,
+    /// The tools offered, read from the options at `open`.
+    tools: crate::mcp::ToolSet,
+    /// The caller every check carries ([`McpOptions::acts_as`]), checked at `open`.
+    connection: Option<String>,
     /// The client's name from `initialize`, and so the author of what it suggests.
     client: Option<String>,
     via: String,
@@ -2285,9 +2646,15 @@ impl McpSession {
     ///
     /// What [`Space::load`] refuses: [`Error::NotFound`] when the folder holds no `ontology.yaml`
     /// (nothing is made), [`Error::NewerFormat`], [`Error::Io`], and [`Error::Refused`] for a
-    /// space that uses a pack this build left out (the `choose-packs` feature).
+    /// space that uses a pack this build left out (the `choose-packs` feature). Also
+    /// [`Error::Refused`], with the program's sentence, for an [`McpOptions::acts_as`] name `lorefile
+    /// mcp --as` refuses (empty, `nobody`, an address, over 60 characters, or other characters
+    /// than letters, digits, spaces and `. - ' _ & /`) and a [`ToolSet::Only`] that names no tool
+    /// or one that isn't.
     pub fn open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error> {
         let dir = dir.as_ref();
+        let tools = options.tools.internal()?;
+        let connection = options.acts_as.as_deref().map(bound_caller).transpose()?;
         if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
             return Err(Error::NotFound { dir: dir.to_path_buf() });
         }
@@ -2298,10 +2665,11 @@ impl McpSession {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
+        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), tools, connection, client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
     }
 
-    /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an app.
+    /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an
+    /// app, with the options' tools and caller.
     fn hub(&self) -> crate::mcp::Hub<'_> {
         crate::mcp::Hub {
             reg: &self.reg,
@@ -2309,15 +2677,18 @@ impl McpSession {
             only: Some(self.only.clone()),
             can_propose: !self.options.read_only,
             read_only: crate::mcp::EMBEDDED_READ_ONLY,
-            tools: crate::mcp::ToolSet::All,
-            tools_by: "",
+            tools: self.tools.clone(),
+            tools_by: "this session was opened with",
             via: self.via.clone(),
             guest: false,
             link_base: None,
             client: self.client.clone(),
-            connection: None,
+            // a bound caller is `connection` only: `unnamed` would refuse every `caller` outright
+            connection: self.connection.clone(),
             unnamed: None,
             may_private: self.options.allow_private,
+            // the library loads no built-in example
+            show_examples: false,
             embedded: true,
             changed: self.changed,
         }

@@ -326,10 +326,13 @@ fn item1_list_and_sql_find_decisions_and_the_open_conflict() {
     // the skip and the waiver are decisions too
     let by = text(&r[3]);
     assert!(by.contains("skip refund_order skips OR-002") && by.contains("metric revenue"), "{}", by);
-    let q = cli(&sp.0, &["query", "select on_kind, on_name, status, decided_by, source_kind from decisions order by on_name, decided_at"]);
-    let rows = q["rows"].as_array().unwrap_or_else(|| panic!("{}", q));
-    assert!(rows.len() >= 5, "{}", q);
-    assert!(rows.iter().any(|r| r.to_string().contains("conflict")), "{}", q);
+    // the SQL `decisions` table: `query` needs the `duckdb` feature (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select on_kind, on_name, status, decided_by, source_kind from decisions order by on_name, decided_at"]);
+        let rows = q["rows"].as_array().unwrap_or_else(|| panic!("{}", q));
+        assert!(rows.len() >= 5, "{}", q);
+        assert!(rows.iter().any(|r| r.to_string().contains("conflict")), "{}", q);
+    }
 }
 
 #[test]
@@ -623,6 +626,7 @@ fn item2_validate_checks_rows_and_the_time_zone() {
     assert!(w.iter().any(|m| m.contains("BAD-2") && m.contains("`client`")), "{:?}", w);
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn item2_a_guardrails_sql_runs_on_rows_read_here() {
     let sp = services();
@@ -1095,11 +1099,13 @@ fn item7_a_binding_keeps_only_its_rows_and_converts_columns() {
     assert_eq!(one["amount"], json!(49.0), "{}", one);
     assert_eq!(one["period_end"], "2026-01-01", "{}", one);
     assert_eq!(one["plan"], "team", "{}", one);
-    // the SQL door reads the same rows
-    let q = cli(&sp.0, &["query", "select subscription_id, amount, plan from Subscription order by subscription_id"]);
-    assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(2), "{}", q);
-    assert_eq!(q["rows"][0]["amount"], json!(49.0), "{}", q);
-    assert_eq!(q["rows"][0]["plan"], "team", "{}", q);
+    // the SQL door reads the same rows (`query` needs the `duckdb` feature, tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select subscription_id, amount, plan from Subscription order by subscription_id"]);
+        assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(2), "{}", q);
+        assert_eq!(q["rows"][0]["amount"], json!(49.0), "{}", q);
+        assert_eq!(q["rows"][0]["plan"], "team", "{}", q);
+    }
     // a check reads converted values; a row the filter leaves out is not found
     let (v, rs, _) = check(&sp.0, "renew_plan", &["subscription=sub_1"]);
     assert_eq!(v, "pass", "{:?}", rs);
@@ -1155,8 +1161,11 @@ fn item7_a_parents_rows_are_its_kinds_each_found_by_its_own_key() {
     assert!(errors(&ds).is_empty() && coded(&ds, "W149").is_empty(), "{:?}", ds);
     let rows = cli(&sp.0, &["instances", "Invoice"]);
     assert_eq!(rows["rows"].as_array().map(|r| r.len()), Some(3), "{}", rows);
-    let q = cli(&sp.0, &["query", "select amount from Invoice order by amount"]);
-    assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(3), "{}", q);
+    // `query` needs the `duckdb` feature (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select amount from Invoice order by amount"]);
+        assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(3), "{}", q);
+    }
     let w = cli(&sp.0, &["where", "Invoice"]);
     assert_eq!(w["rows_of_kinds"].as_array().map(|r| r.len()), Some(2), "{}", w);
     assert!(w["hint"].as_str().unwrap().contains("ProviderInvoice in files.provider_invoices (key invoice_id)"), "{}", w);
@@ -1318,13 +1327,18 @@ fn item2_the_spaces_time_zone_survives_ossie_and_turtle() {
     let dir = sp.0.to_str().unwrap().to_string();
     let (exp, ttl) = (sp.0.join("out-ossie"), sp.0.join("out.ttl"));
     run(&["export", "--ossie", "--no-examples", "--dir", &dir, "--out", exp.to_str().unwrap()]);
-    run(&["export", "--rdf", "--no-examples", "--dir", &dir, "--out", ttl.to_str().unwrap()]);
     let stem = fs::read_dir(&exp).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(".semantic_model.yaml")).unwrap().to_string_lossy().trim_end_matches(".semantic_model.yaml").to_string();
     let (a, b) = (std::env::temp_dir().join(format!("lorefile-f4-tz-a-{}", std::process::id())), std::env::temp_dir().join(format!("lorefile-f4-tz-b-{}", std::process::id())));
     let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
     run(&["import", "--from-ossie", &format!("{}.semantic_model.yaml", stem), "--ontology", &format!("{}.ontology.yaml", stem), "--mapping", &format!("{}.mapping.yaml", stem), "--into", a.to_str().unwrap()]);
-    run(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", b.to_str().unwrap()]);
-    for d in [&a, &b] {
+    let mut back = vec![&a];
+    // Turtle needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        run(&["export", "--rdf", "--no-examples", "--dir", &dir, "--out", ttl.to_str().unwrap()]);
+        run(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", b.to_str().unwrap()]);
+        back.push(&b);
+    }
+    for d in back {
         let m = fs::read_to_string(d.join("ontology.yaml")).unwrap();
         assert!(m.contains("time_zone: America/New_York") && m.contains("format: 5"), "{}", m);
     }
@@ -1394,10 +1408,13 @@ fn item10_personal_values_are_masked_where_rows_are_listed_and_read_by_checks() 
     let rows = rows["rows"].as_array().cloned().unwrap();
     assert_eq!(rows.iter().find(|r| r["contact_id"] == "c1").unwrap()["email"], "•••", "{:?}", rows);
     assert!(rows.iter().find(|r| r["contact_id"] == "c2").unwrap()["email"].is_null(), "{:?}", rows);
-    let q = cli(&sp.0, &["query", "select contact_id, email from Contact order by contact_id"]);
-    assert_eq!(q["rows"][0]["email"], "•••", "{}", q);
-    assert!(q["rows"][1]["email"].is_null(), "{}", q);
-    assert!(!q.to_string().contains("ana@example.com"), "{}", q);
+    // `query` needs the `duckdb` feature (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select contact_id, email from Contact order by contact_id"]);
+        assert_eq!(q["rows"][0]["email"], "•••", "{}", q);
+        assert!(q["rows"][1]["email"].is_null(), "{}", q);
+        assert!(!q.to_string().contains("ana@example.com"), "{}", q);
+    }
     let r = mcp(&sp.0, false, &[("instances", json!({"type": "Contact"})), ("instances", json!({"type": "Contact", "key": "c1"}))]);
     assert!(!text(&r[0]).contains("ana@example.com") && text(&r[0]).contains("•••"), "{}", text(&r[0]));
     assert!(!text(&r[1]).contains("ana@example.com"), "{}", text(&r[1]));
@@ -1407,11 +1424,16 @@ fn item10_personal_values_are_masked_where_rows_are_listed_and_read_by_checks() 
     assert!(w.iter().any(|m| m.contains("AccountOwner") && m.contains("`email`")), "{:?}", w);
     let out = sp.0.join("exp");
     let ttl = sp.0.join("s.ttl");
-    for args in [vec!["export", "--ossie", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", out.to_str().unwrap()], vec!["export", "--rdf", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", ttl.to_str().unwrap()]] {
+    let mut exports = vec![vec!["export", "--ossie", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", out.to_str().unwrap()]];
+    // Turtle needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        exports.push(vec!["export", "--rdf", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", ttl.to_str().unwrap()]);
+    }
+    for args in exports {
         let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(&args).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     }
-    let mut all = fs::read_to_string(&ttl).unwrap();
+    let mut all = if cfg!(feature = "rdf") { fs::read_to_string(&ttl).unwrap() } else { String::new() };
     for e in fs::read_dir(&out).unwrap() {
         all.push_str(&fs::read_to_string(e.unwrap().path()).unwrap());
     }

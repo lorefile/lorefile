@@ -25,6 +25,11 @@ pub(crate) struct Cli {
     /// Leave out the examples and packs that ship inside the binary.
     #[arg(long, global = true)]
     no_examples: bool,
+    /// [experimental] Offer the built-in examples to agents on `--tools core` too (`mcp`,
+    /// `serve`). Without it a core agent is offered your own spaces only; the other sets always
+    /// list the examples.
+    #[arg(long, global = true, conflicts_with = "no_examples")]
+    examples: bool,
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
     json: bool,
@@ -924,7 +929,7 @@ pub fn main() -> Result<()> {
         Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history, acts_as, tools } => {
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default());
+            return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
         Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
@@ -937,7 +942,7 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default());
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples);
         }
         _ => {}
     }
@@ -2012,7 +2017,7 @@ fn token_day(at: Option<&str>, today_too: bool) -> String {
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     match op {
         TokenCmd::Add { name, level, acts_as, private, tools } => {
-            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref()).map_err(|e| anyhow::anyhow!(e))?;
+            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref()).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             if json_out {
                 print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as, "tools": tools.as_ref().map(|t| t.flag()) }));
                 return Ok(());
@@ -2037,21 +2042,16 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 println!("No named tokens. Make one: lorefile token add <name> --level read");
                 return Ok(());
             }
-            let level_words = |w: &str| match w {
-                "propose" => tokens::Level::Propose.words(),
-                "direct" => tokens::Level::Direct.words(),
-                _ => tokens::Level::Read.words(),
-            };
             let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Tools".into(), "Made".into(), "Last used".into()]];
             for t in &list {
                 rows.push([
-                    t["name"].as_str().unwrap_or("").to_string(),
-                    level_words(t["level"].as_str().unwrap_or("")).to_string(),
-                    if t["private"].as_bool().unwrap_or(false) { "on" } else { "off" }.to_string(),
-                    t["acts_as"].as_str().unwrap_or("-").to_string(),
-                    t["tools"].as_str().unwrap_or("-").to_string(),
-                    token_day(t["created"].as_str(), false),
-                    token_day(t["last_used"].as_str(), true),
+                    t.name.clone(),
+                    t.level.words().to_string(),
+                    if t.private { "on" } else { "off" }.to_string(),
+                    t.acts_as.clone().unwrap_or_else(|| "-".into()),
+                    t.tools.clone().unwrap_or_else(|| "-".into()),
+                    token_day(Some(&t.created), false),
+                    token_day(t.last_used.as_deref(), true),
                 ]);
             }
             let widths: Vec<usize> = (0..7).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
@@ -2061,7 +2061,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             }
         }
         TokenCmd::Revoke { name } => {
-            tokens::revoke(dir, name).map_err(|e| anyhow::anyhow!(e))?;
+            tokens::revoke(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             if json_out {
                 print_json(&json!({ "revoked": name }));
             } else {
@@ -2176,7 +2176,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All)
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false)
 }
 
 /// `lorefile examples`: list, add, remove.

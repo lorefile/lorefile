@@ -223,7 +223,10 @@ fn a_source_says_what_it_holds_how_much_is_reviewed_and_its_four_fields() {
     assert_eq!(wh["reviewed"], d["reviewed"]);
     assert_eq!(wh["facts"], d["facts"]);
     assert_eq!(wh["preview"]["sample"], true);
-    assert_eq!(wh["preview"]["sql"], "select * from \"Customer\" limit 20");
+    // the preview's query runs in DuckDB, so a build without the `duckdb` feature offers none (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        assert_eq!(wh["preview"]["sql"], "select * from \"Customer\" limit 20");
+    }
     assert_eq!(wh["preview"]["rows"], 2);
     never_secret("the Sources list", &l.to_string());
     // an MCP server: tool → entity, and the tools its functions call
@@ -326,7 +329,8 @@ fn no_secret_value_is_ever_shown_and_validate_says_where_one_is() {
         never_secret("W130", m);
     }
     let _srv = serve(&sp.0, 7914, &[]);
-    for path in ["/api/summary", "/api/list?kind=source&limit=100", "/api/describe?name=wh", "/api/where?name=Order", "/api/where?name=Customer", "/api/tables", "/api/plane", "/api/list?kind=entity&name=Order&detail=1", "/api/export?format=ossie", "/"] {
+    // `/api/tables` needs the `duckdb` feature (tests/README.md)
+    for path in ["/api/summary", "/api/list?kind=source&limit=100", "/api/describe?name=wh", "/api/where?name=Order", "/api/where?name=Customer", "/api/tables", "/api/plane", "/api/list?kind=entity&name=Order&detail=1", "/api/export?format=ossie", "/"].into_iter().filter(|p| cfg!(feature = "duckdb") || *p != "/api/tables") {
         let (status, body) = http(7914, "GET", path, None);
         assert!(status == 200, "{} {}", path, status);
         never_secret(path, &body);
@@ -443,19 +447,19 @@ fn the_four_fields_travel_through_the_sheets_ossie_and_rdf() {
     let d = cli(&back, &["describe", "wh"]);
     assert_eq!(d["facts"], "Owner: Finance team · System of record · Personal data · keeps 7 years", "{}", d);
 
-    // RDF: plain literals on the source, and the definition brings them back
-    let ttl = sp.0.join("space.ttl");
-    let (ok, _, err) = run(&["export", "--rdf", "--no-examples", "--dir", into.to_str().unwrap(), "--out", ttl.to_str().unwrap()]);
-    if !ok && err.contains("rdf") && err.contains("feature") {
-        return; // a build without the W3C bridge
+    // RDF: plain literals on the source, and the definition brings them back; the W3C bridge
+    // needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        let ttl = sp.0.join("space.ttl");
+        let (ok, _, err) = run(&["export", "--rdf", "--no-examples", "--dir", into.to_str().unwrap(), "--out", ttl.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        let t = fs::read_to_string(&ttl).unwrap();
+        assert!(t.contains("\"system_of_record\"") && t.contains("\"7 years\"") && t.contains("authority") && t.contains("retention"), "{}", t);
+        let back = sp.0.join("from-rdf");
+        let (ok, out, err) = run(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", back.to_str().unwrap()]);
+        assert!(ok, "{}{}", out, err);
+        assert_eq!(cli(&back, &["describe", "wh"])["facts"], "Owner: Finance team · System of record · Personal data · keeps 7 years");
     }
-    assert!(ok, "{}", err);
-    let t = fs::read_to_string(&ttl).unwrap();
-    assert!(t.contains("\"system_of_record\"") && t.contains("\"7 years\"") && t.contains("authority") && t.contains("retention"), "{}", t);
-    let back = sp.0.join("from-rdf");
-    let (ok, out, err) = run(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", back.to_str().unwrap()]);
-    assert!(ok, "{}{}", out, err);
-    assert_eq!(cli(&back, &["describe", "wh"])["facts"], "Owner: Finance team · System of record · Personal data · keeps 7 years");
 }
 
 #[test]
@@ -656,7 +660,8 @@ fn a_password_in_a_sources_server_or_path_is_masked_wherever_it_is_shown() {
     assert_eq!(cli(&sp.0, &["describe", "lake"])["path"], "s3://reader:***@bucket/events");
     // the page, the API, the exports
     let _srv = serve(&sp.0, 7407, &["--allow-edit", "--no-history"]);
-    for path in ["/api/summary", "/api/list?kind=source&limit=100", "/api/describe?name=pg", "/api/describe?name=lake", "/api/describe?name=crm", "/api/where?name=Order", "/api/where?name=Event", "/api/where?name=Lead", "/api/tables", "/api/plane", "/api/export?format=ossie", "/api/export?format=turtle", "/api/export?format=jsonld"] {
+    // `/api/tables` needs the `duckdb` feature (tests/README.md)
+    for path in ["/api/summary", "/api/list?kind=source&limit=100", "/api/describe?name=pg", "/api/describe?name=lake", "/api/describe?name=crm", "/api/where?name=Order", "/api/where?name=Event", "/api/where?name=Lead", "/api/tables", "/api/plane", "/api/export?format=ossie", "/api/export?format=turtle", "/api/export?format=jsonld"].into_iter().filter(|p| cfg!(feature = "duckdb") || *p != "/api/tables") {
         let (status, body) = http(7407, "GET", path, None);
         assert!(status == 200 || (status == 400 && path.contains("format=")), "{} {}", path, status);
         hidden(path, &body);

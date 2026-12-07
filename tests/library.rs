@@ -452,6 +452,43 @@ fn a_session_answers_as_lorefile_mcp() {
     assert_eq!(String::from_utf8(inside).unwrap(), String::from_utf8(program).unwrap());
 }
 
+/// #55: a session opened with `tools(Core)` and `acts_as` answers as `lorefile mcp --tools core
+/// --as <caller>` does, byte for byte: the same core text, the same five tools, the same caller line.
+#[test]
+fn a_core_session_acting_as_a_caller_answers_as_lorefile_mcp_tools_core_as() {
+    use lorefile::{McpOptions, McpSession, ToolSet};
+    let (_s, dir) = Scratch::copy("session-core-vs-mcp", "tests/fixtures/verdicts/spaces/callers", "callers");
+    let validate = |id: u64, caller: Option<&str>| {
+        let mut args = json!({ "action": "send_report", "inputs": { "report": { "report_id": "R-1", "status": "final" } } });
+        if let Some(c) = caller {
+            args["caller"] = json!(c);
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "validate", "arguments": args } })
+    };
+    let lines: Vec<Json> = vec![
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "Test Client", "version": "1" }, "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        validate(3, None),
+        validate(4, Some("marketing-agent")),
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "describe", "arguments": { "name": "Report" } } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{}\n", l)).collect();
+    let mut child = bin().args(["mcp", "--no-examples", "--tools", "core", "--as", "reporting-agent", "--space", "callers", "--dir"]).arg(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let program = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let mut session = McpSession::open(&dir, &McpOptions::new().tools(ToolSet::Core).acts_as("reporting-agent")).unwrap();
+    let mut inside = Vec::new();
+    session.run(std::io::Cursor::new(input), &mut inside).unwrap();
+    let inside = String::from_utf8(inside).unwrap();
+    // the refusal names who chose the set: the program's server, the app's session
+    assert_eq!(inside, program.replace("this server was started with --tools core", "this session was opened with --tools core"));
+    let replies: Vec<Json> = inside.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let checked = |n: usize| -> Json { serde_json::from_str(replies[n]["result"]["content"][0]["text"].as_str().unwrap()).unwrap() };
+    assert_eq!(checked(2)["caller"], json!({ "name": "reporting-agent", "known_by": "connection", "allowed": true }));
+    assert!(checked(3)["notes"].as_array().unwrap().iter().any(|n| n == "caller \"marketing-agent\" ignored: this connection is reporting-agent"), "{}", checked(3));
+    assert!(inside.contains("`describe` is not offered here: this session was opened with --tools core."), "{}", inside);
+}
+
 // ---------------- learn_run (#32) ----------------
 
 /// A newsletter space (tests/learn_run.rs): a Draft, and the action that sends it.

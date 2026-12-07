@@ -16,6 +16,15 @@ enum Severity Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "
 enum Severity::Block
 enum Severity::Info
 enum Severity::Warn
+enum TokenLevel [non_exhaustive] Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")   [experimental]
+enum TokenLevel::Direct   [experimental]
+enum TokenLevel::Propose   [experimental]
+enum TokenLevel::Read   [experimental]
+enum ToolSet [non_exhaustive] Clone, Debug, Default, Eq, PartialEq, Serialize; serde(into = "String")   [experimental]
+enum ToolSet::All   [experimental]
+enum ToolSet::Core   [experimental]
+enum ToolSet::Only(Vec<String>)   [experimental]
+enum ToolSet::Stable   [experimental]
 enum Verdict Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Verdict::Fail
 enum Verdict::Pass
@@ -35,9 +44,11 @@ fn Inputs::metric(self, name: &str, value: impl Into<serde_json::Value>) -> Inpu
 fn Inputs::new() -> Inputs
 fn Inputs::set(self, input: &str, value: impl Into<serde_json::Value>) -> Inputs
 fn MarkdownOptions::new() -> MarkdownOptions   [experimental]
+fn McpOptions::acts_as(self, name: &str) -> McpOptions   [experimental]
 fn McpOptions::allow_private(self) -> McpOptions   [experimental]
 fn McpOptions::new() -> McpOptions   [experimental]
 fn McpOptions::read_only(self) -> McpOptions   [experimental]
+fn McpOptions::tools(self, set: ToolSet) -> McpOptions   [experimental]
 fn McpSession::handle(&mut self, message: &str) -> Option<String>   [experimental]
 fn McpSession::open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error>   [experimental]
 fn McpSession::run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error>   [experimental]
@@ -62,6 +73,7 @@ fn ServeOptions::oauth(self, on: bool) -> ServeOptions cfg(feature = "serve")   
 fn ServeOptions::oauth_redirect(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::port(self, port: u16) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::public_url(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::tools(self, set: ToolSet) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn Server::addr(&self) -> std::net::SocketAddr cfg(feature = "serve")   [experimental]
 fn Server::agent_token(&self) -> &str cfg(feature = "serve")   [experimental]
 fn Server::login_url(&self) -> String cfg(feature = "serve")   [experimental]
@@ -92,11 +104,25 @@ fn SummaryAsk::area(self, area: &str) -> SummaryAsk
 fn SummaryAsk::max_words(self, words: usize) -> SummaryAsk
 fn SummaryAsk::new() -> SummaryAsk
 fn SummaryAsk::task(self, task: &str) -> SummaryAsk
+fn TokenSpec::acts_as(self, name: &str) -> TokenSpec cfg(feature = "serve")   [experimental]
+fn TokenSpec::direct() -> TokenSpec cfg(feature = "serve")   [experimental]
+fn TokenSpec::private(self, yes: bool) -> TokenSpec cfg(feature = "serve")   [experimental]
+fn TokenSpec::propose() -> TokenSpec cfg(feature = "serve")   [experimental]
+fn TokenSpec::read() -> TokenSpec cfg(feature = "serve")   [experimental]
+fn TokenSpec::tools(self, set: ToolSet) -> TokenSpec cfg(feature = "serve")   [experimental]
+fn Tokens::add(&self, name: &str, spec: &TokenSpec) -> Result<String, Error> cfg(feature = "serve")   [experimental]
+fn Tokens::list(&self) -> Result<Vec<TokenRow>, Error> cfg(feature = "serve")   [experimental]
+fn Tokens::open(dir: impl AsRef<std::path::Path>) -> Result<Tokens, Error> cfg(feature = "serve")   [experimental]
+fn Tokens::revoke(&self, name: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn ToolSet::names(&self) -> Vec<String>   [experimental]
+fn ToolSet::parse(text: &str) -> Result<ToolSet, Error>   [experimental]
+impl From<ToolSet> for String
 impl std::error::Error for Error
 impl std::fmt::Debug for McpSession
 impl std::fmt::Debug for ServeOptions cfg(feature = "serve")
 impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
+impl std::fmt::Debug for Tokens cfg(feature = "serve")
 impl std::fmt::Display for Error
 struct Accepted [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct Accepted.by: String   [experimental]
@@ -240,10 +266,21 @@ struct Suggestion.input: String
 struct Suggestion.label: String
 struct Suggestion.replace_with: String
 struct SummaryAsk Clone, Debug, Default
+struct TokenRow [non_exhaustive] Clone, Debug, Serialize cfg(feature = "serve")   [experimental]
+struct TokenRow.acts_as: Option<String>   [experimental]
+struct TokenRow.created: String   [experimental]
+struct TokenRow.last_used: Option<String>   [experimental]
+struct TokenRow.level: TokenLevel   [experimental]
+struct TokenRow.name: String   [experimental]
+struct TokenRow.private: bool   [experimental]
+struct TokenRow.tools: Option<ToolSet>   [experimental]
+struct TokenSpec Clone, Debug cfg(feature = "serve")   [experimental]
+struct Tokens cfg(feature = "serve")   [experimental]
 struct Waiting [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct Waiting.acceptable: bool   [experimental]
 struct Waiting.areas: Option<Vec<WaitingArea>>   [experimental]
 struct Waiting.blocked: Option<String>   [experimental]
+struct Waiting.caller: Option<String>   [experimental]
 struct Waiting.created_at: String   [experimental]
 struct Waiting.definitions: Option<usize>   [experimental]
 struct Waiting.detail: serde_json::Value   [experimental]
