@@ -359,7 +359,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
     p.name = name.clone();
     let into_private = crate::private::under_private(&plan_file);
     let lands = if into_private {
-        Some(format!("It goes into {}'s private/ folder ({}), which never leaves that computer and is in no history.", to.id, plan_file))
+        Some(format!("It goes into {}'s private/ folder ({}), which never leaves that computer: its text is on no branch and in no commit, though the commit that accepts it names it in its message.", to.id, plan_file))
     } else if private || fact_private {
         Some(format!("It lands `private: true` in {}'s {}, a file it shares: hidden from agents and exports, and kept in its history.", to.id, plan_file))
     } else {
