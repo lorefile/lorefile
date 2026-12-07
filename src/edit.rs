@@ -4045,9 +4045,9 @@ fn unreadable_line(f: &CarriedFile) -> String {
 }
 
 /// What a Push from `root` would send that is meant to stay on this computer (#60). Asked of
-/// `git_root(root)`, the repository Push sends; a folder of spaces (its repository's top is the
-/// space's parent) is asked as a whole, every space in it, and a space inside some other
-/// repository is asked against that repository's HEAD, as its push would send it:
+/// `git_root(root)`, the repository Push sends, as a whole: every folder at HEAD that holds a
+/// manifest is a space, at any depth (a folder of spaces, a project that keeps spaces deep inside
+/// it), and each is looked at as the push would send it:
 ///
 /// - each definition that says `private: true` in a file Share pushes (`private::pushed`), in
 ///   HEAD's tree compiled through the loader: W161's first list (`private::keyed_pushed`), on what
@@ -4299,28 +4299,34 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     }
     let here = canon(root);
     let rel = here.strip_prefix(repo).map(slashed).unwrap_or_default();
-    let folder = here.parent() == Some(repo);
-    let mut tree_args = vec!["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
-    if !folder && !rel.is_empty() {
-        tree_args.extend(["--", rel.as_str()]);
-    }
-    let tree = parse_tree(&ask(&tree_args)?);
-    // the spaces this push carries: this one, and in a folder of spaces each folder at its top with
-    // a manifest at HEAD (`Registry::discover`'s rule)
-    let mut spaces: Vec<String> = vec![rel.clone()];
-    if folder {
-        for (_, path) in &tree {
-            if let Some((top, file)) = path.split_once('/') {
-                if matches!(file, "ontology.yaml" | "ontology.yml") && !top.starts_with('.') {
-                    spaces.push(top.to_string());
-                }
-            }
+    // the whole tree at HEAD: a push sends every folder of the repository
+    let tree = parse_tree(&ask(&["ls-tree", "-r", "-z", "--full-tree", "HEAD"])?);
+    // the spaces it carries: every folder at HEAD that holds a manifest, at any depth (the 0.4.4
+    // review's item 5), the outermost of them (a manifest inside a space is that space's file), not
+    // under a folder the loader skips; and this one, whatever HEAD holds of it
+    let skipped = |dir: &str| dir.split('/').any(|c| c.starts_with('.') || c == "target" || c == "data");
+    let mut found: Vec<String> = tree
+        .iter()
+        .filter_map(|(_, p)| {
+            let (dir, file) = p.rsplit_once('/').unwrap_or(("", p.as_str()));
+            matches!(file, "ontology.yaml" | "ontology.yml").then(|| dir.to_string())
+        })
+        .filter(|d| !skipped(d))
+        .collect();
+    found.sort();
+    found.dedup();
+    let mut spaces: Vec<String> = Vec::new();
+    for d in found {
+        if !spaces.iter().any(|s| s.is_empty() || d.starts_with(&format!("{}/", s))) {
+            spaces.push(d);
         }
     }
-    spaces.sort();
-    spaces.dedup();
+    if !spaces.contains(&rel) {
+        spaces.push(rel.clone());
+    }
+    // a path belongs to the deepest space it is in
     let inside = |path: &str| -> Option<(usize, String)> {
-        spaces.iter().position(|s| s.is_empty() || path.starts_with(&format!("{}/", s))).map(|i| (i, if spaces[i].is_empty() { path.to_string() } else { path[spaces[i].len() + 1..].to_string() }))
+        spaces.iter().enumerate().filter(|(_, s)| s.is_empty() || path.starts_with(&format!("{}/", s))).max_by_key(|(_, s)| s.len()).map(|(i, s)| (i, if s.is_empty() { path.to_string() } else { path[s.len() + 1..].to_string() }))
     };
     // per space: its YAML at HEAD (path → blob) and its files under private/ at HEAD
     let mut yaml: Vec<std::collections::BTreeMap<String, String>> = vec![Default::default(); spaces.len()];
@@ -7162,6 +7168,35 @@ mod tests {
         assert!(e.words.contains("\nIn brand-two: Therapist is private and types/people.yaml is pushed to the remote"), "{}", e.words);
         assert_eq!(t.json()["travel"][0]["space"], "brand-two");
         assert!(private_in_push(&top.join("brand-two")).unwrap().keyed[0].here, "from that space it is its own");
+        assert_eq!(o.remote_paths(), "");
+    }
+
+    /// The 0.4.4 review's item 5 (engineer 4, security 2): from `repo/work/a`, Push sent
+    /// `repo/work/b`'s private definition and its tracked `private/` file. Every space a push sends
+    /// is looked at, at any depth.
+    #[cfg(unix)]
+    #[test]
+    fn push_looks_at_every_space_the_repository_holds_at_any_depth() {
+        if !git_available() {
+            return;
+        }
+        let top = scratch("p60-deep");
+        std::fs::create_dir_all(top.join("work")).unwrap();
+        std::fs::rename(starter("p60-deep-a"), top.join("work/a")).unwrap();
+        std::fs::rename(starter("p60-deep-b"), top.join("work/b")).unwrap();
+        std::fs::write(top.join("work/b/types/people.yaml"), THERAPIST).unwrap();
+        std::fs::create_dir_all(top.join("work/b/private")).unwrap();
+        std::fs::write(top.join("work/b/private/n.yaml"), "terms: []\n").unwrap();
+        sh(&top, &["init", "-q", "-b", "main"]);
+        let bin = scratch("p60-deep-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let o = Origin::around(top.clone(), bin);
+        o.commit("Two spaces, two folders down");
+        let e = git_push(&top.join("work/a"), None).unwrap_err();
+        let t = e.travel.clone().unwrap();
+        assert_eq!(t.keyed.iter().map(|k| (k.space.as_str(), k.name.as_str(), k.here)).collect::<Vec<_>>(), vec![("work/b", "Therapist", false)]);
+        assert_eq!(t.files.iter().map(|f| (f.space.as_str(), f.file.as_str())).collect::<Vec<_>>(), vec![("work/b", "private/n.yaml")]);
+        assert!(e.words.contains("\nIn work/b: Therapist is private"), "{}", e.words);
         assert_eq!(o.remote_paths(), "");
     }
 
