@@ -82,7 +82,7 @@ fn a_word_promoted_from_sams_space_waits_in_the_team_space_for_its_reviewer() {
     assert!(diags(&sam).iter().any(|d| d.starts_with("W147 word qualified lead=Lead overrides the one from space acme-sales")), "{:?}", diags(&sam));
     let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--to", "acme-sales", "--by", "Sam", "--reason", "The team's meaning is too loose"]);
     assert!(ok, "{}", said);
-    assert!(said.starts_with("Queued in acme-sales as p-") && said.contains("(promote from sam): waits for Sales lead there."), "{}", said);
+    assert!(said.starts_with("Queued in acme-sales as p-") && said.contains("(promote from sam): it waits there for a person; suggested reviewer: Sales lead."), "{}", said);
     // nothing was written in either space
     assert_eq!(f.read("acme-sales/glossary.yaml"), SALES_WORDS);
     assert_eq!(f.read("sam/glossary.yaml"), SAM_WORDS);
@@ -96,9 +96,9 @@ fn a_word_promoted_from_sams_space_waits_in_the_team_space_for_its_reviewer() {
     assert_eq!(p["via"], "Sam via CLI");
     assert_eq!(p["reason"], "The team's meaning is too loose");
     assert_eq!(p["promote"]["space"], "sam", "{}", p);
-    assert_eq!(p["promote"]["for"], json!(["Sales lead"]), "{}", p);
+    assert_eq!(p["promote"]["suggested_reviewers"], json!(["Sales lead"]), "{}", p);
     let summary = p["summary"].as_str().unwrap();
-    assert!(summary.starts_with("promote from sam: the word \"qualified lead\", in place of acme-sales's own") && summary.ends_with("(for: Sales lead)"), "{}", summary);
+    assert!(summary.starts_with("promote from sam: the word \"qualified lead\", in place of acme-sales's own") && summary.ends_with("(suggested reviewer: Sales lead)"), "{}", summary);
     assert_eq!(p["file"], "glossary.yaml", "{}", p);
     let content = p["content"].as_str().unwrap();
     assert!(content.contains("score of 60 or more") && content.contains("id: d1") && content.contains("term: deal"), "{}", content);
@@ -109,11 +109,15 @@ fn a_word_promoted_from_sams_space_waits_in_the_team_space_for_its_reviewer() {
     assert_eq!(waiting.len(), 1);
     // the review the person there reads says it is a promote, from where, by whom and for whom
     let d = &waiting[0].detail;
-    assert_eq!(d["headline"].as_str().unwrap_or(""), "Promote from sam: the word \"qualified lead\", in place of acme-sales's own (for: Sales lead)", "{}", d);
+    assert_eq!(d["headline"].as_str().unwrap_or(""), "Promote from sam: the word \"qualified lead\", in place of acme-sales's own (suggested reviewer: Sales lead)", "{}", d);
     assert_eq!(d["context"]["how"], "promoted from the space sam by Sam", "{}", d);
-    assert_eq!(d["context"]["promote"]["for"], json!(["Sales lead"]), "{}", d);
+    assert_eq!(d["context"]["promote"]["suggested_reviewers"], json!(["Sales lead"]), "{}", d);
+    // the person's own words are said as theirs, and the decided fact that comes with the word is in the changes
+    assert_eq!(d["context"]["agent"], "Sam", "{}", d);
+    assert!(d.to_string().contains("d1, by Sam on 2026-12-01: Score 60 or more and a call answered."), "{}", d);
     let accepted = lib.accept(&waiting[0], &Decider::person("Priya")).unwrap();
     assert_eq!(accepted.by, "Priya via library");
+    assert_eq!(accepted.summary, "Accepted: Sam's promote from sam: qualified lead", "{:?}", accepted);
     assert!(f.read("acme-sales/glossary.yaml").contains("score of 60 or more"));
     // Sam's copy is now the same as the team's: W168 says to remove it, and no W147
     let ds = diags(&sam);
@@ -147,7 +151,7 @@ fn a_new_entity_is_promoted_into_a_file_of_its_own() {
     assert!(ok, "{}", said);
     let j: Json = serde_json::from_str(&said).unwrap();
     assert_eq!(j["kind"], "promote");
-    assert_eq!(j["for"], json!(["Sales lead"]));
+    assert_eq!(j["suggested_reviewers"], json!(["Sales lead"]));
     let ps = inbox(&f.at("acme-sales"));
     assert_eq!(ps[0]["file"], "types/call.yaml", "{}", ps[0]);
     assert!(ps[0]["content"].as_str().unwrap().contains("entity: Call"));
@@ -201,7 +205,7 @@ fn an_agents_promote_over_mcp_waits_in_the_team_space() {
     let j: Json = serde_json::from_str(text).unwrap_or_else(|_| panic!("{}", text));
     assert_eq!(j["queued"], true);
     assert_eq!(j["space"], "acme-sales");
-    assert!(j["words"].as_str().unwrap().contains("waits for Sales lead there"), "{}", j);
+    assert!(j["words"].as_str().unwrap().contains("suggested reviewer: Sales lead"), "{}", j);
     let ps = inbox(&f.at("acme-sales"));
     assert_eq!(ps.len(), 1);
     assert!(ps[0]["via"].as_str().unwrap().starts_with("agent via MCP"), "{}", ps[0]);
@@ -246,4 +250,17 @@ fn private_parts_and_private_folders_stay_private() {
     fs::write(f.at("sam/private/glossary.yaml"), "terms:\n  - { term: deal, means: Lead, description: SECRETSAM a priced lead. }\n").unwrap();
     let (ok, said) = run(&sam, &["--include-private", "propose", "promote", "--term", "deal", "--to", "acme-sales"]);
     assert!(!ok && said.contains("is kept in sam's private/ folder, and acme-sales's own deal is in a file it shares (glossary.yaml)"), "{}", said);
+}
+
+/// The 0.4.4 review, security 4: who a promote is suggested to is read from the base before the
+/// change too, so a copy that drops its `area:` still names the area's reviewer.
+#[test]
+fn a_copy_without_its_area_still_names_the_reviewer_it_replaces() {
+    let f = team();
+    fs::create_dir_all(f.at("sam/types")).unwrap();
+    fs::write(f.at("sam/types/lead.yaml"), "entity: Lead\ndescription: Someone who answered a call.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n  score: { type: number, description: How likely they buy. }\n").unwrap();
+    let (ok, said) = run(&f.at("sam"), &["--json", "propose", "promote", "--entity", "Lead", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    let j: Json = serde_json::from_str(&said).unwrap();
+    assert_eq!(j["suggested_reviewers"], json!(["Sales lead"]), "{}", j);
 }

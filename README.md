@@ -2059,11 +2059,11 @@ warn  W153: preview `extend@1` is on: it may change or be withdrawn before Loref
 
 ```
 $ lorefile propose promote --dir sam --term "qualified lead" --to acme-sales
-Queued in acme-sales as p-20261207-151000-1 (promote from sam): waits for Sales lead there.
+Queued in acme-sales as p-20261207-151000-1 (promote from sam): it waits there for a person; suggested reviewer: Sales lead.
 ```
 
 - `--entity`, `--term`, `--metric`, `--action`, `--guardrail` or `--function` names it; `--decision <id>` promotes one decided fact as an `add_decision` on the base's own definition of that name. `--to` is a space beside this one that this space uses, found as `uses: {space}` finds it. An agent sends `propose_patch` with `{ op: promote, kind, name, to }`, and the page has a **Promote to …** button on each of this space's definitions; both find the space among the ones the server holds.
-- The proposal carries the definition as this space writes it, its decided facts too, and replaces the base's own older definition in place (a diff on its card) or adds a new one. Its card says "promote from sam" and "for:" the reviewer of the area it sits in there (`reviewer:` on the area, or its area's for a sub-area). Anyone signed in there may accept it, as for every proposal.
+- The proposal carries the definition as this space writes it, its decided facts too, and replaces the base's own older definition in place (a diff on its card) or adds a new one. Its card says "promote from sam" and the suggested reviewer: the reviewer of the area it sits in there (`reviewer:` on the area, or its area's for a sub-area), read before the change and after it. Its review names whoever made it ("Sam says: …") and lists each decided fact it brings. It is a suggestion: anyone signed in there may accept it, as for every proposal, until approvals bind a reviewer (#76).
 - Refused: into a pack (its definitions are the release's), into a space this one doesn't build on, under a `prefix:`, a definition that comes from a base, and a private definition unless asked with `include_private` (`--include-private`); then it lands private.
 - After it is accepted, this space's copy is the same as the base's: W168 says "word qualified lead is the same as space acme-sales's; remove this copy", and the page's **Remove my copy** takes it out through the save gate, so the base's is read here again. It is a change in this space, with its own history, so it is a second step.
 

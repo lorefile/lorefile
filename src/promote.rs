@@ -65,9 +65,10 @@ pub struct Origin {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
-    /// The reviewers of the target area (`areas::stewards`), shown as "for: …". Anyone signed in to
-    /// the target may still accept it, as for every proposal (decision 3).
-    #[serde(default, rename = "for", skip_serializing_if = "Vec::is_empty")]
+    /// The reviewers of the areas the definition sits in there (`areas::stewards`), before the change
+    /// and after it, shown as "suggested reviewer: …". Anyone signed in to the target may still
+    /// accept it, as for every proposal, until approvals bind a reviewer (#76).
+    #[serde(default, rename = "suggested_reviewers", skip_serializing_if = "Vec::is_empty")]
     pub for_: Vec<String>,
     /// Where a private definition lands, in words, when it is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,13 +178,14 @@ pub fn reviewers(ont: &Ontology, kind: &str, name: &str) -> Vec<String> {
     out
 }
 
-/// "Sales lead", "Sales lead and Data team", or "anyone signed in to acme-sales" when no area there
-/// names a reviewer.
+/// "suggested reviewer: Sales lead", "suggested reviewers: Sales lead and Data team", or "no
+/// suggested reviewer (anyone signed in to acme-sales may accept)" when no area there names one.
+/// Suggested, not bound: anyone signed in may accept until approvals say otherwise (#76).
 pub fn for_words(names: &[String], target: &str) -> String {
     match names {
-        [] => format!("anyone signed in to {}", target),
-        [one] => one.clone(),
-        many => format!("{} and {}", many[..many.len() - 1].join(", "), many[many.len() - 1]),
+        [] => format!("no suggested reviewer (anyone signed in to {} may accept)", target),
+        [one] => format!("suggested reviewer: {}", one),
+        many => format!("suggested reviewers: {} and {}", many[..many.len() - 1].join(", "), many[many.len() - 1]),
     }
 }
 
@@ -299,11 +301,17 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
             }
         }
     };
-    // who it waits for, read from the target as it would be with it
+    // who it is suggested to, read from the target before the change and as it would be with it, so a
+    // copy that drops its `area:` can't steer it (the 0.4.4 review, security 4)
     let ov: crate::loader::Overrides = [(plan_file.clone(), Some(text.clone()))].into_iter().collect();
     let after = edit::compile_many(to.dir, &ov).map_err(|e| format!("{} does not load with it: {:#}", to.id, e))?;
-    let for_ = reviewers(&after, kind, &name);
-    let summary = format!("{} (for: {})", summary, for_words(&for_, to.id));
+    let mut for_ = reviewers(&target, kind, &name);
+    for r in reviewers(&after, kind, &name) {
+        if !for_.contains(&r) {
+            for_.push(r);
+        }
+    }
+    let summary = format!("{} ({})", summary, for_words(&for_, to.id));
     let plan = crate::patch::BatchPlan { files: vec![(plan_file.clone(), text)], summaries: vec![summary.clone()], kinds: vec![(kind.to_string(), name.clone())], op_files: vec![plan_file] };
     // one promote at a time into a space, as one Accept at a time
     let _lock = edit::SpaceLock::take(to.dir, edit::DECIDE_LOCK)?;
@@ -346,9 +354,9 @@ pub fn answer(p: &Proposal, target: &str) -> Json {
         "proposal": p.id,
         "kind": "promote",
         "from": from.space,
-        "for": from.for_,
+        "suggested_reviewers": from.for_,
         "summary": p.summary,
-        "words": format!("Queued in {} as {} (promote from {}): waits for {} there.{}", target, p.id, from.space, for_words(&from.for_, target), from.lands.as_ref().map(|l| format!(" {}", l)).unwrap_or_default()),
+        "words": format!("Queued in {} as {} (promote from {}): it waits there for a person; {}.{}", target, p.id, from.space, for_words(&from.for_, target), from.lands.as_ref().map(|l| format!(" {}", l)).unwrap_or_default()),
     })
 }
 
@@ -467,9 +475,9 @@ mod tests {
 
     #[test]
     fn who_a_promote_waits_for_in_words() {
-        assert_eq!(for_words(&[], "acme-sales"), "anyone signed in to acme-sales");
-        assert_eq!(for_words(&["Sales lead".into()], "x"), "Sales lead");
-        assert_eq!(for_words(&["A".into(), "B".into(), "C".into()], "x"), "A, B and C");
+        assert_eq!(for_words(&[], "acme-sales"), "no suggested reviewer (anyone signed in to acme-sales may accept)");
+        assert_eq!(for_words(&["Sales lead".into()], "x"), "suggested reviewer: Sales lead");
+        assert_eq!(for_words(&["A".into(), "B".into(), "C".into()], "x"), "suggested reviewers: A, B and C");
         assert_eq!(kind_word("word").map(|k| k.0), Some("term"));
         assert_eq!(kind_word("rule").map(|k| k.0), Some("guardrail"));
         assert!(kind_word("source").is_none());
