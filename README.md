@@ -2439,4 +2439,6 @@ The three read-out guards (`read_performance`, `compare_conversions`, `attribute
 
 Apache-2.0, see [LICENSE](LICENSE). Use it, change it, host it, sell what you build on it; keep the notice ([NOTICE](NOTICE)). Why Apache-2.0 and not MIT, AGPL or a source-available licence is in [PRODUCTION.md](PRODUCTION.md#6-licence).
 
+The release archives carry `THIRD-PARTY-LICENSES.txt`: the licence of every crate compiled in, DuckDB's (MIT) in the full build, and for the built-in git in the full build libgit2's (the GNU GPL version 2 with a linking exception that allows linking it into any program, this one included) and, on macOS and Linux, OpenSSL's (Apache-2.0).
+
 Built by the team at [Stella](https://stellaheystella.com).

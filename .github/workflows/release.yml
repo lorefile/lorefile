@@ -159,22 +159,36 @@ jobs:
               "IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN",
               "CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
               "",
+              "The full build also contains libgit2 (the built-in git), compiled from source by",
+              "the libgit2-sys crate, under the GNU GPL version 2 with a linking exception that",
+              "allows linking it into any program; its COPYING, under libgit2-sys below, also",
+              "covers the code libgit2 bundles. https://github.com/libgit2/libgit2",
+              "On macOS and Linux it contains OpenSSL too, compiled from source by the",
+              "openssl-src crate, under the Apache License 2.0; its LICENSE.txt is under",
+              "openssl-src below. https://www.openssl.org",
+              "",
           ]
+          # Crates that compile C code in, with that code's licence one folder down: copied too.
+          bundled = {"libgit2-sys": ["libgit2/COPYING"], "openssl-src": ["openssl/LICENSE.txt"]}
           seen = {}
           for p in crates:
               out += ["=" * 78, f"{p['name']} {p['version']}: {p.get('license') or 'licence not declared, see its files'}"]
               if p.get("repository"):
                   out.append(p["repository"])
               folder = pathlib.Path(p["manifest_path"]).parent
-              for f in sorted(folder.iterdir()):
-                  if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
-                      text = f.read_text(errors="replace").strip()
-                      key = hashlib.sha256(text.encode()).hexdigest()
-                      if key in seen:
-                          out += ["", f"{f.name}: the same text as {seen[key]}."]
-                      else:
-                          seen[key] = f"{f.name} of {p['name']} {p['version']}"
-                          out += ["", f"--- {f.name}", text]
+              files = [f for f in sorted(folder.iterdir()) if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE"))]
+              for rel in bundled.get(p["name"], []):
+                  if not (folder / rel).is_file():
+                      sys.exit(f"{p['name']} {p['version']} has no {rel}: the archives would lack its bundled code's licence")
+                  files.append(folder / rel)
+              for f in files:
+                  text = f.read_text(errors="replace").strip()
+                  key = hashlib.sha256(text.encode()).hexdigest()
+                  if key in seen:
+                      out += ["", f"{f.name}: the same text as {seen[key]}."]
+                  else:
+                      seen[key] = f"{f.name} of {p['name']} {p['version']}"
+                      out += ["", f"--- {f.name}", text]
               out.append("")
           pathlib.Path("THIRD-PARTY-LICENSES.txt").write_text("\n".join(out) + "\n")
           print(f"{len(crates)} crates listed")

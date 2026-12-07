@@ -19,6 +19,7 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 ### Added
 
 - The `git-builtin` feature (in `default`): libgit2 1.9 through the `git2` crate, https through the system's TLS on macOS and Windows and OpenSSL on Linux, no ssh. It starts no process. OpenSSL is compiled in on macOS and Linux, so the binary needs no library the computer lacks; the release workflow checks each binary links only the system's own libraries.
+- The release archives' `THIRD-PARTY-LICENSES.txt` carries libgit2's licence (the GNU GPL version 2 with a linking exception) and OpenSSL's (Apache-2.0); `NOTICE` names both.
 - \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, `PushOptions` and `PullOptions` (feature `git-builtin`): Share's buttons from an app, with a token for one call that is held in memory, written nowhere and never printed.
 - `lorefile push` and `lorefile pull`, with `--token-stdin` (the first line of stdin is the token, for that call only).
 - The Share card asks for a token for one press when the address is https and there is no git program; it says "History on (built in; no git program needed)".
