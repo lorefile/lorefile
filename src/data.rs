@@ -985,7 +985,7 @@ impl<'a> DataLayer<'a> {
         }
         let mut origins: Vec<String> = vec![t.file.clone(); base.len() + bound.len()];
         base.extend(bound);
-        let taken: std::collections::HashSet<String> = base.iter().filter_map(|r| key_of(r)).collect();
+        let taken: std::collections::HashSet<String> = base.iter().filter_map(&key_of).collect();
         let mut clashes = Vec::new();
         for (r, f) in added {
             match key_of(&r) {
