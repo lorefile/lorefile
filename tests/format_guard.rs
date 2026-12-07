@@ -532,11 +532,7 @@ fn answer_fields_lost(now: &str) -> Vec<String> {
 /// `query` tools, and the SQL `where_is` offers for sample rows read here.
 fn with_duckdb_only(line: &str) -> bool {
     let mut words = line.split_whitespace();
-    match (words.next(), words.next()) {
-        (Some("tables" | "query"), _) => true,
-        (Some("where_is"), Some("sample.recipe.sql")) => true,
-        _ => false,
-    }
+    matches!((words.next(), words.next()), (Some("tables" | "query"), _) | (Some("where_is"), Some("sample.recipe.sql")))
 }
 
 #[test]
