@@ -414,7 +414,8 @@ fn a_learned_note_on_an_indented_list_adds_its_line_and_moves_no_other() {
         "run_name": "posting run", "run_at": "2026-11-28",
         "steps": [{ "n": 22, "action": "observe", "result": "New posts start in Drafts" }],
         "claims": [{ "op": "add_site_note", "connection": "social", "note": "New posts start in Drafts.", "evidence_step": 22 }],
-        "answers": { "by": "Sam", "confirmed": [] }
+        // a site note changes what agents may do, so the user said yes to it in the chat
+        "answers": { "by": "Sam", "confirmed": [1] }
     });
     let j = json_of(&a.tool("learn_run", call));
     let id = j["queued"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string();
