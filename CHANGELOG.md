@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A changed file keeps its YAML indentation (#63).** When a proposal changed a file, Lorefile wrote its lists in the YAML library's style, flush left under their key, whatever the file did before. A `learn_run` that added one site note turned `sources/social.yaml`'s indented `notes:` list flush left, and recording a decision put a flush `decided:` inside a file indented by two, so the diff showed lines nobody changed. Now every writer reads the file's own style first: its indent (two spaces, four, …), whether its lists sit in under their key or flush with it, its line ends (CRLF stays CRLF) and whether it ends in a newline. Accepting "add a note" shows one added line. A file that mixes styles comes out in the style of its first list under a top-level key. A file with no list yet, and a new file, get lists two spaces in under their key, as every shipped file writes them. A whole file written again still drops its comments, as before. Lorefile finds the style in each file: there is no setting, and the file format is still 5.
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.
