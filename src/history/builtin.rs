@@ -45,14 +45,25 @@ fn from_top(work: &Path, here: &Path, path: &str) -> Option<String> {
     full.strip_prefix(work).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
 }
 
-/// A path made whole when it exists (or its folder does), else as given.
+/// A path made whole as far as it exists: a removed file (or a removed folder of files) keeps
+/// the part that is gone as written, after its nearest folder that is still there.
 fn canon_or(p: &Path) -> PathBuf {
-    if let Ok(c) = p.canonicalize() {
-        return c;
-    }
-    match (p.parent().and_then(|d| d.canonicalize().ok()), p.file_name()) {
-        (Some(d), Some(n)) => d.join(n),
-        _ => p.to_path_buf(),
+    let mut gone: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = p.to_path_buf();
+    loop {
+        if let Ok(mut c) = at.canonicalize() {
+            for g in gone.iter().rev() {
+                c.push(g);
+            }
+            return c;
+        }
+        match (at.file_name().map(|f| f.to_os_string()), at.parent()) {
+            (Some(f), Some(up)) => {
+                gone.push(f);
+                at = up.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
     }
 }
 
