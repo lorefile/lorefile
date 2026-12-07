@@ -755,6 +755,10 @@ fn the_library_and_the_page_accept_alike() {
 /// same merge of `imports/<id>` on `main`.
 #[test]
 fn the_library_and_the_page_accept_a_notes_import_alike() {
+    // it sets its histories up, and compares their logs, with the git program
+    if !git_here() {
+        return;
+    }
     let (a, page_dir) = newsletter("import-alike-page");
     let (_b, lib_dir) = newsletter("import-alike-lib");
     for dir in [&page_dir, &lib_dir] {
