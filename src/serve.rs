@@ -927,7 +927,9 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
                     extra["summary"] = json!(summary);
                     let empty = f.people.is_empty() && f.not_same.is_empty();
                     let exists = st.dir.join(crate::people::FILE).is_file();
-                    let text = if empty { None } else { Some(crate::people::render(&f)) };
+                    // written in the style of the people.yaml it replaces (#63)
+                    let was = std::fs::read_to_string(st.dir.join(crate::people::FILE)).unwrap_or_default();
+                    let text = if empty { None } else { Some(crate::people::render_over(&was, &f)) };
                     if empty && !exists {
                         Outcome { file: crate::people::FILE.into(), ok: true, ..Default::default() }
                     } else {

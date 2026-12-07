@@ -520,7 +520,7 @@ fn format_text_lf(text: &str, n: u32) -> String {
             return t;
         }
     }
-    serde_yaml::to_string(&Yaml::Mapping(want)).unwrap_or_else(|_| text.to_string())
+    crate::patch::write_yaml(text, &Yaml::Mapping(want)).unwrap_or_else(|_| text.to_string())
 }
 
 /// W157's sentence when the space on disk (with `base`, a draft's files, laid over it) says an
@@ -1937,7 +1937,8 @@ fn constraint_items(content: &str) -> Result<Vec<String>, String> {
         if seq.is_empty() {
             return Err("the `constraints:` list is empty".into());
         }
-        return seq.iter().map(|i| serde_yaml::to_string(i).map_err(|e| e.to_string())).collect();
+        // each item in the house style, so a list inside one sits in under its key (#63)
+        return seq.iter().map(|i| crate::patch::write_yaml("", i)).collect();
     }
     expect_key(&v, &["id"], "rule")?;
     for k in ["applies_to", "rule"] {
@@ -1983,7 +1984,7 @@ fn append_constraints(existing: &str, items: &[String]) -> Result<String, String
         }
         _ => {
             // flow style or empty list: rewrite the whole list
-            let mut all: Vec<String> = seq.iter().map(|i| serde_yaml::to_string(i).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+            let mut all: Vec<String> = seq.iter().map(|i| crate::patch::write_yaml("", i)).collect::<Result<_, _>>()?;
             all.extend(items.iter().cloned());
             wrap_constraints(&all)
         }
@@ -3168,12 +3169,12 @@ pub(crate) fn merge3(ours: &str, base: &str, theirs: &str) -> Option<String> {
 /// the earlier change also "changed". Key by key, `ours` keeps what it changed
 /// and takes what `theirs` changed; a key both changed differently, or lists
 /// that grew or shrank on both sides, is a clash (`None`). The result is
-/// written in the compiler's own YAML style, comments dropped.
+/// written in `ours`'s indent and list style (#63), comments dropped.
 pub(crate) fn merge_yaml(ours: &str, base: &str, theirs: &str) -> Option<String> {
     let o: Yaml = serde_yaml::from_str(ours).ok()?;
     let b: Yaml = serde_yaml::from_str(base).ok()?;
     let t: Yaml = serde_yaml::from_str(theirs).ok()?;
-    serde_yaml::to_string(&merge_value(&o, &b, &t)?).ok()
+    crate::patch::write_yaml(ours, &merge_value(&o, &b, &t)?).ok()
 }
 
 fn merge_value(o: &Yaml, b: &Yaml, t: &Yaml) -> Option<Yaml> {

@@ -129,15 +129,16 @@ pub fn plan_many_over(ont: &Ontology, start: &[(String, String)], ops: &[Json]) 
 }
 
 /// Append one item to the top-level list `list_key` of `rel` as text, matching
-/// the indentation the file already uses so comments and order survive. A
-/// missing file is created with just that list.
+/// the indentation the file already uses so comments and order survive: the item's dash where the
+/// list's items have theirs, and lists inside the item where the file puts lists (#63). A
+/// missing file is created with just that list, in the house style.
 fn append_list_item(ws: &Workspace, rel: &str, list_key: &str, item: Yaml) -> Result<(String, String), String> {
     let rel = edit::safe_rel_path(rel)?;
     edit::resolve_in_root(&ws.ont.root, &rel)?;
-    let rendered = serde_yaml::to_string(&Yaml::Sequence(vec![item])).map_err(|e| e.to_string())?;
     if !ws.exists(&rel) {
-        let body: String = rendered.lines().map(|l| format!("  {}\n", l)).collect();
-        return Ok((rel, format!("{}:\n{}", list_key, body)));
+        let mut m = Mapping::new();
+        m.insert(key(list_key), Yaml::Sequence(vec![item]));
+        return Ok((rel, write_yaml("", &Yaml::Mapping(m))?));
     }
     let existing = ws.read(&rel)?;
     let doc: Yaml = serde_yaml::from_str(&existing).map_err(|e| format!("{} does not parse: {}", rel, e))?;
@@ -145,6 +146,7 @@ fn append_list_item(ws: &Workspace, rel: &str, list_key: &str, item: Yaml) -> Re
     if !has_list {
         return Err(format!("{} has no top-level `{}:` list to add to", rel, list_key));
     }
+    let style = YamlStyle::of(&existing);
     // `terms: []` (a blank space) or `terms: [a, b]`: turn the flow list into a block list first
     let flow_line = existing.lines().enumerate().find(|(_, l)| l.starts_with(&format!("{}:", list_key)) && l.trim_end().ends_with(']')).map(|(i, l)| (i, l.to_string()));
     let (existing, indent) = match flow_line {
@@ -155,21 +157,263 @@ fn append_list_item(ws: &Workspace, rel: &str, list_key: &str, item: Yaml) -> Re
             }
             let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
             lines[i] = format!("{}:", list_key);
-            (lines.join("\n") + "\n", 2)
+            (lines.join("\n") + "\n", style.dash)
         }
         None => {
-            let indent = existing.lines().find(|l| l.trim_start().starts_with("- ") && l.contains(':')).map(|l| l.len() - l.trim_start().len()).unwrap_or(2);
+            // the column of the list's own first item; the file's list style when it has none yet
+            let head = format!("{}:", list_key);
+            let indent = existing
+                .lines()
+                .skip_while(|l| !l.starts_with(&head))
+                .skip(1)
+                .find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                .filter(|l| l.trim_start().starts_with("- ") || l.trim() == "-")
+                .map(|l| l.len() - l.trim_start().len())
+                .unwrap_or(style.dash);
             (existing, indent)
         }
     };
-    let pad = " ".repeat(indent);
-    let body: String = rendered.lines().map(|l| format!("{}{}\n", pad, l)).collect();
+    let lines = style.lines(&Yaml::Sequence(vec![item]), indent).ok_or("the item has a key this writer cannot place")?;
     let mut out = existing;
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    out.push_str(&body);
+    for l in lines {
+        out.push_str(&l);
+        out.push('\n');
+    }
     Ok((rel, out))
+}
+
+// ---------------------------------------------------------------------------
+// A file written again in its own style (#63)
+// ---------------------------------------------------------------------------
+
+/// How a YAML file is laid out, read from its text (#63): how far a nested mapping sits in from its
+/// key (`unit`), how far a block list sits in from its key (`dash`, 0 when it is flush with it), the
+/// line end, and whether the text ends in one. Lorefile writes a file again in the style it found,
+/// so accepting "add a note" changes one line, not the whole list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct YamlStyle {
+    pub unit: usize,
+    pub dash: usize,
+    pub crlf: bool,
+    pub final_newline: bool,
+}
+
+impl YamlStyle {
+    /// The house style, as the shipped files and `sheets::to_yaml` write: two spaces, lists in under their key.
+    pub(crate) const HOUSE: YamlStyle = YamlStyle { unit: 2, dash: 2, crlf: false, final_newline: true };
+
+    /// The style of `text`. The first block list under a top-level key decides how lists sit (a
+    /// file that mixes styles comes out in that one); without one, the first nested list; without
+    /// any list, lists sit in by the indent unit. The unit is the first nested mapping's step (two
+    /// when there is none). Lines inside a value (a block scalar, a string over several lines) are
+    /// never read as structure.
+    pub(crate) fn of(text: &str) -> YamlStyle {
+        if text.is_empty() {
+            return YamlStyle::HOUSE;
+        }
+        let crlf = text.find('\n').is_some_and(|i| text[..i].ends_with('\r'));
+        let final_newline = text.ends_with('\n');
+        let (mut unit, mut top, mut nested) = (None, None, None);
+        // lines indented past this column belong to the value of the line that set it
+        let mut inside: Option<usize> = None;
+        // the column of a key whose value starts on the next line
+        let mut open: Option<usize> = None;
+        for l in text.lines() {
+            let t = l.trim_start_matches(' ');
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            let ind = l.len() - t.len();
+            match inside {
+                Some(c) if ind > c => continue,
+                _ => inside = None,
+            }
+            let dash = t.starts_with("- ") || t == "-";
+            if let Some(k) = open.take() {
+                if dash && ind >= k && k == 0 {
+                    top = top.or(Some(ind));
+                } else if dash && ind >= k {
+                    nested = nested.or(Some(ind - k));
+                } else if !dash && ind > k {
+                    unit = unit.or(Some(ind - k));
+                }
+            }
+            // the node this line holds: past its `- ` heads
+            let (mut col, mut rest) = (ind, t);
+            while let Some(r) = rest.strip_prefix("- ") {
+                let r2 = r.trim_start_matches(' ');
+                col += rest.len() - r2.len();
+                rest = r2;
+            }
+            if rest.is_empty() || rest == "-" {
+                continue; // an item whose node starts on the next line
+            }
+            match value_after_key(rest) {
+                Some(v) if v.is_empty() || v.starts_with('#') => open = Some(col),
+                Some(_) => inside = Some(col),
+                // a list item that is a value (`- text`): its own further lines sit past its dash
+                None => inside = Some(if col > ind { col - 1 } else { col }),
+            }
+        }
+        let unit = unit.or(top.or(nested).filter(|d| *d > 0)).unwrap_or(2);
+        YamlStyle { unit, dash: top.or(nested).unwrap_or(unit), crlf, final_newline }
+    }
+
+    /// `value`'s lines (no line ends) written at column `col` in this style: mappings step in by
+    /// `unit`, block lists by `dash` from their key, an item's mapping two past its dash. Every
+    /// scalar, and every key, is written by serde exactly as it writes them in a whole file (its
+    /// quoting, its block scalars), and a scalar's lines move together. `None` for a key serde
+    /// writes as a complex key (`? …`), which this layout does not take.
+    pub(crate) fn lines(&self, value: &Yaml, col: usize) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        match value {
+            Yaml::Mapping(m) if !m.is_empty() => self.map_lines(m, col, &mut out)?,
+            Yaml::Sequence(s) if !s.is_empty() => self.seq_lines(s, col, &mut out)?,
+            other => out.extend(self.scalar_lines(&serde_yaml::to_string(other).ok()?, col)),
+        }
+        Some(out)
+    }
+
+    /// One mapping written as an item of a block list whose dash is at column `dash`.
+    pub(crate) fn item_lines(&self, item: &Mapping, dash: usize) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        self.seq_lines(&[Yaml::Mapping(item.clone())], dash, &mut out)?;
+        Some(out)
+    }
+
+    fn map_lines(&self, m: &Mapping, col: usize, out: &mut Vec<String>) -> Option<()> {
+        for (k, v) in m {
+            match v {
+                Yaml::Mapping(c) if !c.is_empty() => {
+                    out.push(format!("{}{}:", " ".repeat(col), key_text(k)?));
+                    self.map_lines(c, col + self.unit, out)?;
+                }
+                Yaml::Sequence(s) if !s.is_empty() => {
+                    out.push(format!("{}{}:", " ".repeat(col), key_text(k)?));
+                    self.seq_lines(s, col + self.dash, out)?;
+                }
+                _ => {
+                    let mut one = Mapping::new();
+                    one.insert(k.clone(), v.clone());
+                    let text = serde_yaml::to_string(&Yaml::Mapping(one)).ok()?;
+                    if text.starts_with('?') {
+                        return None;
+                    }
+                    out.extend(self.scalar_lines(&text, col));
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn seq_lines(&self, s: &[Yaml], col: usize, out: &mut Vec<String>) -> Option<()> {
+        for item in s {
+            let at = out.len();
+            match item {
+                Yaml::Mapping(m) if !m.is_empty() => self.map_lines(m, col + 2, out)?,
+                Yaml::Sequence(x) if !x.is_empty() => self.seq_lines(x, col + 2, out)?,
+                _ => {
+                    out.extend(self.scalar_lines(&serde_yaml::to_string(&Yaml::Sequence(vec![item.clone()])).ok()?, col));
+                    continue;
+                }
+            }
+            // the first line of the item's own block takes the dash: `- key: value`
+            let first = &out[at];
+            out[at] = format!("{}- {}", " ".repeat(col), &first[col + 2..]);
+        }
+        Some(())
+    }
+
+    /// serde's text for one entry (`key: value`, `- value`) or one scalar, moved to column `col`:
+    /// its further lines (a block scalar's) move with it, never split. A block scalar without an
+    /// indentation digit steps in by the unit, as the file writes one; with a digit it keeps
+    /// serde's step, which the digit counts.
+    fn scalar_lines(&self, text: &str, col: usize) -> Vec<String> {
+        let mut ls = text.lines();
+        let first = ls.next().unwrap_or("");
+        let head = first.trim_end().trim_end_matches(['-', '+']);
+        let extra = if head.ends_with('|') || head.ends_with('>') { self.unit.saturating_sub(2) } else { 0 };
+        let mut out = vec![format!("{}{}", " ".repeat(col), first)];
+        out.extend(ls.map(|l| if l.is_empty() { String::new() } else { format!("{}{}", " ".repeat(col + extra), l) }));
+        out
+    }
+
+    /// Lines joined with this style's line end, and the final one when the file had it.
+    pub(crate) fn join(&self, lines: &[String]) -> String {
+        let nl = if self.crlf { "\r\n" } else { "\n" };
+        let mut out = lines.join(nl);
+        if self.final_newline && !lines.is_empty() {
+            out.push_str(nl);
+        }
+        out
+    }
+}
+
+/// A mapping key as serde writes it before its `:`; `None` for a complex key.
+fn key_text(k: &Yaml) -> Option<String> {
+    let mut one = Mapping::new();
+    one.insert(k.clone(), Yaml::Null);
+    let text = serde_yaml::to_string(&Yaml::Mapping(one)).ok()?;
+    let line = text.strip_suffix('\n').unwrap_or(&text);
+    let k = line.strip_suffix(": null")?;
+    (!k.contains('\n') && !k.starts_with('?')).then(|| k.to_string())
+}
+
+/// What follows the key on a line that starts with one (`key: value`, `"a key": value`, `key:`),
+/// trimmed; `None` when the line is not a key (a list value, a flow collection, a scalar's text).
+fn value_after_key(rest: &str) -> Option<&str> {
+    let after = match rest.chars().next()? {
+        q @ ('"' | '\'') => {
+            let body = &rest[1..];
+            let mut end = None;
+            let mut chars = body.char_indices().peekable();
+            while let Some((i, c)) = chars.next() {
+                if q == '"' && c == '\\' {
+                    chars.next();
+                } else if c == q {
+                    if q == '\'' && chars.peek().map(|(_, n)| *n) == Some('\'') {
+                        chars.next();
+                    } else {
+                        end = Some(i);
+                        break;
+                    }
+                }
+            }
+            &body[end? + 1..]
+        }
+        '[' | '{' | '|' | '>' | '&' | '*' | '!' | '?' | '%' | '@' | '`' => return None,
+        _ => {
+            let i = rest.find(": ").or_else(|| rest.strip_suffix(':').map(str::len))?;
+            if rest[..i].contains(" #") {
+                return None;
+            }
+            &rest[i..]
+        }
+    };
+    let v = after.strip_prefix(':')?;
+    (v.is_empty() || v.starts_with(' ')).then(|| v.trim())
+}
+
+/// The full text of a YAML file holding `value`, written in the style `before` uses (#63): the
+/// one writer for every whole-file rewrite (a patch's fallback, a migration, the manifest, Undo's
+/// merge, people.yaml). `before` is the file's text as it is, or "" for a new file, which gets the
+/// house style. Comments are dropped (that is still a whole-file write; `review::comments_lost`
+/// counts them). The text always reads back as `value`: if the styled text ever would not, serde's
+/// own layout is written instead.
+pub(crate) fn write_yaml(before: &str, value: &Yaml) -> Result<String, String> {
+    let st = YamlStyle::of(before);
+    let styled = st.lines(value, 0).map(|ls| st.join(&ls));
+    let back = |t: &str| serde_yaml::from_str::<Yaml>(t).ok();
+    match styled {
+        Some(t) if back(&t).as_ref() == Some(value) => Ok(t),
+        _ => {
+            let plain = serde_yaml::to_string(value).map_err(|e| e.to_string())?;
+            Ok(edit::keep_line_ends(Some(before).filter(|b| !b.is_empty()), &plain))
+        }
+    }
 }
 
 /// A metric source from the flat fields of a request: connection + table or tool, params, filter, measure.
@@ -615,17 +859,18 @@ pub(crate) fn edit_item(text: &str, file: &str, list: &str, id_key: &str, id: &s
             return Ok(spliced);
         }
     }
-    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+    write_yaml(text, &doc)
 }
 
-/// `text` with one item's lines replaced by `item` written as block YAML at the item's indent.
-/// Comment and blank lines at the end of the item's lines (which belong to what follows), and a
+/// `text` with one item's lines replaced by `item` written as block YAML at the item's indent, in
+/// the file's own style (#63: its lists, nested ones too, sit where the file puts lists). Comment
+/// and blank lines at the end of the item's lines (which belong to what follows), and a
 /// single-item file's leading comments, are kept. A flow item on one line (`- { id: X, … }`) is
 /// replaced whole.
 fn splice_item(text: &str, list: &str, id_key: &str, id: &str, item: &Mapping) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let (first, end, key_ind) = item_block(text, list, id_key, id).or_else(|| flow_item_line(text, list, id_key, id))?;
-    let body = serde_yaml::to_string(&Yaml::Mapping(item.clone())).ok()?;
+    let style = YamlStyle::of(text);
     let mut out: Vec<String> = lines[..first].iter().map(|l| l.to_string()).collect();
     let mut last = end;
     while last > first + 1 && (lines[last - 1].trim().is_empty() || lines[last - 1].trim_start().starts_with('#')) {
@@ -634,18 +879,9 @@ fn splice_item(text: &str, list: &str, id_key: &str, id: &str, item: &Mapping) -
     if key_ind == 0 {
         // a single-item file: its leading comments stay
         out.extend(lines.iter().take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('#')).map(|l| l.to_string()));
-        out.extend(body.lines().map(|l| l.to_string()));
+        out.extend(style.lines(&Yaml::Mapping(item.clone()), 0)?);
     } else {
-        let dash = key_ind.saturating_sub(2);
-        for (i, l) in body.lines().enumerate() {
-            if i == 0 {
-                out.push(format!("{}- {}", " ".repeat(dash), l));
-            } else if l.is_empty() {
-                out.push(String::new());
-            } else {
-                out.push(format!("{}{}", " ".repeat(key_ind), l));
-            }
-        }
+        out.extend(style.item_lines(item, key_ind.saturating_sub(2))?);
     }
     out.extend(lines[last..].iter().map(|l| l.to_string()));
     let mut s = out.join("\n");
@@ -1000,7 +1236,7 @@ fn set_source_line(text: &str, connection: &str, fld: &str, value: &str) -> Resu
     } else {
         insert_after(m, "description", fld, Yaml::String(value.to_string()));
     }
-    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+    write_yaml(text, &doc)
 }
 
 /// Who approves an action, as `set_approval` writes it: one line of words, at most 200 characters,
@@ -1116,7 +1352,7 @@ fn set_owner_mapping(text: &str, list: &str, id_key: &str, id: &str, owner: &str
     } else {
         insert_after(m, "description", "owner", Yaml::String(owner.to_string()));
     }
-    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+    write_yaml(text, &doc)
 }
 
 // ---------------------------------------------------------------------------
@@ -1764,10 +2000,11 @@ fn record_lines(text: &str, file: &str, list: &str, id_key: &str, id: &str, ds: 
         let list_yaml: Vec<Yaml> = ds.iter().map(|d| serde_yaml::to_value(d).ok()).collect::<Option<Vec<_>>>()?;
         let mut m = Mapping::new();
         m.insert(key_of("decided"), Yaml::Sequence(list_yaml));
-        let block = serde_yaml::to_string(&Yaml::Mapping(m)).ok()?;
+        // in the file's style: the list under `decided:` sits where the file puts lists (#63)
+        let block = YamlStyle::of(text).lines(&Yaml::Mapping(m), key)?;
         let last = (first..end).rev().find(|i| !lines[*i].trim().is_empty() && !lines[*i].trim_start().starts_with('#')).unwrap_or(first);
-        for (n, l) in block.lines().enumerate() {
-            lines.insert(last + 1 + n, format!("{}{}", " ".repeat(key), l));
+        for (n, l) in block.into_iter().enumerate() {
+            lines.insert(last + 1 + n, l);
         }
         let mut out = lines.join("\n");
         if text.ends_with('\n') || !out.ends_with('\n') {
@@ -2271,7 +2508,9 @@ fn with_top_key(text: &str, k: &str, value: Option<&Yaml>) -> String {
     if let Some(v) = value {
         let mut m = Mapping::new();
         m.insert(key(k), v.clone());
-        let block: Vec<String> = serde_yaml::to_string(&Yaml::Mapping(m)).unwrap_or_default().lines().map(str::to_string).collect();
+        // in the file's style (#63); serde's own layout for a key that style can't write
+        let one = Yaml::Mapping(m);
+        let block: Vec<String> = YamlStyle::of(text).lines(&one, 0).or_else(|| serde_yaml::to_string(&one).ok().map(|t| t.lines().map(str::to_string).collect())).unwrap_or_default();
         let i = at.unwrap_or(lines.len());
         for (n, l) in block.into_iter().enumerate() {
             lines.insert(i + n, l);
@@ -2393,7 +2632,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             } else {
                 root.insert(key("description"), Yaml::String(text));
             }
-            let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+            let out = write_yaml(&src, &doc)?;
             Ok(Patch { file: rel.file.clone(), text: out, kind: "relationship".into(), name: format!("{}.{}", from, name), summary: format!("described the link {} {}", from, name) })
         }
         "add_relationship" => {
@@ -2461,7 +2700,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if !owner.is_empty() {
                 m.insert(key("owner"), Yaml::String(owner.to_string()));
             }
-            let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
+            let content = write_yaml("", &Yaml::Mapping(m))?;
             // put it with its siblings: the file other rules on the same thing live in
             let explicit = field(body, "file");
             let sibling = ont.constraints.values().find(|c| c.applies_to == applies_to).map(|c| c.file.clone());
@@ -2587,7 +2826,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if let Some(d) = body.get("does").filter(|d| !d.is_null()) {
                 m.insert(key("does"), does_yaml(ont, d)?);
             }
-            let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
+            let content = write_yaml("", &Yaml::Mapping(m))?;
             let explicit = field(body, "file");
             let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "action", &name, &content, if explicit.is_empty() { None } else { Some(explicit) })?;
             let gate = match n_checks { 0 => String::new(), 1 => ", checked by 1 guardrail".to_string(), n => format!(", checked by {} guardrails", n) };
@@ -2725,7 +2964,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                     m.insert(key(k), serde_yaml::to_value(v).map_err(|e| e.to_string())?);
                 }
             }
-            let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
+            let content = write_yaml("", &Yaml::Mapping(m))?;
             let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "source", &connection, &content, None)?;
             Ok(Patch { file: rel, text, kind: "source".into(), name: connection.clone(), summary: format!("added the {} source {}", kind, connection) })
         }
@@ -2885,7 +3124,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             m.insert(key("field_set"), Yaml::String(name.clone()));
             m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
             m.insert(key("properties"), Yaml::Mapping(props));
-            let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
+            let content = write_yaml("", &Yaml::Mapping(m))?;
             let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "field_set", &name, &content, None)?;
             Ok(Patch { file: rel, text, kind: "field_set".into(), name: name.clone(), summary: format!("created the field set {}", name) })
         }
@@ -2978,7 +3217,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 Some(_) => return Err("`properties` maps each field to its type, e.g. {\"units\": \"integer\", \"revenue\": {\"type\": \"number\", \"unit\": \"USD\"}}".into()),
             }
             m.insert(key("properties"), Yaml::Mapping(props));
-            let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
+            let content = write_yaml("", &Yaml::Mapping(m))?;
             let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "type", &name, &content, None)?;
             Ok(Patch { file: rel, text, kind: "type".into(), name: name.clone(), summary: if extends.is_empty() { format!("created {}", name) } else { format!("created {}, a kind of {}", name, extends) } })
         }
@@ -4156,5 +4395,343 @@ mod tests {
         assert!(w.files.iter().any(|(_, t)| t.contains("Where money moves.")), "describe_area still takes `description`");
         let x = plan(&ont, &json!({ "op": "set_owner", "kind": "entity", "name": "Order", "owner": "" }));
         assert!(x.is_ok(), "an empty owner removes it: {:?}", x.err());
+    }
+
+    // ---- #63: a file written again keeps its style -------------------------------------------
+
+    fn parse(t: &str) -> Yaml {
+        serde_yaml::from_str(t).unwrap_or_else(|e| panic!("does not parse ({}):\n{}", e, t))
+    }
+
+    /// Every list item's `- ` in `t`, in order, as (its column, the key the item starts with, or ""
+    /// for a value), outside the text of a value written over several lines.
+    fn list_lines(t: &str) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        let mut inside: Option<usize> = None;
+        for l in t.lines() {
+            let s = l.trim_start_matches(' ');
+            if s.is_empty() || s.starts_with('#') {
+                continue;
+            }
+            let ind = l.len() - s.len();
+            match inside {
+                Some(c) if ind > c => continue,
+                _ => inside = None,
+            }
+            let (mut col, mut rest, mut dashes) = (ind, s, Vec::new());
+            while let Some(r) = rest.strip_prefix("- ") {
+                dashes.push(col);
+                let r2 = r.trim_start_matches(' ');
+                col += rest.len() - r2.len();
+                rest = r2;
+            }
+            if rest == "-" {
+                dashes.push(col);
+            }
+            let keyed = value_after_key(rest);
+            // a flow mapping item (`- { id: X, … }`) comes out as a block one: its first key heads it
+            let keyed_text = rest.strip_prefix('{').map(str::trim_start).filter(|r| value_after_key(r).is_some()).or(keyed.map(|_| rest));
+            let head = keyed_text.map(|r| r.split(':').next().unwrap_or("").trim_matches(['"', '\'']).to_string()).unwrap_or_default();
+            out.extend(dashes.iter().map(|d| (*d, head.clone())));
+            match keyed {
+                Some(v) if v.is_empty() || v.starts_with('#') => {}
+                Some(_) => inside = Some(col),
+                None if rest != "-" => inside = Some(dashes.last().copied().unwrap_or(col)),
+                None => {}
+            }
+        }
+        out
+    }
+
+    fn dash_indents(t: &str) -> Vec<usize> {
+        list_lines(t).into_iter().map(|(c, _)| c).collect()
+    }
+
+    #[test]
+    fn the_style_is_read_from_the_file() {
+        let s = YamlStyle::of("notes:\n  - one\n  - two\n");
+        assert_eq!((s.unit, s.dash, s.crlf, s.final_newline), (2, 2, false, true));
+        let s = YamlStyle::of("notes:\n- one\nmeta:\n  a: 1\n");
+        assert_eq!((s.unit, s.dash), (2, 0));
+        let s = YamlStyle::of("entity: X\nproperties:\n    id:\n        type: string\ntags:\n    - a\n");
+        assert_eq!((s.unit, s.dash), (4, 4));
+        // four-space mappings, lists in by two
+        let s = YamlStyle::of("entity: X\nproperties:\n    id: string\ntags:\n  - a\n");
+        assert_eq!((s.unit, s.dash), (4, 2));
+        // no list: lists sit in by the unit
+        assert_eq!(YamlStyle::of("a:\n    b: 1\n").dash, 4);
+        assert_eq!(YamlStyle::of(""), YamlStyle::HOUSE);
+        assert_eq!(YamlStyle::of("name: x\n"), YamlStyle::HOUSE);
+        // CRLF, and no final newline
+        let s = YamlStyle::of("notes:\r\n  - one\r\n");
+        assert!(s.crlf && s.final_newline);
+        assert!(!YamlStyle::of("a: 1").final_newline);
+        // a key with an empty flow list says nothing; the first block list decides
+        assert_eq!(YamlStyle::of("tags: []\nterms:\n- a\n").dash, 0);
+        // the first top-level list decides, over a nested one written the other way
+        assert_eq!(YamlStyle::of("entities:\n  - entity: X\n    decided:\n    - a\n").dash, 2);
+        // a nested list decides when there is no top-level one
+        assert_eq!(YamlStyle::of("entity: X\nproperties:\n  id:\n    tags:\n    - a\n").dash, 0);
+        // text inside a block scalar or a long string is never read as structure
+        assert_eq!(YamlStyle::of("description: |\n  Notes:\n  - one\nnotes:\n  - two\n").dash, 2);
+        assert_eq!(YamlStyle::of("- |\n  Notes:\n  - one\n").dash, 2);
+        assert_eq!(YamlStyle::of("description: First\n  Notes:\n  - one\nnotes:\n    - two\n").dash, 4);
+        assert_eq!(YamlStyle::of("\"a: b\":\n- x\n").dash, 0);
+        // comments and blank lines between a key and its list are skipped
+        assert_eq!(YamlStyle::of("notes:   # the site's\n\n  # first\n  - one\n").dash, 2);
+    }
+
+    #[test]
+    fn write_yaml_keeps_lists_where_the_file_has_them() {
+        // the issue's case: a note added to an indented list
+        let before = "connection: social\nkind: website\nurl: https://social.example\nnotes:\n  - The account switcher is the avatar, top right.\n";
+        let mut v = parse(before);
+        v["notes"].as_sequence_mut().unwrap().push(Yaml::String("New posts start in Drafts.".into()));
+        assert_eq!(write_yaml(before, &v).unwrap(), format!("{}  - New posts start in Drafts.\n", before));
+        // flush left stays flush left
+        let flush = "connection: social\nnotes:\n- The account switcher is the avatar.\n";
+        let mut v = parse(flush);
+        v["notes"].as_sequence_mut().unwrap().push(Yaml::String("New posts start in Drafts.".into()));
+        assert_eq!(write_yaml(flush, &v).unwrap(), format!("{}- New posts start in Drafts.\n", flush));
+        // a list of mappings with lists and mappings inside, at every depth
+        let nested = "entities:\n  - entity: Order\n    tags:\n      - money\n    properties:\n      id:\n        type: string\n        enum:\n          - a\n          - b\n  - entity: Customer\n    decided:\n      - when: 2026-11-20\n        by: Sam\n";
+        assert_eq!(write_yaml(nested, &parse(nested)).unwrap(), nested);
+        let flat = "entities:\n- entity: Order\n  tags:\n  - money\n  properties:\n    id:\n      type: string\n      enum:\n      - a\n      - b\n- entity: Customer\n  decided:\n  - when: 2026-11-20\n    by: Sam\n";
+        assert_eq!(write_yaml(flat, &parse(flat)).unwrap(), flat);
+        // the same value written in the other file's style: only the list lines move
+        assert_eq!(write_yaml(nested, &parse(flat)).unwrap(), nested);
+        assert_eq!(write_yaml(flat, &parse(nested)).unwrap(), flat);
+        // four spaces stay four spaces
+        let four = "entity: Order\nproperties:\n    id:\n        type: string\ntags:\n    - money\n    - orders\nrelationships:\n    placed_by:\n        to: Customer\n        decided:\n            - by: Sam\n              why: The till says so.\n";
+        assert_eq!(write_yaml(four, &parse(four)).unwrap(), four);
+        // a list of lists stays compact
+        let lol = "rows:\n  - - a\n    - b\n  - - c\n";
+        assert_eq!(write_yaml(lol, &parse(lol)).unwrap(), lol);
+        // empty collections and nulls are written by serde, on their line
+        let empty = "tags: []\nextra: {}\nowner: null\nnotes:\n  - x\n";
+        assert_eq!(write_yaml(empty, &parse(empty)).unwrap(), empty);
+    }
+
+    #[test]
+    fn write_yaml_moves_a_string_over_several_lines_whole() {
+        // two paragraphs, a line that starts with `- `, and a key-looking line: one block scalar
+        let mut m = Mapping::new();
+        m.insert(key("entity"), Yaml::String("Order".into()));
+        m.insert(key("description"), Yaml::String("First paragraph.\n\n- not a list item\nkey: not a key\n".into()));
+        let mut item = Mapping::new();
+        item.insert(key("why"), Yaml::String("One.\n  Indented two.\n- dash".into()));
+        item.insert(key("by"), Yaml::String("- starts with a dash".into()));
+        m.insert(key("decided"), Yaml::Sequence(vec![Yaml::Mapping(item), Yaml::String("two\nlines".into())]));
+        let v = Yaml::Mapping(m);
+        for before in ["", "a:\n- b\n", "a:\n    - b\n", "a:\n    b: 1\nc:\n  - d\n"] {
+            let t = write_yaml(before, &v).unwrap();
+            assert_eq!(parse(&t), v, "{:?}:\n{}", before, t);
+            let st = YamlStyle::of(before);
+            // the only list lines are the two items of `decided`, at the file's list indent
+            assert_eq!(dash_indents(&t), vec![st.dash, st.dash], "{:?}:\n{}", before, t);
+        }
+        // a value that starts with spaces keeps serde's indentation digit, and still reads back
+        let mut m = Mapping::new();
+        m.insert(key("notes"), Yaml::Sequence(vec![Yaml::String("  two spaces first\nthen none".into())]));
+        let v = Yaml::Mapping(m);
+        for before in ["", "a:\n    b: 1\n", "a:\n- b\n"] {
+            let t = write_yaml(before, &v).unwrap();
+            assert_eq!(parse(&t), v, "{:?}:\n{}", before, t);
+        }
+    }
+
+    #[test]
+    fn write_yaml_keeps_the_line_end_and_the_last_newline() {
+        let crlf = "name: shop\r\nnotes:\r\n  - one\r\n";
+        let mut v = parse(crlf);
+        v["notes"].as_sequence_mut().unwrap().push(Yaml::String("two".into()));
+        assert_eq!(write_yaml(crlf, &v).unwrap(), "name: shop\r\nnotes:\r\n  - one\r\n  - two\r\n");
+        assert_eq!(write_yaml("name: shop\nnotes:\n  - one", &v).unwrap(), "name: shop\nnotes:\n  - one\n  - two");
+        // a new file: the house style
+        assert_eq!(write_yaml("", &v).unwrap(), "name: shop\nnotes:\n  - one\n  - two\n");
+        // no list at all in the file: lists come out in by two
+        assert_eq!(write_yaml("name: shop\nowner: Sam\n", &v).unwrap(), "name: shop\nnotes:\n  - one\n  - two\n");
+    }
+
+    /// The lines `after` takes out of `before` and puts in, in order, by a longest-common-subsequence
+    /// diff (what a commit's diff shows). Line ends are left out: CRLF is checked on its own.
+    fn line_diff(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
+        let (a, b): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+        let (n, m) = (a.len(), b.len());
+        let mut l = vec![vec![0usize; m + 1]; n + 1];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                l[i][j] = if a[i] == b[j] { l[i + 1][j + 1] + 1 } else { l[i + 1][j].max(l[i][j + 1]) };
+            }
+        }
+        let (mut i, mut j, mut removed, mut added) = (0, 0, Vec::new(), Vec::new());
+        while i < n && j < m {
+            if a[i] == b[j] {
+                i += 1;
+                j += 1;
+            } else if l[i + 1][j] >= l[i][j + 1] {
+                removed.push(a[i].to_string());
+                i += 1;
+            } else {
+                added.push(b[j].to_string());
+                j += 1;
+            }
+        }
+        removed.extend(a[i..].iter().map(|s| s.to_string()));
+        added.extend(b[j..].iter().map(|s| s.to_string()));
+        (removed, added)
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An Order entity with lists at two depths, written three ways.
+    const ORDER_IN: &str = "entity: Order\ndescription: An order.\nproperties:\n  order_id:\n    type: string\n    key: true\n  status:\n    type: enum\n    values:\n      - open\n      - paid\nrelationships:\n  placed_by:\n    to: Customer\n    cardinality: many-to-one\ntags:\n  - orders\n  - core\n";
+    const ORDER_FLUSH: &str = "entity: Order\ndescription: An order.\nproperties:\n  order_id:\n    type: string\n    key: true\n  status:\n    type: enum\n    values:\n    - open\n    - paid\nrelationships:\n  placed_by:\n    to: Customer\n    cardinality: many-to-one\ntags:\n- orders\n- core\n";
+    const ORDER_FOUR: &str = "entity: Order\ndescription: An order.\nproperties:\n    order_id:\n        type: string\n        key: true\n    status:\n        type: enum\n        values:\n            - open\n            - paid\nrelationships:\n    placed_by:\n        to: Customer\n        cardinality: many-to-one\ntags:\n    - orders\n    - core\n";
+    const CUSTOMER: &str = "entity: Customer\ndescription: A buyer.\nproperties:\n  customer_id:\n    type: string\n    key: true\n";
+    const SHOP: &str = "name: shop\nformat: 5\n";
+
+    #[test]
+    fn describing_an_entity_changes_its_one_line_in_every_style() {
+        for (style, order) in [("indented", ORDER_IN.to_string()), ("flush", ORDER_FLUSH.to_string()), ("four spaces", ORDER_FOUR.to_string()), ("crlf", ORDER_IN.replace('\n', "\r\n"))] {
+            let (dir, ont) = scratch("describe", &[("ontology.yaml", SHOP), ("types/order.yaml", &order), ("types/customer.yaml", CUSTOMER)]);
+            let p = plan(&ont, &json!({ "op": "set_type_description", "type": "Order", "text": "One checkout." })).unwrap();
+            assert_eq!(line_diff(&order, &p.text), (strings(&["description: An order."]), strings(&["description: One checkout."])), "{}:\n{}", style, p.text);
+            // a field described: one line added, at the field's indent
+            let p = plan(&ont, &json!({ "op": "set_property_description", "type": "Order", "property": "status", "text": "Where the order is." })).unwrap();
+            let pad = if style == "four spaces" { "        " } else { "    " };
+            assert_eq!(line_diff(&order, &p.text), (vec![], vec![format!("{}description: Where the order is.", pad)]), "{}:\n{}", style, p.text);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_decision_is_added_as_lines_in_the_files_list_style() {
+        let decided = json!({ "by": "Sam", "at": "2026-11-20", "statement": "Orders are counted when paid." });
+        let no_list = "entity: Order\ndescription: An order.\nproperties:\n  order_id:\n    type: string\n    key: true\n";
+        for (style, order, dash) in [("indented", ORDER_IN, "  "), ("flush", ORDER_FLUSH, ""), ("four spaces", ORDER_FOUR, "    "), ("no list yet", no_list, "  ")] {
+            let (dir, ont) = scratch("decided", &[("ontology.yaml", SHOP), ("types/order.yaml", order), ("types/customer.yaml", CUSTOMER)]);
+            let p = plan(&ont, &json!({ "op": "add_decision", "kind": "entity", "name": "Order", "decided": decided })).unwrap();
+            let (removed, added) = line_diff(order, &p.text);
+            assert!(removed.is_empty(), "{}: {:?}\n{}", style, removed, p.text);
+            assert_eq!(added.first().map(String::as_str), Some("decided:"), "{}:\n{}", style, p.text);
+            assert_eq!(added.get(1).cloned(), Some(format!("{}- by: Sam", dash)), "{}:\n{}", style, p.text);
+            assert!(added[2..].iter().all(|l| l.starts_with(&format!("{}  ", dash))), "{}: {:?}", style, added);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_note_added_to_a_site_changes_one_line() {
+        // the issue's case (#63): sources/social.yaml after "add a note"
+        let social = "connection: social\nkind: website\ndescription: The brand's page.\nurl: https://social.example\nnotes:\n  - The account switcher is the avatar, top right.\n";
+        let flush = social.replace("\n  - ", "\n- ");
+        let four = social.replace("\n  - ", "\n    - ");
+        for (style, text, line) in [("indented", social.to_string(), "  - New posts start in Drafts."), ("flush", flush, "- New posts start in Drafts."), ("four spaces", four, "    - New posts start in Drafts."), ("crlf", social.replace('\n', "\r\n"), "  - New posts start in Drafts.")] {
+            let (dir, ont) = scratch("note", &[("ontology.yaml", SHOP), ("sources/social.yaml", &text)]);
+            let p = plan(&ont, &json!({ "op": "add_site_note", "connection": "social", "note": "New posts start in Drafts." })).unwrap();
+            assert_eq!(line_diff(&text, &p.text), (vec![], strings(&[line])), "{}:\n{}", style, p.text);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Two entities in one file whose list line carries a comment, so an item can't be found as
+    /// text and the whole file is written again from its mapping (the fallback).
+    const ALL_IN: &str = "entities:   # every entity in one file\n  - entity: Order\n    description: An order.\n    properties:\n      order_id:\n        type: string\n        key: true\n    tags:\n      - orders\n      - core\n  - entity: Customer\n    description: A buyer.\n    properties:\n      customer_id:\n        type: string\n        key: true\n";
+
+    #[test]
+    fn the_whole_file_fallbacks_change_only_the_lines_they_mean_to() {
+        let flush = "entities:   # every entity in one file\n- entity: Order\n  description: An order.\n  properties:\n    order_id:\n      type: string\n      key: true\n  tags:\n  - orders\n  - core\n- entity: Customer\n  description: A buyer.\n  properties:\n    customer_id:\n      type: string\n      key: true\n".to_string();
+        // the flush copy: items flush with `entities:`, `tags:` items flush with `tags:`
+        assert!(flush.contains("\n- entity: Customer\n  description: A buyer.\n") && flush.contains("\n  tags:\n  - orders\n"), "{}", flush);
+        for (style, all) in [("indented", ALL_IN.to_string()), ("flush", flush.clone()), ("crlf", ALL_IN.replace('\n', "\r\n"))] {
+            let (dir, ont) = scratch("fallback", &[("ontology.yaml", SHOP), ("types/all.yaml", &all)]);
+            let pad = if style == "flush" { "  " } else { "    " };
+            // edit_item's fallback (set_type_description), then set_owner's: the comment goes with
+            // the whole-file write, and the one line the op means
+            let p = plan(&ont, &json!({ "op": "set_type_description", "type": "Customer", "text": "Someone who buys." })).unwrap();
+            assert_eq!(line_diff(&all, &p.text), (strings(&["entities:   # every entity in one file", &format!("{}description: A buyer.", pad)]), strings(&["entities:", &format!("{}description: Someone who buys.", pad)])), "{}:\n{}", style, p.text);
+            let out = set_owner_mapping(&all, "entities", "entity", "Order", "Sales").unwrap();
+            assert_eq!(line_diff(&all, &out), (strings(&["entities:   # every entity in one file"]), strings(&["entities:", &format!("{}owner: Sales", pad)])), "{}:\n{}", style, out);
+            assert_eq!(out.contains("\r\n"), style == "crlf", "{}: {:?}", style, out);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // set_source_line's fallback: a source in a list whose line carries a comment
+        let sources = "sources:   # where the rows live\n  - connection: shop\n    kind: bigquery\n    description: The shop's warehouse.\n  - connection: social\n    kind: website\n    description: The brand's page.\n    url: https://social.example\n    notes:\n      - The switcher is top right.\n";
+        let (dir, ont) = scratch("source-fallback", &[("ontology.yaml", SHOP), ("sources/all.yaml", sources)]);
+        let p = plan(&ont, &json!({ "op": "set_source_info", "connection": "shop", "owner": "Data team" })).unwrap();
+        assert_eq!(line_diff(sources, &p.text), (strings(&["sources:   # where the rows live"]), strings(&["sources:", "    owner: Data team"])), "{}", p.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_in_its_own_file_and_the_spaces_extra_keep_their_lists() {
+        // set_relationship_description writes a link's own file whole
+        let link = "relationship: placed_by\nfrom: Order\nto: Customer\ncardinality: many-to-one\ndescription: Who placed it.\ndecided:\n  - by: Sam\n    at: 2026-11-20\n    statement: The till says so.\n";
+        let order = "entity: Order\nproperties:\n  order_id:\n    type: string\n    key: true\n";
+        for (style, text) in [("indented", link.to_string()), ("flush", link.replace("\n  - ", "\n- ").replace("\n    ", "\n  "))] {
+            let (dir, ont) = scratch("link", &[("ontology.yaml", SHOP), ("types/order.yaml", order), ("types/customer.yaml", CUSTOMER), ("relationships/placed_by.yaml", &text)]);
+            let p = plan(&ont, &json!({ "op": "set_relationship_description", "type": "Order", "relationship": "placed_by", "text": "The customer who placed it." })).unwrap();
+            assert_eq!(line_diff(&text, &p.text), (strings(&["description: Who placed it."]), strings(&["description: The customer who placed it."])), "{}:\n{}", style, p.text);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // with_top_key writes the space's `extra:` block again: its list stays where it was
+        let manifest = "name: shop\nformat: 5\nareas:\n  - name: Sales\n    description: Selling.\nextra:\n  channels:\n    - email\n    - shop\n";
+        let (dir, ont) = scratch("extra", &[("ontology.yaml", manifest)]);
+        let p = plan(&ont, &json!({ "op": "set_extra", "kind": "space", "name": "shop", "key": "region", "value": "east" })).unwrap();
+        assert_eq!(line_diff(manifest, &p.text), (vec![], strings(&["  region: east"])), "{}", p.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_file_is_written_in_the_house_style() {
+        let (dir, ont) = scratch("new-file", &[("ontology.yaml", SHOP), ("types/customer.yaml", CUSTOMER)]);
+        let p = plan(&ont, &json!({ "op": "add_action", "name": "flag_customer", "description": "Flag a customer.", "requires_approval_from": "Ops lead", "tags": ["risk", "customers"] })).unwrap();
+        assert!(p.text.contains("approvals:\n  - by: Ops lead\n"), "{}", p.text);
+        assert!(p.text.contains("tags:\n  - risk\n  - customers\n"), "{}", p.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every YAML file under a folder, by path.
+    fn yaml_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                yaml_files(&p, out);
+            } else if matches!(p.extension().and_then(|x| x.to_str()), Some("yaml" | "yml")) {
+                out.push(p);
+            }
+        }
+    }
+
+    #[test]
+    fn every_shipped_file_written_again_reads_the_same_and_keeps_every_list_line_where_it_was() {
+        // the strongest check that the writer matches the house style: each example and pack file,
+        // parsed and written again, reads back the same and every `- ` line keeps its indent
+        // (quoting and block scalars may change: serde writes those its own way)
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        yaml_files(&root.join("examples"), &mut files);
+        yaml_files(&root.join("packs"), &mut files);
+        files.sort();
+        assert!(files.len() > 250, "{} files", files.len());
+        let mut lists = 0;
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            let Ok(v) = serde_yaml::from_str::<Yaml>(&text) else { continue };
+            let out = write_yaml(&text, &v).unwrap();
+            assert_eq!(parse(&out), v, "{} reads differently:\n{}", f.display(), out);
+            // every list item the file had is still there, at its column, in order; a flow list
+            // (`tags: [a, b]`) comes out as a block list, whose items are new lines
+            let (was, now) = (list_lines(&text), list_lines(&out));
+            let mut it = now.iter();
+            for w in &was {
+                assert!(it.any(|n| n == w), "{}: the item {:?} moved:\n{}", f.display(), w, out);
+            }
+            lists += was.len();
+        }
+        assert!(lists > 1000, "only {} list lines checked", lists);
     }
 }

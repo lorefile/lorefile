@@ -2417,7 +2417,8 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
                 }
             }
             if changed {
-                Some(serde_yaml::to_string(&doc).map_err(|e| anyhow!("could not write ontology.yaml: {}", e))?)
+                // in the manifest's own indent and list style (#63)
+                Some(crate::patch::write_yaml(&text, &doc).map_err(|e| anyhow!("could not write ontology.yaml: {}", e))?)
             } else {
                 None
             }
