@@ -8,12 +8,12 @@
 //! the preview is refused too (E037). That check reads the YAML before it is parsed, from the one
 //! table below, so no preview can forget its own gate.
 //!
-//! No preview ships in 0.4.0: outside test builds the table is empty. Test builds hold `test-flag@1`
-//! (one key on an action) and a few more, all named `test-…`, for the replaced, withdrawn and stable
-//! states.
+//! No preview shipped in 0.4.0. The first is `review-by@1` (#77): a review date on a definition or a
+//! decision. Test builds hold it too, beside `test-flag@1` (one key on an action) and a few more, all
+//! named `test-…`, for the replaced, withdrawn and stable states.
 
-// No preview ships in 0.4.0, so outside test builds the table is empty and its replaced, withdrawn
-// and stable paths (and what lists them) are reached only by the tests below.
+// Every shipped preview is current, so the replaced, withdrawn and stable paths (and what lists
+// them) are reached only by the tests below.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::validate::{Diag, Level, Subject};
@@ -86,14 +86,38 @@ pub struct Preview {
     pub state: State,
 }
 
-/// No preview ships in 0.4.0.
-#[cfg(not(test))]
-const TABLE: &[Preview] = &[];
+/// The kinds `review_by` sits on: every definition kind a preview may add a key to, but the space
+/// (a date for a whole space is out of scope) and a source (a source keeps any other key as a
+/// setting, so `review_by:` there was a setting before this preview and stays one).
+const REVIEW_KEYS: &[(&str, &str)] = &[
+    ("area", "review_by"),
+    ("sub-area", "review_by"),
+    ("entity", "review_by"),
+    ("field", "review_by"),
+    ("link", "review_by"),
+    ("field set", "review_by"),
+    ("guardrail", "review_by"),
+    ("action", "review_by"),
+    ("metric", "review_by"),
+    ("variant", "review_by"),
+    ("function", "review_by"),
+    ("word", "review_by"),
+    ("decision", "review_by"),
+];
 
-/// Test builds only. `test-flag@1` is the test-only preview phase 1 names; the others give the
-/// replaced, withdrawn and stable states something to stand on.
+/// `review-by@1` (#77): when a person should look at a definition or a decided fact again.
+const REVIEW_BY: Preview = Preview { name: "review-by", revision: 1, about: "A review date, `review_by:`, on a definition or a decision: validate, summary, describe and check say when one is past.", keys: REVIEW_KEYS, since: "0.4.4", state: State::Current };
+
+/// The previews this Lorefile ships.
+#[cfg(not(test))]
+const TABLE: &[Preview] = &[REVIEW_BY];
+
+/// Test builds: the shipped previews, then the test-only ones. `test-flag@1` is the test-only
+/// preview phase 1 names; the others give the replaced, withdrawn and stable states something to
+/// stand on.
 #[cfg(test)]
 const TABLE: &[Preview] = &[
+    REVIEW_BY,
     Preview { name: "test-flag", revision: 1, about: "A flag on an action, for tests.", keys: &[("action", "test_flag")], since: "0.4", state: State::Current },
     Preview { name: "test-shape", revision: 1, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4", state: State::Replaced { name: "test-shape", revision: 2 } },
     Preview { name: "test-shape", revision: 2, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4.1", state: State::Current },
@@ -307,7 +331,13 @@ fn plain<'a>(m: &'a Mapping, kind: &'static str, name_key: &str, out: &mut Vec<D
 /// Each `decided:` entry on a definition, as "decision 2 of action refund_order" (by its `id` when
 /// it has one).
 fn decisions<'a>(m: &'a Mapping, owner: &str, subject: &Option<(&'static str, String)>, out: &mut Vec<Def<'a>>) {
-    for (i, d) in m.get("decided").and_then(Yaml::as_sequence).into_iter().flatten().enumerate() {
+    // a list of decisions, or one written alone (an inline row may say `decided: { … }`)
+    let list: Vec<&'a Yaml> = match m.get("decided") {
+        Some(Yaml::Sequence(s)) => s.iter().collect(),
+        Some(one @ Yaml::Mapping(_)) => vec![one],
+        _ => Vec::new(),
+    };
+    for (i, d) in list.into_iter().enumerate() {
         let Some(d) = d.as_mapping() else { continue };
         let id = text(d, "id");
         let which = if id.is_empty() { (i + 1).to_string() } else { id };
@@ -341,6 +371,15 @@ fn entity<'a>(m: &'a Mapping, out: &mut Vec<Def<'a>>) {
     for binding in ["source", "sample"] {
         if let Some(b) = m.get(binding).and_then(Yaml::as_mapping) {
             decisions(b, &format!("{}'s {binding}", words("entity", &name)), &subject, out);
+        }
+    }
+    // an inline row's decisions, unless the entity has a field called `decided` (then it is data)
+    let has_field = m.get("properties").and_then(Yaml::as_mapping).is_some_and(|p| p.contains_key("decided"));
+    if !has_field {
+        for (i, row) in m.get("instances").and_then(Yaml::as_sequence).into_iter().flatten().enumerate() {
+            if let Some(r) = row.as_mapping() {
+                decisions(r, &format!("row {} of {}", i + 1, words("entity", &name)), &subject, out);
+            }
         }
     }
 }

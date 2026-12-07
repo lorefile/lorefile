@@ -12,8 +12,13 @@ The file format is still 5.
 
 - **A decision's words as written; who confirmed it, where and the run's day in their own keys** (#67). `learn_run` writes the claim's statement word for word (or the default "An agent saw this at step 14 of its run …, for Sam.", now with nothing appended) and puts `extra: { confirmed_in: chat | none, reported_by: agent }` beside it; Accept sets `by` to the person who accepted and adds `extra.accepted_on`, and leaves `at` and `statement` alone. A decision a person writes through the page's edit route gets `reported_by: person` and `confirmed_in: page`. The three names are Lorefile's: an agent's `set_extra` on a decision with one of them, a `decided` that carries one, and a `propose_change` or `propose_bundle` that adds one are refused by name. They live under `extra:` (rule 5), so no check reads them and the format stays 5. W155 says nothing of them.
 
+### Added
+
+- **Review dates: the first preview, `review-by@1`** (#77). With `lorefile preview on review-by`, a definition (every kind but the space and a source) and a decision may say `review_by: 2026-06-30`. Past it: W166 in `validate`; "Past review (N): …" beside the Trust line in `summary` (both forms, an area's naming only what is in it, and the word-budget form's header), each such line marked PAST REVIEW; `past_review` in `describe`; a note in `check`. No verdict, result or grade changes, and the trust fingerprint leaves `review_by` out, so setting one keeps a grade. `propose_patch` op `set_review_by` (experimental; an agent's always waits for a person) and the page's **Reviewed · next in 6 months** set the next date; Accept never moves one. `lorefile --version` now names the previews this copy has: `0.4.x (file format 5; previews: review-by@1)`.
+
 ### Sentences agents read that changed
 
+- `summary`, in a space with preview `review-by` on and a date past: "Past review (2): INV-001 (since 1 Jun), day rate (since 30 Jun). Say \"past review\" when you use one of them.", and ` [PAST REVIEW]` on each such item's line.
 - `list(kind="decision")`: a decision with those facts says them inside its parenthesis: `- decided · metric revenue · Sam, 2026-12-06 (run Invoice run, 2026-12-06#4 · reported by an agent · confirmed in the chat · accepted 2026-12-07): Invoices for Acme go out on the 1st.`
 - `describe`: each such decision gains `words`: "Reported by an agent · confirmed in the chat · run 6 Dec. Accepted by Sam, 7 Dec."
 - A run's statement no longer ends "Sam said yes in the chat, the agent says." or "The run was on 2026-12-06.", and a claim's own statement is no longer refused as too long because those sentences would not fit.

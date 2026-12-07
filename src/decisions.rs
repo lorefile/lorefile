@@ -109,11 +109,19 @@ pub fn facts_words(d: &Decision) -> (Option<String>, Option<String>) {
 /// The facts as one sentence for `describe`: "Reported by an agent · confirmed in the chat · run 6
 /// Dec. Accepted by Sam, 7 Dec." `None` when the decision says none of them.
 pub fn facts_sentence(d: &Decision) -> Option<String> {
-    match facts_words(d) {
+    let facts = match facts_words(d) {
         (None, None) => None,
         (Some(a), None) => Some(format!("{}.", a)),
         (None, Some(b)) => Some(format!("{}.", b)),
         (Some(a), Some(b)) => Some(format!("{}. {}.", a, b)),
+    };
+    // its review date (preview `review-by@1`, #77): said once it is past
+    let review = d.review_by.as_deref().and_then(crate::review_dates::sentence);
+    match (facts, review) {
+        (None, None) => None,
+        (Some(f), None) => Some(f),
+        (None, Some(r)) => Some(r),
+        (Some(f), Some(r)) => Some(format!("{} {}", f, r)),
     }
 }
 

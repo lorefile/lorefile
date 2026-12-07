@@ -4433,6 +4433,19 @@ async function goNamed(name){
 // `extra:`: what a definition says that no check, verdict or grade reads, as key and value (an icon, an ERP table)
 const extraOf = (x) => x && typeof x === 'object' && !Array.isArray(x) && Object.keys(x).length ? x : null;
 const extraDl = (x) => `<dl class="xtra">${Object.entries(x).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(Array.isArray(v) ? v.join(', ') : String(v))}</dd>`).join('')}</dl>`;
+// a review date (preview review-by@1, #77) beside the grade: when a person should look at it again, said in
+// words once it is past, and "Reviewed · next in 6 months", a person's edit that sets the next one
+function reviewHtml(kind, name, d){
+  if (!d || !d.review_by) return '';
+  const when = d.past_review ? `<span class="warnc">${esc(d.past_review)}</span>` : `<span class="hint">Look at it again by ${esc(longDate(d.review_by))} ${esc(String(d.review_by).slice(0, 4))}.</span>`;
+  const btn = ro() ? '' : `<button type="button" class="small" onclick="markReviewed(${jq(kind)},${jq(name)})">Reviewed · next in 6 months</button>`;
+  return `<div class="row review-by">${when}${btn}</div>`;
+}
+async function markReviewed(kind, name){
+  const d = new Date(); d.setUTCMonth(d.getUTCMonth() + 6);
+  const r = await patch({ op: 'set_review_by', kind, name, review_by: d.toISOString().slice(0, 10) });
+  if (r) toast(r);
+}
 // "Extra · not read by any check" on a definition's page: its own, then each field's and link's (an entity), or nothing
 function extraHtml(d){
   if (!d) return '';
@@ -4780,6 +4793,7 @@ async function renderMetric(v, name){
   const body = `<div class="metric-page col">
     <div class="row"><span class="lg-stamp">${stamp(t, { big: true })}</span><span class="f-kind mono">${esc(m.name)}</span>${bases.map(b => tag(b)).join('')}</div>
     ${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}
+    ${reviewHtml('metric', m.name, d)}
     ${more ? `<div class="say-ro">${more}</div>` : ''}${m.description ? `<p class="muted">${esc(m.description)}</p>` : ''}
     ${m.caveats ? `<div class="card"><b>Caveat</b><div>${esc(m.caveats)}</div></div>` : ''}
     ${ownerLine(m)}

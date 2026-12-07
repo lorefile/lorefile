@@ -1422,10 +1422,13 @@ pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String
     // only a file that says one of these, or holds an action, a function, the manifest or a website
     // source now, can change them
     let manifest = crate::loader::manifest_rel(root, &Default::default());
+    // the files that hold a review date now (preview `review-by@1`): a change may take one out
+    let dated: Vec<String> = crate::review_dates::all(before).into_iter().map(|d| d.file).collect();
     let touches = files.iter().any(|(f, t)| {
         let rel = safe_rel_path(f).ok();
         let here = |file: &str| rel.as_deref().map(|r| r == file).unwrap_or(true);
-        ["requires_approval_from", "approvals", "may_be_called_by", "checked_with", "preview"].iter().any(|k| t.contains(k))
+        ["requires_approval_from", "approvals", "may_be_called_by", "checked_with", "preview", "review_by"].iter().any(|k| t.contains(k))
+            || dated.iter().any(|d| here(d))
             || t.to_ascii_lowercase().contains("website")
             || here(manifest)
             || before.actions.values().any(|a| here(&a.file))
@@ -1451,6 +1454,11 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     // turning a preview on means older copies stop reading the space: a person's decision (3a)
     if before.previews_on != after.previews_on {
         out.push("it changes which previews the space turns on (only a person turns one on or off)".into());
+    }
+    // a review date says a person looked at it again (preview `review-by@1`, #77): only a person sets one
+    let dates = |o: &Ontology| -> Vec<(String, String, String)> { crate::review_dates::all(o).into_iter().map(|d| (d.kind.to_string(), d.name, d.date)).collect() };
+    if dates(before) != dates(after) {
+        out.push("it changes a review date (only a person says a definition was looked at again)".into());
     }
     // `checked_with:` silences W156: an agent must not say a person has seen a change (format 5, M3)
     if before.manifest.checked_with != after.manifest.checked_with {

@@ -1053,7 +1053,8 @@ mod tests {
             if l.starts_with("rule ") || l.starts_with("word ") || path == "file" {
                 continue;
             }
-            // no preview ships in 0.4.0, and the fixture is read by real binaries, which have no test preview
+            // the fixture turns on no preview: every real binary reads it, and a preview may change
+            // or be withdrawn in any 0.4.x release (rule 4)
             if path == "ontology.preview" && !crate::preview::HAS_TEST_PREVIEW {
                 continue;
             }

@@ -227,6 +227,11 @@ pub struct Domain {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
 }
 
 /// An area inside an area. It has a name and words; its colour is its area's, and its entities
@@ -255,6 +260,11 @@ pub struct SubArea {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
 }
 
 /// The fourteen area colours, in palette order (people-areas-graph decision 26; the airport
@@ -369,6 +379,11 @@ pub struct Property {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
 }
 
 fn default_string() -> String {
@@ -407,6 +422,11 @@ pub struct RelationshipInline {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Plain>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
     /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
     /// is shown, never what a check answers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -449,6 +469,11 @@ pub struct RelationshipStandalone {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Plain>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
     /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
     /// is shown, never what a check answers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -696,6 +721,11 @@ pub struct TypeDef {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
@@ -863,6 +893,11 @@ pub struct FieldSet {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -926,6 +961,11 @@ pub struct Constraint {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -1049,6 +1089,11 @@ pub struct ActionDef {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -1515,6 +1560,11 @@ pub struct GlossaryTerm {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
 }
 
 impl GlossaryTerm {
@@ -1609,6 +1659,11 @@ pub struct MetricDef {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -1881,6 +1936,11 @@ pub struct MetricVariant {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
 }
 
 /// An operation agents can run: a contract (typed inputs and outputs) and a
@@ -1938,6 +1998,11 @@ pub struct FunctionDef {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -2228,6 +2293,11 @@ pub struct Decision {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// When a person should look at it again (preview `review-by@1`): a date, `2026-06-30`. Past
+    /// it, `validate` (W166), `summary`, `describe` and `check` say so; it never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub review_by: Option<String>,
 }
 
 impl Decision {

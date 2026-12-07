@@ -1011,7 +1011,8 @@ A long list whose rows all carry the same stamp (thirty imported metrics, say) s
 | What is private here? | any tool with `include_private: true` | Everything, each private definition tagged; without it, private definitions are left out and counted ([Private definitions](#private-definitions)). stdio and the agent token may ask; an OAuth connection once a person allows it |
 | Keep Client out of what agents read | `propose_patch(set_private)` | `{kind, name, on: true}`; `on: false` always waits for a person |
 | Note that Gate is table ZGATE in the ERP | `propose_patch(set_extra)` | `{kind, name, key, value}`: a plain value no check reads, kept, returned by `describe` as `extra` and carried by both exports |
-| Turn a preview on for this space | `propose_patch(set_preview)` | `{name, on}`; always waits for a person, since older copies stop reading a space with a preview on. 0.4.0 ships no preview |
+| Turn a preview on for this space | `propose_patch(set_preview)` | `{name, on}`; always waits for a person, since older copies stop reading a space with a preview on. `lorefile preview list` says which this copy has |
+| Set when a person looks at something again | `propose_patch(set_review_by)` | `{kind, name, decision?, field?, link?, review_by}` (preview `review-by`); an empty date takes it out; an agent's always waits for a person. Experimental |
 
 **Levels.** Every tool says its level in `tools/list` (`_meta: {"lorefile/level": "stable"}`), and an experimental one starts its description with "[experimental]". Stable in every 0.4.x release ([STABILITY.md](STABILITY.md)): `spaces`, `summary`, `search`, `list`, `describe`, `constraints_for`, `validate`, `where_is`, `match_file`, `learn_file` and `propose_patch`, with `propose_patch`'s ops (0.4.0 adds three: `set_retired`, `set_extra` and `set_preview`). Experimental: `query`, `tables`, `instances`, `neighbors`, `path`, `propose_change`, `propose_bundle`, `learn_run` and the `ontology://` resources. What 0.3.6 added inside stable tools is stable from 0.4.0: `summary`'s `task` and `max_words`, `where_is`'s `url`, the ops `add_site_page`, `add_site_note` and `set_approval`, and `add_source`'s `pages` and `notes`. Every argument, and every op with its fields, is listed with its level in [`stability/mcp.txt`](stability/mcp.txt). A check answer that read a preview's keys names the previews in `previews` (absent when none).
 
@@ -1651,6 +1652,27 @@ decided:
       reported_by: agent           # agent | person
 ```
 
+### Review dates
+
+A grade says who stood behind a definition and when; a review date says when a person should look at it again. With preview `review-by` on (`lorefile preview on review-by`), any definition but the space and a source, and any decision, may say `review_by:`:
+
+```yaml
+# glossary.yaml
+terms:
+  - term: day rate
+    means: Job
+    decided:
+      - by: Sam
+        at: 2026-01-10
+        statement: The day rate is 900 dollars.
+        review_by: 2026-06-30
+```
+
+- **Before:** an accepted price from January read "accepted" in September, and an agent quoted it. **After:** past its date, `validate` says W166 ("decision 1 on word \"day rate\" is past its review date (2026-06-30). Look at it again, then set a new review_by."), `summary` says "Past review (1): day rate (since 30 Jun). Say \"past review\" when you use it." beside the Trust line (an area's summary names only what is in the area; the word-budget form has it in its header) and marks the item's line PAST REVIEW, `describe` adds `past_review` ("Past its review date (2026-06-30): look at it again."), and a check that reads the item adds a note.
+- **It never changes an answer.** A review date is about attention, not correctness: no verdict, result, mask or grade reads it, and the trust fingerprint leaves it out, so setting one keeps a checked grade checked. "Today" is the UTC day (`LOREFILE_NOW` sets it, as for every date check).
+- **Setting the next one.** On a metric's page, **Reviewed · next in 6 months** sets it, as a person's edit. Agents and scripts use `propose_patch` op `set_review_by {kind, name, review_by}` (`decision` for one decision by its id, `field` or `link` for an entity's); an agent's always waits for a person, since a review date says a person looked again. Accept never moves one: an accepted wording fix is not a review.
+- **Where.** An area, an entity, a field (in its long form), a link, a field set, a guardrail, an action, a metric and a variant, a function, a word, and a decision. Not the space, and not a source: a source keeps any other key as a setting, so `review_by:` there stays a setting.
+
 ### Who stands behind what: `trust.yaml`
 
 ```yaml
@@ -1867,11 +1889,12 @@ terms:
 
 ### Previews
 
-A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. **0.4.0 ships none**, and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
+A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. 0.4.0 shipped none; the first is `review-by@1` ([Review dates](#review-dates)), and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
 
 ```
 $ lorefile preview list
-Lorefile 0.4.0 has no previews. A preview is a feature being tried out; when one ships, `lorefile preview on <name>` turns it on for a space.
+review-by@1            since 0.4.4  off  used in 0 places
+    A review date, `review_by:`, on a definition or a decision: validate, summary, describe and check say when one is past.
 This space turns on: nothing
 ```
 
@@ -2382,6 +2405,7 @@ As a helper command, in Claude Desktop's `claude_desktop_config.json`:
 | W163 | `retired:` that doesn't add up: `use:` names nothing or something retired, or a definition not retired still points at a retired one, such as a word that means a retired entity ([Retired definitions](#retired-definitions)) |
 | W164 | A rule compares a field that may be empty with `""` (`x != ""`), which a missing value passes: write `filled(x)` ([A rule](#a-rule)). Not for a field marked `required: true`, a rule that already handles null, or a space older than format 5 |
 | W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it (E001), so W165 is only said of an older space |
+| W166 | A review date is past (`review_by:`, preview `review-by`): look at it again, then set a new one ([Review dates](#review-dates)). Also said of a `review_by:` that is no date. It never changes a verdict |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs
