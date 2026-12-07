@@ -72,6 +72,9 @@ pub struct Loaded {
     /// What the YAML files looked like when this was loaded (count, bytes, a mix of every file's
     /// path, size and time), over `watch`.
     pub fp: Fingerprint,
+    /// The same without each folder's `private/` files: what an HTTP session of a caller who may
+    /// not see private definitions compares (#61), so a change only there tells it nothing.
+    pub shown: Fingerprint,
     /// The folders this state was read from: the space's own first, then each sibling space it
     /// uses (`compose::base_dirs`). A change to a YAML file in any of them is a change to it.
     pub watch: Vec<PathBuf>,
@@ -104,9 +107,9 @@ impl Loaded {
             // the files as they were before reading them: a change made while they are read is seen
             // next time. The spaces it uses are inside both fingerprints (a base edited mid-load too).
             let watch = watch_dirs(dir);
-            let fp = fingerprint_all(&watch);
+            let fp = fingerprints(&watch);
             let (ont, report) = load_ontology(dir)?;
-            if attempt < 3 && (crate::edit::being_written(dir) || fingerprint_all(&watch) != fp) {
+            if attempt < 3 && (crate::edit::being_written(dir) || fingerprint_all(&watch) != fp.0) {
                 continue;
             }
             return Ok(Loaded::of(dir, ont, report, fp, watch, with_db));
@@ -114,10 +117,11 @@ impl Loaded {
         unreachable!("the last attempt always returns")
     }
 
-    fn of(dir: &Path, ont: Ontology, report: Report, fp: Fingerprint, watch: Vec<PathBuf>, with_db: bool) -> Loaded {
+    fn of(dir: &Path, ont: Ontology, report: Report, (fp, shown): (Fingerprint, Fingerprint), watch: Vec<PathBuf>, with_db: bool) -> Loaded {
         Loaded {
             dir: dir.to_path_buf(),
             fp,
+            shown,
             watch,
             ont,
             report,
@@ -149,7 +153,7 @@ impl Loaded {
                     return None;
                 }
                 let ont = crate::private::public_view(&self.ont, set);
-                Some(Box::new(Loaded::of(&self.dir, ont, Report::default(), self.fp, self.watch.clone(), self.with_db)))
+                Some(Box::new(Loaded::of(&self.dir, ont, Report::default(), (self.fp, self.shown), self.watch.clone(), self.with_db)))
             })
             .as_deref()
     }
@@ -162,7 +166,13 @@ impl Loaded {
     /// A person's draft laid over the space (`crate::branch`): what they see until Publish.
     /// `fp` is the space's with the draft's tip mixed in, so whatever caches by it sees each save.
     pub fn overlay(&self, ont: Ontology, report: Report, fp: Fingerprint) -> Loaded {
-        Loaded::of(&self.dir, ont, report, fp, self.watch.clone(), self.with_db)
+        Loaded::of(&self.dir, ont, report, (fp, fp), self.watch.clone(), self.with_db)
+    }
+
+    /// The fingerprint a caller compares (#61): every file for one who may see private
+    /// definitions, `shown` for one who may not.
+    pub fn print(&self, private: bool) -> Fingerprint {
+        if private { self.fp } else { self.shown }
     }
 
     pub fn data(&self) -> DataLayer<'_> {
@@ -185,7 +195,7 @@ impl Loaded {
         let (ont, report) = *kept.0;
         // a save may have changed `uses:`: the folders are worked out again
         let watch = watch_dirs(&self.dir);
-        let fp = fingerprint_all(&watch);
+        let fp = fingerprints(&watch);
         Ok(Loaded::of(&self.dir, ont, report, fp, watch, self.with_db))
     }
 
@@ -384,9 +394,14 @@ fn fnv1a_128(parts: &[&[u8]]) -> u128 {
 /// The fingerprint over several folders (`watch_dirs`). Each file adds its own hash to `mix`, so
 /// the result is the same whatever order the walk gives.
 pub fn fingerprint_all(dirs: &[PathBuf]) -> Fingerprint {
-    let mut n = 0usize;
-    let mut bytes = 0u64;
-    let mut mix = 0u128;
+    fingerprints(dirs).0
+}
+
+/// `fingerprint_all`, and the same without the files under each folder's `private/` (`Loaded::shown`),
+/// from one walk. A definition marked private inside a shown file counts with that file.
+pub fn fingerprints(dirs: &[PathBuf]) -> (Fingerprint, Fingerprint) {
+    let mut all = (0usize, 0u64, 0u128);
+    let mut shown = (0usize, 0u64, 0u128);
     for (i, dir) in dirs.iter().enumerate() {
         for e in walkdir::WalkDir::new(dir)
             .into_iter()
@@ -404,17 +419,23 @@ pub fn fingerprint_all(dirs: &[PathBuf]) -> Fingerprint {
                 continue;
             }
             if let Ok(m) = e.metadata() {
-                n += 1;
                 let len = m.len();
-                bytes += len;
                 let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
                 let rel = e.path().strip_prefix(dir).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
                 let h = fnv1a_128(&[&(i as u64).to_le_bytes(), rel.as_bytes(), &[0u8], &len.to_le_bytes(), &time.to_le_bytes()]);
-                mix = mix.wrapping_add(h);
+                let add = |f: &mut Fingerprint| {
+                    f.0 += 1;
+                    f.1 += len;
+                    f.2 = f.2.wrapping_add(h);
+                };
+                add(&mut all);
+                if !crate::private::under_private(&rel) {
+                    add(&mut shown);
+                }
             }
         }
     }
-    (n, bytes, mix)
+    (all, shown)
 }
 
 fn has_manifest(dir: &Path) -> bool {

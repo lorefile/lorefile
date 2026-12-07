@@ -2,8 +2,9 @@
 //! `lorefile serve` takes it on `/mcp` and nowhere else, its level decides the propose tools and
 //! whether a suggestion is written, `--private` decides `include_private`, `--as` is its caller,
 //! and a revoke counts from the next request, and closes the notification stream of a session the
-//! token opened (#61). The single agent token is exactly as before. Every space here is made up.
-//! Ports 7800 to 7816 are this file's own.
+//! token opened (#61). One token can't hold every stream or push out another caller's session, and
+//! one made without `--private` hears of no change made only under `private/`. The single agent token is exactly as before. Every space here is made up.
+//! Ports 7800 to 7818 are this file's own.
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
 
@@ -567,4 +568,119 @@ fn a_revoke_closes_the_tokens_stream_and_no_other() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(su.ends_within(Duration::from_secs(5)));
     assert_eq!(ping_in(&u, &su_sid), 401);
+}
+
+/// The parts of `MCP` a session-bound HTTP test needs: start a session, ask in it, open its stream.
+struct Mcp {
+    port: u16,
+}
+impl Mcp {
+    fn init(&self, bearer: &str) -> String {
+        let r = rpc_at(self.port, "/mcp", bearer, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }));
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.header("Mcp-Session-Id").expect("every caller gets a session")
+    }
+    fn post_in(&self, bearer: &str, sid: &str, msg: Json) -> Resp {
+        let auth = format!("Bearer {}", bearer);
+        http(self.port, "POST", "/mcp", &[("Authorization", &auth), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream"), ("Mcp-Session-Id", sid)], &msg.to_string())
+    }
+    fn ping_in(&self, bearer: &str, sid: &str) -> u16 {
+        self.post_in(bearer, sid, json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" })).status
+    }
+    /// `summary` in the session: the text of each part (a second part is the changed-files note).
+    fn summary_in(&self, bearer: &str, sid: &str) -> Vec<String> {
+        let r = self.post_in(bearer, sid, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "summary", "arguments": {} } }));
+        assert_eq!(r.status, 200, "{}", r.body);
+        let j = r.json();
+        j["result"]["content"].as_array().unwrap_or_else(|| panic!("{}", j)).iter().map(|c| c["text"].as_str().unwrap_or("").to_string()).collect()
+    }
+    fn stream(&self, bearer: &str, sid: &str) -> sse::Stream {
+        let auth = format!("Bearer {}", bearer);
+        sse::open(([127, 0, 0, 1], self.port).into(), "/mcp", &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Mcp-Session-Id", sid)])
+    }
+}
+
+const STREAMS_FULL_EACH: &str = "this token or connection already holds 4 notification streams; close one, or ask without a stream: every answer carries a note when files changed";
+const NOTE_START: &str = "Note: this space's files changed on disk since your last call";
+const LIST_CHANGED: &str = "notifications/resources/list_changed";
+
+#[test]
+fn one_token_cannot_take_every_stream_or_push_out_another_callers_session() {
+    let (_s, dir) = Scratch::copy("stream-share", "examples/supply-chain", "shop");
+    let ro = token_add(&dir, "open-webui", &[]);
+    let other = token_add(&dir, "lm-studio", &[]);
+    let _srv = serve(&dir, 7817, &[]);
+    let m = Mcp { port: 7817 };
+    let (owner, mine, theirs) = (m.init(AGENT), m.init(&ro), m.init(&other));
+    // a read-only token holds 4 streams, not all 32
+    let mut held: Vec<sse::Stream> = (0..4).map(|_| m.stream(&ro, &mine)).collect();
+    assert!(held.iter().all(|s| s.status == 200), "{:?}", held.iter().map(|s| (s.status, s.body.clone())).collect::<Vec<_>>());
+    let fifth = m.stream(&ro, &mine);
+    assert_eq!(fifth.status, 503);
+    assert!(fifth.body.contains(STREAMS_FULL_EACH), "{}", fifth.body);
+    // and the owner's agent and another token still get theirs
+    let owners = m.stream(AGENT, &owner);
+    assert_eq!(owners.status, 200, "{}", owners.body);
+    let others = m.stream(&other, &theirs);
+    assert_eq!(others.status, 200, "{}", others.body);
+    // a stream that ends makes room for that token again (it is freed at its next keep-alive write)
+    drop(held.pop());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let again = loop {
+        let s = m.stream(&ro, &mine);
+        if s.status == 200 || Instant::now() > deadline {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(again.status, 200, "{}", again.body);
+    drop((held, again));
+
+    // 200 more `initialize` calls from the same token: past its 200 its own oldest session goes,
+    // never the owner's or another token's, though both are older than every one of its own
+    let mut newest = String::new();
+    for _ in 0..200 {
+        newest = m.init(&ro);
+    }
+    assert_eq!(m.ping_in(&ro, &mine), 404, "the token's own oldest session is the one that went");
+    assert_eq!(m.ping_in(&ro, &newest), 200);
+    assert_eq!(m.ping_in(AGENT, &owner), 200, "the owner's session is untouched");
+    assert_eq!(m.ping_in(&other, &theirs), 200, "and so is another token's");
+}
+
+#[test]
+fn a_change_only_under_private_tells_no_caller_without_private() {
+    let (_s, dir) = Scratch::copy("stream-private", "tests/fixtures/private", "consultant");
+    let shut = token_add(&dir, "open-webui", &[]);
+    let open = token_add(&dir, "owner-script", &["--private"]);
+    let _srv = serve(&dir, 7818, &[]);
+    let m = Mcp { port: 7818 };
+    let (s_sid, o_sid) = (m.init(&shut), m.init(&open));
+    assert_eq!(m.summary_in(&shut, &s_sid).len(), 1);
+    assert_eq!(m.summary_in(&open, &o_sid).len(), 1);
+    let (mut s_stream, mut o_stream) = (m.stream(&shut, &s_sid), m.stream(&open, &o_sid));
+    assert_eq!((s_stream.status, o_stream.status), (200, 200));
+    let append = |file: &str| {
+        let path = dir.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text + "\n# edited outside, by hand\n").unwrap();
+    };
+
+    // only a private file changes: the caller who may read private definitions hears of it
+    append("private/glossary.yaml");
+    let got = m.summary_in(&open, &o_sid);
+    assert!(got.len() == 2 && got[1].starts_with(NOTE_START), "{:?}", got);
+    assert!(o_stream.until(LIST_CHANGED, Duration::from_secs(5)).is_ok(), "the private caller's stream says list_changed");
+    // the one who may not hears nothing: no event over many ticks (200 ms here), no note
+    let events = s_stream.events(Duration::from_millis(1500));
+    assert!(!events.iter().any(|e| e.contains(LIST_CHANGED)), "{:?}", events);
+    assert_eq!(m.summary_in(&shut, &s_sid).len(), 1, "no note for a change only under private/");
+
+    // a shown file changes: both hear of it
+    append("glossary.yaml");
+    let got = m.summary_in(&shut, &s_sid);
+    assert!(got.len() == 2 && got[1].starts_with(NOTE_START), "{:?}", got);
+    assert!(s_stream.until(LIST_CHANGED, Duration::from_secs(5)).is_ok(), "and its stream says list_changed");
+    let got = m.summary_in(&open, &o_sid);
+    assert!(got.len() == 2 && got[1].starts_with(NOTE_START), "{:?}", got);
 }

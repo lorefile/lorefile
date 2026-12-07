@@ -2105,8 +2105,9 @@ struct Ctx {
     sessions: Mutex<Sessions>,
     /// What wakes the notification streams (#61), and what a host's events can wait on (#74).
     changes: Arc<Changes>,
-    /// The notification streams open now, at most `MAX_STREAMS`.
-    streams: std::sync::atomic::AtomicUsize,
+    /// The notification streams open now: `MAX_STREAMS` in all, `MAX_STREAMS_EACH` for one token
+    /// or connection.
+    streams: Mutex<Streams>,
     /// Each space's whole plane, kept with the version it was worked out for: a large space's
     /// first plane, its areas and entities by name, and the List's pages are all cut from it.
     planes: Mutex<HashMap<String, (String, Arc<Json>)>>,
@@ -2137,11 +2138,23 @@ impl Ctx {
 /// At most this many MCP sessions over HTTP are kept; past it, the one used longest ago goes.
 const MAX_SESSIONS: usize = 10_000;
 
+/// At most this many sessions for one named token or OAuth connection; past it, its own session
+/// used longest ago goes, so one caller's flood of `initialize` never ends another's session.
+/// The owner has no share of its own: only `MAX_SESSIONS`.
+const MAX_SESSIONS_EACH: usize = 200;
+
 /// At most this many notification streams are open at once: each holds a thread.
 const MAX_STREAMS: usize = 32;
 
+/// At most this many streams for one named token or OAuth connection, so one caller can't hold
+/// them all. The owner has no share of its own: only `MAX_STREAMS`.
+const MAX_STREAMS_EACH: usize = 4;
+
 /// What the stream past `MAX_STREAMS` is told (503).
 const STREAMS_FULL: &str = "this server holds 32 notification streams; close one, or ask without a stream: every answer carries a note when files changed";
+
+/// What a token's or connection's stream past `MAX_STREAMS_EACH` is told (503).
+const STREAMS_FULL_EACH: &str = "this token or connection already holds 4 notification streams; close one, or ask without a stream: every answer carries a note when files changed";
 
 /// A session id this caller has no session under (404, as MCP says): the client starts again.
 const UNKNOWN_SESSION: &str = "no such MCP session here: it ended, the server restarted, or it belongs to another connection. Send initialize without an Mcp-Session-Id to start a new one";
@@ -2150,7 +2163,8 @@ const UNKNOWN_SESSION: &str = "no such MCP session here: it ended, the server re
 const NO_STREAM_ASKED: &str = "GET /mcp opens a session's notification stream: send Accept: text/event-stream with the Mcp-Session-Id that initialize gave. POST JSON-RPC messages to /mcp";
 
 /// A notification stream sends a keep-alive comment this often, so proxies keep it open, and
-/// looks again at what it covers when nothing woke it sooner.
+/// checks that its session, token or connection still stands. It reads no file: a change reaches
+/// it only through a request that read the changed files (`Changes`).
 const STREAM_TICK: Duration = Duration::from_secs(15);
 
 /// A notification stream ends after this long; the client opens another.
@@ -2171,8 +2185,10 @@ fn stream_tick() -> Duration {
 
 /// Whom an MCP session over HTTP belongs to (#61): the owner, a named token (its name and when it
 /// was made), or an OAuth connection (its id). Never the bearer itself: an OAuth access token
-/// changes when it is refreshed, mid-session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// changes when it is refreshed, mid-session. A token revoked and made again under the same name
+/// in the same second is the same holder: only the new token's owner could use the old session,
+/// and only with its id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Holder {
     Owner,
     Token(String, i64),
@@ -2214,12 +2230,19 @@ struct Session {
     last: Instant,
 }
 
-/// The sessions by id, at most `MAX_SESSIONS`.
+/// The sessions by id: at most `MAX_SESSIONS`, and `MAX_SESSIONS_EACH` for one token or connection.
 #[derive(Default)]
 struct Sessions(HashMap<String, Session>);
 
 impl Sessions {
     fn add(&mut self, id: String, s: Session) {
+        // a token or connection over its share loses its own oldest session, never another caller's
+        if s.holder != Holder::Owner {
+            while self.0.values().filter(|o| o.holder == s.holder).count() >= MAX_SESSIONS_EACH {
+                let Some(oldest) = self.0.iter().filter(|(_, o)| o.holder == s.holder).min_by_key(|(_, o)| o.last).map(|(k, _)| k.clone()) else { break };
+                self.0.remove(&oldest);
+            }
+        }
         self.0.insert(id, s);
         while self.0.len() > MAX_SESSIONS {
             let Some(oldest) = self.0.iter().min_by_key(|(_, s)| s.last).map(|(k, _)| k.clone()) else { break };
@@ -2244,9 +2267,9 @@ impl Sessions {
 /// What wakes the notification streams (#61): a count per space, raised each time a request (any
 /// session's, or the page's) finds the space's files changed and keeps the new state, or saves it
 /// (`Registry::on_change`); and a count for what else may end a stream (a session ended, a token
-/// revoked, a connection disconnected). Nothing watches files: a change is learned from a
-/// request, and a stream also looks again every keep-alive tick. A host's events (#74) can wait
-/// on the same counts.
+/// revoked, a connection disconnected). Nothing watches files: a change is learned only from a
+/// request that read the changed files, so on a quiet server a stream says nothing until one
+/// comes. A host's events (#74) can wait on the same counts.
 #[derive(Default)]
 struct Changes {
     counts: Mutex<ChangeCounts>,
@@ -3607,12 +3630,7 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Token(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| tokens::UNNAMED.to_string())),
         Caller::Owner => (None, None),
     };
-    // who may read private definitions (format 5 spec, M2): the agent token, and a connection a person allowed
-    let may_private = match who {
-        Caller::Owner => true,
-        Caller::Token(g) => g.private,
-        Caller::Connection(g) => g.private,
-    };
+    let may_private = may_private(who);
     // the tools on offer (#40): a named token's own set wins over the server's; one person made both
     let (tools, tools_by) = match who {
         Caller::Token(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "this token was made with"),
@@ -3657,7 +3675,40 @@ type Prints = HashMap<String, Option<crate::spaces::Fingerprint>>;
 /// The spaces a notification stream covers (`Prints`): the one space of `/s/<id>/mcp`, else the
 /// user's spaces (the shipped ones when there are none), as `resources/list` gives them. Nothing
 /// is read from disk.
-fn kept_prints(reg: &Mutex<Registry>, space: Option<&str>) -> Prints {
+/// Who may read private definitions (format 5 spec, M2): the agent token, a named token made with
+/// `--private`, and a connection a person allowed.
+fn may_private(who: &Caller) -> bool {
+    match who {
+        Caller::Owner => true,
+        Caller::Token(g) => g.private,
+        Caller::Connection(g) => g.private,
+    }
+}
+
+/// The streams open now, in all and for each holder (`MAX_STREAMS`, `MAX_STREAMS_EACH`).
+#[derive(Default)]
+struct Streams {
+    all: usize,
+    each: HashMap<Holder, usize>,
+}
+
+/// Count a new stream of `holder`'s, or say why it can't open (503).
+fn open_stream<'a>(ctx: &'a Ctx, holder: &Holder) -> Result<OpenStream<'a>, &'static str> {
+    let mut st = ctx.streams.lock().unwrap_or_else(|e| e.into_inner());
+    if *holder != Holder::Owner && st.each.get(holder).copied().unwrap_or(0) >= MAX_STREAMS_EACH {
+        return Err(STREAMS_FULL_EACH);
+    }
+    if st.all >= MAX_STREAMS {
+        return Err(STREAMS_FULL);
+    }
+    st.all += 1;
+    *st.each.entry(holder.clone()).or_default() += 1;
+    Ok(OpenStream(&ctx.streams, holder.clone()))
+}
+
+/// Each space's kept fingerprint, as a caller who may (`private`) or may not see private
+/// definitions compares it (`Loaded::print`).
+fn kept_prints(reg: &Mutex<Registry>, space: Option<&str>, private: bool) -> Prints {
     let slots: Vec<(String, Arc<Slot>)> = {
         let mut r = lock(reg);
         let ids: Vec<String> = match space {
@@ -3669,7 +3720,7 @@ fn kept_prints(reg: &Mutex<Registry>, space: Option<&str>) -> Prints {
         };
         ids.into_iter().filter_map(|id| r.slot(&id).ok().map(|s| (id, s))).collect()
     };
-    slots.into_iter().map(|(id, s)| (id, s.kept().map(|l| l.fp))).collect()
+    slots.into_iter().map(|(id, s)| (id, s.kept().map(|l| l.print(private)))).collect()
 }
 
 /// What a stream saw last, brought up to `now`: whether the resources changed (a space came or
@@ -3697,11 +3748,18 @@ fn stream_out(w: &mut dyn std::io::Write, chunked: bool, text: &str) -> bool {
 }
 
 /// A stream counted in `Ctx::streams` while it is open.
-struct OpenStream<'a>(&'a std::sync::atomic::AtomicUsize);
+struct OpenStream<'a>(&'a Mutex<Streams>, Holder);
 
 impl Drop for OpenStream<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        st.all = st.all.saturating_sub(1);
+        if let Some(n) = st.each.get_mut(&self.1) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                st.each.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -3709,10 +3767,12 @@ impl Drop for OpenStream<'_> {
 /// request names, for the caller that opened it. It carries one notification,
 /// `notifications/resources/list_changed`, once each time a space it covers has new files (or one
 /// came or went), and a keep-alive comment every 15 seconds. Nothing watches files: the change is
-/// learned when a request for that space (any session's, or the page's) finds it, which wakes the
-/// stream, and the stream looks again on each keep-alive tick. It ends when the client goes away,
-/// on `DELETE /mcp`, when the session's token is revoked or its connection disconnected, when the
-/// server stops, or after 24 hours. At most `MAX_STREAMS` at once, one thread each.
+/// learned only when a request for that space (any session's, or the page's) reads the changed
+/// files, which wakes the stream; on a quiet server it says nothing until then. A caller who may
+/// not see private definitions hears of no change made only under `private/`. It ends when the
+/// client goes away, on `DELETE /mcp`, when the session's token is revoked or its connection
+/// disconnected, when the server stops, or after 24 hours. At most `MAX_STREAMS` at once and
+/// `MAX_STREAMS_EACH` for one token or connection, one thread each.
 fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, who: &Caller) {
     if !origin_matches(&req) {
         let _ = req.respond(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
@@ -3733,14 +3793,17 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
             return;
         }
     };
-    if ctx.streams.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_STREAMS {
-        ctx.streams.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = req.respond(json_response(503, &json!({ "error": STREAMS_FULL })));
-        return;
-    }
-    let _open = OpenStream(&ctx.streams);
+    let _open = match open_stream(ctx, &holder) {
+        Ok(o) => o,
+        Err(full) => {
+            let _ = req.respond(json_response(503, &json!({ "error": full })));
+            return;
+        }
+    };
+    // a caller who may not see private definitions hears of no change made only under `private/`
+    let private = may_private(who);
     // what the session last read is what it knows; a space it has not read starts as it is kept now
-    let mut last = kept_prints(reg, space);
+    let mut last = kept_prints(reg, space, private);
     for (id, fp) in last.iter_mut() {
         if let Some(s) = seen.get(id) {
             *fp = Some(*s);
@@ -3769,7 +3832,7 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
                     }
                 }
             }
-            let (moved, next) = prints_moved(&last, kept_prints(reg, space));
+            let (moved, next) = prints_moved(&last, kept_prints(reg, space, private));
             last = next;
             if moved && !stream_out(&mut w, chunked, &format!("data: {}\n\n", LIST_CHANGED)) {
                 return;

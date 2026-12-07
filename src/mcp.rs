@@ -2707,7 +2707,9 @@ pub struct Hub<'r> {
     pub changed: Option<bool>,
     /// An HTTP session's view of the spaces (#61): each space's fingerprint as this session last
     /// read it. A read that finds another one sets `changed`; a space this session has not read
-    /// yet is no change, and neither is its own save. The server keeps the map per session; `None`
+    /// yet is no change, and neither is its own save. A caller who may not see private
+    /// definitions compares the fingerprint without `private/` (`Loaded::print`), so a change only
+    /// there says nothing to it. The server keeps the map per session; `None`
     /// on stdio and in `lorefile::McpSession`, whose registry is their own, and over HTTP without
     /// a session. `Some` also says the transport sends `notifications/resources/list_changed`.
     pub seen: Option<HashMap<String, crate::spaces::Fingerprint>>,
@@ -2942,7 +2944,7 @@ impl Hub<'_> {
             if self.seen.is_none() && before.is_some_and(|b| !Arc::ptr_eq(&b, &w.shared())) && self.changed.is_some() {
                 self.changed = Some(true);
             }
-            self.saw(id, w.fp);
+            self.saw(id, w.print(self.may_private));
             // a space in a newer format is neither read nor written by this one (E019)
             if let Some(sentence) = w.ont.newer_refusal() {
                 return Err(sentence);
@@ -2956,7 +2958,7 @@ impl Hub<'_> {
                 w.take_saved(saved);
                 // this session's own save is what it last read
                 if let Some(seen) = self.seen.as_mut() {
-                    seen.insert(id.to_string(), w.fp);
+                    seen.insert(id.to_string(), w.print(self.may_private));
                 }
                 drop(w);
                 self.reg().touched(id);
@@ -2973,7 +2975,7 @@ impl Hub<'_> {
                 self.changed = Some(true);
             }
         }
-        self.saw(id, l.fp);
+        self.saw(id, l.print(self.may_private));
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
