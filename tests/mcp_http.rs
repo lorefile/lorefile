@@ -2,9 +2,15 @@
 //! with a bearer token. The same conversation `tests/mcp_loop.rs` has over
 //! stdio (initialize, tools/list, summary, a propose_patch queued in words),
 //! the same answers to `initialize` and `tools/list` as stdio gives, writes
-//! under `--allow-edit`, `space`, batches and notifications, and no token, no MCP.
+//! under `--allow-edit`, `space`, batches and notifications, and no token, no MCP. Sessions and
+//! the notification stream (#61): every caller's `initialize` starts a session bound to it, and
+//! `GET /mcp` with `Accept: text/event-stream` says `notifications/resources/list_changed` after a
+//! request finds the files changed.
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
+
+#[path = "support/sse.rs"]
+mod sse;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -46,9 +52,14 @@ impl Drop for Server {
 }
 
 fn start(dir: PathBuf, port: u16, extra: &[&str]) -> Server {
+    start_env(dir, port, extra, &[])
+}
+
+fn start_env(dir: PathBuf, port: u16, extra: &[&str], env: &[(&str, &str)]) -> Server {
     let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
         .args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--token", TOKEN, "--agent-token", AGENT])
         .args(extra)
+        .envs(env.iter().copied())
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -59,6 +70,12 @@ fn start(dir: PathBuf, port: u16, extra: &[&str]) -> Server {
 
 /// One raw HTTP/1.1 request; returns (status, headers in lower case, body).
 fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String, String) {
+    let (status, head, body) = http_as_sent(port, method, path, headers, body);
+    (status, head.to_lowercase(), body)
+}
+
+/// The same, with the headers as sent (a session id is a token, and its case counts).
+fn http_as_sent(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let mut req = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\n", method, path, port, body.len());
@@ -74,7 +91,7 @@ fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &st
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     // a long answer (the tool list, over 32 KB) comes chunked, as HTTP/1.1 allows
     let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body) } else { body.to_string() };
-    (status, head.to_lowercase(), body)
+    (status, head.to_string(), body)
 }
 
 /// A person signing in on the page with the login token: the cookie the server sets, as sent (0.3.6:
@@ -177,9 +194,13 @@ fn an_agent_over_http_reads_the_summary_and_its_saves_are_queued_in_words() {
     assert_eq!(p["summary"], "added metric trial_starts (shop_bigquery.analytics.ga4_events)");
     assert_eq!(p["via"], "agent via MCP", "the same author as over stdio");
 
-    // and stdio, on the same folder, answers initialize and tools/list identically
+    // and stdio, on the same folder, answers initialize and tools/list identically, but for the
+    // resources' list changes, which only an HTTP session's stream says (#61)
     let from_stdio = stdio(&srv.dir, &[initialize, list]);
-    assert_eq!(from_stdio[0]["result"], init["result"], "initialize: same capabilities and instructions");
+    let mut over_http = init["result"].clone();
+    assert_eq!(over_http["capabilities"]["resources"]["listChanged"], true, "{}", init);
+    over_http["capabilities"]["resources"]["listChanged"] = serde_json::json!(false);
+    assert_eq!(from_stdio[0]["result"], over_http, "initialize: same capabilities and instructions");
     assert_eq!(from_stdio[1]["result"], tools_reply["result"], "tools/list: same tools");
 
     // a batch comes back as an array, one reply per request, none for the notification
@@ -214,10 +235,12 @@ fn without_the_token_there_is_no_mcp_and_the_transport_answers_by_the_rules() {
 
     let bearer = format!("Bearer {}", AGENT);
     let auth = ("Authorization", bearer.as_str());
-    let (status, head, _) = http(srv.port, "GET", "/mcp", &[auth], "");
-    assert_eq!(status, 405, "no server-to-client event stream");
-    assert!(head.contains("allow: post, delete"), "{}", head);
-    assert_eq!(http(srv.port, "DELETE", "/mcp", &[auth], "").0, 204, "no sessions to end");
+    // a GET that does not ask for the stream (an old client's probe) reads where the stream is (#61)
+    let (status, head, body) = http(srv.port, "GET", "/mcp", &[auth], "");
+    assert_eq!(status, 405, "{}", body);
+    assert!(head.contains("allow: get, post, delete"), "{}", head);
+    assert!(body.contains("Accept: text/event-stream") && body.contains("Mcp-Session-Id"), "{}", body);
+    assert_eq!(http(srv.port, "DELETE", "/mcp", &[auth], "").0, 204, "no session named: nothing to end");
     assert_eq!(http(srv.port, "POST", "/mcp", &[auth, ("Content-Type", "text/plain")], &ping).0, 415, "JSON only");
     assert_eq!(http(srv.port, "POST", "/mcp", &[auth, ("Content-Type", "application/json"), ("Origin", "https://evil.example")], &ping).0, 403, "the Origin is checked");
     let (status, _, body) = http(srv.port, "POST", "/mcp", &[auth, ("Content-Type", "application/json")], "{not json");
@@ -389,8 +412,11 @@ fn serve_tools_core_is_what_every_caller_gets() {
     let srv = start(scratch_copy("ecommerce", 7117), 7117, &["--no-examples", "--tools", "core"]);
     let init = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}});
     let list = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
-    let over_http = (rpc(srv.port, init.clone())["result"].clone(), rpc(srv.port, list.clone())["result"].clone());
+    let mut over_http = (rpc(srv.port, init.clone())["result"].clone(), rpc(srv.port, list.clone())["result"].clone());
     let over_stdio = stdio_with(&srv.dir, &["--tools", "core"], &[init, list]);
+    // but for the resources' list changes, which only an HTTP session's stream says (#61)
+    assert_eq!(over_http.0["capabilities"]["resources"]["listChanged"], true);
+    over_http.0["capabilities"]["resources"]["listChanged"] = serde_json::json!(false);
     assert_eq!(over_http.0, over_stdio[0]["result"], "initialize: the same over HTTP and stdio");
     assert_eq!(over_http.1, over_stdio[1]["result"], "tools/list: the same over HTTP and stdio");
     let names: Vec<&str> = over_http.1["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -414,4 +440,189 @@ fn a_read_only_caller_in_core_gets_no_propose_tool() {
     let reply: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("not JSON ({}): {}", e, body));
     let names: Vec<&str> = reply["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["summary", "where_is", "constraints_for", "validate"], "a set is narrowed by what the caller may do, never widened");
+}
+
+// ---------------- sessions and the notification stream (#61) ----------------
+
+/// `initialize` on `path` with this bearer: the session id it gave.
+fn init_as(port: u16, path: &str, bearer: &str) -> String {
+    let (status, head, body) = post_in(port, path, bearer, None, &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"stream-test","version":"0"}}}));
+    assert_eq!(status, 200, "{}", body);
+    session_of(&head).unwrap_or_else(|| panic!("no session id:\n{}", head))
+}
+
+fn session_of(head: &str) -> Option<String> {
+    head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("mcp-session-id")).map(|(_, v)| v.trim().to_string()))
+}
+
+/// POST one message with this bearer, in the session `sid` if given: (status, head, body).
+fn post_in(port: u16, path: &str, bearer: &str, sid: Option<&str>, msg: &serde_json::Value) -> (u16, String, String) {
+    let auth = format!("Bearer {}", bearer);
+    let mut h = vec![("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")];
+    if let Some(sid) = sid {
+        h.push(("Mcp-Session-Id", sid));
+    }
+    http_as_sent(port, "POST", path, &h, &msg.to_string())
+}
+
+/// `tools/call summary` in the session `sid`: the text of each part of the answer.
+fn summary_in(port: u16, sid: Option<&str>) -> Vec<String> {
+    let (status, _, body) = post_in(port, "/mcp", AGENT, sid, &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"summary","arguments":{}}}));
+    assert_eq!(status, 200, "{}", body);
+    let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    reply["result"]["content"].as_array().unwrap_or_else(|| panic!("{}", reply)).iter().map(|c| c["text"].as_str().unwrap_or("").to_string()).collect()
+}
+
+/// `GET path` asking for the stream, with this bearer and session id.
+fn open_stream(port: u16, path: &str, bearer: &str, sid: &str) -> sse::Stream {
+    let auth = format!("Bearer {}", bearer);
+    sse::open(([127, 0, 0, 1], port).into(), path, &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Mcp-Session-Id", sid)])
+}
+
+/// An edit from outside: a comment added to the space's manifest (another size, another time).
+fn edit_outside(dir: &Path) {
+    let path = dir.join("ontology.yaml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{}\n# edited in a notes app\n", text.trim_end())).unwrap();
+}
+
+/// The note `mcp::CHANGED_OUTSIDE` adds, as stdio says it (tests/reload.rs holds it word for word).
+const NOTE_START: &str = "Note: this space's files changed on disk since your last call";
+
+const LIST_CHANGED: &str = "notifications/resources/list_changed";
+
+#[test]
+fn a_stream_says_list_changed_once_after_an_outside_edit_and_the_next_request() {
+    // the keep-alive tick as shipped (15 s): what the stream says here comes from a request's wake
+    let srv = start(scratch_copy("supply-chain", 7981), 7981, &["--no-examples"]);
+    let sid = init_as(srv.port, "/mcp", AGENT);
+    assert_eq!(summary_in(srv.port, Some(&sid)).len(), 1);
+    let mut st = open_stream(srv.port, "/mcp", AGENT, &sid);
+    assert_eq!(st.status, 200, "{} {}", st.head, st.body);
+    assert_eq!(st.header("Content-Type").as_deref(), Some("text/event-stream"), "{}", st.head);
+    assert_eq!(st.next(Duration::from_secs(5)), sse::Next::Line(": open".into()));
+    edit_outside(&srv.dir);
+    // nothing watches files: until a request reads the space, the stream says nothing
+    assert_eq!(st.next(Duration::from_millis(800)), sse::Next::Quiet);
+    // any request for the space, here one without a session, finds the change and wakes the stream
+    assert_eq!(summary_in(srv.port, None).len(), 1, "no session, no note");
+    let event = st.until(LIST_CHANGED, Duration::from_secs(5)).unwrap_or_else(|got| panic!("no list_changed: {:?}", got));
+    assert_eq!(event, format!("data: {{\"jsonrpc\":\"2.0\",\"method\":\"{}\"}}", LIST_CHANGED));
+    // once per change: another request with nothing new says nothing more
+    summary_in(srv.port, None);
+    assert_eq!(st.events(Duration::from_millis(800)), Vec::<String>::new());
+    // and the session still gets its note
+    let parts = summary_in(srv.port, Some(&sid));
+    assert!(parts.len() == 2 && parts[1].starts_with(NOTE_START), "{:?}", parts);
+    // DELETE ends the session and closes its stream
+    let bearer = format!("Bearer {}", AGENT);
+    let (status, _, _) = http(srv.port, "DELETE", "/mcp", &[("Authorization", &bearer), ("Mcp-Session-Id", &sid)], "");
+    assert_eq!(status, 204);
+    assert!(st.ends_within(Duration::from_secs(5)), "the stream closes with its session");
+    let (status, _, body) = post_in(srv.port, "/mcp", AGENT, Some(&sid), &serde_json::json!({"jsonrpc":"2.0","id":3,"method":"ping"}));
+    assert_eq!(status, 404, "an ended session is unknown: {}", body);
+    assert!(body.contains("initialize"), "{}", body);
+}
+
+#[test]
+fn a_stream_for_one_space_and_its_keep_alive() {
+    let s = std::env::temp_dir().join(format!("lorefile-mcp-http-spaces-7982-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&s);
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/supply-chain"), &s.join("plant"));
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ecommerce"), &s.join("shop"));
+    let srv = start_env(s.clone(), 7982, &["--no-examples"], &[("LOREFILE_TEST_STREAM_TICK_MS", "300")]);
+    let sid = init_as(srv.port, "/s/shop/mcp", AGENT);
+    let mut st = open_stream(srv.port, "/s/shop/mcp", AGENT, &sid);
+    assert_eq!(st.status, 200, "{}", st.body);
+    // a keep-alive comment on every tick
+    st.until(": keep-alive", Duration::from_secs(5)).unwrap_or_else(|got| panic!("no keep-alive: {:?}", got));
+    let plant = |port| post_in(port, "/s/plant/mcp", AGENT, None, &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"summary","arguments":{}}}));
+    plant(srv.port);
+    // another space's change is not this stream's
+    edit_outside(&s.join("plant"));
+    plant(srv.port);
+    assert_eq!(st.events(Duration::from_secs(1)), Vec::<String>::new(), "a change in plant is not shop's");
+    // its own space's is
+    post_in(srv.port, "/s/shop/mcp", AGENT, Some(&sid), &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"summary","arguments":{}}}));
+    edit_outside(&s.join("shop"));
+    // a request for shop from no session finds the change and wakes the stream
+    post_in(srv.port, "/s/shop/mcp", AGENT, None, &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"summary","arguments":{}}}));
+    st.until(LIST_CHANGED, Duration::from_secs(5)).unwrap_or_else(|got| panic!("no list_changed: {:?}", got));
+    drop(srv);
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn the_33rd_stream_is_refused_in_words_and_a_closed_one_makes_room() {
+    let srv = start_env(scratch_copy("supply-chain", 7983), 7983, &["--no-examples"], &[("LOREFILE_TEST_STREAM_TICK_MS", "200")]);
+    let sid = init_as(srv.port, "/mcp", AGENT);
+    let mut open: Vec<sse::Stream> = (0..32).map(|_| open_stream(srv.port, "/mcp", AGENT, &sid)).collect();
+    assert!(open.iter().all(|s| s.status == 200), "{:?}", open.iter().map(|s| s.status).collect::<Vec<_>>());
+    let refused = open_stream(srv.port, "/mcp", AGENT, &sid);
+    assert_eq!(refused.status, 503, "{}", refused.body);
+    assert!(refused.body.contains("this server holds 32 notification streams; close one, or ask without a stream: every answer carries a note when files changed"), "{}", refused.body);
+    // POST still answers while the streams are full
+    assert_eq!(summary_in(srv.port, Some(&sid)).len(), 1);
+    // a client that goes away is seen at the next keep-alive, and its place is free
+    drop(open.pop());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut again = open_stream(srv.port, "/mcp", AGENT, &sid);
+    while again.status != 200 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        again = open_stream(srv.port, "/mcp", AGENT, &sid);
+    }
+    assert_eq!(again.status, 200, "{}", again.body);
+}
+
+#[test]
+fn a_session_is_its_callers_alone() {
+    let dir = scratch_copy("supply-chain", 7984);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["token", "add", "webui", "--json", "--dir"]).arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let webui = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["token"].as_str().unwrap().to_string();
+    let srv = start(dir, 7984, &["--no-examples"]);
+    let mine = init_as(srv.port, "/mcp", AGENT);
+    // a named token's initialize gets a session too, its own
+    let theirs = init_as(srv.port, "/mcp", &webui);
+    assert_ne!(mine, theirs);
+    let ping = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"ping"});
+    // the owner's session id with the token: unknown to the token (404), and nothing of it changes
+    let (status, _, body) = post_in(srv.port, "/mcp", &webui, Some(&mine), &ping);
+    assert_eq!(status, 404, "{}", body);
+    assert!(body.contains("Send initialize without an Mcp-Session-Id"), "{}", body);
+    let st = open_stream(srv.port, "/mcp", &webui, &mine);
+    assert_eq!(st.status, 404, "{}", st.body);
+    let auth = format!("Bearer {}", webui);
+    assert_eq!(http(srv.port, "DELETE", "/mcp", &[("Authorization", &auth), ("Mcp-Session-Id", &mine)], "").0, 404, "nor can it end it");
+    assert_eq!(post_in(srv.port, "/mcp", AGENT, Some(&mine), &ping).0, 200, "the owner's session is untouched");
+    assert_eq!(post_in(srv.port, "/mcp", &webui, Some(&theirs), &ping).0, 200);
+    // an id nobody was given is unknown; a stream needs one; initialize ignores a stale one
+    assert_eq!(post_in(srv.port, "/mcp", AGENT, Some("not-a-session"), &ping).0, 404);
+    let auth = format!("Bearer {}", AGENT);
+    let bare = sse::open(([127, 0, 0, 1], srv.port).into(), "/mcp", &[("Authorization", &auth), ("Accept", "text/event-stream")]);
+    assert_eq!(bare.status, 400, "{}", bare.body);
+    let (status, head, _) = post_in(srv.port, "/mcp", AGENT, Some("not-a-session"), &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}));
+    assert_eq!(status, 200);
+    let fresh = session_of(&head).expect("a new session, even without clientInfo");
+    assert_ne!(fresh, "not-a-session");
+    // the stream checks the Origin, as POST does
+    let evil = sse::open(([127, 0, 0, 1], srv.port).into(), "/mcp", &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Mcp-Session-Id", &fresh), ("Origin", "https://evil.example")]);
+    assert_eq!(evil.status, 403, "{}", evil.body);
+}
+
+#[test]
+fn two_sessions_each_get_their_own_note_after_one_edit() {
+    let srv = start(scratch_copy("supply-chain", 7985), 7985, &["--no-examples"]);
+    let (one, two) = (init_as(srv.port, "/mcp", AGENT), init_as(srv.port, "/mcp", AGENT));
+    assert_eq!(summary_in(srv.port, Some(&one)).len(), 1);
+    assert_eq!(summary_in(srv.port, Some(&two)).len(), 1);
+    edit_outside(&srv.dir);
+    let a = summary_in(srv.port, Some(&one));
+    assert!(a.len() == 2 && a[1].starts_with(NOTE_START), "{:?}", a);
+    // the reread was the first session's; the second still gets its note
+    let b = summary_in(srv.port, Some(&two));
+    assert!(b.len() == 2 && b[1].starts_with(NOTE_START), "{:?}", b);
+    assert_eq!(a[1], b[1], "the same words");
+    assert_eq!(summary_in(srv.port, Some(&one)).len(), 1, "said once per session");
+    assert_eq!(summary_in(srv.port, Some(&two)).len(), 1);
 }

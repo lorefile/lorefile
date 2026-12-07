@@ -1917,6 +1917,7 @@ impl McpSession {
             may_private: self.options.allow_private,
             embedded: true,
             changed: self.changed,
+            seen: None,
         }
     }
 

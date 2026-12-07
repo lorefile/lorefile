@@ -1,10 +1,14 @@
 //! Named agent tokens (#43), end to end through the real program: `lorefile token add` makes one,
 //! `lorefile serve` takes it on `/mcp` and nowhere else, its level decides the propose tools and
 //! whether a suggestion is written, `--private` decides `include_private`, `--as` is its caller,
-//! and a revoke counts from the next request. The single agent token is exactly as before. Every
-//! space here is made up. Ports 7800 to 7815 are this file's own.
+//! and a revoke counts from the next request, and closes the notification stream of a session the
+//! token opened (#61). The single agent token is exactly as before. Every space here is made up.
+//! Ports 7800 to 7816 are this file's own.
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
+
+#[path = "support/sse.rs"]
+mod sse;
 
 use serde_json::{json, Value as Json};
 use std::fs;
@@ -97,6 +101,8 @@ impl Server {
 fn serve(dir: &Path, port: u16, extra: &[&str]) -> Server {
     let mut cmd = bin();
     cmd.args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples"]).env_remove("LOREFILE_TOKEN").env_remove("LOREFILE_PUBLIC_URL").env("LOREFILE_AGENT_TOKEN", AGENT);
+    // a notification stream looks again every 200 ms, not 15 s (#61)
+    cmd.env("LOREFILE_TEST_STREAM_TICK_MS", "200");
     if !extra.contains(&"--no-auth") {
         cmd.args(["--token", TOKEN]);
     }
@@ -521,4 +527,44 @@ fn a_stored_set_that_no_longer_reads_turns_its_token_off() {
     assert_eq!(rpc_at(7815, "/mcp", &other, &ping).status, 200);
     assert_eq!(rpc_at(7815, "/mcp", AGENT, &ping).status, 200);
     assert!(srv.text().contains("the token small-model is off"), "{}", srv.text());
+}
+
+/// #61: a session opened with token `t` has its notification stream closed and its next POST refused
+/// once `lorefile token revoke t` runs from another process; an unrelated token's session and stream
+/// go on; and the page's Revoke closes a stream at once.
+#[test]
+fn a_revoke_closes_the_tokens_stream_and_no_other() {
+    let (_s, dir) = Scratch::copy("stream-revoke", "examples/supply-chain", "shop");
+    let t = token_add(&dir, "open-webui", &[]);
+    let u = token_add(&dir, "lm-studio", &[]);
+    let _srv = serve(&dir, 7816, &[]);
+    let init = |bearer: &str| {
+        let r = rpc_at(7816, "/mcp", bearer, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }));
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.header("Mcp-Session-Id").expect("a named token gets a session")
+    };
+    let stream = |bearer: &str, sid: &str| {
+        let auth = format!("Bearer {}", bearer);
+        let st = sse::open(([127, 0, 0, 1], 7816).into(), "/mcp", &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Mcp-Session-Id", sid)]);
+        assert_eq!(st.status, 200, "{}", st.body);
+        st
+    };
+    let ping_in = |bearer: &str, sid: &str| {
+        let auth = format!("Bearer {}", bearer);
+        http(7816, "POST", "/mcp", &[("Authorization", &auth), ("Content-Type", "application/json"), ("Mcp-Session-Id", sid)], &json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }).to_string()).status
+    };
+    let (st_sid, su_sid) = (init(&t), init(&u));
+    let (mut st, mut su) = (stream(&t, &st_sid), stream(&u, &su_sid));
+    let out = bin().args(["token", "revoke", "open-webui", "--dir"]).arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(st.ends_within(Duration::from_secs(5)), "the revoked token's stream closes");
+    assert_eq!(ping_in(&t, &st_sid), 401, "and its next POST is refused");
+    assert!(!su.ends_within(Duration::from_secs(1)), "an unrelated token's stream goes on");
+    assert_eq!(ping_in(&u, &su_sid), 200);
+    // the page's Revoke closes the other at once
+    let cookie = page_cookie(7816);
+    let r = http(7816, "POST", "/api/tokens/lm-studio/revoke", &[("Cookie", &cookie), ("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(su.ends_within(Duration::from_secs(5)));
+    assert_eq!(ping_in(&u, &su_sid), 401);
 }

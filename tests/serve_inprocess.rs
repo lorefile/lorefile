@@ -4,6 +4,9 @@
 //! Every space here is a copy of a shipped example, in a folder of its own.
 #![cfg(feature = "serve")]
 
+#[path = "support/sse.rs"]
+mod sse;
+
 use lorefile::{Error, ServeOptions, Server};
 use serde_json::{json, Value as Json};
 use std::fs;
@@ -519,4 +522,42 @@ fn a_started_servers_push_and_pull_start_no_program_a_sent_folder_names() {
     assert!(ran().contains("ran receive"), "plain git push runs the folder's receive-pack program: {:?}", ran());
     let _ = Command::new("git").arg("-C").arg(&dir).args(["status", "--porcelain"]).output().unwrap();
     assert!(ran().contains("ran fsmonitor"), "plain git status runs the folder's fsmonitor: {:?}", ran());
+}
+
+/// #61: the library's server is `lorefile serve`'s: a session's next tool answer after an outside
+/// edit carries the stdio note once, its stream says `list_changed` after the next request, and
+/// `stop` does not wait on an open stream.
+#[test]
+fn the_librarys_server_says_a_change_and_stops_with_a_stream_open() {
+    let space = Copy::of("supply-chain");
+    let server = Server::start(&space.0, &options()).unwrap();
+    let addr = server.addr();
+    let auth = format!("Bearer {}", AGENT);
+    let post = |sid: Option<&str>, msg: &Json| {
+        let mut h = vec![("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        if let Some(sid) = sid {
+            h.push(("Mcp-Session-Id", sid));
+        }
+        http(addr, "POST", "/mcp", &h, &msg.to_string())
+    };
+    let init = post(None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }));
+    assert_eq!(init.json()["result"]["capabilities"]["resources"]["listChanged"], json!(true));
+    let sid = init.header("Mcp-Session-Id").expect("a session");
+    let summary = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "summary", "arguments": {} } });
+    let parts = |r: Resp| r.json()["result"]["content"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+    assert_eq!(parts(post(Some(&sid), &summary)).len(), 1);
+    let mut st = sse::open(addr, "/mcp", &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Mcp-Session-Id", &sid)]);
+    assert_eq!(st.status, 200, "{}", st.body);
+    let manifest = space.0.join("ontology.yaml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("{}\n# edited outside\n", text.trim_end())).unwrap();
+    let after = parts(post(Some(&sid), &summary));
+    assert_eq!(after.len(), 2, "{:?}", after);
+    assert!(after[1].starts_with("Note: this space's files changed on disk since your last call"), "{:?}", after);
+    assert_eq!(parts(post(Some(&sid), &summary)).len(), 1, "once");
+    st.until("notifications/resources/list_changed", Duration::from_secs(5)).unwrap_or_else(|got| panic!("{:?}", got));
+    let started = std::time::Instant::now();
+    server.stop().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5), "stop does not wait on a stream: {:?}", started.elapsed());
+    assert!(st.ends_within(Duration::from_secs(5)), "the stream ends with the server");
 }
