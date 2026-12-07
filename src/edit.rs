@@ -3943,6 +3943,9 @@ pub struct Travel {
     /// Pushed files that may say `private: true` and could not be read (bad YAML, an unknown key):
     /// Push can't tell what in them is private, so it doesn't send them unasked.
     pub unreadable: Vec<CarriedFile>,
+    /// The commit the pushed branch is at on the remote (the first address), when this repository
+    /// holds it: what the commits not yet pushed can be folded onto (`git reset --soft`).
+    pub base: Option<String>,
 }
 
 /// "1 file", "2 files".
@@ -4035,7 +4038,7 @@ impl Travel {
                 j
             })
             .collect();
-        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "ignored": ignored, "elsewhere": elsewhere }, "unreadable": unreadable })
+        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "ignored": ignored, "elsewhere": elsewhere }, "unreadable": unreadable, "base": self.base })
     }
 }
 
@@ -4432,7 +4435,7 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     let left = |path: &str, oid: &str| !tip_trees.is_empty() && tip_trees.iter().all(|t| t.as_ref().is_some_and(|m| m.get(path).is_some_and(|o| o == oid)));
     let older_there = |path: &str, oid: &str| tip_trees.iter().any(|t| t.as_ref().is_some_and(|m| m.get(path).is_some_and(|o| o != oid)));
     let full = |space: &str, inner: &str| if space.is_empty() { inner.to_string() } else { format!("{}/{}", space, inner) };
-    let mut out = Travel::default();
+    let mut out = Travel { base: has.first().and_then(|h| h.branch_tip.clone()), ..Travel::default() };
     for (i, space) in spaces.iter().enumerate() {
         let is_here = *space == rel;
         let dir = if space.is_empty() { repo.to_path_buf() } else { repo.join(space) };
@@ -7111,6 +7114,8 @@ mod tests {
         assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: true, changed: false }]);
         assert!(e.words.contains("Therapist is private, and a commit this push sends has it in types/people.yaml, so the remote would get it even though the files here no longer do"), "{}", e.words);
         assert_eq!(t.json()["travel"][0]["earlier"], true);
+        // what the card folds the unsent commits onto: the remote's copy of main, held here
+        assert_eq!(t.base.as_deref(), Some(sh(&o.dir, &["rev-parse", "origin/main"]).as_str()));
         // the two commits made one, without it: nothing private travels
         sh(&o.dir, &["reset", "-q", "--soft", "origin/main"]);
         o.write("glossary.yaml", &format!("{}# a note to share\n", std::fs::read_to_string(o.dir.join("glossary.yaml")).unwrap()));
@@ -7286,7 +7291,7 @@ mod tests {
             assert!(!says_private(no), "{:?}", no);
         }
         assert!(loader_reads("types/p.yaml") && loader_reads("a.yml") && !loader_reads("data/x.yaml") && !loader_reads(".lorefile/x.yaml") && !loader_reads("types/notes.md"));
-        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false, changed: false, ignored: false }).collect(), unreadable: vec![] };
+        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false, changed: false, ignored: false }).collect(), unreadable: vec![], base: None };
         let w = t.words();
         assert!(w.starts_with("Push refused: 14 files under private/ would leave this computer.") && w.contains("…and 2 more (Settings › Share lists them all)."), "{}", w);
         assert_eq!(t.counts(), "0 private definitions and 14 files under private/");

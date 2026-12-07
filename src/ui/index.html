@@ -4409,14 +4409,16 @@ const privateTag = (p) => p ? `<span class="tag plain small" title="${esc(typeof
 // the card under Settings › Share this space (B5): what a push carries, what stays here, and the
 // private definitions that travel with their files
 function privateShare(g){
-  const p = g.private, carried = p ? [...((p.carried || {}).tracked || []), ...((p.carried || {}).untracked || [])] : [];
-  if (!p || (!(p.stay || []).length && !(p.travel || []).length && !carried.length)) return '';
-  const stay = (p.stay || []).length ? `<div>${plural(p.pushed_files || 0, 'file')} will be pushed · ${plural(p.stay.length, 'file')} stay on this computer (<code>private/</code>)</div>` : `<div>${plural(p.pushed_files || 0, 'file')} will be pushed</div>`;
-  // #34: files under private/ that git tracks or doesn't ignore travel with a push after all
-  const inGit = carried.length ? `<div class="need-line"><b>${plural(carried.length, 'file')} in <code>private/</code> ${carried.length === 1 ? 'is' : 'are'} not kept out of git and will be pushed:</b>${carried.map(f => `<div class="row"><span class="mono">${esc(f)}</span></div>`).join('')}<div class="hint">Add <code>/private/</code> to .gitignore; for a tracked file also run <code>git rm -r --cached private</code>.</div></div>` : '';
-  const travel = (p.travel || []).length ? `<div class="need-line"><b>${plural(p.travel.length, 'private definition')} ${p.travel.length === 1 ? 'is' : 'are'} in files that will be pushed:</b>${p.travel.map(t => `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint mono">${esc(t.file)}</span></div>`).join('')}<div class="hint">They stay hidden from agents and exports. Anyone who can read the repository can read them. To keep a whole file on this computer, move it into <code>private/</code>.</div></div>` : '';
+  const p = g.private, tracked = p ? ((p.carried || {}).tracked || []) : [], untracked = p ? ((p.carried || {}).untracked || []) : [];
+  if (!p || (!(p.stay || []).length && !(p.travel || []).length && !tracked.length && !untracked.length)) return '';
+  const dis = ro() ? 'disabled' : '';
+  const stay = `<div>${plural(p.pushed_files || 0, 'file')} ${(p.pushed_files || 0) === 1 ? 'goes' : 'go'} with a push${(p.stay || []).length ? ` · ${plural(p.stay.length, 'file')} stay on this computer (<code>private/</code>)` : ''}</div>`;
+  // #34 and #60: a file under private/ that git tracks is refused by Push unless the remote has it as it is
+  const inGit = tracked.length ? `<div class="need-line"><b>${plural(tracked.length, 'file')} in <code>private/</code> ${tracked.length === 1 ? 'is' : 'are'} tracked by git. Push refuses to send ${tracked.length === 1 ? 'it' : 'them'} until you stop tracking ${tracked.length === 1 ? 'it' : 'them'} or push anyway, unless the remote already has ${tracked.length === 1 ? 'it' : 'them'} as ${tracked.length === 1 ? 'it is' : 'they are'}:</b>${tracked.map(f => `<div class="row"><span class="mono">${esc(f)}</span><button class="small" onclick="STOP_SHOWN=!STOP_SHOWN;render()">Stop tracking it</button></div>`).join('')}${STOP_SHOWN && !PUSH_REFUSED ? stopCmds(false, null) : ''}</div>` : '';
+  const notIgnored = untracked.length ? `<div class="need-line"><b>${plural(untracked.length, 'file')} in <code>private/</code> ${untracked.length === 1 ? 'is' : 'are'} not ignored by git, so the next commit would take ${untracked.length === 1 ? 'it' : 'them'} in:</b>${untracked.map(f => `<div class="row"><span class="mono">${esc(f)}</span></div>`).join('')}<div class="hint">Add <code>/private/</code> to <code>.gitignore</code> in this space's folder.</div></div>` : '';
+  const travel = (p.travel || []).length ? `<div class="need-line"><b>${plural(p.travel.length, 'private definition')} ${p.travel.length === 1 ? 'is' : 'are'} in files Push sends. Push refuses to send ${p.travel.length === 1 ? 'it' : 'them'} until you fix ${p.travel.length === 1 ? 'it' : 'them'} or push anyway, unless the remote already has ${p.travel.length === 1 ? 'it' : 'them'} as ${p.travel.length === 1 ? 'it is' : 'they are'}:</b>${p.travel.map(t => `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint mono">${esc(t.file)}</span><button class="small" ${dis} onclick="moveToPrivate(${jq(t.file)}, -1)">Move to private/</button>${shareOp(t) ? `<button class="small" ${dis} onclick="turnPrivateOff(${jq(t.kind)}, ${jq(t.name)}, ${jq(t.words)})">Turn private off</button>` : ''}</div>`).join('')}<div class="hint">They stay hidden from agents and exports. Anyone who can read the repository can read them.</div></div>` : '';
   const late = g.remote ? `<div class="hint">Something already pushed can't be unshared. Marking it private later hides it from agents and exports from now on.</div>` : '';
-  return `<div class="label mt-1">Private definitions</div>${stay}${inGit}${travel}${late}`;
+  return `<div class="label mt-1">Private definitions</div>${stay}${inGit}${notIgnored}${travel}${late}`;
 }
 // a name whose kind the page doesn't know (a retired definition's successor): describe says what it is, and it opens there
 async function goNamed(name){
@@ -5099,33 +5101,54 @@ function shareOp(t){
   if (t.kind === 'field' || t.kind === 'link') return dot > 0 ? { op: 'set_private', kind: 'entity', name: n.slice(0, dot), [t.kind]: n.slice(dot + 1), on: false } : null;
   return { op: 'set_private', kind: t.kind === 'field set' ? 'field_set' : t.kind, name: n, on: false };
 }
+// what to run to fold the commits not yet pushed into one, without what moved to private/ (the
+// remote's copy of the branch is `base`; with none, a new first commit)
+function rewriteCmds(base){
+  const how = base ? `git reset --soft ${base}\ngit commit -m "My changes, without the private files"` : `git update-ref -d HEAD\ngit commit -m "Start again, without the private files"`;
+  return `<div class="hint">To take it out, fold the commits you have not pushed into one that doesn't hold it. In this space's repository, in a terminal (Lorefile doesn't run it: it rewrites your history):</div><code class="block">${esc(how)}</code><div class="hint">Push anyway sends those commits as they are: the remote's history then holds the text, though its latest files don't.</div>`;
+}
+// Stop tracking it: the commands, never run (decision 4); no .gitignore step when it lists /private/ already
+function stopCmds(ignored, base){
+  const ig = ignored ? `<code>.gitignore</code> lists <code>/private/</code> already: a commit took the file in anyway. ` : `Add the line <code>/private/</code> to <code>.gitignore</code>, then run these two commands. `;
+  return `<div class="hint">In this space's folder (<code>${esc(O.dir)}</code>): ${ig}Lorefile doesn't run them for you: they change your repository's index.</div><code class="block">git rm -r --cached private\ngit commit -m "Keep private/ on this computer"</code>${rewriteCmds(base)}`;
+}
 function pushRefusedHtml(){
   const R = PUSH_REFUSED; if (!R) return '';
   const p = R.p || {}, c = p.carried || {}, dis = ro() ? 'disabled' : '';
-  const old = (f) => `<div class="hint">A commit this push sends still has it${f ? ' in <span class="mono">' + esc(f) + '</span>' : ''}, so the remote would get it even though the files here no longer do. Take it out of those commits with git in a terminal, or push anyway.</div>`;
   const rows = (p.travel || []).map((t, i) => {
     const elsewhere = t.space !== undefined;
-    const btns = elsewhere || t.earlier ? '' : `<button class="small" ${dis} onclick="moveToPrivate(${jq(t.file)})">Move to private/</button>${shareOp(t) ? `<button class="small" ${dis} onclick="makeShared(${i})">Make it shared</button>` : ''}`;
-    return `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint">in <span class="mono">${esc(t.file)}</span>${elsewhere ? ' · space ' + esc(t.space || '(the top folder)') : ''}</span>${btns}</div>${t.earlier ? old('') : elsewhere ? '<div class="hint">Open that space to fix it there.</div>' : ''}`;
+    const btns = elsewhere || t.earlier ? '' : `<button class="small" ${dis} onclick="moveToPrivate(${jq(t.file)}, ${i})">Move to private/</button>${shareOp(t) ? `<button class="small" ${dis} onclick="turnPrivateOff(${jq(t.kind)}, ${jq(t.name)}, ${jq(t.words)})">Turn private off</button>` : ''}`;
+    const where = t.earlier ? 'a commit this push sends has it in' : t.changed ? 'changed since the remote got it, in' : 'in';
+    return `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint">${where} <span class="mono">${esc(t.file)}</span>${elsewhere ? ' · space ' + esc(t.space || '(the top folder)') : ''}</span>${btns}</div>${t.earlier && !elsewhere ? rewriteCmds(p.base) : elsewhere ? '<div class="hint">Open that space to fix it there.</div>' : ''}`;
   });
-  for (const f of c.tracked || []) rows.push(`<div class="row"><span class="mono">${esc(f)}</span><span class="hint">is tracked by git</span><button class="small" onclick="STOP_SHOWN=!STOP_SHOWN;render()">Stop tracking it</button></div>`);
-  for (const f of c.earlier || []) rows.push(`<div class="row"><span class="mono">${esc(f)}</span><span class="hint">is in a commit this push sends</span></div>${old('')}`);
+  for (const f of c.tracked || []) rows.push(`<div class="row"><span class="mono">${esc(f)}</span><span class="hint">is tracked by git${(c.changed || []).includes(f) ? ', changed since the remote got it' : ''}</span><button class="small" onclick="STOP_SHOWN=!STOP_SHOWN;render()">Stop tracking it</button></div>`);
+  for (const f of c.earlier || []) rows.push(`<div class="row"><span class="mono">${esc(f)}</span><span class="hint">is in a commit this push sends</span></div>${rewriteCmds(p.base)}`);
   for (const e of c.elsewhere || []) rows.push(`<div class="row"><span class="mono">${esc(e.file)}</span><span class="hint">${e.earlier ? 'is in a commit this push sends' : 'is tracked by git'} · space ${esc(e.space || '(the top folder)')}</span></div>`);
-  // Lorefile never runs git rm on a person's repository: it shows the commands (decision 4)
-  const stop = STOP_SHOWN ? `<div class="hint">In this space's folder (<code>${esc(O.dir)}</code>), add the line <code>/private/</code> to <code>.gitignore</code>, then run these two commands. Lorefile doesn't run them for you: they change your repository's index.</div><code class="block">git rm -r --cached private\ngit commit -m "Keep private/ on this computer"</code>` : '';
+  for (const u of p.unreadable || []) rows.push(`<div class="row"><span class="mono">${esc(u.file)}</span><span class="hint">${u.earlier ? 'a commit this push sends has a version of it that' : ''} could not be read, and may hold a <code>private: true</code> definition${u.space !== undefined ? ' · space ' + esc(u.space || '(the top folder)') : ''}</span>${u.earlier || u.space !== undefined ? '' : `<button class="small" ${dis} onclick="moveToPrivate(${jq(u.file)}, -1)">Move to private/</button>`}</div>${u.earlier ? rewriteCmds(p.base) : '<div class="hint"><code>lorefile validate</code> names what is wrong in it.</div>'}`);
+  const stop = STOP_SHOWN ? stopCmds(!!c.ignored, p.base) : '';
   return `<div class="need-line" id="push-refused"><b>${esc(String(R.error || '').split('\n')[0])}</b>${rows.join('')}${stop}<div class="row"><button class="small" ${dis} onclick="pushAnyway()">Push anyway…</button><span class="hint">Asks who decided. The activity log records that name with the counts; the remote keeps what is sent.</span></div></div>`;
 }
-async function moveToPrivate(file){
-  if (!confirm(`Move ${file} to private/? Everything in it then stays on this computer, hidden from agents and exports unless they ask. If a shared file needs something in it, the move is refused and says what.`)) return;
+// Move to private/: a whole file, through the save gate. A listed definition's text is in a commit
+// not pushed yet (the remote doesn't have it as it is), so the move alone doesn't clear the refusal:
+// the confirm says so, and the row then shows how to rewrite those commits
+async function moveToPrivate(file, i){
+  if (!confirm(`Move ${file} to private/? From then on it stays out of commits, hidden from agents and exports unless they ask. A commit you have not pushed yet still has its text, so Push stays refused until that commit is rewritten (the card shows how), or you push anyway. If a shared file needs something in it, the move is refused and says what.`)) return;
   const r = await post(B + '/api/edit', { file, to_private: true });
-  if (r.written) PUSH_REFUSED = null;
+  if (r.written && PUSH_REFUSED) for (const t of (PUSH_REFUSED.p.travel || [])) if (t.file === file && t.space === undefined) t.earlier = true;
+  if (r.written && PUSH_REFUSED) PUSH_REFUSED.p.unreadable = (PUSH_REFUSED.p.unreadable || []).map(u => u.file === file && u.space === undefined ? Object.assign({}, u, { earlier: true }) : u);
   await afterWrite(r);
 }
-async function makeShared(i){
-  const t = (((PUSH_REFUSED || {}).p || {}).travel || [])[i], op = t && shareOp(t);
-  if (!op) return;
-  const r = await patch(Object.assign(op, { reason: 'Made shared after Push refused to send it' }));
-  if (r && r.written) { PUSH_REFUSED = null; render(); if (r.draft) note('Saved in your draft: publish it, then push.'); }
+// Turn private off: the revealing choice, so it asks first; set_private off, through the page's save
+// gate (on the person's draft where the history is the space's own); only its own row leaves the list
+async function turnPrivateOff(kind, name, words){
+  const op = shareOp({ kind, name });
+  if (!op || !confirm(`Agents and exports will show ${words} from then on. Turn private off?`)) return;
+  const r = await patch(Object.assign(op, { reason: 'Turned private off after Push refused to send it' }));
+  if (r && r.written) {
+    if (PUSH_REFUSED) PUSH_REFUSED.p.travel = (PUSH_REFUSED.p.travel || []).filter(t => !(t.kind === kind && t.name === name && t.space === undefined));
+    render();
+    if (r.draft) note('Saved in your draft: publish it, then push.');
+  }
 }
 async function pushAnyway(){
   const who = (prompt('Who decided to push this anyway? The activity log records the name with the counts, and the remote keeps what is sent.', ME() || '') || '').trim();
