@@ -417,7 +417,9 @@ fn a_private_column_is_neither_matched_nor_shown_and_include_private_shows_it() 
 
 #[cfg(not(feature = "duckdb"))]
 #[test]
-fn a_parquet_entitys_rows_are_not_read_without_duckdb_and_left_out_says_so() {
+fn a_parquet_entity_this_build_cant_read_adds_nothing_to_the_answer() {
+    // 0.4.4 review: a row an entity can't read here isn't counted, so a task that names no row
+    // reads as before on a build without DuckDB too
     let tmp = Tmp::new("parquet");
     tmp.put("ontology.yaml", "name: parts\nformat: 5\ndescription: Parts.\n");
     tmp.put("sources/parts_files.yaml", "connection: parts_files\nkind: parquet\npath: data\n");
@@ -425,5 +427,48 @@ fn a_parquet_entitys_rows_are_not_read_without_duckdb_and_left_out_says_so() {
     let text = summary_cli(&tmp.0, "find the part", Some(300), &[]);
     assert!(!text.contains("\nRows\n"), "{}", text);
     let left = text.lines().find(|l| l.starts_with("Left out: ")).unwrap();
-    assert!(left.contains("the rows of 1 entity in parquet or duckdb files, which this build does not read"), "{}", left);
+    assert!(!left.contains("parquet") && !left.contains("rows of"), "{}", left);
+}
+
+#[test]
+fn a_compact_answer_counts_the_matching_rows_it_leaves_out_apart() {
+    // 0.4.4 review: under 100 words the rows the task names and doesn't show are said apart, as the
+    // actions are, so one row shown never reads as the only one
+    let tmp = Tmp::new("compact-rows");
+    let dir = clients(&tmp, false);
+    for max in [40, 60] {
+        let text = summary_cli(&dir, "check the acme accounts", Some(max), &[]);
+        let shown = part(&text, "Rows").iter().filter(|l| l.starts_with("  Client ")).count();
+        assert!(shown < 5, "{}", text);
+        let left = text.lines().find(|l| l.starts_with("Left out: ")).unwrap();
+        let rows = if 5 - shown == 1 { "1 matching row".to_string() } else { format!("{} matching rows", 5 - shown) };
+        assert!(left.contains(&format!(" {},", rows)) || left.contains(&format!(" {}.", rows)) || left.starts_with(&format!("Left out: {}", rows)), "{} words: {}", max, text);
+        assert!(left.ends_with(" more.") || left.ends_with("rows.") || left.ends_with("row."), "{}", left);
+    }
+}
+
+#[test]
+fn an_entity_over_10000_rows_is_not_searched_and_left_out_says_so() {
+    // 0.4.4 review: a large file made every task summary read every row; now it is passed over, by
+    // name, and only when a task word was looked for in rows
+    let tmp = Tmp::new("big");
+    let dir = clients(&tmp, false);
+    tmp.put("clients/sources/product_files.yaml", "connection: product_files\nkind: csv\npath: data\ndescription: Every product.\n");
+    tmp.put("clients/types/product.yaml", "entity: Product\ndescription: Something Sam sells.\narea: Work\nsource: { connection: product_files, table: products, key: sku }\nproperties:\n  sku: { type: string, key: true, description: The code. }\n  name: { type: string, description: The name. }\n");
+    let mut csv = String::from("sku,name\n");
+    for i in 0..10_001 {
+        csv.push_str(&format!("p{},{}\n", i, if i == 7 { "Blue Widget" } else { "Plain item" }));
+    }
+    tmp.put("clients/data/products.csv", &csv);
+    // "email" names the action, so the task is matched; "widget" names nothing, so rows are looked at
+    let text = summary_cli(&dir, "email about the widget", Some(300), &[]);
+    assert!(!text.contains("Blue Widget"), "{}", text);
+    let left = text.lines().find(|l| l.starts_with("Left out: ")).unwrap();
+    assert!(left.contains("the rows of Product, over 10,000, which a summary doesn't search"), "{}", left);
+    // the csv of a smaller entity is still searched
+    let named = summary_cli(&dir, "email the blue cafe", Some(300), &[]);
+    assert!(part(&named, "Rows")[0].starts_with("  Client blue-cafe: Blue Cafe"), "{}", named);
+    // a task whose every word names a definition reads no rows, and says nothing of them
+    let none = summary_cli(&dir, "email the client", Some(300), &[]);
+    assert!(!none.contains("rows of Product"), "{}", none);
 }

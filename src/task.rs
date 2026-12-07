@@ -60,6 +60,9 @@ const AREA_NAMES: usize = 3;
 /// How many rows the task names one answer shows (#69, decision 1); the rest are counted, with the
 /// call that lists them.
 const MAX_ROWS: usize = 3;
+/// An entity with more rows than this is not searched for the rows a task names, and `Left out:`
+/// says so: a summary stays quick beside a large file (DuckDB reads at most this many too).
+const MAX_SEARCHED: usize = 10_000;
 /// On a row's first line: at most this many short fields after its name; under it, at most this
 /// many long ones (#69, decision 2).
 const ROW_SHORT: usize = 4;
@@ -112,13 +115,13 @@ pub fn summary(ont: &Ontology, data: &DataLayer, ask: &Ask, ceiling: usize) -> O
     if let Some(t) = task {
         let words = task_words(t);
         if !words.is_empty() {
-            let (rows, more) = named_rows(&sc, data, &words);
+            let (rows, more, big) = named_rows(&sc, data, &words);
             sc.rows_total = rows.len() + more.iter().map(|(_, n)| n).sum::<usize>();
             sc.has.extend(rows.iter().map(RowHit::item));
             sc.rows = rows;
             sc.rows_more = more;
+            sc.counted.extend(unsearched(&big));
         }
-        sc.counted.extend(unread_rows(&sc, data));
     }
     Some(Ok(match task {
         Some(t) => task_summary(&sc, t, max, ceiling),
@@ -504,7 +507,8 @@ struct Frame {
     more: Vec<String>,
     fields: bool,
     totals: Tally,
-    /// Counted and never named (M7): private and retired definitions.
+    /// Counted and never named (M7): private and retired definitions; and the entities whose rows
+    /// were not searched (#69), which the caller can see.
     counted: Vec<String>,
     /// The compact footer (#37): one total under `Left out:`, the actions counted apart, and one
     /// call under `More:`.
@@ -544,12 +548,21 @@ impl Frame {
             .iter()
             .map(|(all, seen)| all.saturating_sub(*seen))
             .sum();
+            // the actions and the rows the task names said apart, so one shown never reads as all
             let actions = t.actions.saturating_sub(shown.actions);
-            let left = match (actions, n - actions) {
-                (0, rest) => format!("{} more", rest),
-                (a, 0) => plural(a, "action"),
-                (a, rest) => format!("{}, {} more", plural(a, "action"), rest),
-            };
+            let rows = t.rows.saturating_sub(shown.rows);
+            let mut said: Vec<String> = Vec::new();
+            if actions > 0 {
+                said.push(plural(actions, "action"));
+            }
+            if rows > 0 {
+                said.push(plural(rows, "matching row"));
+            }
+            let rest = n - actions - rows;
+            if rest > 0 || said.is_empty() {
+                said.push(format!("{} more", rest));
+            }
+            let left = said.join(", ");
             let top = match &self.top_action {
                 Some(a) if shown.actions == 0 => format!("Actions: {} does not fit here.\n", a),
                 _ => String::new(),
@@ -1656,16 +1669,23 @@ fn named_by_definitions(sc: &Scope, words: &[String]) -> Vec<bool> {
 /// name no definition are matched (`named_by_definitions`); when every word names one, no row is
 /// read. Of the rows that match, those holding the most task words are kept (a row holding fewer
 /// is a weaker match, left out and not counted), in the files' order; the first `MAX_ROWS` are
-/// kept and the rest counted by entity.
-fn named_rows(sc: &Scope, data: &DataLayer, words: &[String]) -> (Vec<RowHit>, Vec<(String, usize)>) {
+/// kept and the rest counted by entity. An entity with more than `MAX_SEARCHED` rows is not read
+/// (its name is returned, and `Left out:` says so), so a summary stays quick beside a large file.
+fn named_rows(sc: &Scope, data: &DataLayer, words: &[String]) -> (Vec<RowHit>, Vec<(String, usize)>, Vec<String>) {
     let ont = sc.ont;
     let defined = named_by_definitions(sc, words);
     if defined.iter().all(|d| *d) {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
     let mut all: Vec<RowHit> = Vec::new();
+    let mut big: Vec<String> = Vec::new();
     for t in &sc.types {
         if t.is_where_kind() || t.rows_are_kinds() || !data.is_local(t) || data.sample_note(&t.name).is_some() {
+            continue;
+        }
+        // a large file is not read for a summary: it says so instead (`unsearched`)
+        if data.rows_over(t, MAX_SEARCHED) {
+            big.push(ont.seen(&t.name).to_string());
             continue;
         }
         let Ok(mut rows) = data.instances(&t.name) else { continue };
@@ -1705,21 +1725,19 @@ fn named_rows(sc: &Scope, data: &DataLayer, words: &[String]) -> (Vec<RowHit>, V
             None => more.push((h.entity, 1)),
         }
     }
-    (all, more)
+    (all, more, big)
 }
 
-/// The entities in scope whose rows are in parquet or duckdb files and that this build doesn't
-/// read (built without the `duckdb` feature): counted under `Left out:`, so a task that names one
-/// of their rows knows why none is shown.
-fn unread_rows(sc: &Scope, data: &DataLayer) -> Option<String> {
-    let n = sc
-        .types
-        .iter()
-        .filter(|t| !t.is_where_kind() && !t.rows_are_kinds() && t.instances.is_empty())
-        .filter(|t| t.rows_binding().and_then(|b| sc.ont.sources.get(&b.connection)).is_some_and(|s| matches!(s.kind.to_ascii_lowercase().as_str(), "parquet" | "duckdb")))
-        .filter(|t| !data.is_local(t))
-        .count();
-    (n > 0).then(|| format!("the rows of {} in parquet or duckdb files, which this build does not read", plural(n, "entity")))
+/// The entities whose rows a task's words were not looked for in, being over `MAX_SEARCHED`
+/// rows: "the rows of Product, over 10,000, which a summary doesn't search".
+fn unsearched(big: &[String]) -> Option<String> {
+    let names = match big {
+        [] => return None,
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {}", init.join(", "), last),
+    };
+    let each = if big.len() > 1 { " each" } else { "" };
+    Some(format!("the rows of {}, over {}{}, which a summary doesn't search", names, grouped(MAX_SEARCHED), each))
 }
 
 /// A row's lines: `Routine restock-report: Restock report · schedule: every Monday 8am`, its key,
@@ -2187,13 +2205,26 @@ mod tests {
     fn compact_left(line: &str) -> Option<(usize, usize)> {
         let rest = line.strip_prefix("Left out: ")?.strip_suffix('.')?;
         let num = |s: &str| s.split_whitespace().next()?.parse::<usize>().ok();
-        let is_actions = |s: &str| s.ends_with(" action") || s.ends_with(" actions");
-        match rest.split_once(", ") {
-            Some((a, more)) if is_actions(a) && more.ends_with(" more") => Some((num(a)?, num(more)?)),
-            None if is_actions(rest) => Some((num(rest)?, 0)),
-            None if rest.ends_with(" more") => Some((0, num(rest)?)),
-            _ => None,
+        // "2 actions", then "3 matching rows" (#69), then "61 more", each only when it isn't 0
+        let (mut actions, mut others, mut at) = (0, 0, 0);
+        for part in rest.split(", ") {
+            let n = num(part)?;
+            let kind = if part.ends_with(" action") || part.ends_with(" actions") {
+                0
+            } else if part.ends_with(" matching row") || part.ends_with(" matching rows") {
+                1
+            } else if part.ends_with(" more") {
+                2
+            } else {
+                return None;
+            };
+            if kind < at {
+                return None;
+            }
+            at = kind + 1;
+            if kind == 0 { actions = n } else { others += n }
         }
+        Some((actions, others))
     }
 
     #[test]
@@ -2841,7 +2872,8 @@ mod tests {
 
     fn rows_for(ont: &Ontology, task: &str) -> (Vec<RowHit>, Vec<(String, usize)>) {
         let sc = Scope::new(ont, None);
-        named_rows(&sc, &DataLayer::new(ont), &task_words(task))
+        let (hits, more, _) = named_rows(&sc, &DataLayer::new(ont), &task_words(task));
+        (hits, more)
     }
 
     #[test]
