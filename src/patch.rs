@@ -189,10 +189,15 @@ fn append_list_item(ws: &Workspace, rel: &str, list_key: &str, item: Yaml) -> Re
 // A file written again in its own style (#63)
 // ---------------------------------------------------------------------------
 
+/// The widest step (a nested mapping's, or a block list's from its key) a file's own style may keep;
+/// a wider one is written in the house style (a release review of #63).
+pub(crate) const MAX_KEPT_INDENT: usize = 8;
+
 /// How a YAML file is laid out, read from its text (#63): how far a nested mapping sits in from its
 /// key (`unit`), how far a block list sits in from its key (`dash`, 0 when it is flush with it), the
 /// line end, and whether the text ends in one. Lorefile writes a file again in the style it found,
-/// so accepting "add a note" changes one line, not the whole list.
+/// so accepting "add a note" changes one line, not the whole list. A step wider than
+/// `MAX_KEPT_INDENT` is not kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct YamlStyle {
     pub unit: usize,
@@ -258,8 +263,11 @@ impl YamlStyle {
                 None => inside = Some(if col > ind { col - 1 } else { col }),
             }
         }
-        let unit = unit.or(top.or(nested).filter(|d| *d > 0)).unwrap_or(2);
-        YamlStyle { unit, dash: top.or(nested).unwrap_or(unit), crlf, final_newline }
+        // an indent past MAX_KEPT_INDENT is not kept: every nested line written again steps in by it,
+        // so one line indented 20,000 spaces would turn a 30 KB file into 20 MB; the house step instead
+        let unit = unit.or(top.or(nested).filter(|d| *d > 0)).filter(|u| *u <= MAX_KEPT_INDENT).unwrap_or(YamlStyle::HOUSE.unit);
+        let dash = top.or(nested).filter(|d| *d <= MAX_KEPT_INDENT).unwrap_or(unit);
+        YamlStyle { unit, dash, crlf, final_newline }
     }
 
     /// `value`'s lines (no line ends) written at column `col` in this style: mappings step in by
@@ -4445,6 +4453,37 @@ mod tests {
 
     fn dash_indents(t: &str) -> Vec<usize> {
         list_lines(t).into_iter().map(|(c, _)| c).collect()
+    }
+
+    #[test]
+    fn a_step_wider_than_eight_is_not_kept() {
+        // the release review of #63: one line indented 20,000 spaces set the step, and a one-line
+        // change wrote every nested line 20,000 spaces in, a 30 KB file coming back at 20 MB
+        let deep = " ".repeat(20_000);
+        let mut order = format!("entity: Order\ndescription:\n{}An order, its text on the next line.\nproperties:\n", deep);
+        for i in 0..50 {
+            order.push_str(&format!("  field_{i}: {{ type: string, description: Field {i}. }}\n"));
+        }
+        let s = YamlStyle::of(&order);
+        assert_eq!((s.unit, s.dash), (YamlStyle::HOUSE.unit, YamlStyle::HOUSE.dash));
+        // a list set wider than eight, and one at eight, which is kept
+        assert_eq!(YamlStyle::of(&format!("notes:\n{}- one\n", " ".repeat(9))), YamlStyle::HOUSE);
+        let s = YamlStyle::of("a:\n        b: 1\nnotes:\n        - one\n");
+        assert_eq!((s.unit, s.dash), (8, 8));
+        // a four-space file whose one list sits wider than eight keeps its four
+        let s = YamlStyle::of(&format!("a:\n    b: 1\nnotes:\n{}- one\n", " ".repeat(12)));
+        assert_eq!((s.unit, s.dash), (4, 4));
+        // written again whole, it comes back about its own size, and reads the same
+        let value: Yaml = serde_yaml::from_str(&order).unwrap();
+        let out = write_yaml(&order, &value).unwrap();
+        assert!(out.len() < order.len(), "{} bytes from {}", out.len(), order.len());
+        assert_eq!(serde_yaml::from_str::<Yaml>(&out).unwrap(), value);
+        // and through the op the review used
+        let (dir, ont) = scratch("deep", &[("ontology.yaml", SHOP), ("types/order.yaml", &order)]);
+        let p = plan(&ont, &json!({ "op": "set_property_description", "type": "Order", "property": "field_3", "text": "The third." })).unwrap();
+        assert!(p.text.len() < order.len() + 100, "{} bytes from {}", p.text.len(), order.len());
+        assert!(p.text.contains("The third."));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

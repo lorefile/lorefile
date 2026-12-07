@@ -477,15 +477,25 @@ pub fn format_text(text: &str, n: u32) -> String {
 /// `new` with the line ends of `old`, the text it replaces (0.3.6): a file whose lines end in CRLF
 /// (written on Windows) keeps CRLF when Lorefile writes it again, and one whose lines end in LF
 /// keeps LF, whichever a save's text came with. Read from `old`'s first line end; a new file, or
-/// one with no line end yet, is written as given. A YAML file reads the same with either.
+/// one with no line end yet, is written as given. A YAML file reads the same with either. And the
+/// last line end (0.4.4, #63): a file whose last line ends without one still does, and one whose
+/// last line ends in one still does, so a save that changes one line elsewhere doesn't also show
+/// the last line changed; a new file is written as given.
 pub fn keep_line_ends(old: Option<&str>, new: &str) -> String {
-    let Some(crlf) = old.and_then(|o| o.find('\n').map(|i| o[..i].ends_with('\r'))) else { return new.to_string() };
-    let lf = new.replace("\r\n", "\n");
-    if crlf {
-        lf.replace('\n', "\r\n")
-    } else {
-        lf
+    let Some(old) = old.filter(|o| !o.is_empty()) else { return new.to_string() };
+    let crlf = old.find('\n').map(|i| old[..i].ends_with('\r'));
+    let mut out = match crlf {
+        Some(true) => new.replace("\r\n", "\n").replace('\n', "\r\n"),
+        Some(false) => new.replace("\r\n", "\n"),
+        None => new.to_string(),
+    };
+    if !old.ends_with('\n') {
+        let end = if out.ends_with("\r\n") { 2 } else { usize::from(out.ends_with('\n')) };
+        out.truncate(out.len() - end);
+    } else if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(if crlf == Some(true) { "\r\n" } else { "\n" });
     }
+    out
 }
 
 /// `format_text` with every line ending in LF.
@@ -3924,7 +3934,16 @@ mod tests {
         assert_eq!(keep_line_ends(Some("a: 1\r\n"), "a: 1\r\nb: 3\n"), "a: 1\r\nb: 3\r\n");
         assert_eq!(keep_line_ends(Some("a: 1\nb: 2\n"), "a: 1\r\nb: 3\r\n"), "a: 1\nb: 3\n");
         assert_eq!(keep_line_ends(None, "a: 1\r\n"), "a: 1\r\n");
-        assert_eq!(keep_line_ends(Some("a: 1"), "a: 1\nb: 2\n"), "a: 1\nb: 2\n");
+        assert_eq!(keep_line_ends(Some(""), "a: 1\n"), "a: 1\n");
+        // and the last line end (0.4.4, #63): a file that ends without one keeps ending without one
+        assert_eq!(keep_line_ends(Some("a: 1"), "a: 1\nb: 2\n"), "a: 1\nb: 2");
+        assert_eq!(keep_line_ends(Some("a: 1\nb: 2"), "a: 1\nb: 3\n"), "a: 1\nb: 3");
+        assert_eq!(keep_line_ends(Some("a: 1\r\nb: 2"), "a: 1\nb: 3\n"), "a: 1\r\nb: 3");
+        assert_eq!(keep_line_ends(Some("a: 1\nb: 2"), "a: 1\nb: 3"), "a: 1\nb: 3");
+        assert_eq!(keep_line_ends(Some("a: 1\nb: 2\n"), "a: 1\nb: 3"), "a: 1\nb: 3\n");
+        assert_eq!(keep_line_ends(Some("a: 1\r\nb: 2\r\n"), "a: 1\nb: 3"), "a: 1\r\nb: 3\r\n");
+        assert_eq!(keep_line_ends(Some("a: 1\n"), ""), "");
+        assert_eq!(format_text("name: shop\nformat: 3", 4), "name: shop\nformat: 4");
         // the manifest's `format:` raise: each way it writes the key
         let crlf = "# shop\r\nname: shop\r\nversion: 0.1.0\r\nformat: 3\r\n";
         assert_eq!(format_text(crlf, 4), "# shop\r\nname: shop\r\nversion: 0.1.0\r\nformat: 4\r\n");
