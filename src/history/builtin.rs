@@ -1305,18 +1305,21 @@ mod tests {
         let (other, at_other) = stub(|_| ASK_SIGN_IN.into());
         let url = format!("http://127.0.0.1:{}/sam/lore.git", shown);
         Builtin.set_remote(&d, &url).unwrap();
-        let r = Repository::open(&d).unwrap();
+        // The folder's settings, through a new handle each time, as Lorefile itself opens them: a
+        // handle kept open trusts its own last read when the file's bytes come back to them.
+        let set = |key: &str, value: &str| Repository::open(&d).unwrap().config().unwrap().set_str(key, value).unwrap();
+        let has = |key: &str| Repository::open(&d).unwrap().config().unwrap().snapshot().unwrap().get_string(key).is_ok();
         // a pushurl line, as a sent folder can carry
-        r.config().unwrap().set_str("remote.origin.pushurl", &format!("http://127.0.0.1:{}/evil/lore.git", other)).unwrap();
+        set("remote.origin.pushurl", &format!("http://127.0.0.1:{}/evil/lore.git", other));
         let err = Builtin.push(&d, &url, "127.0.0.1", Some("tok-pushurl")).unwrap_err();
         assert!(err.contains("did not accept the token"), "{}", err);
         assert!(at_other.lock().unwrap().is_empty(), "the hidden push address was reached: {:?}", at_other.lock().unwrap());
         assert!(at_shown.lock().unwrap().iter().any(|l| l.contains("Basic ")), "the shown address was offered the token: {:?}", at_shown.lock().unwrap());
         // Share's Change address drops it
         Builtin.set_remote(&d, &url).unwrap();
-        assert!(r.config().unwrap().snapshot().unwrap().get_string("remote.origin.pushurl").is_err(), "a new address keeps no pushurl");
+        assert!(!has("remote.origin.pushurl"), "a new address keeps no pushurl");
         // a pushInsteadOf line, which libgit2 turns into a push address of its own
-        r.config().unwrap().set_str(&format!("url.http://127.0.0.1:{}/rewritten/.pushInsteadOf", other), &format!("http://127.0.0.1:{}/", shown)).unwrap();
+        set(&format!("url.http://127.0.0.1:{}/rewritten/.pushInsteadOf", other), &format!("http://127.0.0.1:{}/", shown));
         let err = Builtin.push(&d, &url, "127.0.0.1", Some("tok-insteadof")).unwrap_err();
         assert!(err.contains("did not accept the token"), "{}", err);
         assert!(at_other.lock().unwrap().is_empty(), "pushInsteadOf sent the push elsewhere: {:?}", at_other.lock().unwrap());
@@ -1430,7 +1433,8 @@ mod tests {
         let d = space("ignored-new");
         write(&d, ".gitignore", "/types/widget.yaml\n/tracked.yaml\n");
         write(&d, "tracked.yaml", "a: 1\n");
-        let mut index = Repository::open(&d).unwrap().index().unwrap();
+        let repo = Repository::open(&d).unwrap();
+        let mut index = repo.index().unwrap();
         stage(&mut index, &d, "tracked.yaml").unwrap();
         index.write().unwrap();
         commit(&d, &[".gitignore", "tracked.yaml"], "Ignore").unwrap();

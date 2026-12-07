@@ -235,7 +235,7 @@ fn a_space_inside_an_apps_repository_is_not_shared_from_the_library() {
     git2::Repository::init_bare(&origin).unwrap();
     r.remote("origin", &origin.to_string_lossy()).unwrap();
 
-    let space = Space::load(&app.join("lore")).unwrap();
+    let space = Space::load(app.join("lore")).unwrap();
     assert_eq!(space.share_address(), None, "the app's address is not the space's");
     let err = space.set_share_address("https://example.invalid/elsewhere.git").unwrap_err().to_string();
     assert!(err.contains("lives inside the repository at"), "{}", err);
