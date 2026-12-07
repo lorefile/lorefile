@@ -2418,7 +2418,7 @@ As a helper command, in Claude Desktop's `claude_desktop_config.json`:
 | W163 | `retired:` that doesn't add up: `use:` names nothing or something retired, or a definition not retired still points at a retired one, such as a word that means a retired entity ([Retired definitions](#retired-definitions)) |
 | W164 | A rule compares a field that may be empty with `""` (`x != ""`), which a missing value passes: write `filled(x)` ([A rule](#a-rule)). Not for a field marked `required: true`, a rule that already handles null, or a space older than format 5 |
 | W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it (E001), so W165 is only said of an older space |
-| W168 | A definition this space writes that is the same, word for word, as the one a used space defines (after a promote): remove this copy, and the base's is read here ([Promote a definition to a base](#promote-a-definition-to-a-base)) |
+| W168 | A definition this space writes that is the same, word for word, as the one a used pack or space defines (after a promote, say), and not recorded in `overrides:`: remove this copy, and the base's is read here. It takes W147's place for such a copy; a copy recorded on purpose, to pin it, stays silent ([Promote a definition to a base](#promote-a-definition-to-a-base)) |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs

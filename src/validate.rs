@@ -270,13 +270,15 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
         let base = o.from.split(' ').next().unwrap_or("base");
         // a word is recorded as `term=means`; it is said by its term
         let shown = if o.kind == "word" { o.name.split('=').next().unwrap_or(&o.name) } else { o.name.as_str() };
+        let recorded = ont.manifest.overrides.iter().find(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name);
         // W168 (#75): this space's copy says what the base's says, word for word, so it only stops a
-        // later change to the base's from reaching it (after a promote, say)
-        if o.same {
+        // later change to the base's from reaching it (after a promote, say). A copy recorded in
+        // `overrides:` is kept on purpose (to pin it), and stays as silent as in 0.4.3 (the 0.4.4
+        // review, ontology 3)
+        if o.same && recorded.is_none() {
             r.warn_on("W168", &o.file, on, format!("{} {} is the same as {}'s; remove this copy, and the {}'s is read here (a later change to it then reaches this space)", o.kind, shown, o.from, base));
             continue;
         }
-        let recorded = ont.manifest.overrides.iter().find(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name);
         // two bases define it (#75): the first listed in `uses:` wins, which is the order, not an override of this space's
         let winner = ont.layer_of(&o.file).unwrap_or_else(|| "an earlier base".into());
         if o.between_bases && recorded.is_none() {

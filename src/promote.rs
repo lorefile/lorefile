@@ -456,6 +456,20 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_recorded_in_overrides_stays_silent_as_in_0_4_3() {
+        let me = "name: me\nformat: 5\nuses:\n  - { space: base }\n";
+        let dir = folder("recorded", &[("base/ontology.yaml", BASE), ("base/types/lead.yaml", LEAD), ("me/ontology.yaml", me), ("me/types/lead.yaml", LEAD)]);
+        let ont = Ontology::from_raw(crate::loader::load(&dir.join("me")).unwrap());
+        let fp = ont.overrides.iter().find(|o| o.name == "Lead").unwrap().base.clone();
+        std::fs::write(dir.join("me/ontology.yaml"), format!("{}overrides:\n  - {{ kind: entity, name: Lead, base: {} }}\n", me, fp)).unwrap();
+        let ont = Ontology::from_raw(crate::loader::load(&dir.join("me")).unwrap());
+        let report = crate::validate::validate(&ont);
+        assert!(!report.diags.iter().any(|d| matches!(d.code, "W147" | "W151" | "W168")), "{:?}", report.diags);
+        assert!(ont.layer_json("entity", "Lead", "types/lead.yaml").unwrap().get("same_as").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn remove_my_copy_never_loses_a_definition_of_this_space_alone() {
         let dir = folder("keep", &[("base/ontology.yaml", BASE), ("base/types/lead.yaml", LEAD), ("me/ontology.yaml", "name: me\nformat: 5\nuses:\n  - { space: base }\n"), ("me/glossary.yaml", WORDS)]);
         let ont = Ontology::from_raw(crate::loader::load(&dir.join("me")).unwrap());

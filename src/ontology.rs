@@ -2357,7 +2357,8 @@ impl Ontology {
                 notes.push(format!("overrides {}", o.from));
                 j["overrides"] = json!(o.from);
             }
-            if o.same {
+            // the same, and not kept on purpose in `overrides:` (W168): the page offers Remove my copy
+            if o.same && !self.manifest.overrides.iter().any(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name) {
                 j["same_as"] = json!(o.from);
             }
         }
