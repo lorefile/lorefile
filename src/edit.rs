@@ -3947,9 +3947,16 @@ pub struct Travel {
     /// Pushed files that may say `private: true` and could not be read (bad YAML, an unknown key):
     /// Push can't tell what in them is private, so it doesn't send them unasked.
     pub unreadable: Vec<CarriedFile>,
-    /// The commit the pushed branch is at on the remote (the first address), when this repository
-    /// holds it: what the commits not yet pushed can be folded onto (`git reset --soft`).
+    /// The commit the commits not yet pushed can be folded onto (`git reset --soft`): the pushed
+    /// branch on the remote (the first address), or, for a new branch, the newest commit this one
+    /// shares with what the remote holds.
     pub base: Option<String>,
+    /// Every address answered with no ref at all: a first push, where starting the history again is
+    /// the only way to fold unpushed commits (the card shows those commands then, and only then).
+    pub remote_empty: bool,
+    /// Push can't tell what would leave, so it lists nothing and sends nothing: a remote ahead of
+    /// this copy ("Pull first, then push"), or one it couldn't reach. Its words.
+    pub stop: Option<String>,
 }
 
 /// "1 file", "2 files".
@@ -3964,7 +3971,7 @@ fn count_of(n: usize, one: &str) -> String {
 impl Travel {
     /// Nothing private travels.
     pub fn is_empty(&self) -> bool {
-        self.keyed.is_empty() && self.files.is_empty() && self.unreadable.is_empty()
+        self.keyed.is_empty() && self.files.is_empty() && self.unreadable.is_empty() && self.stop.is_none()
     }
 
     /// "1 private definition and 0 files under private/": what an activity line says of a Push
@@ -4042,7 +4049,7 @@ impl Travel {
                 j
             })
             .collect();
-        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "ignored": ignored, "elsewhere": elsewhere }, "unreadable": unreadable, "base": self.base })
+        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "ignored": ignored, "elsewhere": elsewhere }, "unreadable": unreadable, "base": self.base, "remote_empty": self.remote_empty })
     }
 }
 
@@ -4127,13 +4134,21 @@ pub fn private_in_push(root: &Path) -> Result<Travel, Unanswered> {
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
         Ok(None) => return Err(Unanswered::Failed("this space is not inside a git repository".into())),
-        Err(_) => return Err(Unanswered::TimedOut),
+        // git's 5-second limit, not the look's 90 seconds: said as git's own words
+        Err(e) => return Err(Unanswered::Failed(e)),
     };
     let guard = net_guard(&repo).map_err(Unanswered::Failed)?;
     // no address yet: as an empty remote, every commit is looked at
     let urls = push_urls(&repo).unwrap_or_default();
     let until = std::time::Instant::now() + PUSH_CHECK_WAIT;
     let has = remote_has(&repo, &guard, &urls, until)?;
+    // what Push can't tell, it doesn't guess: nothing is listed, so the card shows no commands
+    if let Some(why) = has.iter().find_map(|h| h.unreachable.clone()) {
+        return Ok(Travel { stop: Some(format!("{} Push couldn't reach the remote to check what it has, so nothing was sent.", why)), ..Travel::default() });
+    }
+    if has.iter().any(|h| h.ahead) {
+        return Ok(Travel { stop: Some("The shared copy has changes this space does not have yet. Pull first, then push.".into()), ..Travel::default() });
+    }
     travel_in(&repo, root, &has, until)
 }
 
@@ -4154,25 +4169,41 @@ pub struct RemoteHas {
     /// The commit its `refs/heads/<branch>` (the branch Push updates) names, when this repository
     /// holds it: the files anyone who clones it reads.
     pub branch_tip: Option<String>,
+    /// Its branch names a commit this repository doesn't hold: someone pushed first, so the push
+    /// would be refused, and Push can't tell what the remote has. "Pull first, then push."
+    pub ahead: bool,
+    /// It answered with no ref at all: an empty repository, a first push.
+    pub empty: bool,
+    /// It could not be asked: why, in words (`in_words`). Push can't tell what it has.
+    pub unreachable: Option<String>,
 }
 
 /// Ask each address what it has (#60): `git ls-remote <url>` through Push's own guarded transport
 /// (`git_net` with `guard`; for a folder address git's own upload-pack, `FAR_UPLOAD_PACK`). Only
-/// the commits this repository holds count; an address that can't be asked (unreachable, no
-/// login, not there yet, or one that starts with a dash) counts as empty.
+/// the commits this repository holds count. Three answers are kept apart (the re-check's new
+/// problem 2): an address that answered (empty, or with a branch held here or not), one whose
+/// branch is at a commit not held here (`ahead`), and one that could not be asked (`unreachable`:
+/// no network, no login, not there yet, or one that starts with a dash).
 fn remote_has(repo: &Path, guard: &NetGuard, urls: &[String], until: std::time::Instant) -> Result<Vec<RemoteHas>, Unanswered> {
     let branch = ask_until(repo, &["symbolic-ref", "--short", "-q", "HEAD"], None, until).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
     let mut out = Vec::new();
     for url in urls {
-        let mut said = String::new();
-        if !url.starts_with('-') {
-            let mut args = vec!["ls-remote"];
-            if runs_here(url) {
-                args.push(FAR_UPLOAD_PACK);
-            }
-            args.push(url.as_str());
-            said = git_net(repo, guard, &args).unwrap_or_default();
+        if url.starts_with('-') {
+            out.push(RemoteHas { url: url.clone(), unreachable: Some(format!("The push address under Share ({}) starts with a dash, so Lorefile doesn't ask it.", url)), ..Default::default() });
+            continue;
         }
+        let mut args = vec!["ls-remote"];
+        if runs_here(url) {
+            args.push(FAR_UPLOAD_PACK);
+        }
+        args.push(url.as_str());
+        let said = match git_net(repo, guard, &args) {
+            Ok(s) => s,
+            Err(e) => {
+                out.push(RemoteHas { url: url.clone(), unreachable: Some(left_out_words(in_words(&e, &remote_label(url).0), guard)), ..Default::default() });
+                continue;
+            }
+        };
         let mut named: Vec<(String, String)> = Vec::new();
         for line in said.lines() {
             if let Some((oid, name)) = line.split_once('\t') {
@@ -4200,8 +4231,10 @@ fn remote_has(repo: &Path, guard: &NetGuard, urls: &[String], until: std::time::
         tips.sort();
         tips.dedup();
         let want = format!("refs/heads/{}", branch);
-        let branch_tip = if branch.is_empty() { None } else { named.iter().find(|(_, n)| *n == want).and_then(|(o, _)| held.get(o).cloned()) };
-        out.push(RemoteHas { url: url.clone(), tips, branch_tip });
+        let named_tip = if branch.is_empty() { None } else { named.iter().find(|(_, n)| *n == want).map(|(o, _)| o.clone()) };
+        let branch_tip = named_tip.as_ref().and_then(|o| held.get(o).cloned());
+        let ahead = named_tip.is_some() && branch_tip.is_none();
+        out.push(RemoteHas { url: url.clone(), tips, branch_tip, ahead, empty: named.is_empty(), unreachable: None });
     }
     Ok(out)
 }
@@ -4459,7 +4492,18 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     let left = |path: &str, oid: &str| !tip_trees.is_empty() && tip_trees.iter().all(|t| t.as_ref().is_some_and(|m| m.get(path).is_some_and(|o| o == oid)));
     let older_there = |path: &str, oid: &str| tip_trees.iter().any(|t| t.as_ref().is_some_and(|m| m.get(path).is_some_and(|o| o != oid)));
     let full = |space: &str, inner: &str| if space.is_empty() { inner.to_string() } else { format!("{}/{}", space, inner) };
-    let mut out = Travel { base: has.first().and_then(|h| h.branch_tip.clone()), ..Travel::default() };
+    // where unpushed commits begin: the pushed branch on the remote, or, for a new branch, the newest
+    // commit HEAD shares with what the remote holds
+    let base = match has.first() {
+        Some(h) if h.branch_tip.is_some() => h.branch_tip.clone(),
+        Some(h) if !h.tips.is_empty() => {
+            let mut args = vec!["merge-base", "HEAD"];
+            args.extend(h.tips.iter().map(|t| t.as_str()));
+            ask(&args).ok().map(|o| String::from_utf8_lossy(&o).trim().to_string()).filter(|b| !b.is_empty())
+        }
+        _ => None,
+    };
+    let mut out = Travel { base, remote_empty: !has.is_empty() && has.iter().all(|h| h.empty), ..Travel::default() };
     for (i, space) in spaces.iter().enumerate() {
         let is_here = *space == rel;
         let dir = if space.is_empty() { repo.to_path_buf() } else { repo.join(space) };
@@ -4663,6 +4707,9 @@ pub fn git_push(root: &Path, anyway: Option<&str>) -> Result<String, PushRefused
     // really has, asked last, so the refusals above come first; with the lock held, so nothing
     // changes between the look and the push
     let travel = private_in_push(root).map_err(could_not_check)?;
+    if let Some(why) = travel.stop {
+        return Err(why.into());
+    }
     if !travel.is_empty() && anyway.is_none() {
         return Err(PushRefused { words: travel.words(), travel: Some(travel) });
     }
@@ -6462,8 +6509,8 @@ mod tests {
             for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
                 assert!(e.contains("could not sign in"), "{}", e);
             }
-            // once for Pull, twice for Push: it asks the remote what it has before it sends (#60)
-            assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("ran get").count(), 3, "the person's own helper is asked ({})", key);
+            // once each: Push asks the remote what it has first (#60), and a refused login ends it there
+            assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("ran get").count(), 2, "the person's own helper is asked ({})", key);
             assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git asks the folder's helper ({})", key);
             sh(&net.dir, &["config", "--unset", &key]);
         }
@@ -6491,8 +6538,8 @@ mod tests {
         net.own("core.askPass", &own);
         let (_, _, ran) = net.pull_push();
         assert_eq!(ran, "", "Push or Pull ran the folder's askpass");
-        // once for Pull, twice for Push: it asks the remote what it has before it sends (#60)
-        assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("Username").count(), 3, "the person's own askpass, each time git asks");
+        // once each: Push asks the remote what it has first (#60), and a refused login ends it there
+        assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("Username").count(), 2, "the person's own askpass, once for each");
     }
 
     /// A sent folder can say it is a partial clone (`extensions.partialClone`, a promisor remote)
@@ -7072,6 +7119,54 @@ mod tests {
         assert_eq!(o.remote_paths(), "");
     }
 
+    /// The re-check's new problem 2: a remote a teammate pushed to first, or one Push can't reach,
+    /// was taken for an empty one, so Push listed what the remote already had and the card offered
+    /// to start the history again. Now Push says "Pull first" or why it couldn't reach the remote,
+    /// lists nothing, and only a truly empty remote gets the first-push commands.
+    #[cfg(unix)]
+    #[test]
+    fn push_says_pull_first_or_unreachable_and_lists_nothing() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-ahead");
+        o.write("types/people.yaml", THERAPIST);
+        o.commit("Add Therapist");
+        git_push(&o.dir, Some("Sam via page")).map_err(|e| e.words).unwrap();
+        // a teammate pushes first
+        let mate = o.bin.join("mate");
+        sh(&o.bin, &["clone", "-q", &o.bare.to_string_lossy(), "mate"]);
+        sh(&mate, &["config", "user.name", "Mate"]);
+        sh(&mate, &["config", "user.email", "mate@example.com"]);
+        std::fs::write(mate.join("glossary.yaml"), format!("{}# from a teammate\n", std::fs::read_to_string(mate.join("glossary.yaml")).unwrap())).unwrap();
+        sh(&mate, &["commit", "-q", "-a", "-m", "A teammate's change"]);
+        sh(&mate, &["push", "-q", "origin", "main"]);
+        for anyway in [None, Some("Sam via page")] {
+            let e = git_push(&o.dir, anyway).unwrap_err();
+            assert_eq!(e.words, "The shared copy has changes this space does not have yet. Pull first, then push.");
+            assert!(e.travel.is_none(), "nothing listed, so no commands");
+        }
+        // an address nothing answers at
+        git_set_remote(&o.dir, &o.dir, &o.bin.join("nowhere.git").to_string_lossy()).unwrap();
+        let e = git_push(&o.dir, None).unwrap_err();
+        assert!(e.words.contains("There is no repository at that address") && e.words.ends_with("Push couldn't reach the remote to check what it has, so nothing was sent."), "{}", e.words);
+        assert!(e.travel.is_none());
+        // a truly empty remote: what the remote doesn't have is listed, and the first-push commands
+        // are for it alone
+        sh(&o.bin, &["init", "-q", "--bare", "-b", "main", "empty.git"]);
+        git_set_remote(&o.dir, &o.dir, &o.bin.join("empty.git").to_string_lossy()).unwrap();
+        let t = git_push(&o.dir, None).unwrap_err().travel.unwrap();
+        assert!(t.remote_empty && t.base.is_none(), "{:?}", t);
+        assert_eq!(t.json()["remote_empty"], true);
+        // a remote with history: the commands fold onto its copy, never start again
+        git_set_remote(&o.dir, &o.dir, &o.bare.to_string_lossy()).unwrap();
+        sh(&o.dir, &["pull", "-q", "--no-rebase", "origin", "main"]);
+        o.write("types/people.yaml", &THERAPIST.replace("Thursdays", "Fridays"));
+        o.commit("Fridays");
+        let t = git_push(&o.dir, None).unwrap_err().travel.unwrap();
+        assert!(!t.remote_empty && t.base.is_some(), "{:?}", t);
+    }
+
     /// A file under private/ that git tracks travels with a push: refused, with W161's fix.
     #[cfg(unix)]
     #[test]
@@ -7347,7 +7442,7 @@ mod tests {
             assert!(!says_private(no), "{:?}", no);
         }
         assert!(loader_reads("types/p.yaml") && loader_reads("a.yml") && !loader_reads("data/x.yaml") && !loader_reads(".lorefile/x.yaml") && !loader_reads("types/notes.md"));
-        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false, changed: false, ignored: false }).collect(), unreadable: vec![], base: None };
+        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false, changed: false, ignored: false }).collect(), unreadable: vec![], base: None, remote_empty: false, stop: None };
         let w = t.words();
         assert!(w.starts_with("Push refused: 14 files under private/ would leave this computer.") && w.contains("…and 2 more (Settings › Share lists them all)."), "{}", w);
         assert_eq!(t.counts(), "0 private definitions and 14 files under private/");
