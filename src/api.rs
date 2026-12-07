@@ -1625,29 +1625,38 @@ impl Space {
     /// \[experimental\] Push the space's history; answers what it did, in words (`"Pushed to
     /// github.com/sam/lore"`). Refused in words with no history, no address, a sign-in the address
     /// didn't accept, or a shared copy that has changes this one doesn't.
+    ///
+    /// Only a space whose history is its own repository is pushed, as [`Space::accept`] commits
+    /// there: a space kept among an app's files is refused, so the app's own repository is never
+    /// pushed from here.
     pub fn push(&self, options: &PushOptions) -> Result<String, Error> {
-        crate::edit::git_push_with(&self.loaded.dir, crate::edit::NetAsk { token: options.token.as_deref() }).map_err(|message| Error::Refused { message })
+        let dir = &self.loaded.dir;
+        crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
+        crate::edit::git_push_with(dir, crate::edit::NetAsk { token: options.token.as_deref() }).map_err(|message| Error::Refused { message })
     }
 
     /// \[experimental\] Pull, fast-forward only; answers what it did, in words (`"Pulled 2 changes
-    /// from github.com/sam/lore"`). The space's history must be its own repository, or its folder of
-    /// spaces'.
+    /// from github.com/sam/lore"`). The space's history must be its own repository: a space kept
+    /// among an app's files is refused, so the app's own files are never pulled over.
     pub fn pull(&self, options: &PullOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
-        let spaces = dir.parent().unwrap_or(dir);
-        crate::edit::git_pull_with(dir, spaces, crate::edit::NetAsk { token: options.token.as_deref() }).map_err(|message| Error::Refused { message })
+        crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref() }).map_err(|message| Error::Refused { message })
     }
 
-    /// \[experimental\] The address Share pushes to, when the space's history has one.
+    /// \[experimental\] The address Share pushes to, when the space's history is its own repository
+    /// and has one.
     pub fn share_address(&self) -> Option<String> {
-        crate::edit::share_address(&self.loaded.dir)
+        let dir = &self.loaded.dir;
+        crate::edit::own_repo(dir, dir).ok()?;
+        crate::edit::share_address(dir)
     }
 
     /// \[experimental\] Point Share at `address`: any address git takes (`https://github.com/sam/lore.git`,
     /// a folder holding a bare repository). Nothing is sent and nothing but the address is kept.
+    /// Refused for a space kept among an app's files: the app's own repository keeps its address.
     pub fn set_share_address(&self, address: &str) -> Result<String, Error> {
         let dir = &self.loaded.dir;
-        crate::edit::git_set_remote(dir, dir.parent().unwrap_or(dir), address).map_err(|message| Error::Refused { message })
+        crate::edit::git_set_remote(dir, dir, address).map_err(|message| Error::Refused { message })
     }
 }
 

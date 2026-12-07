@@ -2826,7 +2826,7 @@ pub fn git_commit_all(root: &Path, message: &str) -> Result<String, String> {
 }
 
 /// The ontology's own repository, or a sentence on why sharing is not done from here.
-fn own_repo(root: &Path, spaces_root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn own_repo(root: &Path, spaces_root: &Path) -> Result<PathBuf, String> {
     match home(root, spaces_root) {
         Home::Own(r) => Ok(r),
         Home::Other(r) => Err(format!("this space lives inside the repository at {}; share that repository with git there", r.display())),

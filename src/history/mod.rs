@@ -326,7 +326,9 @@ pub(crate) fn backend_name() -> &'static str {
 // folder's answer is kept, with what made it true: whether each folder from it up to the
 // filesystem's root has a `.git`. The answer is dropped as soon as that changes (Start history, a
 // person running `git init` or deleting `.git`), so it is never stale, and nothing else is cached:
-// "git did not answer" is never kept.
+// "git did not answer" is never kept, and neither is "no repository" while a `.git` is on the
+// folder's path: that is a failed answer (git failed once, too many open files), and 0.4.3 asked
+// again on the next request instead of turning history off until a restart (engineer review 5).
 
 /// A folder's answer and the `.git` folders on its path when it was given.
 struct Kept {
@@ -361,7 +363,9 @@ pub(crate) fn root(dir: &Path) -> Result<Option<PathBuf>, String> {
     let answer = h.root(dir)?;
     #[cfg(test)]
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).and_modify(|n| *n += 1).or_insert(1);
-    ROOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Kept { backend: h.name(), marks: now, root: answer.clone() });
+    if answer.is_some() || !now.contains(&true) {
+        ROOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Kept { backend: h.name(), marks: now, root: answer.clone() });
+    }
     Ok(answer)
 }
 
@@ -447,5 +451,32 @@ mod tests {
         assert_eq!(root(&dir).unwrap(), Some(dir.clone()), "Start history is seen at once");
         std::fs::remove_dir_all(dir.join(".git")).unwrap();
         assert_eq!(root(&dir).unwrap(), none, "a deleted .git is seen at once");
+    }
+
+    /// Engineer review 5, finding 4: "no repository" while a `.git` is on the folder's path is a
+    /// failed answer, and it is not kept: the next request asks again, as 0.4.3 did, instead of
+    /// history reading "off" (and saves going uncommitted) until a restart.
+    #[test]
+    fn a_failed_answer_is_never_kept_as_no_repository() {
+        if available() != Some(true) {
+            return;
+        }
+        let dir = shop("root-failed");
+        if root(&dir).unwrap().is_some() {
+            return; // the temporary folder is inside a repository here
+        }
+        // a `.git` that can't be read yet: no repository, for now
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        assert_eq!(root(&dir).unwrap(), None);
+        let asked = root_asks(&dir);
+        // it becomes readable, the `.git` on the path unchanged: seen at the next request
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
+        assert_eq!(crate::edit::init_space(&dir, &dir, "person via CLI"), "on");
+        assert_eq!(root(&dir).unwrap(), Some(dir.clone()), "a failed answer was kept");
+        assert!(root_asks(&dir) > asked, "asked again");
+        // and a real answer is kept as before
+        let asked = root_asks(&dir);
+        assert_eq!(root(&dir).unwrap(), Some(dir.clone()));
+        assert_eq!(root_asks(&dir), asked);
     }
 }

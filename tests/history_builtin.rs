@@ -1,10 +1,10 @@
 //! History with no git program (#54): a space's history started, a proposal accepted on its own
-//! branch, undone, and pushed to a folder, through the library and the command line, with the
+//! branch, and pushed to a folder, through the library and the command line, with the
 //! built-in (`git-builtin`). CI runs this file with git gone from the machine. Under the git program
 //! (`LOREFILE_HISTORY=shell`) the same steps run, and the hooks a commit runs are the git program's.
 #![cfg(all(feature = "cli", feature = "git-builtin"))]
 
-use lorefile::{Decider, PushOptions, Space};
+use lorefile::{Decider, PullOptions, PushOptions, Space};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -209,4 +209,40 @@ fn the_command_line_reads_a_token_from_stdin_and_never_prints_it() {
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["push", "--token-stdin", "--dir"]).arg(&dir).stdin(std::process::Stdio::null()).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("stdin was empty"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Engineer review 5, finding 3: a space kept among an app's files (`myapp/lore`, as the README's
+/// example has it). The library's Share, Push and Pull leave the app's own repository alone, as
+/// `Space::accept` does: it commits in the space's own history only.
+#[test]
+fn a_space_inside_an_apps_repository_is_not_shared_from_the_library() {
+    let s = Scratch::new("app");
+    // a starter space, moved without its history into an app's repository
+    let made = started(&s, "made");
+    fs::remove_dir_all(made.join(".git")).unwrap();
+    let app = s.0.join("myapp");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(app.join("src/main.txt"), "the app's code\n").unwrap();
+    fs::rename(&made, app.join("lore")).unwrap();
+    let r = git2::Repository::init(&app).unwrap();
+    let mut index = r.index().unwrap();
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+    index.write().unwrap();
+    let tree = r.find_tree(index.write_tree().unwrap()).unwrap();
+    let who = git2::Signature::now("App", "app@example.invalid").unwrap();
+    r.commit(Some("HEAD"), &who, &who, "The app", &tree, &[]).unwrap();
+    let origin = s.0.join("app-origin.git");
+    git2::Repository::init_bare(&origin).unwrap();
+    r.remote("origin", &origin.to_string_lossy()).unwrap();
+
+    let space = Space::load(&app.join("lore")).unwrap();
+    assert_eq!(space.share_address(), None, "the app's address is not the space's");
+    let err = space.set_share_address("https://example.invalid/elsewhere.git").unwrap_err().to_string();
+    assert!(err.contains("lives inside the repository at"), "{}", err);
+    assert_eq!(r.find_remote("origin").unwrap().url().unwrap(), origin.to_string_lossy(), "the app's origin is unchanged");
+    let err = space.pull(&PullOptions::new()).unwrap_err().to_string();
+    assert!(err.contains("lives inside the repository at"), "{}", err);
+    let err = space.push(&PushOptions::new()).unwrap_err().to_string();
+    assert!(err.contains("lives inside the repository at"), "{}", err);
+    assert!(git2::Repository::open_bare(&origin).unwrap().references().unwrap().next().is_none(), "nothing was pushed to the app's origin");
 }
