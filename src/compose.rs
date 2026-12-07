@@ -712,6 +712,17 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>, o
             apply_at(&mut used, &base_root, depth + 1, chain, Some(&label));
             chain.pop();
         }
+        // a base's extension that found nothing in that base's own `uses:` adds to nothing: never to an
+        // entity of another base this space uses (the 0.4.4 review, engineer 5)
+        let mut i = 0;
+        while i < used.types.len() {
+            if used.types[i].extend {
+                let t = used.types.remove(i);
+                raw.coded.push(("E044", t.file.clone(), format!("{} in {} says `extend: true`, but {} uses no pack or space that defines {}: it adds to nothing here, and never to an entity of another base this space uses", t.name, t.file, label, t.name)));
+            } else {
+                i += 1;
+            }
+        }
         raw.problems.append(&mut used.problems);
         raw.coded.append(&mut used.coded);
         raw.newer_bases.append(&mut used.newer_bases);

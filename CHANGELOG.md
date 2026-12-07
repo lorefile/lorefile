@@ -11,6 +11,7 @@
 
 ### Changed
 
+- `lorefile --version` names the previews this copy has: `lorefile 0.4.4 (file format 5; previews: extend@1)`, where 0.4.3 printed `lorefile 0.4.3 (file format 5)`. A script that reads the line exactly needs the new tail.
 - The order of `uses:` is stated (#75): this space wins; then the first base listed, with every base it builds on, wins over the next (a base brings its own bases with it). It is the order Lorefile always had; nothing about which definition wins changes.
 
 ### Sentences agents read that changed

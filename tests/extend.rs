@@ -161,3 +161,27 @@ fn two_layers_extending_one_entity_are_each_named() {
     let e044: Vec<String> = v["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "E044").map(|d| d["message"].as_str().unwrap().to_string()).collect();
     assert!(e044.iter().any(|m| m.starts_with("`note` already exists on Lead from space org;")), "{:?}", e044);
 }
+
+/// The 0.4.4 review, engineer 5: a base's extension that finds nothing in that base's own `uses:`
+/// adds to nothing, and never lands on another base's entity of the same name.
+#[test]
+fn a_bases_dangling_extension_never_lands_on_another_bases_entity() {
+    let f = Folder::new("dangling");
+    let w = |rel: &str, text: &str| {
+        let p = f.0.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    w("a/ontology.yaml", "name: a\nversion: 0.1.0\nformat: 5\npreview: [extend@1]\n");
+    w("a/types/lead.yaml", "entity: Lead\nextend: true\nproperties:\n  stray: { type: string, description: A field for nobody. }\n");
+    w("b/ontology.yaml", "name: b\nversion: 0.1.0\nformat: 5\n");
+    w("b/types/lead.yaml", "entity: Lead\ndescription: B's lead.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n");
+    w("top/ontology.yaml", "name: top\nversion: 0.1.0\nformat: 5\npreview: [extend@1]\nuses:\n  - { space: a }\n  - { space: b }\n");
+    let top = f.0.join("top");
+    let v = json(&top, &["validate"]);
+    let e044: Vec<String> = v["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "E044").map(|d| d["message"].as_str().unwrap().to_string()).collect();
+    assert!(e044.iter().any(|m| m.starts_with("Lead in uses/space-a/types/lead.yaml says `extend: true`, but space a uses no pack or space that defines Lead")), "{:?}", e044);
+    let d = json(&top, &["describe", "Lead"]);
+    assert_eq!(d["description"], "B's lead.", "{}", d);
+    assert!(!d["properties"].as_array().unwrap().iter().any(|p| p["name"] == "stray"), "{}", d);
+}

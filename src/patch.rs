@@ -592,7 +592,10 @@ fn edit_type_file(ws: &Workspace, type_name: &str, f: impl FnOnce(&mut Mapping) 
     let t = ont.type_(type_name).ok_or_else(|| format!("no type named `{}`", type_name))?;
     // a used entity's file is the base's (`uses/<base>/…`), never this space's to write
     if let Some(base) = ont.layer_of(&t.file) {
-        return Err(format!("{} comes from {}, so this space can't change it: a change to a used entity needs a copy of it in this space (an override, W147){}", t.name, base, if base.starts_with("pack ") { "; to add fields or rows, turn on the `extend` preview" } else { "" }));
+        // what is true here: with the preview on, an extension already adds fields and rows (the 0.4.4
+        // review, engineer 4)
+        let tail = if extend_on(ont) { "; an extension (`extend: true`) only adds fields and rows, and a field it added is described in its own file by hand" } else { "; to add fields or rows, turn on the `extend` preview" };
+        return Err(format!("{} comes from {}, so this space can't change it: a change to a used entity needs a copy of it in this space (an override, W147){}", t.name, base, tail));
     }
     let text = ws.read(&t.file)?;
     let out = edit_item(&text, &t.file, "entities", "entity", &t.name, f)?;

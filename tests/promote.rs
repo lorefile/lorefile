@@ -123,8 +123,20 @@ fn a_word_promoted_from_sams_space_waits_in_the_team_space_for_its_reviewer() {
     let ds = diags(&sam);
     assert!(ds.iter().any(|d| d.starts_with("W168 word qualified lead is the same as space acme-sales's; remove this copy")), "{:?}", ds);
     assert!(!ds.iter().any(|d| d.starts_with("W147")), "{:?}", ds);
-    let d: Json = serde_json::from_str(&run(&sam, &["--json", "describe", "qualified lead"]).1).unwrap_or(Json::Null);
-    let _ = d;
+    // promoting it again: the base already says it
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("acme-sales already says the word \"qualified lead\" word for word, so there is nothing to promote"), "{}", said);
+}
+
+/// The 0.4.4 review, notes: the same promote twice is one card.
+#[test]
+fn the_same_promote_twice_is_one_card() {
+    let f = team();
+    let (ok, said) = run(&f.at("sam"), &["propose", "promote", "--term", "qualified lead", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    let (ok, said) = run(&f.at("sam"), &["propose", "promote", "--term", "qualified lead", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("the same promote already waits in acme-sales as p-"), "{}", said);
+    assert_eq!(inbox(&f.at("acme-sales")).len(), 1);
 }
 
 #[test]

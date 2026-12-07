@@ -361,6 +361,10 @@ fn set_row_on_a_used_entity_names_the_pack_until_the_preview_is_on_then_writes_t
     assert!(fs::read_to_string(me.join("types/project.yaml")).unwrap().contains("rate:"));
     let d = cli(&me, &["describe", "Project"]);
     assert_eq!(d["properties"].as_array().unwrap().iter().find(|p| p["name"] == "rate").unwrap()["added_in"], "types/project.yaml", "{}", d);
+    // with the preview on, a change to the pack's entity says what is true here (the 0.4.4 review, engineer 4)
+    let r = mcp(&me, &[("propose_patch", json!({ "op": "set_type_description", "type": "Project", "text": "Mine", "reason": "x" }))]);
+    let (failed, text) = reply(&r[0]);
+    assert!(failed && text.contains("an extension (`extend: true`) only adds fields and rows") && !text.contains("turn on the `extend` preview"), "{}", text);
 }
 
 #[test]

@@ -275,6 +275,10 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
                     return Err(format!("{} {} is kept in {}'s private/ folder, and {}'s own {} is in a file it shares ({}): a promote would put private text there, so it isn't queued. Move {}'s into its private/ folder first, or promote a copy that isn't private", the(kind), n, from_id, to.id, n, f, to.id));
                 }
                 Some((n, f)) => {
+                    // the base already says this, word for word: nothing to promote (the 0.4.4 review, notes)
+                    if written(&target, &f, list, id_key, &n).map(|theirs| theirs == item).unwrap_or(false) {
+                        return Err(format!("{} already says {} {} word for word, so there is nothing to promote", to.id, the(kind), shown));
+                    }
                     let before = std::fs::read_to_string(target.root.join(&f)).map_err(|e| format!("reading {} in {}: {}", f, to.id, e))?;
                     let after = crate::patch::edit_item(&before, &f, list, id_key, &n, |m| {
                         *m = item.clone();
@@ -315,6 +319,10 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
     let plan = crate::patch::BatchPlan { files: vec![(plan_file.clone(), text)], summaries: vec![summary.clone()], kinds: vec![(kind.to_string(), name.clone())], op_files: vec![plan_file] };
     // one promote at a time into a space, as one Accept at a time
     let _lock = edit::SpaceLock::take(to.dir, edit::DECIDE_LOCK)?;
+    // the same promote waiting already: one card, not two (the 0.4.4 review, notes)
+    if let Some(w) = proposals::list(to.dir).into_iter().find(|p| p.status == "pending" && p.promote.is_some() && p.parts().iter().map(|(f, t, _)| (f.clone(), t.clone())).collect::<Vec<_>>() == plan.files) {
+        return Err(format!("the same promote already waits in {} as {}, so nothing new was queued", to.id, w.id));
+    }
     let before = crate::validate::validate(&target);
     // never written: edits are off for this save, so it is checked and queued
     let (out, queued) = crate::mcp::Server::propose_many_titled(&target, EditConfig::default(), &before, &plan, ask.reason, ask.via, Some(&summary), None);
