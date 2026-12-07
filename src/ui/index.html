@@ -5069,7 +5069,7 @@ function historyCard(g){
   if (h === 'off (no repository yet)') return `<div class="card need" id="vc"><b>History is off for this space</b><div>This space was made before history started by itself, or by hand. Start it and every change from now on is saved as a commit you can read and undo on the History page. It stays on this computer until you share it.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   if (g.nested) {
     const push = g.remote ? `<div class="row"><button class="small" ${ro()?'disabled':''} onclick="gitDo('push')">Push to ${esc(g.remote_label || g.remote)}</button><span class="hint">${g.ahead ? plural(g.ahead, 'commit') + ' not pushed yet' : 'nothing waiting to push'}</span></div>` : '';
-    return `<div class="card" id="vc"><b>History</b><div>This space lives inside the git repository at <code>${esc(g.root)}</code>, branch <b>${esc(g.branch)}</b>, so that repository keeps its history${O.commit_edits ? ', and each change made here is committed to it (<code>--commit-edits</code>)' : ': changes made here stay uncommitted until you commit them'}. Share it from there with git as usual.</div>${uncommittedBox(g, n => `${plural(n, 'uncommitted change')} in this space:`) || `<div class="okc">${icon('ok', 'sm')} Everything in this space is committed.</div>`}${push}</div>`;
+    return `<div class="card" id="vc"><b>History</b><div>This space lives inside the git repository at <code>${esc(g.root)}</code>, branch <b>${esc(g.branch)}</b>, so that repository keeps its history${O.commit_edits ? ', and each change made here is committed to it (<code>--commit-edits</code>)' : ': changes made here stay uncommitted until you commit them'}. Share it from there with git as usual.</div>${uncommittedBox(g, n => `${plural(n, 'uncommitted change')} in this space:`) || `<div class="okc">${icon('ok', 'sm')} Everything in this space is committed.</div>`}${pushRefusedHtml()}${push}</div>`;
   }
   const n = g.commits || 0;
   const state = `History on · ${plural(n, 'change')} · branch ${esc(g.branch)} · ${g.remote ? 'shared with <b>' + esc(g.remote_label || g.remote) + '</b>' : 'nothing shared yet'}`;
@@ -5077,15 +5077,61 @@ function historyCard(g){
   const share = `<div class="label mt-1">${g.remote ? 'Shared with' : 'Share this space'}</div><div class="row"><input id="share-url" class="mono" placeholder="git@github.com:you/${esc(O.space.id)}.git" value="${esc(g.remote || '')}" class="grow-input" ${ro()?'disabled':''}><button class="${g.remote ? '' : 'primary '}small" ${ro()?'disabled':''} onclick="gitRemote()">${g.remote ? 'Change address' : 'Connect'}</button></div><div class="hint">GitHub, GitLab, Bitbucket, Gitea or a folder on a shared drive: any git address works. Create an empty repository there first. Your own git login is used (your SSH key, or the password helper git already has); Lorefile keeps no token.</div>`;
   const pushPull = g.remote ? `<div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('push')">Push</button><button class="small" ${ro()?'disabled':''} onclick="gitDo('pull')">Pull</button><span class="hint">${counts}</span></div>` : '';
   const bc = g.branches ? `<div>Agents read <b>${esc(g.branch)}</b>. Waiting to join it: ${esc(countOr(g.branches.drafts, 'draft'))} · ${esc(countOr(g.branches.proposals, 'proposal'))} · ${esc(countOr(g.branches.imports, 'import'))}. <a onclick="go('history')">See the branches</a></div>` : '';
-  return `<div class="card" id="vc"><b>History and sharing</b><div>${state}. ${g.last_commit ? 'Last: ' + esc(g.last_commit) + '. ' : ''}<a onclick="go('history')">See every change</a></div>${bc}${uncommittedBox(g, n => `${plural(n, 'file')} changed outside the page and not in history yet:`)}${share}${privateShare(g)}${pushPull}<div class="hint">Push and Pull move ${esc(g.branch)} only: drafts and proposals stay on this computer until they are merged.</div></div>`;
+  return `<div class="card" id="vc"><b>History and sharing</b><div>${state}. ${g.last_commit ? 'Last: ' + esc(g.last_commit) + '. ' : ''}<a onclick="go('history')">See every change</a></div>${bc}${uncommittedBox(g, n => `${plural(n, 'file')} changed outside the page and not in history yet:`)}${share}${privateShare(g)}${pushRefusedHtml()}${pushPull}<div class="hint">Push and Pull move ${esc(g.branch)} only: drafts and proposals stay on this computer until they are merged.</div></div>`;
 }
-async function gitDo(what){
+async function gitDo(what, extra){
   const card = $('vc'); if (card) card.querySelectorAll('button').forEach(b => b.disabled = true);
   if (what === 'push' || what === 'pull') note(what === 'push' ? 'Pushing…' : 'Pulling…');
-  const body = what === 'commit' ? { message: ($('commit-msg') || {}).value || '' } : {};
+  const body = what === 'commit' ? { message: ($('commit-msg') || {}).value || '' } : Object.assign({}, extra || {});
   const r = await post(B + '/api/git/' + what, body);
-  toast(r.error ? { error: r.error } : { written: true, summary: r.summary });
+  // #60: a Push refused for what it would carry keeps its list on the card, under Push
+  if (what === 'push') { PUSH_REFUSED = r.error && r.private ? { error: r.error, p: r.private } : null; STOP_SHOWN = false; }
+  toast(r.error ? { error: what === 'push' && r.private ? String(r.error).split('\n')[0] + ' The list and the fixes are under Push.' : r.error } : { written: true, summary: r.summary });
   await loadSummary(); render();
+}
+// Share › Push refused (#60): what the last Push would have carried (the server's `private`: travel and carried), until
+// the next Push or a fix from this list
+let PUSH_REFUSED = null, STOP_SHOWN = false;
+// set_private's op that turns a listed definition's `private` off; none for a decision (its id isn't in the list)
+function shareOp(t){
+  const n = String(t.name || ''), dot = n.indexOf('.');
+  if (t.kind === 'decision') return null;
+  if (t.kind === 'field' || t.kind === 'link') return dot > 0 ? { op: 'set_private', kind: 'entity', name: n.slice(0, dot), [t.kind]: n.slice(dot + 1), on: false } : null;
+  return { op: 'set_private', kind: t.kind === 'field set' ? 'field_set' : t.kind, name: n, on: false };
+}
+function pushRefusedHtml(){
+  const R = PUSH_REFUSED; if (!R) return '';
+  const p = R.p || {}, c = p.carried || {}, dis = ro() ? 'disabled' : '';
+  const old = (f) => `<div class="hint">A commit this push sends still has it${f ? ' in <span class="mono">' + esc(f) + '</span>' : ''}, so the remote would get it even though the files here no longer do. Take it out of those commits with git in a terminal, or push anyway.</div>`;
+  const rows = (p.travel || []).map((t, i) => {
+    const elsewhere = t.space !== undefined;
+    const btns = elsewhere || t.earlier ? '' : `<button class="small" ${dis} onclick="moveToPrivate(${jq(t.file)})">Move to private/</button>${shareOp(t) ? `<button class="small" ${dis} onclick="makeShared(${i})">Make it shared</button>` : ''}`;
+    return `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint">in <span class="mono">${esc(t.file)}</span>${elsewhere ? ' · space ' + esc(t.space || '(the top folder)') : ''}</span>${btns}</div>${t.earlier ? old('') : elsewhere ? '<div class="hint">Open that space to fix it there.</div>' : ''}`;
+  });
+  for (const f of c.tracked || []) rows.push(`<div class="row"><span class="mono">${esc(f)}</span><span class="hint">is tracked by git</span><button class="small" onclick="STOP_SHOWN=!STOP_SHOWN;render()">Stop tracking it</button></div>`);
+  for (const f of c.earlier || []) rows.push(`<div class="row"><span class="mono">${esc(f)}</span><span class="hint">is in a commit this push sends</span></div>${old('')}`);
+  for (const e of c.elsewhere || []) rows.push(`<div class="row"><span class="mono">${esc(e.file)}</span><span class="hint">${e.earlier ? 'is in a commit this push sends' : 'is tracked by git'} · space ${esc(e.space || '(the top folder)')}</span></div>`);
+  // Lorefile never runs git rm on a person's repository: it shows the commands (decision 4)
+  const stop = STOP_SHOWN ? `<div class="hint">In this space's folder (<code>${esc(O.dir)}</code>), add the line <code>/private/</code> to <code>.gitignore</code>, then run these two commands. Lorefile doesn't run them for you: they change your repository's index.</div><code class="block">git rm -r --cached private\ngit commit -m "Keep private/ on this computer"</code>` : '';
+  return `<div class="need-line" id="push-refused"><b>${esc(String(R.error || '').split('\n')[0])}</b>${rows.join('')}${stop}<div class="row"><button class="small" ${dis} onclick="pushAnyway()">Push anyway…</button><span class="hint">Asks who decided. The activity log records that name with the counts; the remote keeps what is sent.</span></div></div>`;
+}
+async function moveToPrivate(file){
+  if (!confirm(`Move ${file} to private/? Everything in it then stays on this computer, hidden from agents and exports unless they ask. If a shared file needs something in it, the move is refused and says what.`)) return;
+  const r = await post(B + '/api/edit', { file, to_private: true });
+  if (r.written) PUSH_REFUSED = null;
+  await afterWrite(r);
+}
+async function makeShared(i){
+  const t = (((PUSH_REFUSED || {}).p || {}).travel || [])[i], op = t && shareOp(t);
+  if (!op) return;
+  const r = await patch(Object.assign(op, { reason: 'Made shared after Push refused to send it' }));
+  if (r && r.written) { PUSH_REFUSED = null; render(); if (r.draft) note('Saved in your draft: publish it, then push.'); }
+}
+async function pushAnyway(){
+  const who = (prompt('Who decided to push this anyway? The activity log records the name with the counts, and the remote keeps what is sent.', ME() || '') || '').trim();
+  if (!who) return;
+  if (!nameOk(who)) { note('That name cannot be used. ' + NAME_RULE, true); return; }
+  await gitDo('push', { anyway: true, by: who });
 }
 async function gitRemote(){
   const url = (($('share-url') || {}).value || '').trim();
