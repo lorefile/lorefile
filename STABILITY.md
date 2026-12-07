@@ -55,7 +55,8 @@ Three levels:
    `preview:` (`lorefile preview on <name>`; only a person does). A preview
    may change shape, or be withdrawn, in any 0.4.x release. A copy that can't
    read the shape a space uses refuses the space; it never guesses. Shipped
-   packs never use one. 0.4.0 ships none; `stability/previews.txt` lists them.
+   packs never use one. 0.4.0 to 0.4.3 shipped none; 0.4.4 ships `extend@1`
+   (#71); `stability/previews.txt` lists them.
 5. **`extra:` is never read by a check.** Lorefile keeps it, shows it and
    exports it. Nothing under it changes a verdict, a mask, a grade or what a
    check runs.
@@ -151,7 +152,10 @@ Three levels:
    Pull. Three things run the folder's own git settings on purpose, in the
    program as in such a server: a commit runs the folder's hooks; a
    proposal that waits on its own branch (an agent's, or an import's)
-   runs its `reference-transaction` and `post-index-change` hooks; and
+   runs its `reference-transaction` and `post-index-change` hooks (a
+   promote, from 0.4.4, waits on a branch of the base it goes into, so it
+   runs that base's two hooks, though the command named the space it came
+   from); and
    Push and Pull run the folder's `pre-push`, `post-merge` and
    `reference-transaction` hooks, and on a Push to an address that is a
    folder, that repository's `pre-receive`, `update` and `post-receive`

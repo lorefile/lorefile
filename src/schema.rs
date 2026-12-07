@@ -696,9 +696,26 @@ pub struct TypeDef {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// The key of preview `extend@1` (#71): this file adds fields and rows to the entity of the same
+    /// name a used pack or space defines, instead of replacing it. Only `properties:` and
+    /// `instances:` may sit beside it. Gated before parsing by `preview::gate` (E037).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extend: bool,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
+    /// Set by `compose` for a used entity this space extends (`extend: true`): the space's file
+    /// that adds to it, where its added fields and rows live and where `set_row` writes.
+    #[serde(skip)]
+    pub extension: Option<String>,
+    /// Set by `compose`: each field an extension added → the file it is written in, in order.
+    #[serde(skip)]
+    pub added: IndexMap<String, String>,
+    /// Set by `compose` for an extended entity: the file each of `instances` comes from, in order
+    /// (the base's label for its own rows, the extension's file for each added one). Empty for
+    /// every other entity.
+    #[serde(skip)]
+    pub row_from: Vec<String>,
     /// Set by the compiler: each field copied in from a field set → the set's name.
     /// Never written to a file; writers use own fields and `includes:` only.
     #[serde(skip)]

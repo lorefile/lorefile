@@ -340,7 +340,9 @@ button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:dis
 /* tags (Part 9): one .tag with a tone; square-ish; small capitals for severities. Only count badges are round. */
 .tag{display:inline-flex;align-items:center;font-size:var(--fs-small);font-weight:var(--fw-strong);line-height:1.5;padding:0 var(--sp-2);border-radius:var(--r-control);background:var(--tint);color:var(--ink-2);white-space:nowrap}
 .tag.ok{background:var(--ok);color:var(--on-accent)}.tag.warn{background:var(--warn);color:var(--on-accent)}.tag.stop{background:var(--stop);color:var(--on-accent)}.tag.info{background:var(--accepted);color:var(--on-accent)}
-.tag.caps{font-size:var(--fs-micro);letter-spacing:var(--caps-track);text-transform:uppercase}.tag.small{font-size:var(--fs-micro);padding:0 var(--sp-1)}
+.tag.caps{font-size:var(--fs-micro);letter-spacing:var(--caps-track);text-transform:uppercase}
+/* where a definition comes from in a space built on others (#75): the "from" chip and its buttons */
+.from-line{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2)}.from-chip{background:var(--tint)}.tag.small{font-size:var(--fs-micro);padding:0 var(--sp-1)}
 /* stamps (Part 9): who stands behind a statement. Small capitals, at most two lines, never colour alone */
 .stamp{display:inline-flex;flex-direction:column;align-self:flex-start;padding:var(--sp-1) var(--sp-3);border:var(--stamp-line) solid var(--rule-strong);border-radius:var(--r-stamp);font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:.06em;text-transform:uppercase;line-height:1.3;color:var(--ink-2);background:transparent;white-space:nowrap}
 .stamp.ungraded{border-style:dashed;font-weight:var(--fw-mid)}
@@ -1782,7 +1784,7 @@ function nextSteps(){
   if (ungraded > 0 && !shipped()) nudges.push([`${plural(ungraded, 'definition')} ${ungraded === 1 ? 'is' : 'are'} ungraded`, 'Metrics, source choices, also-called words and guardrails nobody has stood behind yet. If you know them, vouch for them.', ro() ? '' : 'Vouch for all', ro() ? '' : 'vouchAll()']);
   if (!f.types.length) nudges.push(['No entities yet', 'Start with the nouns of the business: Customer, Order, Campaign. Each becomes a small YAML file that agents read.', 'Add the first entity', "go('entities')"]);
   if (shipped()) nudges.push([`A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group}, read-only`, 'Browse it to see how things are described, linked and guarded. Copy it to make it yours.', 'Copy into a new space', `ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')`]);
-  if (f.pending) nudges.push([`${plural(f.pending, 'change')} proposed by agents`, 'Something an agent learned while answering your team. Review it so the next person gets the same answer.', 'Review', "go('agents')"]);
+  if (f.pending) nudges.push([`${plural(f.pending, 'change')} waiting for review`, 'Something an agent learned while answering your team, or a definition promoted from a space built on this one. Review it so the next person gets the same answer.', 'Review', "go('agents')"]);
   if (f.metricsNoOwner.length) nudges.push([`${plural(f.metricsNoOwner.length, 'metric')} ${f.metricsNoOwner.length === 1 ? 'has' : 'have'} no owner`, f.metricsNoOwner.slice(0, 4).map(m => labelOf(m.name)).join(', ') + (f.metricsNoOwner.length > 4 ? '…' : '') + ': nobody is named to decide what ' + (f.metricsNoOwner.length === 1 ? 'it means' : 'they mean') + '.', ro() ? '' : 'Name an owner', `ui.focusOwner=true;go('logic')`]);
   if (f.gapTypes.length) nudges.push([`${plural(f.gapTypes.length, 'entity', 'entities')} ${f.gapTypes.length === 1 ? 'has' : 'have'} fields without plain words`, f.gapTypes.slice(0, 4).map(t => `${t.name} (${t.fields - t.described})`).join(', ') + (f.gapTypes.length > 4 ? '…' : ''), 'Add words', `ui.typeTab='fields';go('entities',${jq(f.gapTypes[0].name)})`]);
   if (f.relsNoDesc.length) nudges.push([`${plural(f.relsNoDesc.length, 'link')} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence`, 'One line each, like "The carrier currently booked for the parcel".', 'Describe links', "go('links')"]);
@@ -4397,6 +4399,43 @@ function privateHtml(p){
   const why = typeof p === 'string' ? p : 'private';
   return `<div class="banner retired" role="note"><b>Private here</b><span>${esc(why.charAt(0).toUpperCase() + why.slice(1))}.</span><span class="hint">Agents and exports leave it out unless they ask with include_private, and a check still runs its rules: private changes what is shown, never what a check answers.</span></div>`;
 }
+// where a definition comes from, in a space built on others (#75): the "from" chip (the Layers filter
+// keeps its own word), Promote to a base (it waits in that space's inbox), and Remove my copy (W168)
+// the space's bases in the order they win (#75): this space, then each base `uses:` names, the first listed first
+function fromLegend(){
+  const uses = (O.manifest && O.manifest.uses) || [];
+  if (!uses.length) return '';
+  const through = O.through || {};
+  const rows = [`<tr><td class="strong nowrap">this space</td><td>Its own files. A definition written here wins over a base's of the same name (W147 says so).</td></tr>`].concat(uses.map((u, i) => {
+    const label = u.pack ? 'pack ' + u.pack : 'space ' + u.space;
+    const brings = Object.keys(through).filter(l => l !== label && through[l] === label);
+    return `<tr><td class="strong nowrap">${esc(label)}</td><td>${i === 0 ? 'Listed first: it wins over the bases after it.' : 'Used where no base listed before it defines the name.'}${brings.length ? ` It brings ${esc(brings.join(', '))}, which win${brings.length === 1 ? 's' : ''} with it.` : ''}${u.prefix ? ` Its names start with ${esc(u.prefix)}.` : ''}</td></tr>`;
+  }));
+  return `<div class="card"><b>Where definitions come from</b><table>${rows.join('')}</table><div class="hint">This space wins; then the first base listed in <span class="mono">uses:</span>, with every base it builds on, wins over the next. Each definition says where it comes from in its "from" chip. Promote moves one of this space's up into a base, where it waits for a person there.</div></div>`;
+}
+function fromTag(x){ return x && x.comes_from ? `<span class="tag from-chip" title="Where this definition comes from">from: ${esc(x.comes_from)}</span>` : ''; }
+function fromActs(kind, name, x){
+  if (!x || ro()) return '';
+  const p = (x.promote_to || []).map(to => `<button type="button" class="small" onclick="promoteTo(${jq(kind)},${jq(name)},${jq(to)},${x.private ? 'true' : 'false'})">Promote to ${esc(to)}</button>`).join('');
+  return p + (x.same_as ? `<button type="button" class="small" onclick="removeCopy(${jq(kind)},${jq(name)},${jq(x.same_as)})">Remove my copy</button>` : '');
+}
+function fromHtml(kind, name, x){
+  if (!x || !x.comes_from) return '';
+  const same = x.same_as ? `<span class="hint">The same as ${esc(x.same_as)}'s, word for word (W168): remove this copy and ${esc(x.same_as)}'s is read here.</span>` : '';
+  return `<div class="banner from-line" role="note">${fromTag(x)}${same}${fromActs(kind, name, x)}</div>`;
+}
+async function promoteTo(kind, name, to, priv){
+  if (!decideName()) return;
+  if (!confirm(`Promote ${name} to ${to}? It waits in ${to}'s inbox for a person there; nothing changes in this space.${priv ? ' It is private here, and lands private there.' : ''}`)) return;
+  const r = await post(B + '/api/promote', { kind, name, to, include_private: !!priv });
+  if (r.error) note(r.error, true); else note(r.words || ('Queued in ' + to));
+}
+async function removeCopy(kind, name, base){
+  if (!decideName()) return;
+  if (!confirm(`Remove this space's copy of ${name}? ${base}'s is read here again.`)) return;
+  const r = await post(B + '/api/remove_copy', { kind, name });
+  DC = {}; await afterWrite(r);
+}
 function retiredHtml(r){
   if (!r || typeof r !== 'object') return '';
   const words = (r.words || []).filter(Boolean), first = words[0] || 'RETIRED.', use = String(r.use || '').trim(), tail = ` Use ${use}.`;
@@ -4596,7 +4635,7 @@ async function renderThings(v){
   const notes = entityNotes(d, ft, own, undesc);
   const phoneNotes = tier() === 'phone';
   const fold = phoneNotes ? `<section class="notes-fold"><button type="button" class="nf-head" aria-expanded="${!!ui.notesOpen}" onclick="ui.notesOpen=!ui.notesOpen;render()"><span class="nf-words"><span class="panel-name">About this entity</span><span class="nf-sum">${esc((d.domain || 'Other') + (d.owner ? ' · ' + owner(d.owner) : ''))}</span></span>${icon('panel', 'nf-ic')}</button>${ui.notesOpen ? `<div class="nf-body">${notes}</div>` : ''}</section>` : '';
-  const inner = phoneBack('Entities', "go('entities')") + roBanner() + retiredHtml(d.retired) + privateHtml(d.private) + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + desc + fold + `<div class="tabs" id="ent-tabs" role="tablist" aria-label="${esc(d.name)}">${tabs}</div><div id="tab-panel" role="tabpanel">${body}</div>`;
+  const inner = phoneBack('Entities', "go('entities')") + roBanner() + retiredHtml(d.retired) + privateHtml(d.private) + fromHtml('entity', d.name, d) + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + desc + fold + `<div class="tabs" id="ent-tabs" role="tablist" aria-label="${esc(d.name)}">${tabs}</div><div id="tab-panel" role="tabpanel">${body}</div>`;
   v.innerHTML = L(main(inner, phoneNotes ? '' : `<div class="aside foldable notes">${asidePanel(notes)}</div>`, 'reading'));
   if (ui.typeTab === 'graph') mountEntityGraph(d.name);
   // arriving from the jump list on a field: bring it into view
@@ -4797,7 +4836,7 @@ async function renderMetric(v, name){
     ${extraHtml(d)}
     <div class="hint">Agents read the same with <span class="mono">describe("${esc(m.name)}")</span>; the Logic list narrows like <span class="mono">${esc(mcpList('metric', { basis: bases[0] || '', area: areas[0] || '' }))}</span>.</div>
   </div>`;
-  v.innerHTML = main(roBanner() + retiredHtml(d.retired) + head + nameBar() + body, '', 'reading');
+  v.innerHTML = main(roBanner() + retiredHtml(d.retired) + fromHtml('metric', d.name, d) + head + nameBar() + body, '', 'reading');
 }
 
 // --- words (screen-gaps batch 5, Logic #1): every also-called word, the entity it means, its description and grade,
@@ -4823,7 +4862,7 @@ async function renderWords(v){
     const means = g.entity ? `<button type="button" class="lnk" onclick="go('entities',${jq(g.entity)})">${esc(g.entity)}</button>` : `<span class="warnc">${esc(g.means)}: no entity is called that</span>`;
     // a word with two meanings is one row per meaning, each flagged as W117 says it (0.3.0 review, O4)
     const two = g.two_meanings ? `<span class="warnc w-two" role="note">${icon('warn', 'sm')} Two meanings: “${esc(g.term)}” also means ${(g.also_means || []).map(m => esc(m)).join(', ')}, so agents pick one at random (W117)</span>` : '';
-    return `<div class="lg w-row${g.retired ? ' is-retired' : ''}" ${lstAt(L, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line w-line"><span class="title-s serif">“${esc(g.term)}”</span><span class="hint">means</span>${means}${g.area ? `<span class="hint">· ${esc(g.area)}</span>` : ''}${retiredTag(g.retired)}${privateTag(g.private)}${two}</div><div class="lg-say col">${g.description ? `<p class="say-ro">${esc(g.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}${acts ? `<div class="gr-act">${acts}</div>` : ''}</div></div>`;
+    return `<div class="lg w-row${g.retired ? ' is-retired' : ''}" ${lstAt(L, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line w-line"><span class="title-s serif">“${esc(g.term)}”</span><span class="hint">means</span>${means}${g.area ? `<span class="hint">· ${esc(g.area)}</span>` : ''}${retiredTag(g.retired)}${privateTag(g.private)}${fromTag(g)}${two}${fromActs('term', g.term, g)}</div><div class="lg-say col">${g.description ? `<p class="say-ro">${esc(g.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}${acts ? `<div class="gr-act">${acts}</div>` : ''}</div></div>`;
   }).join('');
   const empty = !f.words ? `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under People also say, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>` : (L.failed ? '' : '<div class="hint">No words match.</div>');
   v.innerHTML = main(roBanner() + head + nameBar() + hintLine(['word', 'entity']) + (f.words ? gradeMeaning() : '') + filters + lstBox('words', 'Find a word', L, 'idx-q') + count + lstHead(L) + (rows ? stampedRows(L.rows.map(g => TR('term', g.term)), rows, 'word') : empty) + lstFoot(L), '', 'reading');
@@ -5057,7 +5096,7 @@ async function renderSettings(v){
   const me = `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login can type any name. Per-person logins come with the hosted service.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
   const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people. An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and Files lets you read what the agent reads.</div></div>`;
-  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + words + server + previews + connectionsCard() + who);
+  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + words + server + fromLegend() + previews + connectionsCard() + who);
 }
 const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
 // a count where none reads as words: "no links", "1 link", "3 links"
@@ -5423,7 +5462,7 @@ async function renderActions(v){
   // a limited action wants to know who asks (format 5): the name an agent would pass as `caller`
   const askAs = callers.length ? `<label class="label" for="try-caller">Who is asking (an agent's name, as it passes caller)</label><input id="try-caller" value="${esc(ui.tryCaller || '')}" placeholder="e.g. ${esc(callers[0])}" oninput="ui.tryCaller=this.value">` : '';
   const tryCard = `<div class="card try-card"><b class="title-s">Try it, exactly as an agent would</b><div class="hint">Nothing runs: Lorefile checks the guardrails against the row you pick or type and says what would happen, as validate does for an agent.</div><div class="stack-form wide">${form || '<div class="hint">It takes no inputs.</div>'}${askAs}<div class="row"><button class="primary" onclick="runTry(${jq(name)})">Run the checks</button></div></div>${result}</div>`;
-  v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + retiredHtml(d.retired) + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks || '<div class="hint">None: nothing is on what it takes, and it lists nothing in checks.</div>') + facts2 + extraHtml(d) + tryCard, '', 'reading');
+  v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + retiredHtml(d.retired) + fromHtml('action', d.name, d) + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks || '<div class="hint">None: nothing is on what it takes, and it lists nothing in checks.</div>') + facts2 + extraHtml(d) + tryCard, '', 'reading');
 }
 // every guardrail an action's check runs: from its inputs (their entities, parents and links), when a row is of a
 // kind, listed in checks; then what it skips, with the reason, and the rules on its inputs' links it leaves out
