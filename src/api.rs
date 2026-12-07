@@ -580,8 +580,9 @@ impl Space {
     /// # Errors
     ///
     /// [`Error::Refused`], with the program's sentence: `dir` is a file, or a folder inside the
-    /// space's own folder (a notes folder is yours, and Share pushes the space's), or it holds more
-    /// than 5,000 `.md` files. [`Error::Io`] when the folder can't be made or the space can't be
+    /// space's own folder (a notes folder is yours, and Share pushes the space's), or a folder a
+    /// `kind: markdown` source of the space reads its notes from (or one inside it or holding it:
+    /// the export would write over its rows), or it holds more than 5,000 `.md` files. [`Error::Io`] when the folder can't be made or the space can't be
     /// read; [`Error::NewerFormat`] when the space now needs a newer Lorefile. A note that can't be
     /// written is no error: it is in [`Exported::skipped`].
     pub fn export_markdown(&self, dir: impl AsRef<std::path::Path>, options: &MarkdownOptions) -> Result<Exported, Error> {
@@ -596,6 +597,10 @@ impl Space {
         let at = crate::markdown::resolved(out);
         if at.starts_with(&root) {
             return Err(Error::Refused { message: format!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display()) });
+        }
+        // a folder of notes the space reads as rows (#70) is never written to, as the program refuses it
+        if let Some(message) = crate::markdown::source_folder(ont, &at) {
+            return Err(Error::Refused { message });
         }
         let shown = crate::private::for_export(ont, self.private);
         let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);

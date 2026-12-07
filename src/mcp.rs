@@ -2085,6 +2085,10 @@ impl<'a> Server<'a> {
                         if let Some(note) = self.data.sample_note(&n) {
                             j["from_sample"] = json!(note);
                         }
+                        // notes a markdown source passed over (#70)
+                        if let Some(s) = self.data.skipped_note(&n) {
+                            j["skipped"] = json!(s);
+                        }
                         // asked for a page: say where the next one is
                         if offset.is_some() {
                             j["offset"] = json!(from);
@@ -2114,7 +2118,9 @@ impl<'a> Server<'a> {
                         None => return Self::text("max_words is a whole number of words", true),
                     },
                 };
-                if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {
+                // rows a task names are read through this server's layer: the public view's for a
+                // caller who may not see private definitions (#69)
+                if let Some(answer) = crate::task::summary(ont, &self.data, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {
                     return match answer {
                         Ok(text) => Self::text(text, false),
                         Err(why) => Self::text(why, true),

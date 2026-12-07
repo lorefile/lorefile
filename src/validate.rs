@@ -79,8 +79,42 @@ fn local_file(ont: &Ontology, src: &crate::schema::SourceDef, table: &str) -> Op
             Some(ont.root.join(folder).join(file))
         }
         "duckdb" => src.path.as_ref().map(|p| ont.root.join(p)),
+        // a folder of notes (#70): the folder its glob reads
+        "markdown" => crate::data::notes_at(src, &crate::schema::TypeSource { table: table.to_string(), ..Default::default() }).ok().map(|(dir, _)| ont.root.join(dir)),
         _ => None,
     }
+}
+
+/// W167: the notes a markdown source passed over for an entity by mistake (front matter that
+/// can't be read or isn't `key: value` lines, no key, a key another note has, not UTF-8, over 1
+/// MB, a link to a file outside, past the first 5,000), each of the first three with its reason,
+/// and what to do. A note with no front matter (a README, a person's own note) and one Lorefile
+/// wrote are not rows and not mistakes: `instances` and `where_is` count them, W167 doesn't. The
+/// folder is read as `instances` reads it.
+fn skipped_notes(ont: &Ontology, layer: &crate::data::DataLayer, t: &crate::schema::TypeDef, r: &mut Report) {
+    let Some(sk) = layer.skipped_notes(&t.name).map(|s| s.mistakes()).filter(|s| s.total() > 0) else { return };
+    let b = t.rows_binding();
+    let at = b.and_then(|b| ont.sources.get(&b.connection).map(|s| crate::data::notes_words(s, b))).unwrap_or_default();
+    let named = sk.first(3);
+    let list = match sk.total().saturating_sub(named.len()) {
+        _ if named.is_empty() => String::new(),
+        0 => format!(" ({})", named.join("; ")),
+        more => format!(" ({}; and {} more)", named.join("; "), more),
+    };
+    let split = if sk.by.contains_key(crate::data::PAST_MAX_NOTES) { " A folder is read up to its first 5,000 notes: narrow the binding's `table` to read fewer." } else { "" };
+    r.warn_on(
+        "W167",
+        &t.file,
+        ("entity", &t.name),
+        format!(
+            "type `{}`: {} in {}, so none of them is a row{}. Fix each one's front matter (a `---` line, `key: value` lines, a `---` line, with a key no other note has, in a UTF-8 file under 1 MB inside the space), or move it out of the folder; a note with no front matter is never a row and needs nothing.{}",
+            t.name,
+            sk.words(),
+            at,
+            list,
+            split
+        ),
+    );
 }
 
 /// A file a binding names outside the space's folder and every `--data-dir` (W132): where it
@@ -460,7 +494,8 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
         }
     }
 
-    // types
+    // types; rows read from notes are read once, for W167 (#70)
+    let mut notes_layer: Option<crate::data::DataLayer> = None;
     for t in ont.types.values() {
         if t.description.trim().is_empty() {
             r.warn_on("W101", &t.file, ("entity", &t.name), format!("type `{}` has no description (agents rely on it)", t.name));
@@ -501,6 +536,7 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
                             r.err_on("E012", &t.file, ("entity", &t.name), format!("type `{}` binds to MCP source `{}` but names no `tool`", t.name, s.connection));
                         }
                     } else if s.table.trim().is_empty() {
+                        // a binding to notes names its glob too (#70): an older copy gives E012 without it
                         r.err_on("E012", &t.file, ("entity", &t.name), format!("type `{}` binds to `{}` but names no `table`", t.name, s.connection));
                     }
                     if key_not_a_field(t, s) {
@@ -510,7 +546,16 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
                         if let Some(real) = outside(ont, &path) {
                             r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`: {}", t.name, crate::sources::outside_words(&src.connection, &real)));
                         } else if !path.exists() {
-                            r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: {} file not found at {}", t.name, src.kind, path.display()));
+                            let what = if crate::data::is_markdown(src) { "folder" } else { "file" };
+                            r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: {} {} not found at {}", t.name, src.kind, what, path.display()));
+                        } else if crate::data::is_markdown(src) && t.sample.is_none() {
+                            skipped_notes(ont, notes_layer.get_or_insert_with(|| crate::data::DataLayer::new(ont)), t, &mut r);
+                        }
+                    } else if crate::data::is_markdown(src) {
+                        // a glob this release doesn't read (`**`, a wildcard in a folder), or no folder:
+                        // `instances` and `where_is` say the same
+                        if let Err(why) = crate::data::notes_at(src, s) {
+                            r.warn_on("W167", &t.file, ("entity", &t.name), format!("type `{}`: {}", t.name, why));
                         }
                     }
                 }
@@ -572,6 +617,12 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
     for s in ont.sources.values() {
         if s.kind.eq_ignore_ascii_case("mcp") && s.server.as_deref().map(str::trim).unwrap_or("").is_empty() {
             r.err_on("E011", &s.file, ("source", &s.connection), format!("source `{}` is `kind: mcp` but has no `server` (the MCP server name agents call)", s.connection));
+        }
+        // a folder of notes whose `key_from` is not read (#70)
+        if crate::data::is_markdown(s) {
+            if let Some(why) = crate::data::key_from_problem(s) {
+                r.warn_on("W167", &s.file, ("source", &s.connection), why);
+            }
         }
     }
     // its authority, sensitivity and owner as the format knows them (W129), and no setting that

@@ -1721,6 +1721,29 @@ fn the_notes_leave_private_definitions_out_unless_asked() {
 }
 
 #[test]
+fn the_markdown_view_never_writes_into_a_folder_a_notes_source_reads() {
+    // #70 and #59 together: a folder a `kind: markdown` source reads its rows from is refused by
+    // the library as by the program, in the same words, whether the export would go into it, under
+    // it or above it; another folder outside the space is written as before
+    let (s, dir, vault) = notes_shop("md-source-folder");
+    let clients = vault.join("Clients");
+    fs::create_dir_all(&clients).unwrap();
+    fs::write(clients.join("Acme.md"), "---\nclient: acme-shop\n---\n").unwrap();
+    let real = fs::canonicalize(&clients).unwrap();
+    fs::create_dir_all(dir.join("sources")).unwrap();
+    fs::write(dir.join("sources/client_notes.yaml"), format!("connection: client_notes\nkind: markdown\npath: '{}'\n", real.display())).unwrap();
+    let space = Space::load(&dir).unwrap();
+    let want = format!("{} is where source `client_notes` reads its notes from: that folder is a source of this space, and an export there would write over its rows. Write the notes somewhere else", real.display());
+    for at in [clients.clone(), clients.join("Lore"), vault.clone()] {
+        assert_eq!(refused(space.export_markdown(&at, &MarkdownOptions::new())), want, "{}", at.display());
+    }
+    assert_eq!(fs::read_dir(&clients).unwrap().count(), 1, "nothing was written into the notes");
+    assert!(!clients.join("Lore").exists());
+    let elsewhere = s.0.join("elsewhere");
+    assert!(!space.export_markdown(&elsewhere, &MarkdownOptions::new()).unwrap().written.is_empty());
+}
+
+#[test]
 fn the_markdown_view_refuses_what_the_program_refuses() {
     let (s, dir, vault) = notes_shop("md-refuse");
     let space = Space::load(&dir).unwrap();

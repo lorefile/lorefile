@@ -32,6 +32,7 @@ jsonl
 kafka
 manual
 mariadb
+markdown
 mcp
 mongo
 mongodb

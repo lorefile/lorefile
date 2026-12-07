@@ -1102,6 +1102,8 @@ impl Db {
         self.unreadable.get(name).map(|kind| {
             if crate::learn::is_from_user(kind) {
                 format!("its rows arrive as a file a person gives the agent; the agent reads that file with its own tools, and Lorefile keeps only what {}'s columns mean", name)
+            } else if kind.trim().eq_ignore_ascii_case("markdown") {
+                format!("its rows are Markdown notes, read here with `instances` (type \"{}\"); SQL does not read notes in this release", name)
             } else {
                 format!("kind `{}` is not readable here; agents query it with their own connector", kind)
             }
