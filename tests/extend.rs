@@ -56,6 +56,8 @@ fn spaces(f: &Folder, part: &str) -> (PathBuf, PathBuf) {
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/supply-chain"), &sc);
     let mine = f.0.join("mine");
     fs::create_dir_all(mine.join("types")).unwrap();
+    // a base's file sources are read from the space's own data/ folder, as in 0.4.3
+    copy_dir(&sc.join("data"), &mine.join("data"));
     fs::write(mine.join("ontology.yaml"), "name: mine\nversion: 0.1.0\nformat: 5\npreview: [extend@1]\nuses:\n  - { space: sc }\n").unwrap();
     fs::write(mine.join("types/part.yaml"), part).unwrap();
     (sc, mine)
