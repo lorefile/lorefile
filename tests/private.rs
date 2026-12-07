@@ -810,13 +810,25 @@ fn w161_runs_no_program_the_folders_git_config_names_and_asks_git_once() {
     assert!(w[0]["message"].as_str().unwrap().contains("(private/glossary.yaml, private/types/client.yaml)"), "{}", w[0]);
     assert!(!marker.exists(), "validate ran the folder's program: {}", fs::read_to_string(&marker).unwrap_or_default());
     let asked = ls_files();
-    assert_eq!(asked.len(), 1, "one question about private/ per validate: {:?}", asked);
-    assert!(asked[0].contains("-c core.fsmonitor=false -c core.untrackedCache=false"), "{}", asked[0]);
+    if builtin_history() {
+        // the built-in reads the index itself: no git program is asked anything (#54)
+        assert!(fs::read_to_string(&log).unwrap_or_default().is_empty(), "the built-in ran git: {}", fs::read_to_string(&log).unwrap_or_default());
+    } else {
+        assert_eq!(asked.len(), 1, "one question about private/ per validate: {:?}", asked);
+        assert!(asked[0].contains("-c core.fsmonitor=false -c core.untrackedCache=false"), "{}", asked[0]);
+    }
 
     let o = bin().args(["summary", "--no-examples", "--dir"]).arg(&dir).env("PATH", &path).output().unwrap();
     assert!(o.status.success(), "{}", out_text(&o));
     assert!(!marker.exists(), "summary ran the folder's program: {}", fs::read_to_string(&marker).unwrap_or_default());
     assert!(ls_files().iter().all(|l| l.contains("-c core.fsmonitor=false")), "{:?}", ls_files());
+}
+
+/// Which history backend the library runs in this test build (#54): the built-in with the
+/// `git-builtin` feature, unless the test-only `test-history` build was told `LOREFILE_HISTORY=shell`.
+fn builtin_history() -> bool {
+    let shell = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell");
+    cfg!(feature = "git-builtin") && !shell
 }
 
 #[test]
