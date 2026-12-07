@@ -1,0 +1,1138 @@
+//! The built-in history backend (#54, feature `git-builtin`): libgit2, linked into the program, does
+//! everything the git program did, and never starts a process. No hook, filter program, textconv,
+//! ssh program, password helper, askpass or proxy command runs: libgit2 has no code path that starts
+//! one. The folder stays an ordinary git repository, so any git tool reads it as before.
+//!
+//! Every file is written into a commit as the bytes Lorefile wrote (no crlf or ident filter on the
+//! way in), so a Windows file round-trips unchanged. Errors are libgit2's, in words; none is
+//! `GIT_SILENT`, since nothing here waits on a program.
+
+use super::{CommitAsk, DiffAsk, Entry, History, How, Ident, LogAsk, RefRow};
+use crate::edit::{canon, Carried, LOREFILE_EMAIL, LOREFILE_NAME};
+use git2::{Commit, Delta, DiffOptions, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort, Status, StatusOptions, Tree};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// libgit2, in this process.
+pub(crate) struct Builtin;
+
+/// git's tree with nothing in it: what a first commit is compared with.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// libgit2's error as a sentence. A lock another program holds says so, as git's own words would.
+pub(crate) fn words(e: git2::Error) -> String {
+    let m = e.message().trim().to_string();
+    if e.code() == ErrorCode::Locked || m.contains(".lock") && m.contains("exists") {
+        return format!("another program is saving to this history right now (git's lock file is there), so nothing was committed; try again in a moment ({})", m);
+    }
+    m
+}
+
+fn open(at: &Path) -> Result<Repository, String> {
+    Repository::discover(at).map_err(words)
+}
+
+/// The repository's working folder, made whole.
+fn work(repo: &Repository) -> Result<PathBuf, String> {
+    repo.workdir().map(canon).ok_or_else(|| "this repository has no working folder".to_string())
+}
+
+/// `path` (absolute, or relative to `here`) as a path from the top of the repository, with `/`.
+/// `None` when it lies outside it.
+fn from_top(work: &Path, here: &Path, path: &str) -> Option<String> {
+    let p = Path::new(path);
+    let full = if p.is_absolute() { canon_or(p) } else if path == "." || path.is_empty() { here.to_path_buf() } else { canon_or(&here.join(p)) };
+    full.strip_prefix(work).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+}
+
+/// A path made whole when it exists (or its folder does), else as given.
+fn canon_or(p: &Path) -> PathBuf {
+    if let Ok(c) = p.canonicalize() {
+        return c;
+    }
+    match (p.parent().and_then(|d| d.canonicalize().ok()), p.file_name()) {
+        (Some(d), Some(n)) => d.join(n),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// What a commit (or ref) `spec` names. `@{u}` is the upstream of the branch `HEAD` names.
+fn object<'r>(repo: &'r Repository, spec: &str) -> Result<git2::Object<'r>, git2::Error> {
+    if spec == "@{u}" || spec == "@{upstream}" {
+        let head = repo.head()?;
+        let name = head.shorthand().unwrap_or("HEAD").to_string();
+        let up = repo.find_branch(&name, git2::BranchType::Local)?.upstream()?;
+        return up.get().peel(git2::ObjectType::Commit);
+    }
+    repo.revparse_single(spec)
+}
+
+fn commit_of<'r>(repo: &'r Repository, spec: &str) -> Result<Commit<'r>, git2::Error> {
+    object(repo, spec)?.peel_to_commit()
+}
+
+fn tree_at<'r>(repo: &'r Repository, spec: &str) -> Result<Option<Tree<'r>>, git2::Error> {
+    if spec == EMPTY_TREE {
+        return Ok(None);
+    }
+    object(repo, spec)?.peel_to_tree().map(Some)
+}
+
+/// The committer when the caller names none: the repository's own identity (any git config says
+/// it), else Lorefile's.
+fn own_identity(repo: &Repository) -> Signature<'static> {
+    let has_email = repo.config().ok().and_then(|c| c.get_string("user.email").ok()).is_some_and(|e| !e.trim().is_empty());
+    if has_email {
+        if let Ok(s) = repo.signature() {
+            return s.to_owned();
+        }
+    }
+    Signature::now(LOREFILE_NAME, LOREFILE_EMAIL).expect("Lorefile's identity is a valid signature")
+}
+
+fn sig(who: &Ident) -> Result<Signature<'static>, String> {
+    match who.when {
+        Some((secs, off)) => Signature::new(&who.name, &who.email, &git2::Time::new(secs, off)).map_err(words),
+        None => Signature::now(&who.name, &who.email).map_err(words),
+    }
+}
+
+/// `git commit -m`'s cleanup: whitespace trimmed at the line ends and the edges, one newline last.
+fn tidy(message: &str) -> String {
+    git2::message_prettify(message, None).unwrap_or_else(|_| format!("{}\n", message.trim_end()))
+}
+
+/// An index entry for a file of the folder, its stat data read from disk so git's own `status`
+/// takes it as unchanged without reading it again.
+fn entry_for(path: &str, meta: &std::fs::Metadata, mode: u32) -> IndexEntry {
+    #[cfg(unix)]
+    let (ctime, mtime, dev, ino, uid, gid) = {
+        use std::os::unix::fs::MetadataExt;
+        (IndexTime::new(meta.ctime() as i32, meta.ctime_nsec() as u32), IndexTime::new(meta.mtime() as i32, meta.mtime_nsec() as u32), meta.dev() as u32, meta.ino() as u32, meta.uid(), meta.gid())
+    };
+    #[cfg(not(unix))]
+    let (ctime, mtime, dev, ino, uid, gid) = {
+        let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| IndexTime::new(d.as_secs() as i32, d.subsec_nanos())).unwrap_or(IndexTime::new(0, 0));
+        (secs(meta.created()), secs(meta.modified()), 0u32, 0u32, 0u32, 0u32)
+    };
+    IndexEntry { ctime, mtime, dev, ino, mode, uid, gid, file_size: meta.len() as u32, id: Oid::ZERO_SHA1, flags: path.len().min(0xfff) as u16, flags_extended: 0, path: path.as_bytes().to_vec() }
+}
+
+/// The file's mode as git records it: a symbolic link, an executable or a plain file.
+fn mode_of(meta: &std::fs::Metadata) -> u32 {
+    if meta.file_type().is_symlink() {
+        return 0o120000;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return 0o100755;
+        }
+    }
+    0o100644
+}
+
+/// Bring `path` (from the top) in the index up to the folder: its bytes as they are, or gone.
+fn stage(index: &mut Index, work: &Path, path: &str) -> Result<(), String> {
+    let full = work.join(path);
+    match std::fs::symlink_metadata(&full) {
+        Ok(meta) if !meta.is_dir() => {
+            let mode = mode_of(&meta);
+            let bytes = if mode == 0o120000 {
+                std::fs::read_link(&full).map(|t| t.to_string_lossy().as_bytes().to_vec())
+            } else {
+                std::fs::read(&full)
+            }
+            .map_err(|e| format!("could not read {}: {}", path, e))?;
+            index.add_frombuffer(&entry_for(path, &meta, mode), &bytes).map_err(words)
+        }
+        _ => match index.remove_path(Path::new(path)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == ErrorCode::NotFound => Ok(()),
+            Err(e) => Err(words(e)),
+        },
+    }
+}
+
+/// The paths (from the top) under `specs` that are new, changed or gone, staged or not, ignored
+/// files left out and submodules never looked into.
+fn changed_paths(repo: &Repository, specs: &[String]) -> Result<Vec<(String, Status)>, String> {
+    let mut so = StatusOptions::new();
+    so.include_untracked(true).recurse_untracked_dirs(true).exclude_submodules(true).include_ignored(false).disable_pathspec_match(true);
+    for s in specs.iter().filter(|s| !s.is_empty()) {
+        so.pathspec(s);
+    }
+    let st = repo.statuses(Some(&mut so)).map_err(words)?;
+    Ok(st.iter().filter(|e| !e.status().is_ignored() && e.status() != Status::CURRENT).filter_map(|e| e.path().ok().map(|p| (p.to_string(), e.status()))).collect())
+}
+
+/// The commit of `specs` (from the top; none: everything): the folder's files there staged as they
+/// are, then committed alone, as `git commit -- <paths>` does (other staged paths stay staged).
+#[allow(clippy::too_many_arguments)]
+fn commit_specs(repo: &Repository, specs: &[String], author: Option<&Ident>, committer: Option<&Ident>, message: &str, skip_same: bool, allow_empty: bool) -> Result<Option<String>, String> {
+    let work = work(repo)?;
+    let mut index = repo.index().map_err(words)?;
+    for (path, _) in changed_paths(repo, specs)? {
+        stage(&mut index, &work, &path)?;
+    }
+    let head = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let head_tree = head.as_ref().and_then(|c| c.tree().ok());
+    let mut opts = DiffOptions::new();
+    opts.disable_pathspec_match(true).ignore_submodules(true);
+    for s in specs.iter().filter(|s| !s.is_empty()) {
+        opts.pathspec(s);
+    }
+    let diff = repo.diff_tree_to_index(head_tree.as_ref(), Some(&index), Some(&mut opts)).map_err(words)?;
+    let touched: Vec<String> = diff.deltas().filter_map(|d| d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
+    index.write().map_err(words)?;
+    if touched.is_empty() && !allow_empty {
+        return if skip_same { Ok(None) } else { Err("nothing to commit, working tree clean".into()) };
+    }
+    // the commit's tree: HEAD's, with only these paths taken from the index
+    let mut only = Index::new().map_err(words)?;
+    if let Some(t) = &head_tree {
+        only.read_tree(t).map_err(words)?;
+    }
+    for path in &touched {
+        match index.get_path(Path::new(path), 0) {
+            Some(e) => only.add(&e).map_err(words)?,
+            None => {
+                let _ = only.remove_path(Path::new(path));
+            }
+        }
+    }
+    let tree = repo.find_tree(only.write_tree_to(repo).map_err(words)?).map_err(words)?;
+    let committer = match committer {
+        Some(c) => sig(c)?,
+        None => own_identity(repo),
+    };
+    let author = match author {
+        Some(a) => sig(a)?,
+        None => committer.clone(),
+    };
+    let parents: Vec<&Commit> = head.iter().collect();
+    let id = repo.commit(Some("HEAD"), &author, &committer, &tidy(message), &tree, &parents).map_err(words)?;
+    short_of(repo, id).map(Some)
+}
+
+fn short_of(repo: &Repository, id: Oid) -> Result<String, String> {
+    let obj = repo.find_object(id, None).map_err(words)?;
+    let buf = obj.short_id().map_err(words)?;
+    Ok(buf.as_str().unwrap_or_default().to_string())
+}
+
+/// A time as `%aI` writes it: `2026-12-07T09:30:00+05:30`.
+fn iso(t: git2::Time) -> String {
+    let off = chrono::FixedOffset::east_opt(t.offset_minutes() * 60).unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("zero offset"));
+    chrono::DateTime::from_timestamp(t.seconds(), 0).map(|d| d.with_timezone(&off).format("%Y-%m-%dT%H:%M:%S%:z").to_string()).unwrap_or_default()
+}
+
+/// How long ago, as git's `%ar` says it (`show_date_relative`).
+pub(crate) fn ago(then: i64, now: i64) -> String {
+    let plural = |n: i64, one: &str| format!("{} {}{} ago", n, one, if n == 1 { "" } else { "s" });
+    if then > now {
+        return "in the future".into();
+    }
+    let mut diff = now - then;
+    if diff < 90 {
+        return plural(diff, "second");
+    }
+    diff = (diff + 30) / 60;
+    if diff < 90 {
+        return plural(diff, "minute");
+    }
+    diff = (diff + 30) / 60;
+    if diff < 36 {
+        return plural(diff, "hour");
+    }
+    diff = (diff + 12) / 24;
+    if diff < 14 {
+        return plural(diff, "day");
+    }
+    if diff < 70 {
+        return plural((diff + 3) / 7, "week");
+    }
+    if diff < 365 {
+        return plural((diff + 15) / 30, "month");
+    }
+    if diff < 1825 {
+        let total = (diff * 12 * 2 + 365) / (365 * 2);
+        let (years, months) = (total / 12, total % 12);
+        if months > 0 {
+            return format!("{} year{}, {}", years, if years == 1 { "" } else { "s" }, plural(months, "month"));
+        }
+        return plural(years, "year");
+    }
+    plural((diff + 183) / 365, "year")
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// The files that differ between two trees, limited to `specs` (from the top; none: all). A
+/// submodule is listed by its commit, as `git diff-tree` lists it; nothing inside it is read.
+fn delta_paths(repo: &Repository, from: Option<&Tree>, to: Option<&Tree>, specs: &[String]) -> Result<Vec<(char, String)>, String> {
+    let mut opts = DiffOptions::new();
+    opts.disable_pathspec_match(true);
+    for s in specs.iter().filter(|s| !s.is_empty()) {
+        opts.pathspec(s);
+    }
+    let diff = repo.diff_tree_to_tree(from, to, Some(&mut opts)).map_err(words)?;
+    Ok(diff
+        .deltas()
+        .filter_map(|d| {
+            let st = match d.status() {
+                Delta::Added => 'A',
+                Delta::Deleted => 'D',
+                _ => 'M',
+            };
+            let p = if st == 'D' { d.old_file().path() } else { d.new_file().path() };
+            p.map(|p| (st, p.to_string_lossy().replace('\\', "/")))
+        })
+        .collect())
+}
+
+/// A commit's parent's tree to compare it with (`None` for a first commit: the empty tree).
+fn parent_tree<'r>(c: &Commit<'r>) -> Option<Tree<'r>> {
+    c.parent(0).ok().and_then(|p| p.tree().ok())
+}
+
+/// Whether `c` changes anything under `specs`: against its first parent, or for a merge on the
+/// whole graph, against every parent (git's default history simplification).
+fn touches(repo: &Repository, c: &Commit, specs: &[String], first_parent: bool) -> Result<bool, String> {
+    let tree = c.tree().map_err(words)?;
+    if c.parent_count() <= 1 || first_parent {
+        return Ok(!delta_paths(repo, parent_tree(c).as_ref(), Some(&tree), specs)?.is_empty());
+    }
+    for p in c.parents() {
+        if delta_paths(repo, p.tree().ok().as_ref(), Some(&tree), specs)?.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A walk over `range` (`a`, `a..b`), newest first.
+fn walk<'r>(repo: &'r Repository, range: &str, first_parent: bool) -> Result<git2::Revwalk<'r>, git2::Error> {
+    let mut w = repo.revwalk()?;
+    // as git's own walk: newest first, and never a parent before its child
+    w.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+    match range.split_once("..") {
+        Some((a, b)) => {
+            let b = if b.is_empty() { "HEAD" } else { b };
+            w.push(commit_of(repo, b)?.id())?;
+            w.hide(commit_of(repo, a)?.id())?;
+        }
+        None => w.push(commit_of(repo, if range.is_empty() { "HEAD" } else { range })?.id())?,
+    }
+    if first_parent {
+        w.simplify_first_parent()?;
+    }
+    Ok(w)
+}
+
+/// The path of `here` from the top (empty for the top itself).
+fn here_from_top(work: &Path, here: &Path) -> String {
+    canon(here).strip_prefix(work).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default()
+}
+
+/// A pathspec as the shell passes one (`:(literal)x`, `.`, a relative or absolute path) from the top.
+fn spec_from_top(work: &Path, here: &Path, spec: &str) -> String {
+    let s = spec.strip_prefix(":(literal)").unwrap_or(spec);
+    from_top(work, here, s).unwrap_or_default()
+}
+
+impl History for Builtin {
+    fn name(&self) -> &'static str {
+        "builtin"
+    }
+
+    fn available(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    fn root(&self, dir: &Path) -> Result<Option<PathBuf>, String> {
+        Ok(Repository::discover(dir).ok().and_then(|r| r.workdir().map(canon)))
+    }
+
+    fn ignored(&self, repo: &Path, path: &Path) -> Option<bool> {
+        let r = open(repo).ok()?;
+        let w = work(&r).ok()?;
+        let rel = canon(path).strip_prefix(&w).ok()?.to_string_lossy().replace('\\', "/");
+        if rel.is_empty() {
+            return Some(false);
+        }
+        let rel = if path.is_dir() { format!("{}/", rel) } else { rel };
+        r.is_path_ignored(Path::new(&rel)).ok()
+    }
+
+    fn init(&self, dir: &Path, author: &Ident, first: &str) -> Result<String, String> {
+        let mut o = git2::RepositoryInitOptions::new();
+        o.initial_head("main");
+        let repo = Repository::init_opts(dir, &o).map_err(words)?;
+        let mut cfg = repo.config().and_then(|c| c.open_level(git2::ConfigLevel::Local)).map_err(words)?;
+        cfg.set_str("user.name", LOREFILE_NAME).map_err(words)?;
+        cfg.set_str("user.email", LOREFILE_EMAIL).map_err(words)?;
+        commit_specs(&repo, &[], Some(author), None, first, false, true)?.ok_or_else(|| "the first commit was not made".to_string())
+    }
+
+    fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String> {
+        let r = open(repo)?;
+        let w = work(&r)?;
+        let mut specs = Vec::new();
+        for p in ask.paths {
+            match from_top(&w, &w, p) {
+                Some(s) => specs.push(s),
+                None => return Err(format!("{} is outside the repository at {}", p, w.display())),
+            }
+        }
+        // a path that is the top itself is everything
+        if specs.iter().any(|s| s.is_empty()) {
+            specs.clear();
+        }
+        commit_specs(&r, &specs, ask.author.as_ref(), ask.committer.as_ref(), ask.message, ask.skip_same, false)
+    }
+
+    fn head_name(&self, repo: &Path, _how: How) -> Result<String, String> {
+        let r = open(repo)?;
+        let head = r.head().map_err(words)?;
+        Ok(if r.head_detached().unwrap_or(false) { "HEAD".into() } else { head.shorthand().unwrap_or("HEAD").to_string() })
+    }
+
+    fn symbolic_head(&self, repo: &Path) -> Result<String, String> {
+        let r = open(repo)?;
+        let head = r.find_reference("HEAD").map_err(words)?;
+        head.symbolic_target().ok().flatten().map(String::from).ok_or_else(|| "HEAD is not a branch".to_string())
+    }
+
+    fn status(&self, repo: &Path, scope: &Path) -> Option<Vec<String>> {
+        let r = open(repo).ok()?;
+        let w = work(&r).ok()?;
+        let rel = canon(scope).strip_prefix(&w).ok()?.to_string_lossy().replace('\\', "/");
+        let list = changed_paths(&r, std::slice::from_ref(&rel)).ok()?;
+        let mut out: Vec<String> = list.into_iter().filter_map(|(p, _)| w.join(&p).strip_prefix(scope).ok().map(|x| x.to_string_lossy().to_string())).collect();
+        out.sort();
+        out.dedup();
+        Some(out)
+    }
+
+    fn count(&self, repo: &Path, range: &str, first_parent: bool, scope: Option<&Path>, _how: How) -> Result<u64, String> {
+        let r = open(repo)?;
+        let w = work(&r)?;
+        let specs: Vec<String> = scope.map(|s| vec![from_top(&w, &w, &s.to_string_lossy()).unwrap_or_default()]).unwrap_or_default();
+        let mut n = 0;
+        for id in walk(&r, range, first_parent).map_err(words)? {
+            let c = r.find_commit(id.map_err(words)?).map_err(words)?;
+            if scope.is_none() || touches(&r, &c, &specs, first_parent)? {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    fn remote_url(&self, repo: &Path, _how: How) -> Result<String, String> {
+        let r = open(repo)?;
+        let remote = r.find_remote("origin").map_err(words)?;
+        remote.url().map(String::from).map_err(words)
+    }
+
+    fn set_remote(&self, repo: &Path, url: &str) -> Result<(), String> {
+        let r = open(repo)?;
+        if r.find_remote("origin").is_ok() {
+            r.remote_set_url("origin", url).map_err(words)
+        } else {
+            r.remote("origin", url).map(|_| ()).map_err(words)
+        }
+    }
+
+    fn set_upstream(&self, repo: &Path, branch: &str) -> Result<(), String> {
+        let r = open(repo)?;
+        let mut cfg = r.config().and_then(|c| c.open_level(git2::ConfigLevel::Local)).map_err(words)?;
+        cfg.set_str(&format!("branch.{}.remote", branch), "origin").map_err(words)?;
+        cfg.set_str(&format!("branch.{}.merge", branch), &format!("refs/heads/{}", branch)).map_err(words)
+    }
+
+    fn verify(&self, repo: &Path, rev: &str, _how: How) -> Option<bool> {
+        let r = open(repo).ok()?;
+        let ok = object(&r, rev).is_ok();
+        Some(ok)
+    }
+
+    fn resolve(&self, repo: &Path, rev: &str, _how: How) -> Result<String, String> {
+        let r = open(repo)?;
+        commit_of(&r, rev).map(|c| c.id().to_string()).map_err(words)
+    }
+
+    fn tip(&self, repo: &Path, refname: &str) -> Result<Option<String>, String> {
+        let r = open(repo)?;
+        Ok(r.find_reference(refname).ok().and_then(|x| x.peel_to_commit().ok()).map(|c| c.id().to_string()))
+    }
+
+    fn short(&self, repo: &Path, id: &str, _how: How) -> Result<String, String> {
+        let r = open(repo)?;
+        let obj = object(&r, id).map_err(words)?;
+        short_of(&r, obj.id())
+    }
+
+    fn log(&self, repo: &Path, ask: &LogAsk, _how: How) -> Result<Vec<Entry>, String> {
+        let r = open(repo)?;
+        let w = work(&r)?;
+        let here = here_from_top(&w, repo);
+        let scope: Vec<String> = ask.scope.map(|s| vec![from_top(&w, &w, &s.to_string_lossy()).unwrap_or_default()]).unwrap_or_default();
+        let rev = if ask.rev.is_empty() { "HEAD" } else { ask.rev };
+        let steps = match walk(&r, rev, ask.first_parent) {
+            Ok(s) => s,
+            // a branch with no commit yet has no log
+            Err(e) if rev == "HEAD" && matches!(e.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => return Ok(Vec::new()),
+            Err(e) => return Err(words(e)),
+        };
+        let now = now_secs();
+        let cut = ask.since_days.map(|d| now - i64::from(d) * 86_400);
+        let mut out = Vec::new();
+        for id in steps {
+            if ask.limit.is_some_and(|n| out.len() >= n) {
+                break;
+            }
+            let c = r.find_commit(id.map_err(words)?).map_err(words)?;
+            if cut.is_some_and(|cut| c.time().seconds() < cut) {
+                continue;
+            }
+            let merge = c.parent_count() > 1;
+            if ask.no_merges && merge {
+                continue;
+            }
+            if !scope.is_empty() && !touches(&r, &c, &scope, ask.first_parent)? {
+                continue;
+            }
+            let mut files = Vec::new();
+            if ask.names && (!merge || ask.merge_files) {
+                let mut specs = scope.clone();
+                if ask.relative && !here.is_empty() {
+                    specs = vec![here.clone()];
+                }
+                for (_, p) in delta_paths(&r, parent_tree(&c).as_ref(), c.tree().ok().as_ref(), &specs)? {
+                    if ask.relative && !here.is_empty() {
+                        if let Some(rest) = p.strip_prefix(&format!("{}/", here)) {
+                            files.push(rest.to_string());
+                        }
+                    } else {
+                        files.push(p);
+                    }
+                }
+            }
+            let a = c.author();
+            let msg = String::from_utf8_lossy(c.message_bytes()).to_string();
+            let (subject, body) = split_message(&msg);
+            out.push(Entry {
+                id: c.id().to_string(),
+                short: short_of(&r, c.id())?,
+                author: String::from_utf8_lossy(a.name_bytes()).to_string(),
+                email: String::from_utf8_lossy(a.email_bytes()).to_string(),
+                at: iso(a.when()),
+                ago: ago(a.when().seconds(), now),
+                committed_ago: ago(c.committer().when().seconds(), now),
+                time: c.time().seconds(),
+                parents: c.parent_ids().map(|p| p.to_string()).collect(),
+                subject,
+                body,
+                files,
+            });
+        }
+        Ok(out)
+    }
+
+    fn changed(&self, repo: &Path, from: &str, to: &str, spec: &str, relative: bool, _how: How) -> Result<Vec<(char, String)>, String> {
+        let r = open(repo)?;
+        let w = work(&r)?;
+        let here = here_from_top(&w, repo);
+        let spec = spec_from_top(&w, &canon(repo), spec);
+        let a = tree_at(&r, from).map_err(words)?;
+        let b = tree_at(&r, to).map_err(words)?;
+        let list = delta_paths(&r, a.as_ref(), b.as_ref(), &[spec])?;
+        Ok(if relative && !here.is_empty() { list.into_iter().filter_map(|(s, p)| p.strip_prefix(&format!("{}/", here)).map(|x| (s, x.to_string()))).collect() } else { list })
+    }
+
+    fn numstat(&self, here: &Path, from: &str, to: &str, paths: &[String]) -> HashMap<String, (Option<u64>, Option<u64>)> {
+        let mut out = HashMap::new();
+        let Ok(r) = open(here) else { return out };
+        let Ok(w) = work(&r) else { return out };
+        let h = here_from_top(&w, here);
+        let (Ok(a), Ok(b)) = (tree_at(&r, from), tree_at(&r, to)) else { return out };
+        let mut opts = DiffOptions::new();
+        opts.disable_pathspec_match(true);
+        for p in paths {
+            opts.pathspec(spec_from_top(&w, &canon(here), p));
+        }
+        let Ok(diff) = r.diff_tree_to_tree(a.as_ref(), b.as_ref(), Some(&mut opts)) else { return out };
+        for i in 0..diff.deltas().len() {
+            let Some(d) = diff.get_delta(i) else { continue };
+            let p = d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            let rel = if h.is_empty() { p } else { p.strip_prefix(&format!("{}/", h)).unwrap_or(&p).to_string() };
+            let counts = match git2::Patch::from_diff(&diff, i) {
+                Ok(Some(patch)) if !d.flags().is_binary() => patch.line_stats().map(|(_, add, del)| (Some(add as u64), Some(del as u64))).unwrap_or((None, None)),
+                _ => (None, None),
+            };
+            out.insert(rel, counts);
+        }
+        out
+    }
+
+    fn diff(&self, here: &Path, ask: &DiffAsk, _how: How) -> Result<String, String> {
+        let r = open(here)?;
+        let w = work(&r)?;
+        let here_c = canon(here);
+        let to = commit_of(&r, ask.to).map_err(words)?;
+        let to_tree = to.tree().map_err(words)?;
+        let from_tree = match ask.from {
+            Some(f) => tree_at(&r, f).map_err(words)?,
+            None => parent_tree(&to),
+        };
+        // a submodule shows as its commit ("Subproject commit …"), as `--submodule=short` does
+        let mut opts = DiffOptions::new();
+        opts.disable_pathspec_match(true);
+        for s in ask.spec {
+            let s = spec_from_top(&w, &here_c, s);
+            if !s.is_empty() {
+                opts.pathspec(s);
+            }
+        }
+        let diff = r.diff_tree_to_tree(from_tree.as_ref(), Some(&to_tree), Some(&mut opts)).map_err(words)?;
+        let strip = match ask.relative {
+            Some("") => here_from_top(&w, here),
+            Some(p) => p.trim_end_matches('/').to_string(),
+            None => String::new(),
+        };
+        let mut text = String::new();
+        diff.print(git2::DiffFormat::Patch, |_, _, line| {
+            let content = String::from_utf8_lossy(line.content());
+            match line.origin() {
+                '+' | '-' | ' ' => {
+                    text.push(line.origin());
+                    text.push_str(&content);
+                }
+                'F' if !strip.is_empty() => text.push_str(&content.replace(&format!("a/{}/", strip), "a/").replace(&format!("b/{}/", strip), "b/")),
+                _ => text.push_str(&content),
+            }
+            true
+        })
+        .map_err(words)?;
+        Ok(text)
+    }
+
+    fn blob(&self, repo: &Path, rev: &str, path: &str, _how: How) -> Result<Option<Vec<u8>>, String> {
+        let r = open(repo)?;
+        let Ok(c) = commit_of(&r, rev) else { return Ok(None) };
+        let tree = c.tree().map_err(words)?;
+        Ok(tree.get_path(Path::new(path)).ok().and_then(|e| e.to_object(&r).ok()).and_then(|o| o.into_blob().ok()).map(|b| b.content().to_vec()))
+    }
+
+    fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {
+        let r = open(repo)?;
+        let tree = match commit_of(&r, rev) {
+            Ok(c) => Some(c.tree().map_err(words)?),
+            Err(_) => None,
+        };
+        Ok(paths.iter().map(|p| tree.as_ref().and_then(|t| t.get_path(Path::new(p)).ok()).and_then(|e| e.to_object(&r).ok()).and_then(|o| o.into_blob().ok()).map(|b| b.content().to_vec())).collect())
+    }
+
+    fn merge3(&self, ours: &str, base: &str, theirs: &str) -> Option<String> {
+        let (o, b, t) = (ours.as_bytes(), base.as_bytes(), theirs.as_bytes());
+        let mut oi = git2::MergeFileInput::new();
+        oi.content(o);
+        let mut bi = git2::MergeFileInput::new();
+        bi.content(b);
+        let mut ti = git2::MergeFileInput::new();
+        ti.content(t);
+        // `git2::merge_file` doesn't start libgit2 the way its other calls do, and a thread that
+        // only merged then fails as it ends: `Config::new` starts it (once per process)
+        let _ = git2::Config::new();
+        // as `git merge-file`: conflicts simplified alphanumerically
+        let mut opts = git2::MergeFileOptions::new();
+        opts.simplify_alnum(true);
+        let res = git2::merge_file(&bi, &oi, &ti, Some(&mut opts)).ok()?;
+        res.is_automergeable().then(|| String::from_utf8_lossy(res.content()).to_string())
+    }
+
+    fn carried(&self, root: &Path) -> Carried {
+        let mut c = Carried::default();
+        let Ok(r) = open(root) else { return c };
+        let Ok(w) = work(&r) else { return c };
+        let at = here_from_top(&w, root);
+        let prefix = if at.is_empty() { "private/".to_string() } else { format!("{}/private/", at) };
+        let strip = |p: &str| p.strip_prefix(&if at.is_empty() { String::new() } else { format!("{}/", at) }).unwrap_or(p).to_string();
+        if let Ok(index) = r.index() {
+            for e in index.iter() {
+                let p = String::from_utf8_lossy(&e.path).to_string();
+                if p.starts_with(&prefix) {
+                    c.tracked.push(strip(&p));
+                }
+            }
+        }
+        if let Ok(list) = changed_paths(&r, &[prefix.trim_end_matches('/').to_string()]) {
+            for (p, st) in list {
+                if st.contains(Status::WT_NEW) && !st.intersects(Status::INDEX_NEW | Status::INDEX_MODIFIED) {
+                    c.untracked.push(strip(&p));
+                }
+            }
+        }
+        for list in [&mut c.tracked, &mut c.untracked] {
+            list.sort();
+            list.dedup();
+        }
+        c
+    }
+
+    fn commit_tree(&self, repo: &Path, base: &str, parents: &[&str], files: &[(String, Option<String>)], author: &Ident, committer: Option<&Ident>, message: &str) -> Result<String, String> {
+        let r = open(repo)?;
+        let mut idx = Index::new().map_err(words)?;
+        if let Some(t) = tree_at(&r, base).map_err(words)? {
+            idx.read_tree(&t).map_err(words)?;
+        }
+        for (path, text) in files {
+            match text {
+                Some(t) => {
+                    let id = r.blob(t.as_bytes()).map_err(words)?;
+                    let e = IndexEntry { ctime: IndexTime::new(0, 0), mtime: IndexTime::new(0, 0), dev: 0, ino: 0, mode: 0o100644, uid: 0, gid: 0, file_size: t.len() as u32, id, flags: path.len().min(0xfff) as u16, flags_extended: 0, path: path.as_bytes().to_vec() };
+                    idx.add(&e).map_err(words)?;
+                }
+                None => {
+                    let _ = idx.remove_path(Path::new(path));
+                }
+            }
+        }
+        let tree = r.find_tree(idx.write_tree_to(&r).map_err(words)?).map_err(words)?;
+        let mut ps = Vec::new();
+        for p in parents {
+            ps.push(commit_of(&r, p).map_err(words)?);
+        }
+        let ps_ref: Vec<&Commit> = ps.iter().collect();
+        let committer = match committer {
+            Some(c) => sig(c)?,
+            None => own_identity(&r),
+        };
+        // `commit-tree -m` ends the message with a newline
+        let msg = if message.ends_with('\n') { message.to_string() } else { format!("{}\n", message) };
+        r.commit(None, &sig(author)?, &committer, &msg, &tree, &ps_ref).map(|id| id.to_string()).map_err(words)
+    }
+
+    fn tree_of(&self, repo: &Path, commit: &str) -> Result<String, String> {
+        let r = open(repo)?;
+        commit_of(&r, commit).map(|c| c.tree_id().to_string()).map_err(words)
+    }
+
+    fn update_ref(&self, repo: &Path, refname: &str, new: &str, old: Option<&str>, message: &str) -> Result<(), String> {
+        let r = open(repo)?;
+        let name = if refname == "HEAD" { r.find_reference("HEAD").ok().and_then(|h| h.symbolic_target().ok().flatten().map(String::from)).unwrap_or_else(|| "HEAD".into()) } else { refname.to_string() };
+        let new_id = Oid::from_str(new).map_err(words)?;
+        let lock_words = |what: &str| format!("cannot lock ref '{}': {}", name, what);
+        match old {
+            None => r.reference(&name, new_id, false, message).map(|_| ()).map_err(|e| if e.code() == ErrorCode::Exists { lock_words("reference already exists") } else { words(e) }),
+            Some(old) => {
+                let old_id = Oid::from_str(old).map_err(words)?;
+                let now = r.find_reference(&name).ok().and_then(|x| x.target());
+                if now != Some(old_id) {
+                    return Err(lock_words(&format!("is at {} but expected {}", now.map(|i| i.to_string()).unwrap_or_else(|| "nothing".into()), old)));
+                }
+                r.reference_matching(&name, new_id, true, old_id, message).map(|_| ()).map_err(|e| if e.code() == ErrorCode::Modified { lock_words(&format!("is not at {} any more but expected it", old)) } else { words(e) })
+            }
+        }
+    }
+
+    fn delete_ref(&self, repo: &Path, refname: &str, old: &str) -> Result<(), String> {
+        let r = open(repo)?;
+        let mut x = r.find_reference(refname).map_err(words)?;
+        let now = x.target().map(|i| i.to_string()).unwrap_or_default();
+        if now != old {
+            return Err(format!("cannot lock ref '{}': is at {} but expected {}", refname, now, old));
+        }
+        x.delete().map_err(words)
+    }
+
+    fn refs(&self, repo: &Path, patterns: &[String]) -> Result<Vec<RefRow>, String> {
+        let r = open(repo)?;
+        let mut out = Vec::new();
+        for x in r.references().map_err(words)?.flatten() {
+            let Some(name) = x.name().ok().map(String::from) else { continue };
+            if !patterns.iter().any(|p| name == *p || name.starts_with(&format!("{}/", p))) {
+                continue;
+            }
+            let Ok(c) = x.peel_to_commit() else { continue };
+            let a = c.author();
+            let msg = String::from_utf8_lossy(c.message_bytes()).to_string();
+            out.push(RefRow { name, id: c.id().to_string(), author: String::from_utf8_lossy(a.name_bytes()).to_string(), at: iso(a.when()), subject: split_message(&msg).0 });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Result<String, String> {
+        let r = open(repo)?;
+        let (a, b) = (commit_of(&r, a).map_err(words)?.id(), commit_of(&r, b).map_err(words)?.id());
+        r.merge_base(a, b).map(|id| id.to_string()).map_err(words)
+    }
+
+    fn reset_paths(&self, repo: &Path, paths: &[String]) {
+        let Ok(r) = open(repo) else { return };
+        let Ok(head) = r.head().and_then(|h| h.peel(git2::ObjectType::Commit)) else { return };
+        let _ = r.reset_default(Some(&head), paths.iter().map(|p| p.as_str()));
+    }
+
+    fn push(&self, repo: &Path, url: &str, host: &str, token: Option<&str>) -> Result<(), String> {
+        let r = open(repo)?;
+        let branch = current_branch(&r)?;
+        let mut remote = r.find_remote("origin").map_err(words)?;
+        let push_url = remote.pushurl().ok().flatten().or(remote.url().ok()).unwrap_or(url).to_string();
+        reachable(repo, &push_url, Some(&branch), token.is_some())?;
+        let rejected = std::cell::RefCell::new(None::<String>);
+        let mut cb = callbacks(token);
+        cb.push_update_reference(|_, status| {
+            if let Some(s) = status {
+                *rejected.borrow_mut() = Some(s.to_string());
+            }
+            Ok(())
+        });
+        let mut opts = git2::PushOptions::new();
+        opts.remote_callbacks(cb);
+        let spec = format!("refs/heads/{0}:refs/heads/{0}", branch);
+        remote.push(&[spec.as_str()], Some(&mut opts)).map_err(|e| net_words(&e, host, token.is_some()))?;
+        let why = rejected.borrow_mut().take();
+        if let Some(why) = why {
+            return Err(net_said(&why, host, token.is_some()));
+        }
+        // `push -u`: the branch follows what it was pushed to
+        self.set_upstream(repo, &branch)
+    }
+
+    fn fetch(&self, repo: &Path, url: &str, host: &str, branch: &str, token: Option<&str>) -> Result<(), String> {
+        let r = open(repo)?;
+        let mut remote = r.find_remote("origin").map_err(words)?;
+        let fetch_url = remote.url().unwrap_or(url).to_string();
+        reachable(repo, &fetch_url, None, token.is_some())?;
+        let mut opts = git2::FetchOptions::new();
+        opts.remote_callbacks(callbacks(token));
+        let spec = format!("+refs/heads/{0}:refs/remotes/origin/{0}", branch);
+        remote.fetch(&[spec.as_str()], Some(&mut opts), Some("lorefile: fetch")).map_err(|e| net_words(&e, host, token.is_some()))
+    }
+
+    fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
+        let r = open(repo)?;
+        let (a, b) = (commit_of(&r, a).map_err(words)?.id(), commit_of(&r, b).map_err(words)?.id());
+        Ok(a == b || r.graph_descendant_of(b, a).map_err(words)?)
+    }
+
+    fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str, token: Option<&str>) -> Result<(), String> {
+        self.fetch(repo, url, host, branch, token)?;
+        let r = open(repo)?;
+        let tracking = format!("refs/remotes/origin/{}", branch);
+        let Ok(theirs) = r.find_reference(&tracking).and_then(|x| x.peel_to_commit()) else {
+            return Err("The shared copy is still empty: Push first.".into());
+        };
+        let head = r.head().and_then(|h| h.peel_to_commit()).map_err(words)?;
+        let (t, h) = (theirs.id().to_string(), head.id().to_string());
+        if self.is_ancestor(repo, &t, &h)? {
+            return Ok(());
+        }
+        if !self.is_ancestor(repo, &h, &t)? {
+            return Err("This space and the shared copy have both changed, so they cannot be lined up by themselves. Merge them in a terminal (git pull), then come back.".into());
+        }
+        // a fast-forward: the files first, never over a file changed here or one the history
+        // ignores (a person's own rows in data/), then the branch, only if it has not moved
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.safe().overwrite_ignored(false);
+        r.checkout_tree(theirs.as_object(), Some(&mut co)).map_err(|e| if e.code() == ErrorCode::Conflict || e.message().contains("conflict") { "Some files here have changes that are not in history yet; commit them first, then pull.".to_string() } else { words(e) })?;
+        let name = format!("refs/heads/{}", branch);
+        r.reference_matching(&name, theirs.id(), true, head.id(), "lorefile: pull, fast-forward").map(|_| ()).map_err(words)
+    }
+}
+
+/// The branch the folder has checked out.
+fn current_branch(r: &Repository) -> Result<String, String> {
+    let head = r.head().map_err(words)?;
+    if !head.is_branch() {
+        return Err("the folder is on no branch, so there is nothing to push".into());
+    }
+    head.shorthand().map(String::from).map_err(|_| "the branch name is not UTF-8".to_string())
+}
+
+/// For this one call: the token, offered once for an https address, kept nowhere.
+fn callbacks(token: Option<&str>) -> git2::RemoteCallbacks<'static> {
+    let token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let tried = std::cell::Cell::new(false);
+    let mut cb = git2::RemoteCallbacks::new();
+    cb.credentials(move |_url, _user, allowed| {
+        // asked again means the token was refused: say so instead of trying it for ever
+        if tried.replace(true) {
+            return Err(git2::Error::from_str("the sign-in was refused"));
+        }
+        match &token {
+            Some(t) if allowed.contains(git2::CredentialType::USER_PASS_PLAINTEXT) => git2::Cred::userpass_plaintext("x-access-token", t),
+            Some(_) => Err(git2::Error::from_str("this address asks for a kind of sign-in a token can't give")),
+            None => Err(git2::Error::from_str("no token was given")),
+        }
+    });
+    cb
+}
+
+/// The 0.4.3 refusals, for the built-in transport: an address that is a command (`ext::` and every
+/// other `<helper>::`), an ssh address (the built-in has no ssh, and runs no ssh program), and a
+/// folder address inside the space or holding a partial clone. A folder address is reached in this
+/// process: no `git-upload-pack` or `git-receive-pack` starts, and no hook of the far repository runs.
+fn reachable(repo: &Path, url: &str, pushing: Option<&str>, token: bool) -> Result<(), String> {
+    let lower = url.to_ascii_lowercase();
+    let scheme = lower.split_once("://").map(|(s, _)| s);
+    if let Some((helper, _)) = url.split_once("::") {
+        if !helper.contains('/') && scheme.is_none() {
+            return Err("This space's own git settings give an address that is a command (ext::), and Lorefile doesn't run a command a folder's settings name. Check the address under Share.".into());
+        }
+    }
+    let ssh = matches!(scheme, Some("ssh" | "git+ssh" | "ssh+git")) || (scheme.is_none() && !super::shell::runs_here(url));
+    if ssh {
+        return Err("Push over ssh needs a git program on this computer; use an https address with a token, or install git.".into());
+    }
+    if token && matches!(scheme, Some("http")) && !is_loopback(url) {
+        return Err("That address is plain http, which would send the token unencrypted: use the https address.".into());
+    }
+    if !super::shell::runs_here(url) {
+        return Ok(());
+    }
+    let at = super::shell::far_path(repo, url);
+    if at.starts_with(canon_or(repo)) {
+        return Err(format!("the address under Share ({}) is a folder inside this space's own folder. Lorefile doesn't push to or pull from a repository inside the space, since a folder someone sent can carry one with settings of its own: point Share at a repository outside this folder", url));
+    }
+    let Ok(far) = Repository::open_bare(&at).or_else(|_| Repository::open(&at)) else { return Ok(()) };
+    if let Ok(cfg) = git2::Config::open(&far.path().join("config")) {
+        if let Ok(mut entries) = cfg.entries(None) {
+            while let Some(Ok(e)) = entries.next() {
+                let key = e.name().unwrap_or("").to_ascii_lowercase();
+                let value = e.value().unwrap_or("").trim().to_ascii_lowercase();
+                let partial = key == "extensions.partialclone" && !value.is_empty() || key.starts_with("remote.") && (key.ends_with(".partialclonefilter") || key.ends_with(".promisor") && !matches!(value.as_str(), "false" | "no" | "off" | "0"));
+                if partial {
+                    return Err(format!("the repository at that address says it is a partial clone (`{}`), and git fetches what such a copy lacks through programs its settings name, so Lorefile doesn't push or pull there; use git in a terminal", key));
+                }
+            }
+        }
+    }
+    // as `receive.denyCurrentBranch=refuse`: never move the branch another folder has checked out
+    if let Some(branch) = pushing {
+        let checked_out = far.find_reference("HEAD").ok().and_then(|h| h.symbolic_target().ok().flatten().map(String::from));
+        if !far.is_bare() && checked_out.as_deref() == Some(format!("refs/heads/{}", branch).as_str()) {
+            return Err(format!("The repository at that address has {} checked out in its own folder, and a push would leave those files behind its history. Point Share at a bare repository (git init --bare).", branch));
+        }
+    }
+    Ok(())
+}
+
+fn is_loopback(url: &str) -> bool {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or("").rsplit('@').next().unwrap_or("");
+    let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+/// libgit2's network error in words, as `in_words` says git's.
+fn net_words(e: &git2::Error, host: &str, had_token: bool) -> String {
+    net_said(e.message(), host, had_token)
+}
+
+fn net_said(said: &str, host: &str, had_token: bool) -> String {
+    let m = said.to_ascii_lowercase();
+    let has = |n: &[&str]| n.iter().any(|x| m.contains(x));
+    if has(&["sign-in was refused", "authentication replays", "status code: 401", "status code: 403"]) && had_token {
+        format!("{} did not accept the token. Check it, and that it may write to this repository; it is used for this push only and kept nowhere.", host)
+    } else if has(&["no token was given", "authentication required", "status code: 401", "status code: 403", "kind of sign-in"]) {
+        format!("{} asks for a sign-in. Give a token for this push (Share), or install git to use your own sign-in.", host)
+    } else if has(&["certificate", "ssl", "tls"]) {
+        format!("the certificate of {} could not be checked, so nothing was sent. Check the address.", host)
+    } else if has(&["failed to resolve", "could not resolve", "failed to connect", "connection refused", "timed out", "network is unreachable"]) {
+        format!("could not reach {}. Check the address and the network.", host)
+    } else if has(&["status code: 404", "not found", "could not find repository", "not a git repository", "failed to resolve path"]) {
+        "There is no repository at that address that git can reach. Create an empty repository there first, and check the address.".to_string()
+    } else if has(&["non-fast", "fetch first", "not fast-forward", "rejected", "non-fastforwardable"]) {
+        "The shared copy has changes this space does not have yet. Pull first, then push.".to_string()
+    } else {
+        format!("git: {}", said.trim())
+    }
+}
+
+/// A message's subject (`%s`: its first paragraph on one line) and body (`%b`: the rest).
+fn split_message(msg: &str) -> (String, String) {
+    let msg = msg.trim_start_matches('\n');
+    let (head, body) = match msg.find("\n\n") {
+        Some(i) => (&msg[..i], msg[i + 2..].trim_start_matches('\n')),
+        None => (msg.trim_end_matches('\n'), ""),
+    };
+    (head.lines().map(str::trim).collect::<Vec<_>>().join(" ").trim().to_string(), body.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new empty folder for one test.
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lorefile-builtin-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        canon(&d)
+    }
+
+    fn sam() -> Ident {
+        Ident::new("Sam via page", "sam-via-page@localhost")
+    }
+
+    fn write(dir: &Path, rel: &str, text: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn commit(dir: &Path, rels: &[&str], msg: &str) -> Option<String> {
+        let paths: Vec<String> = rels.iter().map(|r| dir.join(r).to_string_lossy().to_string()).collect();
+        Builtin.commit(dir, &CommitAsk { paths: &paths, author: Some(sam()), committer: None, message: msg, skip_same: true }).unwrap()
+    }
+
+    #[test]
+    fn init_on_an_empty_folder_starts_main_with_lorefiles_identity() {
+        let d = scratch("init");
+        let short = Builtin.init(&d, &sam(), "Start the space").unwrap();
+        assert_eq!(short.len(), 7);
+        let r = Repository::open(&d).unwrap();
+        assert_eq!(r.head().unwrap().shorthand().ok(), Some("main"));
+        let c = r.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(c.author().name().ok(), Some("Sam via page"));
+        assert_eq!(c.committer().name().ok(), Some(LOREFILE_NAME));
+        assert_eq!(c.message().ok(), Some("Start the space\n"));
+        assert_eq!(r.config().unwrap().get_string("user.email").unwrap(), LOREFILE_EMAIL);
+        assert_eq!(Builtin.root(&d.join("nowhere")).unwrap(), None, "a folder that isn't there has no repository");
+        assert_eq!(Builtin.root(&d).unwrap(), Some(d.clone()));
+    }
+
+    #[test]
+    fn a_commit_takes_the_named_paths_only_and_skips_when_nothing_changed() {
+        let d = scratch("named");
+        write(&d, "a.yaml", "a: 1\n");
+        Builtin.init(&d, &sam(), "Start").unwrap();
+        write(&d, "a.yaml", "a: 2\n");
+        write(&d, "b.yaml", "b: 1\n");
+        let id = commit(&d, &["a.yaml"], "Change a").expect("a commit");
+        let r = Repository::open(&d).unwrap();
+        let tree = r.head().unwrap().peel_to_tree().unwrap();
+        assert!(tree.get_path(Path::new("b.yaml")).is_err(), "b.yaml was not named");
+        assert_eq!(Builtin.status(&d, &d).unwrap(), vec!["b.yaml".to_string()]);
+        assert_eq!(commit(&d, &["a.yaml"], "Again"), None, "nothing changed");
+        assert_eq!(Builtin.short(&d, "HEAD", How::Asked).unwrap(), id);
+        // a removed file is committed as removed
+        std::fs::remove_file(d.join("a.yaml")).unwrap();
+        commit(&d, &["a.yaml"], "Remove a").expect("a commit");
+        let tree = r.head().unwrap().peel_to_tree().unwrap();
+        assert!(tree.get_path(Path::new("a.yaml")).is_err());
+        // the bytes as written: no line-end filter on the way in
+        write(&d, "crlf.yaml", "x: 1\r\ny: 2\r\n");
+        commit(&d, &["crlf.yaml"], "CRLF").expect("a commit");
+        assert_eq!(Builtin.blob(&d, "HEAD", "crlf.yaml", How::Plain).unwrap().unwrap(), b"x: 1\r\ny: 2\r\n");
+    }
+
+    #[test]
+    fn the_log_reads_newest_first_and_first_parent_keeps_a_merge_as_one_change() {
+        let d = scratch("log");
+        write(&d, "a.yaml", "a: 1\n");
+        Builtin.init(&d, &sam(), "Start").unwrap();
+        write(&d, "a.yaml", "a: 2\n");
+        commit(&d, &["a.yaml"], "Second");
+        let head = Builtin.resolve(&d, "HEAD", How::Plumb).unwrap();
+        // a branch with one change, merged without touching the folder
+        let tip = Builtin.commit_tree(&d, &head, &[&head], &[("b.yaml".into(), Some("b: 1\n".into()))], &sam(), None, "On a branch").unwrap();
+        Builtin.update_ref(&d, "refs/heads/proposals/p-1", &tip, None, "lorefile").unwrap();
+        let merge = Builtin.commit_tree(&d, &head, &[&head, &tip], &[("b.yaml".into(), Some("b: 1\n".into()))], &sam(), None, "Accept\n\nMerged proposals/p-1").unwrap();
+        Builtin.update_ref(&d, "HEAD", &merge, Some(&head), "lorefile: merge").unwrap();
+        let all = Builtin.log(&d, &LogAsk::default(), How::Asked).unwrap();
+        assert_eq!(all.iter().map(|e| e.subject.as_str()).collect::<Vec<_>>(), ["Accept", "On a branch", "Second", "Start"]);
+        let line = Builtin.log(&d, &LogAsk { first_parent: true, merge_files: true, names: true, ..Default::default() }, How::Asked).unwrap();
+        assert_eq!(line.iter().map(|e| e.subject.as_str()).collect::<Vec<_>>(), ["Accept", "Second", "Start"]);
+        assert_eq!(line[0].files, ["b.yaml"], "a merge lists what it brought in");
+        assert_eq!(line[0].parents.len(), 2);
+        assert_eq!(crate::branch::merged_line(&line[0].body).as_deref(), Some("proposals/p-1"));
+        assert_eq!(Builtin.count(&d, "HEAD", true, Some(&d), How::Asked).unwrap(), 3);
+        assert_eq!(Builtin.count(&d, "HEAD", false, None, How::Asked).unwrap(), 4);
+        assert_eq!(Builtin.merge_base(&d, &merge, &tip).unwrap(), tip);
+        let refs = Builtin.refs(&d, &["refs/heads/proposals".to_string()]).unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].subject, "On a branch");
+        assert!(line[0].at.contains('T') && !line[0].ago.is_empty());
+    }
+
+    #[test]
+    fn a_three_way_merge_lays_their_change_on_ours_or_says_they_clash() {
+        assert_eq!(Builtin.merge3("A\nb\nc\n", "a\nb\nc\n", "a\nb\nC\n").as_deref(), Some("A\nb\nC\n"));
+        assert_eq!(Builtin.merge3("X\nb\nc\n", "a\nb\nc\n", "Y\nb\nc\n"), None);
+    }
+
+    #[test]
+    fn update_ref_refuses_when_the_old_value_moved() {
+        let d = scratch("refs");
+        write(&d, "a.yaml", "a: 1\n");
+        Builtin.init(&d, &sam(), "Start").unwrap();
+        let head = Builtin.resolve(&d, "HEAD", How::Plumb).unwrap();
+        let one = Builtin.commit_tree(&d, &head, &[&head], &[("a.yaml".into(), Some("a: 2\n".into()))], &sam(), None, "One").unwrap();
+        let two = Builtin.commit_tree(&d, &head, &[&head], &[("a.yaml".into(), Some("a: 3\n".into()))], &sam(), None, "Two").unwrap();
+        Builtin.update_ref(&d, "refs/heads/drafts/sam", &one, None, "lorefile").unwrap();
+        let again = Builtin.update_ref(&d, "refs/heads/drafts/sam", &two, None, "lorefile").unwrap_err();
+        assert!(again.contains("reference already exists"), "{}", again);
+        let moved = Builtin.update_ref(&d, "refs/heads/drafts/sam", &two, Some(&head), "lorefile").unwrap_err();
+        assert!(moved.contains("but expected"), "{}", moved);
+        Builtin.update_ref(&d, "refs/heads/drafts/sam", &two, Some(&one), "lorefile").unwrap();
+        assert!(Builtin.delete_ref(&d, "refs/heads/drafts/sam", &one).is_err());
+        Builtin.delete_ref(&d, "refs/heads/drafts/sam", &two).unwrap();
+        assert_eq!(Builtin.tip(&d, "refs/heads/drafts/sam").unwrap(), None);
+    }
+
+    #[test]
+    fn private_is_ignored_and_carried_names_what_git_holds_or_would_add() {
+        let d = scratch("private");
+        write(&d, ".gitignore", "/private/\n");
+        write(&d, "ontology.yaml", "name: x\n");
+        Builtin.init(&d, &sam(), "Start").unwrap();
+        write(&d, "private/a.yaml", "a: 1\n");
+        assert_eq!(Builtin.ignored(&d, &d.join("private")), Some(true));
+        assert_eq!(Builtin.carried(&d), Carried::default(), "ignored: neither tracked nor about to be added");
+        // a .gitignore that stops naming private/: the file would be added; a forced add is tracked
+        write(&d, ".gitignore", "");
+        let c = Builtin.carried(&d);
+        assert_eq!(c.untracked, ["private/a.yaml"]);
+        commit(&d, &["private/a.yaml", ".gitignore"], "Track it");
+        let c = Builtin.carried(&d);
+        assert_eq!((c.tracked, c.untracked), (vec!["private/a.yaml".to_string()], vec![]));
+    }
+
+    /// What #66's sync needs: an explicit author date kept, and "is A an ancestor of B".
+    #[test]
+    fn a_commit_keeps_an_explicit_author_date_and_ancestry_is_asked_in_the_process() {
+        let d = scratch("dates");
+        write(&d, "a.yaml", "a: 1\n");
+        Builtin.init(&d, &sam(), "Start").unwrap();
+        let head = Builtin.resolve(&d, "HEAD", How::Plumb).unwrap();
+        let mut then = sam();
+        then.when = Some((1_764_000_000, 330));
+        let c = Builtin.commit_tree(&d, &head, &[&head], &[("a.yaml".into(), Some("a: 2\n".into()))], &then, None, "Replayed").unwrap();
+        let e = Builtin.log(&d, &LogAsk { rev: &c, limit: Some(1), ..Default::default() }, How::Asked).unwrap().remove(0);
+        assert_eq!(e.at, "2025-11-24T21:30:00+05:30");
+        assert!(Builtin.is_ancestor(&d, &head, &c).unwrap());
+        assert!(!Builtin.is_ancestor(&d, &c, &head).unwrap());
+        assert!(Builtin.is_ancestor(&d, &c, &c).unwrap());
+    }
+
+    #[test]
+    fn relative_dates_read_as_gits() {
+        assert_eq!(ago(0, 1), "1 second ago");
+        assert_eq!(ago(0, 89), "89 seconds ago");
+        assert_eq!(ago(0, 90), "2 minutes ago");
+        assert_eq!(ago(0, 3 * 3600), "3 hours ago");
+        assert_eq!(ago(0, 2 * 86400), "2 days ago");
+        assert_eq!(ago(0, 20 * 86400), "3 weeks ago");
+        assert_eq!(ago(0, 100 * 86400), "3 months ago");
+        assert_eq!(ago(0, 400 * 86400), "1 year, 1 month ago");
+        assert_eq!(ago(0, 3000 * 86400), "8 years ago");
+    }
+}

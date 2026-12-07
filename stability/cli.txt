@@ -83,6 +83,10 @@ lorefile preview off                         command
 lorefile preview off <name>                  a value, required
 lorefile preview on                          command
 lorefile preview on <name>                   a value, required
+lorefile pull                                command
+lorefile pull --token-stdin                  flag
+lorefile push                                command
+lorefile push --token-stdin                  flag
 lorefile query                               command
 lorefile query --limit                       a value
 lorefile query <sql>                         a value, required

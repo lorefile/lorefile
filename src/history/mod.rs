@@ -12,6 +12,8 @@
 use std::path::{Path, PathBuf};
 
 pub(crate) mod shell;
+#[cfg(feature = "git-builtin")]
+pub(crate) mod builtin;
 
 pub(crate) use shell::Shell;
 
@@ -25,16 +27,18 @@ pub(crate) enum How {
     Plumb,
 }
 
-/// A name and an email, as a commit records them.
+/// A name and an email, as a commit records them, and when: `None` is now; `Some((seconds,
+/// offset in minutes))` an explicit date (what a replayed commit keeps, #66).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ident {
     pub name: String,
     pub email: String,
+    pub when: Option<(i64, i32)>,
 }
 
 impl Ident {
     pub fn new(name: &str, email: &str) -> Ident {
-        Ident { name: name.to_string(), email: email.to_string() }
+        Ident { name: name.to_string(), email: email.to_string(), when: None }
     }
 }
 
@@ -188,15 +192,126 @@ pub(crate) trait History: Send + Sync {
     fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Result<String, String>;
     /// The folder's own index takes these paths (from the top) as `HEAD` has them.
     fn reset_paths(&self, repo: &Path, paths: &[String]);
-    /// Send the folder's branch to `url` (`origin`) and make it the upstream. The error is in words.
-    fn push(&self, repo: &Path, url: &str, host: &str) -> Result<(), String>;
+    /// Send the folder's branch to `url` (`origin`) and make it the upstream. `token` signs in to an
+    /// https address for this call only and is kept nowhere (the git program never gets one: it
+    /// uses the person's own sign-in). The error is in words.
+    fn push(&self, repo: &Path, url: &str, host: &str, token: Option<&str>) -> Result<(), String>;
+    /// Fetch `branch` from `url` (`origin`) into `refs/remotes/origin/<branch>`, touching neither
+    /// the folder nor any branch of its own (what #66's sync replays from).
+    #[cfg_attr(not(feature = "git-builtin"), allow(dead_code))]
+    fn fetch(&self, repo: &Path, url: &str, host: &str, branch: &str, token: Option<&str>) -> Result<(), String>;
+    /// Whether commit `a` is `b` or one of its ancestors.
+    #[cfg_attr(not(feature = "git-builtin"), allow(dead_code))]
+    fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String>;
     /// Bring in `branch` from `url` (`origin`), fast-forward only, never over an ignored file.
-    fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str) -> Result<(), String>;
+    fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str, token: Option<&str>) -> Result<(), String>;
 }
 
-/// The backend this process uses.
+/// The backend this process uses (decision 3): with the `git-builtin` feature, the built-in for
+/// every local history operation, always, whatever git the machine has; without it, the git
+/// program. A test thread that fakes the git program (`FAKE_GIT`) gets the git program, and the
+/// test-only `test-history` feature lets a test pick (`use_for_tests`).
 pub(crate) fn current() -> &'static dyn History {
-    &Shell
+    #[cfg(test)]
+    if shell::faked() {
+        return &Shell;
+    }
+    #[cfg(any(test, feature = "test-history"))]
+    if let Some(b) = chosen() {
+        return b.backend();
+    }
+    #[cfg(feature = "git-builtin")]
+    {
+        &builtin::Builtin
+    }
+    #[cfg(not(feature = "git-builtin"))]
+    {
+        &Shell
+    }
+}
+
+/// Which backend pushes and pulls (decisions 3 and 6). With the feature: the git program only when
+/// the caller gave no token and a real git program is here (decided without opening the macOS
+/// dialog), so the person's own ssh key and password helper keep working; else the built-in's own
+/// https and folder transports, which start no program. Without it: the git program.
+pub(crate) fn net(token: Option<&str>) -> &'static dyn History {
+    #[cfg(test)]
+    if shell::faked() {
+        return &Shell;
+    }
+    #[cfg(any(test, feature = "test-history"))]
+    if let Some(b) = chosen() {
+        return b.backend();
+    }
+    #[cfg(feature = "git-builtin")]
+    {
+        if token.is_none() && shell::git_present() == Some(true) {
+            return &Shell;
+        }
+        &builtin::Builtin
+    }
+    #[cfg(not(feature = "git-builtin"))]
+    {
+        let _ = token;
+        &Shell
+    }
+}
+
+/// Whether Push and Pull can take a token: the build has the built-in.
+pub(crate) const TAKES_TOKEN: bool = cfg!(feature = "git-builtin");
+
+/// The backends a test can run history under (feature `test-history`, or the crate's own tests).
+#[cfg(any(test, feature = "test-history"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// The git program.
+    Shell,
+    /// libgit2, in the process.
+    #[cfg(feature = "git-builtin")]
+    Builtin,
+}
+
+#[cfg(any(test, feature = "test-history"))]
+impl Backend {
+    fn backend(self) -> &'static dyn History {
+        match self {
+            Backend::Shell => &Shell,
+            #[cfg(feature = "git-builtin")]
+            Backend::Builtin => &builtin::Builtin,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-history"))]
+thread_local! {
+    static CHOSEN: std::cell::Cell<Option<Backend>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run this thread's history under `b` (Lorefile's own tests).
+#[cfg(test)]
+pub fn use_for_tests(b: Backend) {
+    CHOSEN.with(|c| c.set(Some(b)));
+}
+
+/// This thread's choice, else the process's: `LOREFILE_HISTORY=shell|builtin`, read only by a
+/// build with the test-only feature (a release build reads nothing from the environment, rule 11).
+#[cfg(any(test, feature = "test-history"))]
+fn chosen() -> Option<Backend> {
+    if let Some(b) = CHOSEN.with(|c| c.get()) {
+        return Some(b);
+    }
+    static PROCESS: std::sync::OnceLock<Option<Backend>> = std::sync::OnceLock::new();
+    *PROCESS.get_or_init(|| match std::env::var("LOREFILE_HISTORY").ok().as_deref().map(str::trim) {
+        Some("shell") => Some(Backend::Shell),
+        #[cfg(feature = "git-builtin")]
+        Some("builtin") => Some(Backend::Builtin),
+        _ => None,
+    })
+}
+
+/// `shell` or `builtin`: the backend this thread's history runs under.
+pub(crate) fn backend_name() -> &'static str {
+    current().name()
 }
 
 // --- The root cache (#54, build step 4) ---
@@ -255,6 +370,12 @@ pub(crate) fn root_asks(dir: &Path) -> usize {
 }
 
 
+/// Whether the git program did not answer about `dir` lately (its back-off): never for the
+/// built-in, which waits on no program.
+pub(crate) fn silent_about(dir: &Path) -> bool {
+    current().name() == "shell" && shell::git_silent_about(dir)
+}
+
 /// Is there history on this machine? `None` while the git program does not answer.
 pub(crate) fn available() -> Option<bool> {
     current().available()
@@ -293,6 +414,18 @@ mod tests {
         assert!(accepted.commit.is_some(), "{:?}", accepted);
         let _ = space.proposals().unwrap();
         assert_eq!(root_asks(&dir) - before, 1, "the root was asked once, then kept");
+    }
+
+    /// A test thread picks its backend; the others keep theirs.
+    #[test]
+    fn a_test_thread_picks_its_history_backend() {
+        use_for_tests(Backend::Shell);
+        assert_eq!(backend_name(), "shell");
+        #[cfg(feature = "git-builtin")]
+        {
+            use_for_tests(Backend::Builtin);
+            assert_eq!(backend_name(), "builtin");
+        }
     }
 
     /// A kept answer goes when a `.git` appears or disappears on the folder's path.

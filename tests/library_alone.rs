@@ -1134,13 +1134,28 @@ fn a_private_proposal_is_listed_with_none_of_its_words() {
     space.dismiss(&listed[0], &Decider::person("Sam")).unwrap();
 }
 
+/// Which history backend this build runs: the git program runs a folder's hooks, the built-in
+/// (`git-builtin`, #54) none.
+fn shell_history() -> bool {
+    history_backend() == "shell"
+}
+
+/// Which history backend the library runs in this test build (#54): the built-in with the
+/// `git-builtin` feature, unless the test-only `test-history` build was told `LOREFILE_HISTORY=shell`.
+fn history_backend() -> &'static str {
+    let shell = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell");
+    if cfg!(feature = "git-builtin") && !shell { "builtin" } else { "shell" }
+}
+
+
 /// What the docs of `Space::accept` say (review of #45, sec S4): an accept that commits runs the
-/// folder's git hooks; listing, and the rest of the library's reads, run none.
+/// folder's git hooks; listing, and the rest of the library's reads, run none. The git program's
+/// history only: the built-in runs no hook (its twin below).
 #[cfg(unix)]
 #[test]
 fn an_accept_runs_the_folders_git_hooks_and_listing_runs_none() {
     use std::os::unix::fs::PermissionsExt;
-    if !git_here() {
+    if !git_here() || !shell_history() {
         return;
     }
     let (s, dir) = shop_with_a_proposal("accept-hooks");
@@ -1161,13 +1176,47 @@ fn an_accept_runs_the_folders_git_hooks_and_listing_runs_none() {
     assert!(marker.exists(), "an accept that commits runs the folder's hooks, as the docs say");
 }
 
+/// The built-in's twin (#54, decision 4): an accept that commits runs none of the folder's hooks,
+/// and a hook that would refuse the commit refuses nothing.
+#[cfg(all(unix, feature = "git-builtin"))]
+#[test]
+fn with_the_built_in_an_accept_runs_no_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    if shell_history() {
+        return;
+    }
+    let (s, dir) = shop_with_a_proposal("accept-no-hooks");
+    // the folder's own history, started with no git program
+    fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+    let repo = git2::Repository::init(&dir).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let me = git2::Signature::now("Test", "test@example.invalid").unwrap();
+    repo.commit(Some("HEAD"), &me, &me, "first", &tree, &[]).unwrap();
+    let marker = s.0.join("hook-ran");
+    for name in ["pre-commit", "post-commit", "commit-msg", "reference-transaction", "post-index-change"] {
+        let hook = dir.join(".git/hooks").join(name);
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, format!("#!/bin/sh\necho {} >> '{}'\nexit 1\n", name, marker.display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert!(accepted.commit.is_some() && accepted.commit_error.is_none(), "{:?}", accepted);
+    assert!(!marker.exists(), "the built-in ran a hook: {}", fs::read_to_string(&marker).unwrap_or_default());
+}
+
 /// The re-check of 0.4.2 (R5): when git refuses the commit (a `pre-commit` hook says no), the
 /// accept is written and staged, and its answer says git didn't commit it, as the page's does.
+/// The git program's history only: the built-in runs no hook (its twin above).
 #[cfg(unix)]
 #[test]
 fn an_accept_says_when_git_refused_the_commit() {
     use std::os::unix::fs::PermissionsExt;
-    if !git_here() {
+    if !git_here() || !shell_history() {
         return;
     }
     let (s, dir) = shop_with_a_proposal("accept-refused");

@@ -803,6 +803,13 @@ fn resolved_path(path: &Path) -> PathBuf {
     }
 }
 
+/// The folder a local address names, made whole as far as it exists: what the built-in transport
+/// checks before it reaches a folder address.
+#[cfg(feature = "git-builtin")]
+pub(crate) fn far_path(repo: &Path, url: &str) -> PathBuf {
+    resolved_path(&local_path(repo, url))
+}
+
 /// The git directory a local address reaches, where git looks for it (`enter_repo`): `<path>/.git`,
 /// `<path>`, `<path>.git/.git`, then `<path>.git`.
 fn far_git_dir(path: &Path) -> Option<PathBuf> {
@@ -1341,7 +1348,7 @@ impl History for Shell {
         let _ = git(repo, &reset);
     }
 
-    fn push(&self, repo: &Path, url: &str, host: &str) -> Result<(), String> {
+    fn push(&self, repo: &Path, url: &str, host: &str, _token: Option<&str>) -> Result<(), String> {
         let guard = net_guard(repo)?;
         // submodules have configs of their own, which the guard doesn't read: Push leaves them alone
         let mut args = vec!["push", "-q", "--no-recurse-submodules"];
@@ -1356,7 +1363,22 @@ impl History for Shell {
         git_net(repo, &guard, &args).map(|_| ()).map_err(|e| left_out_words(in_words(&e, host), &guard))
     }
 
-    fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str) -> Result<(), String> {
+    fn fetch(&self, repo: &Path, url: &str, host: &str, branch: &str, _token: Option<&str>) -> Result<(), String> {
+        let guard = net_guard(repo)?;
+        far_check(repo, url)?;
+        let mut fetch = vec!["fetch", "-q", "--no-recurse-submodules"];
+        if runs_here(url) {
+            fetch.push(FAR_UPLOAD_PACK);
+        }
+        fetch.extend(["origin", branch]);
+        git_net(repo, &guard, &fetch).map(|_| ()).map_err(|e| left_out_words(in_words(&e, host), &guard))
+    }
+
+    fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
+        ask_ok(repo, &["merge-base", "--is-ancestor", a, b]).ok_or_else(|| GIT_SILENT.to_string())
+    }
+
+    fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str, _token: Option<&str>) -> Result<(), String> {
         // fetch, then a fast-forward merge that refuses to overwrite ignored files: `pull` has no
         // --no-overwrite-ignore, and without it git replaces a person's own uncommitted rows in data/
         // (ignored, so never committed and not recoverable) with a teammate's shared file of the same name
@@ -1402,6 +1424,9 @@ fn scratch_path(what: &str) -> PathBuf {
 /// else Lorefile's.
 fn identity_env(top: &Path, author: &Ident, committer: Option<&Ident>) -> Vec<(&'static str, String)> {
     let mut env = vec![("GIT_AUTHOR_NAME", author.name.clone()), ("GIT_AUTHOR_EMAIL", author.email.clone())];
+    if let Some((secs, off)) = author.when {
+        env.push(("GIT_AUTHOR_DATE", format!("@{} {}{:02}{:02}", secs, if off < 0 { '-' } else { '+' }, off.abs() / 60, off.abs() % 60)));
+    }
     let c = match committer {
         Some(c) => c.clone(),
         None => match plumb(top, &["config", "user.email"], None, &[]) {
@@ -1442,10 +1467,11 @@ mod tests {
     #[test]
     fn on_a_mac_a_failing_xcode_select_means_no_git() {
         FAKE_GIT.with(|g| *g.borrow_mut() = Some("/usr/bin/git".into()));
+        // the probe's own steps, past the back-off another test's slow git may have started
         FAKE_XCODE_SELECT.with(|g| *g.borrow_mut() = Some("/usr/bin/false".into()));
-        assert_eq!(probe_git(), Some(false));
+        assert_eq!(probe_with(git_program(), true, developer_tools, version_of), Some(false));
         FAKE_XCODE_SELECT.with(|g| *g.borrow_mut() = Some("/nowhere/xcode-select".into()));
-        assert_eq!(probe_git(), Some(false));
+        assert_eq!(probe_with(git_program(), true, developer_tools, version_of), Some(false));
         FAKE_GIT.with(|g| *g.borrow_mut() = None);
         FAKE_XCODE_SELECT.with(|g| *g.borrow_mut() = None);
     }

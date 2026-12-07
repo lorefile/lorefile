@@ -2689,9 +2689,10 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     other => Err(format!("history is {}", other)),
                 },
                 "commit" => edit::git_commit_all(&space.dir, str_field(&body, "message")).map(|h| format!("Committed {}", h)),
-                "push" => edit::git_push(&space.dir),
+                // a token the page sends for this one press: used for it, never written or logged
+                "push" => edit::git_push_with(&space.dir, edit::NetAsk { token: body.get("token").and_then(|t| t.as_str()) }),
                 "remote" => edit::git_set_remote(&space.dir, &spaces_root, str_field(&body, "url")),
-                "pull" => edit::git_pull(&space.dir, &spaces_root),
+                "pull" => edit::git_pull_with(&space.dir, &spaces_root, edit::NetAsk { token: body.get("token").and_then(|t| t.as_str()) }),
                 _ => Err(format!("unknown git action `{}`", what)),
             };
             match r {

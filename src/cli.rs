@@ -273,6 +273,22 @@ enum Cmd {
         #[arg(long = "param")]
         params: Vec<String>,
     },
+    /// Send this space's history to the address Share names (`origin`), as the page's Push does:
+    /// with your own git sign-in, or for an https address a token from `--token-stdin`.
+    Push {
+        /// Read a token for an https address from the first line of stdin (a personal access
+        /// token that may write to the repository). It is used for this push only, never kept or
+        /// printed; it needs a Lorefile built with the built-in git (the default).
+        #[arg(long)]
+        token_stdin: bool,
+    },
+    /// Bring in what the shared copy has and this one doesn't (fast-forward only), as the page's
+    /// Pull does.
+    Pull {
+        /// Read a token for an https address from the first line of stdin, for this pull only.
+        #[arg(long)]
+        token_stdin: bool,
+    },
     /// The examples: built in, added here, and the large ones fetched only when you ask by name.
     Examples {
         #[command(subcommand)]
@@ -760,6 +776,17 @@ struct MigrateAsk<'a> {
 }
 
 /// A command written wrong: its sentence, and exit 2, as a flag clap doesn't know exits (spec E1).
+/// The first line of stdin, for a token: never echoed, never written anywhere.
+fn token_from_stdin() -> Result<String> {
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)?;
+    let t = line.trim().to_string();
+    if t.is_empty() {
+        bail!("--token-stdin: the first line of stdin was empty; pipe the token in, e.g. `lorefile push --token-stdin < token.txt`");
+    }
+    Ok(t)
+}
+
 fn written_wrong(sentence: impl std::fmt::Display) -> ! {
     eprintln!("Error: {}", sentence);
     std::process::exit(2)
@@ -940,6 +967,25 @@ pub fn main() -> Result<()> {
             return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default());
         }
         _ => {}
+    }
+
+    // `push` and `pull`: Share's Push and Pull, a token read from stdin for this one call (#54)
+    if let Cmd::Push { token_stdin } | Cmd::Pull { token_stdin } = &cli.cmd {
+        let id = reg.resolve(cli.space.as_deref()).unwrap_or_else(|e| written_wrong(format!("{}. Pass --space <id>.", e)));
+        let info = reg.info(&id).ok_or_else(|| anyhow::anyhow!("no space {}", id))?;
+        if info.builtin {
+            bail!("{} ships inside Lorefile and has no history of its own to share", id);
+        }
+        let token = if *token_stdin { Some(token_from_stdin()?) } else { None };
+        let ask = edit::NetAsk { token: token.as_deref() };
+        let done = if matches!(cli.cmd, Cmd::Push { .. }) { edit::git_push_with(&info.dir, ask) } else { edit::git_pull_with(&info.dir, &reg.root, ask) };
+        let said = done.map_err(|e| anyhow::anyhow!(e))?;
+        if cli.json {
+            print_json(&serde_json::json!({ "ok": true, "summary": said }));
+        } else {
+            println!("{}", said);
+        }
+        return Ok(());
     }
 
     // `migrate`: each space by its own number, a base before the spaces built on it
@@ -1305,7 +1351,7 @@ pub fn main() -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } => unreachable!(),
     }
     Ok(())
 }

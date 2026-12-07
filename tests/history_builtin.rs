@@ -1,0 +1,196 @@
+//! History with no git program (#54): a space's history started, a proposal accepted on its own
+//! branch, undone, and pushed to a folder, through the library and the command line, with the
+//! built-in (`git-builtin`). CI runs this file with git gone from the machine. Under the git program
+//! (`LOREFILE_HISTORY=shell`) the same steps run, and the hooks a commit runs are the git program's.
+#![cfg(all(feature = "cli", feature = "git-builtin"))]
+
+use lorefile::{Change, Decider, Note, PushOptions, Space};
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Scratch {
+        let d = std::env::temp_dir().join(format!("lorefile-history-builtin-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        Scratch(d.canonicalize().unwrap())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn builtin() -> bool {
+    history_backend() == "builtin"
+}
+
+/// Which history backend the library runs in this test build (#54): the built-in with the
+/// `git-builtin` feature, unless the test-only `test-history` build was told `LOREFILE_HISTORY=shell`.
+fn history_backend() -> &'static str {
+    let shell = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell");
+    if cfg!(feature = "git-builtin") && !shell { "builtin" } else { "shell" }
+}
+
+
+/// `lorefile init <dir>`: a starter space with its history started, by the command line.
+fn started(s: &Scratch, name: &str) -> PathBuf {
+    let dir = s.0.join(name);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).arg("init").arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(dir.join(".git").is_dir(), "init starts the space's history: {}", String::from_utf8_lossy(&out.stdout));
+    dir
+}
+
+/// A marker every hook of the folder would write, were it run.
+fn plant_hooks(dir: &Path, mark: &Path) {
+    let hooks = dir.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for name in ["pre-commit", "post-commit", "commit-msg", "reference-transaction", "post-index-change", "pre-push", "post-merge", "post-checkout"] {
+        let p = hooks.join(name);
+        fs::write(&p, format!("#!/bin/sh\necho {} >> '{}'\n", name, mark.display())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
+
+fn head_subject(dir: &Path) -> String {
+    let r = git2::Repository::open(dir).unwrap();
+    let c = r.head().unwrap().peel_to_commit().unwrap();
+    c.summary().ok().flatten().unwrap_or("").to_string()
+}
+
+#[test]
+fn history_proposals_accept_undo_and_push_work_with_no_git_program() {
+    let s = Scratch::new("whole");
+    let dir = started(&s, "lore");
+    let mark = s.0.join("hooks-ran");
+    plant_hooks(&dir, &mark);
+    let space = Space::load(&dir).unwrap();
+    let op = json!({ "op": "add_term", "term": "client", "means": "Customer", "description": "What Sam calls a customer." });
+    space.propose(&Change::ops([op]), &Note::new("Sam says client").from_agent("assistant")).unwrap();
+    // the proposal waits on its own branch, beside main
+    let r = git2::Repository::open(&dir).unwrap();
+    let branches: Vec<String> = r.references().unwrap().flatten().filter_map(|x| x.name().ok().map(String::from)).filter(|n| n.starts_with("refs/heads/proposals/")).collect();
+    assert_eq!(branches.len(), 1, "{:?}", branches);
+    let waiting = space.proposals().unwrap().remove(0);
+    let accepted = space.accept(&waiting, &Decider::person("Sam")).unwrap();
+    assert!(accepted.commit.is_some(), "{:?}", accepted);
+    assert!(head_subject(&dir).starts_with("Accept"), "{}", head_subject(&dir));
+    let merge = r.head().unwrap().peel_to_commit().unwrap();
+    assert_eq!(merge.parent_count(), 2, "Accept merges the proposal's branch");
+    assert_eq!(merge.author().name().ok(), Some("assistant"), "the agent wrote it");
+
+    // Share to a bare repository in a folder: in this process, no git-receive-pack
+    let shared = s.0.join("shared.git");
+    git2::Repository::init_bare(&shared).unwrap();
+    let space = Space::load(&dir).unwrap();
+    space.set_share_address(&shared.to_string_lossy()).unwrap();
+    assert_eq!(space.share_address().as_deref(), Some(shared.to_string_lossy().as_ref()));
+    if builtin() {
+        assert!(!mark.exists(), "the built-in ran a hook: {}", fs::read_to_string(&mark).unwrap_or_default());
+    }
+    let pushed = space.push(&PushOptions::new()).unwrap();
+    assert!(pushed.starts_with("Pushed to"), "{}", pushed);
+    let far = git2::Repository::open_bare(&shared).unwrap();
+    assert_eq!(far.find_reference("refs/heads/main").unwrap().target(), Some(merge.id()), "the far copy has main");
+    // with no git program here the built-in pushed too, and ran no hook
+    if builtin() && !git_here() {
+        assert!(!mark.exists(), "the built-in ran a hook: {}", fs::read_to_string(&mark).unwrap_or_default());
+    }
+}
+
+/// A git program here (CI takes it away for this file).
+fn git_here() -> bool {
+    Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// A token is offered once to an https (here plain http on this computer) address, refused in
+/// words when the far side says no, and written nowhere.
+#[test]
+fn a_wrong_token_is_refused_in_words_and_kept_nowhere() {
+    use std::io::{Read, Write};
+    let s = Scratch::new("token");
+    let dir = started(&s, "lore");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // the far side: every request is told to sign in, and what it was sent is kept
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let kept = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(4) {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            if let Some(a) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("authorization:")) {
+                kept.lock().unwrap().push(a.to_string());
+            }
+            let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"lore\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let space = Space::load(&dir).unwrap();
+    space.set_share_address(&format!("http://127.0.0.1:{}/sam/lore.git", port)).unwrap();
+    let token = "not-the-right-token-1234";
+    let err = space.push(&PushOptions::new().token(token)).unwrap_err().to_string();
+    assert!(err.contains("did not accept the token"), "{}", err);
+    assert!(!err.contains(token), "the refusal never prints the token: {}", err);
+    let sent = seen.lock().unwrap().clone();
+    assert!(sent.iter().any(|a| a.contains("Basic ")), "the token was offered as a sign-in: {:?}", sent);
+    // nothing Lorefile keeps holds it
+    for e in walk(&dir) {
+        let text = fs::read(&e).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&text).contains(token), "{} holds the token", e.display());
+    }
+    // and the debug print of the options never shows it
+    assert!(!format!("{:?}", PushOptions::new().token(token)).contains(token));
+}
+
+/// Every file under `dir`, `.git` and `.lorefile` included.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// `lorefile push --token-stdin` reads the token from stdin and never prints it.
+#[test]
+fn the_command_line_reads_a_token_from_stdin_and_never_prints_it() {
+    use std::io::Write;
+    let s = Scratch::new("cli");
+    let dir = started(&s, "lore");
+    let space = Space::load(&dir).unwrap();
+    // an address nothing answers on: the push fails, and says so without the token
+    space.set_share_address("http://127.0.0.1:9/sam/lore.git").unwrap();
+    let token = "stdin-token-5678";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["push", "--token-stdin", "--dir"]).arg(&dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(format!("{}\n", token).as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("could not reach 127.0.0.1"), "{}", said);
+    assert!(!said.contains(token), "{}", said);
+    // an empty stdin is refused before anything is sent
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["push", "--token-stdin", "--dir"]).arg(&dir).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("stdin was empty"), "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -1609,6 +1609,107 @@ impl Error {
 // needs none.
 // ---------------------------------------------------------------------------------------------
 
+/// \[experimental\] Share's Push and Pull from your app (#54): needs the `git-builtin` feature.
+///
+/// They move the branch the space's folder has checked out to and from the address Share names
+/// ([`Space::share_address`]), as the page's Push and Pull do: Push sends it and makes it the
+/// upstream, Pull brings in what the shared copy has, fast-forward only, never over a file changed
+/// here or one the history ignores. With no token, the git program on this computer does it with
+/// the person's own sign-in when there is one (an ssh key, a password helper); with a token, or no
+/// git program, the built-in does it over https or to a folder, starting no program and running no
+/// hook. A token is used for that one call: held in memory, written nowhere, never printed.
+/// Lorefile keeps no credential of another system. After a Pull that brought changes in, load the
+/// space again ([`Space::is_stale`] says so).
+#[cfg(feature = "git-builtin")]
+impl Space {
+    /// \[experimental\] Push the space's history; answers what it did, in words (`"Pushed to
+    /// github.com/sam/lore"`). Refused in words with no history, no address, a sign-in the address
+    /// didn't accept, or a shared copy that has changes this one doesn't.
+    pub fn push(&self, options: &PushOptions) -> Result<String, Error> {
+        crate::edit::git_push_with(&self.loaded.dir, crate::edit::NetAsk { token: options.token.as_deref() }).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] Pull, fast-forward only; answers what it did, in words (`"Pulled 2 changes
+    /// from github.com/sam/lore"`). The space's history must be its own repository, or its folder of
+    /// spaces'.
+    pub fn pull(&self, options: &PullOptions) -> Result<String, Error> {
+        let dir = &self.loaded.dir;
+        let spaces = dir.parent().unwrap_or(dir);
+        crate::edit::git_pull_with(dir, spaces, crate::edit::NetAsk { token: options.token.as_deref() }).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] The address Share pushes to, when the space's history has one.
+    pub fn share_address(&self) -> Option<String> {
+        crate::edit::share_address(&self.loaded.dir)
+    }
+
+    /// \[experimental\] Point Share at `address`: any address git takes (`https://github.com/sam/lore.git`,
+    /// a folder holding a bare repository). Nothing is sent and nothing but the address is kept.
+    pub fn set_share_address(&self, address: &str) -> Result<String, Error> {
+        let dir = &self.loaded.dir;
+        crate::edit::git_set_remote(dir, dir.parent().unwrap_or(dir), address).map_err(|message| Error::Refused { message })
+    }
+}
+
+/// \[experimental\] What one [`Space::push`] is told: needs the `git-builtin` feature.
+#[cfg(feature = "git-builtin")]
+#[derive(Clone, Default)]
+pub struct PushOptions {
+    token: Option<String>,
+}
+
+/// It never prints the token.
+#[cfg(feature = "git-builtin")]
+impl std::fmt::Debug for PushOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushOptions").field("token", &self.token.as_ref().map(|_| "(given)")).finish()
+    }
+}
+
+#[cfg(feature = "git-builtin")]
+impl PushOptions {
+    /// \[experimental\] No token: the person's own git sign-in, when this computer has git.
+    pub fn new() -> PushOptions {
+        PushOptions::default()
+    }
+
+    /// \[experimental\] A token for an https address (a personal access token that may write to
+    /// the repository), for this push only.
+    pub fn token(mut self, token: &str) -> PushOptions {
+        self.token = Some(token.to_string());
+        self
+    }
+}
+
+/// \[experimental\] What one [`Space::pull`] is told: needs the `git-builtin` feature.
+#[cfg(feature = "git-builtin")]
+#[derive(Clone, Default)]
+pub struct PullOptions {
+    token: Option<String>,
+}
+
+/// It never prints the token.
+#[cfg(feature = "git-builtin")]
+impl std::fmt::Debug for PullOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PullOptions").field("token", &self.token.as_ref().map(|_| "(given)")).finish()
+    }
+}
+
+#[cfg(feature = "git-builtin")]
+impl PullOptions {
+    /// \[experimental\] No token: the person's own git sign-in, when this computer has git.
+    pub fn new() -> PullOptions {
+        PullOptions::default()
+    }
+
+    /// \[experimental\] A token for an https address, for this pull only.
+    pub fn token(mut self, token: &str) -> PullOptions {
+        self.token = Some(token.to_string());
+        self
+    }
+}
+
 /// \[experimental\] How [`Server::start`] runs the server: needs the `serve` feature.
 ///
 /// The defaults: `127.0.0.1`, a port the system picks, edits off (the page shows and can't

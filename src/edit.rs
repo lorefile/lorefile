@@ -24,10 +24,10 @@ use std::process::{Command, Stdio};
 
 use crate::history::{self, DiffAsk, How, LogAsk};
 pub use crate::history::shell::{git_silent_save, is_silent, GIT_SILENT};
-pub(crate) use crate::history::shell::{git_retry, git_silent_about, git_wait, secs_words};
+pub(crate) use crate::history::shell::{git_retry, git_wait, secs_words};
 // what the tests below reach by name, moved with the git program's code into `history::shell`
 #[cfg(test)]
-use crate::history::shell::{guard_from, in_words, mark_silent, parse_scoped, run_limited, runs_here, status_paths, NetEnv, NetGuard, Scoped, Unanswered, BATCH_SSH, FAKE_GIT};
+use crate::history::shell::{git_silent_about, guard_from, in_words, mark_silent, parse_scoped, run_limited, runs_here, status_paths, NetEnv, NetGuard, Scoped, Unanswered, BATCH_SSH, FAKE_GIT};
 
 /// When accepted changes become commits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2179,7 +2179,7 @@ pub fn identity(via: &str) -> (String, String) {
 /// `identity` as the history backend takes it.
 pub(crate) fn ident(via: &str) -> history::Ident {
     let (name, email) = identity(via);
-    history::Ident { name, email }
+    history::Ident { name, email, when: None }
 }
 
 /// Commit these files: the author is whoever made the change, the committer
@@ -2417,7 +2417,7 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
     let h = home(root, spaces_root);
     // nothing is known while git does not answer: no counts that would read as "0 changes"
     let unknown = || json!({ "history": HISTORY_UNKNOWN, "own": false, "nested": false, "repo": false, "commits": 0, "unknown": true });
-    let mut j = json!({ "history": h.word(), "own": matches!(h, Home::Own(_)), "nested": matches!(h, Home::Other(_)) });
+    let mut j = json!({ "history": h.word(), "own": matches!(h, Home::Own(_)), "nested": matches!(h, Home::Other(_)), "engine": if history::backend_name() == "builtin" { "built in" } else { "git" } });
     let repo = match &h {
         Home::Own(r) | Home::Other(r) => r.clone(),
         Home::Unknown => return unknown(),
@@ -2443,6 +2443,9 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
         let (host, label) = remote_label(url);
         j["remote_host"] = json!(host);
         j["remote_label"] = json!(label);
+        // Push and Pull take a token for that one press: an https address, the built-in, and no
+        // git program of the person's own to sign in with (#54)
+        j["token"] = json!(history::TAKES_TOKEN && url.to_ascii_lowercase().starts_with("https://") && history::shell::git_present() != Some(true));
         let upstream = h.verify(&repo, "@{u}", How::Asked).unwrap_or(false);
         j["pushed"] = json!(upstream);
         if upstream {
@@ -2457,7 +2460,7 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
     let last = h.log(&repo, &LogAsk { limit: Some(1), scope: Some(&scope), ..Default::default() }, How::Asked).ok().and_then(|l| l.into_iter().next());
     j["last_commit"] = json!(last.map(|e| format!("{} {} ({})", e.short, e.subject, e.committed_ago)).unwrap_or_default());
     // git stopped answering half way: what was gathered is not the whole story
-    if git_silent_about(&repo) {
+    if history::silent_about(&repo) {
         return unknown();
     }
     j
@@ -2472,7 +2475,7 @@ pub fn history_line(root: &Path, spaces_root: &Path) -> String {
             let h = history::current();
             let n: u64 = h.count(&repo, "HEAD", true, Some(&scope), How::Asked).unwrap_or(0);
             let last = h.log(&repo, &LogAsk { first_parent: true, limit: Some(1), scope: Some(&scope), ..Default::default() }, How::Asked).ok().and_then(|l| l.into_iter().next()).map(|e| format!("{} ({})", e.subject, e.ago)).unwrap_or_default();
-            if git_silent_about(&repo) {
+            if history::silent_about(&repo) {
                 return unknown();
             }
             format!("History: on, {} change{}{}. Every accepted change is a commit; a person can see and undo them on the History page. Agents read `main`, the branch the folder has checked out: a person's unpublished draft and a proposal still waiting are never in what you read.", n, if n == 1 { "" } else { "s" }, if last.is_empty() { String::new() } else { format!(", last: {}", last) })
@@ -2868,6 +2871,18 @@ pub fn has_remote(root: &Path) -> bool {
     }
 }
 
+/// The address Share pushes to (`origin`), for a history Lorefile shares (as `has_remote` counts
+/// one); `None` with no history, no remote, or another project's repository.
+#[cfg(feature = "git-builtin")]
+pub fn share_address(root: &Path) -> Option<String> {
+    let repo = git_root(root).ok()??;
+    let here = canon(root);
+    if repo != here && here.parent() != Some(repo.as_path()) {
+        return None;
+    }
+    history::current().remote_url(&repo, How::Plain).ok().filter(|u| !u.trim().is_empty())
+}
+
 /// What git carries of a space's `private/` folder (#34): what W161 names when the space's
 /// history has a remote.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -2914,21 +2929,53 @@ pub(crate) fn parse_carried(out: &str) -> Carried {
     c
 }
 
+/// What one Push or Pull is told (#54): a token for an https address, used for this call only,
+/// held in memory, written nowhere and never printed. Without the built-in (`git-builtin`) a token
+/// is refused: the git program uses the person's own sign-in.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NetAsk<'a> {
+    pub token: Option<&'a str>,
+}
+
+impl NetAsk<'_> {
+    /// The token, when one was given and the build can use it; a sentence when it can't.
+    fn token(&self) -> Result<Option<&str>, String> {
+        match self.token.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(_) if !history::TAKES_TOKEN => Err("this Lorefile was built without the built-in git, so it can't push with a token: Push and Pull use your own git sign-in".into()),
+            t => Ok(t),
+        }
+    }
+}
+
 /// Push the current branch to `origin`, setting the upstream the first time.
+#[cfg(test)]
 pub fn git_push(root: &Path) -> Result<String, String> {
+    git_push_with(root, NetAsk::default())
+}
+
+/// `git_push` with what this one Push is told.
+pub fn git_push_with(root: &Path, ask: NetAsk) -> Result<String, String> {
+    let token = ask.token()?;
     let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| "not inside a git repository".to_string())?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let h = history::current();
     let url = h.remote_url(&repo, How::Plain).map_err(|_| "nothing to push to yet: paste an address under Share first".to_string())?;
     let (host, label) = remote_label(&url);
-    h.push(&repo, &url, &host)?;
+    history::net(token).push(&repo, &url, &host, token)?;
     Ok(format!("Pushed to {}", label))
 }
 
 /// Bring in what the shared copy has and this one does not, fast-forward
 /// only: two copies that both changed are left for a person to merge.
+#[cfg(test)]
 pub fn git_pull(root: &Path, spaces_root: &Path) -> Result<String, String> {
+    git_pull_with(root, spaces_root, NetAsk::default())
+}
+
+/// `git_pull` with what this one Pull is told.
+pub fn git_pull_with(root: &Path, spaces_root: &Path, ask: NetAsk) -> Result<String, String> {
+    let token = ask.token()?;
     let repo = own_repo(root, spaces_root)?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2937,7 +2984,7 @@ pub fn git_pull(root: &Path, spaces_root: &Path) -> Result<String, String> {
     let (host, label) = remote_label(&url);
     let branch = h.head_name(&repo, How::Plain)?;
     let was = h.resolve(&repo, "HEAD", How::Plain).unwrap_or_default();
-    h.pull(&repo, &url, &host, &branch)?;
+    history::net(token).pull(&repo, &url, &host, &branch, token)?;
     if h.verify(&repo, "@{u}", How::Plain) != Some(true) {
         let _ = h.set_upstream(&repo, &branch);
     }
@@ -3896,6 +3943,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_git_that_does_not_answer_is_stopped_and_not_taken_for_no_repository() {
+        // the time limit and back-off are the git program's: nothing else waits on a program
+        crate::history::use_for_tests(crate::history::Backend::Shell);
         let t = std::time::Instant::now();
         let mut slow = Command::new("sleep");
         slow.arg("5");
@@ -4286,7 +4335,9 @@ mod tests {
         sh(&dir, &["config", "filter.lore.y.clean", ""]);
         sh(&dir, &["config", "filter.p.process", ""]);
         sh(&dir, &["config", "filter.a=b.clean", &prog]);
-        assert!(git_status(&dir).is_none());
+        // the git program can't be told to skip it, so the card asks nothing; the built-in runs no
+        // filter at all, so it reads the folder as before
+        assert_eq!(git_status(&dir).is_none(), crate::history::backend_name() == "shell");
         assert_eq!(ran(&mark), "", "the Share card ran the filter named a=b");
         plain_status(&dir);
         assert!(!ran(&mark).is_empty(), "plain git status runs the filter named a=b");

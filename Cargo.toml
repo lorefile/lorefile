@@ -96,6 +96,14 @@ oxjsonld = { version = "0.2", optional = true }
 # is calamine's own; the importer uses it to refuse a workbook that would unpack to too much.
 calamine = { version = "0.35", optional = true, default-features = false }
 zip = { version = "7", optional = true, default-features = false, features = ["deflate"] }
+# Built-in git (`git-builtin`, #54): history, proposals, Accept, Undo and Share with no git program.
+# libgit2 is compiled in (`vendored-libgit2`) and starts no process: no hook, filter program, ssh
+# program or password helper. Its https goes through the system's TLS (macOS, Windows); on Linux
+# OpenSSL is compiled in too (below), so a machine without its headers builds. No ssh.
+git2 = { version = "0.21", optional = true, default-features = false, features = ["https", "vendored-libgit2"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+git2 = { version = "0.21", optional = true, default-features = false, features = ["https", "vendored-libgit2", "vendored-openssl"] }
 
 [dev-dependencies]
 # The file format's key list (`stability/format-4.txt`), generated from the same structs and serde
@@ -122,6 +130,13 @@ duckdb = ["dep:duckdb"]
 rdf = ["cli", "dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
 # Sheets from an .xlsx workbook, for the program's `import --from-sheets`. Without it, a folder of CSV files only.
 xlsx = ["cli", "dep:calamine", "dep:zip"]
+# History with no git program (#54): libgit2 compiled in does init, status, commit, log, diff,
+# branches, merge and undo, and Push and Pull over https with a token given for that one call. It
+# runs no hook. Not implied by `cli` or `serve`: the slim release leaves it out.
+git-builtin = ["dep:git2"]
+# For Lorefile's own tests only: `history::use_for_tests` and `LOREFILE_HISTORY=shell|builtin`
+# pick the history backend. A release build has neither.
+test-history = []
 # For an app that embeds the library and wants a small binary: with `choose-packs`, only the packs
 # named by a `pack-<name>` feature are compiled in (with none, no pack). Without it every pack is
 # in, and the `pack-<name>` features do nothing. The program (`cli`) always carries every pack.
