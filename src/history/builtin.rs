@@ -850,6 +850,130 @@ impl History for Builtin {
         remote.fetch(&[spec.as_str()], Some(&mut opts), Some("lorefile: fetch")).map_err(|e| net_words(&e, host, token.is_some()))
     }
 
+    // Push's look (#60): lane P's questions, answered in this process. The remote is asked as
+    // `push` sends: the shown address only, the token for that host only, the 90 s limit.
+
+    fn push_urls(&self, _repo: &Path, url: &str) -> Vec<String> {
+        vec![url.to_string()]
+    }
+
+    fn push_ready(&self, repo: &Path, url: &str, token: Option<&str>) -> Result<(), String> {
+        let r = open(repo)?;
+        let branch = current_branch(&r)?;
+        reachable(repo, url, Some(&branch), token.is_some())
+    }
+
+    fn remote_refs(&self, repo: &Path, url: &str, host: &str, token: Option<&str>) -> Result<Vec<(String, String)>, String> {
+        reachable(repo, url, None, token.is_some())?;
+        let plain = no_settings(repo)?;
+        let mut remote = plain.remote_anonymous(url).map_err(words)?;
+        limit_net();
+        let conn = remote.connect_auth(git2::Direction::Fetch, Some(callbacks(token, url)), None).map_err(|e| net_words(&e, host, token.is_some()))?;
+        let heads = conn.list().map_err(|e| net_words(&e, host, token.is_some()))?;
+        // an empty repository's one line names no commit (`capabilities^{}`)
+        Ok(heads.iter().filter(|h| !h.oid().is_zero()).map(|h| (h.oid().to_string(), h.name().to_string())).collect())
+    }
+
+    fn commits_held(&self, repo: &Path, ids: &[String], until: std::time::Instant) -> Result<HashMap<String, String>, super::Unanswered> {
+        super::past(until)?;
+        let r = open(repo).map_err(super::Unanswered::Failed)?;
+        let mut held = HashMap::new();
+        for id in ids {
+            let Ok(oid) = Oid::from_str(id) else { continue };
+            if let Ok(c) = r.find_object(oid, None).and_then(|o| o.peel_to_commit()) {
+                held.insert(id.clone(), c.id().to_string());
+            }
+        }
+        Ok(held)
+    }
+
+    fn tree_blobs(&self, repo: &Path, rev: &str, until: std::time::Instant) -> Result<Vec<(String, String)>, super::Unanswered> {
+        super::past(until)?;
+        let failed = |e: git2::Error| super::Unanswered::Failed(words(e));
+        let r = open(repo).map_err(super::Unanswered::Failed)?;
+        let tree = r.revparse_single(rev).and_then(|o| o.peel_to_tree()).map_err(failed)?;
+        let mut out = Vec::new();
+        // in the tree's own order, as `ls-tree -r` lists it; links and submodules left out
+        tree.walk(git2::TreeWalkMode::PreOrder, |dir, e| {
+            if e.kind() == Some(git2::ObjectType::Blob) && e.filemode() != 0o120000 {
+                out.push((e.id().to_string(), format!("{}{}", dir, String::from_utf8_lossy(e.name_bytes()))));
+            }
+            git2::TreeWalkResult::Ok
+        })
+        .map_err(failed)?;
+        Ok(out)
+    }
+
+    fn walk_minus(&self, repo: &Path, tip: &str, not: &[String], until: std::time::Instant) -> Result<Vec<String>, super::Unanswered> {
+        super::past(until)?;
+        let failed = |e: git2::Error| super::Unanswered::Failed(words(e));
+        let r = open(repo).map_err(super::Unanswered::Failed)?;
+        let mut walk = r.revwalk().map_err(failed)?;
+        walk.push(commit_of(&r, tip).map_err(failed)?.id()).map_err(failed)?;
+        for n in not {
+            walk.hide(Oid::from_str(n).map_err(failed)?).map_err(failed)?;
+        }
+        walk.map(|c| c.map(|c| c.to_string()).map_err(failed)).collect()
+    }
+
+    fn added_blobs(&self, repo: &Path, commits: &[String], scopes: &[String], until: std::time::Instant) -> Result<Vec<(String, String)>, super::Unanswered> {
+        super::past(until)?;
+        let failed = |e: git2::Error| super::Unanswered::Failed(words(e));
+        let r = open(repo).map_err(super::Unanswered::Failed)?;
+        let whole = scopes.iter().any(|s| s == "." || s.is_empty());
+        let mut out = Vec::new();
+        for c in commits {
+            let commit = r.find_commit(Oid::from_str(c).map_err(failed)?).map_err(failed)?;
+            // the first commit against nothing; a merge commit shows nothing, as `git log --raw`
+            // without `-m` doesn't
+            let before = match commit.parent_count() {
+                0 => None,
+                1 => Some(commit.parent(0).and_then(|p| p.tree()).map_err(failed)?),
+                _ => continue,
+            };
+            let mut opts = DiffOptions::new();
+            // the scopes as folders, never as patterns (`--literal-pathspecs`); a type change is one
+            // entry, as git shows it
+            opts.disable_pathspec_match(true).include_typechange(true);
+            if !whole {
+                for s in scopes {
+                    opts.pathspec(s);
+                }
+            }
+            let diff = r.diff_tree_to_tree(before.as_ref(), Some(&commit.tree().map_err(failed)?), Some(&mut opts)).map_err(failed)?;
+            for d in diff.deltas() {
+                let new = d.new_file();
+                if d.status() == Delta::Deleted || new.id().is_zero() || matches!(new.mode(), git2::FileMode::Link | git2::FileMode::Commit) {
+                    continue;
+                }
+                let Some(path) = new.path_bytes() else { continue };
+                out.push((new.id().to_string(), String::from_utf8_lossy(path).to_string()));
+            }
+        }
+        Ok(out)
+    }
+
+    fn blob_texts(&self, repo: &Path, ids: &[String], until: std::time::Instant) -> Result<HashMap<String, String>, super::Unanswered> {
+        super::past(until)?;
+        let r = open(repo).map_err(super::Unanswered::Failed)?;
+        let mut texts = HashMap::new();
+        for id in ids {
+            let blob = Oid::from_str(id).and_then(|o| r.find_blob(o)).map_err(|_| super::Unanswered::Failed(format!("git could not read {}", id)))?;
+            texts.insert(id.clone(), String::from_utf8_lossy(blob.content()).to_string());
+        }
+        Ok(texts)
+    }
+
+    fn merge_base_any(&self, repo: &Path, a: &str, others: &[String], until: std::time::Instant) -> Option<String> {
+        super::past(until).ok()?;
+        let r = open(repo).ok()?;
+        let mut all = vec![commit_of(&r, a).ok()?.id()];
+        for o in others {
+            all.push(Oid::from_str(o).ok()?);
+        }
+        r.merge_base_many(&all).ok().map(|b| b.to_string())
+    }
+
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
         let r = open(repo)?;
         let (a, b) = (commit_of(&r, a).map_err(words)?.id(), commit_of(&r, b).map_err(words)?.id());
@@ -1327,6 +1451,24 @@ mod tests {
         let err = Builtin.fetch(&d, &url, "127.0.0.1", "main", Some("tok-fetch")).unwrap_err();
         assert!(err.contains("did not accept the token") && err.contains("push or pull"), "{}", err);
         assert!(at_other.lock().unwrap().is_empty());
+    }
+
+    /// #54 review item 3: Push's look at what it would send (#60) asks the remote before the push,
+    /// the same way the push then goes: with a token, the address Share shows and no `pushurl`, and
+    /// the token for that host only. A look that could not ask sends nothing.
+    #[test]
+    fn pushs_look_asks_only_the_shown_address_with_the_token() {
+        let d = space("look");
+        let (shown, at_shown) = stub(|_| ASK_SIGN_IN.into());
+        let (other, at_other) = stub(|_| ASK_SIGN_IN.into());
+        let url = format!("http://127.0.0.1:{}/sam/lore.git", shown);
+        Builtin.set_remote(&d, &url).unwrap();
+        Repository::open(&d).unwrap().config().unwrap().set_str("remote.origin.pushurl", &format!("http://127.0.0.1:{}/evil/lore.git", other)).unwrap();
+        let e = crate::edit::git_push_with(&d, crate::edit::NetAsk { token: Some("tok-look"), anyway: None }).unwrap_err();
+        assert!(e.words.contains("did not accept the token") && e.words.ends_with("Push couldn't reach the remote to check what it has, so nothing was sent."), "{}", e.words);
+        assert!(e.travel.is_none(), "nothing listed");
+        assert!(at_other.lock().unwrap().is_empty(), "the look asked the hidden push address: {:?}", at_other.lock().unwrap());
+        assert!(at_shown.lock().unwrap().iter().any(|l| l.contains("Basic ")), "the shown address was offered the token: {:?}", at_shown.lock().unwrap());
     }
 
     /// Security review 5, finding 2: a server that sends the call on to another host before asking

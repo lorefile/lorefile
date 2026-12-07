@@ -265,6 +265,7 @@ fn b1_a_base_in_a_newer_format_is_refused_naming_it() {
     let _ = fs::remove_dir_all(&s);
 }
 
+#[cfg(feature = "rdf")]
 #[test]
 fn b1_a_turtle_graph_from_a_newer_lorefile_is_refused_and_nothing_is_written() {
     let s = scratch("b1-ttl");
@@ -434,11 +435,14 @@ fn n1_a_sql_that_reads_another_entitys_refused_field_answers_unknown_too() {
         assert!(err.contains("can't be read") && err.contains(said), "{}: {}", sql, j);
         let _ = fs::remove_dir_all(&dir);
     }
-    // the same query over a fee whose divisor Lorefile reads answers as before
-    let dir = scratch("n1-sql-ok");
-    cross_view(&dir, "100", "100", "select f.fee_id from Fee f where f.payment_id = {{payment.payment_id}} and f.cost > 1000");
-    let o = run(&dir, &["--json", "check", "refund", "payment=P1"]);
-    let j: Json = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(j["verdict"], "fail", "5000 is over 1000: {}", j);
-    let _ = fs::remove_dir_all(&dir);
+    // the same query over a fee whose divisor Lorefile reads answers as before (running a rule's
+    // `sql:` needs the `duckdb` feature, tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let dir = scratch("n1-sql-ok");
+        cross_view(&dir, "100", "100", "select f.fee_id from Fee f where f.payment_id = {{payment.payment_id}} and f.cost > 1000");
+        let o = run(&dir, &["--json", "check", "refund", "payment=P1"]);
+        let j: Json = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(j["verdict"], "fail", "5000 is over 1000: {}", j);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

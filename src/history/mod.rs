@@ -9,13 +9,15 @@
 //! "git did not answer in time", which is never taken for "no repository". Only the shell backend
 //! can give it: nothing else waits on a program.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub(crate) mod shell;
 #[cfg(feature = "git-builtin")]
 pub(crate) mod builtin;
 
-pub(crate) use shell::Shell;
+pub(crate) use shell::{Shell, Unanswered};
 
 /// How the shell backend asks git for a read, as each caller always has: a question with the time
 /// limit and the back-off (`Asked`), a plain command as a write step runs it (`Plain`), or a branch
@@ -205,6 +207,50 @@ pub(crate) trait History: Send + Sync {
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String>;
     /// Bring in `branch` from `url` (`origin`), fast-forward only, never over an ignored file.
     fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str, token: Option<&str>) -> Result<(), String>;
+
+    // Push's look at what it would send (#60, lane P): the questions `edit::private_in_push` asks,
+    // answered alike by both backends. Each local read stops at `until` (the git program is stopped
+    // there; the built-in, which runs no program, checks it before it starts).
+
+    /// The addresses a push to `url` (`origin`) sends to: the git program's `remote.origin.pushurl`s,
+    /// else `url`; the built-in's `url` only, as it pushes there and nowhere else (#54).
+    fn push_urls(&self, repo: &Path, url: &str) -> Vec<String>;
+    /// What a push refuses before it asks the remote anything, as 0.4.3 did: the git program's guard
+    /// and a far folder's settings, the built-in's address rules. In words.
+    fn push_ready(&self, repo: &Path, url: &str, token: Option<&str>) -> Result<(), String>;
+    /// Each ref `url` names and its id (`git ls-remote`), asked through the push's own transport (the
+    /// git program under its guard; the built-in with the token for that host only and its 90 s
+    /// limit). Empty for an empty repository. The error, in words, is that it could not be asked.
+    fn remote_refs(&self, repo: &Path, url: &str, host: &str, token: Option<&str>) -> Result<Vec<(String, String)>, String>;
+    /// `said`, about a remote Push could not ask, with what the git program's guard left out.
+    fn with_left_out(&self, _repo: &Path, said: String) -> String {
+        said
+    }
+    /// Which of `ids` this repository holds, each as the commit it names (a tag peeled to its commit).
+    fn commits_held(&self, repo: &Path, ids: &[String], until: Instant) -> Result<HashMap<String, String>, Unanswered>;
+    /// Every file in `rev`'s tree, from the top, with its blob id; links and submodules left out
+    /// (`ls-tree -r`).
+    fn tree_blobs(&self, repo: &Path, rev: &str, until: Instant) -> Result<Vec<(String, String)>, Unanswered>;
+    /// The commits `tip` has that none of `not` has (`rev-list tip ^not…`), newest first.
+    fn walk_minus(&self, repo: &Path, tip: &str, not: &[String], until: Instant) -> Result<Vec<String>, Unanswered>;
+    /// Each file these commits add or change under `scopes` (folders from the top; `.` is all), with
+    /// its new blob id, commit by commit as given: against the parent, the first commit against
+    /// nothing, a merge commit nothing (as `git log --raw` without `-m`); no renames, deletions left
+    /// out, links and submodules left out.
+    fn added_blobs(&self, repo: &Path, commits: &[String], scopes: &[String], until: Instant) -> Result<Vec<(String, String)>, Unanswered>;
+    /// The texts of these blobs, by id, as git holds them (no filter).
+    fn blob_texts(&self, repo: &Path, ids: &[String], until: Instant) -> Result<HashMap<String, String>, Unanswered>;
+    /// The newest commit `a` shares with any of `others` (`git merge-base a others…`).
+    fn merge_base_any(&self, repo: &Path, a: &str, others: &[String], until: Instant) -> Option<String>;
+}
+
+/// Whether `until` has passed: the built-in's one time check before a read of Push's look.
+#[cfg_attr(not(feature = "git-builtin"), allow(dead_code))]
+pub(crate) fn past(until: Instant) -> Result<(), Unanswered> {
+    if Instant::now() >= until {
+        return Err(Unanswered::TimedOut);
+    }
+    Ok(())
 }
 
 /// The backend this process uses (decision 3): with the `git-builtin` feature, the built-in for

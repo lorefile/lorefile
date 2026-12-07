@@ -612,10 +612,16 @@ pub fn owners_line(ont: &Ontology) -> Option<String> {
     Some(line)
 }
 
-/// The text of `people.yaml` for a file: the header comment, then the entries.
+/// The text of `people.yaml` for a file: the header comment, then the entries, in the house style.
 pub fn render(f: &PeopleFile) -> String {
+    render_over("", f)
+}
+
+/// `render` in the style of the `people.yaml` it replaces (`before`, "" when there is none): its
+/// indent and its lists, kept (#63).
+pub fn render_over(before: &str, f: &PeopleFile) -> String {
     let mut out = String::from("# people.yaml: who is who in this space. Written by Lorefile from the People screen.\n# Names only: no emails, no logins.\n");
-    let body = serde_yaml::to_string(f).unwrap_or_default();
+    let body = serde_yaml::to_value(f).ok().and_then(|v| crate::patch::write_yaml(before, &v).ok()).unwrap_or_else(|| serde_yaml::to_string(f).unwrap_or_default());
     out.push_str(&body);
     out
 }
@@ -806,7 +812,7 @@ fn rewrite_owner_mapping(text: &str, names: &[String], to: &str) -> Result<(Stri
             }
         }
     }
-    Ok((serde_yaml::to_string(&doc).map_err(|e| e.to_string())?, n))
+    Ok((crate::patch::write_yaml(text, &doc)?, n))
 }
 
 /// Plan a rename or merge: every owner field that says `from` or one of its spellings becomes

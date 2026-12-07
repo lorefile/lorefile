@@ -1405,6 +1405,121 @@ impl History for Shell {
         }
         Ok(())
     }
+
+    // Push's look (#60): lane P's own git questions, as it wrote them.
+
+    fn push_urls(&self, repo: &Path, url: &str) -> Vec<String> {
+        let urls = git(repo, &["remote", "get-url", "--push", "--all", "origin"]).unwrap_or_else(|_| url.to_string());
+        urls.lines().map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).collect()
+    }
+
+    fn push_ready(&self, repo: &Path, url: &str, _token: Option<&str>) -> Result<(), String> {
+        net_guard(repo)?;
+        for u in self.push_urls(repo, url) {
+            far_check(repo, &u)?;
+        }
+        Ok(())
+    }
+
+    fn remote_refs(&self, repo: &Path, url: &str, host: &str, _token: Option<&str>) -> Result<Vec<(String, String)>, String> {
+        let guard = net_guard(repo)?;
+        let mut args = vec!["ls-remote"];
+        if runs_here(url) {
+            args.push(FAR_UPLOAD_PACK);
+        }
+        args.push(url);
+        let said = git_net(repo, &guard, &args).map_err(|e| in_words(&e, host))?;
+        Ok(said.lines().filter_map(|line| line.split_once('\t').map(|(oid, name)| (oid.to_string(), name.trim().to_string()))).collect())
+    }
+
+    fn with_left_out(&self, repo: &Path, said: String) -> String {
+        match net_guard(repo) {
+            Ok(guard) => left_out_words(said, &guard),
+            Err(_) => said,
+        }
+    }
+
+    fn commits_held(&self, repo: &Path, ids: &[String], until: std::time::Instant) -> Result<std::collections::HashMap<String, String>, Unanswered> {
+        let mut held = std::collections::HashMap::new();
+        let input: String = ids.iter().map(|i| format!("{}^{{commit}}\n", i)).collect();
+        let answer = ask_until(repo, &["cat-file", "--batch-check"], Some(input.into_bytes()), until)?;
+        for (asked, line) in ids.iter().zip(String::from_utf8_lossy(&answer).lines()) {
+            let f: Vec<&str> = line.split(' ').collect();
+            if let [oid, "commit", _] = f[..] {
+                held.insert(asked.to_string(), oid.to_string());
+            }
+        }
+        Ok(held)
+    }
+
+    fn tree_blobs(&self, repo: &Path, rev: &str, until: std::time::Instant) -> Result<Vec<(String, String)>, Unanswered> {
+        Ok(crate::edit::parse_tree(&ask_until(repo, &["ls-tree", "-r", "-z", "--full-tree", rev], None, until)?))
+    }
+
+    fn walk_minus(&self, repo: &Path, tip: &str, not: &[String], until: std::time::Instant) -> Result<Vec<String>, Unanswered> {
+        // `^<commit>` on its own line: what every git reads from --stdin (a `--not` line needs 2.42)
+        let mut input = format!("{}\n", tip);
+        for t in not {
+            input.push('^');
+            input.push_str(t);
+            input.push('\n');
+        }
+        let out = ask_until(repo, &["rev-list", "--stdin"], Some(input.into_bytes()), until)?;
+        Ok(String::from_utf8_lossy(&out).lines().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect())
+    }
+
+    fn added_blobs(&self, repo: &Path, commits: &[String], scopes: &[String], until: std::time::Instant) -> Result<Vec<(String, String)>, Unanswered> {
+        // `--root`: the first commit's files too, whatever `log.showRoot` says
+        let mut args = vec!["log", "--no-walk=unsorted", "--stdin", "--root", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "--"];
+        args.extend(scopes.iter().map(String::as_str));
+        Ok(crate::edit::parse_raw(&ask_until(repo, &args, Some(commits.join("\n").into_bytes()), until)?))
+    }
+
+    fn blob_texts(&self, repo: &Path, ids: &[String], until: std::time::Instant) -> Result<std::collections::HashMap<String, String>, Unanswered> {
+        let mut texts = std::collections::HashMap::new();
+        if ids.is_empty() {
+            return Ok(texts);
+        }
+        let input: String = ids.iter().map(|i| format!("{}\n", i)).collect();
+        let out = ask_until(repo, &["cat-file", "--batch"], Some(input.into_bytes()), until)?;
+        let mut at = 0;
+        while at < out.len() {
+            let end = out[at..].iter().position(|b| *b == b'\n').map(|p| at + p).ok_or_else(|| Unanswered::Failed("git cat-file gave half an answer".into()))?;
+            let head = String::from_utf8_lossy(&out[at..end]).to_string();
+            at = end + 1;
+            let f: Vec<&str> = head.split(' ').collect();
+            let [oid, _, size] = f[..] else { return Err(Unanswered::Failed(format!("git could not read {}", head.trim()))) };
+            let size: usize = size.parse().map_err(|_| Unanswered::Failed(format!("git cat-file said {}", head)))?;
+            let body = out.get(at..at + size).ok_or_else(|| Unanswered::Failed("git cat-file gave half an answer".into()))?;
+            texts.insert(oid.to_string(), String::from_utf8_lossy(body).to_string());
+            at += size + 1;
+        }
+        Ok(texts)
+    }
+
+    fn merge_base_any(&self, repo: &Path, a: &str, others: &[String], until: std::time::Instant) -> Option<String> {
+        let mut args = vec!["merge-base", a];
+        args.extend(others.iter().map(String::as_str));
+        ask_until(repo, &args, None, until).ok().map(|o| String::from_utf8_lossy(&o).trim().to_string()).filter(|b| !b.is_empty())
+    }
+}
+
+/// A read-only git question for Push's look (#60): `quiet_cmd`, literal pathspecs, no replace
+/// objects, `input` on stdin, and stopped at `until`.
+fn ask_until(repo: &Path, args: &[&str], input: Option<Vec<u8>>, until: std::time::Instant) -> Result<Vec<u8>, Unanswered> {
+    let left = until.saturating_duration_since(std::time::Instant::now());
+    if left.is_zero() {
+        return Err(Unanswered::TimedOut);
+    }
+    let mut cmd = quiet_cmd(repo);
+    cmd.arg("--literal-pathspecs").args(args).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
+    let out = run_limited_in(cmd, left, input)?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(Unanswered::Failed(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err }))
+    }
 }
 
 /// Removes a file when dropped: the temporary index, the temporary texts.

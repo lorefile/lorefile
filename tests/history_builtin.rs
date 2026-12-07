@@ -246,3 +246,42 @@ fn a_space_inside_an_apps_repository_is_not_shared_from_the_library() {
     assert!(err.contains("lives inside the repository at"), "{}", err);
     assert!(git2::Repository::open_bare(&origin).unwrap().references().unwrap().next().is_none(), "nothing was pushed to the app's origin");
 }
+
+/// A private entity in a file Share pushes (#60's example).
+const THERAPIST: &str = "entities:\n  - entity: Therapist\n    description: Who Sam sees on Thursdays.\n    private: true\n    properties:\n      therapist_id: { type: string, key: true }\n";
+
+/// Every change in the folder as one commit, through libgit2 (no git program).
+fn commit_all(dir: &Path, message: &str) {
+    let r = git2::Repository::open(dir).unwrap();
+    let mut index = r.index().unwrap();
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+    index.write().unwrap();
+    let tree = r.find_tree(index.write_tree().unwrap()).unwrap();
+    let who = git2::Signature::now("Sam", "sam@example.invalid").unwrap();
+    let head = r.head().unwrap().peel_to_commit().unwrap();
+    r.commit(Some("HEAD"), &who, &who, message, &tree, &[&head]).unwrap();
+}
+
+/// #54 review item 3: the library's Push and `lorefile push` look first too (#60), whichever
+/// history pushes: a `private: true` definition in a file Share sends refuses the push, in words
+/// that name it, and nothing reaches the far copy.
+#[test]
+fn a_private_definition_stops_space_push_and_lorefile_push() {
+    let s = Scratch::new("private");
+    let dir = started(&s, "lore");
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::write(dir.join("types/people.yaml"), THERAPIST).unwrap();
+    commit_all(&dir, "Add Therapist");
+    let shared = s.0.join("shared.git");
+    git2::Repository::init_bare(&shared).unwrap();
+    let space = Space::load(&dir).unwrap();
+    space.set_share_address(&shared.to_string_lossy()).unwrap();
+    let err = space.push(&PushOptions::new()).unwrap_err().to_string();
+    assert!(err.starts_with("Push refused: 1 private definition") && err.contains("Therapist"), "{}", err);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["push", "--dir"]).arg(&dir).output().unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Push refused: 1 private definition") && said.contains("Therapist"), "{}", said);
+    let far = git2::Repository::open_bare(&shared).unwrap();
+    assert!(far.references().unwrap().next().is_none(), "nothing reached the far copy");
+}

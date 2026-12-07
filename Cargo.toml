@@ -115,6 +115,8 @@ syn = { version = "2", features = ["full", "visit"] }
 quote = "1"
 
 [features]
+# A test that needs `cli`, `rdf`, `duckdb` or `xlsx` says so, so the slim and library-only test sets
+# pass as the default one does (tests/README.md).
 default = ["cli", "duckdb", "rdf", "xlsx", "git-builtin"]
 # The program: the command line, the MCP and web servers, OAuth sign-in, example downloads. It turns
 # `serve` on. Leave it off (`default-features = false`) for the library alone; `cargo build

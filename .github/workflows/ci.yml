@@ -46,11 +46,11 @@ jobs:
       - name: the CSV-only build still compiles
         run: cargo build --locked --no-default-features --features cli
       # The library alone (`lorefile = { version = "0.4", default-features = false }`): it compiles
-      # and lints clean, none of the program's dependencies (nor DuckDB) is in its tree, every test
-      # compiles built that way (a test that runs the program says `#![cfg(feature = "cli")]`), and
-      # the library's own tests pass as a user builds it: its doc tests, what needs no program
-      # (private definitions held back, `plan`'s secrets, what `propose` refuses) and every pinned
-      # verdict through it. Its unit tests already ran above, with every feature.
+      # and lints clean, none of the program's dependencies (nor DuckDB) is in its tree, and every
+      # test passes built that way (#62): its unit and doc tests, what needs no program (private
+      # definitions held back, `plan`'s secrets, what `propose` refuses) and every pinned verdict
+      # through it. A test that runs the program says `#![cfg(feature = "cli")]` and one that needs
+      # DuckDB, RDF or sheets says so too (tests/README.md), so this set is green without them.
       - name: the library alone compiles, with none of the program's dependencies, and its tests pass
         run: |
           cargo build --lib --locked --no-default-features
@@ -60,9 +60,7 @@ jobs:
           if grep -E '^(clap|tiny_http|getrandom|flate2|tar|duckdb) ' "$RUNNER_TEMP/library-tree.txt"; then
             echo "::error::the library alone pulls in a dependency of the program"; exit 1
           fi
-          cargo test --locked --no-default-features --no-run
-          cargo test --locked --no-default-features --doc
-          cargo test --locked --no-default-features --test library_alone --test library_pins
+          cargo test --locked --no-default-features --no-fail-fast
           # the short-list build: no pack, then one pack, and its own tests
           cargo build --lib --locked --no-default-features --features choose-packs
           cargo clippy --lib --locked --no-default-features --features choose-packs -- -D warnings
@@ -70,8 +68,8 @@ jobs:
           # and with `serve`: Server::start refuses a space whose pack was left out, as Space::load does
           cargo test --locked --no-default-features --features choose-packs,pack-personal,serve --test library_lean
       # The library with `serve` (#38): `lorefile::Server` brings tiny_http and getrandom, and
-      # still none of the command line's dependencies nor DuckDB.
-      - name: the library with the serve feature compiles, with only its two dependencies, and its server tests pass
+      # still none of the command line's dependencies nor DuckDB; every test passes built that way.
+      - name: the library with the serve feature compiles, with only its two dependencies, and its tests pass
         run: |
           cargo build --lib --locked --no-default-features --features serve
           cargo clippy --lib --locked --no-default-features --features serve -- -D warnings
@@ -84,7 +82,7 @@ jobs:
           if grep -E '^(clap|flate2|tar|duckdb) ' "$RUNNER_TEMP/serve-tree.txt"; then
             echo "::error::the serve feature pulls in a dependency of the command line"; exit 1
           fi
-          cargo test --locked --no-default-features --features serve --test serve_inprocess
+          cargo test --locked --no-default-features --features serve --no-fail-fast
       - name: every shipped folder compiles clean
         run: |
           for d in examples/* packs/*; do
@@ -175,11 +173,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # the slim tests below include the pinned-verdict test, which reads the last release's pins
+      - name: fetch the release tags
+        run: git fetch --quiet --force --depth=1 origin 'refs/tags/v*:refs/tags/v*'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The slim build is enough to exercise the launcher and skips compiling DuckDB. `--features
       # cli`: with no feature at all only the library is built (0.4.1).
       - run: cargo build --locked --no-default-features --features cli
+      # The small CSV-only program's tests (#62): a test that needs DuckDB, RDF or sheets says so
+      # (tests/README.md), so this set is green without them. It compiles no DuckDB either.
+      - name: the CSV-only program's tests pass
+        run: cargo test --locked --no-default-features --features cli --no-fail-fast
       - uses: actions/setup-node@v4
         with:
           node-version: 18 # the oldest Node the launcher supports
@@ -223,3 +228,9 @@ jobs:
           test ! -e "$RUNNER_TEMP/bin2/lorefile"
       - name: shellcheck the install script
         run: shellcheck scripts/install.sh
+      # The slim release's tests (`--features rdf`: RDF, no DuckDB) compile; last, since it rebuilds
+      # the binary the launcher steps above ran. Running them took 14m29s on #79's first run (over
+      # the 3 minutes #62 allowed), so they only compile here; run them locally with
+      # `cargo test --locked --no-default-features --features rdf --no-fail-fast` (tests/README.md).
+      - name: the slim release's tests compile
+        run: cargo test --locked --no-default-features --features rdf --no-run

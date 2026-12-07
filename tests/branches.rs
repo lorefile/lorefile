@@ -414,9 +414,11 @@ fn a_page_write_with_no_name_is_refused_and_a_script_write_still_works() {
     let (status, r, _) = http(port, "POST", "/api/patch", &[("X-Lorefile", "page")], Some(&json!({ "op": "set_type_description", "type": "Customer", "text": "x", "by": "agent smith" })));
     assert_eq!(status, 400, "a name that can't stand in history is no name: {}", r);
     assert!(!git(&dir, &["branch", "--list"]).contains("drafts/"));
-    // a read sent as POST needs no name
-    let (status, _, _) = http(port, "POST", "/api/query", &[("X-Lorefile", "page")], Some(&json!({ "sql": "select 1" })));
-    assert_eq!(status, 200);
+    // a read sent as POST needs no name (`/api/query` needs the `duckdb` feature, tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let (status, _, _) = http(port, "POST", "/api/query", &[("X-Lorefile", "page")], Some(&json!({ "sql": "select 1" })));
+        assert_eq!(status, 200);
+    }
     // a script (the `write` header) keeps today's behaviour: straight to main, as "person via page"
     let (status, r, _) = http(port, "POST", "/api/patch", &[("X-Lorefile", "write")], Some(&body));
     assert_eq!(status, 200, "{}", r);

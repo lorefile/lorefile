@@ -672,6 +672,26 @@ fn mcp_as_binds_the_caller_and_ignores_the_agents_own() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// #68: a caller bound with `--as` is in the proposal's author, as a tail after the client's
+/// name, in its `caller` field and in the activity line; without `--as` nothing changes.
+#[test]
+fn mcp_as_names_the_bound_caller_in_the_proposal_and_the_activity() {
+    let init = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "test-client", "version": "1" }, "capabilities": {} } });
+    let term = serde_json::json!({ "op": "add_term", "term": "patron", "means": "Customer", "reason": "The shop floor says patron." });
+    for (extra, via, caller) in [(vec!["--no-examples", "--as", "Assistant"], "agent via MCP (test-client) as Assistant", Some("Assistant")), (vec!["--no-examples"], "agent via MCP (test-client)", None)] {
+        let dir = scratch_copy("ecommerce");
+        let r = run(&dir, &extra, &[init.clone(), call(2, "propose_patch", term.clone())]);
+        assert_ne!(r[1]["result"]["isError"], true, "{}", r[1]);
+        let p: serde_json::Value = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().map(|e| serde_json::from_str(&fs::read_to_string(e.unwrap().path()).unwrap()).unwrap()).next().expect("one proposal");
+        assert_eq!(p["via"], via, "{:?}", extra);
+        assert_eq!(p["caller"].as_str(), caller, "{}", p);
+        let activity = fs::read_to_string(dir.join(".lorefile/activity.jsonl")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(activity.lines().last().unwrap()).unwrap();
+        assert_eq!(line["who"], via, "{}", activity);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn mcp_without_as_takes_the_caller_as_said() {
     let dir = callers_space();
@@ -724,6 +744,36 @@ fn tools_core_sends_five_short_tools() {
     assert_eq!(figures[0], figures[1], "one figure: {:?}", figures);
     let measured = (list.chars().count() + text.chars().count()) / 4;
     assert!(figures[0].abs_diff(measured) <= 50, "the CHANGELOG says about {} tokens; core measures {}", figures[0], measured);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// #57: `--tools core` alone, without `--no-examples`, leaves the built-in examples out of `space`
+/// and out of the connect text; `--examples` puts them back; `stable` still lists them; and a core
+/// call that names an example by hand is answered.
+#[test]
+fn tools_core_leaves_the_examples_out_without_no_examples() {
+    let dir = scratch_copy("ecommerce");
+    let (text, tools) = offered(&dir, &["--tools", "core"]);
+    assert_eq!(names_of(&tools), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+    assert!(tools.iter().all(|t| t["inputSchema"]["properties"].get("space").is_none()), "one space of your own: no `space`: {:?}", tools);
+    assert!(text.ends_with("If a definition is marked proposed or UNVERIFIED, say so before you rely on it.") && text.contains("Tools default to it.") && !text.contains("shipped") && !text.contains('@'), "{}", text);
+    let list = serde_json::to_string(&serde_json::json!({ "tools": tools })).unwrap();
+    assert!(list.len() <= 3000, "tools/list is {} characters", list.len());
+    // --examples: today's enum and sentence
+    let (text, tools) = offered(&dir, &["--tools", "core", "--examples"]);
+    let ids = tools[0]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap();
+    assert!(ids.len() > 5 && ids.iter().any(|i| i == "@supply-chain"), "{:?}", ids);
+    assert!(text.contains("shipped examples. Tools default to it; pass `space` to look at a shipped example (ids start with @)."), "{}", text);
+    assert!(serde_json::to_string(&serde_json::json!({ "tools": tools })).unwrap().len() > list.len() + 1000);
+    // stable keeps the examples, and the `spaces` tool
+    let (text, tools) = offered(&dir, &["--tools", "stable"]);
+    assert_eq!(tools[0]["name"], "spaces");
+    assert!(tools[1]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap().iter().any(|i| i == "@supply-chain"));
+    assert!(text.contains("shipped example"), "{}", text);
+    // hidden, not refused: a core call naming an example by hand is answered
+    let r = run(&dir, &["--tools", "core"], &[serde_json::from_str(INIT).unwrap(), call(2, "summary", serde_json::json!({ "space": "@supply-chain", "max_words": 60 }))]);
+    assert_ne!(r[1]["result"]["isError"], true, "{}", r[1]);
+    assert!(r[1]["result"]["content"][0]["text"].as_str().unwrap().to_lowercase().contains("supplier"), "{}", r[1]);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -893,7 +943,8 @@ fn without_tools_nothing_changes() {
 #[test]
 fn core_on_two_spaces_takes_space_and_sends_no_spaces_tool() {
     let dir = scratch_copy("ecommerce");
-    let (_, tools) = offered(&dir, &["--tools", "core"]);
+    // your space and the built-in examples: core offers the examples only with --examples (#57)
+    let (_, tools) = offered(&dir, &["--tools", "core", "--examples"]);
     assert_eq!(names_of(&tools), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
     for t in &tools {
         let space = &t["inputSchema"]["properties"]["space"];

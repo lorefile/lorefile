@@ -225,18 +225,18 @@ fn an_areas_owner_and_reviewer_come_in_from_the_sheets_need_format_3_and_travel_
     let by = fs::read_to_string(back.join("ontology.yaml")).unwrap();
     assert!(by.contains("format: 5") && by.contains("reviewer: Screening lead") && by.contains("owner: Baggage operations manager"), "{}", by);
 
-    // RDF: literals on the area's concept scheme (a sub-area's inside its definition), and back
-    let ttl = s.join("space.ttl");
-    let (ok, _, err) = lorefile(&["export", "--rdf", "--no-examples", "--dir", dir.to_str().unwrap(), "--out", ttl.to_str().unwrap()]);
-    if !ok && err.contains("rdf") && err.contains("feature") {
-        return; // a build without the W3C bridge
+    // RDF: literals on the area's concept scheme (a sub-area's inside its definition), and back;
+    // the W3C bridge needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        let ttl = s.join("space.ttl");
+        let (ok, _, err) = lorefile(&["export", "--rdf", "--no-examples", "--dir", dir.to_str().unwrap(), "--out", ttl.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        let back = s.join("from-rdf");
+        let (ok, out, err) = lorefile(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", back.to_str().unwrap()]);
+        assert!(ok, "{}{}", out, err);
+        let b2 = cli(&back, &["describe", "Baggage / Screening"]);
+        assert_eq!((b2["owner"].as_str(), b2["reviewer"].as_str()), (Some("Baggage operations manager"), Some("Screening lead")), "{}", b2);
     }
-    assert!(ok, "{}", err);
-    let back = s.join("from-rdf");
-    let (ok, out, err) = lorefile(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", back.to_str().unwrap()]);
-    assert!(ok, "{}{}", out, err);
-    let b2 = cli(&back, &["describe", "Baggage / Screening"]);
-    assert_eq!((b2["owner"].as_str(), b2["reviewer"].as_str()), (Some("Baggage operations manager"), Some("Screening lead")), "{}", b2);
 }
 
 #[test]
