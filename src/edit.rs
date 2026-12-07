@@ -6455,7 +6455,8 @@ mod tests {
             for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
                 assert!(e.contains("could not sign in"), "{}", e);
             }
-            assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("ran get").count(), 2, "the person's own helper is asked ({})", key);
+            // once for Pull, twice for Push: it asks the remote what it has before it sends (#60)
+            assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("ran get").count(), 3, "the person's own helper is asked ({})", key);
             assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git asks the folder's helper ({})", key);
             sh(&net.dir, &["config", "--unset", &key]);
         }
@@ -6483,7 +6484,8 @@ mod tests {
         net.own("core.askPass", &own);
         let (_, _, ran) = net.pull_push();
         assert_eq!(ran, "", "Push or Pull ran the folder's askpass");
-        assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("Username").count(), 2, "the person's own askpass, once for each");
+        // once for Pull, twice for Push: it asks the remote what it has before it sends (#60)
+        assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("Username").count(), 3, "the person's own askpass, each time git asks");
     }
 
     /// A sent folder can say it is a partial clone (`extensions.partialClone`, a promisor remote)
@@ -6958,7 +6960,7 @@ mod tests {
         let o = Origin::new("p60-remote");
         o.write("types/people.yaml", THERAPIST);
         o.commit("Add Therapist");
-        assert!(git_push(&o.dir, Some("Sam via page")).is_ok());
+        git_push(&o.dir, Some("Sam via page")).map_err(|e| e.words).unwrap();
         std::fs::create_dir_all(o.dir.join("private/types")).unwrap();
         std::fs::rename(o.dir.join("types/people.yaml"), o.dir.join("private/types/people.yaml")).unwrap();
         o.commit("Move Therapist to private/");
@@ -6984,7 +6986,7 @@ mod tests {
         refused("the remote made again");
         assert_eq!(o.remote_paths(), "");
         // 3. a push address beside the fetch address: the push goes there, so that one is asked
-        assert!(git_push(&o.dir, Some("Sam via page")).is_ok());
+        git_push(&o.dir, Some("Sam via page")).map_err(|e| e.words).unwrap();
         sh(&o.bin, &["init", "-q", "--bare", "-b", "main", "h2.git"]);
         let h2 = o.bin.join("h2.git");
         sh(&o.dir, &["config", "remote.origin.pushurl", &h2.to_string_lossy()]);
