@@ -902,7 +902,10 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         (_, 1) => format!("Created {}", rels[0]),
         (_, n) => format!("Changed {} files: {}", n, rels.join(", ")),
     };
-    let mut commit_files: Vec<(String, Option<String>)> = rels.iter().cloned().zip(files.iter().map(|(_, t)| t.clone())).collect();
+    // a file under the space's private/ folder has no history: written to the folder, never into
+    // the draft branch, which Publish merges into main (the 0.4.4 review's item 6), as a save on
+    // main and Move to private/ keep it out
+    let (kept_here, mut commit_files): (Vec<(String, Option<String>)>, Vec<(String, Option<String>)>) = rels.iter().cloned().zip(files.iter().map(|(_, t)| t.clone())).partition(|(rel, _)| crate::private::under_private(rel));
     if let Some((text, _, _, private)) = &stamp {
         commit_files.push((trust::FILE.to_string(), Some(text.clone())));
         // the grades of private definitions have no history: written beside the draft, never in it
@@ -917,6 +920,26 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         Ok(r) => r,
         Err(e) => return Outcome::refuse(&rels[0], e),
     };
+    for (rel, text) in &kept_here {
+        let full = match resolve_in_root(root, rel) {
+            Ok(f) => f,
+            Err(e) => return Outcome::refuse(rel, e),
+        };
+        let wrote = match text {
+            Some(t) => write_atomic(&full, t),
+            None => std::fs::remove_file(&full).map_err(|e| e.to_string()),
+        };
+        if let Err(e) = wrote {
+            return Outcome::refuse(rel, format!("could not write {}: {}", rel, e));
+        }
+    }
+    if commit_files.is_empty() {
+        // only files under private/: nothing goes on the draft
+        out.written = true;
+        out.draft = draft.map(|_| crate::branch::Repo::short(&refname));
+        out.state = Some(Kept(Box::new((after_ont, after))));
+        return out;
+    }
     let lock = repo_lock(&repo.top);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let parent = match draft {
@@ -2590,14 +2613,16 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     };
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    // Accept of a proposal branch, Publish of a draft: a merge commit, made without switching the folder
+    let private_dir = canon(root).join(crate::private::FOLDER.trim_end_matches('/'));
+    // Accept of a proposal branch, Publish of a draft: a merge commit, made without switching the
+    // folder, of the files outside private/ (a draft saved before 0.4.4 could hold one)
     if let Some((branch, tip)) = note.merge {
-        return crate::branch::merge_into_head(&repo, files, message, note, branch, tip);
+        let shared: Vec<PathBuf> = files.iter().filter(|f| !canon_or(f).starts_with(&private_dir)).cloned().collect();
+        return crate::branch::merge_into_head(&repo, &shared, message, note, branch, tip);
     }
     // a file under the space's private/ folder has no history: it never leaves this computer
     // (format 5 spec, B2), and its folder is kept out of the history before anything is added
     ignore_private(root, false);
-    let private_dir = canon(root).join(crate::private::FOLDER.trim_end_matches('/'));
     let paths: Vec<String> = files.iter().filter(|f| !canon_or(f).starts_with(&private_dir)).map(|f| f.to_string_lossy().to_string()).collect();
     if paths.is_empty() {
         return Ok(None);
@@ -2692,6 +2717,19 @@ pub const PRIVATE_IGNORE: &str = "# Files under private/ never leave this comput
 /// history's `.gitignore`, and added to an older one's before any commit of a space that has the
 /// folder, so a push never carries its files. A `.gitignore` that names `private/` either way, or
 /// can't be read as text, is left alone.
+/// Whether a `.gitignore`'s text names the `private/` folder (either way: a `!` line counts too).
+fn names_private(text: &str) -> bool {
+    text.lines().map(str::trim).any(|l| {
+        let l = l.trim_start_matches('!').trim_start_matches('/');
+        matches!(l, "private" | "private/" | "private/*" | "private/**")
+    })
+}
+
+/// Whether the `.gitignore` in `dir` keeps `private/` out (a line naming it that is not a `!`).
+fn ignores_private(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(".gitignore")).is_ok_and(|t| t.lines().map(str::trim).any(|l| !l.starts_with('!') && matches!(l.trim_start_matches('/'), "private" | "private/" | "private/*" | "private/**")))
+}
+
 fn ignore_private(dir: &Path, always: bool) {
     let gi = dir.join(".gitignore");
     let cur = match std::fs::read(&gi) {
@@ -2702,10 +2740,7 @@ fn ignore_private(dir: &Path, always: bool) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return,
     };
-    let named = cur.lines().map(str::trim).any(|l| {
-        let l = l.trim_start_matches('!').trim_start_matches('/');
-        matches!(l, "private" | "private/" | "private/*" | "private/**")
-    });
+    let named = names_private(&cur);
     if named || (!always && !dir.join("private").is_dir()) {
         return;
     }
@@ -3892,6 +3927,9 @@ pub struct CarriedFile {
     pub earlier: bool,
     /// The remote has it, in an older version: this push sends the new one.
     pub changed: bool,
+    /// Its space's `.gitignore` already keeps `private/` out: a commit took the file in anyway (a
+    /// page edit before 0.4.4 did), so the fix is not that line.
+    pub ignored: bool,
 }
 
 /// What a Push would carry that is meant to stay on this computer (#60): what `private_in_push`
@@ -3982,6 +4020,7 @@ impl Travel {
         let here = |earlier: bool| self.files.iter().filter(|f| f.here && f.earlier == earlier).map(|f| f.file.clone()).collect::<Vec<_>>();
         let elsewhere: Vec<Json> = self.files.iter().filter(|f| !f.here).map(|f| json!({ "space": f.space, "file": f.file, "earlier": f.earlier })).collect();
         let changed: Vec<String> = self.files.iter().filter(|f| f.here && f.changed).map(|f| f.file.clone()).collect();
+        let ignored = self.files.iter().any(|f| f.here && f.ignored);
         let unreadable: Vec<Json> = self
             .unreadable
             .iter()
@@ -3996,7 +4035,7 @@ impl Travel {
                 j
             })
             .collect();
-        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "elsewhere": elsewhere }, "unreadable": unreadable })
+        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "ignored": ignored, "elsewhere": elsewhere }, "unreadable": unreadable })
     }
 }
 
@@ -4025,6 +4064,9 @@ fn keyed_line(k: &Keyed) -> String {
 fn file_line(f: &CarriedFile) -> String {
     let at = elsewhere_words(&f.space, f.here);
     let folder = if f.here { "this space's folder".to_string() } else if f.space.is_empty() { "the repository's top folder".to_string() } else { format!("the folder {}", f.space) };
+    if f.ignored && !f.earlier {
+        return format!("{}git tracks {} even though .gitignore lists /private/: a commit took it in anyway (a page edit before 0.4.4 did). In {}, run `git rm -r --cached private` and commit; the commit that took it in still travels until it is rewritten (git rebase), or push anyway.", at, f.file, folder);
+    }
     if f.earlier {
         format!("{}A commit this push sends adds {}, so the remote would get it even though git no longer tracks it: take it out of those commits with git in a terminal, or push anyway.", at, f.file)
     } else if f.changed {
@@ -4412,7 +4454,7 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
         let failed = |ont: &Ontology, key: &str| ont.failed_files.iter().any(|(f, _)| f.replace('\\', "/") == key);
         for (p, oid) in &yaml[i] {
             if crate::private::pushed(p) && failed(&head, p) && says_private(&text_of(oid)?) && !left(&full(space, p), oid) {
-                out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: p.clone(), earlier: false, changed: older_there(&full(space, p), oid) });
+                out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: p.clone(), earlier: false, changed: older_there(&full(space, p), oid), ignored: false });
             }
         }
         for (item, e) in crate::private::keyed_pushed(&head_set) {
@@ -4449,7 +4491,7 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
             let was = compile_over(&dir, &then)?;
             for (inner, _) in &round {
                 if failed(&was, inner) && !out.unreadable.iter().any(|u| u.space == *space && u.file == **inner) {
-                    out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: (*inner).clone(), earlier: true, changed: false });
+                    out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: (*inner).clone(), earlier: true, changed: false, ignored: false });
                 }
             }
             for (item, e) in crate::private::keyed_pushed(&crate::private::PrivateSet::of(&was)) {
@@ -4464,14 +4506,15 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
                 out.keyed.push(Keyed { space: space.clone(), here: is_here, words: item.words(), kind: item.kind.word(), name: item.name.clone(), file, earlier: true, changed: false });
             }
         }
+        let ignored = ignores_private(&dir);
         for (f, oid) in &tracked[i] {
             if !left(&full(space, f), oid) {
-                out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: false, changed: older_there(&full(space, f), oid) });
+                out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: false, changed: older_there(&full(space, f), oid), ignored });
             }
         }
         for (f, oids) in &earlier_files[i] {
             if oids.iter().any(|o| !left(&full(space, f), o)) {
-                out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: true, changed: false });
+                out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: true, changed: false, ignored });
             }
         }
     }
@@ -6862,7 +6905,7 @@ mod tests {
         assert_eq!(private_in_push(&o.dir).unwrap(), t);
         let j = t.json();
         assert_eq!(j["travel"], json!([{ "words": "Therapist", "kind": "entity", "name": "Therapist", "file": "types/people.yaml" }]));
-        assert_eq!(j["carried"], json!({ "tracked": [], "untracked": [], "earlier": [], "changed": [], "elsewhere": [] }));
+        assert_eq!(j["carried"], json!({ "tracked": [], "untracked": [], "earlier": [], "changed": [], "ignored": false, "elsewhere": [] }));
         // validate's W161 for the same folder, unchanged
         let w = validate::validate(&load(&o.dir));
         assert!(w.diags.iter().any(|d| d.code == "W161" && d.message == "Therapist is private and types/people.yaml is pushed to the remote. Anyone who can read the repository can read it."), "{:?}", w.diags);
@@ -6932,7 +6975,7 @@ mod tests {
         let e = git_push(&o.dir, None).unwrap_err();
         let t = e.travel.clone().unwrap();
         assert!(t.keyed.is_empty(), "{:?}", t.keyed);
-        assert_eq!(t.unreadable, vec![CarriedFile { space: String::new(), here: true, file: "types/people.yaml".into(), earlier: false, changed: false }]);
+        assert_eq!(t.unreadable, vec![CarriedFile { space: String::new(), here: true, file: "types/people.yaml".into(), earlier: false, changed: false, ignored: false }]);
         assert!(e.words.starts_with("Push refused: 1 file that could not be read would leave this computer."), "{}", e.words);
         assert!(e.words.contains("types/people.yaml could not be read, and it may hold a `private: true` definition"), "{}", e.words);
         assert_eq!(t.json()["unreadable"], json!([{ "file": "types/people.yaml" }]));
@@ -7000,10 +7043,14 @@ mod tests {
         let e = git_push(&o.dir, None).unwrap_err();
         let t = e.travel.clone().unwrap();
         assert!(t.keyed.is_empty(), "{:?}", t.keyed);
-        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false, changed: false }]);
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false, changed: false, ignored: true }]);
         assert!(e.words.starts_with("Push refused: 1 file under private/ would leave this computer."), "{}", e.words);
-        assert!(e.words.contains("git tracks private/notes.yaml, so a push carries it: in this space's folder, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit."), "{}", e.words);
+        // the history's .gitignore lists /private/ already (a new history writes it), so the fix is
+        // not that line (the 0.4.4 review's item 6)
+        assert!(e.words.contains("git tracks private/notes.yaml even though .gitignore lists /private/: a commit took it in anyway"), "{}", e.words);
+        assert!(!e.words.contains("add the line /private/"), "{}", e.words);
         assert_eq!(t.json()["carried"]["tracked"], json!(["private/notes.yaml"]));
+        assert_eq!(t.json()["carried"]["ignored"], true);
         assert_eq!(o.remote_paths(), "");
         // pushed anyway, the remote holds it unchanged: not listed again; a new version is
         assert!(git_push(&o.dir, Some("Sam via page")).is_ok());
@@ -7012,8 +7059,8 @@ mod tests {
         sh(&o.dir, &["add", "-f", "private/notes.yaml"]);
         o.commit("More notes");
         let t = private_in_push(&o.dir).unwrap();
-        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false, changed: true }]);
-        assert!(t.words().contains("git tracks private/notes.yaml, and it has changed since the remote last got it"), "{}", t.words());
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false, changed: true, ignored: true }]);
+        assert_eq!(t.json()["carried"]["changed"], json!(["private/notes.yaml"]));
         // W161's fix, then Push goes: the commit that stops tracking it sends nothing of it
         sh(&o.dir, &["rm", "-r", "-q", "--cached", "private"]);
         sh(&o.dir, &["commit", "-q", "-m", "Stop tracking private/"]);
@@ -7038,7 +7085,7 @@ mod tests {
         o.commit("Remove x");
         let e = git_push(&o.dir, None).unwrap_err();
         let t = e.travel.clone().unwrap();
-        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/x.yaml".into(), earlier: true, changed: false }]);
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/x.yaml".into(), earlier: true, changed: false, ignored: true }]);
         assert_eq!(t.json()["carried"]["earlier"], json!(["private/x.yaml"]));
         assert!(!o.remote_paths().contains("private/"), "{}", o.remote_paths());
     }
@@ -7239,7 +7286,7 @@ mod tests {
             assert!(!says_private(no), "{:?}", no);
         }
         assert!(loader_reads("types/p.yaml") && loader_reads("a.yml") && !loader_reads("data/x.yaml") && !loader_reads(".lorefile/x.yaml") && !loader_reads("types/notes.md"));
-        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false, changed: false }).collect(), unreadable: vec![] };
+        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false, changed: false, ignored: false }).collect(), unreadable: vec![] };
         let w = t.words();
         assert!(w.starts_with("Push refused: 14 files under private/ would leave this computer.") && w.contains("…and 2 more (Settings › Share lists them all)."), "{}", w);
         assert_eq!(t.counts(), "0 private definitions and 14 files under private/");

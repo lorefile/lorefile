@@ -356,7 +356,7 @@ fn push_refuses_a_private_definition_and_push_anyway_records_who() {
     assert!(e.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent."), "{}", e);
     assert!(e.contains("Therapist is private and types/people.yaml is pushed to the remote: move the file to private/, or set `private` off."), "{}", e);
     assert_eq!(r["private"]["travel"], serde_json::json!([{ "words": "Therapist", "kind": "entity", "name": "Therapist", "file": "types/people.yaml" }]));
-    assert_eq!(r["private"]["carried"], serde_json::json!({ "tracked": [], "untracked": [], "earlier": [], "changed": [], "elsewhere": [] }));
+    assert_eq!(r["private"]["carried"], serde_json::json!({ "tracked": [], "untracked": [], "earlier": [], "changed": [], "ignored": false, "elsewhere": [] }));
     assert_eq!(sent(), "", "nothing reached the remote");
 
     // Push anyway asks who decided: no name, or an agent's, sends nothing
@@ -398,6 +398,50 @@ fn push_refuses_a_private_definition_and_push_anyway_records_who() {
     assert_eq!(status, 200, "{}", r);
     let tip = git(&srv.dir, &["--git-dir", shared.to_str().unwrap(), "ls-tree", "-r", "--name-only", "main"]);
     assert!(!tip.contains("people.yaml"), "{}", tip);
+}
+
+/// The 0.4.4 review's item 6 (security 3): a person's edit from the page to a file under private/,
+/// in a space whose history is its own, went into their draft branch and, on Publish, into main.
+/// Now the file is written to the folder only: the draft and main never hold it, and Push is not
+/// refused for it.
+#[test]
+fn a_page_edit_under_private_never_enters_a_draft_or_main() {
+    if !has_git() { return; }
+    let srv = start_spaces(7464, &[]);
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    let w = [JSON, PAGE, ("Origin", origin.as_str())];
+    let wp = [JSON, ("X-Lorefile", "page"), ("Origin", origin.as_str())];
+    let post = |path: &str, body: serde_json::Value| { let (s, _, b) = http(srv.port, "POST", path, &w, &body.to_string()); (s, j(&b)) };
+    let page = |path: &str, body: serde_json::Value| { let (s, _, b) = http(srv.port, "POST", path, &wp, &body.to_string()); (s, j(&b)) };
+    let (status, created) = post("/api/spaces", serde_json::json!({ "name": "Eve", "from": "starter" }));
+    assert_eq!(status, 200, "{}", created);
+    let space = srv.dir.join("eve");
+    // one shared edit first, so Sam has a draft, then the private file
+    let (status, r) = page("/s/eve/api/patch", serde_json::json!({ "op": "set_type_description", "type": "Customer", "text": "Someone who buys from us.", "by": "Sam Lee" }));
+    assert_eq!((status, r["written"].as_bool()), (200, Some(true)), "{}", r);
+    assert!(r["draft"].is_object(), "a person's page edit goes to their draft: {}", r);
+    let text = "entities:\n  - entity: Therapist\n    description: Who Sam sees on Thursdays.\n    properties:\n      therapist_id: { type: string, key: true }\n";
+    let (status, r) = page("/s/eve/api/edit", serde_json::json!({ "file": "private/types/people.yaml", "content": text, "by": "Sam Lee" }));
+    assert_eq!((status, r["written"].as_bool()), (200, Some(true)), "{}", r);
+    assert_eq!(fs::read_to_string(space.join("private/types/people.yaml")).unwrap(), text, "written to the folder");
+    let in_draft = git(&space, &["ls-tree", "-r", "--name-only", "drafts/sam-lee"]);
+    assert!(in_draft.contains("types/customer.yaml"), "the draft branch is there: {}", in_draft);
+    assert!(!in_draft.contains("private/"), "the draft never holds a file under private/: {}", in_draft);
+    // Publish: main gets the shared edit, never the private file
+    let (status, r) = page("/s/eve/api/draft/publish", serde_json::json!({ "by": "Sam Lee" }));
+    assert_eq!(status, 200, "{}", r);
+    assert!(!git(&space, &["ls-tree", "-r", "--name-only", "main"]).contains("private/"), "main holds no file under private/");
+    assert!(!git(&space, &["log", "--all", "--name-only", "--format="]).contains("private/"), "no commit anywhere holds one");
+    assert!(fs::read_to_string(space.join("types/customer.yaml")).unwrap().contains("Someone who buys from us."), "the shared edit is published");
+    let (_, act) = http(srv.port, "GET", "/s/eve/api/activity", &[], "");
+    assert!(!act.contains("private/types/people.yaml"), "the activity log names no private file: {}", act);
+    // and Push has nothing private to refuse
+    let shared = srv.dir.join("eve.git");
+    git(&srv.dir, &["init", "-q", "--bare", "-b", "main", shared.to_str().unwrap()]);
+    let (status, r) = post("/s/eve/api/git/remote", serde_json::json!({ "url": shared.to_str().unwrap() }));
+    assert_eq!(status, 200, "{}", r);
+    let (status, r) = post("/s/eve/api/git/push", serde_json::json!({}));
+    assert_eq!(status, 200, "{}", r);
 }
 
 #[test]

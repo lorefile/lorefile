@@ -1182,7 +1182,13 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
     }
     if out.written {
         let what = if summary.is_empty() { format!("{} {}", if *method == Method::Delete { "deleted" } else { "edited" }, out.file) } else { summary.clone() };
-        proposals::log(&view.dir, by, &format!("{} (in their draft, not published yet)", what), &out.file);
+        // a file under private/ is written to the folder, never to the draft (the 0.4.4 review's
+        // item 6), and the activity log, which more than the owner read, names no private file
+        if out.files.is_empty() && crate::private::under_private(&out.file) {
+            proposals::log(&view.dir, by, &format!("{} a file under private/ (on this computer only)", if *method == Method::Delete { "deleted" } else { "edited" }), "");
+        } else {
+            proposals::log(&view.dir, by, &format!("{} (in their draft, not published yet)", what), &out.file);
+        }
         forget_drafts(ctx, space_id);
         match crate::branch::draft(repo, &id) {
             Ok(Some(d)) => {
