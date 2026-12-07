@@ -142,6 +142,25 @@ fn private_parts(set: &crate::private::PrivateSet, owner: &crate::private::Item)
     set.iter().filter(|(i, e)| *i != owner && belongs(set, e.on.as_ref(), owner)).count()
 }
 
+/// The links an entity writes in its own text (`relationships:`) that are private, or that hold a
+/// private field: a link has no owner in `PrivateSet`, so `private_parts` doesn't count it (the
+/// 0.4.4 re-check, 1).
+fn private_links(set: &crate::private::PrivateSet, kind: &str, name: &str, item: &Mapping) -> usize {
+    use crate::private::Kind;
+    if kind != "entity" {
+        return 0;
+    }
+    let Some(links) = item.get(Yaml::String("relationships".into())).and_then(|r| r.as_mapping()) else { return 0 };
+    links
+        .iter()
+        .filter_map(|(k, v)| k.as_str().map(|k| (k, v)))
+        .filter(|(k, v)| {
+            let link = format!("{}.{}", name, k);
+            set.is_private(Kind::Link, &link) || v.get("properties").and_then(|p| p.as_mapping()).map(|ps| ps.keys().filter_map(|f| f.as_str()).any(|f| set.is_private(Kind::Field, &format!("{}.{}", link, f)))).unwrap_or(false)
+        })
+        .count()
+}
+
 /// The areas a definition sits in, in the target as it would be: an entity's own; a word's entity's;
 /// a guardrail's entity's (or its action's); a metric's, an action's or a function's entities'.
 fn areas_of(ont: &Ontology, kind: &str, name: &str) -> Vec<String> {
@@ -238,7 +257,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
         if private || fact_private {
             return Err(format!("{} {} is private in {}: promote it with `include_private` (`--include-private` on the command line), and it lands private in {}", if fact_private { format!("the decided fact {} of {}", decision.unwrap_or(""), the(kind)) } else { the(kind).to_string() }, name, from_id, to.id));
         }
-        let parts = if decision.is_some() { 0 } else { private_parts(&set, &owner) };
+        let parts = if decision.is_some() { 0 } else { private_parts(&set, &owner) + private_links(&set, kind, &name, &item) };
         if parts > 0 {
             return Err(format!("{} {} in {} holds {} private part{} (a field, a link or a decided fact kept private): promote it with `include_private` (`--include-private` on the command line), and each lands private in {}", the(kind), name, from_id, parts, if parts == 1 { "" } else { "s" }, to.id));
         }

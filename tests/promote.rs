@@ -276,3 +276,52 @@ fn a_copy_without_its_area_still_names_the_reviewer_it_replaces() {
     let j: Json = serde_json::from_str(&said).unwrap();
     assert_eq!(j["suggested_reviewers"], json!(["Sales lead"]), "{}", j);
 }
+
+/// The 0.4.4 re-check, 1: a private link written inside a shown entity moves only with
+/// include_private, on the command line, over stdio MCP and over HTTP `/mcp` with a named token
+/// made without `--private`.
+#[test]
+fn a_private_link_moves_only_with_include_private_on_every_route() {
+    use std::io::Read;
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+    let f = team();
+    fs::create_dir_all(f.at("sam/types")).unwrap();
+    fs::write(f.at("sam/types/contract.yaml"), "entity: Contract\ndescription: A signed deal.\narea: Sales\nproperties:\n  contract_id: { type: string, key: true, description: The id. }\n  lead_id: { type: string, description: The lead it came from. }\nrelationships:\n  with_lead: { to: Lead, cardinality: many-to-one, via: lead_id, private: true, description: SECRETLINK the lead we never name. }\n").unwrap();
+    let refused = |text: &str| text.contains("holds 1 private part") && !text.contains("SECRETLINK") && !text.contains("with_lead");
+    // the command line
+    let (ok, said) = run(&f.at("sam"), &["propose", "promote", "--entity", "Contract", "--to", "acme-sales"]);
+    assert!(!ok && refused(&said), "{}", said);
+    // stdio MCP, which may ask for private, but didn't
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_patch","arguments":{"space":"sam","op":"promote","kind":"entity","name":"Contract","to":"acme-sales"}}});
+    let mut child = bin().args(["mcp", "--dir"]).arg(&f.0).args(["--no-examples", "--no-history"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", call).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let reply: Json = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+    assert!(reply["result"]["isError"] == true && refused(&text), "{}", text);
+    // HTTP /mcp with a named token made without --private
+    let made = bin().args(["--json", "token", "add", "nightly", "--level", "propose", "--dir"]).arg(&f.0).output().unwrap();
+    let token = serde_json::from_slice::<Json>(&made.stdout).unwrap()["token"].as_str().unwrap().to_string();
+    let port = 7987u16;
+    let mut srv = bin().args(["serve", "--no-examples", "--no-history", "--port", &port.to_string(), "--token", "promote-test-login-0123456789abcdef", "--agent-token", "promote-test-agent-0123456789abcdef", "--dir"]).arg(&f.0).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let body = call.to_string();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    write!(s, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{}", port, token, body.len(), body).unwrap();
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw);
+    let _ = srv.kill();
+    let _ = srv.wait();
+    let raw = String::from_utf8_lossy(&raw).to_string();
+    assert!(raw.contains("holds 1 private part") && !raw.contains("SECRETLINK"), "{}", raw);
+    assert!(inbox(&f.at("acme-sales")).is_empty(), "nothing was queued");
+    // with private, it goes, and the link lands private
+    let (ok, said) = run(&f.at("sam"), &["--include-private", "propose", "promote", "--entity", "Contract", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    assert!(inbox(&f.at("acme-sales"))[0]["content"].as_str().unwrap().contains("private: true"));
+}
