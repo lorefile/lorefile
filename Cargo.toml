@@ -115,7 +115,7 @@ syn = { version = "2", features = ["full", "visit"] }
 quote = "1"
 
 [features]
-default = ["cli", "duckdb", "rdf", "xlsx"]
+default = ["cli", "duckdb", "rdf", "xlsx", "git-builtin"]
 # The program: the command line, the MCP and web servers, OAuth sign-in, example downloads. It turns
 # `serve` on. Leave it off (`default-features = false`) for the library alone; `cargo build
 # --no-default-features --features cli` is the small CSV-only program.
@@ -132,7 +132,8 @@ rdf = ["cli", "dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
 xlsx = ["cli", "dep:calamine", "dep:zip"]
 # History with no git program (#54): libgit2 compiled in does init, status, commit, log, diff,
 # branches, merge and undo, and Push and Pull over https with a token given for that one call. It
-# runs no hook. Not implied by `cli` or `serve`: the slim release leaves it out.
+# runs no hook. In `default` (so `cargo install lorefile`, the release binaries and the Docker
+# image have it), not implied by `cli` or `serve`: the slim release leaves it out.
 git-builtin = ["dep:git2"]
 # For Lorefile's own tests only: `history::use_for_tests` and `LOREFILE_HISTORY=shell|builtin`
 # pick the history backend. A release build has neither.
