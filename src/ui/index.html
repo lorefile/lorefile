@@ -793,8 +793,10 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&
 // escaping before it runs the script: so it is written as a JSON string first, then escaped. Never '${esc(x)}' there.
 const jq = (s) => esc(JSON.stringify(String(s ?? '')));
 // the same rule the server applies to a name (trust::by_words): a short plain name that never reads as an agent
-const nameOk = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).includes('via');
-const NAME_RULE = 'Use up to 60 letters, digits, spaces and . - \' _ (no "agent" or "via"): the name is what history and trust.yaml will say.';
+const nameOk = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).some(w => w === 'via' || w === 'as');
+const NAME_RULE = 'Use up to 60 letters, digits, spaces and . - \' _ (no "agent", and not the words "via" or "as"): the name is what history and trust.yaml will say.';
+// a proposal's author without the caller a person bound to it (" as Assistant", #68), as `mcp::split_via` reads it
+const viaLabel = (v) => { v = (v || '').trim(); const m = /^(agent via .*\)) as ([\p{L}\p{N} .'_&\/-]+)$/u.exec(v) || /^(agent via (?:MCP|library)) as ([\p{L}\p{N} .'_&\/-]+)$/u.exec(v); return m && m[2] === m[2].trim() ? m[1] : v; };
 // a 401 means the sign-in went away (a new token, or signed out elsewhere): load again and the server shows its login screen
 // every request carries the name kept in this browser (percent-encoded: a header takes no other letters), so the server
 // lays this person's draft over the space for them, and knows who a write is by
@@ -3043,8 +3045,8 @@ function planeAside(){
   } else if (key && key.startsWith('a:')) {
     const a = agOf(key.slice(2));
     if (a) {
-      const lines = ((PR && PR.activity) || []).filter(x => a.seen === 'connection' ? (x.who || '').includes(`connection "${a.name}"`) : (x.who || '').trim() === String(a.id).replace(/^activity:/, '')).slice(0, 5);
-      const ws = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && (a.seen === 'connection' ? agentOf(p.via) === a.name : (p.via || '').trim() === String(a.id).replace(/^activity:/, '')));
+      const lines = ((PR && PR.activity) || []).filter(x => a.seen === 'connection' ? (x.who || '').includes(`connection "${a.name}"`) : viaLabel(x.who) === String(a.id).replace(/^activity:/, '')).slice(0, 5);
+      const ws = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && (a.seen === 'connection' ? agentOf(p.via) === a.name : viaLabel(p.via) === String(a.id).replace(/^activity:/, '')));
       h = `<div class="pl-card"><div class="row"><span class="monob" aria-hidden="true">${esc(a.monogram)}</span><h2>${esc(a.name)}</h2><span class="hint">(${a.seen === 'connection' ? 'connection' : 'seen in activity'})</span></div>${a.seen === 'connection' ? `<div class="hint">A connection's name is chosen by the app that connected.</div><div class="drow"><span class="hint">Approved</span><span>${esc(localWhen(a.approved) || '')}</span></div><div class="drow"><span class="hint">Last used</span><span>${esc(a.last_used ? localWhen(a.last_used) : 'not yet')}</span></div><div class="drow"><span class="hint">Suggestions</span><span>${a.writes === 'direct' ? 'go in straight away, marked unverified' : 'wait for you to accept'}</span></div>` : '<div class="hint">An agent that wrote here over MCP or the page’s tool runner, without a connection of its own.</div>'}${ws.length ? `<h4>Waiting</h4>${ws.slice(0, 5).map(p => `<div class="row"><span>${esc((PR.cards && PR.cards[p.id] && PR.cards[p.id].headline) || p.summary || p.id)}</span><button class="small" onclick="go('review',${jq(p.id)})">Review</button></div>`).join('')}${ws.length > 5 ? `<div class="hint">+${ws.length - 5} more waiting · <button type="button" class="lnk" onclick="go('agents')">Agents</button></div>` : ''}` : ''}${lines.length ? `<h4>Lately</h4>${lines.map(x => `<div class="hint">${esc(x.text)} · ${esc(localWhen(x.at))}</div>`).join('')}` : ''}<div class="row">${a.seen === 'connection' ? `<button class="primary small" onclick="go('settings')">Open in Settings › Connections</button>` : `<button class="primary small" onclick="go('agents')">Open Agents</button>`}${close}</div></div>`;
     }
   } else if (key && key.startsWith('g:')) {
@@ -5744,7 +5746,7 @@ async function renderAgents(v){
   const doneCard = (p) => {
     const words = decidedWords(p);
     const act = p.status === 'set_aside' && !p.replaced_by && !ro() ? nameBtn('Look again', 'Type your name first', `reopenP(${jq(p.id)})`) : '';
-    return `<div class="card rv-card"><div class="row"><span>${p.status === 'accepted' ? '✓' : p.status === 'replaced' ? '↷' : '–'}</span><b class="strong grow">${esc(p.check ? `A check of ${p.check.kind} ${p.check.name}` : (p.summary ? (p.summary.charAt(0).toUpperCase() + p.summary.slice(1)).replace(/^(.{140}).+$/s, '$1…') : p.file))}</b><span class="hint push">${esc(localWhen(p.resolved_at || p.created_at))}</span></div><div class="row"><span class="hint">${esc(senderOf(p.via))} · ${esc(words)}</span><span class="push"></span>${act}${p.check ? '' : `<button class="small" onclick="go('review',${jq(p.id)})">Open</button>`}</div></div>`;
+    return `<div class="card rv-card"><div class="row"><span>${p.status === 'accepted' ? '✓' : p.status === 'replaced' ? '↷' : '–'}</span><b class="strong grow">${esc(p.check ? `A check of ${p.check.kind} ${p.check.name}` : (p.summary ? (p.summary.charAt(0).toUpperCase() + p.summary.slice(1)).replace(/^(.{140}).+$/s, '$1…') : p.file))}</b><span class="hint push">${esc(localWhen(p.resolved_at || p.created_at))}</span></div><div class="row"><span class="hint">${esc(senderOf(p.via))}${p.caller ? ` · checks ran as ${esc(p.caller)}` : ''} · ${esc(words)}</span><span class="push"></span>${act}${p.check ? '' : `<button class="small" onclick="go('review',${jq(p.id)})">Open</button>`}</div></div>`;
   };
   // more than five waiting: grouped under the agent that sent them
   let waiting;
@@ -5975,7 +5977,7 @@ function reviewHtml(r){
   const c = r.context || {}, d = r.decided || {}, can = r.can || {};
   const says = (c.says || '').trim(), long = says.length > 400;
   const quote = says ? `<div class="rv-says"><span class="hint">${esc(c.agent)} says:</span> “${esc(long && !ui.rv.more ? says.slice(0, 400) + '…' : says)}”${long ? ` <button type="button" class="lnk" onclick="ui.rv.more=!ui.rv.more;renderReviewAgain()">${ui.rv.more ? 'less' : 'more'}</button>` : ''}</div>` : '';
-  const meta = [c.file_name, c.how, localWhen(c.at)].filter(Boolean).map(esc).join(' · ');
+  const meta = [c.file_name, c.how, c.caller ? `checks ran as ${c.caller}` : '', localWhen(c.at)].filter(Boolean).map(esc).join(' · ');
   let state = '';
   if (r.status === 'accepted') {
     const tb = r.take_back || {};

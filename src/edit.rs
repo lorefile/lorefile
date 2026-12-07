@@ -2603,10 +2603,11 @@ fn silent_commit() -> String {
 pub(crate) const LOREFILE_NAME: &str = "Lorefile";
 pub(crate) const LOREFILE_EMAIL: &str = "lorefile@localhost";
 
-/// `"agent via MCP"` → `("agent via MCP", "agent-via-mcp@localhost")`.
+/// `"agent via MCP"` → `("agent via MCP", "agent-via-mcp@localhost")`. A caller a person bound is
+/// in the name only (#68): `agent via MCP as Assistant` is `agent-via-mcp@localhost` too.
 pub fn identity(via: &str) -> (String, String) {
     let name = if via.trim().is_empty() { PAGE } else { via.trim() };
-    let slug = crate::spaces::slug(name);
+    let slug = crate::spaces::slug(crate::mcp::split_via(name).0);
     (name.to_string(), format!("{}@localhost", if slug.is_empty() { "someone" } else { slug.as_str() }))
 }
 
@@ -5192,6 +5193,9 @@ mod tests {
         let out = apply(&own, cfg, &before, "types/widget.yaml", Change::Write(text.into()), &Note { via: "agent via MCP", summary: "An agent learned: created Widget", reason: "The user sells widgets.", accepted_by: Some(PAGE), ..Default::default() }, None);
         assert!(out.written && out.commit.is_some() && out.git_error.is_none(), "{:?}", out);
         assert_eq!(sh(&own, &["log", "-1", "--format=%an <%ae>|%cn|%s|%b"]), "agent via MCP <agent-via-mcp@localhost>|person via page|An agent learned: created Widget|The user sells widgets.");
+        // a bound caller is in the author's name, never its address (#68)
+        assert_eq!(identity("agent via MCP as Assistant"), ("agent via MCP as Assistant".to_string(), "agent-via-mcp@localhost".to_string()));
+        assert_eq!(identity("agent via MCP (Claude Code) as Restock bot").1, identity("agent via MCP (Claude Code)").1);
         // saving the same text again is not a new commit
         let again = apply(&own, cfg, &validate::validate(&load(&own)), "types/widget.yaml", Change::Write(text.into()), &Note::via(PAGE), None);
         assert!(again.written && again.commit.is_none() && again.git_error.is_none(), "{:?}", again);

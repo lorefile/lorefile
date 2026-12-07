@@ -1036,7 +1036,8 @@ pub fn by_words(name: Option<&str>, channel: &str) -> String {
         && n.chars().count() <= 60
         && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '\'' | '_'))
         && !n.to_lowercase().contains("agent")
-        && !n.to_lowercase().split_whitespace().any(|w| w == "via");
+        // nor "as", so no person's name reads as an agent's bound caller (#68)
+        && !n.to_lowercase().split_whitespace().any(|w| w == "via" || w == "as");
     if ok {
         format!("{} via {}", n, channel)
     } else {
@@ -1980,6 +1981,11 @@ mod tests {
         assert_eq!(Kind::parse("word"), Some(Kind::Term));
         assert_eq!(by_words(Some("Priya"), "page"), "Priya via page");
         assert_eq!(by_words(Some("an agent"), "page"), "person via page", "a typed name never makes it an agent");
+        assert_eq!(by_words(Some("Sam as Bob"), "page"), "person via page", "no person's name reads as a bound caller (#68)");
+        assert_eq!(by_words(Some("Thomas Asante"), "page"), "Thomas Asante via page", "only the word as");
+        for via in ["agent via MCP as Assistant", "agent via MCP (Claude Code) as Restock bot", "agent via MCP (token \"nightly\", made 5 Dec) as Restock bot", "agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"] {
+            assert_eq!(Who::of(via), Who::Agent, "{}", via);
+        }
         assert_eq!(by_words(None, "CLI"), "person via CLI");
         // an import keeps the name it is given, an agent's included, and is worded as that import
         assert_eq!(import_by_words(Some("assets drafting agent")), ("assets drafting agent via CLI".to_string(), true));
