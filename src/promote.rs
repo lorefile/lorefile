@@ -101,7 +101,9 @@ fn the(kind: &str) -> &'static str {
 /// The definition `kind`/`name` in `ont`: its name as written and the file it is in.
 fn find(ont: &Ontology, kind: &str, name: &str) -> Option<(String, String)> {
     match kind {
-        "entity" => ont.type_(name).map(|t| (t.name.clone(), t.file.clone())),
+        // by the entity's own name only: `type_` also follows a word ("deal" means Lead), and a promote
+        // of an entity called Deal must never land on Lead
+        "entity" => ont.types.get(name.trim()).or_else(|| ont.types.values().find(|t| t.name.eq_ignore_ascii_case(name.trim()))).map(|t| (t.name.clone(), t.file.clone())),
         "term" => ont.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(name.trim())).map(|g| (g.term.clone(), g.file.clone())),
         "metric" => ont.metrics.get(name).map(|m| (m.name.clone(), m.file.clone())),
         "action" => ont.action(name).map(|a| (a.name.clone(), a.file.clone())),
