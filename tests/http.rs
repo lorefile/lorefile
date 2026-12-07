@@ -427,12 +427,18 @@ fn a_page_edit_under_private_never_enters_a_draft_or_main() {
     let (status, r) = page("/s/eve/api/edit", serde_json::json!({ "file": "private/types/people.yaml", "content": text, "by": "Sam Lee" }));
     assert_eq!((status, r["written"].as_bool()), (200, Some(true)), "{}", r);
     assert_eq!(fs::read_to_string(space.join("private/types/people.yaml")).unwrap(), text, "written to the folder");
+    // edited again: still no draft commit, so no message names the file (the re-check's new problem 3)
+    let text = text.replace("Thursdays", "Thursdays and Fridays");
+    let (status, r) = page("/s/eve/api/edit", serde_json::json!({ "file": "private/types/people.yaml", "content": text, "by": "Sam Lee" }));
+    assert_eq!((status, r["written"].as_bool()), (200, Some(true)), "{}", r);
+    assert_eq!(git(&space, &["rev-list", "--count", "main..drafts/sam-lee"]), "1", "only the shared edit is on the draft");
     let in_draft = git(&space, &["ls-tree", "-r", "--name-only", "drafts/sam-lee"]);
     assert!(in_draft.contains("types/customer.yaml"), "the draft branch is there: {}", in_draft);
     assert!(!in_draft.contains("private/"), "the draft never holds a file under private/: {}", in_draft);
     // Publish: main gets the shared edit, never the private file
     let (status, r) = page("/s/eve/api/draft/publish", serde_json::json!({ "by": "Sam Lee" }));
     assert_eq!(status, 200, "{}", r);
+    assert_eq!(r["summary"], "Published 1 change: agents read them now", "{}", r);
     assert!(!git(&space, &["ls-tree", "-r", "--name-only", "main"]).contains("private/"), "main holds no file under private/");
     assert!(!git(&space, &["log", "--all", "--name-only", "--format="]).contains("private/"), "no commit anywhere holds one");
     assert!(fs::read_to_string(space.join("types/customer.yaml")).unwrap().contains("Someone who buys from us."), "the shared edit is published");
@@ -445,6 +451,8 @@ fn a_page_edit_under_private_never_enters_a_draft_or_main() {
     assert_eq!(status, 200, "{}", r);
     let (status, r) = post("/s/eve/api/git/push", serde_json::json!({}));
     assert_eq!(status, 200, "{}", r);
+    let sent = git(&srv.dir, &["--git-dir", shared.to_str().unwrap(), "log", "--all", "--format=%B"]);
+    assert!(!sent.contains("private/") && !sent.contains("people.yaml"), "no message Push sent names a private file: {}", sent);
 }
 
 #[test]

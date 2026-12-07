@@ -936,8 +936,10 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
             return Outcome::refuse(rel, format!("could not write {}: {}", rel, e));
         }
     }
-    if commit_files.is_empty() {
-        // only files under private/: nothing goes on the draft
+    // every file the person edited is under private/: no draft commit at all, not even for the
+    // grade file riding along, since its message would name the file and Push sends messages (the
+    // re-check's new problem 3); the shared grade file waits for the next shared edit
+    if commit_files.is_empty() || (!kept_here.is_empty() && kept_here.len() == rels.len()) {
         out.written = true;
         out.draft = draft.map(|_| crate::branch::Repo::short(&refname));
         out.state = Some(Kept(Box::new((after_ont, after))));
@@ -949,7 +951,15 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         Some(d) => Ok(d.tip.clone()),
         None => repo.head(),
     };
-    let made = parent.and_then(|p| repo.commit(&p, &[&p], &commit_files, note.via, None, &message(note, &fallback)).map(|c| (p, c)));
+    // a save that also wrote files under private/: its message names only the shared files (a
+    // summary in words could name a private definition)
+    let said = if kept_here.is_empty() {
+        message(note, &fallback)
+    } else {
+        let shared: Vec<&String> = rels.iter().filter(|r| !crate::private::under_private(r)).collect();
+        format!("Changed {} (and {} under private/, kept on this computer)", shared.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(", "), count_of(kept_here.len(), "file"))
+    };
+    let made = parent.and_then(|p| repo.commit(&p, &[&p], &commit_files, note.via, None, &said).map(|c| (p, c)));
     let saved = made.and_then(|(_, c)| repo.set(&refname, &c, draft.map(|d| d.tip.as_str())));
     if let Err(e) = saved {
         out.ok = false;
