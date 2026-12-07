@@ -4716,8 +4716,8 @@ pub fn git_push(root: &Path, anyway: Option<&str>) -> Result<String, PushRefused
     // really has, asked last, so the refusals above come first; with the lock held, so nothing
     // changes between the look and the push
     let travel = private_in_push(root).map_err(could_not_check)?;
-    if let Some(why) = travel.stop {
-        return Err(why.into());
+    if let Some(why) = &travel.stop {
+        return Err(why.clone().into());
     }
     if !travel.is_empty() && anyway.is_none() {
         return Err(PushRefused { words: travel.words(), travel: Some(travel) });
