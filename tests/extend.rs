@@ -1,0 +1,97 @@
+//! Preview `extend@1` (#71) beside bound rows: a space built on a copy of the supply-chain example,
+//! whose Part rows come from `data/parts.csv`. An extension only adds, so a row it adds with a key
+//! the base reads from its file never stands in for the real one (the 0.4.4 review, engineer 1).
+//! Every name here is made up, the example's own rows aside.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
+
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Folder(PathBuf);
+impl Folder {
+    fn new(tag: &str) -> Folder {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("lorefile-extend-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Folder(dir)
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let n = e.file_name().to_string_lossy().to_string();
+        if n.starts_with('.') {
+            continue;
+        }
+        if e.path().is_dir() { copy_dir(&e.path(), &dst.join(&n)) } else { fs::copy(e.path(), dst.join(&n)).unwrap(); }
+    }
+}
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_lorefile"))
+}
+
+fn json(dir: &Path, args: &[&str]) -> Json {
+    let out = bin().arg("--json").args(args).args(["--no-examples", "--dir"]).arg(dir).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{:?}: {}{}", args, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// `sc` (the supply-chain example, its Part rows in data/parts.csv) and `mine` built on it with the
+/// preview on and `types/part.yaml` as given.
+fn spaces(f: &Folder, part: &str) -> (PathBuf, PathBuf) {
+    let sc = f.0.join("sc");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/supply-chain"), &sc);
+    let mine = f.0.join("mine");
+    fs::create_dir_all(mine.join("types")).unwrap();
+    fs::write(mine.join("ontology.yaml"), "name: mine\nversion: 0.1.0\nformat: 5\npreview: [extend@1]\nuses:\n  - { space: sc }\n").unwrap();
+    fs::write(mine.join("types/part.yaml"), part).unwrap();
+    (sc, mine)
+}
+
+const SWITCH: [&str; 4] = ["switch_supplier", "part=BRK-220", "from=V-10001", "to=V-10105"];
+
+#[test]
+fn an_extension_row_never_stands_in_for_a_row_the_base_reads_from_its_file() {
+    let f = Folder::new("csv");
+    let (sc, mine) = spaces(&f, "entity: Part\nextend: true\ninstances:\n  - { part_id: BRK-220, name: Clash with a csv row }\n  - { part_id: NEW-001, name: A part only this space has }\n");
+    let mut args = vec!["check"];
+    args.extend_from_slice(&SWITCH);
+    let base = json(&sc, &args);
+    let here = json(&mine, &args);
+    assert_eq!(base["verdict"], here["verdict"], "the same verdict with the extension: {} / {}", base, here);
+    // the base's row is the one listed, once; the extension's other row is added
+    let rows = json(&mine, &["instances", "Part", "--limit", "500"]);
+    let rows = rows["rows"].as_array().unwrap_or_else(|| panic!("{}", rows));
+    let brk: Vec<&Json> = rows.iter().filter(|r| r["part_id"] == "BRK-220").collect();
+    assert_eq!(brk.len(), 1, "{:?}", brk);
+    assert_eq!(brk[0]["name"], "Brake caliper housing", "{:?}", brk);
+    assert!(rows.iter().any(|r| r["part_id"] == "NEW-001"), "the added row is there");
+    // `validate --rows` says which row is left out, and why
+    let v = json(&mine, &["validate", "--rows"]);
+    let e044: Vec<String> = v["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "E044").map(|d| d["message"].as_str().unwrap().to_string()).collect();
+    assert!(e044.iter().any(|m| m.starts_with("Part's row `BRK-220` in types/part.yaml is left out: space sc's Part already has a row with that key, read through its binding")), "{:?}", e044);
+    // an agent's set_row on a key the base reads from its file is refused in words
+    let mut child = bin().args(["mcp", "--dir"]).arg(&mine).args(["--no-examples", "--allow-edit", "--no-history"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_patch","arguments":{"op":"set_row","type":"Part","key":"BRK-220","set":{"name":"Mine"},"reason":"r"}}})).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let reply: Json = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{}", text);
+    assert!(text.contains("Part's row BRK-220 comes from space sc; an extension adds rows"), "{}", text);
+}

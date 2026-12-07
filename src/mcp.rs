@@ -2060,7 +2060,7 @@ impl<'a> Server<'a> {
                 match rows {
                     Ok(mut rows) => {
                         // an entity this space extends says where each row comes from (#71)
-                        crate::data::from_column(ont, &n, &mut rows);
+                        crate::data::from_column(ont, &self.data, &n, &mut rows);
                         let total = rows.len();
                         let from = offset.unwrap_or(0);
                         let mut shown: Vec<_> = rows.into_iter().skip(from).take(limit).collect();

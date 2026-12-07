@@ -3638,9 +3638,14 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let name = ty.name.clone();
             // a row of a used entity's own (#71): that is the base's, never changed by an extension
             if let Some(base) = ont.layer_of(&ty.file) {
-                let row_of_base = ty.instances.iter().enumerate().any(|(i, r)| {
-                    let file = ty.row_from.get(i).unwrap_or(&ty.file);
-                    ont.layer_of(file).is_some() && keys.iter().zip(&parts).all(|(k, p)| r.get(k.as_str()).map(|v| crate::ontology::yaml_words(v) == *p).unwrap_or(false))
+                // every row the base has, written inline or read through its binding (the 0.4.4
+                // review, engineer 1): a row an extension adds never stands in for one of them
+                let data = crate::data::DataLayer::new(ont);
+                let rows = data.instances(&name).unwrap_or_default();
+                let origins = data.row_origins(&name);
+                let row_of_base = rows.iter().enumerate().any(|(i, r)| {
+                    let file = origins.get(i).unwrap_or(&ty.file);
+                    ont.layer_of(file).is_some() && keys.iter().zip(&parts).all(|(k, p)| r.get(k.as_str()).map(|v| crate::ontology::yaml_words_json(v).eq_ignore_ascii_case(p)).unwrap_or(false))
                 });
                 if row_of_base {
                     return Err(format!("{}'s row {} comes from {}; an extension adds rows, so a change to it needs a copy of the entity (an override)", name, row_key, base));

@@ -1781,6 +1781,14 @@ fn param_checks(ont: &Ontology, r: &mut Report) {
 /// readable) is said once, as W143 too.
 pub fn rows_report(ont: &Ontology, data: &crate::data::DataLayer) -> Vec<Diag> {
     let mut r = Report::default();
+    // E044: a row an extension adds whose key the base already has through its binding (#71): left
+    // out of every answer, said here, where the bound rows are read
+    for t in ont.types.values().filter(|t| !t.row_from.is_empty()) {
+        for (key, file) in data.row_clashes(&t.name) {
+            let base = ont.layer_of(&t.file).unwrap_or_else(|| "its base".into());
+            r.err_on("E044", &file, ("entity", &t.name), format!("{}'s row `{}` in {} is left out: {}'s {} already has a row with that key, read through its binding; an extension adds rows, so a change to one of {}'s needs a copy of the entity (an override)", t.name, key, file, base, t.name, base));
+        }
+    }
     let masked: Vec<String> = ont.types.values().flat_map(|t| t.masked_fields()).collect();
     let shown = |k: &str, v: &serde_json::Value| -> String {
         if !v.is_null() && masked.iter().any(|f| f.eq_ignore_ascii_case(k)) { crate::data::MASKED.to_string() } else { crate::ontology::yaml_words_json(v) }

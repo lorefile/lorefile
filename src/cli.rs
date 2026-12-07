@@ -1249,7 +1249,7 @@ pub fn main() -> Result<()> {
             }
             let mut rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name).map_err(|e| unknown_type_hint(e, hint))? };
             // an entity this space extends says where each row comes from (#71)
-            data::from_column(ont, &name, &mut rows);
+            data::from_column(ont, &data, &name, &mut rows);
             let total = rows.len();
             let mut shown: Vec<_> = rows.into_iter().take(limit).collect();
             // without --include-private, a row read from a file loses the columns that hold a

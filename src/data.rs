@@ -51,6 +51,11 @@ pub struct QueryResult {
 pub struct DataLayer<'a> {
     ont: &'a Ontology,
     cache: RefCell<HashMap<String, Vec<Record>>>,
+    /// For an entity this space extends (#71): the file each row of `cache` comes from, in order.
+    origins: RefCell<HashMap<String, Vec<String>>>,
+    /// For an entity this space extends: each extension row left out because the base already has
+    /// its key, inline or through its binding, as (key, file).
+    clashes: RefCell<HashMap<String, Vec<(String, String)>>>,
     #[cfg(feature = "duckdb")]
     db: OnceCell<std::result::Result<Arc<Db>, String>>,
     /// The server's place for this space's DuckDB: the first layer that opens it leaves it there
@@ -255,13 +260,13 @@ pub const MASKED: &str = "•••";
 /// with a `from` column, the base's label (`pack personal`) for its rows and the space's file for
 /// each it adds. `rows` are every row in order, inline rows first, as `DataLayer::instances` gives
 /// them; a row read through the base's binding is the base's. Any other entity's rows stay as they are.
-pub fn from_column(ont: &Ontology, type_name: &str, rows: &mut [Record]) {
-    let Some(t) = ont.type_(type_name) else { return };
-    if t.row_from.is_empty() {
+pub fn from_column(ont: &Ontology, data: &DataLayer, type_name: &str, rows: &mut [Record]) {
+    let origins = data.row_origins(type_name);
+    if origins.is_empty() {
         return;
     }
     for (i, r) in rows.iter_mut().enumerate() {
-        let file = t.row_from.get(i).unwrap_or(&t.file);
+        let Some(file) = origins.get(i) else { continue };
         let words = ont.layer_of(file).unwrap_or_else(|| file.clone());
         r.insert("from".into(), json!(words));
     }
@@ -524,6 +529,8 @@ impl<'a> DataLayer<'a> {
         DataLayer {
             ont,
             cache: RefCell::new(HashMap::new()),
+            origins: RefCell::new(HashMap::new()),
+            clashes: RefCell::new(HashMap::new()),
             #[cfg(feature = "duckdb")]
             db: OnceCell::new(),
             #[cfg(feature = "duckdb")]
@@ -923,19 +930,85 @@ impl<'a> DataLayer<'a> {
             self.cache.borrow_mut().insert(t.name.clone(), rows.clone());
             return Ok(rows);
         }
+        let mut bound: Vec<Record> = Vec::new();
         if let Some((src, binding)) = self.binding_of(t) {
             if src.kind.eq_ignore_ascii_case("csv") {
-                rows.extend(self.csv_rows(src, binding, &props)?);
+                bound.extend(self.csv_rows(src, binding, &props)?);
             } else if duck_kind(&src.kind) {
                 #[cfg(feature = "duckdb")]
                 {
                     let db = self.db()?;
-                    rows.extend(db.rows(&t.name, duck::MAX_INSTANCE_ROWS)?.into_iter().map(|r| normalise(r, &props)));
+                    bound.extend(db.rows(&t.name, duck::MAX_INSTANCE_ROWS)?.into_iter().map(|r| normalise(r, &props)));
                 }
             }
         }
+        let rows = if t.row_from.is_empty() {
+            rows.extend(bound);
+            rows
+        } else {
+            self.lay_extension(t, rows, bound)
+        };
         self.cache.borrow_mut().insert(t.name.clone(), rows.clone());
         Ok(rows)
+    }
+
+    /// The rows of an entity this space extends (#71): the base's own first (inline, then through
+    /// its binding), then each row an extension adds, except one whose key the base already has,
+    /// which is left out and kept in `clashes` (`validate --rows` names it, E044). So a key always
+    /// finds the base's row, and an extension only adds (the 0.4.4 review, engineer 1).
+    fn lay_extension(&self, t: &TypeDef, inline: Vec<Record>, bound: Vec<Record>) -> Vec<Record> {
+        let keys = t.key_properties();
+        let key_of = |r: &Record| -> Option<String> {
+            if keys.is_empty() {
+                return None;
+            }
+            let parts: Option<Vec<String>> = keys.iter().map(|k| r.get(k.as_str()).filter(|v| !v.is_null()).map(crate::ontology::yaml_words_json)).collect();
+            parts.map(|p| p.join("|").to_lowercase())
+        };
+        let mut base: Vec<Record> = Vec::new();
+        let mut added: Vec<(Record, String)> = Vec::new();
+        for (i, r) in inline.into_iter().enumerate() {
+            match t.row_from.get(i).filter(|f| **f != t.file) {
+                Some(f) => added.push((r, f.clone())),
+                None => base.push(r),
+            }
+        }
+        let mut origins: Vec<String> = vec![t.file.clone(); base.len() + bound.len()];
+        base.extend(bound);
+        let taken: std::collections::HashSet<String> = base.iter().filter_map(|r| key_of(r)).collect();
+        let mut clashes = Vec::new();
+        for (r, f) in added {
+            match key_of(&r) {
+                Some(k) if taken.contains(&k) => clashes.push((keys.iter().map(|x| r.get(x.as_str()).map(crate::ontology::yaml_words_json).unwrap_or_default()).collect::<Vec<_>>().join("|"), f)),
+                _ => {
+                    base.push(r);
+                    origins.push(f);
+                }
+            }
+        }
+        self.origins.borrow_mut().insert(t.name.clone(), origins);
+        self.clashes.borrow_mut().insert(t.name.clone(), clashes);
+        base
+    }
+
+    /// The file each row `instances` lists comes from, in its order, for an entity this space
+    /// extends (#71); empty for any other entity.
+    pub fn row_origins(&self, type_name: &str) -> Vec<String> {
+        let Some(t) = self.ont.type_(type_name) else { return Vec::new() };
+        if t.row_from.is_empty() || self.instances(&t.name).is_err() {
+            return Vec::new();
+        }
+        self.origins.borrow().get(&t.name).cloned().unwrap_or_default()
+    }
+
+    /// The extension rows `instances` leaves out because the base already has their key, as
+    /// (key, file): what `validate --rows` says (E044).
+    pub fn row_clashes(&self, type_name: &str) -> Vec<(String, String)> {
+        let Some(t) = self.ont.type_(type_name) else { return Vec::new() };
+        if t.row_from.is_empty() || self.instances(&t.name).is_err() {
+            return Vec::new();
+        }
+        self.clashes.borrow().get(&t.name).cloned().unwrap_or_default()
     }
 
     /// Find one row by its key value (or by `name` / `id` as a fallback).
