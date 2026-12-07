@@ -268,7 +268,22 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
     for o in &ont.overrides {
         let on: (&'static str, &str) = match o.kind { "metric" => ("metric", &o.name), "guardrail" => ("guardrail", &o.name), "action" => ("action", &o.name), "function" => ("function", &o.name), "source" => ("source", &o.name), _ => ("entity", &o.name) };
         let base = o.from.split(' ').next().unwrap_or("base");
-        match ont.manifest.overrides.iter().find(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name) {
+        // a word is recorded as `term=means`; it is said by its term
+        let shown = if o.kind == "word" { o.name.split('=').next().unwrap_or(&o.name) } else { o.name.as_str() };
+        // W168 (#75): this space's copy says what the base's says, word for word, so it only stops a
+        // later change to the base's from reaching it (after a promote, say)
+        if o.same {
+            r.warn_on("W168", &o.file, on, format!("{} {} is the same as {}'s; remove this copy, and the {}'s is read here (a later change to it then reaches this space)", o.kind, shown, o.from, base));
+            continue;
+        }
+        let recorded = ont.manifest.overrides.iter().find(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name);
+        // two bases define it (#75): the first listed in `uses:` wins, which is the order, not an override of this space's
+        if o.between_bases && recorded.is_none() {
+            let winner = ont.layer_of(&o.file).unwrap_or_else(|| "an earlier base".into());
+            r.warn_on("W147", &o.file, on, format!("{} {} is in two bases: {}'s is used and {}'s is shadowed, because the first base listed in `uses:` wins (nearest first). If that is meant, record it in ontology.yaml, `overrides: [{{ kind: {}, name: {}, base: {} }}]`, and `validate` will say when {}'s changes; to use {}'s, list it first or write the definition here", o.kind, shown, winner, o.from, o.kind, o.name, o.base, o.from, o.from));
+            continue;
+        }
+        match recorded {
             None => r.warn_on("W147", &o.file, on, format!("{} {} overrides the one from {}: this space's is the one that counts, and a change to the {}'s won't reach it. If that is meant, record it in ontology.yaml, `overrides: [{{ kind: {}, name: {}, base: {} }}]`, and `validate` will say when the {}'s changes", o.kind, o.name, o.from, base, o.kind, o.name, o.base, base)),
             Some(n) if n.base.trim() == o.base => {}
             Some(n) => r.warn_on("W151", "ontology.yaml", on, format!("{} {} from {} changed since this space overrode it (it recorded base {}, it is now {}): read what changed in the {}'s, then bring this space's up to date and record `base: {}`", o.kind, o.name, o.from, n.base.trim(), o.base, base, o.base)),

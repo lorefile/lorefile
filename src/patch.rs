@@ -131,7 +131,7 @@ pub fn plan_many_over(ont: &Ontology, start: &[(String, String)], ops: &[Json]) 
 /// Append one item to the top-level list `list_key` of `rel` as text, matching
 /// the indentation the file already uses so comments and order survive. A
 /// missing file is created with just that list.
-fn append_list_item(ws: &Workspace, rel: &str, list_key: &str, item: Yaml) -> Result<(String, String), String> {
+pub(crate) fn append_list_item(ws: &Workspace, rel: &str, list_key: &str, item: Yaml) -> Result<(String, String), String> {
     let rel = edit::safe_rel_path(rel)?;
     edit::resolve_in_root(&ws.ont.root, &rel)?;
     let rendered = serde_yaml::to_string(&Yaml::Sequence(vec![item])).map_err(|e| e.to_string())?;
@@ -346,20 +346,23 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "set_extra" => (&["kind", "name", "key", "?value"], &["field", "link"]),
         // format 5 (B7): hidden from agents and exports unless they ask; "off" always waits for a person
         "set_private" => (&["kind", "name", "on"], &["field", "link"]),
+        // 0.4.4 (#75): a definition (or one decided fact) moved up into a space this one builds on,
+        // queued in that space's inbox (`promote::promote`, called by the MCP hub)
+        "promote" => (&["kind", "name", "to"], &["decision", "include_private"]),
         _ => return None,
     })
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 43] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private",
+pub const OPS: [&str; 44] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
 /// set_approval) are stable from 0.4.0 (format 5 spec, amendment M8). An op added in a later 0.4.x
-/// starts here until the promise lists it.
+/// starts here until the promise lists it: `promote` (0.4.4, #75).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 0] = [];
+pub const EXPERIMENTAL_OPS: [&str; 1] = ["promote"];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
@@ -587,9 +590,51 @@ fn insert_after(m: &mut Mapping, after: &str, k: &str, v: Yaml) {
 fn edit_type_file(ws: &Workspace, type_name: &str, f: impl FnOnce(&mut Mapping) -> Result<(), String>) -> Result<(String, String), String> {
     let ont = ws.ont;
     let t = ont.type_(type_name).ok_or_else(|| format!("no type named `{}`", type_name))?;
+    // a used entity's file is the base's (`uses/<base>/…`), never this space's to write
+    if let Some(base) = ont.layer_of(&t.file) {
+        return Err(format!("{} comes from {}, so this space can't change it: a change to a used entity needs a copy of it in this space (an override, W147){}", t.name, base, if base.starts_with("pack ") { "; to add fields or rows, turn on the `extend` preview" } else { "" }));
+    }
     let text = ws.read(&t.file)?;
     let out = edit_item(&text, &t.file, "entities", "entity", &t.name, f)?;
     Ok((t.file.clone(), out))
+}
+
+/// Is preview `extend` (#71) on in this space?
+fn extend_on(ont: &Ontology) -> bool {
+    ont.previews_on.iter().any(|n| n.name == crate::preview::EXTEND.name)
+}
+
+/// Change what this space adds to a used entity (`extend: true`, preview `extend@1`, #71): its own
+/// extension file when it has one, else a new `types/<entity>.yaml` holding `entity`, `extend:
+/// true` and what `f` writes. Refused in words while the preview is off. `None` for an entity of
+/// this space's own, which its own file holds.
+fn edit_extension(ws: &Workspace, type_name: &str, f: impl FnOnce(&mut Mapping) -> Result<(), String>) -> Option<Result<(String, String), String>> {
+    let ont = ws.ont;
+    let t = ont.type_(type_name)?;
+    let base = ont.layer_of(&t.file)?;
+    if let Some(file) = t.extension.as_ref().filter(|f| ont.layer_of(f).is_none()) {
+        let text = match ws.read(file) {
+            Ok(t) => t,
+            Err(e) => return Some(Err(e)),
+        };
+        return Some(edit_item(&text, file, "entities", "entity", &t.name, f).map(|out| (file.clone(), out)));
+    }
+    if !extend_on(ont) {
+        return Some(Err(format!("{} comes from {}; turn on the `extend` preview (`lorefile preview on extend`) to add to it here, or copy the entity", t.name, base)));
+    }
+    let slug = snake(&t.name).replace('_', "-");
+    let file = std::iter::once(format!("types/{}.yaml", slug)).chain((2..100).map(|n| format!("types/{}-{}.yaml", slug, n))).find(|f| !ws.exists(f))?;
+    let mut m = Mapping::new();
+    m.insert(key("entity"), Yaml::String(t.name.clone()));
+    m.insert(key("extend"), Yaml::Bool(true));
+    if let Err(e) = f(&mut m) {
+        return Some(Err(e));
+    }
+    let body = match serde_yaml::to_string(&Yaml::Mapping(m)) {
+        Ok(b) => b,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    Some(Ok((file, format!("# Adds to {}'s {} (`extend: true`): nothing here replaces it.\n{}", base, t.name, body))))
 }
 
 /// Change one action where its file has it: a file of one action, or one item of an `actions:` list.
@@ -1093,7 +1138,7 @@ fn set_owner_line(text: &str, list: &str, id_key: &str, id: &str, owner: &str) -
 }
 
 /// The item's mapping in a parsed file: a single-item file, or the list entry with `id_key: id`.
-fn find_item<'a>(doc: &'a mut Yaml, list: &str, id_key: &str, id: &str) -> Option<&'a mut Mapping> {
+pub(crate) fn find_item<'a>(doc: &'a mut Yaml, list: &str, id_key: &str, id: &str) -> Option<&'a mut Mapping> {
     let root = doc.as_mapping_mut()?;
     if root.get(key(id_key)).and_then(|v| v.as_str()) == Some(id) {
         return Some(root);
@@ -2336,6 +2381,8 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
     let ont = ws.ont;
     let op = field(body, "op");
     match op {
+        // queued in another space by the MCP hub or `lorefile propose promote`, never planned here
+        "promote" => Err("promote is queued in the space it goes up into: send it on its own through `propose_patch` (not in a batch), or use `lorefile propose promote`".into()),
         "set_type_description" => {
             let t = field(body, "type").to_string();
             let text = field(body, "text").to_string();
@@ -3079,6 +3126,24 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if mapped && ty.source.is_none() {
                 return Err(format!("`column` maps the field to a column of the binding, and {} has no binding", t));
             }
+            // a field added to a used entity goes into what this space adds to it (#71): never a key,
+            // and never mapped to a column of the base's binding
+            if let Some(base) = ont.layer_of(&ty.file) {
+                if is_key || mapped {
+                    return Err(format!("{} comes from {}: a field this space adds to it is never its key and never mapped to a column of its binding (that needs a copy of the entity)", ty.name, base));
+                }
+                let name = ty.name.clone();
+                let (file, out) = edit_extension(ws, &name, |m| {
+                    if !m.contains_key(key("properties")) {
+                        insert_after(m, "extend", "properties", Yaml::Mapping(Mapping::new()));
+                    }
+                    let props = m.get_mut(key("properties")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| "properties is not a mapping".to_string())?;
+                    props.insert(key(&prop), Yaml::Mapping(pm.clone()));
+                    Ok(())
+                })
+                .unwrap_or_else(|| Err(format!("{} has no file in this space to add a field to", name)))?;
+                return Ok(Patch { file, text: out, kind: "type".into(), name, summary: format!("added the field {}.{} (to {}'s {})", t, prop, base, t) });
+            }
             let (file, out) = edit_type_file(ws, &t, |m| {
                 if !m.contains_key(key("properties")) {
                     insert_after(m, "description", "properties", Yaml::Mapping(Mapping::new()));
@@ -3571,7 +3636,17 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             }
             let mut added = false;
             let name = ty.name.clone();
-            let (file, out) = edit_type_file(ws, &name, |m| {
+            // a row of a used entity's own (#71): that is the base's, never changed by an extension
+            if let Some(base) = ont.layer_of(&ty.file) {
+                let row_of_base = ty.instances.iter().enumerate().any(|(i, r)| {
+                    let file = ty.row_from.get(i).unwrap_or(&ty.file);
+                    ont.layer_of(file).is_some() && keys.iter().zip(&parts).all(|(k, p)| r.get(k.as_str()).map(|v| crate::ontology::yaml_words(v) == *p).unwrap_or(false))
+                });
+                if row_of_base {
+                    return Err(format!("{}'s row {} comes from {}; an extension adds rows, so a change to it needs a copy of the entity (an override)", name, row_key, base));
+                }
+            }
+            let write_row = |m: &mut Mapping| -> Result<(), String> {
                 let mut rows: Vec<Yaml> = m.get(key("instances")).and_then(|v| v.as_sequence()).cloned().unwrap_or_default();
                 // the row whose every key field holds its part of the key
                 let pos = rows.iter().position(|r| keys.iter().zip(&parts).all(|(k, p)| r.get(k.as_str()).map(|v| crate::ontology::yaml_words(v) == *p).unwrap_or(false)));
@@ -3596,7 +3671,13 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 }
                 m.insert(key("instances"), Yaml::Sequence(rows));
                 Ok(())
-            })?;
+            };
+            // a used entity's rows go into what this space adds to it (#71)
+            let (file, out) = if ont.layer_of(&ty.file).is_some() {
+                edit_extension(ws, &name, write_row).unwrap_or_else(|| Err(format!("{} has no file in this space to add a row to", name)))?
+            } else {
+                edit_type_file(ws, &name, write_row)?
+            };
             let fields: Vec<String> = set.keys().cloned().collect();
             let tail = if decided.is_empty() { String::new() } else { format!(" ({})", decided_words(decided)) };
             let what = if added { format!("added {}'s row {} ({}){}", name, row_key, fields.join(", "), tail) } else { format!("set {} of {}'s row {}{}", fields.join(", "), name, row_key, tail) };

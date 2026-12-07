@@ -100,6 +100,10 @@ pub struct Proposal {
     /// that showed it, so the review screen puts each step beside its claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunRecord>,
+    /// A promote (#75): the space and file it came from, and the reviewers it waits for in this
+    /// space ("promote from sam", "for: Sales lead" on its card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promote: Option<crate::promote::Origin>,
 }
 
 /// What a run taught, as its proposal keeps it. Only the steps a claim cites, each at most 300

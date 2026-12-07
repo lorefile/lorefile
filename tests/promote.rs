@@ -1,0 +1,205 @@
+//! Promote (#75): one definition of a space, or one decided fact of it, moved up into a space it
+//! builds on, as a proposal that waits in that space's inbox for a person there. With the real
+//! binary for the command line and MCP, and the library to accept it. Every name here is made up: a
+//! sales team's space and Sam's own space built on it.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
+
+use lorefile::{Decider, Space as Lib};
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A folder of spaces, made for one test and removed after it.
+struct Folder(PathBuf);
+impl Folder {
+    fn new(tag: &str, files: &[(&str, &str)]) -> Folder {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("lorefile-promote-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        Folder(dir)
+    }
+    fn at(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.0.join(rel)).unwrap_or_default()
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const SALES: &str = "name: acme-sales\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Sales\n    description: Leads and deals.\n    entities: [Lead]\n    reviewer: Sales lead\n";
+const LEAD: &str = "entity: Lead\ndescription: Someone sales spoke to.\narea: Sales\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n  score: { type: number, description: How likely they buy. }\n";
+const SALES_WORDS: &str = "terms:\n  - term: qualified lead\n    means: Lead\n    description: A lead someone replied to.\n  - term: deal\n    means: Lead\n    description: A lead with a price.\n";
+const SAM: &str = "name: sam\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: acme-sales }\n";
+const SAM_WORDS: &str = "terms:\n  - term: qualified lead\n    means: Lead\n    description: A lead with a score of 60 or more who answered a call.\n    decided:\n      - { id: d1, by: Sam, at: 2026-12-01, statement: Score 60 or more and a call answered. }\n";
+
+fn team() -> Folder {
+    Folder::new("team", &[("acme-sales/ontology.yaml", SALES), ("acme-sales/types/lead.yaml", LEAD), ("acme-sales/glossary.yaml", SALES_WORDS), ("sam/ontology.yaml", SAM), ("sam/glossary.yaml", SAM_WORDS)])
+}
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_lorefile"))
+}
+
+fn run(dir: &Path, args: &[&str]) -> (bool, String) {
+    let out = bin().args(args).args(["--no-examples", "--dir"]).arg(dir).output().unwrap();
+    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// Every diagnostic `validate` gives, as "CODE message".
+fn diags(dir: &Path) -> Vec<String> {
+    let out = bin().args(["--json", "validate", "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+    j["diagnostics"].as_array().cloned().unwrap_or_default().iter().map(|d| format!("{} {}", d["code"].as_str().unwrap_or(""), d["message"].as_str().unwrap_or(""))).collect()
+}
+
+/// The proposals waiting in a space's inbox, as their files hold them.
+fn inbox(dir: &Path) -> Vec<Json> {
+    let d = dir.join(".lorefile/proposals");
+    let mut out: Vec<Json> = fs::read_dir(&d).map(|r| r.filter_map(|e| e.ok()).filter_map(|e| fs::read_to_string(e.path()).ok()).filter_map(|t| serde_json::from_str(&t).ok()).collect()).unwrap_or_default();
+    out.sort_by_key(|p: &Json| p["id"].as_str().unwrap_or("").to_string());
+    out
+}
+
+#[test]
+fn a_word_promoted_from_sams_space_waits_in_the_team_space_for_its_reviewer() {
+    let f = team();
+    let (sam, sales) = (f.at("sam"), f.at("acme-sales"));
+    // before: Sam's copy overrides the team's word
+    assert!(diags(&sam).iter().any(|d| d.starts_with("W147 word qualified lead=Lead overrides the one from space acme-sales")), "{:?}", diags(&sam));
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--to", "acme-sales", "--by", "Sam", "--reason", "The team's meaning is too loose"]);
+    assert!(ok, "{}", said);
+    assert!(said.starts_with("Queued in acme-sales as p-") && said.contains("(promote from sam): waits for Sales lead there."), "{}", said);
+    // nothing was written in either space
+    assert_eq!(f.read("acme-sales/glossary.yaml"), SALES_WORDS);
+    assert_eq!(f.read("sam/glossary.yaml"), SAM_WORDS);
+    assert!(inbox(&sam).is_empty(), "nothing in Sam's own inbox");
+    // the proposal, in the team space's inbox: kind, card words, the full text with its decided fact
+    let ps = inbox(&sales);
+    assert_eq!(ps.len(), 1, "{:?}", ps);
+    let p = &ps[0];
+    assert_eq!(p["kind"], "promote", "{}", p);
+    assert_eq!(p["status"], "pending");
+    assert_eq!(p["via"], "Sam via CLI");
+    assert_eq!(p["reason"], "The team's meaning is too loose");
+    assert_eq!(p["promote"]["space"], "sam", "{}", p);
+    assert_eq!(p["promote"]["for"], json!(["Sales lead"]), "{}", p);
+    let summary = p["summary"].as_str().unwrap();
+    assert!(summary.starts_with("promote from sam: the word \"qualified lead\", in place of acme-sales's own") && summary.ends_with("(for: Sales lead)"), "{}", summary);
+    assert_eq!(p["file"], "glossary.yaml", "{}", p);
+    let content = p["content"].as_str().unwrap();
+    assert!(content.contains("score of 60 or more") && content.contains("id: d1") && content.contains("term: deal"), "{}", content);
+
+    // a person in the team space accepts it
+    let lib = Lib::load(&sales).unwrap();
+    let waiting = lib.proposals().unwrap();
+    assert_eq!(waiting.len(), 1);
+    let accepted = lib.accept(&waiting[0], &Decider::person("Priya")).unwrap();
+    assert_eq!(accepted.by, "Priya via library");
+    assert!(f.read("acme-sales/glossary.yaml").contains("score of 60 or more"));
+    // Sam's copy is now the same as the team's: W168 says to remove it, and no W147
+    let ds = diags(&sam);
+    assert!(ds.iter().any(|d| d.starts_with("W168 word qualified lead is the same as space acme-sales's; remove this copy")), "{:?}", ds);
+    assert!(!ds.iter().any(|d| d.starts_with("W147")), "{:?}", ds);
+    let d: Json = serde_json::from_str(&run(&sam, &["--json", "describe", "qualified lead"]).1).unwrap_or(Json::Null);
+    let _ = d;
+}
+
+#[test]
+fn one_decided_fact_is_promoted_as_one_decision_on_the_teams_word() {
+    let f = team();
+    let (ok, said) = run(&f.at("sam"), &["propose", "promote", "--term", "qualified lead", "--decision", "d1", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    let ps = inbox(&f.at("acme-sales"));
+    assert_eq!(ps.len(), 1);
+    let content = ps[0]["content"].as_str().unwrap();
+    // the team's own description stays; the fact is recorded on its word
+    assert!(content.contains("A lead someone replied to.") && content.contains("id: d1") && !content.contains("score of 60 or more who answered"), "{}", content);
+    assert!(ps[0]["summary"].as_str().unwrap().starts_with("promote from sam: the decided fact d1 of the word \"qualified lead\""), "{}", ps[0]);
+    let (ok, said) = run(&f.at("sam"), &["propose", "promote", "--term", "qualified lead", "--decision", "d9", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("has no decided fact with id `d9`") && said.contains("(nothing was queued)"), "{}", said);
+}
+
+#[test]
+fn a_new_entity_is_promoted_into_a_file_of_its_own() {
+    let f = team();
+    fs::create_dir_all(f.at("sam/types")).unwrap();
+    fs::write(f.at("sam/types/call.yaml"), "entity: Call\ndescription: One phone call with a lead.\narea: Sales\nproperties:\n  call_id: { type: string, key: true, description: The id. }\n").unwrap();
+    let (ok, said) = run(&f.at("sam"), &["--json", "propose", "promote", "--entity", "Call", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    let j: Json = serde_json::from_str(&said).unwrap();
+    assert_eq!(j["kind"], "promote");
+    assert_eq!(j["for"], json!(["Sales lead"]));
+    let ps = inbox(&f.at("acme-sales"));
+    assert_eq!(ps[0]["file"], "types/call.yaml", "{}", ps[0]);
+    assert!(ps[0]["content"].as_str().unwrap().contains("entity: Call"));
+}
+
+#[test]
+fn what_promote_refuses() {
+    let f = team();
+    let sam = f.at("sam");
+    // a private word, without --include-private
+    fs::write(f.at("sam/glossary.yaml"), SAM_WORDS.replace("    means: Lead\n    description: A lead with", "    means: Lead\n    private: true\n    description: A lead with")).unwrap();
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("the word qualified lead is private in sam: promote it with `include_private`"), "{}", said);
+    assert!(inbox(&f.at("acme-sales")).is_empty());
+    // with it, it lands private
+    let (ok, said) = run(&sam, &["--include-private", "propose", "promote", "--term", "qualified lead", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    assert!(inbox(&f.at("acme-sales"))[0]["content"].as_str().unwrap().contains("private: true"));
+    // into a pack: a pack's definitions are the release's
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--to", "pack:personal"]);
+    assert!(!ok && said.contains("ships with Lorefile: a pack's definitions are the release's (rule 9)"), "{}", said);
+    // into a space it doesn't build on
+    fs::create_dir_all(f.at("other")).unwrap();
+    fs::write(f.at("other/ontology.yaml"), "name: other\nformat: 5\n").unwrap();
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--to", "other"]);
+    assert!(!ok && said.contains("other is not a space sam builds on"), "{}", said);
+    // a definition that comes from the base itself
+    let (ok, said) = run(&sam, &["propose", "promote", "--entity", "Lead", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("the entity Lead comes from space acme-sales, not from sam"), "{}", said);
+    // a folder that isn't there, or a path
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "deal", "--to", "../x"]);
+    assert!(!ok && said.contains("--to names a space beside this one"), "{}", said);
+}
+
+#[test]
+fn an_agents_promote_over_mcp_waits_in_the_team_space() {
+    let f = team();
+    let mut child = bin().args(["mcp", "--dir"]).arg(&f.0).args(["--no-examples", "--no-history"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_patch","arguments":{"space":"sam","op":"promote","kind":"term","name":"qualified lead","to":"acme-sales","reason":"the agent heard Sam say it"}}});
+        writeln!(stdin, "{}", call).unwrap();
+        // the op is refused inside a batch, where it can't be queued in another space
+        let batch = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"propose_patch","arguments":{"space":"sam","ops":[{"op":"promote","kind":"term","name":"deal","to":"acme-sales"}]}}});
+        writeln!(stdin, "{}", batch).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let replies: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_ne!(replies[0]["result"]["isError"], true, "{}", text);
+    let j: Json = serde_json::from_str(text).unwrap_or_else(|_| panic!("{}", text));
+    assert_eq!(j["queued"], true);
+    assert_eq!(j["space"], "acme-sales");
+    assert!(j["words"].as_str().unwrap().contains("waits for Sales lead there"), "{}", j);
+    let ps = inbox(&f.at("acme-sales"));
+    assert_eq!(ps.len(), 1);
+    assert!(ps[0]["via"].as_str().unwrap().starts_with("agent via MCP"), "{}", ps[0]);
+    assert_eq!(replies[1]["result"]["isError"], true, "{}", replies[1]);
+    assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("promote is queued in the space it goes up into"), "{}", replies[1]);
+}

@@ -1606,3 +1606,36 @@ fn freeze_n2_a_sql_template_marks_format_4_and_plain_sql_does_not() {
 fn freeze_n2_cel_s_own_spellings_and_a_field_named_rows_stay_format_3() {
     stays_format_3("Order", &["[total].exists(x, x >= 0.0)", r#"duration("168h") > duration("0s")"#, "self.rows >= 0"]);
 }
+
+/// #75: two bases that define one name. The first listed in `uses:` wins (today's order, kept: a
+/// reversal would be a verdict change), and W147 names both bases instead of calling it this space's
+/// override; `describe` says where the winner comes from.
+#[test]
+fn item3_two_bases_define_one_name_and_the_first_listed_wins() {
+    let sp = Space::new(
+        "two-bases",
+        &[
+            ("acme-org/ontology.yaml", "name: acme-org\nversion: 0.1.0\nformat: 5\n"),
+            ("acme-org/types/lead.yaml", "entity: Lead\ndescription: Anyone who wrote to us.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n"),
+            ("acme-sales/ontology.yaml", "name: acme-sales\nversion: 0.1.0\nformat: 5\n"),
+            ("acme-sales/types/lead.yaml", "entity: Lead\ndescription: Someone sales spoke to.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n"),
+            ("sam/ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: acme-sales }\n  - { space: acme-org }\n"),
+        ],
+    );
+    let sam = sp.0.join("sam");
+    let ds = diags(&sam);
+    let w = coded(&ds, "W147");
+    assert_eq!(w.len(), 1, "{:?}", ds);
+    assert!(w[0].starts_with("entity Lead is in two bases: space acme-sales's is used and space acme-org's is shadowed, because the first base listed in `uses:` wins (nearest first)."), "{:?}", w);
+    assert!(!w[0].contains("this space's is the one that counts"), "{:?}", w);
+    let d = cli(&sam, &["describe", "Lead"]);
+    assert_eq!(d["description"], "Someone sales spoke to.", "{}", d);
+    assert_eq!(d["comes_from"], "space acme-sales (shadows space acme-org: the first base listed wins)", "{}", d);
+    // listed the other way round, the other base wins: the order is the rule
+    sp.write("sam/ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: acme-org }\n  - { space: acme-sales }\n");
+    assert_eq!(cli(&sam, &["describe", "Lead"])["description"], "Anyone who wrote to us.");
+    // this space's own copy is still an override, said as before
+    sp.write("sam/types/lead.yaml", "entity: Lead\ndescription: Mine.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n");
+    let w = coded(&diags(&sam), "W147");
+    assert!(w.iter().any(|m| m.starts_with("entity Lead overrides the one from space acme-org: this space's is the one that counts")), "{:?}", w);
+}

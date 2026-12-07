@@ -251,6 +251,22 @@ pub fn filter_keeps(filter: &IndexMap<String, OneOrMany<serde_yaml::Value>>, get
 /// What a masked value shows instead of itself.
 pub const MASKED: &str = "•••";
 
+/// The rows of an entity this space extends (`extend: true`, #71) as `instances` lists them: each
+/// with a `from` column, the base's label (`pack personal`) for its rows and the space's file for
+/// each it adds. `rows` are every row in order, inline rows first, as `DataLayer::instances` gives
+/// them; a row read through the base's binding is the base's. Any other entity's rows stay as they are.
+pub fn from_column(ont: &Ontology, type_name: &str, rows: &mut [Record]) {
+    let Some(t) = ont.type_(type_name) else { return };
+    if t.row_from.is_empty() {
+        return;
+    }
+    for (i, r) in rows.iter_mut().enumerate() {
+        let file = t.row_from.get(i).unwrap_or(&t.file);
+        let words = ont.layer_of(file).unwrap_or_else(|| file.clone());
+        r.insert("from".into(), json!(words));
+    }
+}
+
 /// Rows as people and agents read them (`instances`, the page): a personal or restricted field's
 /// value masked (format 4), null kept null so "is it filled in" still reads. A check reads the
 /// values themselves.
@@ -1178,6 +1194,11 @@ impl<'a> DataLayer<'a> {
                 let hint = j["hint"].as_str().map(|h| format!("{}. {}", words, h)).unwrap_or_else(|| words.clone());
                 j["hint"] = json!(hint);
             }
+        }
+        // an entity this space extends (#71): its added rows live in the space's file, beside the base's
+        if let (Some(w), Some(file)) = (self.ont.extension_words(t), t.extension.as_ref()) {
+            j["extension"] = json!(file);
+            j["extension_words"] = json!(format!("{}. Rows this space adds are in {}; `set_row` writes there.", w, file));
         }
         Ok(j)
     }

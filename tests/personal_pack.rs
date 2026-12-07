@@ -231,3 +231,167 @@ fn beside_meta_ads_under_a_prefix_no_entity_is_duplicated() {
     let m = cli(&dir, &["describe", "MetaAccount"]);
     assert_eq!(m["kind"], "type", "{}", m);
 }
+
+// ---------- adding to a used entity (preview `extend@1`, #71) ----------
+
+/// A space built on the pack with `lorefile new`, as its README says, and `preview on extend` when asked.
+fn built_on(tmp: &Tmp, extend: bool) -> PathBuf {
+    let out = bin().args(["new", "me", "--from", "pack:personal", "--param", "owner=Sam", "--no-examples", "--dir"]).arg(&tmp.0).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let me = tmp.0.join("me");
+    if extend {
+        let out = bin().args(["preview", "on", "extend", "--no-examples", "--dir"]).arg(&me).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(fs::read_to_string(me.join("ontology.yaml")).unwrap().contains("preview: [extend@1]"));
+    }
+    me
+}
+
+const SAMS_ROWS: &str = "entity: Project\nextend: true\nproperties:\n  rate: { type: number, unit: USD, description: \"What an hour costs the client\" }\ninstances:\n  - { project_id: acme-site, name: Acme Shop site, status: active, rate: 90 }\n  - { project_id: home, name: The house move, status: paused }\n";
+
+/// The reply text of one MCP call, as JSON when it is.
+fn reply(r: &Json) -> (bool, String) {
+    let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+    (r["result"]["isError"] == true, text)
+}
+
+#[test]
+fn sam_adds_a_rate_and_two_projects_without_an_override() {
+    let tmp = Tmp::new("extend");
+    let me = built_on(&tmp, true);
+    fs::create_dir_all(me.join("types")).unwrap();
+    fs::write(me.join("types/my-rows.yaml"), SAMS_ROWS).unwrap();
+    let (errors, warnings) = diagnostics(&me);
+    assert!(errors.is_empty(), "{:?}", errors);
+    // no override (W147), no missing field (W104): only that a preview is on (W153)
+    assert!(warnings.iter().all(|w| w.starts_with("W153")), "{:?}", warnings);
+    // the count line `validate` ends with
+    let out = bin().args(["validate", "--no-examples", "--dir"]).arg(&me).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Project: 5 fields from pack personal, 1 added here · 2 rows here"), "{}", said);
+    // describe says what is added here; the pack's fields and words stay
+    let d = cli(&me, &["describe", "Project"]);
+    assert!(d["description"].as_str().unwrap().starts_with("A piece of work"), "{}", d);
+    let props = d["properties"].as_array().unwrap();
+    assert_eq!(props.len(), 6, "{}", d);
+    let rate = props.iter().find(|p| p["name"] == "rate").unwrap();
+    assert_eq!(rate["added_in"], "types/my-rows.yaml", "{}", d);
+    assert!(props.iter().filter(|p| p["name"] != "rate").all(|p| p.get("added_in").is_none()), "{}", d);
+    assert_eq!(d["comes_from"], "pack personal", "{}", d);
+    assert!(d.get("overrides").is_none(), "{}", d);
+    let md = String::from_utf8_lossy(&bin().args(["describe", "Project", "--no-examples", "--dir"]).arg(&me).output().unwrap().stdout).to_string();
+    assert!(md.contains("| rate | number (added here) |"), "{}", md);
+    // instances carry where each row comes from
+    let rows = cli(&me, &["instances", "Project"]);
+    let rows = rows["rows"].as_array().unwrap_or_else(|| panic!("{}", rows));
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r["from"] == "types/my-rows.yaml"), "{:?}", rows);
+    assert_eq!(rows[0]["rate"], 90);
+    // where_is names the file the rows live in
+    let w = cli(&me, &["where", "Project"]);
+    assert_eq!(w["extension"], "types/my-rows.yaml", "{}", w);
+    // a grade on Project holds while only the rows this space adds change: they are data
+    let out = bin().args(["trust", "accept", "Project", "--kind", "entity", "--by", "Sam", "--no-examples", "--dir"]).arg(&me).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let graded = |me: &Path| -> Json {
+        let all = cli(me, &["trust", "list"]);
+        all["items"].as_array().unwrap().iter().find(|i| i["kind"] == "entity" && i["name"] == "Project").cloned().unwrap_or_else(|| panic!("{}", all))
+    };
+    assert_eq!(graded(&me)["grade"], "accepted", "{}", graded(&me));
+    fs::write(me.join("types/my-rows.yaml"), format!("{}  - {{ project_id: blog, name: The blog, status: active }}\n", SAMS_ROWS)).unwrap();
+    let g = graded(&me);
+    assert_eq!(g["grade"], "accepted", "{}", g);
+    assert!(g.get("changed_since").map(|c| c.is_null()).unwrap_or(true), "{}", g);
+}
+
+#[test]
+fn a_rule_from_the_pack_runs_over_rows_an_extension_adds() {
+    let tmp = Tmp::new("extend-rule");
+    let me = built_on(&tmp, true);
+    fs::create_dir_all(me.join("types")).unwrap();
+    fs::write(me.join("types/routines.yaml"), "entity: Routine\nextend: true\ninstances:\n  - { routine_id: friday-report, name: Friday report, schedule: every Friday 9am, needs_review: true }\n").unwrap();
+    let (errors, _) = diagnostics(&me);
+    assert!(errors.is_empty(), "{:?}", errors);
+    // the row is found by its key, and PER-004 reads it
+    let (verdict, rs, all) = check(&me, "run_routine", &["routine=friday-report", "reviewed=false"]);
+    assert_eq!(verdict, "fail", "{}", all);
+    assert!(!passed(&rs, "PER-004"));
+    let (verdict, _, all) = check(&me, "run_routine", &["routine=friday-report", "reviewed=true"]);
+    assert_eq!(verdict, "pass", "{}", all);
+}
+
+#[test]
+fn set_row_on_a_used_entity_names_the_pack_until_the_preview_is_on_then_writes_the_extension() {
+    let tmp = Tmp::new("extend-row");
+    // preview off: the sentence naming the pack and the preview, not a file error
+    let me = built_on(&tmp, false);
+    let set = |key: &str, name: &str| json!({ "op": "set_row", "type": "Project", "key": key, "set": { "name": name, "status": "active" }, "reason": "Sam started it" });
+    let r = mcp(&me, &[("propose_patch", set("acme-site", "Acme homepage"))]);
+    let (failed, text) = reply(&r[0]);
+    assert!(failed, "{}", text);
+    assert!(text.contains("Project comes from pack personal; turn on the `extend` preview (`lorefile preview on extend`) to add to it here, or copy the entity"), "{}", text);
+    assert!(!text.contains("No such file"), "{}", text);
+    assert!(!me.join("types").exists(), "nothing written");
+    // a field op on a used entity says the same kind of thing
+    let r = mcp(&me, &[("propose_patch", json!({ "op": "set_type_description", "type": "Project", "text": "Mine", "reason": "x" }))]);
+    let (failed, text) = reply(&r[0]);
+    assert!(failed && text.contains("Project comes from pack personal, so this space can't change it"), "{}", text);
+
+    // preview on: the first row makes types/project.yaml, the second goes into it
+    let tmp2 = Tmp::new("extend-row-on");
+    let me = built_on(&tmp2, true);
+    let r = mcp(&me, &[("propose_patch", set("acme-site", "Acme homepage")), ("propose_patch", set("home", "The house move"))]);
+    for x in &r {
+        let (failed, text) = reply(x);
+        assert!(!failed, "{}", text);
+        let j: Json = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{}", text));
+        assert_eq!(j["errors"], 0, "{}", j);
+    }
+    let file = fs::read_to_string(me.join("types/project.yaml")).unwrap();
+    assert!(file.contains("entity: Project") && file.contains("extend: true") && file.contains("acme-site") && file.contains("home"), "{}", file);
+    assert!(!file.contains("description:"), "only rows: {}", file);
+    let (errors, warnings) = diagnostics(&me);
+    assert!(errors.is_empty() && warnings.iter().all(|w| w.starts_with("W153")), "{:?} {:?}", errors, warnings);
+    assert_eq!(cli(&me, &["instances", "Project"])["total"], 2);
+    // a new field on a used entity goes into the same file
+    let r = mcp(&me, &[("propose_patch", json!({ "op": "add_property", "type": "Project", "property": "rate", "datatype": "number", "reason": "billing" }))]);
+    let (failed, text) = reply(&r[0]);
+    assert!(!failed, "{}", text);
+    assert!(fs::read_to_string(me.join("types/project.yaml")).unwrap().contains("rate:"));
+    let d = cli(&me, &["describe", "Project"]);
+    assert_eq!(d["properties"].as_array().unwrap().iter().find(|p| p["name"] == "rate").unwrap()["added_in"], "types/project.yaml", "{}", d);
+}
+
+#[test]
+fn an_extension_only_adds_and_says_what_it_cannot_do() {
+    let tmp = Tmp::new("extend-no");
+    let me = built_on(&tmp, true);
+    fs::create_dir_all(me.join("types")).unwrap();
+    let errors_for = |text: &str| -> Vec<String> {
+        fs::write(me.join("types/x.yaml"), text).unwrap();
+        diagnostics(&me).0
+    };
+    // a field the pack has
+    let e = errors_for("entity: Project\nextend: true\nproperties:\n  status: { type: string }\n");
+    assert!(e.iter().any(|e| e.starts_with("E044 `status` already exists on Project from pack personal; a change to a pack field needs an override")), "{:?}", e);
+    // a row the pack has: Person ships the owner, `me`
+    let e = errors_for("entity: Person\nextend: true\ninstances:\n  - { person_id: me, name: Someone else }\n");
+    assert!(e.iter().any(|e| e.starts_with("E044 Person's row `me` already exists in pack personal")), "{:?}", e);
+    // a binding (the issue's first attempt): an extension holds fields and rows only
+    let e = errors_for("entity: Project\nextend: true\nsource: { connection: sheet, table: projects }\n");
+    assert!(e.iter().any(|e| e.starts_with("E044 `source:` on Project in types/x.yaml: an extension adds fields and rows to pack personal's Project, nothing else")), "{:?}", e);
+    // words of its own
+    let e = errors_for("entity: Project\nextend: true\ndescription: Mine now.\n");
+    assert!(e.iter().any(|e| e.starts_with("E044 `description:` on Project")), "{:?}", e);
+    // a key field
+    let e = errors_for("entity: Project\nextend: true\nproperties:\n  code: { type: string, key: true }\n");
+    assert!(e.iter().any(|e| e.starts_with("E044 `code` on Project in types/x.yaml is a key field")), "{:?}", e);
+    // an entity no base defines
+    let e = errors_for("entity: Invoice\nextend: true\nproperties:\n  invoice_id: { type: string, key: true }\n");
+    assert!(e.iter().any(|e| e.starts_with("E044 Invoice in types/x.yaml says `extend: true`, but no pack or space this one uses defines Invoice")), "{:?}", e);
+    // a plain copy is still an override (W147), as before
+    fs::remove_file(me.join("types/x.yaml")).unwrap();
+    fs::write(me.join("types/x.yaml"), "entity: Routine\ndescription: Mine.\nproperties:\n  routine_id: { type: string, key: true }\n").unwrap();
+    let (_, w) = diagnostics(&me);
+    assert!(w.iter().any(|w| w.starts_with("W147")), "{:?}", w);
+}

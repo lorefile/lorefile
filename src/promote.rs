@@ -1,0 +1,416 @@
+//! Promote (#75): a proposal that moves one definition, or one decided fact, from this space up into
+//! a space it builds on (`uses: [{ space: … }]`). It is queued in that space's inbox, under that
+//! space's decide lock, and waits there for a person, whoever asked: a person on the command line or
+//! the page, or an agent. Nothing is written in either space until a person there accepts it, and
+//! the lower space's copy stays until a person removes it (W168 says when it is the same).
+//!
+//! The target is found by whoever asks: the command line as `compose` finds `uses: {space}`, a
+//! folder beside this one; the page and MCP through `spaces::Registry`. Never a path from a request.
+
+// Called by the command line, the page and MCP; a library-only build reaches it through none.
+#![cfg_attr(not(feature = "serve"), allow(dead_code))]
+
+use crate::edit::{self, EditConfig};
+use crate::ontology::{snake, Ontology};
+use crate::proposals::{self, Proposal};
+use serde_json::{json, Value as Json};
+use serde_yaml::{Mapping, Value as Yaml};
+use std::collections::HashMap;
+use std::path::Path;
+
+/// The kinds of definition a promote moves: (word a person writes, the list a file holds them in,
+/// the key that names one, the folder a new file of one goes in).
+pub const KINDS: [(&str, &str, &str, &str); 6] = [
+    ("entity", "entities", "entity", "types"),
+    ("term", "terms", "term", ""),
+    ("metric", "metrics", "metric", "metrics"),
+    ("action", "actions", "action", "actions"),
+    ("guardrail", "constraints", "id", ""),
+    ("function", "functions", "function", "functions"),
+];
+
+/// What to promote and who asks.
+#[derive(Debug, Clone, Default)]
+pub struct Ask<'a> {
+    /// entity, term (or word), metric, action, guardrail, function
+    pub kind: &'a str,
+    pub name: &'a str,
+    /// One decided fact of the definition, by its `id`: promoted as one `add_decision` on the
+    /// target's own definition of the same name.
+    pub decision: Option<&'a str>,
+    pub reason: &'a str,
+    /// "Sam via CLI", "Sam via page", the agent's words.
+    pub via: &'a str,
+    /// The caller may see private definitions: a private one is promoted, and lands private.
+    pub include_private: bool,
+}
+
+/// The space a promote goes into, as whoever asked found it.
+#[derive(Debug, Clone)]
+pub struct Target<'a> {
+    pub id: &'a str,
+    pub dir: &'a Path,
+    /// A shipped pack or example: never promoted into (rule 9).
+    pub shipped: bool,
+}
+
+/// What a promote proposal carries beside its files: where it came from and who it waits for.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Origin {
+    /// The space it came from, by id.
+    pub space: String,
+    /// The file it is written in there.
+    pub file: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    /// The reviewers of the target area (`areas::stewards`), shown as "for: …". Anyone signed in to
+    /// the target may still accept it, as for every proposal (decision 3).
+    #[serde(default, rename = "for", skip_serializing_if = "Vec::is_empty")]
+    pub for_: Vec<String>,
+}
+
+/// `term` and `word` are one kind; `rule` and `constraint` are a guardrail; `type` is an entity.
+pub fn kind_word(kind: &str) -> Option<&'static (&'static str, &'static str, &'static str, &'static str)> {
+    let k = match kind.trim().to_ascii_lowercase().as_str() {
+        "word" | "term" => "term",
+        "rule" | "constraint" | "guardrail" => "guardrail",
+        "type" | "entity" => "entity",
+        other => return KINDS.iter().find(|(w, ..)| *w == other),
+    };
+    KINDS.iter().find(|(w, ..)| *w == k)
+}
+
+/// How the kind reads in a sentence: "the word", "the entity".
+fn the(kind: &str) -> &'static str {
+    match kind {
+        "term" => "the word",
+        "entity" => "the entity",
+        "metric" => "the metric",
+        "action" => "the action",
+        "guardrail" => "the guardrail",
+        _ => "the function",
+    }
+}
+
+/// The definition `kind`/`name` in `ont`: its name as written and the file it is in.
+fn find(ont: &Ontology, kind: &str, name: &str) -> Option<(String, String)> {
+    match kind {
+        "entity" => ont.type_(name).map(|t| (t.name.clone(), t.file.clone())),
+        "term" => ont.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(name.trim())).map(|g| (g.term.clone(), g.file.clone())),
+        "metric" => ont.metrics.get(name).map(|m| (m.name.clone(), m.file.clone())),
+        "action" => ont.action(name).map(|a| (a.name.clone(), a.file.clone())),
+        "guardrail" => ont.constraint(name).map(|c| (c.id.clone(), c.file.clone())),
+        "function" => ont.functions.get(name).map(|f| (f.name.clone(), f.file.clone())),
+        _ => None,
+    }
+}
+
+fn private_kind(kind: &str) -> crate::private::Kind {
+    use crate::private::Kind;
+    match kind {
+        "entity" => Kind::Entity,
+        "term" => Kind::Word,
+        "metric" => Kind::Metric,
+        "action" => Kind::Action,
+        "guardrail" => Kind::Guardrail,
+        _ => Kind::Function,
+    }
+}
+
+/// The areas a definition sits in, in the target as it would be: an entity's own; a word's entity's;
+/// a guardrail's entity's (or its action's); a metric's, an action's or a function's entities'.
+fn areas_of(ont: &Ontology, kind: &str, name: &str) -> Vec<String> {
+    use crate::ontology::Listed;
+    let listed = match kind {
+        "entity" => return ont.domain_of(name).into_iter().collect(),
+        "term" => {
+            let means = ont.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(name)).map(|g| g.means.clone()).unwrap_or_default();
+            return ont.domain_of(&means).into_iter().collect();
+        }
+        "guardrail" => {
+            let on = ont.constraint(name).map(|c| c.applies_to.clone()).unwrap_or_default();
+            if let Some(d) = ont.domain_of(&on) {
+                return vec![d];
+            }
+            return ont.areas_of(Listed::Action, &on);
+        }
+        "metric" => Listed::Metric,
+        "action" => Listed::Action,
+        _ => Listed::Function,
+    };
+    ont.areas_of(listed, name)
+}
+
+/// Who a promote waits for in the target: the reviewer of each area the definition sits in (an
+/// area's own, else its area's for a sub-area), in order, each once.
+pub fn reviewers(ont: &Ontology, kind: &str, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in areas_of(ont, kind, name) {
+        if let Some(r) = crate::areas::stewards(ont, &a).reviewer {
+            if !out.contains(&r.name) {
+                out.push(r.name);
+            }
+        }
+    }
+    out
+}
+
+/// "Sales lead", "Sales lead and Data team", or "anyone signed in to acme-sales" when no area there
+/// names a reviewer.
+pub fn for_words(names: &[String], target: &str) -> String {
+    match names {
+        [] => format!("anyone signed in to {}", target),
+        [one] => one.clone(),
+        many => format!("{} and {}", many[..many.len() - 1].join(", "), many[many.len() - 1]),
+    }
+}
+
+/// The definition's mapping as its file writes it, `decided:` facts included.
+fn written(ont: &Ontology, file: &str, list: &str, id_key: &str, name: &str) -> Result<Mapping, String> {
+    let text = std::fs::read_to_string(ont.root.join(file)).map_err(|e| format!("reading {}: {}", file, e))?;
+    let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", file, e))?;
+    crate::patch::find_item(&mut doc, list, id_key, name).cloned().ok_or_else(|| format!("could not find `{}` inside {}", name, file))
+}
+
+/// Is `dir` one of the spaces `ont` builds on (`uses:`, at any depth)?
+fn is_base(ont: &Ontology, dir: &Path) -> bool {
+    let want = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    crate::compose::base_dirs(&ont.root).iter().any(|d| d.canonicalize().unwrap_or_else(|_| d.clone()) == want)
+}
+
+/// Promote `ask` from `from` (the space `from_id`) into `to`: checked against the target, queued in
+/// its inbox as one proposal of kind `promote`, under its decide lock, never written. `spaces_root`
+/// is the folder of spaces, for the proposal's branch when the target keeps history.
+pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, ask: &Ask) -> Result<Proposal, String> {
+    let &(kind, list, id_key, folder) = kind_word(ask.kind).ok_or_else(|| format!("promote moves an entity, a word (term), a metric, an action, a guardrail or a function; not `{}`", ask.kind))?;
+    if to.shipped {
+        return Err(format!("{} ships with Lorefile: a pack's definitions are the release's (rule 9), so nothing is promoted into one. Promote into a space of your own that {} builds on.", to.id, from_id));
+    }
+    if to.dir.canonicalize().ok() == from.root.canonicalize().ok() {
+        return Err(format!("{} is this space: promote moves a definition up into a space it builds on", to.id));
+    }
+    if !is_base(from, to.dir) {
+        return Err(format!("{} is not a space {} builds on: promote moves a definition up into one of the spaces its `uses:` names (a space beside it)", to.id, from_id));
+    }
+    // a base used under a prefix has other names here than there: moved by hand
+    if let Some(p) = from.manifest.uses.iter().find(|u| u.space.as_deref().map(str::trim) == Some(to.id) && u.prefix.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false)).and_then(|u| u.prefix.clone()) {
+        return Err(format!("{} is used here under the prefix `{}`, so its names differ from this space's: promote can't say which name it would have there", to.id, p.trim()));
+    }
+    let (name, file) = find(from, kind, ask.name).ok_or_else(|| format!("{} has no {} `{}`", from_id, if kind == "term" { "word" } else { kind }, ask.name.trim()))?;
+    if let Some(base) = from.layer_of(&file) {
+        return Err(format!("{} {} comes from {}, not from {}: promote moves this space's own definitions", the(kind), name, base, from_id));
+    }
+    // a private definition moves only for a caller who may see it, and lands private
+    let set = crate::private::PrivateSet::of(from);
+    let private = set.is_private(private_kind(kind), &name);
+    if private && !ask.include_private {
+        return Err(format!("{} {} is private in {}: promote it with `include_private` (`--include-private` on the command line), and it lands private in {}", the(kind), name, from_id, to.id));
+    }
+    let mut item = written(from, &file, list, id_key, &name)?;
+    if private {
+        item.insert(Yaml::String("private".into()), Yaml::Bool(true));
+    }
+    let target = edit::compile_many(to.dir, &Default::default()).map_err(|e| format!("{} does not load: {:#}", to.id, e))?;
+    if let Some(s) = target.newer_refusal() {
+        return Err(s);
+    }
+    let shown = if kind == "term" { format!("\"{}\"", name) } else { name.clone() };
+    // the change in the target: one decided fact, the target's own definition replaced, or a new one
+    let (plan_file, text, summary) = match ask.decision.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(id) => {
+            let facts = item.get(Yaml::String("decided".into())).and_then(|d| d.as_sequence()).cloned().unwrap_or_default();
+            let fact = facts.into_iter().find(|f| f.get("id").map(crate::ontology::yaml_words).as_deref() == Some(id)).ok_or_else(|| format!("{} {} in {} has no decided fact with id `{}`", the(kind), name, from_id, id))?;
+            if find(&target, kind, &name).filter(|(_, f)| target.layer_of(f).is_none()).is_none() {
+                return Err(format!("{} has no {} {} of its own to add the decided fact to: promote the whole definition instead", to.id, if kind == "term" { "word" } else { kind }, shown));
+            }
+            let decided = serde_json::to_value(vec![fact]).map_err(|e| e.to_string())?;
+            let op = json!({ "op": "add_decision", "kind": kind, "name": name, "decided": decided });
+            let plan = crate::patch::plan_many(&target, &[op]).map_err(|e| format!("in {}: {}", to.id, e))?;
+            let (f, t) = plan.files.into_iter().next().ok_or("nothing to promote")?;
+            (f, t, format!("promote from {}: the decided fact {} of {} {}", from_id, id, the(kind), shown))
+        }
+        None => {
+            let pending: HashMap<String, String> = HashMap::new();
+            let ws = crate::patch::Workspace { ont: &target, pending: &pending };
+            match find(&target, kind, &name).filter(|(_, f)| target.layer_of(f).is_none()) {
+                // the target's own older definition, replaced where its file has it (shown as a diff)
+                Some((n, f)) => {
+                    let before = std::fs::read_to_string(target.root.join(&f)).map_err(|e| format!("reading {} in {}: {}", f, to.id, e))?;
+                    let after = crate::patch::edit_item(&before, &f, list, id_key, &n, |m| {
+                        *m = item.clone();
+                        Ok(())
+                    })?;
+                    (f, after, format!("promote from {}: {} {}, in place of {}'s own", from_id, the(kind), shown, to.id))
+                }
+                None if folder.is_empty() => {
+                    // a word or a guardrail joins a file of them the target already has
+                    let own = |f: &String| target.layer_of(f).is_none() && !f.starts_with("private/");
+                    let existing = if kind == "term" { target.glossary.iter().map(|g| g.file.clone()).find(own) } else { target.constraints.values().map(|c| c.file.clone()).find(own) };
+                    let f = existing.unwrap_or_else(|| if kind == "term" { "glossary.yaml".into() } else { "constraints/rules.yaml".into() });
+                    let (f, t) = crate::patch::append_list_item(&ws, &f, list, Yaml::Mapping(item.clone()))?;
+                    (f, t, format!("promote from {}: {} {}", from_id, the(kind), shown))
+                }
+                None => {
+                    let slug = snake(&name).replace('_', "-");
+                    let f = std::iter::once(format!("{}/{}.yaml", folder, slug)).chain((2..100).map(|n| format!("{}/{}-{}.yaml", folder, slug, n))).find(|f| !target.root.join(f).exists()).ok_or("no free file name")?;
+                    let t = serde_yaml::to_string(&Yaml::Mapping(item.clone())).map_err(|e| e.to_string())?;
+                    (f, format!("# Promoted from {} ({}).\n{}", from_id, file, t), format!("promote from {}: {} {}", from_id, the(kind), shown))
+                }
+            }
+        }
+    };
+    // who it waits for, read from the target as it would be with it
+    let ov: crate::loader::Overrides = [(plan_file.clone(), Some(text.clone()))].into_iter().collect();
+    let after = edit::compile_many(to.dir, &ov).map_err(|e| format!("{} does not load with it: {:#}", to.id, e))?;
+    let for_ = reviewers(&after, kind, &name);
+    let summary = format!("{} (for: {})", summary, for_words(&for_, to.id));
+    let plan = crate::patch::BatchPlan { files: vec![(plan_file.clone(), text)], summaries: vec![summary.clone()], kinds: vec![(kind.to_string(), name.clone())], op_files: vec![plan_file] };
+    // one promote at a time into a space, as one Accept at a time
+    let _lock = edit::SpaceLock::take(to.dir, edit::DECIDE_LOCK)?;
+    let before = crate::validate::validate(&target);
+    // never written: edits are off for this save, so it is checked and queued
+    let (out, queued) = crate::mcp::Server::propose_many_titled(&target, EditConfig::default(), &before, &plan, ask.reason, ask.via, Some(&summary), None);
+    if let Some(r) = out.refused {
+        return Err(format!("{}: {}", to.id, r));
+    }
+    if !out.ok {
+        let first = out.diagnostics.iter().find(|d| d.level == crate::validate::Level::Error).map(|d| format!("{} {}", d.code, d.message)).unwrap_or_default();
+        return Err(format!("{} {} does not check in {}, so nothing was queued: {}", the(kind), shown, to.id, first));
+    }
+    let mut p = queued.ok_or_else(|| format!("{} {} was not queued in {}", the(kind), shown, to.id))?;
+    p.kind = "promote".into();
+    p.name = name.clone();
+    p.promote = Some(Origin { space: from_id.to_string(), file, kind: kind.to_string(), name, decision: ask.decision.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()), for_ });
+    proposals::save(to.dir, &p)?;
+    proposals::open_branch(to.dir, spaces_root, &mut p);
+    Ok(p)
+}
+
+/// The answer a promote gives, the same on every route: where it waits, as what, and for whom.
+pub fn answer(p: &Proposal, target: &str) -> Json {
+    let from = p.promote.clone().unwrap_or_default();
+    json!({
+        "queued": true,
+        "space": target,
+        "proposal": p.id,
+        "kind": "promote",
+        "from": from.space,
+        "for": from.for_,
+        "summary": p.summary,
+        "words": format!("Queued in {} as {} (promote from {}): waits for {} there.", target, p.id, from.space, for_words(&from.for_, target)),
+    })
+}
+
+/// Files a save writes, each with its new text or `None` to delete it (`edit::apply_files`).
+pub type Files = Vec<(String, Option<String>)>;
+
+/// "Remove my copy" (W168, #75): the files a save writes to take this space's own definition out,
+/// where a base defines the same name, so the base's is read here again. A file that held only it
+/// is deleted (`None`); a list loses its item. Refused for a definition no base defines (removing
+/// it would lose it) and for one that isn't this space's own.
+pub fn remove_copy_files(ont: &Ontology, kind: &str, name: &str) -> Result<(Files, String), String> {
+    let &(kind, list, id_key, _) = kind_word(kind).ok_or_else(|| format!("Remove my copy takes an entity, a word (term), a metric, an action, a guardrail or a function; not `{}`", kind))?;
+    let (name, file) = find(ont, kind, name).ok_or_else(|| format!("this space has no {} `{}`", if kind == "term" { "word" } else { kind }, name.trim()))?;
+    if let Some(base) = ont.layer_of(&file) {
+        return Err(format!("{} {} comes from {}: there is no copy of it in this space to remove", the(kind), name, base));
+    }
+    let okind = match kind {
+        "term" => "word",
+        k => k,
+    };
+    let lower = name.to_lowercase();
+    let o = ont
+        .overrides
+        .iter()
+        .find(|o| !o.between_bases && o.kind == okind && (o.name == name || (okind == "word" && o.name.split('=').next() == Some(lower.as_str()))))
+        .ok_or_else(|| format!("{} {} is this space's own and no base defines it, so removing it would lose it: nothing was removed", the(kind), name))?;
+    let text = std::fs::read_to_string(ont.root.join(&file)).map_err(|e| format!("reading {}: {}", file, e))?;
+    let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", file, e))?;
+    let single = doc.get(id_key).and_then(|v| v.as_str()) == Some(name.as_str());
+    let summary = format!("removed this space's copy of {} {}: {}'s is read here again", the(kind), name, o.from);
+    if single {
+        return Ok((vec![(file, None)], summary));
+    }
+    let items = doc.get_mut(list).and_then(|l| l.as_sequence_mut()).ok_or_else(|| format!("could not find `{}` inside {}", name, file))?;
+    let before = items.len();
+    items.retain(|i| i.get(id_key).and_then(|v| v.as_str()) != Some(name.as_str()));
+    if items.len() == before {
+        return Err(format!("could not find `{}` inside {}", name, file));
+    }
+    if items.is_empty() && doc.as_mapping().map(|m| m.len() == 1).unwrap_or(false) {
+        return Ok((vec![(file, None)], summary));
+    }
+    let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+    Ok((vec![(file, Some(out))], summary))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("lorefile-promote-unit-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        dir
+    }
+
+    const BASE: &str = "name: base\nformat: 5\n";
+    const LEAD: &str = "entity: Lead\ndescription: Someone sales spoke to.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n";
+    const WORDS: &str = "terms:\n  - { term: deal, means: Lead, description: A lead with a price. }\n  - { term: hot lead, means: Lead, description: A lead that called back. }\n";
+
+    #[test]
+    fn remove_my_copy_takes_out_only_a_copy_a_base_defines() {
+        let dir = folder("remove", &[("base/ontology.yaml", BASE), ("base/types/lead.yaml", LEAD), ("base/glossary.yaml", WORDS), ("me/ontology.yaml", "name: me\nformat: 5\nuses:\n  - { space: base }\n"), ("me/types/lead.yaml", LEAD), ("me/glossary.yaml", WORDS)]);
+        let ont = Ontology::from_raw(crate::loader::load(&dir.join("me")).unwrap());
+        // the same, word for word: W168, and each copy is said once
+        let report = crate::validate::validate(&ont);
+        let w168: Vec<&str> = report.diags.iter().filter(|d| d.code == "W168").map(|d| d.message.as_str()).collect();
+        assert_eq!(w168.len(), 3, "{:?}", report.diags);
+        assert!(w168.iter().any(|m| m.starts_with("entity Lead is the same as space base's; remove this copy")), "{:?}", w168);
+        assert!(w168.iter().any(|m| m.starts_with("word deal is the same as space base's")), "{:?}", w168);
+        assert!(!report.diags.iter().any(|d| d.code == "W147"), "{:?}", report.diags);
+        // a file of one definition is deleted
+        let (files, summary) = remove_copy_files(&ont, "entity", "Lead").unwrap();
+        assert_eq!(files, vec![("types/lead.yaml".to_string(), None)]);
+        assert_eq!(summary, "removed this space's copy of the entity Lead: space base's is read here again");
+        // a list loses the one item
+        let (files, _) = remove_copy_files(&ont, "term", "deal").unwrap();
+        assert_eq!(files.len(), 1);
+        let text = files[0].1.clone().unwrap();
+        assert!(!text.contains("term: deal") && text.contains("hot lead"), "{}", text);
+        // the page shows the button where the copy is the same
+        let j = ont.layer_json("entity", "Lead", "types/lead.yaml").unwrap();
+        assert_eq!(j["same_as"], "space base");
+        assert_eq!(j["comes_from"], "this space (overrides space base)");
+        assert_eq!(j["promote_to"], serde_json::json!(["base"]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remove_my_copy_never_loses_a_definition_of_this_space_alone() {
+        let dir = folder("keep", &[("base/ontology.yaml", BASE), ("base/types/lead.yaml", LEAD), ("me/ontology.yaml", "name: me\nformat: 5\nuses:\n  - { space: base }\n"), ("me/glossary.yaml", WORDS)]);
+        let ont = Ontology::from_raw(crate::loader::load(&dir.join("me")).unwrap());
+        let e = remove_copy_files(&ont, "term", "deal").unwrap_err();
+        assert!(e.contains("is this space's own and no base defines it, so removing it would lose it"), "{}", e);
+        let e = remove_copy_files(&ont, "entity", "Lead").unwrap_err();
+        assert!(e.contains("comes from space base: there is no copy of it in this space to remove"), "{}", e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn who_a_promote_waits_for_in_words() {
+        assert_eq!(for_words(&[], "acme-sales"), "anyone signed in to acme-sales");
+        assert_eq!(for_words(&["Sales lead".into()], "x"), "Sales lead");
+        assert_eq!(for_words(&["A".into(), "B".into(), "C".into()], "x"), "A, B and C");
+        assert_eq!(kind_word("word").map(|k| k.0), Some("term"));
+        assert_eq!(kind_word("rule").map(|k| k.0), Some("guardrail"));
+        assert!(kind_word("source").is_none());
+    }
+}

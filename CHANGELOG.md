@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Add rows and fields to an entity from a used pack or space** (preview `extend@1`, #71). In a space built on others, an entity that says `extend: true` adds its `properties:` and `instances:` to the used entity of the same name instead of replacing it, so the base's fields, rules and later updates still apply and nothing is an override (no W147). Sam builds on the personal pack, turns on the preview (`lorefile preview on extend`) and adds a `rate` field and two projects in `types/my-rows.yaml`; `validate` ends with "Project: 5 fields from pack personal, 1 added here · 2 rows here". `set_row` from an agent on a used entity writes into the space's extension file (`types/<entity>.yaml` the first time) and `add_property` adds a field there; `describe` marks the added fields (`added_in`), `instances` gives each row a `from` column, `where` names the file. An extension only adds: a field or a row key the base already has, a key field, any other key, an entity no base defines and two files extending one entity are E044. The first shipped preview; `stability/previews.txt` lists it.
+- **Promote** (#75): `lorefile propose promote --dir sam --term "qualified lead" --to acme-sales` queues one of this space's definitions (an entity, a word, a metric, an action, a guardrail or a function), or with `--decision <id>` one decided fact of it, in the inbox of a space this one builds on. It waits there for a person, whoever asked: its card says "promote from sam" and "for:" the reviewer of the area it sits in, and it replaces the base's own older definition in place or adds a new one. An agent sends `propose_patch` `{ op: promote, kind, name, to }` (an experimental op on a stable tool), and the page has a **Promote to …** button on each definition of the space's own. Refused into a pack, into a space this one doesn't build on, under a `prefix:`, for a definition that comes from a base, and for a private one unless asked with `include_private` (it then lands private).
+- **W168**: a definition this space writes that is the same, word for word, as the base's (after a promote, say): "word qualified lead is the same as space acme-sales's; remove this copy". The page's **Remove my copy** takes it out through the save gate.
+- **Where definitions come from** (#75): `describe` answers `comes_from` ("space acme-sales", "this space (overrides pack personal)") in a space built on others, the page shows it as a "from" chip on each definition, and Settings › Where definitions come from lists the order. The page's Layers filter keeps its name.
+
+### Changed
+
+- The order of `uses:` is stated (#75): this space wins; among bases, the first listed wins (nearest first). It is the order Lorefile always had; nothing about which definition wins changes.
+
+### Sentences agents read that changed
+
+- W147 for two bases that define one name names both: "entity Lead is in two bases: space acme-sales's is used and space acme-org's is shadowed, because the first base listed in `uses:` wins (nearest first)…", where it said "entity Lead overrides the one from space acme-org: this space's is the one that counts" (#75). W147 for this space's own copy reads as before.
+- `describe` in a space built on others carries `comes_from`, and in its Markdown a "Comes from:" line (#75); an entity's Markdown marks a field an extension adds "(added here)" (#71).
+- A change to a used entity (`set_type_description`, `set_row` and the rest) says "Project comes from pack personal, so this space can't change it: …" where it said "reading uses/pack-personal/types/work.yaml: No such file or directory" (#71).
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds: an extension adds fields and rows (data), and the order of `uses:` is the one Lorefile always had.
+
+The file format is still 5: `extend:` is a preview key, kept out of `stability/format-5.txt`. `stability/previews.txt`, `codes.txt` (E044, W168), `cli.txt` (`propose promote`) and `mcp.txt` (`propose_patch op promote`) gain lines; nothing is removed.
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.
