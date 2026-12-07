@@ -98,6 +98,31 @@ fn preview_list_names_review_by_and_on_writes_it_and_an_unknown_one_is_refused()
 }
 
 #[test]
+fn origin_and_policy_without_the_preview_are_e037_and_with_it_validate() {
+    let decided = ("types/supplier.yaml", "entity: Supplier\ndescription: Someone we buy from.\nproperties:\n  supplier_id: { type: string, key: true }\ndecided:\n  - { by: Sam, at: 2026-12-07, statement: We buy from them., origin: web }\n");
+    let policy = "policy:\n  - when: { entity: Supplier, fields: [bank_account] }\n    approvers: 2\n";
+    let sp = Space::new("op-off", &[("ontology.yaml", &format!("name: shop\nformat: 5\n{}", policy)), ORDER, decided]);
+    let mut errors: Vec<String> = diags(&sp.0).iter().filter(|d| d["level"] == "error").map(|d| format!("{} {}", d["code"].as_str().unwrap(), d["message"].as_str().unwrap())).collect();
+    errors.sort();
+    assert_eq!(
+        errors,
+        vec![
+            "E037 `origin:` on decision 1 of entity Supplier is a preview. Turn it on with `lorefile preview on origin-policy`, or take the key out.".to_string(),
+            "E037 `policy:` on the space is a preview. Turn it on with `lorefile preview on origin-policy`, or take the key out.".to_string(),
+        ]
+    );
+    let sp = Space::new("op-on", &[("ontology.yaml", &format!("name: shop\nformat: 5\npreview: [origin-policy]\n{}", policy)), ORDER, decided]);
+    let ds = diags(&sp.0);
+    assert!(ds.iter().all(|d| d["level"] != "error"), "{:?}", ds);
+    // the list names both shipped previews
+    let (ok, said) = run(&sp.0, &["preview"]);
+    assert!(ok && said.contains("review-by@1") && said.contains("origin-policy@1") && said.contains("This space turns on: origin-policy@1"), "{}", said);
+    // an unknown origin word is refused as any unknown word is
+    let bad = Space::new("op-bad", &[("ontology.yaml", "name: shop\nformat: 5\npreview: [origin-policy]\n"), ORDER, ("types/supplier.yaml", &decided.1.replace("origin: web", "origin: email"))]);
+    assert!(diags(&bad.0).iter().any(|d| d["level"] == "error"), "{:?}", diags(&bad.0));
+}
+
+#[test]
 fn review_by_without_the_preview_is_e037_and_with_it_validates() {
     let rules = ("constraints/orders.yaml", "constraints:\n  - id: OR-001\n    name: An order has an id\n    applies_to: Order\n    rule: order_id != ''\n    review_by: 2099-01-01\n");
     let sp = Space::new("rb-off", &[("ontology.yaml", "name: shop\nformat: 5\n"), ORDER, rules]);

@@ -14,6 +14,36 @@ use serde_json::{json, Value as Json};
 use std::fs;
 
 #[test]
+fn accepted_says_1_of_2_under_a_two_approver_policy_and_a_denied_one_is_refused_in_its_words() {
+    // preview origin-policy (#76): the library's accept, as an app gives it two people
+    let dir = std::env::temp_dir().join(format!("lorefile-alone-policy-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\npreview: [origin-policy]\npolicy:\n  - when: { entity: Supplier }\n    approvers: 2\n  - when: { entity: Order }\n    deny: true\n").unwrap();
+    fs::write(dir.join("types/supplier.yaml"), "entity: Supplier\ndescription: Someone Acme buys from.\nproperties:\n  supplier_id: { type: string, key: true, description: The id. }\n").unwrap();
+    fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One purchase.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n").unwrap();
+    let space = Space::load(&dir).unwrap();
+    space.propose(&Change::ops([json!({ "op": "set_type_description", "type": "Supplier", "text": "Someone Acme buys parts from." })]), &Note::new("clearer").from_agent("restock")).unwrap();
+    let w = space.proposals().unwrap();
+    let first = space.accept(&w[0], &Decider::person("Sam")).unwrap();
+    let a = first.approvals.unwrap();
+    assert!(!first.written && first.commit.is_none() && (a.have, a.need) == (1, 2), "{:?}", first);
+    let w = space.proposals().unwrap();
+    let second = space.accept(&w[0], &Decider::person("Priya")).unwrap();
+    assert!(second.written && second.approvals.is_some_and(|a| (a.have, a.need) == (2, 2)), "{:?}", second);
+    assert!(fs::read_to_string(dir.join("types/supplier.yaml")).unwrap().contains("parts"));
+    // one an entry denies: refused in its words, and it waits
+    space.propose(&Change::ops([json!({ "op": "set_type_description", "type": "Order", "text": "One purchase from a supplier." })]), &Note::new("clearer").from_agent("restock")).unwrap();
+    let w = space.proposals().unwrap();
+    match space.accept(&w[0], &Decider::person("Sam")) {
+        Err(Error::Refused { message }) => assert_eq!(message, "Policy 2: a change to Order or its fields and links may not land in this space by Accept. A person can make it their own decision by editing it on the page."),
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(space.proposals().unwrap().len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn summary_has_no_history_line_and_refuses_what_mcp_refuses() {
     let space = Space::load(root().join("examples/ecommerce")).unwrap();
     let plain = space.summary(&SummaryAsk::new()).unwrap();

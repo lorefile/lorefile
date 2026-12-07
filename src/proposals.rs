@@ -100,6 +100,36 @@ pub struct Proposal {
     /// that showed it, so the review screen puts each step beside its claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunRecord>,
+    /// What the space's policy said of it when it was queued (preview `origin-policy@1`, #76).
+    /// Accept judges it again on today's files; this is what the card said then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyNote>,
+    /// The people who accepted it while the policy asked for more than one (`approvers: N`),
+    /// oldest first, each once; the Nth Accept writes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<PolicyApproval>,
+}
+
+/// What the space's policy asked of a proposal when it was queued (preview `origin-policy@1`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PolicyNote {
+    /// How many different people must accept it; absent when one is enough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_approvers: Option<usize>,
+    /// Why it may not land by Accept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied: Vec<String>,
+    /// The policy entry's sentence for `needs_approvers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
+}
+
+/// One person's Accept of a proposal the policy wants more than one person for.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PolicyApproval {
+    /// The person's name, as they typed it.
+    pub by: String,
+    pub at: String,
 }
 
 /// What a run taught, as its proposal keeps it. Only the steps a claim cites, each at most 300
@@ -432,6 +462,17 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
 pub fn set_learned(root: &Path, id: &str, learned: &Learned) -> Result<Proposal, String> {
     let mut p = get(root, id).ok_or_else(|| format!("no proposal {}", id))?;
     p.learned = Some(learned.clone());
+    write(root, &p)?;
+    Ok(p)
+}
+
+/// One more person's Accept of a proposal the policy wants several people for, unless they are
+/// already on it. The caller holds the space's decision lock.
+pub fn add_approval(root: &Path, id: &str, by: &str) -> Result<Proposal, String> {
+    let mut p = get(root, id).ok_or_else(|| format!("no proposal {}", id))?;
+    if !p.approvals.iter().any(|a| a.by.trim().eq_ignore_ascii_case(by.trim())) {
+        p.approvals.push(PolicyApproval { by: by.trim().to_string(), at: now() });
+    }
     write(root, &p)?;
     Ok(p)
 }

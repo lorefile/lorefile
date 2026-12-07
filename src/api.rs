@@ -504,7 +504,11 @@ impl Space {
             if let Some(e) = &commit_error {
                 notes.push(format!("saved, but git did not commit it: {}", e));
             }
-            return Ok(Accepted { id: p.id.clone(), summary: text_of(j, "summary"), files, commit: opt_text(j, "commit"), commit_error, by, notes });
+            return Ok(Accepted { id: p.id.clone(), summary: text_of(j, "summary"), files, commit: opt_text(j, "commit"), commit_error, by, notes, written: true, approvals: approvals_of(j) });
+        }
+        // one approver of several (preview origin-policy, #76): recorded, nothing written yet
+        if d.status == 200 && j["approved"] == json!(true) {
+            return Ok(Accepted { id: p.id.clone(), summary: text_of(j, "summary"), files: Vec::new(), commit: None, commit_error: None, by, notes: d.notes, written: false, approvals: approvals_of(j) });
         }
         let errors = j.get("diagnostics").and_then(|v| v.as_array()).is_some_and(|ds| ds.iter().any(|d| d["level"].as_str() == Some("error")));
         if j.get("stale").is_none() && j.get("error").is_none() && errors {
@@ -1471,6 +1475,30 @@ pub struct Accepted {
     pub by: String,
     /// \[experimental\] Anything else worth saying: a merged branch that could not be removed.
     pub notes: Vec<String>,
+    /// \[experimental\] Whether the change was written. False only when the space's policy
+    /// (preview `origin-policy@1`) wants more than one person to accept it and this was not the
+    /// last of them: the accept is recorded, nothing is written, and the proposal still waits.
+    pub written: bool,
+    /// \[experimental\] How many different people have accepted it, of how many the space's policy
+    /// asks for; `None` when one is enough.
+    pub approvals: Option<Approvals>,
+}
+
+/// \[experimental\] How many people have accepted a proposal, of how many the space's policy asks
+/// for (preview `origin-policy@1`): `1 of 2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Approvals {
+    /// \[experimental\] Different people who have accepted it, this one included.
+    pub have: usize,
+    /// \[experimental\] How many the policy asks for.
+    pub need: usize,
+}
+
+/// `approvals` in a decision's answer, read: `{ have, need }`.
+fn approvals_of(j: &serde_json::Value) -> Option<Approvals> {
+    let a = j.get("approvals")?;
+    Some(Approvals { have: a.get("have")?.as_u64()? as usize, need: a.get("need")?.as_u64()? as usize })
 }
 
 /// Whether a diagnostic is an error or a warning.

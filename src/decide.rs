@@ -177,6 +177,46 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             }
         }
     };
+    // 4b. the space's policy (preview origin-policy, #76), judged on exactly what this Accept writes,
+    // under the decision lock the caller holds (two people clicking at once take turns): a denied
+    // change stays pending with the reason; one that needs N approvers records each different
+    // person's Accept until the Nth, which writes. A policy never accepts anything by itself
+    let mut policy_need: Option<usize> = None;
+    if crate::policy::guards(&now.ont) {
+        let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        if let Some((after, _)) = review::overlay(&now.dir, &ov) {
+            let judged = crate::policy::judge(&now.ont, &after, crate::policy::agent_proposed(p));
+            if !judged.denied.is_empty() {
+                return answer(409, json!({ "error": judged.denied.join(" "), "policy": crate::policy::card(&judged, &p.approvals) }));
+            }
+            if let Some((need, says)) = &judged.approvers {
+                if crate::trust::who_said(by) == "a person" {
+                    return answer(400, json!({ "error": format!("Type your name first: {} Each one is a different person, by name.", says) }));
+                }
+                let have: Vec<&str> = p.approvals.iter().map(|a| a.by.as_str()).collect();
+                if have.iter().any(|h| h.trim().eq_ignore_ascii_case(name.trim())) {
+                    return answer(409, json!({ "error": format!("{} has already approved this. {} {} of {} so far: {}. It waits for another person.", name, says, have.len(), need, have.join(", ")), "policy": crate::policy::card(&judged, &p.approvals) }));
+                }
+                if have.len() + 1 < *need {
+                    let q = match proposals::add_approval(&now.dir, &p.id, name) {
+                        Ok(q) => q,
+                        Err(e) => return answer(500, json!({ "error": e })),
+                    };
+                    let n = q.approvals.len();
+                    let what = review::object_words(p, &review::compare(&now.ont, &after));
+                    proposals::log(&now.dir, by, &format!("{} approved {} ({} of {})", name, what, n, need), &p.file);
+                    let left = need - n;
+                    return Decided {
+                        status: 200,
+                        body: json!({ "ok": true, "approved": true, "written": false, "proposal_id": p.id, "approvals": { "have": n, "need": need, "by": q.approvals.iter().map(|a| a.by.clone()).collect::<Vec<_>>() }, "policy": crate::policy::card(&judged, &q.approvals), "summary": format!("Approved by {}: {} of {}. It waits for {} more {}.", name, n, need, left, if left == 1 { "person" } else { "people" }), "by": by }),
+                        written: false,
+                        notes: vec![],
+                    };
+                }
+                policy_need = Some(*need);
+            }
+        }
+    }
     // 5. the save gate: one change, the agent as author and the person as committer
     let changes = {
         let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
@@ -239,6 +279,12 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             None
         };
         let _ = proposals::mark_accepted(&now.dir, &p.id, by, fix_words.clone(), snapshot, out.commit.clone(), errors_before);
+        // the Nth approver's Accept, kept beside the others (preview origin-policy, #76)
+        if let Some(need) = policy_need {
+            if let Ok(q) = proposals::add_approval(&now.dir, &p.id, name) {
+                j["approvals"] = json!({ "have": q.approvals.len(), "need": need, "by": q.approvals.iter().map(|a| a.by.clone()).collect::<Vec<_>>() });
+            }
+        }
         // which of a run's claims stayed out, so the record says "1 of 2" after Accept too, and which
         // were already in the space
         if let (Some(run), false) = (&p.run, left_out.is_empty() && known.is_empty()) {

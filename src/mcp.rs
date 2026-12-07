@@ -832,7 +832,9 @@ impl<'a> Server<'a> {
         // an agent never overwrites what a person accepted or checked, and never switches a guardrail
         // off or on for an action (`skips:`): queued instead, even with edits on
         let files = [(file.to_string(), content.to_string())];
-        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &files).into_iter().chain(edit::skips_changed_from(root, ont, &files)).chain(edit::person_only_from(root, ont, &files)).collect() } else { vec![] };
+        // the space's policy (preview origin-policy, #76): what it guards waits for a person, always
+        let judged = crate::policy::judge_files(root, ont, &files);
+        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &files).into_iter().chain(edit::skips_changed_from(root, ont, &files)).chain(edit::person_only_from(root, ont, &files)).chain(crate::policy::held_words(&judged)).collect() } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
         let mut out = edit::apply(root, cfg, before, file, Change::Write(content.to_string()), &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
         if !held.is_empty() && out.refused.is_none() {
@@ -862,7 +864,10 @@ impl<'a> Server<'a> {
                 if replay.is_some() {
                     p.replay = replay;
                 }
-                if changed {
+                if let Some(n) = crate::policy::note(&judged) {
+                    p.policy = Some(n);
+                    let _ = proposals::save(root, &p);
+                } else if changed {
                     let _ = proposals::save(root, &p);
                 }
                 proposals::log(root, via, &format!("proposed {} (waiting for review){}", if summary.is_empty() { format!("a change to {}", file) } else { summary.to_string() }, why), file);
@@ -889,7 +894,9 @@ impl<'a> Server<'a> {
         };
         let label = if plan.kinds.len() == 1 { Some((plan.kinds[0].0.as_str(), plan.kinds[0].1.as_str())) } else { None };
         let line = edit::agent_line(via, &summary);
-        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &plan.files).into_iter().chain(edit::skips_changed_from(root, ont, &plan.files)).chain(edit::person_only_from(root, ont, &plan.files)).collect() } else { vec![] };
+        // the space's policy (preview origin-policy, #76): what it guards waits for a person, always
+        let judged = crate::policy::judge_files(root, ont, &plan.files);
+        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &plan.files).into_iter().chain(edit::skips_changed_from(root, ont, &plan.files)).chain(edit::person_only_from(root, ont, &plan.files)).chain(crate::policy::held_words(&judged)).collect() } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
         let mut out = edit::apply_many(root, cfg, before, &plan.files, &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
         if !held.is_empty() && out.refused.is_none() {
@@ -927,7 +934,10 @@ impl<'a> Server<'a> {
                 if replay.is_some() {
                     p.replay = replay;
                 }
-                if changed {
+                if let Some(n) = crate::policy::note(&judged) {
+                    p.policy = Some(n);
+                    let _ = proposals::save(root, &p);
+                } else if changed {
                     let _ = proposals::save(root, &p);
                 }
                 proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &out.file);
@@ -2200,6 +2210,20 @@ impl<'a> Server<'a> {
                 if let Some(why) = crate::decisions::agent_problem(&asked) {
                     return Self::text(self.refusal(&why), true);
                 }
+                // where each decided fact came from (preview origin-policy, #76): filled from the
+                // proposer, never from the proposal's text
+                let filled: Json;
+                let args = if crate::policy::is_on(ont) {
+                    let mut a = args.clone();
+                    match a.get_mut("ops").and_then(|o| o.as_array_mut()) {
+                        Some(ops) => crate::policy::fill_agent_origins(ont, ops),
+                        None => crate::policy::fill_agent_origins(ont, std::slice::from_mut(&mut a)),
+                    }
+                    filled = a;
+                    &filled
+                } else {
+                    args
+                };
                 // what only a person may change (an approver, a website's address, account, pages or notes)
                 // waits for a person on every route: `propose` holds it by what the files change (0.3.6 review, M2)
                 let edit = self.edit;

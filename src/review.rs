@@ -1760,6 +1760,19 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         let (ok, why) = take_back_state(ont, p, ctx.history_on);
         j["take_back"] = json!({ "possible": ok && ctx.editable, "why_not": why, "undo": p.commit });
     }
+    // the space's policy (preview origin-policy, #76): what it asks of this proposal, on the card; a
+    // denied change can't be accepted, and says why
+    if p.status == "pending" && crate::policy::guards(ont) {
+        if let Some((a, _)) = &after_pair {
+            let judged = crate::policy::judge(ont, a, crate::policy::agent_proposed(p));
+            if !judged.is_empty() {
+                if !judged.denied.is_empty() {
+                    why_not = why_not.or(Some(judged.denied.join(" ")));
+                }
+                j["policy"] = crate::policy::card(&judged, &p.approvals);
+            }
+        }
+    }
     j["notes"] = json!(notes);
     // "Put your name on it": the decision, or a grade it gave, was saved with no name
     let anon = |b: &Option<String>| b.as_deref().map(|b| crate::trust::who_said(b) == "a person").unwrap_or(false);
@@ -1803,10 +1816,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 109] = [
+const CODES: [&str; 110] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167",
 ];
 
 /// Is this one of the codes the validator gives?

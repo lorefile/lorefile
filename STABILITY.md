@@ -55,8 +55,8 @@ Three levels:
    `preview:` (`lorefile preview on <name>`; only a person does). A preview
    may change shape, or be withdrawn, in any 0.4.x release. A copy that can't
    read the shape a space uses refuses the space; it never guesses. Shipped
-   packs never use one. 0.4.0 shipped none; the first is `review-by@1`, and
-   `stability/previews.txt` lists them.
+   packs never use one. 0.4.0 shipped none; the first are `review-by@1` and
+   `origin-policy@1`, and `stability/previews.txt` lists them.
 5. **`extra:` is never read by a check.** Lorefile keeps it, shows it and
    exports it. Nothing under it changes a verdict, a mask, a grade or what a
    check runs.

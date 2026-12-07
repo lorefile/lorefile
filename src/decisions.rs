@@ -115,7 +115,13 @@ pub fn facts_sentence(d: &Decision) -> Option<String> {
         (None, Some(b)) => Some(format!("{}.", b)),
         (Some(a), Some(b)) => Some(format!("{}. {}.", a, b)),
     };
-    // its review date (preview `review-by@1`, #77): said once it is past
+    // its origin (preview `origin-policy@1`, #76), then its review date (preview `review-by@1`, #77),
+    // said once it is past
+    let facts = match (facts, d.origin) {
+        (f, None) => f,
+        (None, Some(o)) => Some(format!("Origin: {}.", o.word())),
+        (Some(f), Some(o)) => Some(format!("{} Origin: {}.", f, o.word())),
+    };
     let review = d.review_by.as_deref().and_then(crate::review_dates::sentence);
     match (facts, review) {
         (None, None) => None,
@@ -146,6 +152,9 @@ fn list_facts(d: &Decision) -> Option<String> {
     }
     if let Some(on) = owned(&d.extra, "accepted_on") {
         parts.push(format!("accepted {}", on));
+    }
+    if let Some(o) = d.origin {
+        parts.push(format!("origin {}", o.word()));
     }
     if parts.is_empty() { None } else { Some(parts.join(" · ")) }
 }
@@ -201,9 +210,16 @@ pub fn agent_problem(ops: &[serde_json::Value]) -> Option<String> {
                     return Some(owned_refusal(k.trim()));
                 }
             }
+            if let Some(o) = d.get("origin").and_then(|o| o.as_str()).filter(|o| matches!(o.trim().to_ascii_lowercase().as_str(), "person" | "system")) {
+                return Some(origin_refusal(o.trim()));
+            }
         }
     }
     None
+}
+
+fn origin_refusal(word: &str) -> String {
+    format!("`origin: {}` on a decision says a person made it (or Lorefile, `system`), and only a person's own edit is a person origin, so an agent can't write it. Leave `origin` out: Lorefile fills it from who proposed it", word)
 }
 
 fn owned_refusal(key: &str) -> String {
@@ -231,6 +247,11 @@ fn yaml_decisions(v: &Yaml, out: &mut Vec<serde_yaml::Mapping>) {
     }
 }
 
+/// A decision mapping says a person or Lorefile made it: the word.
+fn person_origin(d: &serde_yaml::Mapping) -> Option<String> {
+    d.get(Yaml::String("origin".into())).and_then(|o| o.as_str()).map(|o| o.trim().to_string()).filter(|o| matches!(o.to_ascii_lowercase().as_str(), "person" | "system"))
+}
+
 /// A decision mapping carries a Lorefile-owned fact: the key it carries.
 fn owned_key(d: &serde_yaml::Mapping) -> Option<String> {
     let x = d.get(Yaml::String("extra".into()))?.as_mapping()?;
@@ -249,32 +270,40 @@ pub fn agent_file_problem(before: &str, after: &str) -> Option<String> {
         yaml_decisions(&b, &mut was);
     }
     for d in now {
+        if was.contains(&d) {
+            continue;
+        }
         if let Some(k) = owned_key(&d) {
-            if !was.contains(&d) {
-                return Some(owned_refusal(&k));
-            }
+            return Some(owned_refusal(&k));
+        }
+        if let Some(o) = person_origin(&d) {
+            return Some(origin_refusal(&o));
         }
     }
     None
 }
 
 /// The page's edit request (one op, or `ops`), each decision stamped as `stamp_person` says.
-pub fn stamp_person_body(body: &mut serde_json::Value) {
+pub fn stamp_person_body(body: &mut serde_json::Value, origin: bool) {
     match body.get_mut("ops") {
-        Some(serde_json::Value::Array(ops)) => stamp_person(ops),
-        _ => stamp_person(std::slice::from_mut(body)),
+        Some(serde_json::Value::Array(ops)) => stamp_person(ops, origin),
+        _ => stamp_person(std::slice::from_mut(body), origin),
     }
 }
 
 /// A person's ops from the page (#67): each decision they write says it was reported by a person and
-/// confirmed on the page, unless the person wrote those facts themselves.
-pub fn stamp_person(ops: &mut [serde_json::Value]) {
+/// confirmed on the page, unless the person wrote those facts themselves; and, in a space that turns
+/// on preview `origin-policy` (#76), that its origin is a person, unless they wrote another.
+pub fn stamp_person(ops: &mut [serde_json::Value], origin: bool) {
     for op in ops.iter_mut() {
         let stamp = |d: &mut serde_json::Map<String, serde_json::Value>| {
             let x = d.entry("extra").or_insert_with(|| serde_json::json!({}));
             if let Some(x) = x.as_object_mut() {
                 x.entry("reported_by").or_insert_with(|| serde_json::json!("person"));
                 x.entry("confirmed_in").or_insert_with(|| serde_json::json!("page"));
+            }
+            if origin {
+                d.entry("origin").or_insert_with(|| serde_json::json!("person"));
             }
         };
         match op.get_mut("decided") {

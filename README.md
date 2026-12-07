@@ -1652,6 +1652,33 @@ decided:
       reported_by: agent           # agent | person
 ```
 
+### Origin and policy
+
+A decision's `source` names a channel; with preview `origin-policy` on (`lorefile preview on origin-policy`), it may also say where the fact came from, and the space may say which changes need more than one click:
+
+```yaml
+# ontology.yaml
+preview: [origin-policy]
+policy:
+  - when: { origin: web }            # a fact an agent read on a web page
+    deny: true
+  - when: { entity: Supplier, fields: [bank_account] }
+    approvers: 2
+
+# a decision the agent proposed
+decided:
+  - by: Sam
+    at: 2026-12-07
+    origin: web                      # person | run | web | system
+    source: { kind: url, link: "https://supplier.example/bank" }
+    statement: Blue Supplies changed their bank account.
+```
+
+- **`origin` comes from who proposed it**, never from the proposal's text: an agent's decision is `web` when a source is a web page (`kind: url`) and `run` otherwise (`learn_run` writes `run`); a decision a person writes through the page is `person`, and a person may set any value there. An agent that writes `origin: person` or `system` is refused by name, so a policy about web origins can't be dodged by the agent it is about. `reported_by` (in `extra:`) says who typed the words; `origin` says where the fact came from, and `reported_by: person` never makes it a person origin.
+- **`policy:`** holds up to 20 entries (W167 for more, and for an entry that can't do what it says). Each matches by `when: { origin, kind, name, entity, fields }` (every part given must match; `entity` covers its fields, links and binding; `fields` narrows to those fields) and says `deny: true` or `approvers: N`.
+- **Before:** an agent learned a supplier's new bank account from a web page, and one click made it live. **After:** a denied change waits with the reason on its card ("Policy 1: a change from a web origin may not land in this space by Accept. A person can make it their own decision by editing it on the page."), in the library's `Waiting::blocked`, and as Accept's refusal; it never vanishes. A change that needs 2 approvers: the first person's Accept records them ("Approved by Sam: 1 of 2. It waits for 1 more person.", and on the card "1 of 2: Sam"), the same person again is refused, and a second, different person writes it. Each approver types their name; an agent never counts. The activity says "Sam approved … (1 of 2)".
+- **What it never does.** A policy never accepts anything by itself, never changes a check's verdict, and governs only proposals: a person's own edit on the page is theirs. A bundle or an import part that a policy guards is not accepted by group while the preview lasts. The library's `Accepted` says `written` (false for one approver of several) and `approvals` (`1 of 2`). "Approvers" here are people accepting a proposal; an action's `approvals:` (who approves an action) is another thing.
+
 ### Review dates
 
 A grade says who stood behind a definition and when; a review date says when a person should look at it again. With preview `review-by` on (`lorefile preview on review-by`), any definition but the space and a source, and any decision, may say `review_by:`:
@@ -1889,7 +1916,7 @@ terms:
 
 ### Previews
 
-A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. 0.4.0 shipped none; the first is `review-by@1` ([Review dates](#review-dates)), and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
+A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. 0.4.0 shipped none; the first are `review-by@1` ([Review dates](#review-dates)) and `origin-policy@1` ([Origin and policy](#origin-and-policy)), and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
 
 ```
 $ lorefile preview list
@@ -2406,6 +2433,7 @@ As a helper command, in Claude Desktop's `claude_desktop_config.json`:
 | W164 | A rule compares a field that may be empty with `""` (`x != ""`), which a missing value passes: write `filled(x)` ([A rule](#a-rule)). Not for a field marked `required: true`, a rule that already handles null, or a space older than format 5 |
 | W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it (E001), so W165 is only said of an older space |
 | W166 | A review date is past (`review_by:`, preview `review-by`): look at it again, then set a new one ([Review dates](#review-dates)). Also said of a `review_by:` that is no date. It never changes a verdict |
+| W167 | A `policy:` entry that can't do what it says (preview `origin-policy`, [Origin and policy](#origin-and-policy)): past the 20th (not read), neither `deny` nor `approvers` or both, `approvers` under 2, `fields` with no `entity`, a `kind` a policy doesn't match, or an empty `when` (it matches every change) |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs

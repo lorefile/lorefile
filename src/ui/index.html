@@ -5667,6 +5667,9 @@ function localWhen(iso){
   return t.toLocaleDateString([], { day: 'numeric', month: 'short', year: t.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) + ', ' + time;
 }
 const agentOf = (via) => { const m = /connection "([^"]+)"/.exec(via || ''); return m ? m[1] : 'An agent'; };
+// what the space's policy asks of a proposal (preview origin-policy, #76): "Policy 1: … needs 2 approvers. 1 of 2: Sam."
+// A denied one says so in why_not already
+const policyLine = (r) => r.policy && !(r.policy.denied || []).length ? `<div class="hint warnc">${esc(r.policy.words)}</div>` : '';
 const decidedWords = (p) => p.status === 'accepted' ? `accepted by ${whoWords(p.accepted_by)}` : p.status === 'replaced' ? 'replaced by a newer version' : p.status === 'set_aside' ? `set aside by ${whoWords(p.decided_by)}${p.why ? ': “' + p.why + '”' : ''}` : p.status;
 async function renderAgents(v){
   TOOLS = TOOLS || await api(B + '/api/tools');
@@ -5837,7 +5840,7 @@ function bigHtml(r){
     const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const topBtn = top && can.groups ? nameBtn(`Accept ${top.name} (${pluralN(top.entities, 'entity', 'entities')} and what belongs to them)${(top.take || []).length > 1 ? ' with ' + top.take.slice(1).map(gname).join(', ') : ''}`, 'Type your name to accept', `bgAccept(${jq(JSON.stringify(top.take && top.take.length ? top.take : [top.key]))})`, 'small') : '';
     const topSlot = topBtn ? `<span class="bg-top">${topBtn}</span>` : '';
-    actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${r.branch ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.</div>` : ''}`;
+    actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.branch ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.</div>` : ''}`;
   } else {
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>`;
   }
@@ -5902,6 +5905,7 @@ async function bgAcceptAll(id){
   if (!decideName()) return;
   const res = await post(B + '/api/proposals/accept', { id, seen: r.fingerprint || '', fixes: [] });
   if (res.written) { toast(res); ui.bg = null; ui.rv = null; await loadSummary(); renderReview($('view')); return; }
+  if (res.approved) { toast(res); ui.rv = null; renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   if (res.stale) renderReview($('view'));
 }
@@ -5949,7 +5953,7 @@ function reviewHtml(r){
   if (r.status === 'pending') {
     const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(r.id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const confirmRm = removes.length && ui.rv.confirmRemove ? `<div class="rv-note bad"><span aria-hidden="true">−</span> <span>Accepting removes ${removes.map(x => esc(x.label)).join(', ')}. Press again to confirm.</span></div>` : '';
-    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runKept(r) < ((r.run || {}).claims || []).length ? `Accept ${runKept(r)} of ${r.run.claims.length} as {n}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
+    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runKept(r) < ((r.run || {}).claims || []).length ? `Accept ${runKept(r)} of ${r.run.claims.length} as {n}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
   } else {
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/map')})">Show on the map</button>` : ''}</div>`;
   }
@@ -6003,6 +6007,7 @@ async function acceptP(id){
   const left = runLeft(r);
   const res = await post(B + '/api/proposals/accept', left.length ? { id, seen: r.fingerprint || '', fixes, leave_out: left } : { id, seen: r.fingerprint || '', fixes });
   if (res.written) { toast(res); ui.rv = null; await loadSummary(); renderReview($('view')); return; }
+  if (res.approved) { toast(res); ui.rv = null; renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   renderReview($('view'));
 }

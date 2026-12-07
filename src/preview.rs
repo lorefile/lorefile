@@ -108,9 +108,13 @@ const REVIEW_KEYS: &[(&str, &str)] = &[
 /// `review-by@1` (#77): when a person should look at a definition or a decided fact again.
 const REVIEW_BY: Preview = Preview { name: "review-by", revision: 1, about: "A review date, `review_by:`, on a definition or a decision: validate, summary, describe and check say when one is past.", keys: REVIEW_KEYS, since: "0.4.4", state: State::Current };
 
+/// `origin-policy@1` (#76): where a decided fact came from, and the space's policy on which changes
+/// may not land by Accept or need more than one person.
+const ORIGIN_POLICY: Preview = Preview { name: "origin-policy", revision: 1, about: "Where a decided fact came from (`origin:` on a decision) and a `policy:` in ontology.yaml on which changes an Accept may not land or that need several people.", keys: &[("decision", "origin"), ("space", "policy")], since: "0.4.4", state: State::Current };
+
 /// The previews this Lorefile ships.
 #[cfg(not(test))]
-const TABLE: &[Preview] = &[REVIEW_BY];
+const TABLE: &[Preview] = &[REVIEW_BY, ORIGIN_POLICY];
 
 /// Test builds: the shipped previews, then the test-only ones. `test-flag@1` is the test-only
 /// preview phase 1 names; the others give the replaced, withdrawn and stable states something to
@@ -118,6 +122,7 @@ const TABLE: &[Preview] = &[REVIEW_BY];
 #[cfg(test)]
 const TABLE: &[Preview] = &[
     REVIEW_BY,
+    ORIGIN_POLICY,
     Preview { name: "test-flag", revision: 1, about: "A flag on an action, for tests.", keys: &[("action", "test_flag")], since: "0.4", state: State::Current },
     Preview { name: "test-shape", revision: 1, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4", state: State::Replaced { name: "test-shape", revision: 2 } },
     Preview { name: "test-shape", revision: 2, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4.1", state: State::Current },
@@ -207,6 +212,8 @@ pub fn read(listed: &[String]) -> (Vec<Named>, Vec<String>) {
 /// `stability/format-5.txt`, since the table, not the frozen format, says what it is.
 pub fn is_preview_line(path: &str) -> bool {
     let Some((owner, key)) = path.split_once('.') else { return false };
+    // a key that holds a shape of its own (`policy:`) lists what is inside it too: `ontology.policy[].when`
+    let key = key.split(['.', '[']).next().unwrap_or(key);
     TABLE.iter().any(|p| p.keys.iter().any(|(k, y)| *y == key && KINDS.iter().any(|(kind, names)| kind == k && names.contains(&owner))))
 }
 

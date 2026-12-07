@@ -353,6 +353,10 @@ pub fn check(ont: &Ontology, input: &RunInput) -> (Vec<Planned>, Vec<Refused>) {
                     notes.insert(0, format!("its statement is not used ({}); the decision says \"{}\"", why, decided["statement"].as_str().unwrap_or("")));
                 }
                 op["decided"] = decided;
+                // where the fact came from (preview origin-policy, #76): an agent's run
+                if crate::policy::is_on(ont) {
+                    op["decided"]["origin"] = json!("run");
+                }
                 let note = if notes.is_empty() { None } else { Some(notes.join("; ")) };
                 planned.push(Planned { n: c.n, saves: saves(&c.op), needs_yes: needs_yes(&c.op), steps: c.steps.clone(), note, op });
             }
