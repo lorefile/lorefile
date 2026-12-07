@@ -970,6 +970,12 @@ fn how_words(via: &str) -> String {
 
 /// Who wants what, from the comparison.
 pub fn headline(p: &Proposal, changes: &[Json]) -> String {
+    // a promote (#75) says where it came from and who it waits for: "Promote from sam: the word
+    // "qualified lead", in place of acme-sales's own (for: Sales lead)"
+    if p.promote.is_some() && !p.summary.trim().is_empty() {
+        let mut c = p.summary.trim().chars();
+        return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    }
     let who = agent_name(&p.via);
     let suggests = if who == "An agent" { "An agent suggests".to_string() } else { format!("{} suggests", who) };
     let wants = if who == "An agent" { "An agent wants".to_string() } else { format!("{} wants", who) };
@@ -1495,9 +1501,12 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     let who = agent_name(&p.via);
     let mut j = json!({
         "id": p.id, "status": p.status, "space": ctx.space,
-        "context": { "agent": who, "how": how_words(&p.via), "via": p.via, "at": p.created_at, "file_name": p.learned.as_ref().map(|l| l.file_name.clone()), "says": p.reason },
+        "context": { "agent": who, "how": match &p.promote { Some(o) => format!("promoted from the space {} by {}", o.space, big::from_words(&p.via)), None => how_words(&p.via) }, "via": p.via, "at": p.created_at, "file_name": p.learned.as_ref().map(|l| l.file_name.clone()), "says": p.reason },
         "decided": { "accepted_by": p.accepted_by.as_deref().map(Proposal::who), "decided_by": p.decided_by.as_deref().map(Proposal::who), "why": p.why, "taken_back_by": p.taken_back_by.as_deref().map(Proposal::who), "replaced_by": p.replaced_by, "at": p.resolved_at, "fixes": p.fixes, "state": p.state_words() },
     });
+    if let Some(o) = &p.promote {
+        j["context"]["promote"] = json!(o);
+    }
     if let Some(c) = &p.check {
         j["headline"] = json!(format!("{} reports a check of {} {} against {}", who, c.kind, c.name, c.against));
         j["changes"] = json!([]);

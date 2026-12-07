@@ -107,6 +107,11 @@ fn a_word_promoted_from_sams_space_waits_in_the_team_space_for_its_reviewer() {
     let lib = Lib::load(&sales).unwrap();
     let waiting = lib.proposals().unwrap();
     assert_eq!(waiting.len(), 1);
+    // the review the person there reads says it is a promote, from where, by whom and for whom
+    let d = &waiting[0].detail;
+    assert_eq!(d["headline"].as_str().unwrap_or(""), "Promote from sam: the word \"qualified lead\", in place of acme-sales's own (for: Sales lead)", "{}", d);
+    assert_eq!(d["context"]["how"], "promoted from the space sam by Sam", "{}", d);
+    assert_eq!(d["context"]["promote"]["for"], json!(["Sales lead"]), "{}", d);
     let accepted = lib.accept(&waiting[0], &Decider::person("Priya")).unwrap();
     assert_eq!(accepted.by, "Priya via library");
     assert!(f.read("acme-sales/glossary.yaml").contains("score of 60 or more"));
