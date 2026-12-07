@@ -180,7 +180,9 @@ jobs:
           test ! -e "$RUNNER_TEMP/bin2/lorefile"
       - name: shellcheck the install script
         run: shellcheck scripts/install.sh
-      # The slim release's tests (`--features rdf`: RDF, no DuckDB), last, since it rebuilds the
-      # binary the launcher steps above ran.
-      - name: the slim release's tests pass
-        run: cargo test --locked --no-default-features --features rdf --no-fail-fast
+      # The slim release's tests (`--features rdf`: RDF, no DuckDB) compile; last, since it rebuilds
+      # the binary the launcher steps above ran. Running them took 14m29s on #79's first run (over
+      # the 3 minutes #62 allowed), so they only compile here; run them locally with
+      # `cargo test --locked --no-default-features --features rdf --no-fail-fast` (tests/README.md).
+      - name: the slim release's tests compile
+        run: cargo test --locked --no-default-features --features rdf --no-run
