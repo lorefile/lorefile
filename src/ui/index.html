@@ -4403,8 +4403,13 @@ function privateHtml(p){
 function fromLegend(){
   const uses = (O.manifest && O.manifest.uses) || [];
   if (!uses.length) return '';
-  const rows = [`<tr><td class="strong nowrap">this space</td><td>Its own files. A definition written here wins over a base's of the same name (W147 says so).</td></tr>`].concat(uses.map((u, i) => `<tr><td class="strong nowrap">${esc(u.pack ? 'pack ' + u.pack : 'space ' + u.space)}</td><td>${i === 0 ? 'The first base listed: it wins over the ones after it.' : 'Used where no earlier base defines the name.'}${u.prefix ? ` Its names start with ${esc(u.prefix)}.` : ''}</td></tr>`));
-  return `<div class="card"><b>Where definitions come from</b><table>${rows.join('')}</table><div class="hint">Nearest first: this space wins, and among bases the first listed in <span class="mono">uses:</span> wins. Each definition says where it comes from in its "from" chip. Promote moves one of this space's up into a base, where it waits for a person there.</div></div>`;
+  const through = O.through || {};
+  const rows = [`<tr><td class="strong nowrap">this space</td><td>Its own files. A definition written here wins over a base's of the same name (W147 says so).</td></tr>`].concat(uses.map((u, i) => {
+    const label = u.pack ? 'pack ' + u.pack : 'space ' + u.space;
+    const brings = Object.keys(through).filter(l => l !== label && through[l] === label);
+    return `<tr><td class="strong nowrap">${esc(label)}</td><td>${i === 0 ? 'Listed first: it wins over the bases after it.' : 'Used where no base listed before it defines the name.'}${brings.length ? ` It brings ${esc(brings.join(', '))}, which win${brings.length === 1 ? 's' : ''} with it.` : ''}${u.prefix ? ` Its names start with ${esc(u.prefix)}.` : ''}</td></tr>`;
+  }));
+  return `<div class="card"><b>Where definitions come from</b><table>${rows.join('')}</table><div class="hint">This space wins; then the first base listed in <span class="mono">uses:</span>, with every base it builds on, wins over the next. Each definition says where it comes from in its "from" chip. Promote moves one of this space's up into a base, where it waits for a person there.</div></div>`;
 }
 function fromTag(x){ return x && x.comes_from ? `<span class="tag from-chip" title="Where this definition comes from">from: ${esc(x.comes_from)}</span>` : ''; }
 function fromActs(kind, name, x){

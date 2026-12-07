@@ -259,6 +259,8 @@ pub struct Ontology {
     pub failed_files: Vec<(String, Vec<String>)>,
     /// What `uses:` loaded (format 4): "pack shopify", "space client-base".
     pub used: Vec<String>,
+    /// For each base loaded, the base this space's `uses:` lists that brought it (`Raw::through`).
+    pub through: IndexMap<String, String>,
     /// The used definitions this space writes again, and so overrides (W147).
     pub overrides: Vec<crate::compose::Override>,
     /// The params the used bases declare, and this space's own (`params:`).
@@ -564,6 +566,7 @@ impl Ontology {
             failed_files: raw.failed,
             logic_files: raw.logic_files,
             used: raw.used,
+            through: raw.through,
             overrides: raw.overrides,
             declared_params: raw.declared_params,
             applied: raw.applied,
@@ -755,6 +758,7 @@ impl Ontology {
             preview_diags: self.preview_diags.clone(),
             failed_files: self.failed_files.clone(),
             used: self.used.clone(),
+            through: self.through.clone(),
             overrides: self.overrides.clone(),
             declared_params: self.declared_params.clone(),
             applied: self.applied.clone(),
@@ -1622,6 +1626,17 @@ impl Ontology {
         layer_of(&self.used, file)
     }
 
+    /// The base this space's `uses:` lists that brought `label` (itself when listed directly).
+    pub fn listed_base(&self, label: &str) -> String {
+        self.through.get(label).cloned().unwrap_or_else(|| label.to_string())
+    }
+
+    /// "through space mid" when `label` was brought by another base `uses:` lists; `None` when it is
+    /// listed itself (#75: a base brings its own bases with it, the 0.4.4 review, ontology 2).
+    pub fn through_words(&self, label: &str) -> Option<String> {
+        self.through.get(label).filter(|d| d.as_str() != label).map(|d| format!("through {}", d))
+    }
+
     /// Where a definition (or a row, or a field) comes from, in words: its base's label, or `this
     /// space` for one of the space's own files.
     pub fn origin_words(&self, file: &str) -> String {
@@ -2332,20 +2347,22 @@ impl Ontology {
         let layer = self.layer_of(file);
         let lower = name.to_lowercase();
         let o = self.overrides.iter().find(|o| o.kind == kind && (o.name == name || (kind == "word" && o.name.split('=').next() == Some(lower.as_str()))));
-        let mut words = layer.clone().unwrap_or_else(|| "this space".to_string());
+        let mut notes: Vec<String> = layer.as_deref().and_then(|l| self.through_words(l)).into_iter().collect();
         let mut j = json!({});
         if let Some(o) = o {
             if o.between_bases {
-                words.push_str(&format!(" (shadows {}: the first base listed wins)", o.from));
+                notes.push(format!("shadows {}", o.from));
                 j["shadows"] = json!(o.from);
             } else {
-                words.push_str(&format!(" (overrides {})", o.from));
+                notes.push(format!("overrides {}", o.from));
                 j["overrides"] = json!(o.from);
             }
             if o.same {
                 j["same_as"] = json!(o.from);
             }
         }
+        let base = layer.clone().unwrap_or_else(|| "this space".to_string());
+        let words = if notes.is_empty() { base } else { format!("{} ({})", base, notes.join("; ")) };
         j["comes_from"] = json!(words);
         if layer.is_none() && matches!(kind, "entity" | "word" | "metric" | "action" | "guardrail" | "function") {
             let to: Vec<String> = self.manifest.uses.iter().filter(|u| u.prefix.as_deref().map(|p| p.trim().is_empty()).unwrap_or(true)).filter_map(|u| u.space.as_deref().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();

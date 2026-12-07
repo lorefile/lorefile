@@ -948,6 +948,16 @@ fn merge(raw: &mut Raw, mut used: Raw, used_manifest: Option<Manifest>, label: &
         }
     }
     raw.used.push(label.to_string());
+    // which listed base brought each base: for the words that say why one wins (#75)
+    let beneath = std::mem::take(&mut used.reached);
+    if own.is_none() {
+        raw.through.entry(label.to_string()).or_insert_with(|| label.to_string());
+        for l in &beneath {
+            raw.through.entry(l.clone()).or_insert_with(|| label.to_string());
+        }
+    }
+    raw.reached.push(label.to_string());
+    raw.reached.extend(beneath);
 }
 
 /// The variants a space's params rule out, left out of the compiled metric: a variant whose `when`

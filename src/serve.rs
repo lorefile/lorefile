@@ -642,6 +642,8 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
     let mut j = json!({
         "trust": trust,
         "manifest": ont.manifest,
+        // each base loaded, with the listed base that brought it (#75): Settings' "Where definitions come from"
+        "through": ont.through,
         "stats": ont.stats(),
         "types": types,
         "proposals_pending": pending,

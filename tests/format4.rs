@@ -1626,11 +1626,17 @@ fn item3_two_bases_define_one_name_and_the_first_listed_wins() {
     let ds = diags(&sam);
     let w = coded(&ds, "W147");
     assert_eq!(w.len(), 1, "{:?}", ds);
-    assert!(w[0].starts_with("entity Lead is in two bases: space acme-sales's is used and space acme-org's is shadowed, because the first base listed in `uses:` wins (nearest first)."), "{:?}", w);
-    assert!(!w[0].contains("this space's is the one that counts"), "{:?}", w);
+    assert!(w[0].starts_with("entity Lead is in two bases: space acme-sales's is used and space acme-org's is shadowed, because space acme-sales is listed before space acme-org in `uses:`."), "{:?}", w);
+    assert!(!w[0].contains("this space's is the one that counts") && !w[0].contains("nearest"), "{:?}", w);
     let d = cli(&sam, &["describe", "Lead"]);
     assert_eq!(d["description"], "Someone sales spoke to.", "{}", d);
-    assert_eq!(d["comes_from"], "space acme-sales (shadows space acme-org: the first base listed wins)", "{}", d);
+    assert_eq!(d["comes_from"], "space acme-sales (shadows space acme-org)", "{}", d);
+    // recorded with an old fingerprint: W151 says the shadowed one changed, never "this space overrode it"
+    let fp = w[0].rsplit("base: ").next().and_then(|r| r.split(' ').next()).unwrap().to_string();
+    assert!(!fp.is_empty());
+    sp.write("sam/ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: acme-sales }\n  - { space: acme-org }\noverrides:\n  - { kind: entity, name: Lead, base: 000000000000 }\n");
+    let w151 = coded(&diags(&sam), "W151");
+    assert!(w151.iter().any(|m| m.starts_with("entity Lead from space acme-org (shadowed by space acme-sales's) changed since this space recorded it (it recorded base 000000000000")), "{:?}", w151);
     // listed the other way round, the other base wins: the order is the rule
     sp.write("sam/ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: acme-org }\n  - { space: acme-sales }\n");
     assert_eq!(cli(&sam, &["describe", "Lead"])["description"], "Anyone who wrote to us.");
@@ -1638,4 +1644,28 @@ fn item3_two_bases_define_one_name_and_the_first_listed_wins() {
     sp.write("sam/types/lead.yaml", "entity: Lead\ndescription: Mine.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n");
     let w = coded(&diags(&sam), "W147");
     assert!(w.iter().any(|m| m.starts_with("entity Lead overrides the one from space acme-org: this space's is the one that counts")), "{:?}", w);
+}
+
+/// The 0.4.4 review, ontology 2: a base brings its own bases with it, so everything under the first
+/// listed base wins over the second, however deep; the words name the listed base that brought it.
+#[test]
+fn item3_a_base_reached_through_another_wins_and_the_words_name_the_path() {
+    let lead = |d: &str| format!("entity: Lead\ndescription: {}\nproperties:\n  lead_id: {{ type: string, key: true, description: The id. }}\n", d);
+    let sp = Space::new(
+        "deep-bases",
+        &[
+            ("deep/ontology.yaml", "name: deep\nversion: 0.1.0\nformat: 5\n"),
+            ("deep/types/lead.yaml", &lead("Deep's lead.")),
+            ("mid/ontology.yaml", "name: mid\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: deep }\n"),
+            ("acme-org/ontology.yaml", "name: acme-org\nversion: 0.1.0\nformat: 5\n"),
+            ("acme-org/types/lead.yaml", &lead("The org's lead.")),
+            ("top/ontology.yaml", "name: top\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: mid }\n  - { space: acme-org }\n"),
+        ],
+    );
+    let top = sp.0.join("top");
+    let w = coded(&diags(&top), "W147");
+    assert!(w.iter().any(|m| m.starts_with("entity Lead is in two bases: space deep's (through space mid) is used and space acme-org's is shadowed, because space mid is listed before space acme-org in `uses:`, and a base brings its own bases with it.")), "{:?}", w);
+    let d = cli(&top, &["describe", "Lead"]);
+    assert_eq!(d["description"], "Deep's lead.", "{}", d);
+    assert_eq!(d["comes_from"], "space deep (through space mid; shadows space acme-org)", "{}", d);
 }

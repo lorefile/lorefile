@@ -11,11 +11,11 @@
 
 ### Changed
 
-- The order of `uses:` is stated (#75): this space wins; among bases, the first listed wins (nearest first). It is the order Lorefile always had; nothing about which definition wins changes.
+- The order of `uses:` is stated (#75): this space wins; then the first base listed, with every base it builds on, wins over the next (a base brings its own bases with it). It is the order Lorefile always had; nothing about which definition wins changes.
 
 ### Sentences agents read that changed
 
-- W147 for two bases that define one name names both: "entity Lead is in two bases: space acme-sales's is used and space acme-org's is shadowed, because the first base listed in `uses:` wins (nearest first)…", where it said "entity Lead overrides the one from space acme-org: this space's is the one that counts" (#75). W147 for this space's own copy reads as before.
+- W147 for two bases that define one name names both, and the listed base that brought each: "entity Lead is in two bases: space acme-sales's is used and space acme-org's is shadowed, because space acme-sales is listed before space acme-org in `uses:`…" ("space deep's (through space mid)" for a base another brings), where it said "entity Lead overrides the one from space acme-org: this space's is the one that counts" (#75). W147 for this space's own copy reads as before. W151 for two bases says "entity Lead from space acme-org (shadowed by space acme-sales's) changed since this space recorded it", where it said "… since this space overrode it".
 - `describe` in a space built on others carries `comes_from`, and in its Markdown a "Comes from:" line (#75); an entity's Markdown marks a field an extension adds "(added here)" (#71).
 - A change to a used entity (`set_type_description`, `set_row` and the rest) says "Project comes from pack personal, so this space can't change it: …" where it said "reading uses/pack-personal/types/work.yaml: No such file or directory" (#71).
 
