@@ -957,7 +957,7 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
     // --- agents ---
     let mut agents: Vec<Json> = Vec::new();
     let waiting_of = |name: &str, key: Option<&str>| -> usize {
-        pending.iter().filter(|p| { let a = review::agent_name(&p.via); if a != "An agent" { a == name } else { key == Some(&format!("activity:{}", p.via.trim())[..]) } }).count()
+        pending.iter().filter(|p| { let a = review::agent_name(&p.via); if a != "An agent" { a == name } else { key == Some(&format!("activity:{}", crate::mcp::split_via(p.via.trim()).0)[..]) } }).count()
     };
     let recent_of = |name: Option<&str>, via: Option<&str>| -> Vec<Json> {
         let mut out: Vec<Json> = Vec::new();
@@ -969,7 +969,8 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
         for p in inp.proposals.iter().filter(|p| recent_day(&p.created_at)) {
             let mine = match name {
                 Some(n) => review::agent_name(&p.via) == n,
-                None => via.map(|v| p.via.trim() == v).unwrap_or(false),
+                // one agent whatever caller a person bound to it (#68)
+                None => via.map(|v| crate::mcp::split_via(p.via.trim()).0 == v).unwrap_or(false),
             };
             let how = match p.status.as_str() {
                 "accepted" => "saved",
@@ -992,7 +993,7 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
             let who = a["who"].as_str().unwrap_or("");
             let mine = match name {
                 Some(n) => who.contains(&format!("connection \"{}\"", n)),
-                None => via.map(|v| who.trim() == v).unwrap_or(false),
+                None => via.map(|v| crate::mcp::split_via(who.trim()).0 == v).unwrap_or(false),
             };
             if mine {
                 if let Some(t) = ont.types.values().find(|t| a["file"].as_str() == Some(t.file.as_str())) {
@@ -1025,7 +1026,7 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
         }
         if let Some((key, name)) = activity_agent(&via) {
             if !extra.iter().any(|(k, _, _)| *k == key) {
-                extra.push((key, name, via.trim().to_string()));
+                extra.push((key, name, crate::mcp::split_via(via.trim()).0.to_string()));
             }
         }
     }
