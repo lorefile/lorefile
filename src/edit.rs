@@ -4403,8 +4403,10 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     let empty = [RemoteHas::default()];
     let mut sent: Vec<String> = Vec::new();
     for h in if has.is_empty() { &empty[..] } else { has } {
-        let mut input = String::from("HEAD\n--not\n");
+        // `^<commit>` on its own line: what every git reads from --stdin (a `--not` line needs 2.42)
+        let mut input = String::from("HEAD\n");
         for t in &h.tips {
+            input.push('^');
             input.push_str(t);
             input.push('\n');
         }
