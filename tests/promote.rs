@@ -208,3 +208,42 @@ fn an_agents_promote_over_mcp_waits_in_the_team_space() {
     assert_eq!(replies[1]["result"]["isError"], true, "{}", replies[1]);
     assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("promote is queued in the space it goes up into"), "{}", replies[1]);
 }
+
+/// The 0.4.4 review, security 2 and 3: a private part of a shown definition (a decided fact, a field)
+/// moves only with include_private, and a definition kept in `private/` goes into the base's
+/// `private/` folder, never into a file the base shares.
+#[test]
+fn private_parts_and_private_folders_stay_private() {
+    let f = team();
+    let sam = f.at("sam");
+    // a private decided fact on a shown word: neither the word nor the fact goes without private
+    fs::write(f.at("sam/glossary.yaml"), "terms:\n  - term: qualified lead\n    means: Lead\n    description: A lead with a score of 60 or more who answered a call.\n    decided:\n      - { id: d1, by: Sam, at: 2026-12-01, statement: Score 60 or more. }\n      - { id: d2, by: Sam, at: 2026-12-02, statement: SECRETFACT the board asked for it., private: true }\n").unwrap();
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("holds 1 private part (a field, a link or a decided fact kept private)") && !said.contains("SECRETFACT"), "{}", said);
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--decision", "d2", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("the decided fact d2 of the word qualified lead is private in sam"), "{}", said);
+    // the shown fact alone may go
+    let (ok, said) = run(&sam, &["propose", "promote", "--term", "qualified lead", "--decision", "d1", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    // a private field on a shown entity
+    fs::create_dir_all(f.at("sam/types")).unwrap();
+    fs::write(f.at("sam/types/deal.yaml"), "entity: Deal\ndescription: A priced lead.\narea: Sales\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n  kickback: { type: number, private: true, description: SECRETFIELD what we pay the broker. }\n").unwrap();
+    let (ok, said) = run(&sam, &["propose", "promote", "--entity", "Deal", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("holds 1 private part") && !said.contains("SECRETFIELD") && !said.contains("kickback"), "{}", said);
+    let (ok, said) = run(&sam, &["--include-private", "propose", "promote", "--entity", "Deal", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    // a word kept in sam's private/ folder goes into acme-sales's private/ folder
+    fs::create_dir_all(f.at("sam/private")).unwrap();
+    fs::write(f.at("sam/private/glossary.yaml"), "terms:\n  - { term: golden goose, means: Lead, description: SECRETSAM the client we never name. }\n").unwrap();
+    let (ok, said) = run(&sam, &["--include-private", "propose", "promote", "--term", "golden goose", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    assert!(said.contains("It goes into acme-sales's private/ folder (private/glossary.yaml), which never leaves that computer"), "{}", said);
+    let ps = inbox(&f.at("acme-sales"));
+    let p = ps.iter().find(|p| p["name"] == "golden goose").unwrap_or_else(|| panic!("{:?}", ps));
+    assert_eq!(p["file"], "private/glossary.yaml", "{}", p);
+    assert!(p.get("branch").map(|b| b.is_null()).unwrap_or(true), "no branch for a private file: {}", p);
+    // a private-folder word over the base's own word in a shared file: refused
+    fs::write(f.at("sam/private/glossary.yaml"), "terms:\n  - { term: deal, means: Lead, description: SECRETSAM a priced lead. }\n").unwrap();
+    let (ok, said) = run(&sam, &["--include-private", "propose", "promote", "--term", "deal", "--to", "acme-sales"]);
+    assert!(!ok && said.contains("is kept in sam's private/ folder, and acme-sales's own deal is in a file it shares (glossary.yaml)"), "{}", said);
+}

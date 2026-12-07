@@ -69,6 +69,9 @@ pub struct Origin {
     /// the target may still accept it, as for every proposal (decision 3).
     #[serde(default, rename = "for", skip_serializing_if = "Vec::is_empty")]
     pub for_: Vec<String>,
+    /// Where a private definition lands, in words, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lands: Option<String>,
 }
 
 /// `term` and `word` are one kind; `rule` and `constraint` are a guardrail; `type` is an entity.
@@ -117,6 +120,23 @@ fn private_kind(kind: &str) -> crate::private::Kind {
         "guardrail" => Kind::Guardrail,
         _ => Kind::Function,
     }
+}
+
+/// Whether `on` (an entry's owner) is `owner` or a part of it, up the chain of owners.
+fn belongs(set: &crate::private::PrivateSet, mut on: Option<&crate::private::Item>, owner: &crate::private::Item) -> bool {
+    for _ in 0..8 {
+        match on {
+            Some(o) if o == owner => return true,
+            Some(o) => on = set.entry(o.kind, &o.name).and_then(|e| e.on.as_ref()),
+            None => return false,
+        }
+    }
+    false
+}
+
+/// How many of a definition's parts (a field, a link, a decided fact) are private.
+fn private_parts(set: &crate::private::PrivateSet, owner: &crate::private::Item) -> usize {
+    set.iter().filter(|(i, e)| *i != owner && belongs(set, e.on.as_ref(), owner)).count()
 }
 
 /// The areas a definition sits in, in the target as it would be: an entity's own; a word's entity's;
@@ -202,14 +222,27 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
     if let Some(base) = from.layer_of(&file) {
         return Err(format!("{} {} comes from {}, not from {}: promote moves this space's own definitions", the(kind), name, base, from_id));
     }
-    // a private definition moves only for a caller who may see it, and lands private
+    // a private definition, or a private part of one (a field, a link, a decided fact), moves only
+    // for a caller who may see it, and lands private (the 0.4.4 review, security 2)
     let set = crate::private::PrivateSet::of(from);
     let private = set.is_private(private_kind(kind), &name);
-    if private && !ask.include_private {
-        return Err(format!("{} {} is private in {}: promote it with `include_private` (`--include-private` on the command line), and it lands private in {}", the(kind), name, from_id, to.id));
-    }
+    let owner = crate::private::Item::new(private_kind(kind), name.clone());
+    let decision = ask.decision.map(str::trim).filter(|d| !d.is_empty());
     let mut item = written(from, &file, list, id_key, &name)?;
-    if private {
+    let fact_private = decision.map(|id| item.get(Yaml::String("decided".into())).and_then(|d| d.as_sequence()).map(|fs| fs.iter().any(|f| f.get("id").map(crate::ontology::yaml_words).as_deref() == Some(id) && f.get("private").and_then(|p| p.as_bool()) == Some(true))).unwrap_or(false)).unwrap_or(false);
+    if !ask.include_private {
+        if private || fact_private {
+            return Err(format!("{} {} is private in {}: promote it with `include_private` (`--include-private` on the command line), and it lands private in {}", if fact_private { format!("the decided fact {} of {}", decision.unwrap_or(""), the(kind)) } else { the(kind).to_string() }, name, from_id, to.id));
+        }
+        let parts = if decision.is_some() { 0 } else { private_parts(&set, &owner) };
+        if parts > 0 {
+            return Err(format!("{} {} in {} holds {} private part{} (a field, a link or a decided fact kept private): promote it with `include_private` (`--include-private` on the command line), and each lands private in {}", the(kind), name, from_id, parts, if parts == 1 { "" } else { "s" }, to.id));
+        }
+    }
+    // a definition kept in `private/` (which never leaves this computer) goes into the base's
+    // `private/` folder, never into a file the base shares (the 0.4.4 review, security 3)
+    let from_private_folder = crate::private::under_private(&file);
+    if private && !from_private_folder {
         item.insert(Yaml::String("private".into()), Yaml::Bool(true));
     }
     let target = edit::compile_many(to.dir, &Default::default()).map_err(|e| format!("{} does not load: {:#}", to.id, e))?;
@@ -218,7 +251,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
     }
     let shown = if kind == "term" { format!("\"{}\"", name) } else { name.clone() };
     // the change in the target: one decided fact, the target's own definition replaced, or a new one
-    let (plan_file, text, summary) = match ask.decision.map(str::trim).filter(|d| !d.is_empty()) {
+    let (plan_file, text, summary) = match decision {
         Some(id) => {
             let facts = item.get(Yaml::String("decided".into())).and_then(|d| d.as_sequence()).cloned().unwrap_or_default();
             let fact = facts.into_iter().find(|f| f.get("id").map(crate::ontology::yaml_words).as_deref() == Some(id)).ok_or_else(|| format!("{} {} in {} has no decided fact with id `{}`", the(kind), name, from_id, id))?;
@@ -236,6 +269,9 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
             let ws = crate::patch::Workspace { ont: &target, pending: &pending };
             match find(&target, kind, &name).filter(|(_, f)| target.layer_of(f).is_none()) {
                 // the target's own older definition, replaced where its file has it (shown as a diff)
+                Some((n, f)) if from_private_folder && !crate::private::under_private(&f) => {
+                    return Err(format!("{} {} is kept in {}'s private/ folder, and {}'s own {} is in a file it shares ({}): a promote would put private text there, so it isn't queued. Move {}'s into its private/ folder first, or promote a copy that isn't private", the(kind), n, from_id, to.id, n, f, to.id));
+                }
                 Some((n, f)) => {
                     let before = std::fs::read_to_string(target.root.join(&f)).map_err(|e| format!("reading {} in {}: {}", f, to.id, e))?;
                     let after = crate::patch::edit_item(&before, &f, list, id_key, &n, |m| {
@@ -245,15 +281,17 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
                     (f, after, format!("promote from {}: {} {}, in place of {}'s own", from_id, the(kind), shown, to.id))
                 }
                 None if folder.is_empty() => {
-                    // a word or a guardrail joins a file of them the target already has
+                    // a word or a guardrail joins a file of them the target already has; one kept in
+                    // `private/` joins the same file in the base's `private/` folder
                     let own = |f: &String| target.layer_of(f).is_none() && !f.starts_with("private/");
-                    let existing = if kind == "term" { target.glossary.iter().map(|g| g.file.clone()).find(own) } else { target.constraints.values().map(|c| c.file.clone()).find(own) };
-                    let f = existing.unwrap_or_else(|| if kind == "term" { "glossary.yaml".into() } else { "constraints/rules.yaml".into() });
+                    let existing = if from_private_folder { None } else if kind == "term" { target.glossary.iter().map(|g| g.file.clone()).find(own) } else { target.constraints.values().map(|c| c.file.clone()).find(own) };
+                    let f = existing.unwrap_or_else(|| if from_private_folder { file.clone() } else if kind == "term" { "glossary.yaml".into() } else { "constraints/rules.yaml".into() });
                     let (f, t) = crate::patch::append_list_item(&ws, &f, list, Yaml::Mapping(item.clone()))?;
                     (f, t, format!("promote from {}: {} {}", from_id, the(kind), shown))
                 }
                 None => {
                     let slug = snake(&name).replace('_', "-");
+                    let folder = if from_private_folder { format!("private/{}", folder) } else { folder.to_string() };
                     let f = std::iter::once(format!("{}/{}.yaml", folder, slug)).chain((2..100).map(|n| format!("{}/{}-{}.yaml", folder, slug, n))).find(|f| !target.root.join(f).exists()).ok_or("no free file name")?;
                     let t = serde_yaml::to_string(&Yaml::Mapping(item.clone())).map_err(|e| e.to_string())?;
                     (f, format!("# Promoted from {} ({}).\n{}", from_id, file, t), format!("promote from {}: {} {}", from_id, the(kind), shown))
@@ -282,9 +320,20 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
     let mut p = queued.ok_or_else(|| format!("{} {} was not queued in {}", the(kind), shown, to.id))?;
     p.kind = "promote".into();
     p.name = name.clone();
-    p.promote = Some(Origin { space: from_id.to_string(), file, kind: kind.to_string(), name, decision: ask.decision.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()), for_ });
+    let into_private = crate::private::under_private(&plan_file);
+    let lands = if into_private {
+        Some(format!("It goes into {}'s private/ folder ({}), which never leaves that computer and is in no history.", to.id, plan_file))
+    } else if private || fact_private {
+        Some(format!("It lands `private: true` in {}'s {}, a file it shares: hidden from agents and exports, and kept in its history.", to.id, plan_file))
+    } else {
+        None
+    };
+    p.promote = Some(Origin { space: from_id.to_string(), file, kind: kind.to_string(), name, decision: decision.map(str::to_string), for_, lands });
     proposals::save(to.dir, &p)?;
-    proposals::open_branch(to.dir, spaces_root, &mut p);
+    // a file under `private/` is never on a branch: a branch is part of the history
+    if !into_private {
+        proposals::open_branch(to.dir, spaces_root, &mut p);
+    }
     Ok(p)
 }
 
@@ -299,7 +348,7 @@ pub fn answer(p: &Proposal, target: &str) -> Json {
         "from": from.space,
         "for": from.for_,
         "summary": p.summary,
-        "words": format!("Queued in {} as {} (promote from {}): waits for {} there.", target, p.id, from.space, for_words(&from.for_, target)),
+        "words": format!("Queued in {} as {} (promote from {}): waits for {} there.{}", target, p.id, from.space, for_words(&from.for_, target), from.lands.as_ref().map(|l| format!(" {}", l)).unwrap_or_default()),
     })
 }
 
