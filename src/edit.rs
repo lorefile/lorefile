@@ -804,6 +804,9 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     out
 }
 
+/// The files a save writes, each with its new text (`None` removes it).
+type SaveFiles = Vec<(String, Option<String>)>;
+
 /// A person's save from the page while the space's history is its own: checked as the space with
 /// their draft laid over it plus this change, and committed to their draft branch
 /// (`drafts/<name>`, made from `main` by the first save). Neither the folder nor `main` changes, so
@@ -905,7 +908,7 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
     // a file under the space's private/ folder has no history: written to the folder, never into
     // the draft branch, which Publish merges into main (the 0.4.4 review's item 6), as a save on
     // main and Move to private/ keep it out
-    let (kept_here, mut commit_files): (Vec<(String, Option<String>)>, Vec<(String, Option<String>)>) = rels.iter().cloned().zip(files.iter().map(|(_, t)| t.clone())).partition(|(rel, _)| crate::private::under_private(rel));
+    let (kept_here, mut commit_files): (SaveFiles, SaveFiles) = rels.iter().cloned().zip(files.iter().map(|(_, t)| t.clone())).partition(|(rel, _)| crate::private::under_private(rel));
     if let Some((text, _, _, private)) = &stamp {
         commit_files.push((trust::FILE.to_string(), Some(text.clone())));
         // the grades of private definitions have no history: written beside the draft, never in it
@@ -4650,9 +4653,9 @@ pub fn git_push(root: &Path, anyway: Option<&str>) -> Result<String, PushRefused
     }
     args.extend(["-u", "origin", "HEAD"]);
     // #60: what it would send that is meant to stay here, measured against what each address
-    // really has, asked last, so the refusals above come first
-    let until = std::time::Instant::now() + PUSH_CHECK_WAIT;
-    let travel = remote_has(&repo, &guard, &urls, until).and_then(|has| travel_in(&repo, root, &has, until)).map_err(could_not_check)?;
+    // really has, asked last, so the refusals above come first; with the lock held, so nothing
+    // changes between the look and the push
+    let travel = private_in_push(root).map_err(could_not_check)?;
     if !travel.is_empty() && anyway.is_none() {
         return Err(PushRefused { words: travel.words(), travel: Some(travel) });
     }
