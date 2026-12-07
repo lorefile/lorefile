@@ -35,11 +35,15 @@ fn Decider::app(self, name: &str) -> Decider   [experimental]
 fn Decider::person(name: &str) -> Decider   [experimental]
 fn Decider::reason(self, why: &str) -> Decider   [experimental]
 fn Error::code(&self) -> Option<&str>
+fn Import::app(self, name: &str) -> Import   [experimental]
+fn Import::by(name: &str) -> Import   [experimental]
+fn Import::reason(self, why: &str) -> Import   [experimental]
 fn Inputs::caller(self, name: &str) -> Inputs
 fn Inputs::kind(self, input: &str, entity: &str) -> Inputs
 fn Inputs::metric(self, name: &str, value: impl Into<serde_json::Value>) -> Inputs
 fn Inputs::new() -> Inputs
 fn Inputs::set(self, input: &str, value: impl Into<serde_json::Value>) -> Inputs
+fn MarkdownOptions::new() -> MarkdownOptions   [experimental]
 fn McpOptions::acts_as(self, name: &str) -> McpOptions   [experimental]
 fn McpOptions::allow_private(self) -> McpOptions   [experimental]
 fn McpOptions::new() -> McpOptions   [experimental]
@@ -81,11 +85,14 @@ fn Space::accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted
 fn Space::check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error>
 fn Space::dir(&self) -> &std::path::Path
 fn Space::dismiss(&self, waiting: &Waiting, decider: &Decider) -> Result<(), Error>   [experimental]
+fn Space::export_markdown(&self, dir: impl AsRef<std::path::Path>, options: &MarkdownOptions) -> Result<Exported, Error>   [experimental]
+fn Space::import_markdown(&self, dir: impl AsRef<std::path::Path>, who: &Import) -> Result<Queued, Error>   [experimental]
 fn Space::include_private(&self) -> Space
 fn Space::includes_private(&self) -> bool
 fn Space::is_stale(&self) -> bool
 fn Space::learn_run(&self, run: &Run) -> Result<Learned, Error>   [experimental]
 fn Space::load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error>
+fn Space::markdown_notes(&self, options: &MarkdownOptions) -> Result<Vec<MarkdownNote>, Error>   [experimental]
 fn Space::plan(&self, change: &Change) -> Result<Plan, Error>
 fn Space::proposals(&self) -> Result<Vec<Waiting>, Error>   [experimental]
 fn Space::propose(&self, change: &Change, note: &Note) -> Result<Queued, Error>
@@ -165,6 +172,14 @@ struct Diagnostic.level: Level
 struct Diagnostic.message: String
 struct Diagnostic.pair: Option<[String; 2]>; serde(skip_serializing_if = "Option::is_none")
 struct Diagnostic.subject: Option<Subject>; serde(skip_serializing_if = "Option::is_none")
+struct Exported [non_exhaustive] Clone, Debug, Serialize   [experimental]
+struct Exported.kept: Vec<std::path::PathBuf>   [experimental]
+struct Exported.left_out: usize   [experimental]
+struct Exported.not_in_export: Vec<std::path::PathBuf>   [experimental]
+struct Exported.skipped: Vec<String>   [experimental]
+struct Exported.unchanged: usize   [experimental]
+struct Exported.written: Vec<std::path::PathBuf>   [experimental]
+struct Import Clone, Debug   [experimental]
 struct Inputs Clone, Debug, Default
 struct Learned [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct Learned.already_known: Vec<LearnedClaim>   [experimental]
@@ -186,6 +201,10 @@ struct LearnedClaim.needs_yes: bool   [experimental]
 struct LearnedClaim.note: Option<String>   [experimental]
 struct LearnedClaim.saves: String   [experimental]
 struct LearnedClaim.steps: Vec<u64>   [experimental]
+struct MarkdownNote [non_exhaustive] Clone, Debug, Eq, PartialEq, Serialize   [experimental]
+struct MarkdownNote.path: std::path::PathBuf   [experimental]
+struct MarkdownNote.text: String   [experimental]
+struct MarkdownOptions [non_exhaustive] Clone, Debug, Default   [experimental]
 struct McpOptions Clone, Debug, Default   [experimental]
 struct McpSession   [experimental]
 struct Note Clone, Debug
@@ -200,8 +219,10 @@ struct PlannedFile.before: String
 struct PlannedFile.held_back: bool; serde(skip_serializing_if = "std::ops::Not::not")
 struct PlannedFile.path: String
 struct Queued [non_exhaustive] Clone, Debug, Serialize
+struct Queued.changes: Vec<String>; serde(skip_serializing_if = "Vec::is_empty")
 struct Queued.files: Vec<String>
 struct Queued.id: String
+struct Queued.not_read: Vec<String>; serde(skip_serializing_if = "Vec::is_empty")
 struct Queued.note: String
 struct Queued.path: std::path::PathBuf
 struct Queued.summary: String
@@ -257,9 +278,11 @@ struct TokenSpec Clone, Debug cfg(feature = "serve")   [experimental]
 struct Tokens cfg(feature = "serve")   [experimental]
 struct Waiting [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct Waiting.acceptable: bool   [experimental]
+struct Waiting.areas: Option<Vec<WaitingArea>>   [experimental]
 struct Waiting.blocked: Option<String>   [experimental]
 struct Waiting.caller: Option<String>   [experimental]
 struct Waiting.created_at: String   [experimental]
+struct Waiting.definitions: Option<usize>   [experimental]
 struct Waiting.detail: serde_json::Value   [experimental]
 struct Waiting.files: Vec<PlannedFile>   [experimental]
 struct Waiting.id: String   [experimental]
@@ -268,6 +291,9 @@ struct Waiting.seen: String; serde(skip)   [serialized, not public]   [experimen
 struct Waiting.shown_private: bool; serde(skip)   [serialized, not public]   [experimental]
 struct Waiting.summary: String   [experimental]
 struct Waiting.via: String   [experimental]
+struct WaitingArea [non_exhaustive] Clone, Debug, Eq, PartialEq, Serialize   [experimental]
+struct WaitingArea.definitions: usize   [experimental]
+struct WaitingArea.name: String   [experimental]
 struct WhereIs [non_exhaustive] Clone, Debug, Serialize
 struct WhereIs.connection: Option<String>
 struct WhereIs.detail: serde_json::Value
