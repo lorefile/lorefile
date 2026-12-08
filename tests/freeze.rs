@@ -35,11 +35,14 @@ fn copy_dir(src: &Path, dst: &Path) {
     }
 }
 
-/// The git on this machine, by its full path, so the fake can hand everything else to it.
+/// The git on this machine, by its full path, so the fake can hand everything else to it. `None`
+/// when the program of that name doesn't answer `--version`: CI's history job puts one there that
+/// answers nothing, and checks it was asked nothing else.
 fn real_git() -> Option<String> {
     let out = Command::new("sh").args(["-c", "command -v git"]).output().ok()?;
     let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && p.starts_with('/')).then_some(p)
+    let answers = || Command::new(&p).arg("--version").output().is_ok_and(|o| o.status.success());
+    (out.status.success() && p.starts_with('/') && answers()).then_some(p)
 }
 
 fn git(real: &str, dir: &Path, args: &[&str]) {
