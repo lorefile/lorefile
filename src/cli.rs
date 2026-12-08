@@ -430,8 +430,9 @@ enum TokenCmd {
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
         /// [experimental] A space this token reaches, by id (repeatable): another space is 404 to
-        /// it, as one that isn't there. Without it the token reaches every space.
-        #[arg(short, long, value_name = "SPACE")]
+        /// it, as one that isn't there. Without it the token reaches every space. Give it after
+        /// `token add`: the global `-s`/`--space` before it is refused here.
+        #[arg(long, value_name = "SPACE")]
         space: Vec<String>,
     },
     /// Revoke a token: a server running on this folder refuses it from its next request.
@@ -959,6 +960,11 @@ pub fn main() -> Result<()> {
     }
     // named agent tokens (#43): the folder's own file, before any space is loaded or example written
     if let Cmd::Token { op } = &cli.cmd {
+        // the global `-s` names the space other commands work on; it never limits a token (0.4.5
+        // review, engineer 4): clap hands it to `token add --space`, so it is refused here
+        if matches!(op, Some(TokenCmd::Add { .. })) && global_space_before_add(&std::env::args().collect::<Vec<_>>()) {
+            bail!("{}", GLOBAL_SPACE_ON_TOKEN_ADD);
+        }
         let dir = resolve_dir(cli.dir.clone());
         if !dir.exists() {
             bail!("folder not found: {}", dir.display());
@@ -2123,6 +2129,40 @@ fn token_day(at: Option<&str>, today_too: bool) -> String {
         return local.format("today %H:%M").to_string();
     }
     local.format("%-d %b").to_string()
+}
+
+/// What `lorefile -s <space> token add …` is told: the global flag says which space other commands
+/// work on, and a token's spaces are its own flag, after `token add`.
+const GLOBAL_SPACE_ON_TOKEN_ADD: &str = "-s/--space before `token add` names the space other commands work on, and does not limit a token. Use --space after it for the spaces a token reaches: lorefile token add <name> --space <id>";
+
+/// Whether a `-s`/`--space` comes before `add` in `lorefile … token … add …`: the global flag,
+/// which clap would hand to `token add --space`. The flags before `add` that take a value are the
+/// global `-d`/`--dir`, `-s`/`--space` and `--data-dir`.
+fn global_space_before_add(args: &[String]) -> bool {
+    let mut words = 0;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            return false;
+        }
+        if a == "-s" || a == "--space" || a.starts_with("--space=") || (a.starts_with("-s") && !a.starts_with("--")) {
+            return true;
+        }
+        if matches!(a, "-d" | "--dir" | "--data-dir") {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            // `token`, then `add`
+            words += 1;
+            if words == 2 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// `lorefile token add | list | revoke` (#43, experimental).

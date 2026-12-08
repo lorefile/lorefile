@@ -808,3 +808,26 @@ fn a_token_with_two_spaces_lists_two_and_the_file_says_version_2() {
 fn row_missing(file: &Json, name: &str) -> bool {
     !file["tokens"].as_array().unwrap().iter().any(|t| t["name"] == name)
 }
+
+/// The global `-s`/`--space` names the space other commands work on; before `token add` it is
+/// refused, never read as the token's list (0.4.5 review, engineer 4). After `token add`, `--space`
+/// is the token's own.
+#[test]
+fn the_global_space_flag_never_limits_a_token() {
+    let s = Scratch::new("global-space");
+    five_spaces(&s.0);
+    let dir = s.0.to_str().unwrap();
+    let sentence = "-s/--space before `token add` names the space other commands work on, and does not limit a token. Use --space after it for the spaces a token reaches: lorefile token add <name> --space <id>";
+    for args in [vec!["-s", "acme-shop", "token", "add", "g1"], vec!["--space", "acme-shop", "token", "add", "g1"], vec!["--space=acme-shop", "token", "add", "g1"], vec!["token", "-s", "acme-shop", "add", "g1"], vec!["-s", "acme-shop", "token", "add", "g1", "--space", "acme-blog"]] {
+        let out = bin().args(["--dir", dir]).args(&args).output().unwrap();
+        assert!(!out.status.success(), "{:?} made a token", args);
+        assert!(String::from_utf8_lossy(&out.stderr).contains(sentence), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+    assert!(!s.0.join(".lorefile/tokens.json").exists(), "nothing was made");
+    // after `token add`, `--space` is the token's; the global flag still works for other commands
+    token_add(&s.0, "g2", &["--space", "acme-shop"]);
+    let out = bin().args(["--dir", dir, "-s", "acme-shop", "token", "list", "--json"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = bin().args(["--dir", dir, "-s", "acme-shop", "describe", "Order", "--no-examples"]).output().unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Order"), "{}", String::from_utf8_lossy(&out.stderr));
+}

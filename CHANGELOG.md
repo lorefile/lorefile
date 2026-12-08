@@ -9,6 +9,7 @@
 
 ### Upgrading from 0.4.4
 
+- `lorefile -s <space> token add …` (the global `-s`/`--space` before `token add`) is now refused with a sentence: 0.4.4 ignored the flag and made a token for every space, and 0.4.5's own `token add --space` would otherwise have read it as the token's list. Name a token's spaces after `token add`.
 - `.lorefile/tokens.json` is written as version 2 once a named token is made with `--space` (and as version 1 again when none is). Lorefile 0.4.4 and older refuse a version they don't know and turn every named token off until the file is fixed or deleted: going back never gives a token limited to some spaces every space. Make such tokens again after a downgrade. An OAuth connection approved with some spaces unticked keeps its list where an older Lorefile matches no address, so it gets 401 there until it connects again; a connection for every space is unchanged.
 
 ## 0.4.4 (2026-12-08)
