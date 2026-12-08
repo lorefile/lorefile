@@ -266,7 +266,15 @@ impl Slot {
             }
         }
         match (Loaded::open(&self.dir, self.with_db), kept) {
-            (Ok(l), _) => Ok((self.publish(l), true)),
+            (Ok(l), was) => {
+                let a = self.publish(l);
+                // a state kept before and the files moved on: changed outside (this slot's own saves
+                // publish through `Writer`, so a reread never finds them); a first read is no change
+                if was.is_some() {
+                    crate::events::emit(&self.dir, crate::events::outside()); // event: no activity line (an edit outside Lorefile, noticed)
+                }
+                Ok((a, true))
+            }
             (Err(e), None) => Err(e),
             (Err(e), Some(old)) => {
                 crate::notice(&format!("warn  reload of {} failed: {:#}", self.dir.display(), e));

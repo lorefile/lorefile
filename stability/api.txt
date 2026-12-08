@@ -9,6 +9,16 @@ enum Error::Io { message: String }
 enum Error::NewerFormat { message: String }
 enum Error::NotFound { dir: std::path::PathBuf }
 enum Error::Refused { message: String }
+enum Event [non_exhaustive] Clone, Debug, PartialEq, Serialize; serde(tag = "kind", rename_all = "snake_case")   [experimental]
+enum Event::CheckBlocked { space: String, action: String, caller: Option<String>, known_by: Option<String>, verdict: String, rules: Vec<String>, requires_approval_from: String, at: String }   [experimental]
+enum Event::CheckPassed { space: String, action: String, caller: Option<String>, known_by: Option<String>, verdict: String, rules: Vec<String>, requires_approval_from: String, at: String }   [experimental]
+enum Event::EventsDropped { count: u64, at: String }   [experimental]
+enum Event::ProposalAccepted { space: String, id: String, by: String, commit: Option<String>, files: Vec<String>, partial: bool, at: String }   [experimental]
+enum Event::ProposalApproved { space: String, id: String, by: String, approvals: usize, needed: usize, at: String }   [experimental]
+enum Event::ProposalCreated { space: String, id: String, actor: Actor, files: Vec<String>, summary: String, at: String }   [experimental]
+enum Event::ProposalDismissed { space: String, id: String, by: String, reopened: bool, at: String }   [experimental]
+enum Event::SpaceChanged { space: String, files: Vec<String>, by: Option<String>, outside: bool, at: String }   [experimental]
+enum Event::TokenUsed { token: String, via: String, level: String, at: String }   [experimental]
 enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Level::Error
 enum Level::Warning
@@ -35,6 +45,9 @@ fn Decider::app(self, name: &str) -> Decider   [experimental]
 fn Decider::person(name: &str) -> Decider   [experimental]
 fn Decider::reason(self, why: &str) -> Decider   [experimental]
 fn Error::code(&self) -> Option<&str>
+fn Event::at(&self) -> &str   [experimental]
+fn Event::kind(&self) -> &'static str   [experimental]
+fn Event::space(&self) -> Option<&str>   [experimental]
 fn Import::app(self, name: &str) -> Import   [experimental]
 fn Import::by(name: &str) -> Import   [experimental]
 fn Import::reason(self, why: &str) -> Import   [experimental]
@@ -47,6 +60,7 @@ fn MarkdownOptions::new() -> MarkdownOptions   [experimental]
 fn McpOptions::acts_as(self, name: &str) -> McpOptions   [experimental]
 fn McpOptions::allow_private(self) -> McpOptions   [experimental]
 fn McpOptions::new() -> McpOptions   [experimental]
+fn McpOptions::on_event(self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> McpOptions   [experimental]
 fn McpOptions::read_only(self) -> McpOptions   [experimental]
 fn McpOptions::tools(self, set: ToolSet) -> McpOptions   [experimental]
 fn McpSession::handle(&mut self, message: &str) -> Option<String>   [experimental]
@@ -71,6 +85,7 @@ fn ServeOptions::login_token(self, token: &str) -> ServeOptions cfg(feature = "s
 fn ServeOptions::new() -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::oauth(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::oauth_redirect(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::on_event(self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::port(self, port: u16) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::public_url(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::tools(self, set: ToolSet) -> ServeOptions cfg(feature = "serve")   [experimental]
@@ -93,6 +108,7 @@ fn Space::is_stale(&self) -> bool
 fn Space::learn_run(&self, run: &Run) -> Result<Learned, Error>   [experimental]
 fn Space::load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error>
 fn Space::markdown_notes(&self, options: &MarkdownOptions) -> Result<Vec<MarkdownNote>, Error>   [experimental]
+fn Space::on_event(&self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> Space   [experimental]
 fn Space::plan(&self, change: &Change) -> Result<Plan, Error>
 fn Space::proposals(&self) -> Result<Vec<Waiting>, Error>   [experimental]
 fn Space::propose(&self, change: &Change, note: &Note) -> Result<Queued, Error>
@@ -134,6 +150,10 @@ struct Accepted.id: String   [experimental]
 struct Accepted.notes: Vec<String>   [experimental]
 struct Accepted.summary: String   [experimental]
 struct Accepted.written: bool   [experimental]
+struct Actor [non_exhaustive] Clone, Debug, Eq, PartialEq, Serialize   [experimental]
+struct Actor.known_by: String   [experimental]
+struct Actor.name: String   [experimental]
+struct Actor.via: String   [experimental]
 struct Approval [non_exhaustive] Clone, Debug, Serialize
 struct Approval.by: Vec<String>
 struct Approval.entry: Option<usize>

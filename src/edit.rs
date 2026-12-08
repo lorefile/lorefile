@@ -799,6 +799,8 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     }
     drop(writing);
     out.written = true;
+    // event: no activity line here; every save tells the host (#74), its caller writes the line
+    crate::events::emit(root, crate::events::saved(note.grader().1, rels.iter().cloned().chain(trust_full.is_some().then(|| trust::FILE.to_string())).collect()));
     if cfg.commit {
         let fallback = match (label, rels.len()) {
             (Some((k, n)), _) if !k.is_empty() && !n.is_empty() => format!("Changed the {} {}", k, n),
@@ -948,6 +950,10 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         if let Err(e) = wrote {
             return Outcome::refuse(rel, format!("could not write {}: {}", rel, e));
         }
+    }
+    if !kept_here.is_empty() {
+        // event: no activity line here; files under private/ were written to the folder, not to the draft (#74)
+        crate::events::emit(root, crate::events::saved(note.grader().1, kept_here.iter().map(|(f, _)| f.clone()).collect()));
     }
     // every file the person edited is under private/: no draft commit at all, not even for the
     // grade file riding along, since its message would name the file and Push sends messages (the
@@ -1193,6 +1199,8 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         return out;
     }
     out.written = true;
+    // event: no activity line here; every save tells the host (#74), its caller writes the line
+    crate::events::emit(root, crate::events::saved(note.grader().1, std::iter::once(rel.clone()).chain(trust_full.is_some().then(|| trust::FILE.to_string())).collect()));
 
     if cfg.commit {
         let fallback = match &change {
@@ -1927,6 +1935,8 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
         }
     }
     out.written = true;
+    // event: no activity line here; every save tells the host (#74), its caller writes the line
+    crate::events::emit(root, crate::events::saved(by, out.files.iter().cloned().chain(private_text.is_some().then(|| trust::PRIVATE_FILE.to_string())).collect()));
     if cfg.commit {
         let note = Note { via: by, summary: &summary, reason: &area_body, ..Default::default() };
         match commit_many(root, &fulls, &message(&note, &summary), &note) {
@@ -4766,6 +4776,7 @@ pub fn git_push(root: &Path, anyway: Option<&str>) -> Result<String, PushRefused
     git_net(&repo, &guard, &args).map_err(|e| left_out_words(in_words(&e, &host), &guard))?;
     let said = if travel.is_empty() { format!("Pushed to {}", label) } else { format!("Pushed to {} anyway, with {}", label, travel.counts()) };
     if let Some(name) = anyway {
+        // event: none (a push changes neither the space's files nor a proposal)
         crate::proposals::log(root, name, &said, "");
     }
     Ok(said)

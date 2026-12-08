@@ -34,11 +34,16 @@ pub const FORMAT: u32 = crate::schema::FORMAT;
 pub struct Space {
     loaded: Arc<crate::spaces::Loaded>,
     private: bool,
+    /// The host's callback ([`Space::on_event`]), kept through `include_private` and `refresh`.
+    events: Option<crate::events::Sink>,
+    /// The files as this space's own last accept left them, shared by its clones: `refresh` tells
+    /// no outside change for what it wrote itself.
+    own: Arc<std::sync::Mutex<Option<crate::spaces::Fingerprint>>>,
 }
 
 impl std::fmt::Debug for Space {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Space").field("dir", &self.loaded.dir).field("includes_private", &self.private).finish()
+        f.debug_struct("Space").field("dir", &self.loaded.dir).field("includes_private", &self.private).field("on_event", &self.events.is_some()).finish()
     }
 }
 
@@ -74,13 +79,50 @@ impl Space {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(Space { loaded: Arc::new(loaded), private: false })
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, own: Arc::default() })
     }
 
     /// The same space, answering with its private definitions shown and tagged, as MCP answers a
     /// caller who asks with `include_private: true`. Nothing is read again.
     pub fn include_private(&self) -> Space {
-        Space { loaded: self.loaded.clone(), private: true }
+        Space { private: true, ..self.clone() }
+    }
+
+    /// \[experimental\] The same space, telling `f` each [`Event`] its calls cause (#74): a
+    /// proposal queued ([`Space::propose`], [`Space::learn_run`], [`Space::import_markdown`]),
+    /// accepted ([`Space::accept`]) or set aside ([`Space::dismiss`]), a check
+    /// ([`Space::check`]), a save, and a change made outside that [`Space::refresh`] found.
+    /// Nothing is read again, and [`Space::include_private`] and [`Space::refresh`] keep it.
+    ///
+    /// `f` is called on the caller's thread, once the call's write or answer is complete and
+    /// before the call returns, never while Lorefile holds a lock: queue the event and return (a
+    /// slow `f` makes the call slow). An event carries what this space showed: without
+    /// [`Space::include_private`], a check's event names its guardrails by id only, as the
+    /// answer does. `.lorefile/activity.jsonl` is written as before; an event is a second,
+    /// typed record beside it.
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-on-event-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # std::fs::create_dir_all(tmp.join("types")).unwrap();
+    /// # std::fs::write(tmp.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(tmp.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    /// use lorefile::{Change, Event, Note, Space};
+    /// use std::sync::{mpsc, Arc, Mutex};
+    /// let (tx, rx) = mpsc::channel::<Event>();
+    /// let tx = Mutex::new(tx);
+    /// let space = Space::load(&tmp)?.on_event(Arc::new(move |e: &Event| {
+    ///     let _ = tx.lock().unwrap().send(e.clone());
+    /// }));
+    /// let change = Change::ops([serde_json::json!({ "op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order." })]);
+    /// space.propose(&change, &Note::new("Support says purchase").from_agent("shop-assistant"))?;
+    /// let event = rx.try_recv().unwrap();
+    /// assert_eq!(event.kind(), "proposal_created");
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    pub fn on_event(&self, f: Arc<dyn Fn(&Event) + Send + Sync>) -> Space {
+        Space { events: Some(f), ..self.clone() }
     }
 
     /// Whether this space answers with private definitions shown ([`Space::include_private`]).
@@ -126,8 +168,21 @@ impl Space {
         if !self.is_stale() {
             return Ok(self.clone());
         }
-        let fresh = Space::load(&self.loaded.dir)?;
-        Ok(Space { loaded: fresh.loaded, private: self.private })
+        let now = crate::spaces::fingerprint_all(&self.loaded.watch);
+        self.scoped(|| {
+            let fresh = Space::load(&self.loaded.dir)?;
+            // a change this space's own accept made was told when it was saved
+            let own = self.own.lock().map(|mut o| o.take()).unwrap_or_else(|e| e.into_inner().take());
+            if own != Some(now) {
+                crate::events::emit(&self.loaded.dir, crate::events::outside()); // event: no activity line (an edit outside Lorefile)
+            }
+            Ok(Space { loaded: fresh.loaded, ..self.clone() })
+        })
+    }
+
+    /// Run `f` with this space's callback collecting what it emits, told once `f` is done.
+    fn scoped<T>(&self, f: impl FnOnce() -> T) -> T {
+        crate::events::scoped(self.events.as_ref(), None, f)
     }
 
     /// Every E and W code, as `lorefile validate` gives them. Without
@@ -480,6 +535,15 @@ impl Space {
     /// space would have an error with it. [`Error::NewerFormat`] when the space now needs a newer
     /// Lorefile.
     pub fn accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error> {
+        let done = self.scoped(|| self.accept_now(waiting, decider));
+        if done.as_ref().is_ok_and(|a| a.written) {
+            let now = crate::spaces::fingerprint_all(&self.loaded.watch);
+            *self.own.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+        }
+        done
+    }
+
+    fn accept_now(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error> {
         let (by, name) = decider.by()?;
         let dir = &self.loaded.dir;
         let (_lock, now, p) = self.decision(&waiting.id)?;
@@ -534,13 +598,15 @@ impl Space {
     /// gone or already decided, or a space in an older format (W157); [`Error::NewerFormat`] as
     /// [`Space::accept`].
     pub fn dismiss(&self, waiting: &Waiting, decider: &Decider) -> Result<(), Error> {
-        let (by, name) = decider.by()?;
-        let (_lock, now, p) = self.decision(&waiting.id)?;
-        let d = crate::decide::set_aside(&now, &p, &by, &name, decider.reason.as_deref().unwrap_or(""));
-        if d.status == 200 {
-            return Ok(());
-        }
-        Err(Error::Refused { message: opt_text(&d.body, "error").map(|e| format!("{}.", e)).unwrap_or_else(|| format!("{} was not set aside.", p.id)) })
+        self.scoped(|| {
+            let (by, name) = decider.by()?;
+            let (_lock, now, p) = self.decision(&waiting.id)?;
+            let d = crate::decide::set_aside(&now, &p, &by, &name, decider.reason.as_deref().unwrap_or(""));
+            if d.status == 200 {
+                return Ok(());
+            }
+            Err(Error::Refused { message: opt_text(&d.body, "error").map(|e| format!("{}.", e)).unwrap_or_else(|| format!("{} was not set aside.", p.id)) })
+        })
     }
 
     /// \[experimental\] Write this space as Markdown notes, one per entity, action, word and website,
@@ -704,6 +770,10 @@ impl Space {
     /// can't be read, [`Error::NewerFormat`] when it now needs a newer Lorefile.
     pub fn import_markdown(&self, dir: impl AsRef<std::path::Path>, who: &Import) -> Result<Queued, Error> {
         let folder = dir.as_ref();
+        self.scoped(|| self.import_now(folder, who))
+    }
+
+    fn import_now(&self, folder: &std::path::Path, who: &Import) -> Result<Queued, Error> {
         let (by, _) = person_by(&who.by, who.app.as_deref(), "an import from notes names the person whose edits they are. Nothing was queued.")?;
         if !folder.is_dir() {
             return Err(Error::Refused { message: format!("{} is not a folder of notes", folder.display()) });
@@ -900,7 +970,7 @@ impl Space {
             args["include_private"] = json!(true);
         }
         let server = crate::mcp::Server::with_data(&l.ont, l.data()).with_private(l).with_via(via).with_whole(true);
-        let out = server.call_tool(tool, &args);
+        let out = self.scoped(|| server.call_tool(tool, &args));
         let text = out["content"][0]["text"].as_str().unwrap_or("").to_string();
         if out["isError"].as_bool() == Some(true) {
             return Err(Error::Refused { message: text });
@@ -1069,6 +1139,260 @@ fn diagnostics(j: &Json) -> Vec<Diagnostic> {
             },
         })
         .collect()
+}
+
+/// \[experimental\] One thing that happened in a space, for a host (#74): what
+/// [`Space::on_event`], [`ServeOptions::on_event`], [`McpOptions::on_event`] and `lorefile serve
+/// --events-log` give. It serializes to one JSON object whose `kind` is the case's name in
+/// `snake_case` (`proposal_created`, `check_blocked`, …), then its fields; `at` is when it
+/// happened, RFC 3339 in UTC. More cases and fields may come in a 0.4.x release; match with `..`
+/// and a `_` arm.
+///
+/// Every line `.lorefile/activity.jsonl` gets about a proposal has its event beside it, and every
+/// save of the space's files sends one [`Event::SpaceChanged`]; the activity log itself is
+/// unchanged. A check writes no activity line and still sends one event. An event carries what
+/// the caller who caused it was shown: a check by a caller who may not see private definitions
+/// names its guardrails by id only, and a file under `private/` is never named (it reads
+/// `(private)`).
+///
+/// ```
+/// use lorefile::Event;
+/// fn audit(e: &Event) {
+///     match e {
+///         Event::CheckBlocked { action, rules, .. } => println!("{} was blocked by {}", action, rules.join(", ")),
+///         Event::ProposalCreated { id, summary, .. } => println!("{} waits for a person: {}", id, summary),
+///         _ => {}
+///     }
+///     // one line of `lorefile serve --events-log`
+///     println!("{}", serde_json::to_string(e).unwrap());
+/// }
+/// # let _ = audit;
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Event {
+    /// A proposal was queued for a person: by an agent (MCP `propose_patch`, `propose_change`,
+    /// `propose_bundle`, a reported check, `learn_file`, `learn_run`, [`Space::propose`]) or as an
+    /// import ([`Space::import_markdown`], `lorefile import` through a server). `files` are the
+    /// files it would write.
+    #[non_exhaustive]
+    ProposalCreated {
+        /// The space's id: its name in the server's addresses (`/s/<id>/`); in the library, the
+        /// folder's name.
+        space: String,
+        /// The proposal's id (`p-20261207-1402-1`).
+        id: String,
+        /// Who proposed it.
+        actor: Actor,
+        /// The files it would write.
+        files: Vec<String>,
+        /// What it changes, in one sentence.
+        summary: String,
+        /// When.
+        at: String,
+    },
+    /// A person accepted a proposal, and its files were written (on the page, or
+    /// [`Space::accept`]). `partial` is true when the page accepted some areas of an import or a
+    /// bundle and the rest still waits; the last part accepted says `false`.
+    #[non_exhaustive]
+    ProposalAccepted {
+        /// The space's id.
+        space: String,
+        /// The proposal's id.
+        id: String,
+        /// Who accepted it, as the activity log records them (`Sam`, `Sam via library (app)`).
+        by: String,
+        /// The commit the accept made, when the space's folder keeps its own history.
+        commit: Option<String>,
+        /// The files written.
+        files: Vec<String>,
+        /// Some of it still waits.
+        partial: bool,
+        /// When.
+        at: String,
+    },
+    /// One person of several a space's policy asks for approved a proposal (preview
+    /// `origin-policy@1`): nothing is written until the last of them accepts.
+    #[non_exhaustive]
+    ProposalApproved {
+        /// The space's id.
+        space: String,
+        /// The proposal's id.
+        id: String,
+        /// Who approved it.
+        by: String,
+        /// How many people have approved it so far.
+        approvals: usize,
+        /// How many the policy asks for.
+        needed: usize,
+        /// When.
+        at: String,
+    },
+    /// A person set a proposal aside (`reopened: false`), or made it wait again (`reopened:
+    /// true`): "Look again" on one set aside, or "Take it back" on one accepted, which also puts
+    /// its files back (an [`Event::SpaceChanged`] says so).
+    #[non_exhaustive]
+    ProposalDismissed {
+        /// The space's id.
+        space: String,
+        /// The proposal's id.
+        id: String,
+        /// Who decided it.
+        by: String,
+        /// It waits for review again.
+        reopened: bool,
+        /// When.
+        at: String,
+    },
+    /// A check said no (`verdict` is `fail`) or could not be worked out (`unknown`): MCP
+    /// `validate`, [`Space::check`], the page's check. `lorefile check` sends none.
+    #[non_exhaustive]
+    CheckBlocked {
+        /// The space's id.
+        space: String,
+        /// The action checked.
+        action: String,
+        /// Who asked, when a caller was said or a person bound one to the connection.
+        caller: Option<String>,
+        /// How that name is known: `said` or `connection`.
+        known_by: Option<String>,
+        /// `fail` or `unknown`.
+        verdict: String,
+        /// The ids of the guardrails that failed or could not be worked out, each once.
+        rules: Vec<String>,
+        /// Who approves, for these inputs, as the answer says it (empty when nobody does).
+        requires_approval_from: String,
+        /// When.
+        at: String,
+    },
+    /// A check said the action may go ahead (`verdict` is `pass`, or `warn` with the ids of the
+    /// guardrails that warned in `rules`). Ask whoever `requires_approval_from` names first.
+    #[non_exhaustive]
+    CheckPassed {
+        /// The space's id.
+        space: String,
+        /// The action checked.
+        action: String,
+        /// Who asked, when a caller was said or a person bound one to the connection.
+        caller: Option<String>,
+        /// How that name is known: `said` or `connection`.
+        known_by: Option<String>,
+        /// `pass` or `warn`.
+        verdict: String,
+        /// The ids of the guardrails that warned, each once.
+        rules: Vec<String>,
+        /// Who approves, for these inputs, as the answer says it (empty when nobody does).
+        requires_approval_from: String,
+        /// When.
+        at: String,
+    },
+    /// The space's files changed: saved by Lorefile (`outside: false`, with who and which files:
+    /// an accept, a page edit, an agent's change written straight in, Undo, Take it back), or
+    /// changed outside it and noticed (`outside: true`, with neither): a server notices when a
+    /// request reads the space, the library when [`Space::refresh`] reads it again. One event per
+    /// save, and one per change noticed.
+    #[non_exhaustive]
+    SpaceChanged {
+        /// The space's id.
+        space: String,
+        /// The files a save wrote or removed; empty for a change made outside.
+        files: Vec<String>,
+        /// Who saved it; `None` for a change made outside.
+        by: Option<String>,
+        /// It was changed outside Lorefile.
+        outside: bool,
+        /// When.
+        at: String,
+    },
+    /// A server took a named token or an OAuth connection: at the first request of each MCP
+    /// session, then at most once every 300 seconds for the same token or connection. The owner's
+    /// agent token sends none.
+    #[non_exhaustive]
+    TokenUsed {
+        /// The token's name (`lorefile token add`), or the connection's name.
+        token: String,
+        /// `token` or `connection`.
+        via: String,
+        /// What it may do: `read`, `propose` or `direct`.
+        level: String,
+        /// When.
+        at: String,
+    },
+    /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
+    /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
+    #[non_exhaustive]
+    EventsDropped {
+        /// How many were dropped.
+        count: u64,
+        /// When.
+        at: String,
+    },
+}
+
+impl Event {
+    /// \[experimental\] The `kind` word it serializes with: `proposal_created`, `check_blocked`, ….
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Event::ProposalCreated { .. } => "proposal_created",
+            Event::ProposalAccepted { .. } => "proposal_accepted",
+            Event::ProposalApproved { .. } => "proposal_approved",
+            Event::ProposalDismissed { .. } => "proposal_dismissed",
+            Event::CheckBlocked { .. } => "check_blocked",
+            Event::CheckPassed { .. } => "check_passed",
+            Event::SpaceChanged { .. } => "space_changed",
+            Event::TokenUsed { .. } => "token_used",
+            Event::EventsDropped { .. } => "events_dropped",
+        }
+    }
+
+    /// \[experimental\] The space it happened in; `None` for [`Event::TokenUsed`] and
+    /// [`Event::EventsDropped`], which are the server's.
+    pub fn space(&self) -> Option<&str> {
+        match self {
+            Event::ProposalCreated { space, .. } | Event::ProposalAccepted { space, .. } | Event::ProposalApproved { space, .. } | Event::ProposalDismissed { space, .. } | Event::CheckBlocked { space, .. } | Event::CheckPassed { space, .. } | Event::SpaceChanged { space, .. } => Some(space),
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } => None,
+        }
+    }
+
+    /// \[experimental\] When it happened, RFC 3339 in UTC.
+    pub fn at(&self) -> &str {
+        match self {
+            Event::ProposalCreated { at, .. } | Event::ProposalAccepted { at, .. } | Event::ProposalApproved { at, .. } | Event::ProposalDismissed { at, .. } | Event::CheckBlocked { at, .. } | Event::CheckPassed { at, .. } | Event::SpaceChanged { at, .. } | Event::TokenUsed { at, .. } | Event::EventsDropped { at, .. } => at,
+        }
+    }
+
+    /// Its space, named once it is told (`events::settle`).
+    pub(crate) fn set_space(&mut self, name: &str) {
+        match self {
+            Event::ProposalCreated { space, .. } | Event::ProposalAccepted { space, .. } | Event::ProposalApproved { space, .. } | Event::ProposalDismissed { space, .. } | Event::CheckBlocked { space, .. } | Event::CheckPassed { space, .. } | Event::SpaceChanged { space, .. } => *space = name.to_string(),
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } => {}
+        }
+    }
+
+    /// The files it names, for `events::settle` to read a file under `private/` as `(private)`.
+    pub(crate) fn files_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self {
+            Event::ProposalCreated { files, .. } | Event::ProposalAccepted { files, .. } | Event::SpaceChanged { files, .. } => Some(files),
+            _ => None,
+        }
+    }
+}
+
+/// \[experimental\] Who proposed something, in an [`Event::ProposalCreated`]: built from the author
+/// the activity log records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Actor {
+    /// The caller a person bound to the connection (`lorefile mcp --as`, a token's `--as`, an
+    /// OAuth connection's "Acts as"), else the name the agent or app gave itself (`Claude Code`,
+    /// a token's name, `shop-assistant`), or a person's name for an import; `agent` when none.
+    pub name: String,
+    /// The author as the activity log records it, without the bound caller: `agent via MCP (token
+    /// "nightly", made 5 Dec)`, `agent via library (shop-assistant)`, `Sam via library (assistant)`.
+    pub via: String,
+    /// `connection` when a person bound the name, `said` when the agent or app gave it.
+    pub known_by: String,
 }
 
 /// What an action is checked with: its inputs (a row's key, a value, or a whole row), the kinds
@@ -2172,6 +2496,7 @@ pub struct ServeOptions {
     login_token: Option<String>,
     agent_token: Option<String>,
     tools: ToolSet,
+    events: Option<crate::events::Sink>,
 }
 
 /// It never prints a token.
@@ -2189,6 +2514,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("login_token", &given(&self.login_token))
             .field("agent_token", &given(&self.agent_token))
             .field("tools", &String::from(self.tools.clone()))
+            .field("on_event", &self.events.is_some())
             .finish()
     }
 }
@@ -2258,6 +2584,16 @@ impl ServeOptions {
     /// read is offered no propose tool, whatever the set.
     pub fn tools(mut self, set: ToolSet) -> ServeOptions {
         self.tools = set;
+        self
+    }
+
+    /// \[experimental\] Tell `f` each [`Event`] the server's requests cause (#74): proposals
+    /// queued, accepted and set aside, checks, saves and changes made outside, and named tokens
+    /// and OAuth connections in use, as `lorefile serve --events-log` writes them. `f` runs on the
+    /// request's own thread once its answer has been sent, never while Lorefile holds a lock:
+    /// queue the event and return. A panic in `f` ends that request's thread only.
+    pub fn on_event(mut self, f: Arc<dyn Fn(&Event) + Send + Sync>) -> ServeOptions {
+        self.events = Some(f);
         self
     }
 }
@@ -2545,7 +2881,7 @@ impl Server {
         }
         let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
         let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, options.events.clone()).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 
@@ -2601,6 +2937,7 @@ pub struct McpOptions {
     read_only: bool,
     tools: ToolSet,
     acts_as: Option<String>,
+    events: Option<crate::events::Hook>,
 }
 
 impl McpOptions {
@@ -2636,6 +2973,15 @@ impl McpOptions {
     /// from what the client says. [`McpSession::open`] refuses a name `--as` refuses.
     pub fn acts_as(mut self, name: &str) -> McpOptions {
         self.acts_as = Some(name.to_string());
+        self
+    }
+
+    /// \[experimental\] Tell `f` each [`Event`] the session's messages cause (#74): a proposal its
+    /// client queued, a check, and a change to the space's files made outside the session. `f`
+    /// runs on the thread that called [`McpSession::handle`] (or [`McpSession::run`], after each
+    /// reply is written), once the reply is built, never while Lorefile holds a lock.
+    pub fn on_event(mut self, f: Arc<dyn Fn(&Event) + Send + Sync>) -> McpOptions {
+        self.events = Some(crate::events::Hook(f));
         self
     }
 }
@@ -2729,6 +3075,12 @@ impl McpSession {
         }
     }
 
+    /// Its one space is named by the id it was opened with.
+    fn namer(&self) -> crate::events::Namer {
+        let only = self.only.clone();
+        Arc::new(move |_: &std::path::Path| Some(only.clone()))
+    }
+
     /// \[experimental\] One JSON-RPC message (or a batch) in, the reply out, as HTTP `/mcp` answers a
     /// body; `None` for a notification (or a batch of them).
     pub fn handle(&mut self, message: &str) -> Option<String> {
@@ -2736,11 +3088,13 @@ impl McpSession {
             Ok(m) => m,
             Err(e) => return Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } }).to_string()),
         };
-        let (reply, client, via, changed) = {
+        let sink = self.options.events.as_ref().map(|h| h.0.clone());
+        let namer = self.namer();
+        let (reply, client, via, changed) = crate::events::scoped(sink.as_ref(), Some(namer), || {
             let mut hub = self.hub();
             let reply = hub.handle_body(&msg);
             (reply, hub.client.clone(), hub.via.clone(), hub.changed)
-        };
+        });
         self.client = client;
         self.via = via;
         self.changed = changed;
@@ -2754,11 +3108,14 @@ impl McpSession {
     ///
     /// [`Error::Io`] when the writer fails.
     pub fn run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error> {
-        let (done, client, via, changed) = {
+        let sink = self.options.events.as_ref().map(|h| h.0.clone());
+        let namer = self.namer();
+        // each reply's events are told once it is written (`serve_lines` flushes them)
+        let (done, client, via, changed) = crate::events::scoped(sink.as_ref(), Some(namer), || {
             let mut hub = self.hub();
             let done = crate::mcp::serve_lines(&mut hub, reader, writer);
             (done, hub.client.clone(), hub.via.clone(), hub.changed)
-        };
+        });
         self.client = client;
         self.via = via;
         self.changed = changed;

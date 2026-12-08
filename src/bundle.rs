@@ -173,6 +173,7 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     }
     let why = if reason.trim().is_empty() { String::new() } else { format!(": {}", reason.trim()) };
     proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &rels[0]);
+    crate::events::emit(root, crate::events::created(&p, &summary));
     Ok(Queued { proposal: p, files: rels.len(), warnings, stats: after_ont.stats(), summary, format: raised.map(|r| r.words) })
 }
 
