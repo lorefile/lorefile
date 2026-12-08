@@ -2117,6 +2117,10 @@ impl<'a> Server<'a> {
                         if let Some(note) = self.data.sample_note(&n) {
                             j["from_sample"] = json!(note);
                         }
+                        // notes a markdown source passed over (#70)
+                        if let Some(s) = self.data.skipped_note(&n) {
+                            j["skipped"] = json!(s);
+                        }
                         // asked for a page: say where the next one is
                         if offset.is_some() {
                             j["offset"] = json!(from);
@@ -2146,7 +2150,9 @@ impl<'a> Server<'a> {
                         None => return Self::text("max_words is a whole number of words", true),
                     },
                 };
-                if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {
+                // rows a task names are read through this server's layer: the public view's for a
+                // caller who may not see private definitions (#69)
+                if let Some(answer) = crate::task::summary(ont, &self.data, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {
                     return match answer {
                         Ok(text) => Self::text(text, false),
                         Err(why) => Self::text(why, true),
@@ -2779,15 +2785,24 @@ pub struct Hub<'r> {
     /// space when there is none of their own); a call that names an example still works.
     pub show_examples: bool,
     /// `Some` on a transport with one client (stdio, and `lorefile::McpSession`, which keeps it
-    /// across calls): set to `Some(true)` when a request finds the space's files changed outside
-    /// this session, and back to `Some(false)` once a tool answer has said so. `None` over HTTP,
-    /// where no answer says it.
+    /// across calls) and in an HTTP session (`Mcp-Session-Id`, #61, which the server keeps per
+    /// session): set to `Some(true)` when a request finds the space's files changed outside this
+    /// session, and back to `Some(false)` once a tool answer has said so. `None` over HTTP
+    /// without a session, where there is no last call to compare with.
     pub changed: Option<bool>,
+    /// An HTTP session's view of the spaces (#61): each space's fingerprint as this session last
+    /// read it. A read that finds another one sets `changed`; a space this session has not read
+    /// yet is no change, and neither is its own save. A caller who may not see private
+    /// definitions compares the fingerprint without `private/` (`Loaded::print`), so a change only
+    /// there says nothing to it. The server keeps the map per session; `None`
+    /// on stdio and in `lorefile::McpSession`, whose registry is their own, and over HTTP without
+    /// a session. `Some` also says the transport sends `notifications/resources/list_changed`.
+    pub seen: Option<HashMap<String, crate::spaces::Fingerprint>>,
 }
 
-/// What the first tool answer after an outside change says over stdio, as a second `content`
-/// item (the answer itself is unchanged). It names no file: a file's name can be a private
-/// definition's.
+/// What the first tool answer after an outside change says, over stdio and in an HTTP session, as
+/// a second `content` item (the answer itself is unchanged). It names no file: a file's name can
+/// be a private definition's.
 pub const CHANGED_OUTSIDE: &str = "Note: this space's files changed on disk since your last call (they were edited outside this session). This answer reads the files as they are now. What you read earlier, such as a summary or a description, may be out of date: call `summary` again if you rely on it.";
 
 /// An agent's own name from `initialize` (`clientInfo.name`), fit to stand in history: letters,
@@ -2837,6 +2852,16 @@ pub fn split_via(via: &str) -> (&str, Option<&str>) {
 }
 
 impl Hub<'_> {
+    /// An HTTP session read space `id` as it is now (`fp`): another fingerprint than the one it
+    /// last read is a change outside it. A space it has not read yet is none.
+    fn saw(&mut self, id: &str, fp: crate::spaces::Fingerprint) {
+        if let Some(seen) = self.seen.as_mut() {
+            if seen.insert(id.to_string(), fp).is_some_and(|before| before != fp) {
+                self.changed = Some(true);
+            }
+        }
+    }
+
     /// One HTTP body: a single message, or a batch (an array). Notifications get
     /// no reply, so a body of notifications only answers `None` (HTTP 202).
     pub fn handle_body(&mut self, msg: &Json) -> Option<Json> {
@@ -3098,10 +3123,12 @@ impl Hub<'_> {
             let before = slot.kept();
             let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
             // read again because the files changed outside this session (before the tool runs, so this
-            // session's own save, published after it, is never counted)
-            if before.is_some_and(|b| !Arc::ptr_eq(&b, &w.shared())) && self.changed.is_some() {
+            // session's own save, published after it, is never counted); an HTTP session compares
+            // what it last read instead, since the slot is every session's and the page's
+            if self.seen.is_none() && before.is_some_and(|b| !Arc::ptr_eq(&b, &w.shared())) && self.changed.is_some() {
                 self.changed = Some(true);
             }
+            self.saw(id, w.print(self.may_private));
             // a space in a newer format is neither read nor written by this one (E019)
             if let Some(sentence) = w.ont.newer_refusal() {
                 return Err(sentence);
@@ -3113,6 +3140,10 @@ impl Hub<'_> {
             };
             if reload {
                 w.take_saved(saved);
+                // this session's own save is what it last read
+                if let Some(seen) = self.seen.as_mut() {
+                    seen.insert(id.to_string(), w.print(self.may_private));
+                }
                 drop(w);
                 self.reg().touched(id);
             }
@@ -3122,11 +3153,13 @@ impl Hub<'_> {
         let (l, reread) = slot.read().map_err(|e| format!("{:#}", e))?;
         if reread {
             self.reg().touched(id);
-            // a first read is no change; a reload is
-            if had && self.changed.is_some() {
+            // a first read is no change; a reload is (never for an HTTP session: the reread is
+            // whoever's request found it, so it compares what it last read)
+            if had && self.changed.is_some() && self.seen.is_none() {
                 self.changed = Some(true);
             }
         }
+        self.saw(id, l.print(self.may_private));
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
@@ -3159,7 +3192,8 @@ impl Hub<'_> {
                 let version = if requested == "2024-11-05" || requested == "2025-03-26" { requested } else { PROTOCOL };
                 ok(json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false }, "resources": { "subscribe": false, "listChanged": false } },
+                    // an HTTP session's stream says when the resources change (#61); a token's tools never change in place
+                    "capabilities": { "tools": { "listChanged": false }, "resources": { "subscribe": false, "listChanged": self.seen.is_some() } },
                     "serverInfo": { "name": "lorefile", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": self.instructions()
                 }))
@@ -3211,7 +3245,7 @@ impl Hub<'_> {
                     return ok(self.promote(&space, &args));
                 }
                 let answer = self.with_space(&space, PROPOSE_TOOLS.contains(&name), want.clone(), |srv| srv.call_tool(name, &args));
-                // over stdio, the first tool answer after an outside change says so, beside the answer
+                // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer
                 let note = |hub: &mut Self, mut r: Json| {
                     if hub.changed == Some(true) {
                         if let Some(c) = r["content"].as_array_mut() {
@@ -3330,7 +3364,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, show_examples: examples, embedded: false, changed: Some(false) };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, show_examples: examples, embedded: false, changed: Some(false), seen: None };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -3513,7 +3547,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples: false, embedded: false, changed: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples: false, embedded: false, changed: None, seen: None };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -3566,7 +3600,7 @@ mod tests {
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
         let shipped = reg.lock().unwrap().spaces.len() - 1;
         assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
-        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples, embedded: false, changed: None };
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples, embedded: false, changed: None, seen: None };
         let ask = |h: &mut super::Hub<'_>| {
             let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
             let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();

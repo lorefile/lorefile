@@ -3943,6 +3943,10 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             // one inline row of an entity, added or changed: reference rows and settings
             let t = field(body, "type").to_string();
             let ty = ont.type_(&t).ok_or_else(|| format!("no entity named `{}`", t))?;
+            // rows read from notes are the notes' (#70): Lorefile never writes there, nor beside them
+            if let Some(s) = ty.rows_binding().and_then(|b| ont.sources.get(&b.connection)).filter(|s| crate::data::is_markdown(s)) {
+                return Err(format!("{} reads its rows from the notes in source `{}`: rows from notes are read in place; edit the note", ty.name, s.connection));
+            }
             // every key field, in order: a composite key (format 4) names its row by their values joined with `|`
             let keys = ty.key_properties();
             if keys.is_empty() {
