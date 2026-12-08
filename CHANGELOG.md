@@ -21,6 +21,13 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 - A save that writes a new file `.gitignore` ignores is refused in the git program's words by the built-in too, instead of a commit without that file.
 - With no git program, the Share card shows an https example, says what a token is and where to get one, and libgit2's own refusals read as the git program's do ("Pull first, then push", "There is no repository at that address"). The slim build's "History is off" card points at the full build, which needs no git program.
 - **Every Push looks first, the built-in's too** (#54 with #60): the page's Push, `lorefile push` and `Space::push` all ask what they would send that is meant to stay here before they send, with a token or without, with the git program or the built-in. The built-in asks the same questions in this process (what the address has, the commits it lacks, the tree, what those commits add, the files' texts) and asks the address it pushes to, the one Share shows, with the token for that host only, under the same lock as the push. `lorefile push` and `Space::push` refuse in the same words; Push anyway stays on the page, where a person names themself.
+- With a git program on the computer, a Push with no token goes through it, and it follows the folder's `insteadOf` and `pushurl`: the Share card now says where the history really goes ("Push sends this space's history to …, not to the address above"), the Push button names it, and `Space::share_address` gives it. With no git program the card shows the address as written, which is where the built-in pushes.
+- Every git program Lorefile starts runs without git's location variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`): a `lorefile push` run from a git hook or a CI step that exported one pushes the space's own history, the one Push's look read.
+- A relative folder address under Share (`../shared.git`) is read from the repository's top by the built-in too, as the git program reads it.
+- `lorefile push` acts only on the space's own history, or the folder of spaces', as `lorefile pull` and `Space::push` do: a space inside another project's repository is refused with the same sentence. `lorefile push`, `lorefile pull`, `Space::push` and `Space::pull` write the space's activity line when they succeed, as the page's Push and Pull do (`person via CLI`, `person via library`).
+- `--token-stdin` reads the token from a pipe only: a terminal is refused, since it would show the token as it is typed.
+- A refused push from the command line or the library says Push anyway is on the page (Settings › Share); the empty-address hint gives an https example.
+- `GET /api/git/branches` on a history with no commit yet answers "this history has no change yet", the same with the git program and the built-in (it gave git's own words, different on each).
 
 ### Upgrading from 0.4.5
 
@@ -32,11 +39,18 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 - **A token works for GitHub, GitLab and Gitea.** It is sent as a sign-in with the user name `x-access-token`; Bitbucket wants another name, so with no git program Bitbucket needs one for now.
 - **`lorefile --version` says how the build keeps history**: `lorefile 0.4.6 (file format 5; history: built-in; previews: extend@1, review-by@1, origin-policy@1)`, or `history: git program` for the slim build. A script that reads the version takes the second word, as before.
 - **`cargo install lorefile` needs `perl` and `make`**: it compiles libgit2 and, on macOS and Linux, OpenSSL in.
-- **Size.** The built-in adds 4.45 MB to the program: `lorefile` built `--release --no-default-features --features cli` is 18,487,600 bytes on macOS arm64, and 22,938,704 with `git-builtin` (measured 2026-12-07). About 1.2 MB of that is libgit2; the rest is OpenSSL, compiled in so the program needs no OpenSSL on the computer. Linux compiles it in the same way (not measured there).
+- **Size.** The built-in adds about 4.5 MB to the program: `lorefile` built `--release --no-default-features --features cli` is 19,480,288 bytes on macOS arm64, and 23,981,024 with `git-builtin` (measured 2026-12-09). About 1.2 MB of that is libgit2; the rest is OpenSSL, compiled in so the program needs no OpenSSL on the computer. Linux compiles it in the same way (not measured there).
 
 ### Checks whose answer changes
 
 None. Every pinned verdict holds; history has no part in a check's answer.
+
+The file format is still 5. `stability/api.txt` gains 12 lines and `cli.txt` 4; nothing is removed or changed. In `api.txt`: `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, `PushOptions` and `PullOptions`, all experimental and behind `git-builtin`; in `cli.txt`: `lorefile push` and `lorefile pull`, each with `--token-stdin`.
+
+### Known issues
+
+- **No proxy in the built-in.** It reads neither git's `http.proxy` nor `https_proxy`. Behind a proxy you must go through, Push and Pull need the git program, with no token.
+- **Windows is untested.** The built-in ships in the Windows full build, and no CI job runs it there.
 
 ## 0.4.5 (2026-12-08)
 
