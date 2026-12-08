@@ -2638,8 +2638,10 @@ impl Space {
         crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|message| Error::Refused { message })
     }
 
-    /// \[experimental\] The address Share pushes to, when the space's history is its own repository
-    /// and has one.
+    /// \[experimental\] The address a Push with no token sends to, when the space's history is its
+    /// own repository and has one: with a git program on the computer, after the folder's git
+    /// settings (`insteadOf`, `pushurl`) have had their say, since that program pushes; with none,
+    /// the address as [`Space::set_share_address`] wrote it.
     pub fn share_address(&self) -> Option<String> {
         let dir = &self.loaded.dir;
         crate::edit::own_repo(dir, dir).ok()?;

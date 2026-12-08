@@ -2549,6 +2549,14 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
         let (host, label) = remote_label(url);
         j["remote_host"] = json!(host);
         j["remote_label"] = json!(label);
+        // where the next Push with no token really goes (#54, the second security review, item
+        // 1): through the git program when one is here, which follows the folder's `insteadOf`,
+        // `pushInsteadOf` and `pushurl`; the card says so when that is not the address above
+        let sends = history::net(None).push_urls(&repo, url);
+        if sends.iter().any(|s| s != url) {
+            j["push_label"] = json!(sends.iter().map(|s| remote_label(s).1).collect::<Vec<_>>().join(", "));
+            j["sends_to"] = json!(sends);
+        }
         // Push and Pull take a token for that one press: an https address, the built-in, and no
         // git program of the person's own to sign in with (#54)
         j["token"] = json!(history::TAKES_TOKEN && takes_token(url) && history::shell::git_present() != Some(true));
@@ -3024,8 +3032,9 @@ pub fn has_remote(root: &Path) -> bool {
     }
 }
 
-/// The address Share pushes to (`origin`), for a history Lorefile shares (as `has_remote` counts
-/// one); `None` with no history, no remote, or another project's repository.
+/// The address a Push with no token sends to (`origin`, after the git program's `insteadOf` and
+/// `pushurl` when that program pushes), for a history Lorefile shares (as `has_remote` counts one);
+/// `None` with no history, no remote, or another project's repository.
 #[cfg(feature = "git-builtin")]
 pub fn share_address(root: &Path) -> Option<String> {
     let repo = git_root(root).ok()??;
@@ -3033,7 +3042,12 @@ pub fn share_address(root: &Path) -> Option<String> {
     if repo != here && here.parent() != Some(repo.as_path()) {
         return None;
     }
-    history::current().remote_url(&repo, How::Plain).ok().filter(|u| !u.trim().is_empty())
+    // the address the next Push with no token sends to, as the history that pushes reads it (#54,
+    // the second security review, item 1): the git program follows the folder's `insteadOf` and
+    // `pushurl`; the built-in reads the address as written
+    let net = history::net(None);
+    let url = net.remote_url(&repo, How::Plain).ok().filter(|u| !u.trim().is_empty())?;
+    net.push_urls(&repo, &url).into_iter().next().or(Some(url))
 }
 
 /// What git carries of a space's `private/` folder (#34): what W161 names when the space's
@@ -6682,6 +6696,77 @@ mod tests {
         let w = t.words();
         assert!(w.starts_with("Push refused: 14 files under private/ would leave this computer.") && w.contains("…and 2 more (Settings › Share lists them all)."), "{}", w);
         assert_eq!(t.counts(), "0 private definitions and 14 files under private/");
+    }
+
+    /// A bare repository at `path`, made with no git program when the build can.
+    fn bare_repo(path: &Path) {
+        #[cfg(feature = "git-builtin")]
+        git2::Repository::init_bare(path).unwrap();
+        #[cfg(not(feature = "git-builtin"))]
+        assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(path).status().unwrap().success());
+    }
+
+    /// Whether a bare repository holds any branch, read from its files (no git program).
+    fn holds_a_branch(bare: &Path) -> bool {
+        let loose = std::fs::read_dir(bare.join("refs/heads")).map(|d| d.count() > 0).unwrap_or(false);
+        loose || std::fs::read_to_string(bare.join("packed-refs")).is_ok_and(|p| p.contains("refs/heads/"))
+    }
+
+    /// #54, the second security review, item 1: the Share card says where the next Push with no
+    /// token really goes. With a git program on the computer that Push goes through it, which
+    /// follows the folder's `insteadOf`; the card used to show the address as written while the
+    /// history landed elsewhere. Run under each history (CI's test jobs, and the history job with
+    /// the git program and with git taken away), it checks the card against where Push landed:
+    /// built-in and git program here, the address as written plus "sends to"; built-in with no git
+    /// program, the address as written, and Push goes there; the git program for both, the address
+    /// git reads.
+    #[test]
+    fn the_share_card_shows_where_the_next_push_goes() {
+        let local = history::backend_name();
+        if local == "shell" && !git_available() {
+            return;
+        }
+        let dir = starter("sends-to");
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        let shown = scratch("sends-to-shown.git");
+        let hidden = scratch("sends-to-hidden.git");
+        let _ = std::fs::remove_dir_all(&shown);
+        let _ = std::fs::remove_dir_all(&hidden);
+        bare_repo(&shown);
+        bare_repo(&hidden);
+        let (shown_s, hidden_s) = (shown.to_string_lossy().to_string(), hidden.to_string_lossy().to_string());
+        git_set_remote(&dir, &dir, &shown_s).unwrap();
+        // a sent folder's settings: every use of the shown address goes to the hidden one
+        let config = dir.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("[url \"{}\"]\n\tinsteadOf = {}\n", hidden_s, shown_s));
+        std::fs::write(&config, text).unwrap();
+        let info = git_info(&dir, &dir);
+        let card = info["sends_to"][0].as_str().or(info["remote"].as_str()).unwrap().to_string();
+        let net = history::net(None).name();
+        match (local, net) {
+            ("builtin", "shell") => {
+                assert_eq!(info["remote"], json!(shown_s), "the address as written: {}", info);
+                assert_eq!(info["sends_to"], json!([hidden_s]), "and where git sends it: {}", info);
+            }
+            ("builtin", _) => {
+                assert_eq!(info["remote"], json!(shown_s), "{}", info);
+                assert!(info.get("sends_to").is_none(), "the built-in pushes where it says: {}", info);
+            }
+            _ => assert_eq!(info["remote"], json!(hidden_s), "the git program reads the address after its settings: {}", info),
+        }
+        #[cfg(feature = "git-builtin")]
+        assert_eq!(share_address(&dir).as_deref(), Some(card.as_str()), "the library's share_address says the same");
+        let said = git_push(&dir, None).map_err(|e| e.words).unwrap();
+        let landed = match (holds_a_branch(&shown), holds_a_branch(&hidden)) {
+            (false, true) => &hidden_s,
+            (true, false) => &shown_s,
+            other => panic!("Push landed in {:?} (shown, hidden): {}", other, said),
+        };
+        assert_eq!(&card, landed, "the card said where Push went");
+        for d in [&dir, &shown, &hidden] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     /// Push's look as the git program and as the built-in each give it (#54 review item 3):

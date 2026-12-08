@@ -31,7 +31,22 @@ fn git_program() -> String {
 fn git_cmd(repo: &Path) -> Command {
     let mut c = Command::new(git_program());
     c.arg("-C").arg(repo).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
+    forget_location(&mut c);
     c
+}
+
+/// git's own location variables. A git hook, `git rebase --exec`, an alias or a CI step can export
+/// them, and the git program would then read or push another repository than the one Lorefile
+/// named, while the built-in, which reads none of them, looks at the named one: Push's look (#60)
+/// would clear one repository and the push send another (#54, the second security review, item
+/// 2). Every git program Lorefile starts works on the repository it names, and only that one; a
+/// temporary index a step sets for itself (`GIT_INDEX_FILE`) is set after this.
+pub(crate) const LOCATION_VARS: [&str; 7] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE"];
+
+fn forget_location(c: &mut Command) {
+    for v in LOCATION_VARS {
+        c.env_remove(v);
+    }
 }
 
 /// The settings every read-only question and plumbing step turns off. `core.fsmonitor` names a
@@ -416,6 +431,7 @@ fn is_program(p: &Path) -> bool {
 fn version_of(git: &Path) -> Option<bool> {
     let mut cmd = Command::new(git);
     cmd.arg("--version");
+    forget_location(&mut cmd);
     match run_limited(cmd, git_wait()) {
         Ok(o) => Some(o.status.success()),
         Err(Unanswered::Failed(_)) => Some(false),
@@ -495,7 +511,11 @@ fn merge_file(ours: &str, base: &str, theirs: &str) -> Option<String> {
     std::fs::create_dir_all(&dir).ok()?;
     let (a, b, c) = (dir.join("ours"), dir.join("base"), dir.join("theirs"));
     let written = std::fs::write(&a, ours).and(std::fs::write(&b, base)).and(std::fs::write(&c, theirs));
-    let out = written.ok().and_then(|_| Command::new(git_program()).arg("merge-file").arg("-p").arg("-q").arg(&a).arg(&b).arg(&c).stdin(Stdio::null()).output().ok());
+    let out = written.ok().and_then(|_| {
+        let mut cmd = Command::new(git_program());
+        forget_location(&mut cmd);
+        cmd.arg("merge-file").arg("-p").arg("-q").arg(&a).arg(&b).arg(&c).stdin(Stdio::null()).output().ok()
+    });
     let _ = std::fs::remove_dir_all(&dir);
     let out = out?;
     if out.status.code() == Some(0) {
@@ -1561,6 +1581,23 @@ fn identity_env(top: &Path, author: &Ident, committer: Option<&Ident>) -> Vec<(&
 
 #[cfg(test)]
 mod tests {
+    /// #54, the second security review, item 2: every git program Lorefile starts has git's own
+    /// location variables removed, so an exported `GIT_DIR` can't send it to another repository; a
+    /// step's own temporary index is set after that and kept.
+    #[test]
+    fn a_git_program_never_takes_its_repository_from_the_environment() {
+        let removed = |c: &Command| -> Vec<String> { c.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_string_lossy().to_string()).collect() };
+        for c in [git_cmd(Path::new("/srv/space")), quiet_cmd(Path::new("/srv/space"))] {
+            let gone = removed(&c);
+            for v in LOCATION_VARS {
+                assert!(gone.iter().any(|g| g == v), "{} is not removed: {:?}", v, gone);
+            }
+        }
+        let mut c = quiet_cmd(Path::new("/srv/space"));
+        c.env("GIT_INDEX_FILE", "/tmp/lorefile-index");
+        assert!(c.get_envs().any(|(k, v)| k == "GIT_INDEX_FILE" && v.is_some_and(|v| v == "/tmp/lorefile-index")), "a step's own index is kept");
+    }
+
     use super::*;
 
     #[test]
