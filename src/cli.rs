@@ -1136,7 +1136,11 @@ pub fn main() -> Result<()> {
         };
         let said = done.map_err(|e| anyhow::anyhow!(e))?;
         // the space's activity line, as the page's Push and Pull write one
+        // event: a Pull that brought changes emits its `space_changed` below; a Push changes no file
         proposals::log(&info.dir, "person via CLI", &said, "");
+        if matches!(cli.cmd, Cmd::Pull { .. }) && !said.starts_with("Already") {
+            events::emit(&info.dir, events::saved("person via CLI", &[], &said, None, &[]));
+        }
         if cli.json {
             print_json(&serde_json::json!({ "ok": true, "summary": said }));
         } else {

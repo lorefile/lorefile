@@ -2629,6 +2629,7 @@ impl Space {
         crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
         let said = crate::edit::git_push_with(dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|e| Error::Refused { message: e.words })?;
         // the space's activity line, as the page's Push writes one (#54, the second review's item 5)
+        // event: none (a push changes neither the space's files nor a proposal), as the page's
         crate::proposals::log(dir, SHARE_VIA, &said, "");
         Ok(said)
     }
@@ -2640,6 +2641,10 @@ impl Space {
         let dir = &self.loaded.dir;
         let said = crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|message| Error::Refused { message })?;
         crate::proposals::log(dir, SHARE_VIA, &said, "");
+        // a Pull brings in what another copy changed: its `space_changed`, as the page's Pull emits
+        if !said.starts_with("Already") {
+            crate::events::emit(dir, crate::events::saved(SHARE_VIA, &[], &said, None, &[]));
+        }
         Ok(said)
     }
 
