@@ -288,7 +288,7 @@ pub fn actor(who: &str) -> Actor {
     } else if label.starts_with(&format!("{} (connection \"", crate::mcp::VIA)) {
         ("connection", quoted("(connection \""))
     } else if label.starts_with(&format!("{} (host \"", crate::mcp::VIA)) {
-        ("host", None)
+        ("host", quoted("(host \""))
     } else if label == "agent via API" {
         ("api", None)
     } else if label.starts_with(crate::mcp::VIA) {

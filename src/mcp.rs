@@ -59,13 +59,18 @@ const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file
 
 /// The tool list a client sees. With several spaces every tool takes a `space`
 /// argument naming the ontology it is about, and a `spaces` tool lists them.
-pub fn tool_definitions_for(reg: &Registry, only: Option<&str>) -> Json {
+/// `reach`: the spaces a caller with a list reaches (#78): the `space` enum and the `spaces` tool name
+/// those only, and one space offered is as a server of one. `None`: every space.
+pub fn tool_definitions_in(reg: &Registry, only: Option<&str>, reach: Option<&[String]>) -> Json {
     let mut tools = tool_definitions();
-    if only.is_some() || reg.spaces.len() <= 1 {
+    let ids: Vec<String> = match reach {
+        None => reg.spaces.keys().cloned().collect(),
+        Some(list) => reg.spaces.keys().filter(|k| list.contains(k)).cloned().collect(),
+    };
+    if only.is_some() || ids.len() <= 1 {
         return tools;
     }
-    let ids: Vec<String> = reg.spaces.keys().cloned().collect();
-    let mine: Vec<&str> = reg.user_spaces().iter().map(|s| s.id.as_str()).collect();
+    let mine: Vec<&str> = reg.user_spaces().iter().map(|s| s.id.as_str()).filter(|id| ids.iter().any(|i| i == id)).collect();
     let hint = if mine.len() == 1 {
         format!("Which space (ontology) this is about. Defaults to {} when left out. Shipped examples start with @.", mine[0])
     } else {
@@ -571,6 +576,9 @@ pub struct Server<'a> {
     /// Set for a connection a person approved without a caller name (#42): its `caller` is never
     /// taken, and a check of a limited action fails with these words.
     pub unnamed: Option<String>,
+    /// Set when the host verified `connection` (#73: `lorefile::Inputs::verified`, a server's
+    /// `identify` hook): a check says who verified it and when.
+    pub verified: Option<crate::approvals::HostVerified>,
     /// The page's Agents screen for this space, when the server knows its address (HTTP only).
     pub link: Option<String>,
     /// The space the caller named, so every "Next:" call names it too.
@@ -645,7 +653,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false, embedded: false, hint: "" }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false, embedded: false, hint: "" }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -672,7 +680,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole, embedded: self.embedded, hint: "" }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole, embedded: self.embedded, hint: "" }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
@@ -728,6 +736,12 @@ impl<'a> Server<'a> {
     /// A connection a person approved without a caller name: the words its checks end with (#42).
     pub fn with_unnamed(mut self, unnamed: Option<String>) -> Self {
         self.unnamed = unnamed;
+        self
+    }
+
+    /// The host verified the connection's caller (#73): who and when, said in a check's answer.
+    pub fn with_verified(mut self, verified: Option<crate::approvals::HostVerified>) -> Self {
+        self.verified = verified;
         self
     }
 
@@ -1567,6 +1581,15 @@ impl<'a> Server<'a> {
             Some(p) if !sees && !refusal => Self::scrubbed(name, args, out, p.scrub),
             _ => out,
         };
+        // who verified the caller and when (#73) are the host's words, never a name from the space:
+        // said back as the host gave them, whatever the last guard read in them
+        if let (Some(v), true) = (&self.verified, matches!(name, "validate" | "check")) {
+            if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).filter(|j| j["caller"]["verified_by"].is_string()) {
+                j["caller"]["verified_by"] = json!(v.verified_by);
+                j["caller"]["verified_at"] = json!(v.at);
+                out["content"][0]["text"] = json!(Self::pretty(&j));
+            }
+        }
         if asked && !self.may_private {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
                 c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_REFUSED } else { PRIVATE_REFUSED } }));
@@ -2074,7 +2097,7 @@ impl<'a> Server<'a> {
                 };
                 // who is asking (format 5, M1; #42): the argument, taken as said; a name a person bound to
                 // the connection wins, and a connection a person gave no name is never taken at its word
-                let who = crate::approvals::Asker { said: Self::arg_str(args, &["caller"]), connection: self.connection.clone(), unnamed: self.unnamed.clone() };
+                let who = crate::approvals::Asker { said: Self::arg_str(args, &["caller"]), connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone() };
                 match rules::check_action_full(ont, &self.data, &action, &inputs, &kinds, &metrics, &who) {
                     Ok(rep) => Self::text(Self::pretty(&json!(rep)), false),
                     Err(e) => Self::text(e.to_string(), true),
@@ -2791,6 +2814,14 @@ pub struct Hub<'r> {
     /// Set for a connection a person approved without a caller name (#42): the words its checks
     /// end with, and its `caller` argument is never taken.
     pub unnamed: Option<String>,
+    /// Set when the host verified `connection` (#73, a server's `identify` hook): its checks say
+    /// who verified it and when.
+    pub verified: Option<crate::approvals::HostVerified>,
+    /// The spaces this caller reaches (#78): a named token's `--space`, an OAuth connection's ticked
+    /// spaces, a host caller's list. Every other space is one that isn't there, to it: left out of
+    /// `spaces`, the `space` enum and the connect text, and refused by name in the guest's words.
+    /// `None`: every space.
+    pub spaces: Option<Vec<String>>,
     /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio and the agent
     /// token may; an OAuth connection once a person switched it on in Settings › Connections.
     pub may_private: bool,
@@ -2813,6 +2844,10 @@ pub struct Hub<'r> {
     /// a session. `Some` also says the transport sends `notifications/resources/list_changed`.
     pub seen: Option<HashMap<String, crate::spaces::Fingerprint>>,
 }
+
+/// What a caller with a list of spaces (#78) is told when none of them is on the server now: at
+/// `initialize`, and for every call.
+const REACHES_NOTHING: &str = "This connection reaches no space this server holds now: the spaces it was made for are gone. A person makes it again for the spaces it should reach.";
 
 /// What the first tool answer after an outside change says, over stdio and in an HTTP session, as
 /// a second `content` item (the answer itself is unchanged). It names no file: a file's name can
@@ -2911,7 +2946,8 @@ impl Hub<'_> {
         let found = {
             let mut r = self.reg();
             let root = r.root.clone();
-            let target = r.resolve(Some(to)).ok().and_then(|id| r.info(&id).cloned());
+            // a space the caller's list doesn't name is one that isn't there (#78)
+            let target = r.resolve(Some(to)).ok().filter(|id| self.may_reach(id)).and_then(|id| r.info(&id).cloned());
             r.get(space).map(|l| (l, target, root)).map_err(|e| format!("{:#}", e))
         };
         let (loaded, target, root) = match found {
@@ -2947,10 +2983,40 @@ impl Hub<'_> {
     }
 
     fn pick(&self, want: Option<&str>) -> Result<String, String> {
-        match &self.only {
-            Some(o) => Ok(o.clone()),
-            None => self.reg().resolve(want),
+        if let Some(o) = &self.only {
+            return Ok(o.clone());
         }
+        let r = self.reg();
+        if self.spaces.is_none() {
+            return r.resolve(want);
+        }
+        // a caller with a list (#78): another space is one that isn't there, and no error names one
+        let ids = self.reach(&r);
+        match want.map(str::trim).filter(|w| !w.is_empty()) {
+            Some(w) => match r.resolve(Some(w)) {
+                Ok(id) if ids.contains(&id) => Ok(id),
+                _ => Err(format!("no space named '{}'", w)),
+            },
+            None => match ids.as_slice() {
+                [one] => Ok(one.clone()),
+                [] => Err(REACHES_NOTHING.into()),
+                more => Err(format!("say which space you mean (space: \"{}\"). Spaces here: {}", more[0], more.join(", "))),
+            },
+        }
+    }
+
+    /// The spaces this caller reaches, in the server's order (#78): every space, or those of its list
+    /// the server holds now.
+    fn reach(&self, r: &Registry) -> Vec<String> {
+        match &self.spaces {
+            None => r.spaces.keys().cloned().collect(),
+            Some(list) => r.spaces.keys().filter(|k| list.contains(k)).cloned().collect(),
+        }
+    }
+
+    /// Whether this caller reaches the space `id` (#78).
+    fn may_reach(&self, id: &str) -> bool {
+        self.spaces.as_ref().is_none_or(|list| list.iter().any(|s| s == id))
     }
 
     /// `spaces`: every space, or only the one this server serves (`--space`, `/s/<id>/mcp`).
@@ -2960,6 +3026,7 @@ impl Hub<'_> {
         if let Some(o) = &self.only {
             list.retain(|s| s["id"].as_str() == Some(o.as_str()));
         }
+        list.retain(|s| self.may_reach(s["id"].as_str().unwrap_or("")));
         if self.guest {
             for s in list.iter_mut() {
                 if let Some(m) = s.as_object_mut() {
@@ -2971,6 +3038,11 @@ impl Hub<'_> {
         let mut j = if self.guest { json!({ "spaces": list }) } else { json!({ "root": r.root.display().to_string(), "spaces": list }) };
         match &self.only {
             Some(o) => j["implied"] = json!(o),
+            None if self.spaces.is_some() => {
+                if let Some(d) = self.reach(&r).into_iter().next() {
+                    j["implied"] = json!(d);
+                }
+            }
             None => {
                 if let Some(d) = r.default_id() {
                     j["implied"] = json!(d);
@@ -2985,7 +3057,7 @@ impl Hub<'_> {
     fn tools_for(&self, r: &Registry) -> Json {
         let mut tools = match &self.tools {
             // exactly what 0.4.1 sends
-            ToolSet::All => tool_definitions_for(r, self.only.as_deref()),
+            ToolSet::All => tool_definitions_in(r, self.only.as_deref(), self.spaces.as_deref()),
             ToolSet::Core => {
                 let mut t = core_tool_definitions();
                 // one space offered, the person's own: `space` is left out, as for one space
@@ -2998,7 +3070,7 @@ impl Hub<'_> {
                 t
             }
             ToolSet::Stable => {
-                let mut t = tool_definitions_for(r, self.only.as_deref());
+                let mut t = tool_definitions_in(r, self.only.as_deref(), self.spaces.as_deref());
                 if let Some(a) = t.as_array_mut() {
                     a.retain(|x| self.tools.has(x["name"].as_str().unwrap_or("")));
                 }
@@ -3006,7 +3078,7 @@ impl Hub<'_> {
             }
             // in the order the list gives them
             ToolSet::Only(names) => {
-                let all = tool_definitions_for(r, self.only.as_deref());
+                let all = tool_definitions_in(r, self.only.as_deref(), self.spaces.as_deref());
                 let all = all.as_array().cloned().unwrap_or_default();
                 Json::Array(names.iter().filter_map(|n| all.iter().find(|t| t["name"] == n.as_str()).cloned()).collect())
             }
@@ -3028,11 +3100,8 @@ impl Hub<'_> {
     /// The spaces a `core` caller is offered in `space`: the person's own (`user_spaces`, the ones
     /// the connect text counts), or every space with `--examples` or none of their own.
     fn core_spaces(&self, r: &Registry) -> Vec<String> {
-        if self.hides_examples(r) {
-            r.user_spaces().iter().map(|s| s.id.clone()).collect()
-        } else {
-            r.spaces.keys().cloned().collect()
-        }
+        let ids: Vec<String> = if self.hides_examples(r) { r.user_spaces().iter().map(|s| s.id.clone()).collect() } else { r.spaces.keys().cloned().collect() };
+        ids.into_iter().filter(|id| self.may_reach(id)).collect()
     }
 
     /// The names of the tools this caller is offered, as `tools/list` gives them.
@@ -3046,13 +3115,17 @@ impl Hub<'_> {
 
     fn instructions(&self) -> String {
         let r = self.reg();
-        let mine = r.user_spaces();
-        let shipped = r.spaces.len() - mine.len();
+        // a caller with a list (#78) is told of its own spaces only
+        let mine: Vec<&crate::spaces::Space> = r.user_spaces().into_iter().filter(|s| self.may_reach(&s.id)).collect();
+        let shipped = r.spaces.values().filter(|s| s.builtin && self.may_reach(&s.id)).count();
         // `core` without `--examples` says nothing of the examples, and has no `spaces` tool (#57)
         let hide = self.hides_examples(&r);
         let core = self.tools == ToolSet::Core;
-        let scope = match (&self.only, mine.len()) {
+        let listed_one = (self.spaces.is_some() && mine.len() == 1 && shipped == 0).then(|| mine[0].id.clone());
+        let scope = match (self.only.as_ref().or(listed_one.as_ref()), mine.len()) {
             (Some(o), _) => format!("This Lorefile server holds one ontology space, '{}'.", o),
+            // a caller with a list whose spaces are all gone (0.4.5 review, engineer 5)
+            (None, 0) if self.spaces.is_some() && shipped == 0 => REACHES_NOTHING.to_string(),
             (None, 0) => format!("This Lorefile server holds no space of the user's own yet, only {} shipped examples (ids start with @). Name one with `space`, e.g. \"@supply-chain\".", shipped),
             (None, 1) if hide => format!("This Lorefile server holds the ontology space '{}'. Tools default to it.", mine[0].id),
             (None, 1) => format!("This Lorefile server holds the ontology space '{}'{}. Tools default to it; pass `space` to look at a shipped example (ids start with @).", mine[0].id, if shipped > 0 { format!(" plus {} shipped examples", shipped) } else { String::new() }),
@@ -3095,8 +3168,8 @@ impl Hub<'_> {
         let rest = uri.strip_prefix("ontology://")?;
         let (first, tail) = rest.split_once('/').unwrap_or((rest, ""));
         if self.reg().spaces.contains_key(first) {
-            // a server for one space reads that space only
-            if self.only.as_deref().map(|o| o != first).unwrap_or(false) {
+            // a server for one space reads that space only, and a caller with a list its own (#78)
+            if self.only.as_deref().map(|o| o != first).unwrap_or(false) || !self.may_reach(first) {
                 return None;
             }
             return Some((first.to_string(), format!("ontology://{}", tail)));
@@ -3128,10 +3201,10 @@ impl Hub<'_> {
         };
         let link = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), id));
         #[allow(clippy::too_many_arguments)] // the server's settings, one call per kind of request
-        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>), link: Option<String>, asked: Option<String>, may: (bool, bool)) -> Server<'l> {
-            let (connection, unnamed) = who;
+        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>, Option<crate::approvals::HostVerified>), link: Option<String>, asked: Option<String>, may: (bool, bool)) -> Server<'l> {
+            let (connection, unnamed, verified) = who;
             let (may_private, embedded) = may;
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
+            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_verified(verified).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
         }
         if write {
             let before = slot.kept();
@@ -3148,7 +3221,7 @@ impl Hub<'_> {
                 return Err(sentence);
             }
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
+                let srv = build(&w, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded));
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -3177,7 +3250,7 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
+        let srv = build(&l, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded));
         Ok(f(&srv))
     }
 
@@ -3274,8 +3347,8 @@ impl Hub<'_> {
                         let mut r = note(self, r);
                         // a miss in the implied space: say where we looked and where else to look
                         let reg = self.reg();
-                        if want.is_none() && reg.spaces.len() > 1 && r["isError"].as_bool().unwrap_or(false) {
-                            let others: Vec<&str> = reg.spaces.keys().filter(|k| **k != space).map(|k| k.as_str()).collect();
+                        let others: Vec<&str> = reg.spaces.keys().filter(|k| **k != space && self.may_reach(k)).map(|k| k.as_str()).collect();
+                        if want.is_none() && !others.is_empty() && r["isError"].as_bool().unwrap_or(false) {
                             if let Some(t) = r["content"][0]["text"].as_str() {
                                 let hint = format!("{}\n(looked in the space `{}`, the default here; other spaces: {}. Pass `space` to look elsewhere.)", t, space, others.join(", "));
                                 r["content"][0]["text"] = json!(hint);
@@ -3302,6 +3375,8 @@ impl Hub<'_> {
                 } else if ids.is_empty() {
                     ids = self.reg().spaces.keys().cloned().collect();
                 }
+                // a caller with a list reads its own spaces only (#78)
+                ids.retain(|id| self.may_reach(id));
                 let prefix = ids.len() > 1;
                 let mut all = Vec::new();
                 for sid in ids {
@@ -3378,7 +3453,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, show_examples: examples, embedded: false, changed: Some(false), seen: None };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, changed: Some(false), seen: None, spaces: None };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -3563,7 +3638,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples: false, embedded: false, changed: None, seen: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, changed: None, seen: None, spaces: None };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -3584,7 +3659,8 @@ mod tests {
     fn via_for_adds_the_bound_caller_and_split_via_reads_it_back() {
         let token = "agent via MCP (token \"nightly\", made 5 Dec)";
         let oauth = "agent via MCP (connection \"ChatGPT\", approved 27 Nov)";
-        for label in [super::VIA, "agent via MCP (Claude Code)", token, oauth, super::LIBRARY_VIA, "agent via library (shop-assistant)"] {
+        let host = "agent via MCP (host \"acme-sign-in\")";
+        for label in [super::VIA, "agent via MCP (Claude Code)", token, oauth, host, super::LIBRARY_VIA, "agent via library (shop-assistant)"] {
             assert_eq!(super::via_for(label, None), label);
             assert_eq!(super::via_for(label, Some("  ")), label);
             assert_eq!(super::split_via(label), (label, None), "{}", label);
@@ -3616,7 +3692,7 @@ mod tests {
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
         let shipped = reg.lock().unwrap().spaces.len() - 1;
         assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
-        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples, embedded: false, changed: None, seen: None };
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, changed: None, seen: None, spaces: None };
         let ask = |h: &mut super::Hub<'_>| {
             let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
             let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();

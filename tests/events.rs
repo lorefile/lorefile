@@ -307,7 +307,7 @@ fn an_mcp_session_tells_its_clients_proposals_checks_and_outside_edits() {
 #[cfg(feature = "serve")]
 mod server {
     use super::*;
-    use lorefile::{ServeOptions, Server, TokenSpec, Tokens};
+    use lorefile::{HostCaller, ServeOptions, Server, TokenLevel, TokenSpec, Tokens, Verified};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpStream};
     use std::time::{Duration, Instant};
@@ -482,6 +482,37 @@ mod server {
             _ => None,
         }).collect();
         assert_eq!(askers, [("page".to_string(), None), ("token".to_string(), Some("reader".to_string()))], "{:?}", told);
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_caller_the_hosts_sign_in_verified_is_told_as_its_sign_in() {
+        // lane I's host caller (#73) beside events (#74): `token_used` names the sign-in, as the
+        // label `host "acme-sign-in"` does, and its proposal's actor is the verified name
+        let (_s, dir) = shop("events-host");
+        let (cb, got) = catcher(|_| String::new());
+        let opts = ServeOptions::new().login_token(LOGIN).agent_token(AGENT).on_event(cb).identify(|req| Some(HostCaller::new(Verified::new(req.header("X-Acme-User")?, "acme-sign-in").ok()?, TokenLevel::Propose)));
+        let server = Server::start(&dir, &opts).unwrap();
+        let addr = server.addr();
+        let send = |msg: Json| {
+            let r = http(addr, "POST", "/mcp", &[("X-Acme-User", "support-agent"), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+            assert_eq!(r.status, 200, "{}", r.body);
+            r
+        };
+        send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }));
+        let told = wait_for(&got, 1);
+        assert_eq!(kinds(&told), ["token_used"], "{:?}", told);
+        assert!(matches!(&told[0].0, Event::TokenUsed { token, via, level, .. } if token == "acme-sign-in" && via == "host" && level == "propose"), "{:?}", told[0]);
+        send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order." } } }));
+        let told = wait_for(&got, 1);
+        assert_eq!(kinds(&told), ["proposal_created"], "no second token_used within 300 seconds: {:?}", told);
+        match &told[0].0 {
+            Event::ProposalCreated { actor, .. } => {
+                assert_eq!((actor.name.as_str(), actor.via.as_str(), actor.token.as_deref(), actor.known_by.as_str()), ("support-agent", "host", Some("acme-sign-in"), "connection"), "{:?}", actor);
+                assert_eq!(actor.label, "agent via MCP (host \"acme-sign-in\")");
+            }
+            other => panic!("{:?}", other),
+        }
         server.stop().unwrap();
     }
 

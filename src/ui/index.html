@@ -5020,7 +5020,7 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 const levelWords = (l) => l === 'direct' ? 'direct (writes straight in when the server allows edits)' : l === 'propose' ? 'propose (may suggest)' : 'read (read only)';
 function tokensCard(){
   const list = (NAMED_TOKENS && NAMED_TOKENS.tokens) || [];
-  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b><span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
+  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b><span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span>${spacesWords(t.spaces, t.gone)}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
   const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
   const why = NAMED_TOKENS && NAMED_TOKENS.error ? `<div class="hint">${esc(NAMED_TOKENS.error)}</div>` : '';
   const off = NAMED_TOKENS && NAMED_TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';
@@ -5033,10 +5033,12 @@ async function revokeToken(name){
   NAMED_TOKENS = r; note(`Revoked ${name}: the tool that uses it gets a 401 on its next request`); render();
 }
 function connectionsCard(){ return oauthCard() + tokensCard(); }
+// the spaces a token or a connection reaches (#78): all, or its list, a space no longer here marked
+function spacesWords(list, gone){ return !list ? 'all spaces' : !list.length ? 'no space (connect it again)' : list.map(s => esc(s) + ((gone || []).includes(s) ? ' (gone)' : '')).join(', '); }
 function oauthCard(){
   if (!oauthOn()) return `<div class="card"><b>Connections</b><div class="hint">${esc(oauthOffWords())}</div></div>`;
   const list = OAUTH.connections || [];
-  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : 'all spaces'}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${writesCtl(c)}${privateCtl(c)}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
+  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : spacesWords(c.spaces)}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${writesCtl(c)}${privateCtl(c)}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
   const none = '<div class="hint">None yet. When ChatGPT or Claude connects and someone presses Allow, it shows up here.</div>';
   const all = list.length ? `<div class="row center"><button class="small danger" onclick="disconnect('all')">Disconnect all</button><span class="hint">Changing the login token also disconnects every one.</span></div>` : '<div class="hint">Changing the login token disconnects every connection.</div>';
   const callers = `<datalist id="oauth-callers">${CALLERS.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;

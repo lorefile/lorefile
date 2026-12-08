@@ -266,7 +266,7 @@ impl Space {
         if let Some(c) = &inputs.caller {
             args["caller"] = json!(c);
         }
-        let text = self.call("validate", args, crate::mcp::LIBRARY_VIA)?;
+        let text = self.call_as("validate", args, crate::mcp::LIBRARY_VIA, inputs.verified.as_ref())?;
         let j = parse(&text)?;
         Ok(Check::of(&j))
     }
@@ -574,7 +574,7 @@ impl Space {
         if let (Some(b), false) = (&p.branch, edit.commit && edit.own) {
             return Err(Error::Refused { message: format!("{} waits on its own branch ({}) in a history this space's folder doesn't hold, so the library can't merge it. Accept it on the page (lorefile serve, Agents › To review).", p.id, b) });
         }
-        let ask = crate::decide::AcceptAsk { seen: &waiting.seen, ..Default::default() };
+        let ask = crate::decide::AcceptAsk { seen: &waiting.seen, verified_by: decider.verified_by.as_deref(), ..Default::default() };
         let d = crate::decide::accept(&now, edit, dir, &p, &ask, &by, &name);
         let j = &d.body;
         if d.written {
@@ -614,7 +614,7 @@ impl Space {
         self.scoped(|| {
             let (by, name) = decider.by()?;
             let (_lock, now, p) = self.decision(&waiting.id)?;
-            let d = crate::decide::set_aside(&now, &p, &by, &name, decider.reason.as_deref().unwrap_or(""));
+            let d = crate::decide::set_aside(&now, &p, &by, &name, decider.reason.as_deref().unwrap_or(""), decider.verified_by.as_deref());
             if d.status == 200 {
                 return Ok(());
             }
@@ -977,12 +977,23 @@ impl Space {
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
     /// private definitions), edits off, no history, never cut to MCP's size ceiling. Returns the
     /// answer's text; an answer MCP marks as an error is [`Error::Refused`].
-    fn call(&self, tool: &str, mut args: Json, via: &str) -> Result<String, Error> {
+    fn call(&self, tool: &str, args: Json, via: &str) -> Result<String, Error> {
+        self.call_as(tool, args, via, None)
+    }
+
+    /// `call`, for a caller the host verified ([`Inputs::verified`], #73): the name is the
+    /// connection's, as a person's binding is (`known_by: connection`), with who verified it and
+    /// when; never the `caller` argument, which is ignored with a note when it names another.
+    fn call_as(&self, tool: &str, mut args: Json, via: &str, who: Option<&Verified>) -> Result<String, Error> {
         let l = &*self.loaded;
         if self.private {
             args["include_private"] = json!(true);
         }
         let server = crate::mcp::Server::with_data(&l.ont, l.data()).with_private(l).with_via(via).with_whole(true);
+        let server = match who {
+            Some(v) => server.with_connection(Some(v.name.clone())).with_verified(Some(v.fact())),
+            None => server,
+        };
         let out = self.scoped(|| server.call_tool(tool, &args));
         let text = out["content"][0]["text"].as_str().unwrap_or("").to_string();
         if out["isError"].as_bool() == Some(true) {
@@ -1362,14 +1373,16 @@ pub enum Event {
         /// When.
         at: String,
     },
-    /// A server took a named token or an OAuth connection: at the first request of each MCP
-    /// session, then at most once every 300 seconds for the same token or connection. The owner's
-    /// agent token sends none.
+    /// A server took a named token, an OAuth connection, or a caller your app's sign-in verified
+    /// ([`ServeOptions::identify`], named by its `verified_by`): at the first request of each MCP
+    /// session, then at most once every 300 seconds for the same one. The owner's agent token sends
+    /// none.
     #[non_exhaustive]
     TokenUsed {
-        /// The token's name (`lorefile token add`), or the connection's name.
+        /// The token's name (`lorefile token add`), the connection's name, or the sign-in that
+        /// verified a host's caller (its `verified_by`).
         token: String,
-        /// `token` or `connection`, as [`Actor::via`] says them.
+        /// `token`, `connection` or `host`, as [`Actor::via`] says them.
         via: String,
         /// What it may do: `read`, `propose` or `direct`.
         level: String,
@@ -1481,8 +1494,8 @@ pub struct Actor {
     /// `api` (the page's tool runner), `host` (a caller the app running the server vouched for),
     /// or `other`.
     pub via: String,
-    /// The named token's or OAuth connection's name when `via` is `token` or `connection`, as
-    /// [`Event::TokenUsed`] names it; `None` otherwise.
+    /// The named token's or OAuth connection's name when `via` is `token` or `connection`, or the
+    /// sign-in that verified a `host` caller, as [`Event::TokenUsed`] names it; `None` otherwise.
     pub token: Option<String>,
     /// The author as the activity log records it, in full, for a person to read.
     pub label: String,
@@ -1498,6 +1511,7 @@ pub struct Inputs {
     kinds: serde_json::Map<String, Json>,
     metrics: serde_json::Map<String, Json>,
     caller: Option<String>,
+    verified: Option<Verified>,
 }
 
 impl Inputs {
@@ -1529,6 +1543,96 @@ impl Inputs {
     pub fn caller(mut self, name: &str) -> Inputs {
         self.caller = Some(name.to_string());
         self
+    }
+
+    /// \[experimental\] Who is asking, as your app verified them (#73): the check answers for
+    /// [`Verified::name`] with `known_by: connection`, as for a name a person bound to a connection,
+    /// and its [`Caller::verified_by`] and [`Caller::verified_at`] say who verified it and when. A
+    /// [`Inputs::caller`] naming someone else is ignored, with a note. Lorefile checks no token: the
+    /// `Verified` is your app's word that it signed this caller in.
+    ///
+    /// ```
+    /// use lorefile::{Inputs, Space, Verified};
+    /// let space = Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
+    /// let who = Verified::new("support-agent", "acme-sign-in")?; // after your app checked its own sign-in
+    /// let order = serde_json::json!({ "order_id": "O-9", "status": "delivered", "total_usd": 50.0, "is_first_order": true });
+    /// let check = space.check("cancel_order", &Inputs::new().set("order", order).verified(&who))?;
+    /// let caller = check.caller.unwrap();
+    /// assert_eq!((caller.known_by.as_str(), caller.verified_by.as_deref()), ("connection", Some("acme-sign-in")));
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    pub fn verified(mut self, who: &Verified) -> Inputs {
+        self.verified = Some(who.clone());
+        self
+    }
+}
+
+/// \[experimental\] A caller your app verified (#73): a name, who verified it (`verified_by`, a plain
+/// label your app chooses, such as the name of its sign-in) and when ([`Verified::new`] is that
+/// moment). Only your code makes one, after its own sign-in said yes; an agent never sends it, and
+/// Lorefile reads no token, key or credential to make it. It is what [`Inputs::verified`],
+/// [`Decider::verified`] and a server's [`HostCaller`] take.
+#[derive(Clone)]
+pub struct Verified {
+    name: String,
+    verified_by: String,
+    at: String,
+}
+
+/// It prints the name and who verified it.
+impl std::fmt::Debug for Verified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Verified").field("name", &self.name).field("verified_by", &self.verified_by).finish()
+    }
+}
+
+impl Verified {
+    /// \[experimental\] `name`, verified now by `verified_by` (your sign-in's name: `acme-sign-in`).
+    ///
+    /// ```
+    /// let who = lorefile::Verified::new("support-agent", "acme-sign-in")?;
+    /// assert_eq!((who.name(), who.verified_by()), ("support-agent", "acme-sign-in"));
+    /// assert!(lorefile::Verified::new("nobody", "acme-sign-in").is_err());
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name `--as` refuses (empty, `nobody`, an address, over 60
+    /// characters, or other characters than letters, digits, spaces and `. - ' _ & /`), and a
+    /// `verified_by` that isn't 1 to 60 of `a-z`, `0-9`, `-`, `_` and `.`.
+    pub fn new(name: &str, verified_by: &str) -> Result<Verified, Error> {
+        let name = match crate::approvals::acts_as_flag(name) {
+            Ok(Some(n)) => n,
+            Ok(None) => return Err(Error::Refused { message: "a verified caller needs a name, like support-agent".into() }),
+            Err(_) if crate::approvals::is_nobody(name.trim()) => return Err(Error::Refused { message: "`nobody` means no agent at all; a verified caller is someone your app signed in, by name".into() }),
+            Err(message) => return Err(Error::Refused { message }),
+        };
+        let issuer_ok = (1..=60).contains(&verified_by.len()) && verified_by.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'));
+        if !issuer_ok {
+            return Err(Error::Refused { message: "verified_by is 1 to 60 of a-z, 0-9, - _ . (`acme-sign-in`): a plain label for who verified the caller, never a token".into() });
+        }
+        Ok(Verified { name, verified_by: verified_by.to_string(), at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string() })
+    }
+
+    /// \[experimental\] The caller's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// \[experimental\] Who verified it: `acme-sign-in`.
+    pub fn verified_by(&self) -> &str {
+        &self.verified_by
+    }
+
+    /// \[experimental\] When it was verified, RFC 3339 in UTC: `2026-12-07T14:02:11Z`.
+    pub fn verified_at(&self) -> &str {
+        &self.at
+    }
+
+    /// The fact a check says beside the name: who verified it and when.
+    fn fact(&self) -> crate::approvals::HostVerified {
+        crate::approvals::HostVerified { verified_by: self.verified_by.clone(), at: self.at.clone() }
     }
 }
 
@@ -1622,7 +1726,7 @@ pub struct Check {
 impl Check {
     fn of(j: &Json) -> Check {
         let approval = j.get("approval").filter(|a| a.is_object()).map(|a| Approval { by: texts(a, "by"), entry: a.get("entry").and_then(|e| e.as_u64()).map(|e| e as usize), of: a.get("of").and_then(|e| e.as_u64()).unwrap_or(0) as usize, when: opt_text(a, "when") });
-        let caller = j.get("caller").filter(|c| c.is_object()).map(|c| Caller { name: text_of(c, "name"), known_by: text_of(c, "known_by"), allowed: c.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false) });
+        let caller = j.get("caller").filter(|c| c.is_object()).map(|c| Caller { name: text_of(c, "name"), known_by: text_of(c, "known_by"), allowed: c.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false), verified_by: opt_text(c, "verified_by"), verified_at: opt_text(c, "verified_at") });
         let list = |k: &str| j.get(k).and_then(|v| v.as_array()).cloned().unwrap_or_default();
         Check {
             action: text_of(j, "action"),
@@ -1667,10 +1771,19 @@ pub struct Caller {
     /// The caller's name.
     pub name: String,
     /// How the name is known: `said` (the agent's own word, taken as said) or `connection` (a name a
-    /// person bound to the connection, which the agent can't change).
+    /// person bound to the connection, which the agent can't change, or one your app verified:
+    /// [`Inputs::verified`]).
     pub known_by: String,
     /// Whether this caller may call the action (`may_be_called_by`).
     pub allowed: bool,
+    /// Who verified the caller, for one your app verified (0.4.5: [`Inputs::verified`], a server's
+    /// [`ServeOptions::identify`]): its [`Verified::verified_by`]. `None` otherwise, and then not
+    /// serialized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_by: Option<String>,
+    /// When it was verified, RFC 3339 in UTC, beside [`Caller::verified_by`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_at: Option<String>,
 }
 
 /// One guardrail a check ran, and its result.
@@ -2075,19 +2188,31 @@ pub struct RefusedClaim {
 }
 
 /// \[experimental\] Who decides on a proposal: a person or a team, by name, never an agent. The
-/// name is your app's word: Lorefile records it and can't see who pressed the button.
+/// name is your app's word: Lorefile records it and can't see who pressed the button. With
+/// [`Decider::verified`] the record also says which sign-in of your app verified them.
 #[derive(Debug, Clone)]
 pub struct Decider {
     name: String,
     app: Option<String>,
     reason: Option<String>,
+    /// Who verified the [`Verified`] this decider came from (#73).
+    verified_by: Option<String>,
 }
 
 impl Decider {
     /// \[experimental\] The person (or team) who decides: `"Sam"`. A name that reads as an agent's
     /// (`"Claude"`) or a stand-in (`"admin"`, `"the user"`) is refused when it is used.
     pub fn person(name: &str) -> Decider {
-        Decider { name: name.to_string(), app: None, reason: None }
+        Decider { name: name.to_string(), app: None, reason: None, verified_by: None }
+    }
+
+    /// \[experimental\] A person your app signed in (#73): [`Verified::name`], recorded with who
+    /// verified them, `Sam via library (assistant), verified by acme-sign-in`. The proposal's
+    /// record keeps `verified_by`, and the activity line says it. The name follows
+    /// [`Decider::person`]'s rule. A plain [`Decider::person`] stays allowed: your app decides
+    /// which of its screens sign people in.
+    pub fn verified(who: &Verified) -> Decider {
+        Decider { name: who.name.clone(), app: None, reason: None, verified_by: Some(who.verified_by.clone()) }
     }
 
     /// \[experimental\] Your app's name, shown in the record: `Sam via library (assistant)`. At
@@ -2106,7 +2231,11 @@ impl Decider {
     /// The `by` words a decision records (`Sam via library (assistant)`) and the name its log line
     /// says, or the refusal for a name that is not a person's.
     fn by(&self) -> Result<(String, String), Error> {
-        person_by(&self.name, self.app.as_deref(), "a decision names the person who makes it. Nothing was changed.")
+        let (by, said) = person_by(&self.name, self.app.as_deref(), "a decision names the person who makes it. Nothing was changed.")?;
+        match &self.verified_by {
+            Some(verified_by) => Ok((format!("{}, verified by {}", by, verified_by), said)),
+            None => Ok((by, said)),
+        }
     }
 }
 
@@ -2591,9 +2720,14 @@ pub struct ServeOptions {
     login_token: Option<String>,
     agent_token: Option<String>,
     tools: ToolSet,
+    identify: Option<HostHook>,
     events: Option<crate::events::Sink>,
     events_private: bool,
 }
+
+/// Your app's sign-in, as [`ServeOptions::identify`] keeps it.
+#[cfg(feature = "serve")]
+type HostHook = Arc<dyn Fn(&HostRequest) -> Option<HostCaller> + Send + Sync>;
 
 /// It never prints a token.
 #[cfg(feature = "serve")]
@@ -2610,6 +2744,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("login_token", &given(&self.login_token))
             .field("agent_token", &given(&self.agent_token))
             .field("tools", &String::from(self.tools.clone()))
+            .field("identify", &if self.identify.is_some() { "your app's sign-in" } else { "none" })
             .field("on_event", &self.events.is_some())
             .field("events_private", &self.events_private)
             .finish()
@@ -2701,6 +2836,151 @@ impl ServeOptions {
         self.events_private = yes;
         self
     }
+
+    /// \[experimental\] Your app's own sign-in, asked first about every request to `/mcp` (#73):
+    /// before the agent token, the named tokens and OAuth. Return a [`HostCaller`] for a caller
+    /// your sign-in verified: the request is answered as that caller, with the level, private
+    /// definitions and tools you give it, and every check answers for its [`Verified::name`] with
+    /// `known_by: connection`, [`Caller::verified_by`] and [`Caller::verified_at`]. What it proposes
+    /// reads `agent via MCP (host "acme-sign-in") as support-agent`. Return `None` and the request
+    /// goes on to Lorefile's own tokens, as without a hook.
+    ///
+    /// The hook sees the request's method, path and up to three headers ([`HostRequest`]), never
+    /// its body, and never one of Lorefile's own tokens. A host caller reaches `/mcp` only, never
+    /// the page. Lorefile checks no token and keeps none: what the hook says is your app's word.
+    ///
+    /// ```no_run
+    /// use lorefile::{HostCaller, ServeOptions, TokenLevel, Verified};
+    /// # fn acme_user(_bearer: Option<&str>) -> Option<String> { None }
+    /// let options = ServeOptions::new().identify(|req| {
+    ///     let name = acme_user(req.header("Authorization"))?; // your app's own check
+    ///     Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, TokenLevel::Propose))
+    /// });
+    /// # let _ = options;
+    /// ```
+    pub fn identify(mut self, hook: impl std::ops::Fn(&HostRequest) -> Option<HostCaller> + std::marker::Send + std::marker::Sync + 'static) -> ServeOptions {
+        self.identify = Some(Arc::new(hook));
+        self
+    }
+}
+
+/// \[experimental\] A request to `/mcp`, as your app's sign-in ([`ServeOptions::identify`]) sees it
+/// (#73): its method, its path and its headers by name, never its body. Needs the `serve` feature.
+///
+/// An `Authorization` header that carries one of Lorefile's own tokens (the agent token, the login
+/// token, a named token, an OAuth token) is not shown, nor is the page's cookie: your sign-in sees
+/// only what is yours.
+#[cfg(feature = "serve")]
+pub struct HostRequest<'a> {
+    ask: &'a crate::serve::HostAsk<'a>,
+    /// The header names asked for so far: three at most are answered.
+    asked: std::cell::RefCell<Vec<String>>,
+}
+
+/// It prints the method and the path, never a header.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for HostRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostRequest").field("method", &self.ask.method).field("path", &self.ask.path).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl HostRequest<'_> {
+    /// The most header names one request answers: a fourth name answers `None`.
+    const HEADERS: usize = 3;
+
+    /// \[experimental\] A header's value, by name in any capitals: `Authorization`, `X-Acme-User`.
+    /// Three names at most are answered for one request (the same name again counts once); a
+    /// fourth answers `None`. `None` too for a header the request hasn't, and for an
+    /// `Authorization` that carries one of Lorefile's own tokens.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let key = name.trim().to_ascii_lowercase();
+        {
+            let mut asked = self.asked.borrow_mut();
+            if !asked.contains(&key) {
+                if asked.len() >= Self::HEADERS {
+                    return None;
+                }
+                asked.push(key.clone());
+            }
+        }
+        self.ask.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key)).map(|(_, v)| v.as_str())
+    }
+
+    /// \[experimental\] The path, without the query: `/mcp`, or `/s/acme-shop/mcp` for one space.
+    pub fn path(&self) -> &str {
+        self.ask.path
+    }
+
+    /// \[experimental\] The method: `POST`, `GET` (a session's notification stream) or `DELETE`.
+    pub fn method(&self) -> &str {
+        self.ask.method
+    }
+}
+
+/// \[experimental\] A caller your app's sign-in verified, as [`ServeOptions::identify`] answers it
+/// (#73): who ([`Verified`]) and what they may do, as a named token says it. Needs the `serve`
+/// feature.
+///
+/// ```
+/// use lorefile::{HostCaller, TokenLevel, ToolSet, Verified};
+/// let who = Verified::new("support-agent", "acme-sign-in")?;
+/// let caller = HostCaller::new(who, TokenLevel::Propose).tools(ToolSet::Core);
+/// # let _ = caller;
+/// # Ok::<(), lorefile::Error>(())
+/// ```
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone)]
+pub struct HostCaller {
+    who: Verified,
+    level: TokenLevel,
+    private: bool,
+    tools: Option<ToolSet>,
+    spaces: Option<Vec<String>>,
+}
+
+#[cfg(feature = "serve")]
+impl HostCaller {
+    /// \[experimental\] `who`, with what they may do: [`TokenLevel::Read`] reads and checks,
+    /// [`TokenLevel::Propose`] suggests for a person to accept, [`TokenLevel::Direct`] writes a
+    /// clean suggestion on a server started with [`ServeOptions::allow_edit`]. Without private
+    /// definitions, offered the server's tools.
+    pub fn new(who: Verified, level: TokenLevel) -> HostCaller {
+        HostCaller { who, level, private: false, tools: None, spaces: None }
+    }
+
+    /// \[experimental\] Whether it may pass `include_private: true` (default no), as a named
+    /// token made with `--private`.
+    pub fn private(mut self, yes: bool) -> HostCaller {
+        self.private = yes;
+        self
+    }
+
+    /// \[experimental\] The tools it is offered, wider or narrower than the server's
+    /// ([`ServeOptions::tools`]). A [`ToolSet::Only`] that names no tool or one that isn't is
+    /// refused when the request comes (403, with `--tools`'s sentence).
+    pub fn tools(mut self, set: ToolSet) -> HostCaller {
+        self.tools = Some(set);
+        self
+    }
+
+    /// \[experimental\] The spaces it reaches (#78), by id as the server names them, as a named
+    /// token's `--space`: every other space is 404 to it, as one that isn't there. Without it,
+    /// every space.
+    pub fn spaces<'a>(mut self, ids: impl IntoIterator<Item = &'a str>) -> HostCaller {
+        self.spaces = Some(ids.into_iter().map(str::to_string).collect());
+        self
+    }
+
+    /// The server's own grant for it, or why it can't be taken.
+    fn grant(self) -> Result<crate::serve::HostGrant, String> {
+        let tools = match &self.tools {
+            Some(t) => Some(t.internal().map_err(|e| format!("the app's sign-in answered with tools Lorefile can't take: {}", e))?),
+            None => None,
+        };
+        Ok(crate::serve::HostGrant { name: self.who.name, verified_by: self.who.verified_by, at: self.who.at, level: token_level(self.level), private: self.private, tools, spaces: self.spaces })
+    }
 }
 
 /// \[experimental\] What a named agent token may do (#56). Needs the `serve` feature. It serializes
@@ -2735,6 +3015,7 @@ pub struct TokenSpec {
     private: bool,
     acts_as: Option<String>,
     tools: Option<ToolSet>,
+    spaces: Vec<String>,
 }
 
 #[cfg(feature = "serve")]
@@ -2742,7 +3023,7 @@ impl TokenSpec {
     /// \[experimental\] A token that reads and checks (`--level read`), acting as no caller, without
     /// private definitions, offered the server's tools.
     pub fn read() -> TokenSpec {
-        TokenSpec { level: TokenLevel::Read, private: false, acts_as: None, tools: None }
+        TokenSpec { level: TokenLevel::Read, private: false, acts_as: None, tools: None, spaces: Vec::new() }
     }
 
     /// \[experimental\] A token whose suggestions wait for a person (`--level propose`).
@@ -2776,6 +3057,15 @@ impl TokenSpec {
         self.tools = Some(set);
         self
     }
+
+    /// \[experimental\] The spaces it reaches (`--space`, #78), by id: `["acme-shop"]`. Every other
+    /// space is 404 to it, as one that isn't there, and `spaces` and the `space` argument name these
+    /// only. Without it (or with none), every space. [`Tokens::add`] refuses an id the folder
+    /// doesn't hold, with the sentence `lorefile token add --space` says.
+    pub fn spaces<'a>(mut self, ids: impl IntoIterator<Item = &'a str>) -> TokenSpec {
+        self.spaces = ids.into_iter().map(str::to_string).collect();
+        self
+    }
 }
 
 /// \[experimental\] One named token as [`Tokens::list`] gives it (#56): never the token, never its
@@ -2795,6 +3085,9 @@ pub struct TokenRow {
     /// Its own tools, if it was made with a set; `None` when it takes the server's, and also for
     /// a set this Lorefile no longer reads (that token is turned off until it is made again).
     pub tools: Option<ToolSet>,
+    /// The spaces it reaches (#78), by id; `None`: every space. A space the folder no longer
+    /// holds stays in the list; the token keeps the others.
+    pub spaces: Option<Vec<String>>,
     /// When it was made, RFC 3339.
     pub created: String,
     /// When a server last took it, RFC 3339; `None` if never.
@@ -2858,12 +3151,13 @@ impl Tokens {
     ///
     /// [`Error::Refused`], with `lorefile token add`'s sentence, for a name that isn't 1 to 40 of
     /// `a-z`, `0-9`, `-`, `_` and `.` starting with a letter or a digit, a name in use, a 101st
-    /// token, an `acts_as` name `--as` refuses, or a [`ToolSet::Only`] naming no tool or one that
-    /// isn't; [`Error::Io`] when `tokens.json` can't be locked, read or saved.
+    /// token, an `acts_as` name `--as` refuses, a [`ToolSet::Only`] naming no tool or one that
+    /// isn't, or a [`TokenSpec::spaces`] id the folder doesn't hold; [`Error::Io`] when
+    /// `tokens.json` can't be locked, read or saved.
     pub fn add(&self, name: &str, spec: &TokenSpec) -> Result<String, Error> {
         let acts_as = spec.acts_as.as_deref().map(bound_caller).transpose()?;
         let tools = spec.tools.as_ref().map(|t| t.internal()).transpose()?;
-        crate::tokens::add(&self.root, name, token_level(spec.level), spec.private, acts_as.as_deref(), tools.as_ref()).map_err(token_error)
+        crate::tokens::add_in(&self.root, name, token_level(spec.level), spec.private, acts_as.as_deref(), tools.as_ref(), &spec.spaces).map_err(token_error)
     }
 
     /// \[experimental\] Every token, in the order they were made. Reads only.
@@ -2885,6 +3179,7 @@ impl Tokens {
                 private: r.private,
                 acts_as: r.acts_as,
                 tools: r.tools.and_then(|t| crate::mcp::ToolSet::parse(&t).ok()).map(ToolSet::from_internal),
+                spaces: r.spaces,
                 created: r.created,
                 last_used: r.last_used,
             })
@@ -2986,7 +3281,14 @@ impl Server {
         }
         let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
         let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private })).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        // your app's sign-in, asked first about each request to /mcp (#73)
+        let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {
+            Arc::new(move |ask: &crate::serve::HostAsk| {
+                let req = HostRequest { ask, asked: std::cell::RefCell::new(Vec::new()) };
+                hook(&req).map(HostCaller::grant)
+            })
+        });
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, identify, options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private })).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 
@@ -3180,6 +3482,8 @@ impl McpSession {
             // a bound caller is `connection` only: `unnamed` would refuse every `caller` outright
             connection: self.connection.clone(),
             unnamed: None,
+            verified: None,
+            spaces: None,
             may_private: self.options.allow_private,
             // the library loads no built-in example
             show_examples: false,
