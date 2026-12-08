@@ -63,6 +63,11 @@ pub struct Proposal {
     /// The person who set it aside or looked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<String>,
+    /// Who verified the person who accepted it or set it aside (#73): the issuer of a host's
+    /// `lorefile::Verified`, `acme-sign-in`; `None` when nobody verified them (the page, a plain
+    /// `Decider::person`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_by: Option<String>,
     /// Why it was set aside, in the person's words (the agent sees this).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -573,6 +578,14 @@ pub fn mark_accepted(root: &Path, id: &str, by: &str, fixes: Vec<String>, snapsh
     p.commit = commit;
     p.errors_before = errors_before;
     p.taken_back_by = None;
+    write(root, &p)?;
+    Ok(p)
+}
+
+/// Keep who verified the person who decided it (#73), after `mark_accepted` or `set_aside`.
+pub fn mark_verified(root: &Path, id: &str, issuer: &str) -> Result<Proposal, String> {
+    let mut p = get(root, id).ok_or_else(|| format!("there is no proposal {}", id))?;
+    p.verified_by = Some(issuer.to_string());
     write(root, &p)?;
     Ok(p)
 }

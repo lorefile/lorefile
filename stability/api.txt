@@ -34,7 +34,14 @@ fn Change::ops(ops: impl IntoIterator<Item = serde_json::Value>) -> Change
 fn Decider::app(self, name: &str) -> Decider   [experimental]
 fn Decider::person(name: &str) -> Decider   [experimental]
 fn Decider::reason(self, why: &str) -> Decider   [experimental]
+fn Decider::verified(who: &Verified) -> Decider   [experimental]
 fn Error::code(&self) -> Option<&str>
+fn HostCaller::new(who: Verified, level: TokenLevel) -> HostCaller cfg(feature = "serve")   [experimental]
+fn HostCaller::private(self, yes: bool) -> HostCaller cfg(feature = "serve")   [experimental]
+fn HostCaller::tools(self, set: ToolSet) -> HostCaller cfg(feature = "serve")   [experimental]
+fn HostRequest<'_>::header(&self, name: &str) -> Option<&str> cfg(feature = "serve")   [experimental]
+fn HostRequest<'_>::method(&self) -> &str cfg(feature = "serve")   [experimental]
+fn HostRequest<'_>::path(&self) -> &str cfg(feature = "serve")   [experimental]
 fn Import::app(self, name: &str) -> Import   [experimental]
 fn Import::by(name: &str) -> Import   [experimental]
 fn Import::reason(self, why: &str) -> Import   [experimental]
@@ -43,6 +50,7 @@ fn Inputs::kind(self, input: &str, entity: &str) -> Inputs
 fn Inputs::metric(self, name: &str, value: impl Into<serde_json::Value>) -> Inputs
 fn Inputs::new() -> Inputs
 fn Inputs::set(self, input: &str, value: impl Into<serde_json::Value>) -> Inputs
+fn Inputs::verified(self, who: &Verified) -> Inputs   [experimental]
 fn MarkdownOptions::new() -> MarkdownOptions   [experimental]
 fn McpOptions::acts_as(self, name: &str) -> McpOptions   [experimental]
 fn McpOptions::allow_private(self) -> McpOptions   [experimental]
@@ -67,6 +75,7 @@ fn Run::step(self, n: u64, action: &str, result: &str) -> Run   [experimental]
 fn ServeOptions::agent_token(self, token: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::allow_edit(self, allow: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::host(self, host: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::identify(self, hook: impl std::ops::Fn (&HostRequest) -> Option<HostCaller> + std::marker::Send + std::marker::Sync + 'static) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::login_token(self, token: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::new() -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::oauth(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
@@ -116,13 +125,19 @@ fn Tokens::open(dir: impl AsRef<std::path::Path>) -> Result<Tokens, Error> cfg(f
 fn Tokens::revoke(&self, name: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
 fn ToolSet::names(&self) -> Vec<String>   [experimental]
 fn ToolSet::parse(text: &str) -> Result<ToolSet, Error>   [experimental]
+fn Verified::issuer(&self) -> &str   [experimental]
+fn Verified::name(&self) -> &str   [experimental]
+fn Verified::new(name: &str, issuer: &str) -> Result<Verified, Error>   [experimental]
+fn Verified::verified_at(&self) -> &str   [experimental]
 impl From<ToolSet> for String
 impl std::error::Error for Error
+impl std::fmt::Debug for HostRequest<'_> cfg(feature = "serve")
 impl std::fmt::Debug for McpSession
 impl std::fmt::Debug for ServeOptions cfg(feature = "serve")
 impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
 impl std::fmt::Debug for Tokens cfg(feature = "serve")
+impl std::fmt::Debug for Verified
 impl std::fmt::Display for Error
 struct Accepted [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct Accepted.approvers: Option<Approvers>   [experimental]
@@ -144,8 +159,10 @@ struct Approvers.have: usize   [experimental]
 struct Approvers.need: usize   [experimental]
 struct Caller [non_exhaustive] Clone, Debug, Serialize
 struct Caller.allowed: bool
+struct Caller.issuer: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct Caller.known_by: String
 struct Caller.name: String
+struct Caller.verified_at: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct Change Clone, Debug
 struct Check [non_exhaustive] Clone, Debug, Serialize
 struct Check.action: String
@@ -184,6 +201,8 @@ struct Exported.not_in_export: Vec<std::path::PathBuf>   [experimental]
 struct Exported.skipped: Vec<String>   [experimental]
 struct Exported.unchanged: usize   [experimental]
 struct Exported.written: Vec<std::path::PathBuf>   [experimental]
+struct HostCaller Clone, Debug cfg(feature = "serve")   [experimental]
+struct HostRequest cfg(feature = "serve")   [experimental]
 struct Import Clone, Debug   [experimental]
 struct Inputs Clone, Debug, Default
 struct Learned [non_exhaustive] Clone, Debug, Serialize   [experimental]
@@ -281,6 +300,7 @@ struct TokenRow.private: bool   [experimental]
 struct TokenRow.tools: Option<ToolSet>   [experimental]
 struct TokenSpec Clone, Debug cfg(feature = "serve")   [experimental]
 struct Tokens cfg(feature = "serve")   [experimental]
+struct Verified Clone   [experimental]
 struct Waiting [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct Waiting.acceptable: bool   [experimental]
 struct Waiting.areas: Option<Vec<WaitingArea>>   [experimental]

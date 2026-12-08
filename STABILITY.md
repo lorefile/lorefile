@@ -256,8 +256,14 @@ MCP tools
                                      to the connection (an OAuth
                                      connection's "Acts as", a named
                                      token's `--as`, `lorefile mcp
-                                     --as`), which the agent can't
-                                     change.
+                                     --as`), or one the host app
+                                     verified (the library's
+                                     `Inputs::verified`, a server's
+                                     `identify` hook), which the agent
+                                     can't change. A verified one also
+                                     says issuer and verified_at
+                                     (0.4.4); the word `host` waits
+                                     for 0.5.
                        suggestions[] input, replace_with, label
                        unverified[]
                        notes[]
@@ -337,7 +343,9 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              line of them in `stability/api.txt` ends `[experimental]`);
              `ToolSet`, `ServeOptions::tools`, `McpOptions::tools` and
              `McpOptions::acts_as`; `Tokens`, `TokenSpec`, `TokenLevel` and
-             `TokenRow`; `Waiting::caller` (0.4.4)
+             `TokenRow`; `Waiting::caller`; `Verified`, `Inputs::verified`,
+             `Decider::verified`, `ServeOptions::identify`, `HostRequest`
+             and `HostCaller` (0.4.4)
 
 ## Internal
 

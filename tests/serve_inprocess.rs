@@ -722,3 +722,130 @@ fn two_adds_at_once_both_land_and_the_101st_is_refused() {
     }
     assert_eq!(refused(t.add("one-more", &TokenSpec::read())), "100 named tokens is the most. Revoke one first.");
 }
+
+// ---------------- a caller the host verified (#73) ----------------
+
+/// A scratch copy of tests/fixtures/verdicts/spaces/callers (`send_report`, whose function only
+/// `reporting-agent` may call), at `<a folder of its own>/callers`.
+fn callers() -> Copy {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let top = std::env::temp_dir().join(format!("lorefile-inprocess-callers-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&top);
+    let d = top.join("callers");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/verdicts/spaces/callers"), &d);
+    Copy(d, top)
+}
+
+/// What a host's hook saw of one request: method, path, and the headers `X-Acme-User`,
+/// `Authorization`, `Cookie` and a fourth name.
+type Seen = (String, String, Option<String>, Option<String>, Option<String>, Option<String>);
+
+/// One MCP message to `/mcp` with these headers (no bearer of Lorefile's own unless given).
+fn mcp_with(addr: SocketAddr, headers: &[(&str, &str)], msg: &Json) -> Resp {
+    let mut all = vec![("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")];
+    all.extend_from_slice(headers);
+    http(addr, "POST", "/mcp", &all, &msg.to_string())
+}
+
+fn send_report_call(caller: Option<&str>) -> Json {
+    let mut args = json!({ "action": "send_report", "inputs": { "report": { "report_id": "R-1", "status": "final" } } });
+    if let Some(c) = caller {
+        args["caller"] = json!(c);
+    }
+    json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "validate", "arguments": args } })
+}
+
+/// A tool answer's JSON text.
+fn answer_of(r: &Resp) -> Json {
+    assert_eq!(r.status, 200, "{}", r.body);
+    let j = r.json();
+    serde_json::from_str(j["result"]["content"][0]["text"].as_str().unwrap_or("")).unwrap_or_else(|_| panic!("{}", r.body))
+}
+
+#[test]
+fn identify_answers_as_the_caller_the_host_verified_and_none_falls_through() {
+    use lorefile::{HostCaller, Verified};
+    use std::sync::{Arc, Mutex};
+    let space = callers();
+    // what the hook saw of each request: method, path, and the headers it asked for
+    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let log = Arc::clone(&seen);
+    let opts = options().identify(move |req| {
+        let user = req.header("X-Acme-User").map(str::to_string);
+        let auth = req.header("authorization").map(str::to_string);
+        let cookie = req.header("Cookie").map(str::to_string);
+        // a fourth name is never answered
+        let fourth = req.header("Content-Type").map(str::to_string);
+        log.lock().unwrap().push((req.method().to_string(), req.path().to_string(), user.clone(), auth, cookie.clone(), fourth));
+        let level = if cookie.is_some_and(|c| c.contains("acme=reader")) { TokenLevel::Read } else { TokenLevel::Propose };
+        Some(HostCaller::new(Verified::new(&user?, "acme-sign-in").ok()?, level))
+    });
+    let server = Server::start(&space.0, &opts).unwrap();
+    let addr = server.addr();
+    // the host's caller: known_by connection, with the issuer and the time; its own word ignored
+    let j = answer_of(&mcp_with(addr, &[("X-Acme-User", "reporting-agent"), ("Authorization", "Bearer acme-own-session-abc")], &send_report_call(Some("marketing-agent"))));
+    assert_eq!(j["verdict"], "pass", "{}", j);
+    let c = &j["caller"];
+    assert_eq!((c["name"].as_str(), c["known_by"].as_str(), c["allowed"].as_bool(), c["issuer"].as_str()), (Some("reporting-agent"), Some("connection"), Some(true), Some("acme-sign-in")), "{}", j);
+    assert!(chrono_like(c["verified_at"].as_str().unwrap_or("")), "{}", j);
+    assert!(j["notes"].as_array().unwrap().iter().any(|n| n == "caller \"marketing-agent\" ignored: this connection is reporting-agent"), "{}", j);
+    // the host saw its own header and its own bearer, the path and the method; a fourth name is None
+    {
+        let s = seen.lock().unwrap();
+        let (method, path, user, auth, _, fourth) = s.last().unwrap();
+        assert_eq!((method.as_str(), path.as_str(), user.as_deref(), auth.as_deref(), fourth.as_deref()), ("POST", "/mcp", Some("reporting-agent"), Some("Bearer acme-own-session-abc"), None));
+    }
+    // another verified name fails, whatever it says
+    let j = answer_of(&mcp_with(addr, &[("X-Acme-User", "marketing-agent")], &send_report_call(Some("reporting-agent"))));
+    assert_eq!((j["verdict"].as_str(), j["caller"]["name"].as_str(), j["caller"]["issuer"].as_str()), (Some("fail"), Some("marketing-agent"), Some("acme-sign-in")), "{}", j);
+    // None: on to Lorefile's own tokens. The agent token is the owner, its caller taken as said, and
+    // the hook never saw Lorefile's token, nor the page's cookie
+    let cookie = cookie_from(&server);
+    let both = format!("{}; theme=dark", cookie);
+    let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", AGENT)), ("Cookie", &both), ("Content-Type", "application/json")], &send_report_call(Some("reporting-agent")).to_string());
+    let j = answer_of(&r);
+    assert_eq!((j["caller"]["known_by"].as_str(), j["caller"].get("issuer")), (Some("said"), None), "{}", j);
+    {
+        let s = seen.lock().unwrap();
+        let (_, _, user, auth, cookie_seen, _) = s.last().unwrap();
+        assert_eq!((user.as_deref(), auth.as_deref(), cookie_seen.as_deref()), (None, None, Some("theme=dark")), "Lorefile's token and the page's cookie never reach the hook");
+    }
+    // None with no token of Lorefile's: 401, as without a hook
+    assert_eq!(mcp_with(addr, &[], &send_report_call(None)).status, 401);
+    // a read-level host caller is offered no propose tool and refused one in the host's words
+    let reader = [("X-Acme-User", "reporting-agent"), ("Cookie", "acme=reader")];
+    let r = mcp_with(addr, &reader, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    let names: Vec<String> = r.json()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    assert!(names.contains(&"validate".to_string()) && !names.contains(&"propose_patch".to_string()), "{:?}", names);
+    let r = mcp_with(addr, &reader, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "brief", "means": "Report", "reason": "x" } } }));
+    assert_eq!(r.json()["result"]["content"][0]["text"], "this caller may only read: the app that signed it in made it so");
+    // the hook opens /mcp only: the page and its API stay behind the page's sign-in
+    assert_eq!(http(addr, "GET", "/api/activity", &[("X-Acme-User", "reporting-agent")], "").status, 401);
+    server.stop().unwrap();
+}
+
+#[test]
+fn what_a_host_caller_proposes_reads_host_and_its_name() {
+    use lorefile::{HostCaller, Space, Verified};
+    let space = callers();
+    let opts = options().identify(|req| Some(HostCaller::new(Verified::new(req.header("X-Acme-User")?, "acme-sign-in").ok()?, TokenLevel::Propose).tools(ToolSet::Core)));
+    let server = Server::start(&space.0, &opts).unwrap();
+    let addr = server.addr();
+    let hdr = [("X-Acme-User", "reporting-agent")];
+    // its own tools win over the server's
+    let r = mcp_with(addr, &hdr, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    let names: Vec<String> = r.json()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+    let r = mcp_with(addr, &hdr, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "brief", "means": "Report", "description": "What clients call a report.", "reason": "clients say brief" } } }));
+    assert_ne!(r.json()["result"]["isError"], true, "{}", r.body);
+    server.stop().unwrap();
+    let w = Space::load(&space.0).unwrap().proposals().unwrap();
+    assert_eq!((w[0].via.as_str(), w[0].caller.as_deref()), ("agent via MCP (host \"acme-sign-in\") as reporting-agent", Some("reporting-agent")));
+    // a set that names no tool is refused at the request, never widened
+    let opts = options().identify(|_| Some(HostCaller::new(Verified::new("reporting-agent", "acme-sign-in").ok()?, TokenLevel::Read).tools(ToolSet::Only(vec!["nope".into()]))));
+    let server = Server::start(&space.0, &opts).unwrap();
+    let r = mcp_with(server.addr(), &[], &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(r.json()["error"].as_str().unwrap().starts_with("the app's sign-in answered with tools Lorefile can't take: tools: no tool is called `nope`."), "{}", r.body);
+    server.stop().unwrap();
+}

@@ -960,15 +960,18 @@ pub fn agent_name(via: &str) -> String {
 
 /// `agent_name`, plus the name an agent on the login token gave when it connected:
 /// `agent via MCP (Claude Code)` → "Claude Code", the Rust library's `agent via library
-/// (shop-assistant)` → "shop-assistant", and a named token's `agent via MCP (token "nightly",
-/// made 5 Dec)` → "nightly" (#43). For History, where agents are told apart.
+/// (shop-assistant)` → "shop-assistant", a named token's `agent via MCP (token "nightly",
+/// made 5 Dec)` → "nightly" (#43), and a host's sign-in, `agent via MCP (host "acme-sign-in")` →
+/// "acme-sign-in" (#73). For History, where agents are told apart.
 pub fn agent_label(via: &str) -> String {
     // the caller a person bound (" as Assistant", #68) is not who the agent is
     let via = crate::mcp::split_via(via).0;
-    // only that exact start: a library caller's name is never read as a token's
-    if let Some(rest) = via.strip_prefix(&format!("{} (token \"", crate::mcp::VIA)) {
-        if let Some(name) = rest.split('"').next().filter(|n| !n.trim().is_empty()) {
-            return name.trim().to_string();
+    // only that exact start: a library caller's name is never read as a token's, nor a host's
+    for form in ["token", "host"] {
+        if let Some(rest) = via.strip_prefix(&format!("{} ({} \"", crate::mcp::VIA, form)) {
+            if let Some(name) = rest.split('"').next().filter(|n| !n.trim().is_empty()) {
+                return name.trim().to_string();
+            }
         }
     }
     let named = agent_name(via);
@@ -2205,6 +2208,10 @@ mod tests {
         assert_eq!(agent_label("agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"), "ChatGPT");
         assert_eq!(agent_label("agent via MCP (Claude Code) as Assistant"), "Claude Code");
         assert_eq!(agent_label("agent via MCP as Assistant"), agent_label("agent via MCP"));
+        // a host's sign-in (#73) is named by its issuer, whoever it verified
+        assert_eq!(agent_label("agent via MCP (host \"acme-sign-in\")"), "acme-sign-in");
+        assert_eq!(agent_label("agent via MCP (host \"acme-sign-in\") as support-agent"), "acme-sign-in");
+        assert_eq!(agent_label("agent via library (host acme)"), "host acme");
     }
 
     /// A space in a temp folder, loaded; `more` lays texts over it (`None` deletes).
