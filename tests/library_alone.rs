@@ -1909,17 +1909,17 @@ fn a_verified_caller_answers_as_a_connection_with_its_issuer_and_time() {
     let (_s, dir) = Scratch::copy("verified-check", "tests/fixtures/verdicts/spaces/callers", "callers");
     let space = Space::load(&dir).unwrap();
     let who = Verified::new("reporting-agent", "acme-sign-in").unwrap();
-    assert_eq!((who.name(), who.issuer()), ("reporting-agent", "acme-sign-in"));
+    assert_eq!((who.name(), who.verified_by()), ("reporting-agent", "acme-sign-in"));
     assert!(utc_second(who.verified_at()), "{}", who.verified_at());
     // Debug says who and by whom, never the time
-    assert_eq!(format!("{:?}", who), "Verified { name: \"reporting-agent\", issuer: \"acme-sign-in\" }");
+    assert_eq!(format!("{:?}", who), "Verified { name: \"reporting-agent\", verified_by: \"acme-sign-in\" }");
     let check = space.check("send_report", &Inputs::new().set("report", report()).verified(&who)).unwrap();
     assert_eq!(check.verdict, Verdict::Pass, "{:?}", check);
     let c = check.caller.clone().unwrap();
-    assert_eq!((c.name.as_str(), c.known_by.as_str(), c.allowed, c.issuer.as_deref(), c.verified_at.as_deref()), ("reporting-agent", "connection", true, Some("acme-sign-in"), Some(who.verified_at())));
+    assert_eq!((c.name.as_str(), c.known_by.as_str(), c.allowed, c.verified_by.as_deref(), c.verified_at.as_deref()), ("reporting-agent", "connection", true, Some("acme-sign-in"), Some(who.verified_at())));
     // serialized: the three fields, then the two
     let j = serde_json::to_value(&check).unwrap();
-    assert_eq!(j["caller"], json!({ "name": "reporting-agent", "known_by": "connection", "allowed": true, "issuer": "acme-sign-in", "verified_at": who.verified_at() }));
+    assert_eq!(j["caller"], json!({ "name": "reporting-agent", "known_by": "connection", "allowed": true, "verified_by": "acme-sign-in", "verified_at": who.verified_at() }));
     // the agent's own word is never the caller: ignored, with the usual note
     let check = space.check("send_report", &Inputs::new().set("report", report()).caller("marketing-agent").verified(&who)).unwrap();
     assert_eq!((check.verdict, check.caller.as_ref().unwrap().name.as_str()), (Verdict::Pass, "reporting-agent"));
@@ -1931,13 +1931,13 @@ fn a_verified_caller_answers_as_a_connection_with_its_issuer_and_time() {
     // without it, as before: taken as said, and neither field
     let check = space.check("send_report", &Inputs::new().set("report", report()).caller("reporting-agent")).unwrap();
     let c = check.caller.unwrap();
-    assert_eq!((c.known_by.as_str(), c.issuer, c.verified_at), ("said", None, None));
+    assert_eq!((c.known_by.as_str(), c.verified_by, c.verified_at), ("said", None, None));
     assert_eq!(serde_json::to_value(space.check("send_report", &Inputs::new().set("report", report()).caller("reporting-agent")).unwrap()).unwrap()["caller"], json!({ "name": "reporting-agent", "known_by": "said", "allowed": true }));
 }
 
 #[test]
 fn verified_refuses_a_name_as_refuses_and_an_issuer_that_is_not_a_plain_label() {
-    let refused = |name: &str, issuer: &str| match Verified::new(name, issuer) {
+    let refused = |name: &str, verified_by: &str| match Verified::new(name, verified_by) {
         Err(Error::Refused { message }) => message,
         other => panic!("{:?}", other),
     };
@@ -1946,7 +1946,7 @@ fn verified_refuses_a_name_as_refuses_and_an_issuer_that_is_not_a_plain_label() 
     assert!(refused("ops@acme.example", "acme-sign-in").contains("is an address"));
     assert!(refused(&"a".repeat(61), "acme-sign-in").contains("at most 60 characters"));
     assert!(refused("bot<script>", "acme-sign-in").contains("letters, digits, spaces"));
-    let label = "an issuer is 1 to 60 of a-z, 0-9, - _ . (`acme-sign-in`): a plain label for who verified the caller, never a token";
+    let label = "verified_by is 1 to 60 of a-z, 0-9, - _ . (`acme-sign-in`): a plain label for who verified the caller, never a token";
     for bad in ["", "Acme", "acme sign-in", "acme\"x", "acme/sso", &"a".repeat(61)] {
         assert_eq!(refused("support-agent", bad), label, "{:?}", bad);
     }
@@ -1957,7 +1957,7 @@ fn verified_refuses_a_name_as_refuses_and_an_issuer_that_is_not_a_plain_label() 
 
 /// #73, watch-out 2: on a space that keeps something private, a check's answer goes through the
 /// last guard; who verified the caller and when are the host's words, and come through as given,
-/// even an issuer that is spelled as a private word.
+/// even a `verified_by` spelled as a private word.
 #[test]
 fn the_issuer_and_time_come_through_the_private_guard() {
     let (_s, dir) = Scratch::copy("verified-private", "tests/fixtures/verdicts/spaces/callers", "callers");
@@ -1968,7 +1968,7 @@ fn the_issuer_and_time_come_through_the_private_guard() {
     let who = Verified::new("reporting-agent", "vault").unwrap();
     for s in [space.clone(), space.include_private()] {
         let c = s.check("send_report", &Inputs::new().set("report", report()).verified(&who)).unwrap().caller.unwrap();
-        assert_eq!((c.issuer.as_deref(), c.verified_at.as_deref()), (Some("vault"), Some(who.verified_at())), "include_private: {}", s.includes_private());
+        assert_eq!((c.verified_by.as_deref(), c.verified_at.as_deref()), (Some("vault"), Some(who.verified_at())), "include_private: {}", s.includes_private());
     }
 }
 
@@ -1996,7 +1996,7 @@ fn a_verified_decider_is_recorded_with_its_issuer() {
     let r = record(&w[0].id);
     assert_eq!((r["decided_by"].as_str(), r["verified_by"].as_str()), (Some("Sam via library, verified by acme-sign-in"), Some("acme-sign-in")));
     assert!(activity().lines().any(|l| l.contains("Sam (verified by acme-sign-in) set aside")), "{}", activity());
-    // a plain person stays allowed (decision 2), and its record says no issuer
+    // a plain person stays allowed (decision 2), and its record has no verified_by
     let w = space.proposals().unwrap();
     let plain = space.accept(&w[0], &Decider::person("Priya")).unwrap();
     assert_eq!(plain.by, "Priya via library");

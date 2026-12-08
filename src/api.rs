@@ -1126,7 +1126,7 @@ impl Inputs {
 
     /// \[experimental\] Who is asking, as your app verified them (#73): the check answers for
     /// [`Verified::name`] with `known_by: connection`, as for a name a person bound to a connection,
-    /// and its [`Caller::issuer`] and [`Caller::verified_at`] say who verified it and when. A
+    /// and its [`Caller::verified_by`] and [`Caller::verified_at`] say who verified it and when. A
     /// [`Inputs::caller`] naming someone else is ignored, with a note. Lorefile checks no token: the
     /// `Verified` is your app's word that it signed this caller in.
     ///
@@ -1137,7 +1137,7 @@ impl Inputs {
     /// let order = serde_json::json!({ "order_id": "O-9", "status": "delivered", "total_usd": 50.0, "is_first_order": true });
     /// let check = space.check("cancel_order", &Inputs::new().set("order", order).verified(&who))?;
     /// let caller = check.caller.unwrap();
-    /// assert_eq!((caller.known_by.as_str(), caller.issuer.as_deref()), ("connection", Some("acme-sign-in")));
+    /// assert_eq!((caller.known_by.as_str(), caller.verified_by.as_deref()), ("connection", Some("acme-sign-in")));
     /// # Ok::<(), lorefile::Error>(())
     /// ```
     pub fn verified(mut self, who: &Verified) -> Inputs {
@@ -1146,7 +1146,7 @@ impl Inputs {
     }
 }
 
-/// \[experimental\] A caller your app verified (#73): a name, who verified it (the issuer, a plain
+/// \[experimental\] A caller your app verified (#73): a name, who verified it (`verified_by`, a plain
 /// label your app chooses, such as the name of its sign-in) and when ([`Verified::new`] is that
 /// moment). Only your code makes one, after its own sign-in said yes; an agent never sends it, and
 /// Lorefile reads no token, key or credential to make it. It is what [`Inputs::verified`],
@@ -1154,23 +1154,23 @@ impl Inputs {
 #[derive(Clone)]
 pub struct Verified {
     name: String,
-    issuer: String,
+    verified_by: String,
     at: String,
 }
 
-/// It prints the name and the issuer.
+/// It prints the name and who verified it.
 impl std::fmt::Debug for Verified {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Verified").field("name", &self.name).field("issuer", &self.issuer).finish()
+        f.debug_struct("Verified").field("name", &self.name).field("verified_by", &self.verified_by).finish()
     }
 }
 
 impl Verified {
-    /// \[experimental\] `name`, verified now by `issuer`.
+    /// \[experimental\] `name`, verified now by `verified_by` (your sign-in's name: `acme-sign-in`).
     ///
     /// ```
     /// let who = lorefile::Verified::new("support-agent", "acme-sign-in")?;
-    /// assert_eq!((who.name(), who.issuer()), ("support-agent", "acme-sign-in"));
+    /// assert_eq!((who.name(), who.verified_by()), ("support-agent", "acme-sign-in"));
     /// assert!(lorefile::Verified::new("nobody", "acme-sign-in").is_err());
     /// # Ok::<(), lorefile::Error>(())
     /// ```
@@ -1178,20 +1178,20 @@ impl Verified {
     /// # Errors
     ///
     /// [`Error::Refused`] for a name `--as` refuses (empty, `nobody`, an address, over 60
-    /// characters, or other characters than letters, digits, spaces and `. - ' _ & /`), and an
-    /// issuer that isn't 1 to 60 of `a-z`, `0-9`, `-`, `_` and `.`.
-    pub fn new(name: &str, issuer: &str) -> Result<Verified, Error> {
+    /// characters, or other characters than letters, digits, spaces and `. - ' _ & /`), and a
+    /// `verified_by` that isn't 1 to 60 of `a-z`, `0-9`, `-`, `_` and `.`.
+    pub fn new(name: &str, verified_by: &str) -> Result<Verified, Error> {
         let name = match crate::approvals::acts_as_flag(name) {
             Ok(Some(n)) => n,
             Ok(None) => return Err(Error::Refused { message: "a verified caller needs a name, like support-agent".into() }),
             Err(_) if crate::approvals::is_nobody(name.trim()) => return Err(Error::Refused { message: "`nobody` means no agent at all; a verified caller is someone your app signed in, by name".into() }),
             Err(message) => return Err(Error::Refused { message }),
         };
-        let issuer_ok = (1..=60).contains(&issuer.len()) && issuer.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'));
+        let issuer_ok = (1..=60).contains(&verified_by.len()) && verified_by.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'));
         if !issuer_ok {
-            return Err(Error::Refused { message: "an issuer is 1 to 60 of a-z, 0-9, - _ . (`acme-sign-in`): a plain label for who verified the caller, never a token".into() });
+            return Err(Error::Refused { message: "verified_by is 1 to 60 of a-z, 0-9, - _ . (`acme-sign-in`): a plain label for who verified the caller, never a token".into() });
         }
-        Ok(Verified { name, issuer: issuer.to_string(), at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string() })
+        Ok(Verified { name, verified_by: verified_by.to_string(), at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string() })
     }
 
     /// \[experimental\] The caller's name.
@@ -1200,8 +1200,8 @@ impl Verified {
     }
 
     /// \[experimental\] Who verified it: `acme-sign-in`.
-    pub fn issuer(&self) -> &str {
-        &self.issuer
+    pub fn verified_by(&self) -> &str {
+        &self.verified_by
     }
 
     /// \[experimental\] When it was verified, RFC 3339 in UTC: `2026-12-07T14:02:11Z`.
@@ -1211,7 +1211,7 @@ impl Verified {
 
     /// The fact a check says beside the name: who verified it and when.
     fn fact(&self) -> crate::approvals::HostVerified {
-        crate::approvals::HostVerified { issuer: self.issuer.clone(), at: self.at.clone() }
+        crate::approvals::HostVerified { verified_by: self.verified_by.clone(), at: self.at.clone() }
     }
 }
 
@@ -1305,7 +1305,7 @@ pub struct Check {
 impl Check {
     fn of(j: &Json) -> Check {
         let approval = j.get("approval").filter(|a| a.is_object()).map(|a| Approval { by: texts(a, "by"), entry: a.get("entry").and_then(|e| e.as_u64()).map(|e| e as usize), of: a.get("of").and_then(|e| e.as_u64()).unwrap_or(0) as usize, when: opt_text(a, "when") });
-        let caller = j.get("caller").filter(|c| c.is_object()).map(|c| Caller { name: text_of(c, "name"), known_by: text_of(c, "known_by"), allowed: c.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false), issuer: opt_text(c, "issuer"), verified_at: opt_text(c, "verified_at") });
+        let caller = j.get("caller").filter(|c| c.is_object()).map(|c| Caller { name: text_of(c, "name"), known_by: text_of(c, "known_by"), allowed: c.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false), verified_by: opt_text(c, "verified_by"), verified_at: opt_text(c, "verified_at") });
         let list = |k: &str| j.get(k).and_then(|v| v.as_array()).cloned().unwrap_or_default();
         Check {
             action: text_of(j, "action"),
@@ -1356,11 +1356,11 @@ pub struct Caller {
     /// Whether this caller may call the action (`may_be_called_by`).
     pub allowed: bool,
     /// Who verified the caller, for one your app verified (0.4.5: [`Inputs::verified`], a server's
-    /// [`ServeOptions::identify`]): its [`Verified::issuer`]. `None` otherwise, and then not
+    /// [`ServeOptions::identify`]): its [`Verified::verified_by`]. `None` otherwise, and then not
     /// serialized.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub issuer: Option<String>,
-    /// When it was verified, RFC 3339 in UTC, beside [`Caller::issuer`].
+    pub verified_by: Option<String>,
+    /// When it was verified, RFC 3339 in UTC, beside [`Caller::verified_by`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verified_at: Option<String>,
 }
@@ -1774,7 +1774,7 @@ pub struct Decider {
     name: String,
     app: Option<String>,
     reason: Option<String>,
-    /// The issuer of the [`Verified`] this decider came from (#73).
+    /// Who verified the [`Verified`] this decider came from (#73).
     verified_by: Option<String>,
 }
 
@@ -1787,11 +1787,11 @@ impl Decider {
 
     /// \[experimental\] A person your app signed in (#73): [`Verified::name`], recorded with who
     /// verified them, `Sam via library (assistant), verified by acme-sign-in`. The proposal's
-    /// record keeps the issuer (`verified_by`), and the activity line says it. The name follows
+    /// record keeps `verified_by`, and the activity line says it. The name follows
     /// [`Decider::person`]'s rule. A plain [`Decider::person`] stays allowed: your app decides
     /// which of its screens sign people in.
     pub fn verified(who: &Verified) -> Decider {
-        Decider { name: who.name.clone(), app: None, reason: None, verified_by: Some(who.issuer.clone()) }
+        Decider { name: who.name.clone(), app: None, reason: None, verified_by: Some(who.verified_by.clone()) }
     }
 
     /// \[experimental\] Your app's name, shown in the record: `Sam via library (assistant)`. At
@@ -1812,7 +1812,7 @@ impl Decider {
     fn by(&self) -> Result<(String, String), Error> {
         let (by, said) = person_by(&self.name, self.app.as_deref(), "a decision names the person who makes it. Nothing was changed.")?;
         match &self.verified_by {
-            Some(issuer) => Ok((format!("{}, verified by {}", by, issuer), said)),
+            Some(verified_by) => Ok((format!("{}, verified by {}", by, verified_by), said)),
             None => Ok((by, said)),
         }
     }
@@ -2398,7 +2398,7 @@ impl ServeOptions {
     /// before the agent token, the named tokens and OAuth. Return a [`HostCaller`] for a caller
     /// your sign-in verified: the request is answered as that caller, with the level, private
     /// definitions and tools you give it, and every check answers for its [`Verified::name`] with
-    /// `known_by: connection`, [`Caller::issuer`] and [`Caller::verified_at`]. What it proposes
+    /// `known_by: connection`, [`Caller::verified_by`] and [`Caller::verified_at`]. What it proposes
     /// reads `agent via MCP (host "acme-sign-in") as support-agent`. Return `None` and the request
     /// goes on to Lorefile's own tokens, as without a hook.
     ///
@@ -2536,7 +2536,7 @@ impl HostCaller {
             Some(t) => Some(t.internal().map_err(|e| format!("the app's sign-in answered with tools Lorefile can't take: {}", e))?),
             None => None,
         };
-        Ok(crate::serve::HostGrant { name: self.who.name, issuer: self.who.issuer, at: self.who.at, level: token_level(self.level), private: self.private, tools, spaces: self.spaces })
+        Ok(crate::serve::HostGrant { name: self.who.name, verified_by: self.who.verified_by, at: self.who.at, level: token_level(self.level), private: self.private, tools, spaces: self.spaces })
     }
 }
 

@@ -1650,7 +1650,7 @@ mod tests {
         assert_eq!(super::activity_agent("agent via MCP (token \"nightly\", made 5 Dec) as Restock bot"), super::activity_agent("agent via MCP (token \"nightly\", made 5 Dec)"));
         assert_eq!(super::activity_agent("agent via MCP (Claude Code) as Assistant"), super::activity_agent("agent via MCP (Claude Code)"));
         assert_eq!(super::activity_agent("agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"), None);
-        // a host's sign-in (#73): one card per issuer, whoever it verified
+        // a host's sign-in (#73): one card per sign-in, whoever it verified
         assert_eq!(super::activity_agent("agent via MCP (host \"acme-sign-in\") as support-agent").map(|(_, n)| n).as_deref(), Some("acme-sign-in (host)"));
         assert_eq!(super::activity_agent("agent via MCP (host \"acme-sign-in\") as sam"), super::activity_agent("agent via MCP (host \"acme-sign-in\")"));
     }

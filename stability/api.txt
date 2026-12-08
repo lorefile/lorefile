@@ -127,10 +127,10 @@ fn Tokens::open(dir: impl AsRef<std::path::Path>) -> Result<Tokens, Error> cfg(f
 fn Tokens::revoke(&self, name: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
 fn ToolSet::names(&self) -> Vec<String>   [experimental]
 fn ToolSet::parse(text: &str) -> Result<ToolSet, Error>   [experimental]
-fn Verified::issuer(&self) -> &str   [experimental]
 fn Verified::name(&self) -> &str   [experimental]
-fn Verified::new(name: &str, issuer: &str) -> Result<Verified, Error>   [experimental]
+fn Verified::new(name: &str, verified_by: &str) -> Result<Verified, Error>   [experimental]
 fn Verified::verified_at(&self) -> &str   [experimental]
+fn Verified::verified_by(&self) -> &str   [experimental]
 impl From<ToolSet> for String
 impl std::error::Error for Error
 impl std::fmt::Debug for HostRequest<'_> cfg(feature = "serve")
@@ -161,10 +161,10 @@ struct Approvers.have: usize   [experimental]
 struct Approvers.need: usize   [experimental]
 struct Caller [non_exhaustive] Clone, Debug, Serialize
 struct Caller.allowed: bool
-struct Caller.issuer: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct Caller.known_by: String
 struct Caller.name: String
 struct Caller.verified_at: Option<String>; serde(skip_serializing_if = "Option::is_none")
+struct Caller.verified_by: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct Change Clone, Debug
 struct Check [non_exhaustive] Clone, Debug, Serialize
 struct Check.action: String

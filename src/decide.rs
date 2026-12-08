@@ -73,8 +73,8 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
         };
         if out.written {
             let _ = proposals::mark_accepted(&now.dir, &p.id, by, vec![], None, out.commit.clone(), vec![]);
-            if let Some(issuer) = ask.verified_by {
-                let _ = proposals::mark_verified(&now.dir, &p.id, issuer);
+            if let Some(verified_by) = ask.verified_by {
+                let _ = proposals::mark_verified(&now.dir, &p.id, verified_by);
             }
             proposals::log(&now.dir, by, &format!("{}{} confirmed the check of {} {} against {} reported by {}", name, verified_words(ask.verified_by), c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
         }
@@ -311,8 +311,8 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             None
         };
         let _ = proposals::mark_accepted(&now.dir, &p.id, by, fix_words.clone(), snapshot, out.commit.clone(), errors_before);
-        if let Some(issuer) = ask.verified_by {
-            let _ = proposals::mark_verified(&now.dir, &p.id, issuer);
+        if let Some(verified_by) = ask.verified_by {
+            let _ = proposals::mark_verified(&now.dir, &p.id, verified_by);
         }
         // the Nth approver's Accept, kept beside the others (preview origin-policy, #76)
         if let Some(need) = policy_need {
@@ -359,7 +359,7 @@ pub fn set_aside(now: &Loaded, p: &proposals::Proposal, by: &str, name: &str, wh
     let changes = review::own_changes(&now.ont, p);
     match proposals::set_aside(&now.dir, &p.id, by, why) {
         Ok(p) => {
-            let p = match verified_by.map(|issuer| proposals::mark_verified(&now.dir, &p.id, issuer)) {
+            let p = match verified_by.map(|verified_by| proposals::mark_verified(&now.dir, &p.id, verified_by)) {
                 Some(Ok(q)) => q,
                 _ => p,
             };

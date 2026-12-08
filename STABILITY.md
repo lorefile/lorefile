@@ -261,7 +261,7 @@ MCP tools
                                      `Inputs::verified`, a server's
                                      `identify` hook), which the agent
                                      can't change. A verified one also
-                                     says issuer and verified_at
+                                     says verified_by and verified_at
                                      (0.4.5); the word `host` waits
                                      for 0.5.
                        suggestions[] input, replace_with, label

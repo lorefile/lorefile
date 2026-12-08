@@ -2208,7 +2208,7 @@ mod tests {
         assert_eq!(agent_label("agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"), "ChatGPT");
         assert_eq!(agent_label("agent via MCP (Claude Code) as Assistant"), "Claude Code");
         assert_eq!(agent_label("agent via MCP as Assistant"), agent_label("agent via MCP"));
-        // a host's sign-in (#73) is named by its issuer, whoever it verified
+        // a host's sign-in (#73) is named by who verified (its `verified_by`), whoever it verified
         assert_eq!(agent_label("agent via MCP (host \"acme-sign-in\")"), "acme-sign-in");
         assert_eq!(agent_label("agent via MCP (host \"acme-sign-in\") as support-agent"), "acme-sign-in");
         assert_eq!(agent_label("agent via library (host acme)"), "host acme");

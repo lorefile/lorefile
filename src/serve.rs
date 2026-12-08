@@ -2247,7 +2247,7 @@ enum Holder {
     Owner,
     Token(String, i64),
     Connection(String),
-    /// A caller a host verified (#73): its issuer and name.
+    /// A caller a host verified (#73): who verified it and its name.
     Host(String, String),
 }
 
@@ -2257,7 +2257,7 @@ impl Holder {
             Caller::Owner => Holder::Owner,
             Caller::Token(g) => Holder::Token(g.name.clone(), g.created),
             Caller::Connection(g) => Holder::Connection(g.id.clone()),
-            Caller::Host(g) => Holder::Host(g.issuer.clone(), g.name.clone()),
+            Caller::Host(g) => Holder::Host(g.verified_by.clone(), g.name.clone()),
         }
     }
 
@@ -2413,7 +2413,7 @@ pub struct HostAsk<'a> {
 #[derive(Debug, Clone)]
 pub struct HostGrant {
     pub name: String,
-    pub issuer: String,
+    pub verified_by: String,
     pub at: String,
     pub level: tokens::Level,
     pub private: bool,
@@ -2424,10 +2424,10 @@ pub struct HostGrant {
 
 impl HostGrant {
     /// `agent via MCP (host "acme-sign-in")`: the author in proposals and history, before the
-    /// caller's name (`… as support-agent`, #68). The quote marks can't come from an issuer, whose
+    /// caller's name (`… as support-agent`, #68). The quote marks can't come from a `verified_by`, whose
     /// characters are a-z, 0-9, `-`, `_` and `.`.
     pub fn label(&self) -> String {
-        format!("{} (host \"{}\")", crate::mcp::VIA, self.issuer)
+        format!("{} (host \"{}\")", crate::mcp::VIA, self.verified_by)
     }
 }
 
@@ -3870,7 +3870,7 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Owner => (None, None),
     };
     let verified = match who {
-        Caller::Host(g) => Some(crate::approvals::HostVerified { issuer: g.issuer.clone(), at: g.at.clone() }),
+        Caller::Host(g) => Some(crate::approvals::HostVerified { verified_by: g.verified_by.clone(), at: g.at.clone() }),
         _ => None,
     };
     let may_private = may_private(who);

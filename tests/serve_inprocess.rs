@@ -782,11 +782,11 @@ fn identify_answers_as_the_caller_the_host_verified_and_none_falls_through() {
     });
     let server = Server::start(&space.0, &opts).unwrap();
     let addr = server.addr();
-    // the host's caller: known_by connection, with the issuer and the time; its own word ignored
+    // the host's caller: known_by connection, with who verified it and when; its own word ignored
     let j = answer_of(&mcp_with(addr, &[("X-Acme-User", "reporting-agent"), ("Authorization", "Bearer acme-own-session-abc")], &send_report_call(Some("marketing-agent"))));
     assert_eq!(j["verdict"], "pass", "{}", j);
     let c = &j["caller"];
-    assert_eq!((c["name"].as_str(), c["known_by"].as_str(), c["allowed"].as_bool(), c["issuer"].as_str()), (Some("reporting-agent"), Some("connection"), Some(true), Some("acme-sign-in")), "{}", j);
+    assert_eq!((c["name"].as_str(), c["known_by"].as_str(), c["allowed"].as_bool(), c["verified_by"].as_str()), (Some("reporting-agent"), Some("connection"), Some(true), Some("acme-sign-in")), "{}", j);
     assert!(chrono_like(c["verified_at"].as_str().unwrap_or("")), "{}", j);
     assert!(j["notes"].as_array().unwrap().iter().any(|n| n == "caller \"marketing-agent\" ignored: this connection is reporting-agent"), "{}", j);
     // the host saw its own header and its own bearer, the path and the method; a fourth name is None
@@ -797,14 +797,14 @@ fn identify_answers_as_the_caller_the_host_verified_and_none_falls_through() {
     }
     // another verified name fails, whatever it says
     let j = answer_of(&mcp_with(addr, &[("X-Acme-User", "marketing-agent")], &send_report_call(Some("reporting-agent"))));
-    assert_eq!((j["verdict"].as_str(), j["caller"]["name"].as_str(), j["caller"]["issuer"].as_str()), (Some("fail"), Some("marketing-agent"), Some("acme-sign-in")), "{}", j);
+    assert_eq!((j["verdict"].as_str(), j["caller"]["name"].as_str(), j["caller"]["verified_by"].as_str()), (Some("fail"), Some("marketing-agent"), Some("acme-sign-in")), "{}", j);
     // None: on to Lorefile's own tokens. The agent token is the owner, its caller taken as said, and
     // the hook never saw Lorefile's token, nor the page's cookie
     let cookie = cookie_from(&server);
     let both = format!("{}; theme=dark", cookie);
     let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", AGENT)), ("Cookie", &both), ("Content-Type", "application/json")], &send_report_call(Some("reporting-agent")).to_string());
     let j = answer_of(&r);
-    assert_eq!((j["caller"]["known_by"].as_str(), j["caller"].get("issuer")), (Some("said"), None), "{}", j);
+    assert_eq!((j["caller"]["known_by"].as_str(), j["caller"].get("verified_by")), (Some("said"), None), "{}", j);
     {
         let s = seen.lock().unwrap();
         let (_, _, user, auth, cookie_seen, _) = s.last().unwrap();

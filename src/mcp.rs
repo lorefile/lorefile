@@ -1577,8 +1577,8 @@ impl<'a> Server<'a> {
         // who verified the caller and when (#73) are the host's words, never a name from the space:
         // said back as the host gave them, whatever the last guard read in them
         if let (Some(v), true) = (&self.verified, matches!(name, "validate" | "check")) {
-            if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).filter(|j| j["caller"]["issuer"].is_string()) {
-                j["caller"]["issuer"] = json!(v.issuer);
+            if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).filter(|j| j["caller"]["verified_by"].is_string()) {
+                j["caller"]["verified_by"] = json!(v.verified_by);
                 j["caller"]["verified_at"] = json!(v.at);
                 out["content"][0]["text"] = json!(Self::pretty(&j));
             }

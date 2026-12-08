@@ -589,9 +589,9 @@ pub fn mark_accepted(root: &Path, id: &str, by: &str, fixes: Vec<String>, snapsh
 }
 
 /// Keep who verified the person who decided it (#73), after `mark_accepted` or `set_aside`.
-pub fn mark_verified(root: &Path, id: &str, issuer: &str) -> Result<Proposal, String> {
+pub fn mark_verified(root: &Path, id: &str, verified_by: &str) -> Result<Proposal, String> {
     let mut p = get(root, id).ok_or_else(|| format!("there is no proposal {}", id))?;
-    p.verified_by = Some(issuer.to_string());
+    p.verified_by = Some(verified_by.to_string());
     write(root, &p)?;
     Ok(p)
 }

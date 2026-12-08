@@ -226,16 +226,16 @@ impl KnownBy {
 }
 
 /// The check's `caller` field (spec A4): `{ name, known_by, allowed }`, and for a caller the host
-/// verified (#73) `issuer` and `verified_at`, after them. `known_by` stays one of `KNOWN_BY`: a
+/// verified (#73) `verified_by` and `verified_at`, after them. `known_by` stays one of `KNOWN_BY`: a
 /// verified caller is a name bound to the connection (`connection`); the word `host` waits for 0.5.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CallerAnswer {
     pub name: String,
     pub known_by: KnownBy,
     pub allowed: bool,
-    /// Who verified the caller (`lorefile::Verified`'s issuer): a plain label the host chose.
+    /// Who verified the caller (`lorefile::Verified::verified_by`): a plain label the host chose.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub issuer: Option<String>,
+    pub verified_by: Option<String>,
     /// When the host verified it, RFC 3339 in UTC.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verified_at: Option<String>,
@@ -245,9 +245,9 @@ impl CallerAnswer {
     /// The check's caller line: "support-agent may call this action (as said)", "support-agent may
     /// not call this action (the name a person gave this connection)".
     pub fn words(&self) -> String {
-        let how = match (self.known_by, &self.issuer) {
+        let how = match (self.known_by, &self.verified_by) {
             (KnownBy::Said, _) => "as said".to_string(),
-            (KnownBy::Connection, Some(issuer)) => format!("verified by {}", issuer),
+            (KnownBy::Connection, Some(verified_by)) => format!("verified by {}", verified_by),
             (KnownBy::Connection, None) => "the name a person gave this connection".to_string(),
         };
         format!("{} {} this action ({})", self.name, if self.allowed { "may call" } else { "may not call" }, how)
@@ -390,7 +390,7 @@ pub fn check_caller(action: &ActionDef, functions: &[&FunctionDef], said: Option
         },
         (None, None) => None,
     };
-    let answer = |allowed: bool| who.as_ref().map(|(name, known_by)| CallerAnswer { name: name.clone(), known_by: *known_by, allowed, issuer: None, verified_at: None });
+    let answer = |allowed: bool| who.as_ref().map(|(name, known_by)| CallerAnswer { name: name.clone(), known_by: *known_by, allowed, verified_by: None, verified_at: None });
     let done = |verdict: Verdict, allowed: bool, reason: Option<String>, never: bool| CallerCheck { verdict, caller: answer(allowed), reason, note: note.clone(), never };
 
     // no agent may do it, whoever asks
@@ -450,12 +450,12 @@ pub struct Asker {
     pub verified: Option<HostVerified>,
 }
 
-/// Who verified a caller and when (#73): the issuer is a plain label the host chose
+/// Who verified a caller and when (#73): `verified_by` is a plain label the host chose
 /// (`acme-sign-in`), never a token Lorefile checks; the time is RFC 3339 in UTC. The name itself
 /// is the connection's (`Asker::connection`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostVerified {
-    pub issuer: String,
+    pub verified_by: String,
     pub at: String,
 }
 
@@ -546,7 +546,7 @@ where
     // a caller the host verified (#73): the connection's name, with who verified it and when
     if let (Some(v), Some(c)) = (&who.verified, caller.caller.as_mut()) {
         if c.known_by == KnownBy::Connection {
-            c.issuer = Some(v.issuer.clone());
+            c.verified_by = Some(v.verified_by.clone());
             c.verified_at = Some(v.at.clone());
         }
     }
@@ -1318,18 +1318,18 @@ mod tests {
     /// 0.5); the answer says who verified it and when, after the three fields, and a `caller` the
     /// agent passes is ignored with the usual note. A said caller never carries the two fields.
     #[test]
-    fn a_verified_caller_is_a_connection_with_its_issuer_and_time() {
+    fn a_verified_caller_is_a_connection_with_who_verified_it_and_when() {
         let a = action("action: refund_order\ninputs:\n  amount: number\nmay_be_called_by: [support-agent]\n");
         let at = "2026-12-07T14:02:11Z".to_string();
-        let who = Asker { said: Some("billing-agent".into()), connection: Some("support-agent".into()), verified: Some(HostVerified { issuer: "acme-sign-in".into(), at: at.clone() }), ..Default::default() };
+        let who = Asker { said: Some("billing-agent".into()), connection: Some("support-agent".into()), verified: Some(HostVerified { verified_by: "acme-sign-in".into(), at: at.clone() }), ..Default::default() };
         let g = gate(&IndexMap::new(), &a, &who, true, given(json!({"amount": 300})));
         let c = g.caller.caller.clone().unwrap();
-        assert_eq!((c.known_by, c.allowed, c.issuer.as_deref(), c.verified_at.as_deref()), (KnownBy::Connection, true, Some("acme-sign-in"), Some(at.as_str())));
-        assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"name":"support-agent","known_by":"connection","allowed":true,"issuer":"acme-sign-in","verified_at":"2026-12-07T14:02:11Z"}"#);
+        assert_eq!((c.known_by, c.allowed, c.verified_by.as_deref(), c.verified_at.as_deref()), (KnownBy::Connection, true, Some("acme-sign-in"), Some(at.as_str())));
+        assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"name":"support-agent","known_by":"connection","allowed":true,"verified_by":"acme-sign-in","verified_at":"2026-12-07T14:02:11Z"}"#);
         assert_eq!(c.words(), "support-agent may call this action (verified by acme-sign-in)");
         assert_eq!(g.caller.note.as_deref(), Some("caller \"billing-agent\" ignored: this connection is support-agent"));
         // the verified fact rides on a connection only: a said caller is as before
-        let said = Asker { said: Some("support-agent".into()), verified: Some(HostVerified { issuer: "acme-sign-in".into(), at }), ..Default::default() };
+        let said = Asker { said: Some("support-agent".into()), verified: Some(HostVerified { verified_by: "acme-sign-in".into(), at }), ..Default::default() };
         let c = gate(&IndexMap::new(), &a, &said, true, given(json!({"amount": 300}))).caller.caller.unwrap();
         assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"name":"support-agent","known_by":"said","allowed":true}"#);
     }
@@ -1625,9 +1625,9 @@ mod tests {
 
     #[test]
     fn n8_the_caller_line_says_as_said_and_nothing_about_keys() {
-        let c = CallerAnswer { name: "support-agent".into(), known_by: KnownBy::Said, allowed: true, issuer: None, verified_at: None };
+        let c = CallerAnswer { name: "support-agent".into(), known_by: KnownBy::Said, allowed: true, verified_by: None, verified_at: None };
         assert_eq!(c.words(), "support-agent may call this action (as said)");
-        let c = CallerAnswer { name: "ChatGPT".into(), known_by: KnownBy::Connection, allowed: false, issuer: None, verified_at: None };
+        let c = CallerAnswer { name: "ChatGPT".into(), known_by: KnownBy::Connection, allowed: false, verified_by: None, verified_at: None };
         assert_eq!(c.words(), "ChatGPT may not call this action (the name a person gave this connection)");
     }
 }
