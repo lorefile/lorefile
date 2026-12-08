@@ -856,7 +856,7 @@ impl History for Builtin {
     // Push's look (#60): lane P's questions, answered in this process. The remote is asked as
     // `push` sends: the shown address only, the token for that host only, the 90 s limit.
 
-    fn push_urls(&self, _repo: &Path, url: &str) -> Vec<String> {
+    fn push_urls(&self, _repo: &Path, url: &str, _how: How) -> Vec<String> {
         vec![url.to_string()]
     }
 

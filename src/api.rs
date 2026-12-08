@@ -2655,9 +2655,11 @@ impl Space {
     }
 
     /// \[experimental\] The address a Push with no token sends to, when the space's history is its
-    /// own repository and has one: with a git program on the computer, after the folder's git
-    /// settings (`insteadOf`, `pushurl`) have had their say, since that program pushes; with none,
-    /// the address as [`Space::set_share_address`] wrote it.
+    /// own repository and has one: with a git program on the computer, after the folder's and the
+    /// computer's git settings (`insteadOf`, `pushInsteadOf`, `pushurl`) have had their say, since
+    /// that program pushes (asked with the 5 s read limit; the address as written when it doesn't
+    /// answer); with none, the address as [`Space::set_share_address`] wrote it. Always with no user
+    /// name or password: `https://sam:PAT@host/x.git` reads `https://host/x.git`.
     pub fn share_address(&self) -> Option<String> {
         let dir = &self.loaded.dir;
         crate::edit::own_repo(dir, dir).ok()?;

@@ -366,3 +366,39 @@ fn creating_a_space_holds_up_no_other_space() {
     assert!(status == 200 && list.to_string().contains("\"fresh\""), "{}", list);
     drop(srv);
 }
+
+/// Fix list 3, item 2 (#54): the Share card asks the git program where a Push really goes (`git
+/// remote get-url --push`), and asks it with the read limit, as its other questions: a git that
+/// stops answering that one question holds `GET /api/git` 5 seconds at most. On the built-in, whose
+/// other questions start no program, the card shows the address as written, with no "sends to"
+/// line. On the git program's history every question is that program's, and one it stopped
+/// answering half way makes the card "unknown", as for any other (the test above).
+#[test]
+fn the_share_card_waits_the_read_limit_at_most_for_where_push_goes() {
+    let Some(real) = real_git() else { return };
+    let dir = scratch("pushurl");
+    let space = dir.join("brand");
+    repo_space(&real, &space);
+    git(&real, &space, &["remote", "add", "origin", "https://example.invalid/sam/alpha.git"]);
+    let asked = dir.join("asked");
+    let fake = fake_git(&dir, &real, &format!("case \" $* \" in *\" get-url --push \"*) : > '{}'; exec sleep 60;; esac", asked.display()));
+    let srv = serve(&dir, &space, 7607, &fake, &[], &[]);
+    let (status, info, secs) = http(srv.port, "GET", "/api/git", None);
+    assert_eq!(status, 200, "{}", info);
+    assert!(info["sends_to"].is_null() && info["push_label"].is_null(), "nothing said about where git did not say: {}", info);
+    if shell_history() {
+        assert_eq!(info["history"], "unknown (git did not answer)", "{}", info);
+    } else {
+        assert_eq!(info["remote"], "https://example.invalid/sam/alpha.git", "the address as written: {}", info);
+        assert_eq!(info["history"], "on", "{}", info);
+    }
+    // the built-in pushes when the test picks it (`LOREFILE_HISTORY=builtin`): then git is not asked
+    let built_in_pushes = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "builtin");
+    if built_in_pushes {
+        assert!(!asked.exists() && secs < 2.0, "{:.3} s", secs);
+    } else {
+        assert!(asked.exists(), "the card asked the git program where Push goes");
+        assert!((4.5..9.0).contains(&secs), "the card waited the 5 s limit, no more: {:.3} s", secs);
+    }
+    drop(srv);
+}

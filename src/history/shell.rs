@@ -1428,14 +1428,16 @@ impl History for Shell {
 
     // Push's look (#60): lane P's own git questions, as it wrote them.
 
-    fn push_urls(&self, repo: &Path, url: &str) -> Vec<String> {
-        let urls = git(repo, &["remote", "get-url", "--push", "--all", "origin"]).unwrap_or_else(|_| url.to_string());
+    fn push_urls(&self, repo: &Path, url: &str, how: How) -> Vec<String> {
+        // `How::Asked` for the card: a git that doesn't answer is stopped at the read limit, and
+        // the card shows the address as written (#54, fix list 3, item 2)
+        let urls = read(repo, &["remote", "get-url", "--push", "--all", "origin"], how).unwrap_or_else(|_| url.to_string());
         urls.lines().map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).collect()
     }
 
     fn push_ready(&self, repo: &Path, url: &str, _token: Option<&str>) -> Result<(), String> {
         net_guard(repo)?;
-        for u in self.push_urls(repo, url) {
+        for u in self.push_urls(repo, url, How::Plain) {
             far_check(repo, &u)?;
         }
         Ok(())

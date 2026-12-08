@@ -213,8 +213,12 @@ pub(crate) trait History: Send + Sync {
     // there; the built-in, which runs no program, checks it before it starts).
 
     /// The addresses a push to `url` (`origin`) sends to: the git program's `remote.origin.pushurl`s,
-    /// else `url`; the built-in's `url` only, as it pushes there and nowhere else (#54).
-    fn push_urls(&self, repo: &Path, url: &str) -> Vec<String>;
+    /// else `url`; the built-in's `url` only, as it pushes there and nowhere else (#54). Asked the way
+    /// `how` says: the Share card asks with the read limit (`How::Asked`, fix list 3, item 2), and
+    /// when the git program doesn't answer in time, or fails, the answer is `url`, as written. What
+    /// the git program gives can carry a user name and password from its settings: shown nowhere
+    /// as it is (`edit::without_sign_in`).
+    fn push_urls(&self, repo: &Path, url: &str, how: How) -> Vec<String>;
     /// What a push refuses before it asks the remote anything, as 0.4.3 did: the git program's guard
     /// and a far folder's settings, the built-in's address rules. In words.
     fn push_ready(&self, repo: &Path, url: &str, token: Option<&str>) -> Result<(), String>;

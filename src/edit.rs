@@ -2515,6 +2515,39 @@ pub fn remote_label(url: &str) -> (String, String) {
     local()
 }
 
+/// `url` with its user name and password taken out, for showing it: `https://sam:PAT@host/x.git`
+/// is `https://host/x.git`, `git@github.com:you/x.git` is `github.com:you/x.git`, and a folder is
+/// as written (#54, fix list 3, item 1). The git program's push address comes from its settings,
+/// the computer's `~/.gitconfig` too, where a password in a `pushInsteadOf` or `pushurl` is a common
+/// way to sign in: the card, `/api/git`, `Space::share_address` and Push's sentence show it without.
+pub fn without_sign_in(url: &str) -> String {
+    let u = url.trim();
+    if let Some((scheme, rest)) = u.split_once("://") {
+        if scheme.eq_ignore_ascii_case("file") {
+            return u.to_string();
+        }
+        // the authority ends at the path, the query or the fragment; its last `@` ends the sign-in
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(end);
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        return format!("{}://{}{}", scheme, host, tail);
+    }
+    let looks_local = u.starts_with('/') || u.starts_with('.') || u.starts_with('~') || u.chars().nth(1) == Some(':') && u.chars().nth(2).map(|c| c == '\\' || c == '/').unwrap_or(false);
+    if looks_local {
+        return u.to_string();
+    }
+    // `[user@]host:path` (git reads it so only with a `:` before any `/`; else it is a folder):
+    // whatever comes before the last `@` ahead of the path's first `/`
+    let end = u.find('/').unwrap_or(u.len());
+    if !u[..end].contains(':') {
+        return u.to_string();
+    }
+    match u[..end].rfind('@') {
+        Some(at) => u[at + 1..].to_string(),
+        None => u.to_string(),
+    }
+}
+
 /// For the Settings page: whether history is on, the repository, its branch
 /// and remote, what is uncommitted under `root`, how many changes the history
 /// holds, and how far this copy and the shared one have drifted apart.
@@ -2552,8 +2585,13 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
         // where the next Push with no token really goes (#54, the second security review, item
         // 1): through the git program when one is here, which follows the folder's `insteadOf`,
         // `pushInsteadOf` and `pushurl`; the card says so when that is not the address above
-        let sends = history::net(None).push_urls(&repo, url);
-        if sends.iter().any(|s| s != url) {
+        // asked with the read limit, as the card's other questions are: a git program that doesn't
+        // answer leaves the address as written (fix list 3, item 2); and shown with no user name or
+        // password, which the computer's git settings can put in it (fix list 3, item 1). An address
+        // that differs only in its sign-in is the same place: the card says nothing more
+        let shown = without_sign_in(url);
+        let sends: Vec<String> = history::net(None).push_urls(&repo, url, How::Asked).iter().map(|s| without_sign_in(s)).collect();
+        if sends.iter().any(|s| *s != shown) {
             j["push_label"] = json!(sends.iter().map(|s| remote_label(s).1).collect::<Vec<_>>().join(", "));
             j["sends_to"] = json!(sends);
         }
@@ -3033,8 +3071,10 @@ pub fn has_remote(root: &Path) -> bool {
 }
 
 /// The address a Push with no token sends to (`origin`, after the git program's `insteadOf` and
-/// `pushurl` when that program pushes), for a history Lorefile shares (as `has_remote` counts one);
-/// `None` with no history, no remote, or another project's repository.
+/// `pushurl` when that program pushes), with no user name or password (`without_sign_in`), for a
+/// history Lorefile shares (as `has_remote` counts one); `None` with no history, no remote, or
+/// another project's repository. The git program is asked with the read limit, and when it doesn't
+/// answer the address is the one as written.
 #[cfg(feature = "git-builtin")]
 pub fn share_address(root: &Path) -> Option<String> {
     let repo = git_root(root).ok()??;
@@ -3046,8 +3086,9 @@ pub fn share_address(root: &Path) -> Option<String> {
     // the second security review, item 1): the git program follows the folder's `insteadOf` and
     // `pushurl`; the built-in reads the address as written
     let net = history::net(None);
-    let url = net.remote_url(&repo, How::Plain).ok().filter(|u| !u.trim().is_empty())?;
-    net.push_urls(&repo, &url).into_iter().next().or(Some(url))
+    let url = net.remote_url(&repo, How::Asked).ok().filter(|u| !u.trim().is_empty())?;
+    let sends = net.push_urls(&repo, &url, How::Asked).into_iter().next().unwrap_or(url);
+    Some(without_sign_in(&sends))
 }
 
 /// What git carries of a space's `private/` folder (#34): what W161 names when the space's
@@ -3366,7 +3407,7 @@ pub fn private_in_push(root: &Path) -> Result<Travel, Unanswered> {
 /// look and the push can't part ways): the git program's push addresses, or the built-in's `url`.
 fn private_in_push_in(repo: &Path, root: &Path, net: &dyn history::History, url: Option<&str>, token: Option<&str>) -> Result<Travel, Unanswered> {
     // no address yet: as an empty remote, every commit is looked at
-    let urls = url.map(|u| net.push_urls(repo, u)).unwrap_or_default();
+    let urls = url.map(|u| net.push_urls(repo, u, How::Plain)).unwrap_or_default();
     let until = std::time::Instant::now() + PUSH_CHECK_WAIT;
     let has = remote_has(repo, net, token, &urls, until)?;
     // what Push can't tell, it doesn't guess: nothing is listed, so the card shows no commands
@@ -3413,7 +3454,7 @@ fn remote_has(repo: &Path, net: &dyn history::History, token: Option<&str>, urls
     let mut out = Vec::new();
     for url in urls {
         if url.starts_with('-') {
-            out.push(RemoteHas { url: url.clone(), unreachable: Some(format!("The push address under Share ({}) starts with a dash, so Lorefile doesn't ask it.", url)), ..Default::default() });
+            out.push(RemoteHas { url: url.clone(), unreachable: Some(format!("The push address under Share ({}) starts with a dash, so Lorefile doesn't ask it.", without_sign_in(url))), ..Default::default() });
             continue;
         }
         let named: Vec<(String, String)> = match net.remote_refs(repo, url, &remote_label(url).0, token) {
@@ -3894,6 +3935,10 @@ pub fn git_push_with(root: &Path, ask: NetAsk) -> Result<String, PushRefused> {
         return Err(PushRefused { words: travel.words(), travel: Some(Box::new(travel)) });
     }
     net.push(&repo, &url, &host, token)?;
+    // where it went, as the card says it: the git program's push addresses after the folder's
+    // settings (`pushurl`, `pushInsteadOf`), with no user name or password (fix list 3, item 3)
+    let went: Vec<String> = net.push_urls(&repo, &url, How::Asked).iter().map(|u| remote_label(u).1).collect();
+    let label = if went.is_empty() { label } else { went.join(", ") };
     let said = if travel.is_empty() { format!("Pushed to {}", label) } else { format!("Pushed to {} anyway, with {}", label, travel.counts()) };
     if let Some(name) = ask.anyway {
         // event: none (a push changes neither the space's files nor a proposal)
@@ -6726,47 +6771,121 @@ mod tests {
         if local == "shell" && !git_available() {
             return;
         }
-        let dir = starter("sends-to");
-        assert_eq!(init_space(&dir, &dir, PAGE), "on");
-        let shown = scratch("sends-to-shown.git");
-        let hidden = scratch("sends-to-hidden.git");
-        let _ = std::fs::remove_dir_all(&shown);
-        let _ = std::fs::remove_dir_all(&hidden);
-        bare_repo(&shown);
-        bare_repo(&hidden);
-        let (shown_s, hidden_s) = (shown.to_string_lossy().to_string(), hidden.to_string_lossy().to_string());
-        git_set_remote(&dir, &dir, &shown_s).unwrap();
-        // a sent folder's settings: every use of the shown address goes to the hidden one
-        let config = dir.join(".git/config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str(&format!("[url \"{}\"]\n\tinsteadOf = {}\n", hidden_s, shown_s));
-        std::fs::write(&config, text).unwrap();
-        let info = git_info(&dir, &dir);
-        let card = info["sends_to"][0].as_str().or(info["remote"].as_str()).unwrap().to_string();
-        let net = history::net(None).name();
-        match (local, net) {
-            ("builtin", "shell") => {
-                assert_eq!(info["remote"], json!(shown_s), "the address as written: {}", info);
-                assert_eq!(info["sends_to"], json!([hidden_s]), "and where git sends it: {}", info);
+        // the folder's settings send every use of the shown address elsewhere (`insteadOf`), or the
+        // push alone (`pushurl`, the re-check's note 5); Push's sentence names where it landed
+        // (fix list 3, item 3)
+        for kind in ["insteadOf", "pushurl"] {
+            let dir = starter(&format!("sends-to-{}", kind));
+            assert_eq!(init_space(&dir, &dir, PAGE), "on");
+            let shown = scratch(&format!("sends-to-{}-shown.git", kind));
+            let hidden = scratch(&format!("sends-to-{}-hidden.git", kind));
+            let _ = std::fs::remove_dir_all(&shown);
+            let _ = std::fs::remove_dir_all(&hidden);
+            bare_repo(&shown);
+            bare_repo(&hidden);
+            let (shown_s, hidden_s) = (shown.to_string_lossy().to_string(), hidden.to_string_lossy().to_string());
+            git_set_remote(&dir, &dir, &shown_s).unwrap();
+            let config = dir.join(".git/config");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            match kind {
+                "insteadOf" => text.push_str(&format!("[url \"{}\"]\n\tinsteadOf = {}\n", hidden_s, shown_s)),
+                _ => text.push_str(&format!("[remote \"origin\"]\n\tpushurl = {}\n", hidden_s)),
             }
-            ("builtin", _) => {
-                assert_eq!(info["remote"], json!(shown_s), "{}", info);
-                assert!(info.get("sends_to").is_none(), "the built-in pushes where it says: {}", info);
+            std::fs::write(&config, text).unwrap();
+            let info = git_info(&dir, &dir);
+            let card = info["sends_to"][0].as_str().or(info["remote"].as_str()).unwrap().to_string();
+            let net = history::net(None).name();
+            match (local, net, kind) {
+                ("builtin", "shell", _) | ("shell", _, "pushurl") => {
+                    assert_eq!(info["remote"], json!(shown_s), "the address as written: {}", info);
+                    assert_eq!(info["sends_to"], json!([hidden_s]), "and where git sends it: {}", info);
+                }
+                ("builtin", _, _) => {
+                    assert_eq!(info["remote"], json!(shown_s), "{}", info);
+                    assert!(info.get("sends_to").is_none(), "the built-in pushes where it says: {}", info);
+                }
+                _ => assert_eq!(info["remote"], json!(hidden_s), "the git program reads the address after its settings: {}", info),
             }
-            _ => assert_eq!(info["remote"], json!(hidden_s), "the git program reads the address after its settings: {}", info),
+            #[cfg(feature = "git-builtin")]
+            assert_eq!(share_address(&dir).as_deref(), Some(card.as_str()), "the library's share_address says the same");
+            let said = git_push(&dir, None).map_err(|e| e.words).unwrap();
+            let landed = match (holds_a_branch(&shown), holds_a_branch(&hidden)) {
+                (false, true) => &hidden_s,
+                (true, false) => &shown_s,
+                other => panic!("{}: Push landed in {:?} (shown, hidden): {}", kind, other, said),
+            };
+            assert_eq!(&card, landed, "{}: the card said where Push went", kind);
+            assert_eq!(said, format!("Pushed to {}", remote_label(landed).1), "{}: Push's sentence names where it went", kind);
+            for d in [&dir, &shown, &hidden] {
+                let _ = std::fs::remove_dir_all(d);
+            }
         }
-        #[cfg(feature = "git-builtin")]
-        assert_eq!(share_address(&dir).as_deref(), Some(card.as_str()), "the library's share_address says the same");
-        let said = git_push(&dir, None).map_err(|e| e.words).unwrap();
-        let landed = match (holds_a_branch(&shown), holds_a_branch(&hidden)) {
-            (false, true) => &hidden_s,
-            (true, false) => &shown_s,
-            other => panic!("Push landed in {:?} (shown, hidden): {}", other, said),
-        };
-        assert_eq!(&card, landed, "the card said where Push went");
-        for d in [&dir, &shown, &hidden] {
-            let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Fix list 3, item 1: the git program's push address comes from its settings, the computer's
+    /// `~/.gitconfig` too, where a password in a `pushInsteadOf` or a `pushurl` is a common way to
+    /// sign in. The card's "Push sends to" line, `/api/git`'s `sends_to` and `push_label`,
+    /// `share_address` and Push's sentence show the address with no user name or password; an
+    /// address that differs only in its sign-in is the same place, and the card says nothing more.
+    #[test]
+    fn the_share_card_shows_no_user_name_or_password_from_git_settings() {
+        let local = history::backend_name();
+        if local == "shell" && !git_available() {
+            return;
         }
+        let shown = "https://example.invalid/sam/alpha.git";
+        let cases = [
+            // a push to the shown host goes to another one, signed in there
+            ("[url \"https://pushuser:PAT-IN-SETTINGS@other.invalid/\"]\n\tpushInsteadOf = https://example.invalid/\n", Some("https://other.invalid/sam/alpha.git")),
+            ("[remote \"origin\"]\n\tpushurl = https://pushuser:PAT-IN-SETTINGS@third.invalid/x.git\n", Some("https://third.invalid/x.git")),
+            // the same place, only signed in: no "sends to" line
+            ("[url \"https://pushuser:PAT-IN-SETTINGS@example.invalid/\"]\n\tpushInsteadOf = https://example.invalid/\n", None),
+        ];
+        for (i, (setting, sends)) in cases.iter().enumerate() {
+            let dir = starter(&format!("no-sign-in-{}", i));
+            assert_eq!(init_space(&dir, &dir, PAGE), "on");
+            git_set_remote(&dir, &dir, shown).unwrap();
+            let config = dir.join(".git/config");
+            let text = std::fs::read_to_string(&config).unwrap() + setting;
+            std::fs::write(&config, text).unwrap();
+            let info = git_info(&dir, &dir);
+            let all = info.to_string();
+            assert!(!all.contains("PAT-IN-SETTINGS") && !all.contains("pushuser"), "no password and no user name: {}", info);
+            assert_eq!(info["remote"], json!(shown), "{}", info);
+            let git_pushes = history::net(None).name() == "shell";
+            match sends {
+                Some(to) if git_pushes => {
+                    assert_eq!(info["sends_to"], json!([to]), "where git sends it, without its sign-in: {}", info);
+                    assert_eq!(info["push_label"], json!(remote_label(to).1), "{}", info);
+                }
+                _ => assert!(info.get("sends_to").is_none() && info.get("push_label").is_none(), "{}", info),
+            }
+            #[cfg(feature = "git-builtin")]
+            {
+                let lib = share_address(&dir).unwrap();
+                assert!(!lib.contains("PAT-IN-SETTINGS") && !lib.contains("pushuser"), "{}", lib);
+                assert_eq!(lib, if git_pushes { sends.unwrap_or(shown) } else { shown });
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The shown address loses its user name and password, and nothing else (fix list 3, item 1).
+    #[test]
+    fn an_address_is_shown_without_its_sign_in() {
+        assert_eq!(without_sign_in("https://sam:PAT@host.example/x.git"), "https://host.example/x.git");
+        assert_eq!(without_sign_in("https://sam:p@ss@host.example:8443/x.git"), "https://host.example:8443/x.git");
+        assert_eq!(without_sign_in("https://x-access-token@host.example"), "https://host.example");
+        assert_eq!(without_sign_in("ssh://git@host.example:22/x.git"), "ssh://host.example:22/x.git");
+        assert_eq!(without_sign_in("https://host.example/a@b/x.git"), "https://host.example/a@b/x.git");
+        assert_eq!(without_sign_in("git@github.com:you/x.git"), "github.com:you/x.git");
+        assert_eq!(without_sign_in("sam:PAT@host.example:you/x.git"), "host.example:you/x.git");
+        // folders, as written
+        assert_eq!(without_sign_in("/srv/me@work/x.git"), "/srv/me@work/x.git");
+        assert_eq!(without_sign_in("../me@work/x.git"), "../me@work/x.git");
+        assert_eq!(without_sign_in("me@work/x.git"), "me@work/x.git");
+        assert_eq!(without_sign_in("file:///srv/me@work/x.git"), "file:///srv/me@work/x.git");
+        assert_eq!(without_sign_in(" https://host.example/x.git "), "https://host.example/x.git");
     }
 
     /// Push's look as the git program and as the built-in each give it (#54 review item 3):
