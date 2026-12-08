@@ -1546,6 +1546,18 @@ fn five_spaces(port: u16) -> Folder {
     Folder(dir)
 }
 
+/// GET the approval page in a browser signed in on the page (`cookie`): it names the spaces only
+/// then. Returns it and the one-time request ID in its form.
+fn authorize_signed_in(port: u16, name: &str, client: &str, resource: &str, scope: &str, cookie: &str) -> (Resp, String) {
+    let q = format!(
+        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=st-123&scope={}&resource={}",
+        client, enc(LOOPBACK), CHALLENGE, enc(scope), enc(resource)
+    );
+    let r = http(port, "GET", &q, &with(&tunnel(name), &[("Cookie", cookie)]), "");
+    let id = r.body.split("name=\"request\" value=\"").nth(1).map(|s| s.split('"').next().unwrap().to_string()).unwrap_or_default();
+    (r, id)
+}
+
 /// The Allow page's space boxes: (field, space) for each box, in the page's order.
 fn space_boxes(page: &str) -> Vec<(String, String)> {
     page.split("<input type=\"checkbox\" name=\"space_").skip(1).map(|rest| {
@@ -1559,10 +1571,11 @@ fn space_boxes(page: &str) -> Vec<(String, String)> {
 fn the_allow_page_ticks_two_of_five_spaces_and_the_connection_reaches_those_two() {
     let folder = five_spaces(7836);
     let port = 7836;
-    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let srv = start(&folder.0, port, &["--no-examples"], &[]);
     let resource = "https://quiet-otter.example/mcp";
     let client = register(port, OTTER, "Test client");
-    let (page, id) = authorize(port, OTTER, &client, resource, "lorefile:read");
+    let signed = page_cookie(port, TOKEN);
+    let (page, id) = authorize_signed_in(port, OTTER, &client, resource, "lorefile:read", &signed);
     assert_eq!(page.status, 200, "{}", page.body);
     // one box per space, every one ticked: the meaning `/mcp` has today
     let boxes = space_boxes(&page.body);
@@ -1611,6 +1624,41 @@ fn the_allow_page_ticks_two_of_five_spaces_and_the_connection_reaches_those_two(
     let access2 = r.json()["access_token"].as_str().unwrap().to_string();
     assert_eq!(list(&access2, "/s/bolt-gym/mcp").status, 404);
     assert_eq!(list(&access2, "/s/acme-blog/mcp").status, 200);
+    // an older Lorefile rewrites oauth.json without `spaces` and keeps the mark: back here, the
+    // connection reaches nothing and its refresh is refused, never every space (review, security 1)
+    let rt2 = r.json()["refresh_token"].as_str().unwrap().to_string();
+    drop(srv);
+    edit_store(&folder.0, |j| {
+        if let Some(o) = j["connections"][0].as_object_mut() {
+            o.remove("spaces");
+        }
+    });
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    for path in ["/mcp", "/s/bolt-gym/mcp", "/s/acme-blog/mcp"] {
+        assert_eq!(list(&access2, path).status, 401, "{}", path);
+    }
+    assert_eq!(refresh(port, OTTER, &client, &rt2).status, 400);
+    let cookie = page_cookie(port, TOKEN);
+    let r = http(port, "GET", "/api/oauth/connections", &with(&tunnel(OTTER), &[("Cookie", cookie.as_str())]), "");
+    assert_eq!((r.json()["connections"][0]["spaces"].clone(), r.json()["connections"][0]["resource"].as_str()), (json!([]), Some(resource)), "{}", r.body);
+}
+
+/// The Allow page names no space to a browser that has not signed in on the page, as 0.4.4 did
+/// (0.4.5 review, B1): registering a client needs no sign-in, so anyone who reaches the address
+/// could otherwise read the list.
+#[test]
+fn the_allow_page_names_no_space_before_sign_in() {
+    let folder = five_spaces(7838);
+    let port = 7838;
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let client = register(port, OTTER, "Test client");
+    let (page, _) = authorize(port, OTTER, &client, "https://quiet-otter.example/mcp", "lorefile:read");
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(space_boxes(&page.body).is_empty(), "{}", page.body);
+    for id in ["acme-blog", "acme-shop", "bolt-gym", "cedar-cafe", "dune-books"] {
+        assert!(!page.body.contains(id), "{} named before sign-in", id);
+    }
+    assert!(page.body.contains("read every space on this server (sign in to Lorefile in this browser and reload this page to choose which spaces it reaches)"), "{}", page.body);
 }
 
 #[test]
@@ -1620,7 +1668,8 @@ fn every_box_ticked_is_every_space_and_a_space_address_shows_no_boxes() {
     let _srv = start(&folder.0, port, &["--no-examples"], &[]);
     let resource = "https://quiet-otter.example/mcp";
     let client = register(port, OTTER, "Test client");
-    let (page, id) = authorize(port, OTTER, &client, resource, "lorefile:read");
+    let signed = page_cookie(port, TOKEN);
+    let (page, id) = authorize_signed_in(port, OTTER, &client, resource, "lorefile:read", &signed);
     let boxes = space_boxes(&page.body);
     let all: String = boxes.iter().enumerate().map(|(i, (f, s))| format!("&shown_{}={}&{}={}", i, enc(s), f, enc(s))).collect();
     let r = decide(port, OTTER, &id, &format!("decision=allow{}", all));
@@ -1637,6 +1686,6 @@ fn every_box_ticked_is_every_space_and_a_space_address_shows_no_boxes() {
     assert_eq!(mcp(port, OTTER, "/s/bolt-gym/mcp", &access, &tools_list()).status, 401);
     // asked for one space's address: that space only, and no boxes
     let one = "https://quiet-otter.example/s/acme-shop/mcp";
-    let (page, _) = authorize(port, OTTER, &client, one, "lorefile:read");
+    let (page, _) = authorize_signed_in(port, OTTER, &client, one, "lorefile:read", &signed);
     assert!(space_boxes(&page.body).is_empty() && page.body.contains("read only the space <b>acme-shop</b>"), "{}", page.body);
 }

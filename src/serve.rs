@@ -2730,9 +2730,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let from_here = get("Origin").is_some_and(|o| o.trim().eq_ignore_ascii_case(origin));
             let approver = (ctx.token.is_some() && page_signed_in(&req, ctx) && bearer(&req).is_none() && from_here).then_some("signed-in browser");
             let peer = peer_of(req.remote_addr().map(|a| a.ip()), get("X-Forwarded-For"));
-            // the person's own spaces, for the Allow page's boxes (#78)
-            let spaces: Vec<String> = lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect();
-            let r = oauth::Req { method: method.as_str(), path: &full_path, query: &params, header: &get, body: &body, origin, approver, peer: &peer, spaces: &spaces };
+            // the person's own spaces, for the Allow page's boxes (#78): only for a browser signed in on
+            // the page, so a visitor who has not signed in learns no space's name (0.4.5 review, B1)
+            let signed_in = ctx.token.is_some() && page_signed_in(&req, ctx) && bearer(&req).is_none();
+            let spaces: Vec<String> = if signed_in { lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect() } else { Vec::new() };
+            let r = oauth::Req { method: method.as_str(), path: &full_path, query: &params, header: &get, body: &body, origin, approver, peer: &peer, spaces: &spaces, signed_in };
             let reply = o.handle(&r);
             let _ = req.respond(reply_response(reply));
             return;

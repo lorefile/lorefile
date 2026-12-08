@@ -576,9 +576,21 @@ struct Connection {
 /// refuses the connection, never widening it to every space.
 const SPACES_MARK: &str = "#spaces";
 
-/// A stored resource without `SPACES_MARK`: the address the client asked for.
-fn base_resource(stored: &str) -> &str {
-    stored.strip_suffix(SPACES_MARK).unwrap_or(stored)
+/// A connection's stored resource without `SPACES_MARK`: the address the client asked for. The
+/// mark comes off only when the connection still carries its list: a file an older Lorefile
+/// rewrote keeps the mark and drops the list, and that connection then matches no address and is
+/// refused, never read as every space (0.4.5 review, security 1).
+fn base_resource(c: &Connection) -> &str {
+    match c.spaces {
+        Some(_) => c.resource.strip_suffix(SPACES_MARK).unwrap_or(&c.resource),
+        None => &c.resource,
+    }
+}
+
+/// A connection approved with a list of spaces whose list is gone (an older Lorefile rewrote the
+/// file): it reaches nothing, and its refresh is refused, until a person connects it again.
+fn lost_its_list(c: &Connection) -> bool {
+    c.spaces.is_none() && c.resource.ends_with(SPACES_MARK)
 }
 
 pub const WAIT: &str = "wait";
@@ -804,9 +816,13 @@ pub struct Req<'a> {
     /// Where the request came from, for the registration limit: the address a tunnel or proxy
     /// reports when there is one, else the peer's. Empty when unknown.
     pub peer: &'a str,
-    /// The person's own spaces, by id: the Allow page offers a box for each when a client asks for
-    /// `/mcp` on a server of two or more (#78).
+    /// The person's own spaces, by id, for a browser signed in on the page only (empty otherwise):
+    /// the Allow page offers a box for each when a client asks for `/mcp` on a server of two or
+    /// more (#78). A visitor who has not signed in is told no space's name (0.4.5 review, B1).
     pub spaces: &'a [String],
+    /// The request carries the page's sign-in (its cookie, no bearer): the Allow page may name the
+    /// spaces. Approving still needs `approver`.
+    pub signed_in: bool,
 }
 
 /// What `serve` sends back.
@@ -1079,7 +1095,7 @@ impl Server {
         let c = st.store.connections.iter_mut().find(|c| c.access.iter().any(|a| a.hash == h && a.expires > now))?;
         // a connection with a list of spaces (#78) was approved for `/mcp` and opens `/s/<id>/mcp`
         // too: `serve` answers a space outside its list with the guest's 404
-        let base = base_resource(&c.resource);
+        let base = base_resource(c);
         let fits = base == want || (c.spaces.is_some() && matches!(resource, Resource::Space(_)) && base == Resource::All.url(origin));
         if !fits || c.refresh.expires <= now {
             return None;
@@ -1109,7 +1125,7 @@ impl Server {
             .connections
             .iter()
             .map(|c| {
-                let resource = base_resource(&c.resource);
+                let resource = base_resource(c).strip_suffix(SPACES_MARK).unwrap_or(base_resource(c));
                 let issuer = issuer_of(resource);
                 let space = parse_resource(issuer, resource).and_then(|r| match r {
                     Resource::Space(id) => Some(id),
@@ -1117,7 +1133,8 @@ impl Server {
                 });
                 json!({
                     "id": c.id, "name": c.name, "address": issuer, "resource": resource, "space": space,
-                    "spaces": c.spaces,
+                    // a connection whose list an older Lorefile dropped reaches no space (it is refused)
+                    "spaces": if lost_its_list(c) { Some(Vec::new()) } else { c.spaces.clone() },
                     "scopes": c.scopes, "approved": stamp(c.approved), "approved_with": c.approved_with,
                     "last_used": c.last_used.map(stamp), "writes": c.writes, "private": c.private,
                     "acts_as": c.acts_as,
@@ -1381,7 +1398,7 @@ impl Server {
             origin: r.origin.to_string(),
             created: now,
         };
-        let page = self.approval_page(&pending, &id, &client.name, None, "", now, r.spaces);
+        let page = self.approval_page(&pending, &id, &client.name, None, "", now, (r.spaces, r.signed_in));
         st.pending.insert(id, pending);
         page
     }
@@ -1389,7 +1406,7 @@ impl Server {
     /// The approval page; `error` comes back with its status (401 not signed in, 400 a bad "Acts
     /// as"), and `acts_as` is what was typed, shown again escaped.
     #[allow(clippy::too_many_arguments)] // the request, what to say again, and the spaces to offer
-    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64, spaces: &[String]) -> Reply {
+    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64, (spaces, signed_in): (&[String], bool)) -> Reply {
         let what = match &p.space {
             // the client asked for /mcp on a server of two or more spaces: one box each, all
             // ticked, as `/mcp` means today (#78)
@@ -1397,6 +1414,8 @@ impl Server {
                 let boxes: String = spaces.iter().enumerate().map(|(i, s)| format!("<label><input type=\"checkbox\" name=\"space_{i}\" value=\"{v}\" checked> {v}</label><input type=\"hidden\" name=\"shown_{i}\" value=\"{v}\">", i = i, v = html_escape(s))).collect();
                 format!("read these spaces on this server (untick the ones it should not reach):<div class=\"choices\">{}</div>", boxes)
             }
+            // no name before sign-in: the boxes need the page's sign-in, as "Acts as" suggestions do
+            None if !signed_in => "read every space on this server (sign in to Lorefile in this browser and reload this page to choose which spaces it reaches)".to_string(),
             None => "read every space on this server".to_string(),
             Some(s) => format!("read only the space <b>{}</b>", html_escape(s)),
         };
@@ -1466,19 +1485,19 @@ impl Server {
         // and an Origin that matches; a token typed into the form or sent in a header never does
         // nor does it give back an "Acts as" it was sent: only the signed-in page's own form keeps it
         let Some(approved_with) = r.approver else {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now, r.spaces);
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now, (r.spaces, r.signed_in));
         };
         // "Acts as" (#42): only the person approving names the caller; a bad name keeps the request
         let acts_as = match crate::approvals::acts_as(f("acts_as")) {
             Ok(a) => a,
-            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now, r.spaces),
+            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now, (r.spaces, r.signed_in)),
         };
         // the spaces ticked (#78): only boxes the page showed, of spaces the server holds now; every
         // box ticked is every space, as `/mcp` means today; none ticked asks again
         let shown: Vec<String> = numbered(&form, "shown_").into_iter().filter(|s| r.spaces.contains(s)).collect();
         let ticked: Vec<String> = numbered(&form, "space_").into_iter().filter(|s| shown.contains(s)).collect();
         if !shown.is_empty() && ticked.is_empty() {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, NO_SPACE_TICKED)), f("acts_as"), now, r.spaces);
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, NO_SPACE_TICKED)), f("acts_as"), now, (r.spaces, r.signed_in));
         }
         let spaces = (st.pending[&id].space.is_none() && shown.iter().any(|s| !ticked.contains(s))).then_some(ticked);
         let p = st.pending.remove(&id).expect("checked above");
@@ -1624,9 +1643,9 @@ impl Server {
                 let c = &st.store.connections[i];
                 let resource_ok = match form.get("resource").map(|s| s.trim()).filter(|s| !s.is_empty()) {
                     None => true,
-                    Some(s) => parse_resource(r.origin, s).map(|res| res.url(r.origin) == base_resource(&c.resource)).unwrap_or(false),
+                    Some(s) => parse_resource(r.origin, s).map(|res| res.url(r.origin) == base_resource(c)).unwrap_or(false),
                 };
-                if c.client != client.id || issuer_of(&c.resource) != r.origin || !resource_ok {
+                if c.client != client.id || issuer_of(&c.resource) != r.origin || !resource_ok || lost_its_list(c) {
                     return grant();
                 }
                 let current = c.refresh.hash == h;
@@ -1913,7 +1932,7 @@ mod tests {
         fn run_from(&self, peer: &str, method: &str, path: &str, query: &[(&str, &str)], hdrs: &[(&'static str, &str)], body: &str, signed_in: bool) -> Reply {
             let q: HashMap<String, String> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             let get = headers(hdrs);
-            self.srv.handle(&Req { method, path, query: &q, header: &get, body, origin: ORIGIN, approver: if signed_in { Some("signed-in browser") } else { None }, peer, spaces: &[] })
+            self.srv.handle(&Req { method, path, query: &q, header: &get, body, origin: ORIGIN, approver: if signed_in { Some("signed-in browser") } else { None }, peer, spaces: &[], signed_in })
         }
 
         fn register_from(&self, peer: &str) -> Reply {

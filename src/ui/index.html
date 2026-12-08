@@ -5034,7 +5034,7 @@ async function revokeToken(name){
 }
 function connectionsCard(){ return oauthCard() + tokensCard(); }
 // the spaces a token or a connection reaches (#78): all, or its list, a space no longer here marked
-function spacesWords(list, gone){ return !list ? 'all spaces' : list.map(s => esc(s) + ((gone || []).includes(s) ? ' (gone)' : '')).join(', '); }
+function spacesWords(list, gone){ return !list ? 'all spaces' : !list.length ? 'no space (connect it again)' : list.map(s => esc(s) + ((gone || []).includes(s) ? ' (gone)' : '')).join(', '); }
 function oauthCard(){
   if (!oauthOn()) return `<div class="card"><b>Connections</b><div class="hint">${esc(oauthOffWords())}</div></div>`;
   const list = OAUTH.connections || [];
