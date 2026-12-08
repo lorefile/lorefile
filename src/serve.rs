@@ -802,7 +802,8 @@ fn migrate_space(st: &mut State<'_>, spaces_root: &Path, body: &Json, by: &str) 
     match crate::migrate::write(&plan, leave_waiting, by, spaces_root) {
         Ok(words) => {
             proposals::log(&st.dir, by, &format!("moved the space from format {} to format {}", plan.from, to), crate::loader::manifest_rel(&st.dir, &Default::default()));
-            crate::events::emit(&st.dir, crate::events::saved(by, plan.files.iter().map(|(f, _, _)| f.clone()).chain(plan.trust.is_some().then(|| crate::trust::FILE.to_string())).collect()));
+            let moved: Vec<(String, Option<String>)> = plan.files.iter().map(|(f, _, m)| (f.clone(), Some(m.text.clone()))).chain(plan.trust.clone().map(|t| (crate::trust::FILE.to_string(), Some(t)))).collect();
+            crate::events::emit(&st.dir, crate::events::saved(by, &moved, &format!("Moved the space from format {} to format {}", plan.from, to), None, &[&st.ont]));
             st.reload();
             let mut j = json!({ "ok": true, "written": true, "summary": words, "from": plan.from, "to": to, "files": files, "set_aside": if leave_waiting { plan.waiting.len() } else { 0 }, "by": by });
             j["git"] = edit::git_status(&st.dir).unwrap_or(Json::Null);
@@ -1358,7 +1359,7 @@ fn decide(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, path: &str, 
             match proposals::reopen(&st.dir, &id, &by) {
                 Ok(p) => {
                     proposals::log(&st.dir, &by, &format!("{} looked again at {}", name, review::object_words(&p, &changes)), &p.file);
-                    crate::events::emit(&st.dir, crate::events::dismissed(&p.id, &by, true));
+                    crate::events::emit(&st.dir, crate::events::reopened(&p.id, &by));
                     json_response_private(200, &json!({ "ok": true, "proposal": p, "summary": "Waiting for review again" }))
                 }
                 Err(e) => json_response_private(409, &json!({ "error": e, "state": p.status })),
@@ -1589,7 +1590,7 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
     let from = review::big::from_words(&p.via);
     let said = if rest.is_empty() { "nothing is left waiting".to_string() } else { format!("{} still wait", review::big::thousands(left)) };
     proposals::log(&st.dir, by, &format!("{} accepted {} out of {}'s {} ({})", name, plan.words, from, if p.kind == crate::bundle::IMPORT { "import" } else { "bundle" }, said), &out.file);
-    crate::events::emit(&st.dir, crate::events::accepted(&p.id, by, out.commit.clone(), plan.files.iter().map(|(f, _)| f.clone()).collect(), !rest.is_empty()));
+    crate::events::emit(&st.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &plan.files, !rest.is_empty(), &st.ont));
     st.take_saved(kept);
     let rest_words = match (&p.branch, rest.is_empty()) {
         (_, true) => "Nothing of it is left waiting.".to_string(),
@@ -1649,7 +1650,7 @@ fn take_back(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &propo
             crate::notice(&format!("warn  {} waits again without its branch: {}", p.id, e));
         }
         proposals::log(&st.dir, by, &format!("{} took back {}", name, what), &p.file);
-        crate::events::emit(&st.dir, crate::events::dismissed(&p.id, by, true));
+        crate::events::emit(&st.dir, crate::events::taken_back(&p.id, by, out.commit.clone(), if out.files.is_empty() { vec![out.file.clone()] } else { out.files.clone() }, &st.ont));
         st.reload();
         j["summary"] = json!(format!("{}; it waits for review again", summary));
         j["git"] = edit::git_status(&st.dir).unwrap_or(Json::Null);
@@ -1948,7 +1949,7 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
                     let _busy = busy;
                     // what the request emits is told to the host once it is answered (#74)
                     match &ctx.events {
-                        Some(sink) => crate::events::scoped(Some(sink), Some(space_namer(Arc::clone(&reg))), || handle(req, &reg, &ctx)),
+                        Some(hook) => crate::events::scoped(Some(hook), Some(space_namer(Arc::clone(&reg))), || handle(req, &reg, &ctx)),
                         None => handle(req, &reg, &ctx),
                     }
                 });
@@ -1978,12 +1979,12 @@ fn space_namer(reg: Arc<Mutex<Registry>>) -> crate::events::Namer {
 /// (#38, decisions 2 and 3). It prints nothing: the program's `run` says the start-up lines, and
 /// `lorefile::Server` is this in an app. A port that can't be bound is the error.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, events: Option<crate::events::Sink>) -> Result<Running> {
+pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, events: Option<crate::events::Hook>) -> Result<Running> {
     start_quiet(reg, host, port, edit, login, flags, tools, examples, events, STOP_QUIET)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, events: Option<crate::events::Sink>, quiet: Duration) -> Result<Running> {
+fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, events: Option<crate::events::Hook>, quiet: Duration) -> Result<Running> {
     let addr = format!("{}:{}", host, port);
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
@@ -2025,10 +2026,12 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
         reg.on_change(Arc::new(move |id: &str| changes.space(id)));
     }
     // a host's callback (#74) never takes a request's thread down with it: its panic is caught
-    let events = events.map(|f| -> crate::events::Sink {
-        Arc::new(move |e: &crate::api::Event| {
+    let events = events.map(|h| {
+        let f = h.sink;
+        let sink: crate::events::Sink = Arc::new(move |e: &crate::api::Event| {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(e)));
-        })
+        });
+        crate::events::Hook { sink, private: h.private }
     });
     let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()), events, token_told: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
@@ -2044,7 +2047,7 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
 /// picked an example); `None` is the page's root, which lands on your first space.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool, events: Option<(crate::events::Sink, String)>) -> Result<()> {
+pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool, events: Option<(crate::events::Hook, String)>) -> Result<()> {
     let (events, events_said) = match events {
         Some((sink, said)) => (Some(sink), Some(said)),
         None => (None, None),
@@ -2207,7 +2210,7 @@ struct Ctx {
     planes: Mutex<HashMap<String, (String, Arc<Json>)>>,
     /// The host's events (#74): `ServeOptions::on_event`, `--events-log`, `--events-webhook`. Each
     /// request collects what it emits and tells it here once its answer is sent (`accept_loop`).
-    events: Option<crate::events::Sink>,
+    events: Option<crate::events::Hook>,
     /// When `token_used` was last told for each named token or connection: at each session's
     /// first request, else at most every `tokens::USE_SAVE_EVERY` seconds.
     token_told: Mutex<HashMap<(String, String), Instant>>,
@@ -2909,7 +2912,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     Ok(space) => {
                         let space = lock(reg).add_space(space);
                         proposals::log(&space.dir, PAGE, &format!("created the space {}{}", space.id, if str_field(&body, "from").is_empty() { String::new() } else { format!(" from {}", str_field(&body, "from")) }), "ontology.yaml");
-                        crate::events::emit(&space.dir, crate::events::saved(PAGE, vec!["ontology.yaml".to_string()]));
+                        crate::events::emit(&space.dir, crate::events::saved(PAGE, &[("ontology.yaml".to_string(), None)], &format!("Created the space {}", space.id), None, &[]));
                         json_response_private(200, &json!({ "ok": true, "written": true, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": spaces_json(reg, edit) }))
                     }
                     Err(e) => json_response_private(400, &json!({ "error": e })),
@@ -3040,7 +3043,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                         proposals::log(&space.dir, &who, &s, "");
                         // a Pull brings in what another copy changed; the other git actions change no file
                         if what == "pull" && !s.starts_with("Already") {
-                            crate::events::emit(&space.dir, crate::events::saved(&who, Vec::new()));
+                            crate::events::emit(&space.dir, crate::events::saved(&who, &[], &s, None, &[]));
                         }
                     }
                     if what == "pull" {
@@ -3696,7 +3699,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 Err(e) => json_response(400, &json!({ "error": e.to_string() })),
             }
         }
-        (Method::Post, "/api/check") => json_response(200, &mcp.call_tool("validate", &body)),
+        // a person's check on the page: its event's actor is the page (#74, 0.4.5 review S4)
+        (Method::Post, "/api/check") => json_response(200, &McpServer::with_data(ont, st.data()).with_private(&st).with_via(edit::PAGE).call_tool("validate", &body)),
         (Method::Post, "/api/tool") => {
             let name = body.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = body.get("arguments").cloned().unwrap_or(json!({}));

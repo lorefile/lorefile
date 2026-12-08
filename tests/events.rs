@@ -81,7 +81,7 @@ fn a_space_tells_each_proposal_and_save_once_it_is_written() {
         (Event::ProposalCreated { space, id, actor, files, summary, at, .. }, look) => {
             assert_eq!(space, "shop");
             assert_eq!(id, &queued.id);
-            assert_eq!((actor.name.as_str(), actor.via.as_str(), actor.known_by.as_str()), ("shop-assistant", "agent via library (shop-assistant)", "said"));
+            assert_eq!((actor.name.as_str(), actor.via.as_str(), actor.label.as_str(), actor.known_by.as_str()), ("shop-assistant", "library", "agent via library (shop-assistant)", "said"));
             assert_eq!(files, &["glossary.yaml"]);
             assert!(!summary.is_empty() && at.ends_with('Z'), "{} {}", summary, at);
             assert_eq!(look, "queued=true");
@@ -98,7 +98,7 @@ fn a_space_tells_each_proposal_and_save_once_it_is_written() {
     match &told[0] {
         (Event::SpaceChanged { files, by, outside, .. }, look) => {
             assert!(files.contains(&"glossary.yaml".to_string()), "{:?}", files);
-            assert_eq!(by.as_deref(), Some("Sam via library"));
+            assert_eq!(by.as_ref().map(|a| (a.name.as_str(), a.via.as_str())), Some(("Sam", "library")));
             assert!(!outside);
             assert_eq!(look, "written=true");
         }
@@ -106,7 +106,7 @@ fn a_space_tells_each_proposal_and_save_once_it_is_written() {
     }
     match &told[1] {
         (Event::ProposalAccepted { id, by, commit, files, partial, .. }, look) => {
-            assert_eq!((id.as_str(), by.as_str(), commit, partial), (queued.id.as_str(), "Sam via library", &None, &false));
+            assert_eq!((id.as_str(), by.label.as_str(), commit, partial), (queued.id.as_str(), "Sam via library", &None, &false));
             assert_eq!(files, &["glossary.yaml"]);
             assert_eq!(look, "written=true");
         }
@@ -125,7 +125,7 @@ fn a_space_tells_each_proposal_and_save_once_it_is_written() {
     space.dismiss(&w, &Decider::person("Priya").reason("not a word we use")).unwrap();
     let told = take(&got);
     assert_eq!(kinds(&told), ["proposal_created", "proposal_dismissed"]);
-    assert!(matches!(&told[1].0, Event::ProposalDismissed { by, reopened: false, .. } if by == "Priya via library"), "{:?}", told[1]);
+    assert!(matches!(&told[1].0, Event::ProposalDismissed { by, .. } if by.label == "Priya via library"), "{:?}", told[1]);
 
     // an edit outside Lorefile: told by the refresh that reads it, once
     fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One checkout, paid or not.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
@@ -152,7 +152,7 @@ fn a_check_tells_blocked_or_passed_with_no_more_than_the_caller_was_shown() {
     assert_eq!(kinds(&told), ["check_blocked", "check_blocked"]);
     let (held, shown) = (&told[0].0, &told[1].0);
     match held {
-        Event::CheckBlocked { space, action, verdict, rules, .. } => {
+        Event::CheckBlocked { space, action, verdict, failed: rules, .. } => {
             assert_eq!((space.as_str(), action.as_str(), verdict.as_str()), ("consultant", "log_hours", "fail"));
             assert!(rules.contains(&"EN-009".to_string()), "a private guardrail is named by its id: {:?}", rules);
         }
@@ -160,7 +160,7 @@ fn a_check_tells_blocked_or_passed_with_no_more_than_the_caller_was_shown() {
     }
     let line = serde_json::to_string(held).unwrap();
     assert!(leaks(&line).is_empty(), "{:?} in {}", leaks(&line), line);
-    assert!(matches!((held, shown), (Event::CheckBlocked { rules: a, .. }, Event::CheckBlocked { rules: b, .. }) if a == b), "private never changes what a check answers");
+    assert!(matches!((held, shown), (Event::CheckBlocked { failed: a, .. }, Event::CheckBlocked { failed: b, .. }) if a == b), "private never changes what a check answers");
     // a refused check (an action this caller can't see) tells nothing
     assert!(space.check("bill_quietly", &Inputs::new().set("engagement", "E-1")).is_err());
     assert!(take(&got).is_empty());
@@ -183,6 +183,43 @@ fn a_check_tells_blocked_or_passed_with_no_more_than_the_caller_was_shown() {
     }
     // a space with no callback tells nothing and answers alike
     assert_eq!(Space::load(root().join("examples/ecommerce")).unwrap().check("refund_order", &ok).unwrap().verdict, check.verdict);
+}
+
+#[test]
+fn events_leave_private_definitions_out_unless_the_host_asks_for_them() {
+    // 0.4.5 review, security 2: the receiver is not the caller who may see private definitions
+    let (_s, dir) = Scratch::copy("events-private-words", "tests/fixtures/private", "consultant");
+    let words = ["Patron", "patron", "bill_quietly", "hourly_secret", "quiet hours", "private/glossary"];
+    let found = |told: &[(Event, String)]| -> Vec<String> {
+        let lines: String = told.iter().map(|(e, _)| serde_json::to_string(e).unwrap()).collect::<Vec<_>>().join("\n");
+        words.iter().filter(|w| lines.contains(**w)).map(|w| w.to_string()).collect()
+    };
+    let run = |space: &Space, n: u32| {
+        // the owner's app asks with include_private: a private action's check, a private entity's
+        // description, a private field's description, and a word into private/glossary.yaml
+        let owner = space.include_private();
+        owner.check("bill_quietly", &Inputs::new().set("engagement", "E-1")).unwrap();
+        for op in [
+            json!({ "op": "set_type_description", "type": "Patron", "text": format!("Who pays, quietly ({}).", n) }),
+            json!({ "op": "set_property_description", "type": "Engagement", "property": "hourly_secret", "text": format!("The rate, never quoted ({}).", n) }),
+            json!({ "op": "add_term", "term": format!("quiet hours {}", n), "means": "Engagement", "description": "Hours never invoiced.", "file": "private/glossary.yaml" }),
+        ] {
+            let _ = owner.propose(&Change::ops([op]), &Note::new("clearer").from_agent("desk"));
+        }
+    };
+    let (cb, got) = catcher(|_| String::new());
+    run(&Space::load(&dir).unwrap().on_event(cb), 1);
+    let told = take(&got);
+    assert!(told.len() >= 3 && matches!(told[0].0.kind(), "check_blocked" | "check_passed"), "{:?}", told);
+    assert!(found(&told).is_empty(), "{:?} in {:?}", found(&told), told);
+    assert!(matches!(&told[0].0, Event::CheckBlocked { action, .. } | Event::CheckPassed { action, .. } if action == "(private)"));
+    assert!(told.iter().any(|(e, _)| matches!(e, Event::ProposalCreated { summary, files, .. } if summary == "a change to a private definition" && files.iter().all(|f| f == "(private)"))), "{:?}", told);
+    // asked for: the names as written
+    let (cb, got) = catcher(|_| String::new());
+    run(&Space::load(&dir).unwrap().on_event(cb).events_private(true), 2);
+    let told = take(&got);
+    let shown = found(&told);
+    assert!(shown.contains(&"bill_quietly".to_string()) && shown.contains(&"Patron".to_string()), "{:?} in {:?}", shown, told);
 }
 
 #[test]
@@ -368,8 +405,8 @@ mod server {
         assert_eq!(kinds(&told), ["proposal_created"], "no second token_used in the same session: {:?}", told);
         let id = match &told[0].0 {
             Event::ProposalCreated { id, actor, space, files, .. } => {
-                assert_eq!((actor.name.as_str(), actor.known_by.as_str(), space.as_str()), ("nightly", "said", "shop"));
-                assert!(actor.via.starts_with("agent via MCP (token \"nightly\""), "{}", actor.via);
+                assert_eq!((actor.name.as_str(), actor.via.as_str(), actor.token.as_deref(), actor.known_by.as_str(), space.as_str()), ("nightly", "token", Some("nightly"), "said", "shop"));
+                assert!(actor.label.starts_with("agent via MCP (token \"nightly\""), "{}", actor.label);
                 assert_eq!(files, &["glossary.yaml"]);
                 id.clone()
             }
@@ -387,8 +424,8 @@ mod server {
         assert_eq!(r.status, 200, "{}", r.body);
         let told = wait_for(&got, 2);
         assert_eq!(kinds(&told), ["space_changed", "proposal_accepted"], "{:?}", told);
-        assert!(matches!(&told[0].0, Event::SpaceChanged { by: Some(by), outside: false, files, .. } if by == "Sam via page" && files.contains(&"glossary.yaml".to_string())), "{:?}", told[0]);
-        assert!(matches!(&told[1].0, Event::ProposalAccepted { by, partial: false, .. } if by == "Sam via page"), "{:?}", told[1]);
+        assert!(matches!(&told[0].0, Event::SpaceChanged { by: Some(by), outside: false, files, summary: Some(_), .. } if by.label == "Sam via page" && by.via == "page" && files.contains(&"glossary.yaml".to_string())), "{:?}", told[0]);
+        assert!(matches!(&told[1].0, Event::ProposalAccepted { by, partial: false, .. } if by.label == "Sam via page"), "{:?}", told[1]);
 
         // an edit outside: told by the request that read it, once
         fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One checkout, paid or not.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
@@ -402,6 +439,49 @@ mod server {
         call(addr, AGENT, None, "validate", json!({ "action": "nothing_here" }));
         assert!(wait_for(&got, 1).is_empty(), "an unknown action is no check");
         assert_eq!(activity_lines(&dir), lines);
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn not_now_look_again_and_take_it_back_are_three_kinds_and_a_check_names_who_asked() {
+        // 0.4.5 review, ontology S3 and S4
+        let (_s, dir) = shop("events-kinds");
+        fs::create_dir_all(dir.join("actions")).unwrap();
+        fs::write(dir.join("actions/cancel_order.yaml"), "action: cancel_order\ndescription: Cancel an order before it ships.\ninputs:\n  order: { type: Order }\n").unwrap();
+        let secret = Tokens::open(&dir).unwrap().add("reader", &TokenSpec::read()).unwrap();
+        // what a propose token suggests waits, even on a server with edits on
+        let proposer = Tokens::open(&dir).unwrap().add("nightly", &TokenSpec::propose()).unwrap();
+        let (cb, got) = catcher(|_| String::new());
+        let server = Server::start(&dir, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true).on_event(cb)).unwrap();
+        let addr = server.addr();
+        let id = |r: Json| -> String { serde_json::from_str::<Json>(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["queued"].as_str().unwrap_or_else(|| panic!("{}", r)).to_string() };
+        let p = id(call(addr, &proposer, None, "propose_patch", json!({ "op": "add_term", "term": "trolley", "means": "Order", "description": "What the warehouse calls an order.", "reason": "Seen on the floor" })));
+        let cookie = cookie_from(&server);
+        let page = |path: &str, body: Json| {
+            let r = http(addr, "POST", path, &[("Cookie", &cookie), ("X-Lorefile", "page"), ("Content-Type", "application/json")], &body.to_string());
+            assert_eq!(r.status, 200, "{} {}", path, r.body);
+        };
+        wait_for(&got, 2);
+        page("/api/proposals/dismiss", json!({ "id": p, "by": "Kim", "why": "later" }));
+        page("/api/proposals/reopen", json!({ "id": p, "by": "Kim" }));
+        page("/api/proposals/accept", json!({ "id": p, "by": "Sam" }));
+        page("/api/proposals/take_back", json!({ "id": p, "by": "Sam" }));
+        let told = wait_for(&got, 6);
+        assert_eq!(kinds(&told), ["proposal_dismissed", "proposal_reopened", "space_changed", "proposal_accepted", "space_changed", "proposal_taken_back"], "{:?}", told);
+        assert!(matches!(&told[5].0, Event::ProposalTakenBack { by, files, .. } if by.name == "Sam" && files.contains(&"glossary.yaml".to_string())), "{:?}", told[5]);
+        // a check names who asked: a named token, and a person on the page, are told apart
+        let sid = initialize(addr, &secret);
+        call(addr, &secret, Some(&sid), "validate", json!({ "action": "nothing_here" }));
+        wait_for(&got, 1);
+        let ask = json!({ "action": "cancel_order", "inputs": { "order": "O-1" } });
+        let _ = http(addr, "POST", "/api/check", &[("Cookie", &cookie), ("Content-Type", "application/json")], &ask.to_string());
+        let _ = call(addr, &secret, Some(&sid), "validate", ask.clone());
+        let told = wait_for(&got, 2);
+        let askers: Vec<(String, Option<String>)> = told.iter().filter_map(|(e, _)| match e {
+            Event::CheckBlocked { actor, .. } | Event::CheckPassed { actor, .. } => Some((actor.via.clone(), actor.token.clone())),
+            _ => None,
+        }).collect();
+        assert_eq!(askers, [("page".to_string(), None), ("token".to_string(), Some("reader".to_string()))], "{:?}", told);
         server.stop().unwrap();
     }
 
@@ -502,6 +582,57 @@ mod program {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("inside the served folder") && err.contains(".lorefile/"), "{}", err);
         assert!(!dir.join("events.jsonl").exists());
+    }
+
+    #[test]
+    fn serve_refuses_an_events_log_it_cant_open_one_of_its_own_files_and_a_link() {
+        // 0.4.5 review, engineer 1 and security 6
+        let (s, dir) = shop("events-log-refused");
+        let refused = |log: &Path| {
+            let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["serve", "--dir", dir.to_str().unwrap(), "--port", "7997", "--no-examples", "--token", LOGIN, "--events-log"]).arg(log).env("LOREFILE_AGENT_TOKEN", AGENT).output().unwrap();
+            assert!(!out.status.success(), "{} started", log.display());
+            String::from_utf8_lossy(&out.stderr).to_string()
+        };
+        assert!(refused(&s.0.join("no/such/folder/events.jsonl")).contains("--events-log"));
+        fs::create_dir_all(dir.join(".lorefile")).unwrap();
+        fs::write(dir.join(".lorefile/tokens.json"), "{}").unwrap();
+        assert!(refused(&dir.join(".lorefile/tokens.json")).contains("Lorefile's own files"));
+        assert_eq!(fs::read_to_string(dir.join(".lorefile/tokens.json")).unwrap(), "{}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(s.0.join("marker.txt"), dir.join(".lorefile/events.jsonl")).unwrap();
+            assert!(refused(&dir.join(".lorefile/events.jsonl")).contains("is a link"));
+            assert!(!s.0.join("marker.txt").exists());
+        }
+    }
+
+    #[test]
+    fn the_events_log_holds_no_private_word_unless_events_private_is_given() {
+        // 0.4.5 review, security 2: what `--events-log` writes, an owner may ship
+        let (s, dir) = Scratch::copy("events-log-private", "tests/fixtures/private", "consultant");
+        let log = s.0.join("events.jsonl");
+        let ask = |port: u16, n: u32| {
+            let addr: std::net::SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
+            super::server_less::call(addr, AGENT, "validate", json!({ "action": "bill_quietly", "inputs": { "engagement": "E-1" }, "include_private": true }));
+            super::server_less::call(addr, AGENT, "propose_patch", json!({ "op": "set_type_description", "type": "Patron", "text": format!("Who pays, quietly ({}).", n), "include_private": true }));
+        };
+        {
+            let _server = serve(&dir, 7998, &["--events-log", log.to_str().unwrap()]);
+            ask(7998, 1);
+            let lines = lines_of(&log, 2);
+            assert_eq!(lines.len(), 2, "{:?}", lines);
+            let raw = fs::read_to_string(&log).unwrap();
+            for w in ["Patron", "patron", "bill_quietly"] {
+                assert!(!raw.contains(w), "{} in {}", w, raw);
+            }
+            assert!(raw.contains("\"action\":\"(private)\"") && raw.contains("a change to a private definition"), "{}", raw);
+        }
+        fs::remove_file(&log).unwrap();
+        let _server = serve(&dir, 7999, &["--events-log", log.to_str().unwrap(), "--events-private"]);
+        ask(7999, 2);
+        let lines = lines_of(&log, 2);
+        let raw = fs::read_to_string(&log).unwrap();
+        assert!(lines.len() == 2 && raw.contains("bill_quietly") && raw.contains("Patron"), "{}", raw);
     }
 
     #[cfg(not(feature = "webhook"))]

@@ -799,15 +799,14 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     }
     drop(writing);
     out.written = true;
-    // event: no activity line here; every save tells the host (#74), its caller writes the line
-    crate::events::emit(root, crate::events::saved(note.grader().1, rels.iter().cloned().chain(trust_full.is_some().then(|| trust::FILE.to_string())).collect()));
+    let fallback = match (label, rels.len()) {
+        (Some((k, n)), _) if !k.is_empty() && !n.is_empty() => format!("Changed the {} {}", k, n),
+        (_, 1) if files[0].1.is_none() => format!("Deleted {}", rels[0]),
+        (_, 1) => format!("Edited {}", rels[0]),
+        (_, n) => format!("Changed {} files: {}", n, rels.join(", ")),
+    };
+    let saved_files: Vec<(String, Option<String>)> = rels.iter().zip(files.iter()).map(|(r, (_, t))| (r.clone(), t.clone())).chain(trust_full.is_some().then(|| (trust::FILE.to_string(), None))).collect();
     if cfg.commit {
-        let fallback = match (label, rels.len()) {
-            (Some((k, n)), _) if !k.is_empty() && !n.is_empty() => format!("Changed the {} {}", k, n),
-            (_, 1) if files[0].1.is_none() => format!("Deleted {}", rels[0]),
-            (_, 1) => format!("Edited {}", rels[0]),
-            (_, n) => format!("Changed {} files: {}", n, rels.join(", ")),
-        };
         let mut paths = fulls.clone();
         paths.extend(trust_full);
         match commit_many(root, &paths, &message(note, &fallback), note) {
@@ -815,6 +814,8 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
             Err(e) => out.git_error = Some(e),
         }
     }
+    // event: no activity line here; every save tells the host (#74), its caller writes the line
+    crate::events::emit(root, crate::events::saved(note.grader().1, &saved_files, &subject(note, &fallback), out.commit.clone(), &note.loaded.into_iter().chain([&after_ont]).collect::<Vec<_>>()));
     out.state = keep(after_ont, after, all_existed, &stamp, trust_was_there);
     out
 }
@@ -953,7 +954,7 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
     }
     if !kept_here.is_empty() {
         // event: no activity line here; files under private/ were written to the folder, not to the draft (#74)
-        crate::events::emit(root, crate::events::saved(note.grader().1, kept_here.iter().map(|(f, _)| f.clone()).collect()));
+        crate::events::emit(root, crate::events::saved(note.grader().1, &kept_here, note.summary, None, &[&after_ont]));
     }
     // every file the person edited is under private/: no draft commit at all, not even for the
     // grade file riding along, since its message would name the file and Push sends messages (the
@@ -1037,6 +1038,11 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
 }
 
 /// The commit message: the summary (or what changed, said plainly) and the reason as its body.
+/// A save's commit subject: what it changed in one sentence (an event's summary, #74).
+fn subject(note: &Note, fallback: &str) -> String {
+    if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) }
+}
+
 fn message(note: &Note, fallback: &str) -> String {
     let mut m = if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) };
     let reason = note.reason.trim();
@@ -1199,18 +1205,17 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         return out;
     }
     out.written = true;
-    // event: no activity line here; every save tells the host (#74), its caller writes the line
-    crate::events::emit(root, crate::events::saved(note.grader().1, std::iter::once(rel.clone()).chain(trust_full.is_some().then(|| trust::FILE.to_string())).collect()));
+    let fallback = match &change {
+        Change::Delete => format!("Deleted {}", rel),
+        // a create that lands in an existing list file (a rule appended to constraints/x.yaml)
+        Change::Write(_) if existed && label.is_some() => format!("Added the {} {} to {}", out.kind, out.name, rel),
+        Change::Write(_) if existed => format!("Edited {}", rel),
+        Change::Write(_) if label.is_some() => format!("Added the {} {}", out.kind, out.name),
+        Change::Write(_) => format!("Created {}", rel),
+    };
+    let saved_files: Vec<(String, Option<String>)> = std::iter::once((rel.clone(), match &change { Change::Write(t) => Some(t.clone()), Change::Delete => None })).chain(trust_full.is_some().then(|| (trust::FILE.to_string(), None))).collect();
 
     if cfg.commit {
-        let fallback = match &change {
-            Change::Delete => format!("Deleted {}", rel),
-            // a create that lands in an existing list file (a rule appended to constraints/x.yaml)
-            Change::Write(_) if existed && label.is_some() => format!("Added the {} {} to {}", out.kind, out.name, rel),
-            Change::Write(_) if existed => format!("Edited {}", rel),
-            Change::Write(_) if label.is_some() => format!("Added the {} {}", out.kind, out.name),
-            Change::Write(_) => format!("Created {}", rel),
-        };
         let mut paths = vec![full.clone()];
         paths.extend(trust_full);
         match commit_many(root, &paths, &message(note, &fallback), note) {
@@ -1218,6 +1223,8 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
             Err(e) => out.git_error = Some(e),
         }
     }
+    // event: no activity line here; every save tells the host (#74), its caller writes the line
+    crate::events::emit(root, crate::events::saved(note.grader().1, &saved_files, &subject(note, &fallback), out.commit.clone(), &note.loaded.into_iter().chain([&after_ont]).collect::<Vec<_>>()));
     out.state = keep(after_ont, after, existed, &stamp, trust_was_there);
     out
 }
@@ -1935,8 +1942,6 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
         }
     }
     out.written = true;
-    // event: no activity line here; every save tells the host (#74), its caller writes the line
-    crate::events::emit(root, crate::events::saved(by, out.files.iter().cloned().chain(private_text.is_some().then(|| trust::PRIVATE_FILE.to_string())).collect()));
     if cfg.commit {
         let note = Note { via: by, summary: &summary, reason: &area_body, ..Default::default() };
         match commit_many(root, &fulls, &message(&note, &summary), &note) {
@@ -1944,6 +1949,9 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
             Err(e) => out.git_error = Some(e),
         }
     }
+    let graded: Vec<(String, Option<String>)> = out.files.iter().map(|f| (f.clone(), None)).chain(private_text.is_some().then(|| (trust::PRIVATE_FILE.to_string(), None))).collect();
+    // event: no activity line here; every save tells the host (#74), its caller writes the line
+    crate::events::emit(root, crate::events::saved(by, &graded, &summary, out.commit.clone(), &[&ont]));
     out
 }
 

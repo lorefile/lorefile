@@ -36,13 +36,17 @@ fn shop(tag: &str) -> PathBuf {
 }
 
 fn serve(dir: &Path, port: u16, extra: &[&str]) -> Child {
+    serve_err(dir, port, extra, Stdio::null())
+}
+
+fn serve_err(dir: &Path, port: u16, extra: &[&str], stderr: Stdio) -> Child {
     let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
         .args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples", "--token", LOGIN])
         .args(extra)
         .env("LOREFILE_AGENT_TOKEN", AGENT)
         .env_remove("LOREFILE_TOKEN")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .unwrap();
     let until = Instant::now() + Duration::from_secs(30);
@@ -63,8 +67,11 @@ fn call(port: u16, name: &str, args: Json) -> u16 {
     text.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
 }
 
-/// A receiver on this machine: each request's headers (lower-cased names) and body.
-fn receiver() -> (u16, mpsc::Receiver<(Vec<(String, String)>, Vec<u8>)>) {
+/// One request a receiver got: its headers (lower-cased names) and body.
+type Got = (Vec<(String, String)>, Vec<u8>);
+
+/// A receiver on this machine: each request's headers and body.
+fn receiver() -> (u16, mpsc::Receiver<Got>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let (tx, rx) = mpsc::channel();
@@ -108,26 +115,93 @@ fn a_receiver_gets_each_event_signed_and_a_dead_one_holds_up_nothing() {
     let event: Json = serde_json::from_slice(&body).unwrap();
     assert_eq!(event["kind"], "proposal_created");
     assert_eq!(event["space"], "shop");
-    // the signature verifies with the shared secret, and not with another
+    // as a receiver checks it: HMAC-SHA256 of `<timestamp>.<delivery>.<body>` with the shared
+    // secret, a timestamp within a few minutes, and a delivery id not seen before
     let sig = header("x-lorefile-signature").expect("signed");
+    let delivery = header("x-lorefile-delivery").expect("a delivery id");
+    let timestamp: u64 = header("x-lorefile-timestamp").expect("a timestamp").parse().unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert!(now.abs_diff(timestamp) < 300, "{} vs {}", timestamp, now);
+    assert!(delivery.ends_with("-1") && delivery.len() == 10, "{}", delivery);
     let hex = sig.strip_prefix("sha256=").unwrap();
-    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(SECRET.as_bytes()).unwrap();
-    mac.update(&body);
-    let want: String = mac.finalize().into_bytes().iter().map(|b| format!("{:02x}", b)).collect();
-    assert_eq!(hex, want);
-    let mut wrong = <Hmac<sha2::Sha256> as Mac>::new_from_slice(b"another secret").unwrap();
-    wrong.update(&body);
-    assert_ne!(hex, wrong.finalize().into_bytes().iter().map(|b| format!("{:02x}", b)).collect::<String>());
+    let mac_of = |key: &[u8], parts: &[&[u8]]| -> String {
+        let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).unwrap();
+        for p in parts {
+            mac.update(p);
+        }
+        mac.finalize().into_bytes().iter().map(|b| format!("{:02x}", b)).collect()
+    };
+    let signed = format!("{}.{}.", timestamp, delivery);
+    assert_eq!(hex, mac_of(SECRET.as_bytes(), &[signed.as_bytes(), &body]));
+    assert_ne!(hex, mac_of(b"another secret", &[signed.as_bytes(), &body]));
+    assert_ne!(hex, mac_of(SECRET.as_bytes(), &[&body]), "the body alone is not what is signed: a replay with another time fails");
 
     // a receiver nobody answers at: requests are answered as fast as ever
     let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let dir2 = shop("dead");
-    let _server2 = serve(&dir2, 7995, &["--events-webhook", &format!("http://127.0.0.1:{}/hook", dead)]);
+    let err_file = dir2.parent().unwrap().join("stderr.txt");
+    let mut server2 = serve_err(&dir2, 7995, &["--events-webhook", &format!("http://127.0.0.1:{}/hook", dead)], Stdio::from(std::fs::File::create(&err_file).unwrap()));
     let t = Instant::now();
     for i in 0..5 {
         assert_eq!(call(7995, "propose_patch", json!({ "op": "add_term", "term": format!("word{}", i), "means": "Order", "description": "A word." })), 200);
     }
     assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    // five failed POSTs say one line, not five (0.4.5 review, engineer 8)
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = server2.0.kill();
+    let _ = server2.0.wait();
+    let err = std::fs::read_to_string(&err_file).unwrap_or_default();
+    assert_eq!(err.matches("the webhook did not take").count(), 1, "{}", err);
+    assert!(err.contains("unsigned") || err.contains("http://127.0.0.1"), "{}", err);
+}
+
+#[test]
+fn the_address_can_come_from_a_file_and_private_words_stay_home() {
+    // 0.4.5 review, security 4 (an address with a secret in it stays off the command line) and 2
+    let top = std::env::temp_dir().join(format!("lorefile-webhook-private-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    let dir = top.join("consultant");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/private"), &dir);
+    let (port, got) = receiver();
+    let url_file = top.join("hook.url");
+    std::fs::write(&url_file, format!("http://127.0.0.1:{}/hook/PATHSECRET123\n", port)).unwrap();
+    let mut child = serve_err(&dir, 7996, &["--events-webhook-file", url_file.to_str().unwrap()], Stdio::null());
+    let ps = Command::new("ps").args(["-o", "command=", "-p", &child.0.id().to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    assert!(!ps.contains("PATHSECRET123"), "{}", ps);
+    let body = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "validate", "arguments": { "action": "bill_quietly", "inputs": { "engagement": "E-1" }, "include_private": true } } }).to_string();
+    let mut s = TcpStream::connect(("127.0.0.1", 7996)).unwrap();
+    let req = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7996\r\nConnection: close\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{}", AGENT, body.len(), body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut answer = String::new();
+    let _ = s.read_to_string(&mut answer);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{}", answer);
+    let (_, posted) = got.recv_timeout(Duration::from_secs(20)).expect("the receiver got a POST");
+    let posted = String::from_utf8_lossy(&posted).to_string();
+    assert!(posted.contains("\"kind\":\"check_") && posted.contains("\"action\":\"(private)\"") && !posted.contains("bill_quietly"), "{}", posted);
+    let _ = child.0.kill();
+    let _ = child.0.wait();
+    // a file others may change is refused: it says where the events go
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&url_file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["serve", "--dir", dir.to_str().unwrap(), "--port", "7996", "--no-examples", "--token", LOGIN, "--events-webhook-file", url_file.to_str().unwrap()]).env("LOREFILE_AGENT_TOKEN", AGENT).output().unwrap();
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("chmod 600"));
+    }
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for e in std::fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let to = dst.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
 }
 
 #[test]

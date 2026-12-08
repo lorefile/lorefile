@@ -66,7 +66,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
         if out.written {
             let _ = proposals::mark_accepted(&now.dir, &p.id, by, vec![], None, out.commit.clone(), vec![]);
             proposals::log(&now.dir, by, &format!("{} confirmed the check of {} {} against {} reported by {}", name, c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
-            crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), vec![crate::trust::FILE.to_string()], false));
+            crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &[(crate::trust::FILE.to_string(), String::new())], false, &now.ont));
         }
         let mut j = out.to_json();
         j["proposal_id"] = json!(p.id);
@@ -331,7 +331,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             None => String::new(),
         };
         proposals::log(&now.dir, by, &format!("{} accepted {}{}{}", name, review::object_words(p, &changes), fixes, with), &out.file);
-        crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), files.iter().map(|(f, _)| f.clone()).collect(), false));
+        crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &files, false, &now.ont));
         j["summary"] = json!(format!("Accepted: {}", review::object_words(p, &changes)));
         j["git"] = Json::Null;
         j["stats"] = Json::Null;
@@ -349,7 +349,7 @@ pub fn set_aside(now: &Loaded, p: &proposals::Proposal, by: &str, name: &str, wh
         Ok(p) => {
             let why = p.why.as_ref().map(|w| format!(": \"{}\"", w)).unwrap_or_default();
             proposals::log(&now.dir, by, &format!("{} set aside {}{}", name, review::object_words(&p, &changes), why), &p.file);
-            crate::events::emit(&now.dir, crate::events::dismissed(&p.id, by, false));
+            crate::events::emit(&now.dir, crate::events::dismissed(&p.id, by));
             answer(200, json!({ "ok": true, "proposal": p, "summary": "Set aside" }))
         }
         Err(e) => answer(409, json!({ "error": e, "state": p.status })),

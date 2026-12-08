@@ -110,8 +110,10 @@ lorefile serve --allow-edit                  flag
 lorefile serve --allow-host                  a value, repeatable
 lorefile serve --commit-edits                flag
 lorefile serve --events-log                  a value
+lorefile serve --events-private              flag
 lorefile serve --events-secret-file          a value
 lorefile serve --events-webhook              a value
+lorefile serve --events-webhook-file         a value
 lorefile serve --host                        a value
 lorefile serve --i-know                      flag
 lorefile serve --no-auth                     flag
