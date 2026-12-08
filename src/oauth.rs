@@ -896,6 +896,10 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     out
 }
 
+/// What the Allow page's boxes mean (#78, 0.4.5 review N1): every box ticked is every space, later
+/// ones too; one unticked is a fixed list. Said under the boxes.
+const SPACES_MEAN: &str = "<p>With every box ticked it reaches every space, ones made later too. With one unticked it reaches the ticked ones only, and a space made later doesn't join them. To change its spaces, disconnect it and connect again.</p>";
+
 /// What the Allow page says when every space box was unticked (#78).
 const NO_SPACE_TICKED: &str = "Tick at least one space for it to reach, or press Deny.";
 
@@ -1412,7 +1416,7 @@ impl Server {
             // ticked, as `/mcp` means today (#78)
             None if spaces.len() > 1 => {
                 let boxes: String = spaces.iter().enumerate().map(|(i, s)| format!("<label><input type=\"checkbox\" name=\"space_{i}\" value=\"{v}\" checked> {v}</label><input type=\"hidden\" name=\"shown_{i}\" value=\"{v}\">", i = i, v = html_escape(s))).collect();
-                format!("read these spaces on this server (untick the ones it should not reach):<div class=\"choices\">{}</div>", boxes)
+                format!("read these spaces on this server (untick the ones it should not reach):<div class=\"choices\">{}</div>{}", boxes, SPACES_MEAN)
             }
             // no name before sign-in: the boxes need the page's sign-in, as "Acts as" suggestions do
             None if !signed_in => "read every space on this server (sign in to Lorefile in this browser and reload this page to choose which spaces it reaches)".to_string(),

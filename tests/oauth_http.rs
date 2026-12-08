@@ -1581,6 +1581,8 @@ fn the_allow_page_ticks_two_of_five_spaces_and_the_connection_reaches_those_two(
     let boxes = space_boxes(&page.body);
     assert_eq!(boxes.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(), ["acme-blog", "acme-shop", "bolt-gym", "cedar-cafe", "dune-books"], "{}", page.body);
     assert_eq!(page.body.matches("\" checked> ").count(), 5, "{}", page.body);
+    // what the boxes mean, said on the page (0.4.5 review, N1)
+    assert!(page.body.contains("With every box ticked it reaches every space, ones made later too. With one unticked it reaches the ticked ones only, and a space made later doesn't join them. To change its spaces, disconnect it and connect again."), "{}", page.body);
     // none ticked: asked again, nothing given
     let shown: String = boxes.iter().enumerate().map(|(i, (_, s))| format!("&shown_{}={}", i, enc(s))).collect();
     let r = decide(port, OTTER, &id, &format!("decision=allow{}", shown));
