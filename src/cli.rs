@@ -245,8 +245,9 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         events_webhook_file: Option<PathBuf>,
         /// [experimental] A file holding the webhook's shared secret: each POST then carries
-        /// `X-Lorefile-Signature: sha256=<HMAC-SHA256 of the body>`. Never the secret itself on
-        /// the command line.
+        /// `X-Lorefile-Signature: sha256=<HMAC-SHA256 of "<timestamp>.<delivery>.<body>">`, the
+        /// two from its `X-Lorefile-Timestamp` and `X-Lorefile-Delivery` headers. Never the secret
+        /// itself on the command line.
         #[arg(long, value_name = "FILE")]
         events_secret_file: Option<PathBuf>,
     },

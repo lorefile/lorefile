@@ -244,13 +244,28 @@ impl Masker {
     }
 }
 
-/// Whether a YAML text marks a definition private (`private: true`), which no set read from the
-/// space before the change knows yet.
+/// Whether a YAML text marks a definition private, which no set read from the space before the
+/// change knows yet: a `private` key that is true, at any depth, however it is spelled (`"private":
+/// true`, `private:  true # note`, a flow map). Read as YAML, never matched as text (re-check of
+/// the 0.4.5 review, 1). A text that isn't YAML and says "private" anywhere counts as one: an event
+/// stays quiet when in doubt.
 fn marks_private(text: &str) -> bool {
-    text.lines().any(|l| {
-        let l = l.trim_start().trim_start_matches("- ");
-        l.strip_prefix("private:").is_some_and(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').eq_ignore_ascii_case("true"))
-    }) || text.contains("private: true")
+    fn walk(v: &serde_yaml::Value) -> bool {
+        match v {
+            serde_yaml::Value::Mapping(m) => m.iter().any(|(k, v)| {
+                let private = k.as_str().is_some_and(|k| k.trim().eq_ignore_ascii_case("private"));
+                let yes = v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
+                (private && yes) || walk(v)
+            }),
+            serde_yaml::Value::Sequence(s) => s.iter().any(walk),
+            serde_yaml::Value::Tagged(t) => walk(&t.value),
+            _ => false,
+        }
+    }
+    match serde_yaml::from_str::<serde_yaml::Value>(text) {
+        Ok(v) => walk(&v),
+        Err(_) => text.to_ascii_lowercase().contains("private"),
+    }
 }
 
 /// `ev` read by each masker given (the space before and after a save may differ).
@@ -489,7 +504,7 @@ pub fn log_path_refusal(served: &Path, log: &Path) -> Option<String> {
         return None;
     }
     if parts.iter().any(|p| p == ".lorefile") {
-        return Some(format!("--events-log {} is one of Lorefile's own files under .lorefile/, which a line of events would break: name it events.jsonl there (.lorefile/events.jsonl), or put it outside the folder", log.display()));
+        return Some(format!("--events-log {}: under .lorefile/ the events log is events.jsonl only (.lorefile/events.jsonl), so it never lands on one of Lorefile's own files there; or put it outside the folder", log.display()));
     }
     Some(format!("--events-log {} is inside the served folder {}, where it would sit beside the space's files (Share would push it): put it outside the folder, or name it .lorefile/events.jsonl", log.display(), served.display()))
 }
@@ -663,6 +678,45 @@ mod tests {
     }
 
     #[test]
+    fn a_new_private_definition_is_masked_however_its_yaml_spells_private() {
+        // re-check of the 0.4.5 review, 1: every spelling Lorefile reads as private
+        let spellings = [
+            ("types/shadow.yaml", "entity: Shadow\n\"private\": true\nproperties:\n  shadow_id: { type: string, key: true }\n"),
+            ("types/gloom.yaml", "entity: Gloom\nprivate:  true # keep it home\n"),
+            ("actions/skim_cash.yaml", "action: skim_cash\n'private': true\ninputs:\n  engagement: { type: Engagement }\n"),
+            ("types/murk.yaml", "{entity: Murk, description: Dark.,   private:   true, properties: {murk_id: {type: string, key: true}}}\n"),
+            ("types/dusk.yaml", "entity: Dusk\nprivate: True\n"),
+            ("types/fog.yaml", "entity: Fog\nproperties:\n  fee: { type: number, \"private\" : true }\n"),
+        ];
+        for (_, text) in &spellings {
+            assert!(marks_private(text), "{}", text);
+        }
+        for text in ["entity: Open\ndescription: We keep it private.\n", "entity: Open\nprivate: false\n", "entity: Open\n"] {
+            assert!(!marks_private(text), "{}", text);
+        }
+        assert!(marks_private("entity: [unclosed\nprivate stuff"), "a text that isn't YAML and says private counts");
+        let (dir, ont) = private_space("spellings");
+        let (hook, got) = catch();
+        scoped(Some(&hook), None, || {
+            for (file, text) in &spellings {
+                let p = crate::proposals::Proposal { id: "p-1".into(), via: "agent via MCP (token \"nightly\", made 5 Dec)".into(), summary: format!("changed {}", file), files: vec![crate::proposals::ProposedFile { file: file.to_string(), content: text.to_string(), before: String::new(), summary: String::new() }], ..Default::default() };
+                emit(&dir, created(&p, "", &ont));
+                emit(&dir, accepted("p-1", "Sam via page", None, &[(file.to_string(), text.to_string())], false, &ont));
+            }
+        });
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), spellings.len() * 2);
+        for e in got.iter() {
+            let line = serde_json::to_string(e).unwrap();
+            for (file, _) in &spellings {
+                assert!(!line.contains(file), "{} in {}", file, line);
+            }
+            assert!(line.contains("\"files\":[\"(private)\"]"), "{}", line);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_panic_drops_what_was_collected_and_the_next_scope_is_clean() {
         let (hook, got) = catch();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -768,7 +822,7 @@ mod tests {
         assert!(log_path_refusal(&shop, &shop).is_some());
         // Lorefile's own files under .lorefile/ (0.4.5 review, security 6)
         for own in ["tokens.json", "auth.toml", "oauth.json", "activity.jsonl", "events.json"] {
-            assert!(log_path_refusal(&shop, &shop.join(".lorefile").join(own)).unwrap().contains("Lorefile's own files"), "{}", own);
+            assert!(log_path_refusal(&shop, &shop.join(".lorefile").join(own)).unwrap().contains("events.jsonl only"), "{}", own);
         }
         // a link planted where the log goes, even one that leads outside the folder
         #[cfg(unix)]
