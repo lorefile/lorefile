@@ -262,7 +262,7 @@ MCP tools
                                      `identify` hook), which the agent
                                      can't change. A verified one also
                                      says issuer and verified_at
-                                     (0.4.4); the word `host` waits
+                                     (0.4.5); the word `host` waits
                                      for 0.5.
                        suggestions[] input, replace_with, label
                        unverified[]
@@ -322,7 +322,8 @@ Within stable tools
 CLI          query, tables, instances, neighbors, path, trust, examples,
              preview, token, the flag `mcp --as`, and the flag `--tools`
              on `mcp`, `serve` and `token add`, and what the sets `core`
-             and `stable` hold; the global flag `--examples` (0.4.4)
+             and `stable` hold; the global flag `--examples` (0.4.4);
+             `token add --space` (0.4.5)
 CLI flags    export --markdown, import --from-markdown, and the notes they
              write and read (front matter, file names, what import
              understands)
@@ -343,9 +344,10 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              line of them in `stability/api.txt` ends `[experimental]`);
              `ToolSet`, `ServeOptions::tools`, `McpOptions::tools` and
              `McpOptions::acts_as`; `Tokens`, `TokenSpec`, `TokenLevel` and
-             `TokenRow`; `Waiting::caller`; `Verified`, `Inputs::verified`,
-             `Decider::verified`, `ServeOptions::identify`, `HostRequest`
-             and `HostCaller` (0.4.4)
+             `TokenRow`; `Waiting::caller` (0.4.4); `Verified`,
+             `Inputs::verified`, `Decider::verified`,
+             `ServeOptions::identify`, `HostRequest`, `HostCaller`,
+             `TokenSpec::spaces` and `TokenRow::spaces` (0.4.5)
 
 ## Internal
 

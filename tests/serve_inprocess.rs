@@ -849,3 +849,52 @@ fn what_a_host_caller_proposes_reads_host_and_its_name() {
     assert!(r.json()["error"].as_str().unwrap().starts_with("the app's sign-in answered with tools Lorefile can't take: tools: no tool is called `nope`."), "{}", r.body);
     server.stop().unwrap();
 }
+
+// ---------------- a token reaches only the spaces it names (#78) ----------------
+
+/// Two client spaces of Sam's (made up), at `<a folder of its own>`: acme-blog and acme-shop.
+fn two_spaces() -> Copy {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let top = std::env::temp_dir().join(format!("lorefile-inprocess-two-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&top);
+    for (id, entity) in [("acme-blog", "Post"), ("acme-shop", "Order")] {
+        let d = top.join(id);
+        fs::create_dir_all(d.join("types")).unwrap();
+        fs::write(d.join("ontology.yaml"), format!("name: {}\nformat: 5\n", id)).unwrap();
+        let key = entity.to_lowercase();
+        fs::write(d.join("types/thing.yaml"), format!("entity: {}\ndescription: One {} of this client.\nproperties:\n  {}_id: {{ type: string, key: true, description: The id. }}\n", entity, key, key)).unwrap();
+    }
+    Copy(top.clone(), top)
+}
+
+#[test]
+fn token_spec_spaces_makes_a_token_of_one_space_through_the_library() {
+    let spaces = two_spaces();
+    let t = Tokens::open(&spaces.0).unwrap();
+    let nightly = t.add("nightly", &TokenSpec::propose().spaces(["acme-shop"])).unwrap();
+    assert_eq!(t.list().unwrap()[0].spaces.as_deref(), Some(&["acme-shop".to_string()][..]));
+    assert!(refused(t.add("typo", &TokenSpec::read().spaces(["acme-shpo"]))).starts_with("no space named 'acme-shpo'. Spaces here: acme-blog, acme-shop"));
+    // no list: every space, as before
+    t.add("every", &TokenSpec::read().spaces([])).unwrap();
+    assert_eq!(t.list().unwrap()[1].spaces, None);
+    let server = Server::start(&spaces.0, &options()).unwrap();
+    let addr = server.addr();
+    let list = |bearer: &str, path: &str| {
+        let auth = format!("Bearer {}", bearer);
+        http(addr, "POST", path, &[("Authorization", &auth), ("Content-Type", "application/json")], &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string())
+    };
+    assert_eq!(list(&nightly, "/s/acme-shop/mcp").status, 200);
+    let r = list(&nightly, "/s/acme-blog/mcp");
+    assert_eq!((r.status, r.json()), (404, json!({ "error": "no space named 'acme-blog'" })));
+    // a host's caller can carry a list too
+    server.stop().unwrap();
+    use lorefile::{HostCaller, Verified};
+    let opts = options().identify(|_| Some(HostCaller::new(Verified::new("reporting-agent", "acme-sign-in").ok()?, TokenLevel::Read).spaces(["acme-blog"])));
+    let server = Server::start(&spaces.0, &opts).unwrap();
+    let addr = server.addr();
+    let r = http(addr, "POST", "/s/acme-shop/mcp", &[("Content-Type", "application/json")], &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string());
+    assert_eq!((r.status, r.json()), (404, json!({ "error": "no space named 'acme-shop'" })));
+    let r = http(addr, "POST", "/s/acme-blog/mcp", &[("Content-Type", "application/json")], &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string());
+    assert_eq!(r.status, 200, "{}", r.body);
+    server.stop().unwrap();
+}

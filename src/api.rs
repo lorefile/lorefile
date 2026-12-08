@@ -1355,7 +1355,7 @@ pub struct Caller {
     pub known_by: String,
     /// Whether this caller may call the action (`may_be_called_by`).
     pub allowed: bool,
-    /// Who verified the caller, for one your app verified (0.4.4: [`Inputs::verified`], a server's
+    /// Who verified the caller, for one your app verified (0.4.5: [`Inputs::verified`], a server's
     /// [`ServeOptions::identify`]): its [`Verified::issuer`]. `None` otherwise, and then not
     /// serialized.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2494,6 +2494,7 @@ pub struct HostCaller {
     level: TokenLevel,
     private: bool,
     tools: Option<ToolSet>,
+    spaces: Option<Vec<String>>,
 }
 
 #[cfg(feature = "serve")]
@@ -2503,7 +2504,7 @@ impl HostCaller {
     /// clean suggestion on a server started with [`ServeOptions::allow_edit`]. Without private
     /// definitions, offered the server's tools.
     pub fn new(who: Verified, level: TokenLevel) -> HostCaller {
-        HostCaller { who, level, private: false, tools: None }
+        HostCaller { who, level, private: false, tools: None, spaces: None }
     }
 
     /// \[experimental\] Whether it may pass `include_private: true` (default no), as a named
@@ -2521,13 +2522,21 @@ impl HostCaller {
         self
     }
 
+    /// \[experimental\] The spaces it reaches (#78), by id as the server names them, as a named
+    /// token's `--space`: every other space is 404 to it, as one that isn't there. Without it,
+    /// every space.
+    pub fn spaces<'a>(mut self, ids: impl IntoIterator<Item = &'a str>) -> HostCaller {
+        self.spaces = Some(ids.into_iter().map(str::to_string).collect());
+        self
+    }
+
     /// The server's own grant for it, or why it can't be taken.
     fn grant(self) -> Result<crate::serve::HostGrant, String> {
         let tools = match &self.tools {
             Some(t) => Some(t.internal().map_err(|e| format!("the app's sign-in answered with tools Lorefile can't take: {}", e))?),
             None => None,
         };
-        Ok(crate::serve::HostGrant { name: self.who.name, issuer: self.who.issuer, at: self.who.at, level: token_level(self.level), private: self.private, tools })
+        Ok(crate::serve::HostGrant { name: self.who.name, issuer: self.who.issuer, at: self.who.at, level: token_level(self.level), private: self.private, tools, spaces: self.spaces })
     }
 }
 
@@ -2563,6 +2572,7 @@ pub struct TokenSpec {
     private: bool,
     acts_as: Option<String>,
     tools: Option<ToolSet>,
+    spaces: Vec<String>,
 }
 
 #[cfg(feature = "serve")]
@@ -2570,7 +2580,7 @@ impl TokenSpec {
     /// \[experimental\] A token that reads and checks (`--level read`), acting as no caller, without
     /// private definitions, offered the server's tools.
     pub fn read() -> TokenSpec {
-        TokenSpec { level: TokenLevel::Read, private: false, acts_as: None, tools: None }
+        TokenSpec { level: TokenLevel::Read, private: false, acts_as: None, tools: None, spaces: Vec::new() }
     }
 
     /// \[experimental\] A token whose suggestions wait for a person (`--level propose`).
@@ -2604,6 +2614,15 @@ impl TokenSpec {
         self.tools = Some(set);
         self
     }
+
+    /// \[experimental\] The spaces it reaches (`--space`, #78), by id: `["acme-shop"]`. Every other
+    /// space is 404 to it, as one that isn't there, and `spaces` and the `space` argument name these
+    /// only. Without it (or with none), every space. [`Tokens::add`] refuses an id the folder
+    /// doesn't hold, with the sentence `lorefile token add --space` says.
+    pub fn spaces<'a>(mut self, ids: impl IntoIterator<Item = &'a str>) -> TokenSpec {
+        self.spaces = ids.into_iter().map(str::to_string).collect();
+        self
+    }
 }
 
 /// \[experimental\] One named token as [`Tokens::list`] gives it (#56): never the token, never its
@@ -2623,6 +2642,9 @@ pub struct TokenRow {
     /// Its own tools, if it was made with a set; `None` when it takes the server's, and also for
     /// a set this Lorefile no longer reads (that token is turned off until it is made again).
     pub tools: Option<ToolSet>,
+    /// The spaces it reaches (#78), by id; `None`: every space. A space the folder no longer
+    /// holds stays in the list; the token keeps the others.
+    pub spaces: Option<Vec<String>>,
     /// When it was made, RFC 3339.
     pub created: String,
     /// When a server last took it, RFC 3339; `None` if never.
@@ -2686,12 +2708,13 @@ impl Tokens {
     ///
     /// [`Error::Refused`], with `lorefile token add`'s sentence, for a name that isn't 1 to 40 of
     /// `a-z`, `0-9`, `-`, `_` and `.` starting with a letter or a digit, a name in use, a 101st
-    /// token, an `acts_as` name `--as` refuses, or a [`ToolSet::Only`] naming no tool or one that
-    /// isn't; [`Error::Io`] when `tokens.json` can't be locked, read or saved.
+    /// token, an `acts_as` name `--as` refuses, a [`ToolSet::Only`] naming no tool or one that
+    /// isn't, or a [`TokenSpec::spaces`] id the folder doesn't hold; [`Error::Io`] when
+    /// `tokens.json` can't be locked, read or saved.
     pub fn add(&self, name: &str, spec: &TokenSpec) -> Result<String, Error> {
         let acts_as = spec.acts_as.as_deref().map(bound_caller).transpose()?;
         let tools = spec.tools.as_ref().map(|t| t.internal()).transpose()?;
-        crate::tokens::add(&self.root, name, token_level(spec.level), spec.private, acts_as.as_deref(), tools.as_ref()).map_err(token_error)
+        crate::tokens::add_in(&self.root, name, token_level(spec.level), spec.private, acts_as.as_deref(), tools.as_ref(), &spec.spaces).map_err(token_error)
     }
 
     /// \[experimental\] Every token, in the order they were made. Reads only.
@@ -2713,6 +2736,7 @@ impl Tokens {
                 private: r.private,
                 acts_as: r.acts_as,
                 tools: r.tools.and_then(|t| crate::mcp::ToolSet::parse(&t).ok()).map(ToolSet::from_internal),
+                spaces: r.spaces,
                 created: r.created,
                 last_used: r.last_used,
             })
@@ -2997,6 +3021,7 @@ impl McpSession {
             connection: self.connection.clone(),
             unnamed: None,
             verified: None,
+            spaces: None,
             may_private: self.options.allow_private,
             // the library loads no built-in example
             show_examples: false,

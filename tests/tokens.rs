@@ -694,3 +694,117 @@ fn a_change_only_under_private_tells_no_caller_without_private() {
     let got = m.summary_in(&open, &o_sid);
     assert!(got.len() == 2 && got[1].starts_with(NOTE_START), "{:?}", got);
 }
+
+// ---------------------------------------------------------------------------
+// A token reaches only the spaces it names (#78). Sam runs one server with five client spaces.
+// ---------------------------------------------------------------------------
+
+/// Sam's folder: five client spaces, each with one entity (made up).
+fn five_spaces(dir: &Path) {
+    for (id, entity) in [("acme-blog", "Post"), ("acme-shop", "Order"), ("bolt-gym", "Member"), ("cedar-cafe", "Booking"), ("dune-books", "Book")] {
+        let d = dir.join(id);
+        fs::create_dir_all(d.join("types")).unwrap();
+        fs::write(d.join("ontology.yaml"), format!("name: {}\nformat: 5\n", id)).unwrap();
+        let key = entity.to_lowercase();
+        fs::write(d.join("types/thing.yaml"), format!("entity: {}\ndescription: One {} of this client.\nproperties:\n  {}_id: {{ type: string, key: true, description: The id. }}\n", entity, key, key)).unwrap();
+    }
+}
+
+fn term_for(term: &str, means: &str, space: Option<&str>) -> Json {
+    let mut j = json!({ "op": "add_term", "term": term, "means": means, "description": "What the client says.", "reason": "The client says it." });
+    if let Some(s) = space {
+        j["space"] = json!(s);
+    }
+    j
+}
+
+/// `tools/list` on `path`: each tool's name and its `space` argument's enum, if it has one.
+fn space_enums(port: u16, path: &str, bearer: &str) -> Vec<(String, Option<Vec<String>>)> {
+    let r = rpc_at(port, path, bearer, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["result"]["tools"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().to_string(), t["inputSchema"]["properties"]["space"]["enum"].as_array().map(|e| e.iter().map(|v| v.as_str().unwrap().to_string()).collect()))).collect()
+}
+
+#[test]
+fn a_token_with_one_space_sees_that_space_and_404_on_the_other_four() {
+    let s = Scratch::new("spaces-one");
+    five_spaces(&s.0);
+    let nightly = token_add(&s.0, "nightly", &["--level", "propose", "--space", "acme-shop"]);
+    let _srv = serve(&s.0, 7826, &[]);
+    // as a server of one space: no `spaces` tool, no `space` argument
+    let tools = space_enums(7826, "/mcp", &nightly);
+    assert!(!tools.iter().any(|(n, _)| n == "spaces") && tools.iter().all(|(_, e)| e.is_none()), "{:?}", tools);
+    let (err, text) = tool(7826, &nightly, "describe", json!({ "name": "Order" }));
+    assert!(!err, "{:?}", text);
+    // the other four, by address or by name: the sentence a guest gets for a space that isn't there
+    for other in ["acme-blog", "bolt-gym", "cedar-cafe", "dune-books", "nowhere"] {
+        let r = rpc_at(7826, &format!("/s/{}/mcp", other), &nightly, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        assert_eq!((r.status, r.json()), (404, json!({ "error": format!("no space named '{}'", other) })), "{}", other);
+        let (err, text) = tool(7826, &nightly, "summary", json!({ "space": other }));
+        assert!(err && text[0] == format!("no space named '{}'", other), "{}: {:?}", other, text);
+    }
+    assert_eq!(rpc_at(7826, "/s/acme-shop/mcp", &nightly, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).status, 200);
+    // it suggests in its space, and nothing reaches another
+    let (err, text) = tool(7826, &nightly, "propose_patch", term_for("basket", "Order", None));
+    assert!(!err, "{:?}", text);
+    let (err, text) = tool(7826, &nightly, "propose_patch", term_for("article", "Post", Some("acme-blog")));
+    assert!(err && text[0] == "no space named 'acme-blog'", "{:?}", text);
+    assert_eq!((proposals_of(&s.0.join("acme-shop")).len(), proposals_of(&s.0.join("acme-blog")).len()), (1, 0));
+    // the agent token stays the owner of every space (decision 1)
+    let owner = space_enums(7826, "/mcp", AGENT);
+    assert_eq!(owner.iter().find(|(n, _)| n == "summary").unwrap().1.as_ref().unwrap(), &["acme-blog", "acme-shop", "bolt-gym", "cedar-cafe", "dune-books"]);
+}
+
+#[test]
+fn a_token_with_two_spaces_lists_two_and_the_file_says_version_2() {
+    let s = Scratch::new("spaces-two");
+    five_spaces(&s.0);
+    // no list: every space, and the file stays version 1
+    let plain = token_add(&s.0, "plain", &["--level", "read"]);
+    let file = || serde_json::from_str::<Json>(&fs::read_to_string(s.0.join(".lorefile/tokens.json")).unwrap()).unwrap();
+    assert_eq!(file()["version"], 1);
+    // a list: the file is written as version 2, which an older Lorefile refuses whole (decision 5)
+    let reports = token_add(&s.0, "reports", &["--level", "read", "--space", "acme-shop", "--space", "acme-blog"]);
+    let f = file();
+    assert_eq!(f["version"], 2);
+    let row = |name: &str, f: &Json| f["tokens"].as_array().unwrap().iter().find(|t| t["name"] == name).cloned().unwrap();
+    assert_eq!((row("reports", &f)["spaces"].clone(), row("plain", &f).get("spaces").cloned()), (json!(["acme-shop", "acme-blog"]), None));
+    // a space the folder doesn't hold is refused with the registry's sentence; nothing is made
+    let out = bin().args(["token", "add", "typo", "--space", "acme-shpo", "--dir"]).arg(&s.0).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no space named 'acme-shpo'. Spaces here: acme-blog, acme-shop, bolt-gym, cedar-cafe, dune-books"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(row_missing(&file(), "typo"));
+    let _srv = serve(&s.0, 7827, &[]);
+    // `spaces` and every `space` enum hold its two, in the server's order
+    let tools = space_enums(7827, "/mcp", &reports);
+    assert!(tools.iter().any(|(n, _)| n == "spaces"), "{:?}", tools);
+    assert!(tools.iter().filter(|(n, _)| n != "spaces").all(|(_, e)| e.as_deref() == Some(&["acme-blog".to_string(), "acme-shop".to_string()][..])), "{:?}", tools);
+    let (err, text) = tool(7827, &reports, "spaces", json!({}));
+    assert!(!err, "{:?}", text);
+    let ids: Vec<String> = serde_json::from_str::<Json>(&text[0]).unwrap()["spaces"].as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids, ["acme-blog", "acme-shop"]);
+    assert_eq!(rpc_at(7827, "/s/bolt-gym/mcp", &reports, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).status, 404);
+    // with two, a call names one; the plain token still reaches all five
+    let (err, text) = tool(7827, &reports, "summary", json!({}));
+    assert!(err && text[0].starts_with("say which space you mean (space: \"acme-blog\"). Spaces here: acme-blog, acme-shop"), "{:?}", text);
+    assert_eq!(space_enums(7827, "/mcp", &plain).iter().find(|(n, _)| n == "summary").unwrap().1.as_ref().unwrap().len(), 5);
+    // the page's list says each token's spaces
+    let cookie = page_cookie(7827);
+    let r = http(7827, "GET", "/api/tokens", &[("Cookie", &cookie)], "");
+    let j = r.json();
+    assert_eq!(j["tokens"].as_array().unwrap().iter().find(|t| t["name"] == "reports").unwrap()["spaces"], json!(["acme-shop", "acme-blog"]), "{}", r.body);
+    // a space removed later: the token keeps the others, and the list marks it (decision 3)
+    fs::remove_dir_all(s.0.join("acme-blog")).unwrap();
+    let (err, text) = tool(7827, &reports, "summary", json!({ "space": "acme-shop" }));
+    assert!(!err, "{:?}", text);
+    let out = bin().args(["token", "list", "--json", "--dir"]).arg(&s.0).output().unwrap();
+    let listed: Json = serde_json::from_slice(&out.stdout).unwrap();
+    let r = listed["tokens"].as_array().unwrap().iter().find(|t| t["name"] == "reports").cloned().unwrap();
+    assert_eq!((r["spaces"].clone(), r["gone"].clone()), (json!(["acme-shop", "acme-blog"]), json!(["acme-blog"])), "{}", listed);
+    let out = bin().args(["token", "list", "--dir"]).arg(&s.0).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("acme-shop, acme-blog (gone)"), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+fn row_missing(file: &Json, name: &str) -> bool {
+    !file["tokens"].as_array().unwrap().iter().any(|t| t["name"] == name)
+}

@@ -2418,6 +2418,8 @@ pub struct HostGrant {
     pub level: tokens::Level,
     pub private: bool,
     pub tools: Option<crate::mcp::ToolSet>,
+    /// The spaces it reaches (#78), by id; `None`: every space.
+    pub spaces: Option<Vec<String>>,
 }
 
 impl HostGrant {
@@ -2433,6 +2435,18 @@ impl HostGrant {
 /// agent token, the named tokens and OAuth; `Err` refuses it with the host's words (a tool set
 /// that doesn't read).
 pub type Identify = Arc<dyn Fn(&HostAsk) -> Option<Result<HostGrant, String>> + Send + Sync>;
+
+/// The spaces a caller may reach (#78): a named token's `--space` list, an OAuth connection's
+/// ticked spaces, a host caller's; `None` for every space (the agent token, and a token,
+/// connection or host caller with no list). Every other space is one that isn't there, to it.
+fn reach_of(who: &Caller) -> Option<Vec<String>> {
+    match who {
+        Caller::Owner => None,
+        Caller::Token(g) => g.spaces.clone(),
+        Caller::Connection(g) => g.spaces.clone(),
+        Caller::Host(g) => g.spaces.clone(),
+    }
+}
 
 /// What a read-only host caller is told when it calls a propose tool (#73).
 const HOST_READ_ONLY: &str = "this caller may only read: the app that signed it in made it so";
@@ -2716,7 +2730,9 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let from_here = get("Origin").is_some_and(|o| o.trim().eq_ignore_ascii_case(origin));
             let approver = (ctx.token.is_some() && page_signed_in(&req, ctx) && bearer(&req).is_none() && from_here).then_some("signed-in browser");
             let peer = peer_of(req.remote_addr().map(|a| a.ip()), get("X-Forwarded-For"));
-            let r = oauth::Req { method: method.as_str(), path: &full_path, query: &params, header: &get, body: &body, origin, approver, peer: &peer };
+            // the person's own spaces, for the Allow page's boxes (#78)
+            let spaces: Vec<String> = lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect();
+            let r = oauth::Req { method: method.as_str(), path: &full_path, query: &params, header: &get, body: &body, origin, approver, peer: &peer, spaces: &spaces };
             let reply = o.handle(&r);
             let _ = req.respond(reply_response(reply));
             return;
@@ -3793,6 +3809,14 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
             }
         }
     };
+    // a space the caller's list doesn't name is one that isn't there, to it (#78): the guest's
+    // sentence, so nothing about the other spaces is told
+    let reach = reach_of(who);
+    if let (Some(id), Some(list)) = (&only, &reach) {
+        if !list.contains(id) {
+            return json_response(404, &json!({ "error": format!("no space named '{}'", space.unwrap_or(id.as_str())) }));
+        }
+    }
     // the session this request belongs to (#61): `initialize` starts one, so an id it carries is
     // not looked at; any other request's id must be a session of this caller's, else it is unknown
     // here (404: the client starts again). No id, no session: nothing to compare with, so no note.
@@ -3854,7 +3878,7 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Host(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "the app that signed this caller in gave it"),
         _ => (ctx.tools.clone(), "this server was started with"),
     };
-    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, verified, may_private, show_examples: ctx.examples, embedded: false, changed: pending, seen };
+    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, verified, may_private, show_examples: ctx.examples, embedded: false, changed: pending, seen, spaces: reach };
     let reply = hub.handle_body(&msg);
     // kept once the answer is built, never before: a note a failed call carries is still said once
     let (client, seen, changed) = (hub.client.take(), hub.seen.take(), hub.changed);
@@ -3997,6 +4021,15 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
         let _ = req.respond(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
         return;
     }
+    // a space the caller's list doesn't name: the guest's 404, before anything else is looked at (#78)
+    let reach = reach_of(who);
+    if let (Some(id), Some(list)) = (space, &reach) {
+        let found = lock(reg).resolve(Some(id)).ok();
+        if !found.is_some_and(|f| list.contains(&f)) {
+            let _ = req.respond(json_response(404, &json!({ "error": format!("no space named '{}'", id) })));
+            return;
+        }
+    }
     let holder = Holder::of(who);
     let Some(sid) = header_value(&req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
         let _ = req.respond(json_response(400, &json!({ "error": "open the stream with the Mcp-Session-Id that initialize gave" })));
@@ -4023,6 +4056,10 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
     let private = may_private(who);
     // what the session last read is what it knows; a space it has not read starts as it is kept now
     let mut last = kept_prints(reg, space, private);
+    // a caller with a list hears of its own spaces only (#78)
+    if let Some(list) = &reach {
+        last.retain(|id, _| list.contains(id));
+    }
     for (id, fp) in last.iter_mut() {
         if let Some(s) = seen.get(id) {
             *fp = Some(*s);
