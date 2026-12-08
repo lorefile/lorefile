@@ -1,7 +1,7 @@
 //! One door to a space's history (#54): every git question and every git write the code asks goes
 //! through the [`History`] trait, never to a git program or a git library directly.
 //!
-//! `Shell` is the git program on the machine, as every release before 0.4.4 ran it: the same
+//! `Shell` is the git program on the machine, as every release before 0.4.6 ran it: the same
 //! commands, flags and environment, the 5 s limit and the 30 s back-off on a question, the guard
 //! Push and Pull run under. `current()` names the backend this process uses.
 //!

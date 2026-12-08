@@ -1354,9 +1354,9 @@ fn n4_the_guard_fetches_main_and_the_tags_in_a_shallow_clone_and_makes_it_whole(
 fn n8_version_says_the_file_format() {
     let out = ok(bin().arg("--version").output().unwrap(), "--version");
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    // then how this build keeps history (#54) and the previews this copy has, when it has any (format
-    // freeze spec, 1d): from 0.4.4, `lorefile X (file format 5; history: built-in; previews: extend@1,
-    // review-by@1, origin-policy@1)`
+    // then how this build keeps history (#54, from 0.4.6) and the previews this copy has, when it has
+    // any (format freeze spec, 1d; from 0.4.4): `lorefile 0.4.6 (file format 5; history: built-in;
+    // previews: extend@1, review-by@1, origin-policy@1)`
     let re = regex::Regex::new(r"^lorefile \d+\.\d+\.\d+ \(file format 5; history: (built-in|git program)(; previews: [a-z0-9@, _-]+)?\)$").unwrap();
     assert!(re.is_match(&line), "{}", line);
     assert!(line.contains("previews: extend@1"), "{}", line);
