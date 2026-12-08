@@ -3028,6 +3028,13 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
             }
         }
     }
+    // a review date past (preview `review-by@1`, #77): a note for each definition the check read
+    // that is past it; the verdict, the summary and the results stay as they are (rule 2)
+    {
+        let entities: Vec<String> = inputs.iter().flat_map(|i| std::iter::once(i.type_name.clone()).chain(i.checked_as.iter().cloned())).collect();
+        let rules: Vec<String> = results.iter().map(|r| r.id.clone()).collect();
+        notes.extend(crate::review_dates::check_notes(ont, &action.name, &entities, &rules));
+    }
     Ok(CheckReport {
         action: action.name.clone(),
         verdict: verdict.to_string(),

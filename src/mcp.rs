@@ -59,13 +59,18 @@ const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file
 
 /// The tool list a client sees. With several spaces every tool takes a `space`
 /// argument naming the ontology it is about, and a `spaces` tool lists them.
-pub fn tool_definitions_for(reg: &Registry, only: Option<&str>) -> Json {
+/// `reach`: the spaces a caller with a list reaches (#78): the `space` enum and the `spaces` tool name
+/// those only, and one space offered is as a server of one. `None`: every space.
+pub fn tool_definitions_in(reg: &Registry, only: Option<&str>, reach: Option<&[String]>) -> Json {
     let mut tools = tool_definitions();
-    if only.is_some() || reg.spaces.len() <= 1 {
+    let ids: Vec<String> = match reach {
+        None => reg.spaces.keys().cloned().collect(),
+        Some(list) => reg.spaces.keys().filter(|k| list.contains(k)).cloned().collect(),
+    };
+    if only.is_some() || ids.len() <= 1 {
         return tools;
     }
-    let ids: Vec<String> = reg.spaces.keys().cloned().collect();
-    let mine: Vec<&str> = reg.user_spaces().iter().map(|s| s.id.as_str()).collect();
+    let mine: Vec<&str> = reg.user_spaces().iter().map(|s| s.id.as_str()).filter(|id| ids.iter().any(|i| i == id)).collect();
     let hint = if mine.len() == 1 {
         format!("Which space (ontology) this is about. Defaults to {} when left out. Shipped examples start with @.", mine[0])
     } else {
@@ -517,7 +522,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "propose_patch",
-            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention; for kind website: url, account (the name the site shows when signed in, never a login), and pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts)} · add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\")}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, an ERP table name), kept, shown and exported; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url, ref (that place's id), link}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists. promote {kind entity|term|metric|action|guardrail|function, name, to, decision}: one of this space's definitions (or one decided fact, by id) moved up into the space `to` it builds on, queued there for a person; never in `ops`.",
+            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention; for kind website: url, account (the name the site shows when signed in, never a login), and pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts)} · add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\")}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, an ERP table name), kept, shown and exported; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). · set_review_by {kind area|entity|guardrail|action|metric|function|word, name, decision (a decision's `id`), field or link (part of an entity), review_by (a date, 2026-06-30; empty takes it out)}: when a person should look at it again (preview review-by; experimental); it always waits for a person, since a review date says a person looked again. **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url, ref (that place's id), link}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists. promote {kind entity|term|metric|action|guardrail|function, name, to, decision}: one of this space's definitions (or one decided fact, by id) moved up into the space `to` it builds on, queued there for a person; never in `ops`.",
             "inputSchema": { "type": "object", "properties": {
                 "op": { "type": "string", "enum": crate::patch::OPS.as_slice() },
                 "decided": { "description": "Who decided this, when and where: {by, at, source: {kind, ref, link}, statement, status} or a list; goes on what the op makes or changes", "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
@@ -571,6 +576,9 @@ pub struct Server<'a> {
     /// Set for a connection a person approved without a caller name (#42): its `caller` is never
     /// taken, and a check of a limited action fails with these words.
     pub unnamed: Option<String>,
+    /// Set when the host verified `connection` (#73: `lorefile::Inputs::verified`, a server's
+    /// `identify` hook): a check says who verified it and when.
+    pub verified: Option<crate::approvals::HostVerified>,
     /// The page's Agents screen for this space, when the server knows its address (HTTP only).
     pub link: Option<String>,
     /// The space the caller named, so every "Next:" call names it too.
@@ -645,7 +653,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false, embedded: false, hint: "" }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false, embedded: false, hint: "" }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -672,7 +680,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole, embedded: self.embedded, hint: "" }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole, embedded: self.embedded, hint: "" }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
@@ -728,6 +736,12 @@ impl<'a> Server<'a> {
     /// A connection a person approved without a caller name: the words its checks end with (#42).
     pub fn with_unnamed(mut self, unnamed: Option<String>) -> Self {
         self.unnamed = unnamed;
+        self
+    }
+
+    /// The host verified the connection's caller (#73): who and when, said in a check's answer.
+    pub fn with_verified(mut self, verified: Option<crate::approvals::HostVerified>) -> Self {
+        self.verified = verified;
         self
     }
 
@@ -791,7 +805,15 @@ impl<'a> Server<'a> {
 
     /// What happened to a proposed change, in a sentence: written, queued (and why), or refused.
     pub fn outcome_note(out: &Outcome, edit: EditConfig, queued: Option<&Proposal>) -> String {
-        if let (Some(p), Some(held)) = (queued, &out.held) {
+        // a change the space's policy denies can't be accepted: say what will work (0.4.4 review, S3)
+        let denied = queued.and_then(|p| p.policy.as_ref()).is_some_and(|n| !n.denied.is_empty());
+        if let (Some(p), true) = (queued, denied) {
+            let why = out.held.clone().unwrap_or_else(|| {
+                let said: Vec<&str> = p.policy.as_ref().map(|n| n.denied.iter().map(|d| d.split(". A person can").next().unwrap_or(d)).collect()).unwrap_or_default();
+                format!("the space's policy says so ({})", said.join("; "))
+            });
+            format!("{}: queued as {}. Nothing was written, and Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page", why.trim_end_matches('.'), p.id)
+        } else if let (Some(p), Some(held)) = (queued, &out.held) {
             format!("{}: queued as {}. Nothing was written; a person can accept it in the web page (Agents › To review), and on Accept its grade becomes accepted", held, p.id)
         } else if let Some(p) = queued {
             if out.ok && p.branch.is_some() {
@@ -834,7 +856,14 @@ impl<'a> Server<'a> {
                 Some((k, n)) => (k.to_string(), n.to_string()),
                 None => edit::describe_content(file, content),
             };
-            if kind.is_empty() || kind == "file" { String::new() } else { format!("changed the {} {}", kind, name) }
+            if kind.is_empty() || kind == "file" {
+                String::new()
+            } else if kind == "manifest" && crate::policy::changed_in_manifest(ont, content) {
+                // its line in the list says what one Accept of it changes most (re-check of lane D, 3)
+                "changed the space's policy".to_string()
+            } else {
+                format!("changed the {} {}", kind, name)
+            }
         } else {
             String::new()
         };
@@ -843,7 +872,9 @@ impl<'a> Server<'a> {
         // an agent never overwrites what a person accepted or checked, and never switches a guardrail
         // off or on for an action (`skips:`): queued instead, even with edits on
         let files = [(file.to_string(), content.to_string())];
-        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &files).into_iter().chain(edit::skips_changed_from(root, ont, &files)).chain(edit::person_only_from(root, ont, &files)).collect() } else { vec![] };
+        // the space's policy (preview origin-policy, #76): what it guards waits for a person, always
+        let judged = crate::policy::judge_files(root, ont, &files);
+        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &files).into_iter().chain(edit::skips_changed_from(root, ont, &files)).chain(edit::person_only_from(root, ont, &files)).chain(crate::policy::held_words(&judged)).collect() } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
         let mut out = edit::apply(root, cfg, before, file, Change::Write(content.to_string()), &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
         if !held.is_empty() && out.refused.is_none() {
@@ -851,6 +882,7 @@ impl<'a> Server<'a> {
         }
         let why = if reason.is_empty() { String::new() } else { format!(": {}", reason) };
         if out.written {
+            // event: space_changed, from the save (edit::apply)
             proposals::log(root, via, &format!("{}{}", if summary.is_empty() { format!("changed {}", file) } else { summary.to_string() }, why), file);
             return (out, None);
         }
@@ -873,10 +905,15 @@ impl<'a> Server<'a> {
                 if replay.is_some() {
                     p.replay = replay;
                 }
-                if changed {
+                if let Some(n) = crate::policy::note(&judged) {
+                    p.policy = Some(n);
+                    let _ = proposals::save(root, &p);
+                } else if changed {
                     let _ = proposals::save(root, &p);
                 }
-                proposals::log(root, via, &format!("proposed {} (waiting for review){}", if summary.is_empty() { format!("a change to {}", file) } else { summary.to_string() }, why), file);
+                let said = format!("proposed {} (waiting for review){}", if summary.is_empty() { format!("a change to {}", file) } else { summary.to_string() }, why);
+                proposals::log(root, via, &said, file);
+                crate::events::emit(root, crate::events::created(&p, if summary.is_empty() { said.as_str() } else { summary }, ont));
                 (out, Some(p))
             }
             Err(_) => (out, None),
@@ -900,7 +937,9 @@ impl<'a> Server<'a> {
         };
         let label = if plan.kinds.len() == 1 { Some((plan.kinds[0].0.as_str(), plan.kinds[0].1.as_str())) } else { None };
         let line = edit::agent_line(via, &summary);
-        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &plan.files).into_iter().chain(edit::skips_changed_from(root, ont, &plan.files)).chain(edit::person_only_from(root, ont, &plan.files)).collect() } else { vec![] };
+        // the space's policy (preview origin-policy, #76): what it guards waits for a person, always
+        let judged = crate::policy::judge_files(root, ont, &plan.files);
+        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &plan.files).into_iter().chain(edit::skips_changed_from(root, ont, &plan.files)).chain(edit::person_only_from(root, ont, &plan.files)).chain(crate::policy::held_words(&judged)).collect() } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
         let mut out = edit::apply_many(root, cfg, before, &plan.files, &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
         if !held.is_empty() && out.refused.is_none() {
@@ -908,6 +947,7 @@ impl<'a> Server<'a> {
         }
         let why = if reason.is_empty() { String::new() } else { format!(": {}", reason) };
         if out.written {
+            // event: space_changed, from the save (edit::apply_files)
             proposals::log(root, via, &format!("{}{}", summary, why), &out.file);
             return (out, None);
         }
@@ -938,10 +978,14 @@ impl<'a> Server<'a> {
                 if replay.is_some() {
                     p.replay = replay;
                 }
-                if changed {
+                if let Some(n) = crate::policy::note(&judged) {
+                    p.policy = Some(n);
+                    let _ = proposals::save(root, &p);
+                } else if changed {
                     let _ = proposals::save(root, &p);
                 }
                 proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &out.file);
+                crate::events::emit(root, crate::events::created(&p, &summary, ont));
                 (out, Some(p))
             }
             Err(_) => (out, None),
@@ -967,6 +1011,13 @@ impl<'a> Server<'a> {
         if let Err(e) = crate::bundle::check_size(&files) {
             return Self::text(e, true);
         }
+        // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
+        for (path, content) in &files {
+            let was = crate::edit::safe_rel_path(path).ok().and_then(|rel| std::fs::read_to_string(ont.root.join(rel)).ok()).unwrap_or_default();
+            if let Some(why) = crate::decisions::agent_file_problem(&was, content) {
+                return Self::text(format!("{}: {} (nothing was queued)", path, why), true);
+            }
+        }
         let before = validate::validate(ont);
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
         let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
@@ -987,7 +1038,9 @@ impl<'a> Server<'a> {
         };
         match proposals::store_check(&ont.root, &claim, &reason, via) {
             Ok(p) => {
-                proposals::log(&ont.root, via, &format!("reported a check of {} {} against {} (waiting for a person)", claim.kind, claim.name, claim.against), crate::trust::FILE);
+                let said = format!("reported a check of {} {} against {} (waiting for a person)", claim.kind, claim.name, claim.against);
+                proposals::log(&ont.root, via, &said, crate::trust::FILE);
+                crate::events::emit(&ont.root, crate::events::created(&p, &said, ont));
                 Self::text(Self::pretty(&json!({
                     "ok": true, "written": false, "queued": p.id, "kind": claim.kind, "name": claim.name, "against": claim.against,
                     "note": format!("queued as {}: nothing is graded yet. A person confirms the check in the web page (Agents › To review); only then is {} marked checked, in their name.", p.id, claim.name),
@@ -1528,6 +1581,15 @@ impl<'a> Server<'a> {
             Some(p) if !sees && !refusal => Self::scrubbed(name, args, out, p.scrub),
             _ => out,
         };
+        // who verified the caller and when (#73) are the host's words, never a name from the space:
+        // said back as the host gave them, whatever the last guard read in them
+        if let (Some(v), true) = (&self.verified, matches!(name, "validate" | "check")) {
+            if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).filter(|j| j["caller"]["verified_by"].is_string()) {
+                j["caller"]["verified_by"] = json!(v.verified_by);
+                j["caller"]["verified_at"] = json!(v.at);
+                out["content"][0]["text"] = json!(Self::pretty(&j));
+            }
+        }
         if asked && !self.may_private {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
                 c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_REFUSED } else { PRIVATE_REFUSED } }));
@@ -1537,6 +1599,13 @@ impl<'a> Server<'a> {
         if self.private_held && matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file" | "learn_run") && queued() {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
                 c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_HELD } else { PRIVATE_HELD } }));
+            }
+        }
+        // a host's event for the check (#74): read from the answer this caller gets, after the
+        // private scrub above, so it carries no more than the caller was shown
+        if matches!(name, "validate" | "check") && out["isError"].as_bool() != Some(true) && crate::events::listening() {
+            if let Some(ev) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).and_then(|j| crate::events::check(&j, &self.via, self.ont)) {
+                crate::events::emit(&self.ont.root, ev); // event: no activity line (a check writes none)
             }
         }
         if self.whole {
@@ -2028,7 +2097,7 @@ impl<'a> Server<'a> {
                 };
                 // who is asking (format 5, M1; #42): the argument, taken as said; a name a person bound to
                 // the connection wins, and a connection a person gave no name is never taken at its word
-                let who = crate::approvals::Asker { said: Self::arg_str(args, &["caller"]), connection: self.connection.clone(), unnamed: self.unnamed.clone() };
+                let who = crate::approvals::Asker { said: Self::arg_str(args, &["caller"]), connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone() };
                 match rules::check_action_full(ont, &self.data, &action, &inputs, &kinds, &metrics, &who) {
                     Ok(rep) => Self::text(Self::pretty(&json!(rep)), false),
                     Err(e) => Self::text(e.to_string(), true),
@@ -2180,6 +2249,7 @@ impl<'a> Server<'a> {
                 let mut reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
                 // decisions are kept through every rewrite: what the new text left out is put back
                 let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| std::fs::read_to_string(ont.root.join(rel)).ok());
+                let was = old.clone().unwrap_or_default();
                 let content = match old.map(|o| crate::decisions::keep(&o, &content, &file)) {
                     Some((kept, n)) if n > 0 => {
                         reason = format!("{} (Lorefile kept {} decision list{} the new text left out)", reason.trim(), n, if n == 1 { "" } else { "s" });
@@ -2187,6 +2257,10 @@ impl<'a> Server<'a> {
                     }
                     _ => content,
                 };
+                // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
+                if let Some(why) = crate::decisions::agent_file_problem(&was, &content) {
+                    return Self::text(format!("{} (nothing was written)", why), true);
+                }
                 let before = validate::validate(ont);
                 let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
                 self.branch_for(queued.as_mut());
@@ -2201,6 +2275,28 @@ impl<'a> Server<'a> {
             "propose_patch" if Self::arg_str(args, &["op"]).as_deref() == Some("record_check") => Self::record_check(ont, args, &self.via),
             "propose_patch" => {
                 let reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
+                // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
+                let asked: Vec<Json> = match args.get("ops").and_then(|o| o.as_array()) {
+                    Some(o) => o.clone(),
+                    None => vec![args.clone()],
+                };
+                if let Some(why) = crate::decisions::agent_problem(&asked) {
+                    return Self::text(self.refusal(&why), true);
+                }
+                // where each decided fact came from (preview origin-policy, #76): filled from the
+                // proposer, never from the proposal's text
+                let filled: Json;
+                let args = if crate::policy::is_on(ont) {
+                    let mut a = args.clone();
+                    match a.get_mut("ops").and_then(|o| o.as_array_mut()) {
+                        Some(ops) => crate::policy::fill_agent_origins(ont, ops),
+                        None => crate::policy::fill_agent_origins(ont, std::slice::from_mut(&mut a)),
+                    }
+                    filled = a;
+                    &filled
+                } else {
+                    args
+                };
                 // what only a person may change (an approver, a website's address, account, pages or notes)
                 // waits for a person on every route: `propose` holds it by what the files change (0.3.6 review, M2)
                 let edit = self.edit;
@@ -2718,6 +2814,14 @@ pub struct Hub<'r> {
     /// Set for a connection a person approved without a caller name (#42): the words its checks
     /// end with, and its `caller` argument is never taken.
     pub unnamed: Option<String>,
+    /// Set when the host verified `connection` (#73, a server's `identify` hook): its checks say
+    /// who verified it and when.
+    pub verified: Option<crate::approvals::HostVerified>,
+    /// The spaces this caller reaches (#78): a named token's `--space`, an OAuth connection's ticked
+    /// spaces, a host caller's list. Every other space is one that isn't there, to it: left out of
+    /// `spaces`, the `space` enum and the connect text, and refused by name in the guest's words.
+    /// `None`: every space.
+    pub spaces: Option<Vec<String>>,
     /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio and the agent
     /// token may; an OAuth connection once a person switched it on in Settings › Connections.
     pub may_private: bool,
@@ -2740,6 +2844,10 @@ pub struct Hub<'r> {
     /// a session. `Some` also says the transport sends `notifications/resources/list_changed`.
     pub seen: Option<HashMap<String, crate::spaces::Fingerprint>>,
 }
+
+/// What a caller with a list of spaces (#78) is told when none of them is on the server now: at
+/// `initialize`, and for every call.
+const REACHES_NOTHING: &str = "This connection reaches no space this server holds now: the spaces it was made for are gone. A person makes it again for the spaces it should reach.";
 
 /// What the first tool answer after an outside change says, over stdio and in an HTTP session, as
 /// a second `content` item (the answer itself is unchanged). It names no file: a file's name can
@@ -2838,7 +2946,8 @@ impl Hub<'_> {
         let found = {
             let mut r = self.reg();
             let root = r.root.clone();
-            let target = r.resolve(Some(to)).ok().and_then(|id| r.info(&id).cloned());
+            // a space the caller's list doesn't name is one that isn't there (#78)
+            let target = r.resolve(Some(to)).ok().filter(|id| self.may_reach(id)).and_then(|id| r.info(&id).cloned());
             r.get(space).map(|l| (l, target, root)).map_err(|e| format!("{:#}", e))
         };
         let (loaded, target, root) = match found {
@@ -2874,10 +2983,40 @@ impl Hub<'_> {
     }
 
     fn pick(&self, want: Option<&str>) -> Result<String, String> {
-        match &self.only {
-            Some(o) => Ok(o.clone()),
-            None => self.reg().resolve(want),
+        if let Some(o) = &self.only {
+            return Ok(o.clone());
         }
+        let r = self.reg();
+        if self.spaces.is_none() {
+            return r.resolve(want);
+        }
+        // a caller with a list (#78): another space is one that isn't there, and no error names one
+        let ids = self.reach(&r);
+        match want.map(str::trim).filter(|w| !w.is_empty()) {
+            Some(w) => match r.resolve(Some(w)) {
+                Ok(id) if ids.contains(&id) => Ok(id),
+                _ => Err(format!("no space named '{}'", w)),
+            },
+            None => match ids.as_slice() {
+                [one] => Ok(one.clone()),
+                [] => Err(REACHES_NOTHING.into()),
+                more => Err(format!("say which space you mean (space: \"{}\"). Spaces here: {}", more[0], more.join(", "))),
+            },
+        }
+    }
+
+    /// The spaces this caller reaches, in the server's order (#78): every space, or those of its list
+    /// the server holds now.
+    fn reach(&self, r: &Registry) -> Vec<String> {
+        match &self.spaces {
+            None => r.spaces.keys().cloned().collect(),
+            Some(list) => r.spaces.keys().filter(|k| list.contains(k)).cloned().collect(),
+        }
+    }
+
+    /// Whether this caller reaches the space `id` (#78).
+    fn may_reach(&self, id: &str) -> bool {
+        self.spaces.as_ref().is_none_or(|list| list.iter().any(|s| s == id))
     }
 
     /// `spaces`: every space, or only the one this server serves (`--space`, `/s/<id>/mcp`).
@@ -2887,6 +3026,7 @@ impl Hub<'_> {
         if let Some(o) = &self.only {
             list.retain(|s| s["id"].as_str() == Some(o.as_str()));
         }
+        list.retain(|s| self.may_reach(s["id"].as_str().unwrap_or("")));
         if self.guest {
             for s in list.iter_mut() {
                 if let Some(m) = s.as_object_mut() {
@@ -2898,6 +3038,11 @@ impl Hub<'_> {
         let mut j = if self.guest { json!({ "spaces": list }) } else { json!({ "root": r.root.display().to_string(), "spaces": list }) };
         match &self.only {
             Some(o) => j["implied"] = json!(o),
+            None if self.spaces.is_some() => {
+                if let Some(d) = self.reach(&r).into_iter().next() {
+                    j["implied"] = json!(d);
+                }
+            }
             None => {
                 if let Some(d) = r.default_id() {
                     j["implied"] = json!(d);
@@ -2912,7 +3057,7 @@ impl Hub<'_> {
     fn tools_for(&self, r: &Registry) -> Json {
         let mut tools = match &self.tools {
             // exactly what 0.4.1 sends
-            ToolSet::All => tool_definitions_for(r, self.only.as_deref()),
+            ToolSet::All => tool_definitions_in(r, self.only.as_deref(), self.spaces.as_deref()),
             ToolSet::Core => {
                 let mut t = core_tool_definitions();
                 // one space offered, the person's own: `space` is left out, as for one space
@@ -2925,7 +3070,7 @@ impl Hub<'_> {
                 t
             }
             ToolSet::Stable => {
-                let mut t = tool_definitions_for(r, self.only.as_deref());
+                let mut t = tool_definitions_in(r, self.only.as_deref(), self.spaces.as_deref());
                 if let Some(a) = t.as_array_mut() {
                     a.retain(|x| self.tools.has(x["name"].as_str().unwrap_or("")));
                 }
@@ -2933,7 +3078,7 @@ impl Hub<'_> {
             }
             // in the order the list gives them
             ToolSet::Only(names) => {
-                let all = tool_definitions_for(r, self.only.as_deref());
+                let all = tool_definitions_in(r, self.only.as_deref(), self.spaces.as_deref());
                 let all = all.as_array().cloned().unwrap_or_default();
                 Json::Array(names.iter().filter_map(|n| all.iter().find(|t| t["name"] == n.as_str()).cloned()).collect())
             }
@@ -2955,11 +3100,8 @@ impl Hub<'_> {
     /// The spaces a `core` caller is offered in `space`: the person's own (`user_spaces`, the ones
     /// the connect text counts), or every space with `--examples` or none of their own.
     fn core_spaces(&self, r: &Registry) -> Vec<String> {
-        if self.hides_examples(r) {
-            r.user_spaces().iter().map(|s| s.id.clone()).collect()
-        } else {
-            r.spaces.keys().cloned().collect()
-        }
+        let ids: Vec<String> = if self.hides_examples(r) { r.user_spaces().iter().map(|s| s.id.clone()).collect() } else { r.spaces.keys().cloned().collect() };
+        ids.into_iter().filter(|id| self.may_reach(id)).collect()
     }
 
     /// The names of the tools this caller is offered, as `tools/list` gives them.
@@ -2973,13 +3115,17 @@ impl Hub<'_> {
 
     fn instructions(&self) -> String {
         let r = self.reg();
-        let mine = r.user_spaces();
-        let shipped = r.spaces.len() - mine.len();
+        // a caller with a list (#78) is told of its own spaces only
+        let mine: Vec<&crate::spaces::Space> = r.user_spaces().into_iter().filter(|s| self.may_reach(&s.id)).collect();
+        let shipped = r.spaces.values().filter(|s| s.builtin && self.may_reach(&s.id)).count();
         // `core` without `--examples` says nothing of the examples, and has no `spaces` tool (#57)
         let hide = self.hides_examples(&r);
         let core = self.tools == ToolSet::Core;
-        let scope = match (&self.only, mine.len()) {
+        let listed_one = (self.spaces.is_some() && mine.len() == 1 && shipped == 0).then(|| mine[0].id.clone());
+        let scope = match (self.only.as_ref().or(listed_one.as_ref()), mine.len()) {
             (Some(o), _) => format!("This Lorefile server holds one ontology space, '{}'.", o),
+            // a caller with a list whose spaces are all gone (0.4.5 review, engineer 5)
+            (None, 0) if self.spaces.is_some() && shipped == 0 => REACHES_NOTHING.to_string(),
             (None, 0) => format!("This Lorefile server holds no space of the user's own yet, only {} shipped examples (ids start with @). Name one with `space`, e.g. \"@supply-chain\".", shipped),
             (None, 1) if hide => format!("This Lorefile server holds the ontology space '{}'. Tools default to it.", mine[0].id),
             (None, 1) => format!("This Lorefile server holds the ontology space '{}'{}. Tools default to it; pass `space` to look at a shipped example (ids start with @).", mine[0].id, if shipped > 0 { format!(" plus {} shipped examples", shipped) } else { String::new() }),
@@ -3022,8 +3168,8 @@ impl Hub<'_> {
         let rest = uri.strip_prefix("ontology://")?;
         let (first, tail) = rest.split_once('/').unwrap_or((rest, ""));
         if self.reg().spaces.contains_key(first) {
-            // a server for one space reads that space only
-            if self.only.as_deref().map(|o| o != first).unwrap_or(false) {
+            // a server for one space reads that space only, and a caller with a list its own (#78)
+            if self.only.as_deref().map(|o| o != first).unwrap_or(false) || !self.may_reach(first) {
                 return None;
             }
             return Some((first.to_string(), format!("ontology://{}", tail)));
@@ -3055,10 +3201,10 @@ impl Hub<'_> {
         };
         let link = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), id));
         #[allow(clippy::too_many_arguments)] // the server's settings, one call per kind of request
-        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>), link: Option<String>, asked: Option<String>, may: (bool, bool)) -> Server<'l> {
-            let (connection, unnamed) = who;
+        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>, Option<crate::approvals::HostVerified>), link: Option<String>, asked: Option<String>, may: (bool, bool)) -> Server<'l> {
+            let (connection, unnamed, verified) = who;
             let (may_private, embedded) = may;
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
+            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_verified(verified).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
         }
         if write {
             let before = slot.kept();
@@ -3075,7 +3221,7 @@ impl Hub<'_> {
                 return Err(sentence);
             }
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
+                let srv = build(&w, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded));
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -3104,7 +3250,7 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
+        let srv = build(&l, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded));
         Ok(f(&srv))
     }
 
@@ -3201,8 +3347,8 @@ impl Hub<'_> {
                         let mut r = note(self, r);
                         // a miss in the implied space: say where we looked and where else to look
                         let reg = self.reg();
-                        if want.is_none() && reg.spaces.len() > 1 && r["isError"].as_bool().unwrap_or(false) {
-                            let others: Vec<&str> = reg.spaces.keys().filter(|k| **k != space).map(|k| k.as_str()).collect();
+                        let others: Vec<&str> = reg.spaces.keys().filter(|k| **k != space && self.may_reach(k)).map(|k| k.as_str()).collect();
+                        if want.is_none() && !others.is_empty() && r["isError"].as_bool().unwrap_or(false) {
                             if let Some(t) = r["content"][0]["text"].as_str() {
                                 let hint = format!("{}\n(looked in the space `{}`, the default here; other spaces: {}. Pass `space` to look elsewhere.)", t, space, others.join(", "));
                                 r["content"][0]["text"] = json!(hint);
@@ -3229,6 +3375,8 @@ impl Hub<'_> {
                 } else if ids.is_empty() {
                     ids = self.reg().spaces.keys().cloned().collect();
                 }
+                // a caller with a list reads its own spaces only (#78)
+                ids.retain(|id| self.may_reach(id));
                 let prefix = ids.len() > 1;
                 let mut all = Vec::new();
                 for sid in ids {
@@ -3305,7 +3453,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, show_examples: examples, embedded: false, changed: Some(false), seen: None };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, changed: Some(false), seen: None, spaces: None };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -3340,6 +3488,8 @@ pub(crate) fn serve_lines(hub: &mut Hub<'_>, reader: impl BufRead, mut out: impl
                 writeln!(out, "{}", resp)?;
                 out.flush()?;
             }
+            // a host's events for this message, once its reply is out (`McpSession::run`, #74)
+            crate::events::flush();
         }
     }
     Ok(())
@@ -3488,7 +3638,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples: false, embedded: false, changed: None, seen: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, changed: None, seen: None, spaces: None };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -3509,7 +3659,8 @@ mod tests {
     fn via_for_adds_the_bound_caller_and_split_via_reads_it_back() {
         let token = "agent via MCP (token \"nightly\", made 5 Dec)";
         let oauth = "agent via MCP (connection \"ChatGPT\", approved 27 Nov)";
-        for label in [super::VIA, "agent via MCP (Claude Code)", token, oauth, super::LIBRARY_VIA, "agent via library (shop-assistant)"] {
+        let host = "agent via MCP (host \"acme-sign-in\")";
+        for label in [super::VIA, "agent via MCP (Claude Code)", token, oauth, host, super::LIBRARY_VIA, "agent via library (shop-assistant)"] {
             assert_eq!(super::via_for(label, None), label);
             assert_eq!(super::via_for(label, Some("  ")), label);
             assert_eq!(super::split_via(label), (label, None), "{}", label);
@@ -3541,7 +3692,7 @@ mod tests {
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
         let shipped = reg.lock().unwrap().spaces.len() - 1;
         assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
-        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples, embedded: false, changed: None, seen: None };
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, changed: None, seen: None, spaces: None };
         let ask = |h: &mut super::Hub<'_>| {
             let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
             let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();

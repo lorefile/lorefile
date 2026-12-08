@@ -372,6 +372,32 @@ fn a_word_only_edit_keeps_a_checked_action_checked_as_for_a_guardrail() {
 }
 
 #[test]
+fn a_review_date_keeps_every_grade_and_its_fingerprint() {
+    // #77: `review_by` is left out of what was graded, so a person setting one resets nothing
+    let mut files = shop();
+    files[0] = ("ontology.yaml", "name: shop\nformat: 5\npreview: [review-by]\nareas:\n  - name: Orders\n    description: What the shop sells.\n    entities: [Order, Customer]\n");
+    let sp = Space::new("review-by", &files);
+    for name in ["refund_order", "ORD-001", "money_taken"] {
+        ok(&sp.0, &["trust", "accept", name, "--by", "Sam"]);
+    }
+    for name in ["refund_order", "ORD-001"] {
+        ok(&sp.0, &["trust", "check", name, "--against", "shop", "--note", "Ran it on o1.", "--by", "Priya"]);
+    }
+    let before = trust_lines(&sp.0);
+    let srv = serve(&sp.0, 8464);
+    // by hand on the page, and through the op
+    page_edit(8464, &sp, "actions/refund.yaml", "does: send_refund\n", "does: send_refund\nreview_by: 2027-06-30\n", "Lee");
+    for (kind, name) in [("guardrail", "ORD-001"), ("metric", "money_taken"), ("entity", "Order")] {
+        let (status, r) = http(8464, "POST", "/api/patch", Some(&json!({ "op": "set_review_by", "kind": kind, "name": name, "review_by": "2027-01-31", "by": "Lee" })));
+        assert!(status == 200 && r["written"] == true, "{} {}: {}: {}", kind, name, status, r);
+    }
+    drop(srv);
+    assert!(sp.read("constraints/rules.yaml").contains("review_by"), "{}", sp.read("constraints/rules.yaml"));
+    assert_eq!(trust_lines(&sp.0), before, "every grade and fingerprint the same");
+    assert!(coded(&diags(&sp.0), "W113").is_empty());
+}
+
+#[test]
 fn an_action_an_agent_proposes_reads_proposed_and_an_agent_never_overwrites_an_accepted_one() {
     let sp = Space::new("agent", &shop());
     ok(&sp.0, &["trust", "accept", "refund_order", "--by", "Sam"]);

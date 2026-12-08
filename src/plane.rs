@@ -442,10 +442,11 @@ fn activity_agent(via: &str) -> Option<(String, String)> {
     if !v.starts_with("agent") || v.contains("connection \"") {
         return None;
     }
-    // a named token (#43): `agent via MCP (token "nightly", made 5 Dec)` is "nightly (token)"
-    let token = v.strip_prefix(&format!("{} (token \"", crate::mcp::VIA)).and_then(|r| r.split('"').next()).filter(|n| !n.trim().is_empty());
-    let name = match token {
-        Some(n) => format!("{} (token)", n.trim()),
+    // a named token (#43): `agent via MCP (token "nightly", made 5 Dec)` is "nightly (token)"; a
+    // host's sign-in (#73): `agent via MCP (host "acme-sign-in")` is "acme-sign-in (host)"
+    let named = |form: &str| v.strip_prefix(&format!("{} ({} \"", crate::mcp::VIA, form)).and_then(|r| r.split('"').next()).filter(|n| !n.trim().is_empty()).map(|n| format!("{} ({})", n.trim(), form));
+    let name = match named("token").or_else(|| named("host")) {
+        Some(n) => n,
         None if v.contains("via API") => "the page's tool runner".to_string(),
         None => "an agent (MCP)".to_string(),
     };
@@ -1648,6 +1649,9 @@ mod tests {
         assert_eq!(super::activity_agent("agent via MCP (token \"nightly\", made 5 Dec) as Restock bot"), super::activity_agent("agent via MCP (token \"nightly\", made 5 Dec)"));
         assert_eq!(super::activity_agent("agent via MCP (Claude Code) as Assistant"), super::activity_agent("agent via MCP (Claude Code)"));
         assert_eq!(super::activity_agent("agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"), None);
+        // a host's sign-in (#73): one card per sign-in, whoever it verified
+        assert_eq!(super::activity_agent("agent via MCP (host \"acme-sign-in\") as support-agent").map(|(_, n)| n).as_deref(), Some("acme-sign-in (host)"));
+        assert_eq!(super::activity_agent("agent via MCP (host \"acme-sign-in\") as sam"), super::activity_agent("agent via MCP (host \"acme-sign-in\")"));
     }
 
     #[test]

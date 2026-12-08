@@ -224,6 +224,32 @@ enum Cmd {
         /// --tools gets that set instead, wider or narrower.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
+        /// [experimental] Append one JSON line per event to this file (#74): proposals queued,
+        /// accepted and set aside, checks, saves and changes made outside, named tokens in use.
+        /// Outside the served folder, or under its .lorefile/. The activity log is kept as before.
+        #[arg(long, value_name = "FILE")]
+        events_log: Option<PathBuf>,
+        /// [experimental] Events carry private definitions' names and words (a summary as written,
+        /// each file named, a private action by name), in the log and the webhook alike. Off by
+        /// default: an event reads the space as a caller who may not see private definitions.
+        #[arg(long)]
+        events_private: bool,
+        /// [experimental] POST each event as JSON to this URL, from a thread of its own, with no
+        /// retries (a build with the `webhook` Cargo feature only; Lorefile calls nothing on the
+        /// network otherwise). At most 1,000 wait; past that the oldest are dropped and counted.
+        /// It shows in `ps`: an address that holds a secret goes in --events-webhook-file.
+        #[arg(long, value_name = "URL", conflicts_with = "events_webhook_file")]
+        events_webhook: Option<String>,
+        /// [experimental] A file holding the webhook's address, read once at start: for an
+        /// address with a secret in it (a Slack-style hook), so it is not on the command line.
+        #[arg(long, value_name = "FILE")]
+        events_webhook_file: Option<PathBuf>,
+        /// [experimental] A file holding the webhook's shared secret: each POST then carries
+        /// `X-Lorefile-Signature: sha256=<HMAC-SHA256 of "<timestamp>.<delivery>.<body>">`, the
+        /// two from its `X-Lorefile-Timestamp` and `X-Lorefile-Delivery` headers. Never the secret
+        /// itself on the command line.
+        #[arg(long, value_name = "FILE")]
+        events_secret_file: Option<PathBuf>,
     },
     /// Who stands behind each definition: list the grades, accept, or record a check.
     Trust {
@@ -445,6 +471,11 @@ enum TokenCmd {
         /// the server's --tools, wider or narrower; without it the token gets the server's set.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
+        /// [experimental] A space this token reaches, by id (repeatable): another space is 404 to
+        /// it, as one that isn't there. Without it the token reaches every space. Give it after
+        /// `token add`: the global `-s`/`--space` before it is refused here.
+        #[arg(long, value_name = "SPACE")]
+        space: Vec<String>,
     },
     /// Revoke a token: a server running on this folder refuses it from its next request.
     Revoke { name: String },
@@ -989,6 +1020,11 @@ pub fn main() -> Result<()> {
     }
     // named agent tokens (#43): the folder's own file, before any space is loaded or example written
     if let Cmd::Token { op } = &cli.cmd {
+        // the global `-s` names the space other commands work on; it never limits a token (0.4.5
+        // review, engineer 4): clap hands it to `token add --space`, so it is refused here
+        if matches!(op, Some(TokenCmd::Add { .. })) && global_space_before_add(&std::env::args().collect::<Vec<_>>()) {
+            bail!("{}", GLOBAL_SPACE_ON_TOKEN_ADD);
+        }
         let dir = resolve_dir(cli.dir.clone());
         if !dir.exists() {
             bail!("folder not found: {}", dir.display());
@@ -1049,7 +1085,8 @@ pub fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, .. } => {
+        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
+            let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
@@ -1060,7 +1097,7 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples);
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events);
         }
         _ => {}
     }
@@ -2176,18 +2213,55 @@ fn token_day(at: Option<&str>, today_too: bool) -> String {
     local.format("%-d %b").to_string()
 }
 
+/// What `lorefile -s <space> token add …` is told: the global flag says which space other commands
+/// work on, and a token's spaces are its own flag, after `token add`.
+const GLOBAL_SPACE_ON_TOKEN_ADD: &str = "-s/--space before `token add` names the space other commands work on, and does not limit a token. Use --space after it for the spaces a token reaches: lorefile token add <name> --space <id>";
+
+/// Whether a `-s`/`--space` comes before `add` in `lorefile … token … add …`: the global flag,
+/// which clap would hand to `token add --space`. The flags before `add` that take a value are the
+/// global `-d`/`--dir`, `-s`/`--space` and `--data-dir`.
+fn global_space_before_add(args: &[String]) -> bool {
+    let mut words = 0;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            return false;
+        }
+        if a == "-s" || a == "--space" || a.starts_with("--space=") || (a.starts_with("-s") && !a.starts_with("--")) {
+            return true;
+        }
+        if matches!(a, "-d" | "--dir" | "--data-dir") {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            // `token`, then `add`
+            words += 1;
+            if words == 2 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// `lorefile token add | list | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     match op {
-        TokenCmd::Add { name, level, acts_as, private, tools } => {
-            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref()).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        TokenCmd::Add { name, level, acts_as, private, tools, space } => {
+            let token = tokens::add_in(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref(), space).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            // the spaces as the file keeps them: each resolved to the folder's id
+            let spaces = tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| &t.name == name)).and_then(|t| t.spaces);
             if json_out {
-                print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as, "tools": tools.as_ref().map(|t| t.flag()) }));
+                print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as, "tools": tools.as_ref().map(|t| t.flag()), "spaces": spaces }));
                 return Ok(());
             }
             let who = acts_as.as_ref().map(|a| format!("acts as {}", a)).unwrap_or_else(|| "acts as no caller".into());
             let set = tools.as_ref().map(|t| format!(" · tools: {}", t.words())).unwrap_or_default();
-            println!("Made the token {}: {} · {} · private definitions {}{}", name, level.words(), who, if *private { "on" } else { "off" }, set);
+            let reach = spaces.map(|s| format!(" · spaces: {}", s.join(", "))).unwrap_or_default();
+            println!("Made the token {}: {} · {} · private definitions {}{}{}", name, level.words(), who, if *private { "on" } else { "off" }, set, reach);
             println!();
             println!("  {}", token);
             println!();
@@ -2205,19 +2279,22 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 println!("No named tokens. Make one: lorefile token add <name> --level read");
                 return Ok(());
             }
-            let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Tools".into(), "Made".into(), "Last used".into()]];
+            let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Tools".into(), "Spaces".into(), "Made".into(), "Last used".into()]];
             for t in &list {
+                // a space of its list the folder no longer holds is marked; the token keeps the others (#78)
+                let spaces = t.spaces.as_ref().map(|s| s.iter().map(|x| if t.gone.contains(x) { format!("{} (gone)", x) } else { x.clone() }).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| "all".into());
                 rows.push([
                     t.name.clone(),
                     t.level.words().to_string(),
                     if t.private { "on" } else { "off" }.to_string(),
                     t.acts_as.clone().unwrap_or_else(|| "-".into()),
                     t.tools.clone().unwrap_or_else(|| "-".into()),
+                    spaces,
                     token_day(Some(&t.created), false),
                     token_day(t.last_used.as_deref(), true),
                 ]);
             }
-            let widths: Vec<usize> = (0..7).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+            let widths: Vec<usize> = (0..8).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
             for r in &rows {
                 let line: Vec<String> = r.iter().enumerate().map(|(i, c)| format!("{:<w$}", c, w = widths[i])).collect();
                 println!("{}", line.join("  ").trim_end());
@@ -2239,6 +2316,61 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
 /// launch that binds no caller leaves the flag out.
 fn caller_arg(text: &str) -> Result<String, String> {
     approvals::acts_as_flag(text)?.ok_or_else(|| "--as needs a name, like support-agent".to_string())
+}
+
+/// `--events-log` and `--events-webhook` (#74): the host's events as one callback, with the
+/// start-up line's words. The webhook needs the `webhook` Cargo feature: without it the flag is
+/// refused, so this program calls nothing on the network by itself.
+fn host_events(root: &Path, log: Option<PathBuf>, private: bool, webhook: Option<String>, webhook_file: Option<PathBuf>, secret: Option<PathBuf>) -> Result<Option<(crate::events::Hook, String)>> {
+    let mut sinks = Vec::new();
+    let mut said = Vec::new();
+    if let Some(path) = log {
+        if let Some(why) = crate::events::log_path_refusal(root, &path) {
+            anyhow::bail!(why);
+        }
+        sinks.push(crate::events::jsonl(path.clone()).map_err(|e| anyhow::anyhow!(e))?);
+        said.push(format!("appended to {} (--events-log)", path.display()));
+    }
+    let webhook = match (webhook, webhook_file) {
+        (Some(url), _) => Some(url),
+        (None, Some(file)) => Some(read_webhook_file(&file)?),
+        (None, None) => None,
+    };
+    match (webhook, secret) {
+        (Some(url), secret) => {
+            let (sink, words) = webhook_sink(&url, secret.as_deref())?;
+            said.push(words);
+            sinks.push(sink);
+        }
+        (None, Some(_)) => anyhow::bail!("--events-secret-file signs the webhook's posts: give --events-webhook or --events-webhook-file too"),
+        (None, None) => {}
+    }
+    if private && !sinks.is_empty() {
+        said.push("with private definitions' names and words (--events-private)".into());
+    }
+    Ok(crate::events::fan_out(sinks).map(|sink| (crate::events::Hook { sink, private }, said.join("; "))))
+}
+
+/// The webhook's address from its file (`--events-webhook-file`): its first line, read once.
+/// Refused when anyone but this user may write it (someone could point the events elsewhere).
+fn read_webhook_file(path: &Path) -> Result<String> {
+    crate::events::file_others_may_write(path).map_err(|e| anyhow::anyhow!("--events-webhook-file {}: {}", path.display(), e))?;
+    let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("--events-webhook-file {}: {}", path.display(), e))?;
+    let url = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    if url.is_empty() {
+        bail!("--events-webhook-file {} is empty: put the webhook's address in it", path.display());
+    }
+    Ok(url)
+}
+
+#[cfg(feature = "webhook")]
+fn webhook_sink(url: &str, secret: Option<&Path>) -> Result<(crate::events::Sink, String)> {
+    crate::webhook::start(url, secret).map_err(|e| anyhow::anyhow!(e))
+}
+
+#[cfg(not(feature = "webhook"))]
+fn webhook_sink(_url: &str, _secret: Option<&Path>) -> Result<(crate::events::Sink, String)> {
+    anyhow::bail!("--events-webhook needs a Lorefile built with the `webhook` Cargo feature (cargo install lorefile --features webhook): this build calls nothing on the network by itself. --events-log writes the same events to a file")
 }
 
 fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
@@ -2339,7 +2471,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false)
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false, None)
 }
 
 /// `lorefile examples`: list, add, remove.

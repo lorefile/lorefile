@@ -31,9 +31,13 @@ pub const UNNAMED: &str = "This token acts as no caller: a person makes it again
 /// What a read-only token is told when it calls a propose tool.
 pub const READ_ONLY: &str = "this token may only read; a person makes one that may suggest with `lorefile token add <name> --level propose`";
 /// "Last used" is saved at most this often per token, in seconds.
-const USE_SAVE_EVERY: i64 = 300;
-/// The file's version this Lorefile reads and writes.
+pub(crate) const USE_SAVE_EVERY: i64 = 300;
+/// The file's version when no token names its spaces: what 0.4.4 and earlier read and write.
 const VERSION: u32 = 1;
+/// The file's version once a token names its spaces (#78, decision 5): an older Lorefile refuses a
+/// version it doesn't know and turns every named token off, rather than reading the file without
+/// the lists and giving a token every space.
+const VERSION_SPACES: u32 = 2;
 
 /// What a token may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +86,8 @@ pub struct Grant {
     pub created: i64,
     /// The tools it is offered (`--tools`, #40), whatever the server's set; `None` takes the server's.
     pub tools: Option<ToolSet>,
+    /// The spaces it reaches (`--space`, #78), by id; `None`: every space.
+    pub spaces: Option<Vec<String>>,
 }
 
 impl Grant {
@@ -107,6 +113,10 @@ struct Stored {
     /// `--tools` as `ToolSet::flag` writes it (`core`, `summary,validate`), left out when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tools: Option<String>,
+    /// `--space` (#78): the spaces it reaches, by id, left out for every space. A file that holds one
+    /// is written as version 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spaces: Option<Vec<String>>,
 }
 
 impl Stored {
@@ -121,12 +131,14 @@ impl Stored {
             Some(t) => Some(ToolSet::parse(t)?),
             None => None,
         };
-        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools })
+        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools, spaces: self.spaces.clone() })
     }
 
-    /// The fields a list shows: never the hash.
-    fn listed(&self, last_used: Option<&String>) -> Row {
-        Row { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), tools: self.tools.clone(), created: self.created.clone(), last_used: last_used.cloned() }
+    /// The fields a list shows: never the hash. `here`: the spaces the folder holds now, so a
+    /// space of its list that is gone is marked (#78, decision 3).
+    fn listed(&self, last_used: Option<&String>, here: &[String]) -> Row {
+        let gone = self.spaces.iter().flatten().filter(|s| !here.contains(s)).cloned().collect();
+        Row { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), tools: self.tools.clone(), spaces: self.spaces.clone(), gone, created: self.created.clone(), last_used: last_used.cloned() }
     }
 }
 
@@ -143,6 +155,11 @@ pub struct Row {
     /// Its own set as the file keeps it (`core`, `summary,validate`), even one that no longer reads
     /// (that token is off; the page still lists it).
     pub tools: Option<String>,
+    /// The spaces it reaches (#78), by id; `None`: every space.
+    pub spaces: Option<Vec<String>>,
+    /// Spaces of its list the folder no longer holds: it keeps the others (#78, decision 3).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<String>,
     /// When it was made, RFC 3339.
     pub created: String,
     /// When it was last used, RFC 3339, from `tokens-used.json`.
@@ -195,8 +212,8 @@ fn read(root: &Path) -> Result<Vec<Stored>, String> {
         Err(e) => return Err(e.to_string()),
     };
     let f: File = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if f.version != VERSION {
-        return Err(format!("it is version {}, and this Lorefile reads version {}", f.version, VERSION));
+    if f.version != VERSION && f.version != VERSION_SPACES {
+        return Err(format!("it is version {}, and this Lorefile reads versions {} and {}", f.version, VERSION, VERSION_SPACES));
     }
     if let Some(t) = f.tokens.iter().find(|t| name_ok(&t.name).is_err() || !hash_ok(&t.hash)) {
         return Err(format!("the entry `{}` has a name or a hash Lorefile doesn't write", t.name.chars().take(40).collect::<String>()));
@@ -206,7 +223,9 @@ fn read(root: &Path) -> Result<Vec<Stored>, String> {
 
 fn write(root: &Path, tokens: &[Stored]) -> Result<(), String> {
     let path = crate::spaces::lorefile_dir(root).join("tokens.json");
-    let body = File { version: VERSION, tokens: tokens.to_vec() };
+    // version 2 once a token names its spaces, so an older Lorefile turns them all off (#78)
+    let version = if tokens.iter().any(|t| t.spaces.is_some()) { VERSION_SPACES } else { VERSION };
+    let body = File { version, tokens: tokens.to_vec() };
     let text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())? + "\n";
     write_private(&path, &text).map_err(|e| format!("could not save {}: {}", path.display(), e))
 }
@@ -241,14 +260,49 @@ fn change<T>(root: &Path, how: impl FnOnce(&mut Vec<Stored>) -> Result<T, Fail>)
     Ok(out)
 }
 
-/// Make a token and keep its hash: the token, to be shown once. `tools` is its own set (#40).
-/// `lorefile token add` and the library's `Tokens::add` both make one here; neither prints it here.
+/// `add` for a token of every space: the tests' shorthand.
+#[cfg(test)]
 pub fn add(root: &Path, name: &str, level: Level, private: bool, acts_as: Option<&str>, tools: Option<&ToolSet>) -> Result<String, Fail> {
+    add_in(root, name, level, private, acts_as, tools, &[])
+}
+
+/// The spaces of the folder `root` (a space, or a folder of spaces), by id: what a token's list
+/// is checked against (#78).
+fn spaces_here(root: &Path) -> Vec<String> {
+    crate::spaces::Registry::discover(root, false, false).map(|r| r.user_spaces().iter().map(|s| s.id.clone()).collect()).unwrap_or_default()
+}
+
+/// The spaces a token names (#78), as the folder's registry knows them: each resolved (in any
+/// capitals), once each, in the order given. One the folder doesn't hold is refused with the
+/// registry's sentence: a typo never makes a token that reaches nothing. Empty: every space.
+fn known_spaces(root: &Path, ids: &[String]) -> Result<Option<Vec<String>>, String> {
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let reg = crate::spaces::Registry::discover(root, false, false).map_err(|e| format!("{:#}", e))?;
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        if id.trim().is_empty() {
+            return Err("a space is named by its id, like acme-shop".into());
+        }
+        let found = reg.resolve(Some(id))?;
+        if !out.contains(&found) {
+            out.push(found);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Make a token and keep its hash: the token, to be shown once. `tools` is its own set (#40);
+/// `spaces` the spaces it reaches (#78), every space when empty. `lorefile token add` and the
+/// library's `Tokens::add` both make one here; neither prints it here.
+pub fn add_in(root: &Path, name: &str, level: Level, private: bool, acts_as: Option<&str>, tools: Option<&ToolSet>, spaces: &[String]) -> Result<String, Fail> {
     name_ok(name).map_err(Fail::Refused)?;
     let acts_as = match acts_as {
         Some(a) => crate::approvals::acts_as_flag(a).map_err(Fail::Refused)?,
         None => None,
     };
+    let spaces = known_spaces(root, spaces).map_err(Fail::Refused)?;
     change(root, |tokens| {
         if tokens.iter().any(|t| t.name == name) {
             return Err(Fail::Refused(format!("a token named {} exists. Revoke it first: lorefile token revoke {}", name, name)));
@@ -257,7 +311,7 @@ pub fn add(root: &Path, name: &str, level: Level, private: bool, acts_as: Option
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
-        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()) });
+        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()), spaces });
         Ok(token)
     })
 }
@@ -267,7 +321,8 @@ pub fn add(root: &Path, name: &str, level: Level, private: bool, acts_as: Option
 pub fn list(root: &Path) -> Result<Vec<Row>, String> {
     let tokens = read(root).map_err(|why| format!("{} could not be read ({})", file_of(root).display(), why))?;
     let used = read_used(root);
-    Ok(tokens.iter().map(|t| t.listed(used.get(&t.name))).collect())
+    let here = if tokens.iter().any(|t| t.spaces.is_some()) { spaces_here(root) } else { Vec::new() };
+    Ok(tokens.iter().map(|t| t.listed(used.get(&t.name), &here)).collect())
 }
 
 /// Take a token out of the file: the server refuses it from its next request.
@@ -401,7 +456,8 @@ impl Live {
         for (name, at) in &st.used {
             used.insert(name.clone(), stamp(*at));
         }
-        let list: Vec<Row> = st.tokens.iter().map(|t| t.listed(used.get(&t.name))).collect();
+        let here = if st.tokens.iter().any(|t| t.spaces.is_some()) { spaces_here(&self.root) } else { Vec::new() };
+        let list: Vec<Row> = st.tokens.iter().map(|t| t.listed(used.get(&t.name), &here)).collect();
         let mut j = json!({ "tokens": list });
         if let Some(why) = &st.broken {
             j["error"] = json!(format!("{} could not be read ({}): no named token works until it is fixed or deleted", file_of(&self.root).display(), why));
@@ -523,7 +579,7 @@ mod tests {
         assert!(tokens.check(&t).is_some());
         let no_hash = good.replace(&format!("\"hash\": \"{}\",", hash(&t)), "");
         let empty_hash = good.replace(&hash(&t), "");
-        for broken in ["", "{", "not json", "{\"version\": 1}", "{\"version\": 2, \"tokens\": []}", no_hash.as_str(), empty_hash.as_str(), &good[..good.len() / 2]] {
+        for broken in ["", "{", "not json", "{\"version\": 1}", "{\"version\": 3, \"tokens\": []}", no_hash.as_str(), empty_hash.as_str(), &good[..good.len() / 2]] {
             // a different size each time, so the server sees the change
             std::fs::write(d.join(".lorefile/tokens.json"), broken).unwrap();
             assert!(tokens.check(&t).is_none(), "{:?}", broken);
@@ -594,9 +650,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// #78: a token's spaces are checked against the folder, kept resolved and once each, and the
+    /// file is version 2 only while a token names spaces; an unknown version still turns every
+    /// token off (an older Lorefile does the same to version 2, decision 5).
+    #[test]
+    fn a_space_list_is_checked_kept_and_makes_the_file_version_2() {
+        let d = folder("spaces");
+        for id in ["acme-blog", "acme-shop"] {
+            std::fs::create_dir_all(d.join(id)).unwrap();
+            std::fs::write(d.join(id).join("ontology.yaml"), format!("name: {}\nformat: 5\n", id)).unwrap();
+        }
+        let version = || serde_json::from_str::<Json>(&std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap()).unwrap()["version"].clone();
+        let all = add(&d, "all", Level::Read, false, None, None).unwrap();
+        assert_eq!(version(), 1);
+        assert_eq!(add_in(&d, "typo", Level::Read, false, None, None, &["acme-shpo".into()]), Err(Fail::Refused("no space named 'acme-shpo'. Spaces here: acme-blog, acme-shop".into())));
+        assert_eq!(add_in(&d, "blank", Level::Read, false, None, None, &[" ".into()]), Err(Fail::Refused("a space is named by its id, like acme-shop".into())));
+        let shop = add_in(&d, "shop", Level::Read, false, None, None, &["ACME-SHOP".into(), "acme-shop".into()]).unwrap();
+        assert_eq!(version(), 2);
+        let tokens = Live::open(&d);
+        assert_eq!((tokens.check(&shop).unwrap().spaces, tokens.check(&all).unwrap().spaces), (Some(vec!["acme-shop".to_string()]), None));
+        let rows = list(&d).unwrap();
+        assert_eq!((rows[1].spaces.clone(), rows[1].gone.clone()), (Some(vec!["acme-shop".to_string()]), Vec::<String>::new()));
+        // a space removed: still listed, and marked gone
+        std::fs::remove_dir_all(d.join("acme-shop")).unwrap();
+        assert_eq!(list(&d).unwrap()[1].gone, ["acme-shop"]);
+        // the last list revoked: version 1 again
+        revoke(&d, "shop").unwrap();
+        assert_eq!(version(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_label_names_the_token_and_its_day() {
-        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None };
+        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None, spaces: None };
         assert_eq!(g.label(), "agent via MCP (token \"nightly\", made 5 Dec)");
     }
 }

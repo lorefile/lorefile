@@ -1189,7 +1189,7 @@ fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
     let unnamed_list = ranked.unnamed.join(", ");
     let unnamed_list = if sc.compact { cap(&unnamed_list, UNNAMED_SHOWN_COMPACT, 40) } else { cap(&unnamed_list, TASK_SHOWN, 120) };
     let unnamed = if ranked.unnamed.is_empty() { String::new() } else { format!("Nothing here is named for: {}\n", unnamed_list) };
-    let post = format!("{}\n{}\n", of_words(sc, max), unnamed);
+    let post = with_past(sc, format!("{}\n{}\n", of_words(sc, max), unnamed));
     let mut frame = Frame::new(sc, pre, post, max, more);
     if sc.compact {
         frame.top_action = top_action.cloned();
@@ -1513,6 +1513,7 @@ fn short_summary(sc: &Scope, lead: Option<(&str, &str)>, max: usize, ceiling: us
             )
         }
     };
+    let post = with_past(sc, post);
     let frame = fit_frame(Frame::new(sc, pre, post, max, more), max);
     let secs = vec![Sec::new("Actions (approval)", false), Sec::new("Blocking rules", true), Sec::new("Areas", false)];
     let mut d = Draft::new(sc, frame, secs, max, ceiling);
@@ -1561,6 +1562,36 @@ fn short_summary(sc: &Scope, lead: Option<(&str, &str)>, max: usize, ceiling: us
         misses = if added { 0 } else { misses + 1 };
     }
     d.render()
+}
+
+/// The header's "Past review" line (preview `review-by@1`, #77), before the blank line that ends
+/// the header: the review dates past among what is in scope (the area asked, or the whole space),
+/// at most five named, two when compact. Counted in the header's words, as the rest of it is.
+fn with_past(sc: &Scope, post: String) -> String {
+    if !crate::review_dates::is_on(sc.ont) {
+        return post;
+    }
+    let past = crate::review_dates::past(sc.ont);
+    if past.is_empty() {
+        return post;
+    }
+    let past = if sc.area.is_some() {
+        let mut tops: HashSet<(&'static str, String)> = HashSet::new();
+        tops.extend(sc.types.iter().map(|t| ("entity", t.name.clone())));
+        tops.extend(sc.guards.iter().map(|c| ("guardrail", c.id.clone())));
+        tops.extend(sc.actions.iter().map(|a| ("action", a.name.clone())));
+        tops.extend(sc.metrics.iter().map(|m| ("metric", m.name.clone())));
+        tops.extend(sc.functions.iter().map(|f| ("function", f.name.clone())));
+        tops.extend(sc.words.iter().map(|i| ("word", sc.ont.glossary[*i].term.clone())));
+        crate::review_dates::within(&past, &tops)
+    } else {
+        past
+    };
+    let Some(line) = crate::review_dates::line(&past, if sc.compact { 2 } else { 5 }) else { return post };
+    match post.strip_suffix('\n') {
+        Some(head) if head.ends_with('\n') => format!("{}{}\n\n", head, line),
+        _ => format!("{}{}\n", post, line),
+    }
 }
 
 /// A header and footer longer than the budget (only a space with a very long name, or areas with

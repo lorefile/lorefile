@@ -111,6 +111,7 @@
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
 //! | `git-builtin` | yes | history with no git program: libgit2 compiled in does a save's commit, branches, Accept and Undo, starting no process and running no hook; \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, with a token for one call. About 4.5 MB, most of it OpenSSL compiled in (macOS and Linux) |
+//! | `webhook` | no | \[experimental\] the program's `serve --events-webhook`: each [`Event`] POSTed to a URL. It turns `cli` on and adds an HTTPS client (`ureq`, rustls); without it nothing in Lorefile calls the network |
 //! | `choose-packs` | no | compile in only the packs named by a `pack-<name>` feature; for an application's own `Cargo.toml` |
 //! | `pack-<name>` | no | with `choose-packs`, keeps that pack in (`pack-personal`, `pack-stripe`, …) |
 //!
@@ -138,6 +139,7 @@ mod decisions;
 #[cfg(feature = "duckdb")]
 mod duck;
 mod edit;
+mod events;
 #[cfg(feature = "cli")]
 mod examples;
 mod format4;
@@ -145,6 +147,7 @@ mod history;
 mod iri;
 mod learn;
 mod review;
+mod review_dates;
 mod approvals;
 mod changes;
 mod extra;
@@ -164,6 +167,7 @@ mod page;
 mod patch;
 mod people;
 mod plane;
+mod policy;
 mod promote;
 mod proposals;
 #[cfg(feature = "rdf")]
@@ -185,6 +189,8 @@ mod task;
 mod tokens;
 mod trust;
 mod validate;
+#[cfg(feature = "webhook")]
+mod webhook;
 #[cfg(feature = "cli")]
 mod cli;
 

@@ -28,6 +28,14 @@ pub struct AcceptAsk<'a> {
     pub seen: &'a str,
     pub fixes: &'a [Json],
     pub leave_out: Option<&'a Json>,
+    /// Who verified the person who accepts (#73, the library's `Decider::verified`): kept on the
+    /// record and said in the activity line. The page sends none.
+    pub verified_by: Option<&'a str>,
+}
+
+/// " (verified by acme-sign-in)", the activity line's words for a person a host verified (#73).
+fn verified_words(verified_by: Option<&str>) -> String {
+    verified_by.map(|i| format!(" (verified by {})", i)).unwrap_or_default()
 }
 
 /// An answer that wrote nothing.
@@ -65,7 +73,11 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
         };
         if out.written {
             let _ = proposals::mark_accepted(&now.dir, &p.id, by, vec![], None, out.commit.clone(), vec![]);
-            proposals::log(&now.dir, by, &format!("{} confirmed the check of {} {} against {} reported by {}", name, c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
+            if let Some(verified_by) = ask.verified_by {
+                let _ = proposals::mark_verified(&now.dir, &p.id, verified_by);
+            }
+            proposals::log(&now.dir, by, &format!("{}{} confirmed the check of {} {} against {} reported by {}", name, verified_words(ask.verified_by), c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
+            crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &[(crate::trust::FILE.to_string(), String::new())], false, &now.ont));
         }
         let mut j = out.to_json();
         j["proposal_id"] = json!(p.id);
@@ -177,15 +189,77 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             }
         }
     };
-    // 5. the save gate: one change, the agent as author and the person as committer
-    let changes = {
+    // 4b. the space's policy (preview origin-policy, #76), judged on exactly what this Accept writes,
+    // under the decision lock the caller holds (two people clicking at once take turns): a denied
+    // change stays pending with the reason; one that needs N approvers records each different
+    // person's Accept until the Nth, which writes. A policy never accepts anything by itself
+    let mut policy_need: Option<usize> = None;
+    let mut policy_says = String::new();
+    if crate::policy::guards(&now.ont) {
         let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
-        review::overlay(&now.dir, &ov).map(|(a, _)| review::compare(&now.ont, &a)).unwrap_or_default()
+        if let Some((after, _)) = review::overlay(&now.dir, &ov) {
+            let judged = crate::policy::judge(&now.ont, &after, crate::policy::agent_proposed(p));
+            if !judged.denied.is_empty() {
+                return answer(409, json!({ "error": judged.denied.join(" "), "policy": crate::policy::card(&judged, &p.approvals) }));
+            }
+            if let Some((need, says)) = &judged.approvers {
+                if crate::trust::who_said(by) == "a person" || crate::policy::person_key(name).is_empty() {
+                    return answer(400, json!({ "error": format!("Type your name first: {} Each one is a different person, by name.", says) }));
+                }
+                let have: Vec<&str> = p.approvals.iter().map(|a| a.by.as_str()).collect();
+                // one person, however the name is typed: "Sam" and "Sam." are one (0.4.4 review, security 3)
+                if have.iter().any(|h| crate::policy::one_person(h, name)) {
+                    return answer(409, json!({ "error": format!("{} has already approved this. {} {} of {} so far: {}. It waits for another person.", name, says, have.len(), need, have.join(", ")), "policy": crate::policy::card(&judged, &p.approvals) }));
+                }
+                if have.len() + 1 < *need {
+                    let q = match proposals::add_approval(&now.dir, &p.id, name) {
+                        Ok(q) => q,
+                        Err(e) => return answer(500, json!({ "error": e })),
+                    };
+                    let n = q.approvals.len();
+                    let what = review::object_words(p, &review::compare(&now.ont, &after));
+                    proposals::log(&now.dir, by, &format!("{}{} approved {} ({} of {})", name, verified_words(ask.verified_by), what, n, need), &p.file);
+                    crate::events::emit(&now.dir, crate::events::approved(&p.id, by, n, *need));
+                    let left = need - n;
+                    return Decided {
+                        status: 200,
+                        body: json!({ "ok": true, "approved": true, "written": false, "proposal_id": p.id, "approvals": { "have": n, "need": need, "by": q.approvals.iter().map(|a| a.by.clone()).collect::<Vec<_>>() }, "policy": crate::policy::card(&judged, &q.approvals), "summary": format!("Approved by {}: {} of {}. It waits for {} more {}.", name, n, need, left, if left == 1 { "person" } else { "people" }), "by": by }),
+                        written: false,
+                        notes: vec![],
+                    };
+                }
+                policy_need = Some(*need);
+                policy_says = says.clone();
+            }
+        }
+    }
+    // the Nth approver: every name goes into what this Accept writes, beside the person whose click
+    // writes it: each decision the change adds (`extra.approved_by`), each grade's `note:` in
+    // trust.yaml, the commit and the activity (0.4.4 review, S5)
+    let approved_by: Vec<String> = match policy_need {
+        Some(_) => p.approvals.iter().map(|a| a.by.trim().to_string()).chain([name.trim().to_string()]).collect(),
+        None => vec![],
     };
-    let headline = review::headline(p, &changes);
+    let files = match (&p.replay, approved_by.is_empty(), replanned, ask.fixes.is_empty()) {
+        (Some(proposals::Replay::Ops { ops }), false, false, true) => crate::policy::stamp_approvers(&now.ont, ops, &files, &approved_by).unwrap_or(files),
+        _ => files,
+    };
+    let approved_words = (!approved_by.is_empty()).then(|| format!("Approved by {} ({})", crate::policy::and_list(&approved_by), policy_says.trim_end_matches('.')));
+    // 5. the save gate: one change, the agent as author and the person as committer
+    // the commit's subject: a change to the policy says so (re-check of 0.4.4 lane D, 3)
+    let (changes, headline) = {
+        let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        let after = review::overlay(&now.dir, &ov).map(|(a, _)| a);
+        let changes = after.as_ref().map(|a| review::compare(&now.ont, a)).unwrap_or_default();
+        let headline = after.as_ref().and_then(|a| review::policy_headline(p, &now.ont, a, &changes)).unwrap_or_else(|| review::headline(p, &changes));
+        (changes, headline)
+    };
     let mut message_body = p.reason.clone();
     if !fix_words.is_empty() {
         message_body = format!("{}{}Fixes by {}: {}.", message_body, if message_body.is_empty() { "" } else { "\n\n" }, name, fix_words.join("; "));
+    }
+    if let Some(w) = &approved_words {
+        message_body = format!("{}{}{}.", message_body, if message_body.is_empty() { "" } else { "\n\n" }, w);
     }
     let via = if p.via.trim().is_empty() { "agent" } else { p.via.as_str() };
     let trust_before = std::fs::read_to_string(now.dir.join(crate::trust::FILE)).ok();
@@ -205,10 +279,10 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
     // `lorefile import` makes the owners teams in people.yaml, Lorefile's own file; an agent's bundle never carries it
     let owners_as_teams = p.kind == crate::bundle::IMPORT;
     let note = match (&branch_tip, &p.branch) {
-        (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), merge: Some((b.as_str(), tip.as_str())), people: owners_as_teams, ..Default::default() },
+        (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), approved: approved_words.as_deref(), merge: Some((b.as_str(), tip.as_str())), people: owners_as_teams, ..Default::default() },
         // a run's claims, planned again and signed by the person: their own "Accept", as a merge reads (re-check, R1)
-        _ if replanned => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
-        _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
+        _ if replanned => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), approved: approved_words.as_deref(), people: owners_as_teams, ..Default::default() },
+        _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), approved: approved_words.as_deref(), people: owners_as_teams, ..Default::default() },
     };
     let label = if files.len() == 1 && !p.kind.is_empty() && p.kind != "batch" { Some((p.kind.as_str(), p.name.as_str())) } else { None };
     let out = edit::apply_many(&now.dir, edit, &now.report, &files, &note, label);
@@ -239,6 +313,15 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             None
         };
         let _ = proposals::mark_accepted(&now.dir, &p.id, by, fix_words.clone(), snapshot, out.commit.clone(), errors_before);
+        if let Some(verified_by) = ask.verified_by {
+            let _ = proposals::mark_verified(&now.dir, &p.id, verified_by);
+        }
+        // the Nth approver's Accept, kept beside the others (preview origin-policy, #76)
+        if let Some(need) = policy_need {
+            if let Ok(q) = proposals::add_approval(&now.dir, &p.id, name) {
+                j["approvals"] = json!({ "have": q.approvals.len(), "need": need, "by": q.approvals.iter().map(|a| a.by.clone()).collect::<Vec<_>>() });
+            }
+        }
         // which of a run's claims stayed out, so the record says "1 of 2" after Accept too, and which
         // were already in the space
         if let (Some(run), false) = (&p.run, left_out.is_empty() && known.is_empty()) {
@@ -255,7 +338,14 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
         }
         // 7. the log, in words
         let fixes = if fix_words.is_empty() { String::new() } else { format!(" ({})", fix_words.join("; ")) };
-        proposals::log(&now.dir, by, &format!("{} accepted {}{}", name, review::object_words(p, &changes), fixes), &out.file);
+        // under a policy that asked approvers: "(2 of 2, with Sam)"
+        let others: Vec<String> = approved_by.iter().filter(|a| !crate::policy::one_person(a, name)).cloned().collect();
+        let with = match policy_need {
+            Some(need) => format!(" ({} of {}, with {})", approved_by.len(), need, crate::policy::and_list(&others)),
+            None => String::new(),
+        };
+        proposals::log(&now.dir, by, &format!("{}{} accepted {}{}{}", name, verified_words(ask.verified_by), review::object_words(p, &changes), fixes, with), &out.file);
+        crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &files, false, &now.ont));
         j["summary"] = json!(format!("Accepted: {}", review::object_words(p, &changes)));
         j["git"] = Json::Null;
         j["stats"] = Json::Null;
@@ -267,12 +357,18 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
 
 /// Set aside ("Not now"): the proposal waits no more, with the person's reason. No file of the
 /// space is written.
-pub fn set_aside(now: &Loaded, p: &proposals::Proposal, by: &str, name: &str, why: &str) -> Decided {
+/// `verified_by`: who verified the person (#73), kept on the record and said in the activity line.
+pub fn set_aside(now: &Loaded, p: &proposals::Proposal, by: &str, name: &str, why: &str, verified_by: Option<&str>) -> Decided {
     let changes = review::own_changes(&now.ont, p);
     match proposals::set_aside(&now.dir, &p.id, by, why) {
         Ok(p) => {
+            let p = match verified_by.map(|verified_by| proposals::mark_verified(&now.dir, &p.id, verified_by)) {
+                Some(Ok(q)) => q,
+                _ => p,
+            };
             let why = p.why.as_ref().map(|w| format!(": \"{}\"", w)).unwrap_or_default();
-            proposals::log(&now.dir, by, &format!("{} set aside {}{}", name, review::object_words(&p, &changes), why), &p.file);
+            proposals::log(&now.dir, by, &format!("{}{} set aside {}{}", name, verified_words(verified_by), review::object_words(&p, &changes), why), &p.file);
+            crate::events::emit(&now.dir, crate::events::dismissed(&p.id, by));
             answer(200, json!({ "ok": true, "proposal": p, "summary": "Set aside" }))
         }
         Err(e) => answer(409, json!({ "error": e, "state": p.status })),
@@ -319,7 +415,7 @@ mod tests {
         // decided once: a second accept is refused in the page's words, and so is set aside
         let again = accept(&now, edit, &d, &proposals::get(&d, &p.id).unwrap(), &AcceptAsk::default(), "Sam via test", "Sam");
         assert_eq!((again.status, again.written), (409, false));
-        assert_eq!(set_aside(&now, &proposals::get(&d, &p.id).unwrap(), "Sam via test", "Sam", "").status, 409);
+        assert_eq!(set_aside(&now, &proposals::get(&d, &p.id).unwrap(), "Sam via test", "Sam", "", None).status, 409);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

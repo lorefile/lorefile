@@ -1529,3 +1529,165 @@ fn a_connections_acts_as_is_in_its_proposals_author() {
     assert!(via.starts_with("agent via MCP (connection \"ChatGPT\", approved ") && via.ends_with(") as support-agent"), "{}", via);
     assert_eq!(p["caller"], "support-agent");
 }
+
+// ---------------- the spaces a connection reaches (#78) ----------------
+
+/// Sam's folder: five client spaces, each with one entity (made up), removed when dropped.
+fn five_spaces(port: u16) -> Folder {
+    let dir = std::env::temp_dir().join(format!("lorefile-oauth-http-{}-{}", port, std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (id, entity) in [("acme-blog", "Post"), ("acme-shop", "Order"), ("bolt-gym", "Member"), ("cedar-cafe", "Booking"), ("dune-books", "Book")] {
+        let d = dir.join(id);
+        fs::create_dir_all(d.join("types")).unwrap();
+        fs::write(d.join("ontology.yaml"), format!("name: {}\nformat: 5\n", id)).unwrap();
+        let key = entity.to_lowercase();
+        fs::write(d.join("types/thing.yaml"), format!("entity: {}\ndescription: One {} of this client.\nproperties:\n  {}_id: {{ type: string, key: true, description: The id. }}\n", entity, key, key)).unwrap();
+    }
+    Folder(dir)
+}
+
+/// GET the approval page in a browser signed in on the page (`cookie`): it names the spaces only
+/// then. Returns it and the one-time request ID in its form.
+fn authorize_signed_in(port: u16, name: &str, client: &str, resource: &str, scope: &str, cookie: &str) -> (Resp, String) {
+    let q = format!(
+        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=st-123&scope={}&resource={}",
+        client, enc(LOOPBACK), CHALLENGE, enc(scope), enc(resource)
+    );
+    let r = http(port, "GET", &q, &with(&tunnel(name), &[("Cookie", cookie)]), "");
+    let id = r.body.split("name=\"request\" value=\"").nth(1).map(|s| s.split('"').next().unwrap().to_string()).unwrap_or_default();
+    (r, id)
+}
+
+/// The Allow page's space boxes: (field, space) for each box, in the page's order.
+fn space_boxes(page: &str) -> Vec<(String, String)> {
+    page.split("<input type=\"checkbox\" name=\"space_").skip(1).map(|rest| {
+        let n = rest.split('"').next().unwrap().to_string();
+        let value = rest.split("value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        (format!("space_{}", n), value)
+    }).collect()
+}
+
+#[test]
+fn the_allow_page_ticks_two_of_five_spaces_and_the_connection_reaches_those_two() {
+    let folder = five_spaces(7836);
+    let port = 7836;
+    let srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let resource = "https://quiet-otter.example/mcp";
+    let client = register(port, OTTER, "Test client");
+    let signed = page_cookie(port, TOKEN);
+    let (page, id) = authorize_signed_in(port, OTTER, &client, resource, "lorefile:read", &signed);
+    assert_eq!(page.status, 200, "{}", page.body);
+    // one box per space, every one ticked: the meaning `/mcp` has today
+    let boxes = space_boxes(&page.body);
+    assert_eq!(boxes.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(), ["acme-blog", "acme-shop", "bolt-gym", "cedar-cafe", "dune-books"], "{}", page.body);
+    assert_eq!(page.body.matches("\" checked> ").count(), 5, "{}", page.body);
+    // what the boxes mean, said on the page (0.4.5 review, N1)
+    assert!(page.body.contains("With every box ticked it reaches every space, ones made later too. With one unticked it reaches the ticked ones only, and a space made later doesn't join them. To change its spaces, disconnect it and connect again."), "{}", page.body);
+    // none ticked: asked again, nothing given
+    let shown: String = boxes.iter().enumerate().map(|(i, (_, s))| format!("&shown_{}={}", i, enc(s))).collect();
+    let r = decide(port, OTTER, &id, &format!("decision=allow{}", shown));
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("Tick at least one space"), "{}", r.body);
+    // two of five
+    let ticked: String = boxes.iter().filter(|(_, s)| s == "acme-shop" || s == "acme-blog").map(|(f, s)| format!("&{}={}", f, enc(s))).collect();
+    let r = decide(port, OTTER, &id, &format!("decision=allow{}{}", shown, ticked));
+    assert_eq!(r.status, 302, "{}", r.body);
+    let code = param(&r.header("Location").unwrap(), "code").unwrap();
+    let t = exchange(port, OTTER, &client, &code, resource);
+    assert_eq!(t.status, 200, "{}", t.body);
+    let access = t.json()["access_token"].as_str().unwrap().to_string();
+    // the address stays /mcp (decision 2); the grant carries the two
+    let list = |access: &str, path: &str| mcp(port, OTTER, path, access, &tools_list());
+    let r = list(&access, "/mcp");
+    assert_eq!(r.status, 200, "{}", r.body);
+    let enums: Vec<Json> = r.json()["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["inputSchema"]["properties"]["space"]["enum"].as_array().map(|e| json!(e))).collect();
+    assert!(!enums.is_empty() && enums.iter().all(|e| *e == json!(["acme-blog", "acme-shop"])), "{}", r.body);
+    // one of its spaces by address works; a third is the guest's 404, as a space that isn't there
+    assert_eq!(list(&access, "/s/acme-shop/mcp").status, 200);
+    for other in ["bolt-gym", "nowhere"] {
+        let r = list(&access, &format!("/s/{}/mcp", other));
+        assert_eq!((r.status, r.json()), (404, json!({ "error": format!("no space named '{}'", other) })), "{}", other);
+    }
+    // Settings › Connections lists them
+    let cookie = page_cookie(port, TOKEN);
+    let r = http(port, "GET", "/api/oauth/connections", &with(&tunnel(OTTER), &[("Cookie", cookie.as_str())]), "");
+    let c = r.json()["connections"][0].clone();
+    assert_eq!((c["resource"].as_str(), c["space"].clone(), c["spaces"].clone()), (Some(resource), Json::Null, json!(["acme-blog", "acme-shop"])), "{}", r.body);
+    // oauth.json keeps the list where an older Lorefile matches no address, so it refuses the
+    // connection rather than giving it every space (decision 5, for OAuth)
+    let stored: Json = serde_json::from_str(&fs::read_to_string(folder.0.join(".lorefile/oauth.json")).unwrap()).unwrap();
+    let conn = &stored["connections"][0];
+    assert_eq!(conn["spaces"], json!(["acme-blog", "acme-shop"]));
+    assert_ne!(conn["resource"].as_str(), Some(resource), "{}", conn);
+    // a refresh keeps the list
+    let rt = t.json()["refresh_token"].as_str().unwrap().to_string();
+    let r = refresh(port, OTTER, &client, &rt);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let access2 = r.json()["access_token"].as_str().unwrap().to_string();
+    assert_eq!(list(&access2, "/s/bolt-gym/mcp").status, 404);
+    assert_eq!(list(&access2, "/s/acme-blog/mcp").status, 200);
+    // an older Lorefile rewrites oauth.json without `spaces` and keeps the mark: back here, the
+    // connection reaches nothing and its refresh is refused, never every space (review, security 1)
+    let rt2 = r.json()["refresh_token"].as_str().unwrap().to_string();
+    drop(srv);
+    edit_store(&folder.0, |j| {
+        if let Some(o) = j["connections"][0].as_object_mut() {
+            o.remove("spaces");
+        }
+    });
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    for path in ["/mcp", "/s/bolt-gym/mcp", "/s/acme-blog/mcp"] {
+        assert_eq!(list(&access2, path).status, 401, "{}", path);
+    }
+    assert_eq!(refresh(port, OTTER, &client, &rt2).status, 400);
+    let cookie = page_cookie(port, TOKEN);
+    let r = http(port, "GET", "/api/oauth/connections", &with(&tunnel(OTTER), &[("Cookie", cookie.as_str())]), "");
+    assert_eq!((r.json()["connections"][0]["spaces"].clone(), r.json()["connections"][0]["resource"].as_str()), (json!([]), Some(resource)), "{}", r.body);
+}
+
+/// The Allow page names no space to a browser that has not signed in on the page, as 0.4.4 did
+/// (0.4.5 review, B1): registering a client needs no sign-in, so anyone who reaches the address
+/// could otherwise read the list.
+#[test]
+fn the_allow_page_names_no_space_before_sign_in() {
+    let folder = five_spaces(7838);
+    let port = 7838;
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let client = register(port, OTTER, "Test client");
+    let (page, _) = authorize(port, OTTER, &client, "https://quiet-otter.example/mcp", "lorefile:read");
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(space_boxes(&page.body).is_empty(), "{}", page.body);
+    for id in ["acme-blog", "acme-shop", "bolt-gym", "cedar-cafe", "dune-books"] {
+        assert!(!page.body.contains(id), "{} named before sign-in", id);
+    }
+    assert!(page.body.contains("read every space on this server (sign in to Lorefile in this browser and reload this page to choose which spaces it reaches)"), "{}", page.body);
+}
+
+#[test]
+fn every_box_ticked_is_every_space_and_a_space_address_shows_no_boxes() {
+    let folder = five_spaces(7837);
+    let port = 7837;
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let resource = "https://quiet-otter.example/mcp";
+    let client = register(port, OTTER, "Test client");
+    let signed = page_cookie(port, TOKEN);
+    let (page, id) = authorize_signed_in(port, OTTER, &client, resource, "lorefile:read", &signed);
+    let boxes = space_boxes(&page.body);
+    let all: String = boxes.iter().enumerate().map(|(i, (f, s))| format!("&shown_{}={}&{}={}", i, enc(s), f, enc(s))).collect();
+    let r = decide(port, OTTER, &id, &format!("decision=allow{}", all));
+    assert_eq!(r.status, 302, "{}", r.body);
+    let code = param(&r.header("Location").unwrap(), "code").unwrap();
+    let t = exchange(port, OTTER, &client, &code, resource);
+    let access = t.json()["access_token"].as_str().unwrap().to_string();
+    let cookie = page_cookie(port, TOKEN);
+    let r = http(port, "GET", "/api/oauth/connections", &with(&tunnel(OTTER), &[("Cookie", cookie.as_str())]), "");
+    assert_eq!(r.json()["connections"][0]["spaces"], Json::Null, "every box ticked: every space, as today ({})", r.body);
+    let stored: Json = serde_json::from_str(&fs::read_to_string(folder.0.join(".lorefile/oauth.json")).unwrap()).unwrap();
+    assert_eq!(stored["connections"][0]["resource"].as_str(), Some(resource));
+    // a connection for every space still opens only /mcp, as before
+    assert_eq!(mcp(port, OTTER, "/s/bolt-gym/mcp", &access, &tools_list()).status, 401);
+    // asked for one space's address: that space only, and no boxes
+    let one = "https://quiet-otter.example/s/acme-shop/mcp";
+    let (page, _) = authorize_signed_in(port, OTTER, &client, one, "lorefile:read", &signed);
+    assert!(space_boxes(&page.body).is_empty() && page.body.contains("read only the space <b>acme-shop</b>"), "{}", page.body);
+}

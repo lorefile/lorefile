@@ -185,6 +185,18 @@ jobs:
       # (tests/README.md), so this set is green without them. It compiles no DuckDB either.
       - name: the CSV-only program's tests pass
         run: cargo test --locked --no-default-features --features cli --no-fail-fast
+      # The `webhook` feature (#74) is off by default: the program's own tree holds no HTTP client
+      # unless it is on (README: "calls nothing on the network by itself"). With it, the webhook
+      # lints clean and its tests pass against a receiver on this machine (nothing leaves it).
+      - name: the default program has no HTTP client, and the webhook feature's tests pass
+        run: |
+          cargo tree --locked -e normal --prefix none > "$RUNNER_TEMP/default-tree.txt"
+          if grep -E '^(ureq|rustls|hmac) ' "$RUNNER_TEMP/default-tree.txt"; then
+            echo "::error::the default build has an HTTP client: the webhook must stay behind its feature"; exit 1
+          fi
+          cargo clippy --locked --no-default-features --features webhook -- -D warnings
+          cargo test --locked --no-default-features --features webhook --test events_webhook --test events --no-fail-fast
+          cargo test --locked --no-default-features --features webhook --lib webhook::
       - uses: actions/setup-node@v4
         with:
           node-version: 18 # the oldest Node the launcher supports

@@ -598,6 +598,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "set_extra" => (&["kind", "name", "key", "?value"], &["field", "link"]),
         // format 5 (B7): hidden from agents and exports unless they ask; "off" always waits for a person
         "set_private" => (&["kind", "name", "on"], &["field", "link"]),
+        // preview review-by@1 (#77): when a person should look at it again; empty takes it out
+        "set_review_by" => (&["kind", "name", "?review_by"], &["decision", "field", "link"]),
         // 0.4.4 (#75): a definition (or one decided fact) moved up into a space this one builds on,
         // queued in that space's inbox (`promote::promote`, called by the MCP hub)
         "promote" => (&["kind", "name", "to"], &["decision", "include_private"]),
@@ -606,15 +608,16 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 44] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote",
+pub const OPS: [&str; 45] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
 /// set_approval) are stable from 0.4.0 (format 5 spec, amendment M8). An op added in a later 0.4.x
-/// starts here until the promise lists it: `promote` (0.4.4, #75).
+/// starts here until the promise lists it: `promote` (0.4.4, #75) and `set_review_by` (preview
+/// review-by@1, #77).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 1] = ["promote"];
+pub const EXPERIMENTAL_OPS: [&str; 2] = ["promote", "set_review_by"];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
@@ -2160,6 +2163,95 @@ fn edit_target(text: &str, file: &str, target: &Target, f: &mut dyn FnMut(&mut M
     }
 }
 
+/// `set_review_by` (preview `review-by@1`, #77): the day a person should look at a definition, or
+/// one of its decisions (`decision`: its id), again; an empty `review_by` takes the date out. Only
+/// in a space that turns the preview on. An agent's waits for a person (`edit::person_only`): a
+/// review date says a person looked again. Accept never moves one.
+fn plan_review_by(ws: &Workspace, body: &Json) -> Result<Patch, String> {
+    let ont = ws.ont;
+    if !crate::review_dates::is_on(ont) {
+        return Err("`review_by` is preview `review-by`, which this space doesn't turn on: a person turns it on with `lorefile preview on review-by` first".into());
+    }
+    let kind = field(body, "kind").to_ascii_lowercase();
+    let name = field(body, "name").to_string();
+    let date = field(body, "review_by").to_string();
+    if !date.is_empty() && chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
+        return Err(format!("set_review_by's `review_by` is a date like 2026-06-30, not `{}` (empty takes the date out)", date));
+    }
+    let new: Option<Yaml> = if date.is_empty() { None } else { Some(Yaml::String(date.clone())) };
+    let set = |m: &mut Mapping| -> Result<(), String> {
+        match &new {
+            Some(v) => {
+                m.insert(key("review_by"), v.clone());
+            }
+            None => {
+                m.remove(key("review_by"));
+            }
+        }
+        Ok(())
+    };
+    let what = |of: &str| if new.is_some() { format!("set the review date of {} to {}", of, date) } else { format!("took the review date off {}", of) };
+    let sub = |k: &str| {
+        let v = field(body, k);
+        if v.is_empty() { None } else { Some(v.to_string()) }
+    };
+    // one decision, by its id
+    if let Some(id) = sub("decision") {
+        let target = decision_owner(ont, &id).ok_or_else(|| format!("no decision has the id `{}`; give it an `id` with add_decision first", id))?;
+        let file = target_file(ws, &target)?;
+        let text = ws.read(&file)?;
+        let out = edit_target(&text, &file, &target, &mut |m| {
+            let list = m.get_mut(key("decided")).and_then(|d| d.as_sequence_mut()).ok_or_else(|| format!("decision `{}` is not in a list of decisions", id))?;
+            let d = list.iter_mut().filter_map(|d| d.as_mapping_mut()).find(|d| d.get(key("id")).and_then(|x| x.as_str()) == Some(id.as_str())).ok_or_else(|| format!("no decision with the id `{}` there", id))?;
+            set(d)
+        })?;
+        let (pk, item) = target_kind_name(&target);
+        return Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: what(&format!("decision {} on {} {}", id, kind, name)) });
+    }
+    let manifest = crate::loader::manifest_rel(&ont.root, &Default::default()).to_string();
+    let (file, out, pk, item, of) = match kind.as_str() {
+        "area" => {
+            if name.contains('/') {
+                return Err("set_review_by takes a top area here; a sub-area's `review_by:` is written in ontology.yaml by hand".into());
+            }
+            let area = ont.find_area(&name)?;
+            let text = ws.read(&manifest)?;
+            (manifest.clone(), edit_item(&text, &manifest, "areas", "name", &area, set)?, "area", area.clone(), format!("area {}", area))
+        }
+        _ => {
+            let target = match kind.as_str() {
+                "metric" => Target::Metric(name.clone(), None),
+                "guardrail" | "constraint" | "rule" => Target::Guardrail(name.clone()),
+                "word" | "term" => Target::Word(name.clone()),
+                "action" => Target::Action(name.clone()),
+                "function" => Target::Function(name.clone()),
+                "entity" | "type" | "field" | "link" => match (sub("field"), sub("link")) {
+                    (Some(f), _) => Target::Field(name.clone(), f),
+                    (_, Some(l)) => Target::Link(name.clone(), l),
+                    _ => Target::Entity(name.clone()),
+                },
+                other => return Err(format!("set_review_by writes on an area, an entity (or its `field` or `link`), a guardrail, an action, a metric, a function or a word, or one of their decisions (`decision`); not `{}`", other)),
+            };
+            let target = target_canon(ws, target);
+            let file = target_file(ws, &target)?;
+            let text = ws.read(&file)?;
+            // its one `review_by:` line, else the item written again
+            let out = match item_keys(&target).and_then(|_| set_item_key(&text, &target, "review_by", new.as_ref())) {
+                Some(out) => out,
+                None => edit_target(&text, &file, &target, &mut |m| set(m))?,
+            };
+            let of = match &target {
+                Target::Field(e, f) => format!("field {}.{}", e, f),
+                Target::Link(e, l) => format!("link {}.{}", e, l),
+                _ => format!("{} {}", kind, name),
+            };
+            let (pk, item) = target_kind_name(&target);
+            (file, out, pk, item, of)
+        }
+    };
+    Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: what(&of) })
+}
+
 /// `set_extra {kind, name, key, value, field | link}` (format 5, phase 1 3b): one key of a
 /// definition's `extra:` set to a plain value (text, a number, true or false, or a list of them),
 /// or taken out when the value is empty; the map goes when its last key does. On the space, an
@@ -3665,6 +3757,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
         }
         "set_extra" => plan_extra(ws, body),
         "set_private" => plan_private(ws, body),
+        "set_review_by" => plan_review_by(ws, body),
         "set_preview" => {
             // `preview:` in ontology.yaml, with this preview's current revision added or taken out
             let name = field(body, "name").to_string();

@@ -478,7 +478,35 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
             }
         }
     }
+    // a review date is left out of every kind's value, as `file` and `extra:` are
+    for v in out.values_mut() {
+        drop_review(v);
+    }
     out
+}
+
+/// `review_by` taken out of a definition's value (preview `review-by@1`, #77): its own, and its
+/// fields', links', variants' and every decision's. Only the keys inside each field are looked at,
+/// so a field that happens to be called `review_by` (a key of `properties`) stays. A review date
+/// is about attention, not about what a person stood behind: setting one never resets a grade.
+fn drop_review(v: &mut Json) {
+    match v {
+        Json::Array(a) => a.iter_mut().for_each(drop_review),
+        Json::Object(m) => {
+            m.remove("review_by");
+            for k in ["decided", "variants"] {
+                if let Some(Json::Array(a)) = m.get_mut(k) {
+                    a.iter_mut().for_each(drop_review);
+                }
+            }
+            for k in ["properties", "relationships"] {
+                if let Some(Json::Object(items)) = m.get_mut(k) {
+                    items.values_mut().for_each(drop_review);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The words of a definition: what a person may change and keep a check (`recipe`).

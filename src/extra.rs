@@ -158,7 +158,7 @@ pub fn keys_of(kind: &str) -> Vec<String> {
     }
 }
 
-/// One `extra:` in a compiled space, with whose it is.
+/// One definition in a compiled space, with whose it is: its `extra:` and its review date.
 #[derive(Debug, Clone)]
 pub struct Owned<'a> {
     /// The kind of definition, from `preview::KINDS`.
@@ -169,6 +169,13 @@ pub struct Owned<'a> {
     /// What `validate` attaches the line to: (`entity`, `Order`), as `Diag::subject`.
     pub subject: Option<(&'static str, String)>,
     pub extra: &'a IndexMap<String, Yaml>,
+    /// `review_by:` as written (preview `review-by@1`, #77).
+    pub review_by: Option<&'a str>,
+    /// For a decision, the definition it is on: (`action`, `refund_order`).
+    pub owner: Option<(&'static str, String)>,
+    /// The definition whose line `summary` gives it: (`entity`, `Order`) for a field or link of
+    /// Order, the definition itself otherwise.
+    pub top: (&'static str, String),
 }
 
 impl Owned<'_> {
@@ -183,112 +190,137 @@ impl Owned<'_> {
 /// actions, metrics and their variants, functions, sources, words, and every decision on them.
 ///
 pub fn every_extra(ont: &Ontology) -> Vec<Owned<'_>> {
-    let mut out: Vec<Owned<'_>> = Vec::new();
-    fn add<'a>(out: &mut Vec<Owned<'a>>, kind: &'static str, name: String, file: &str, subject: &Option<(&'static str, String)>, extra: &'a IndexMap<String, Yaml>) {
-        if !extra.is_empty() {
-            out.push(Owned { kind, name, file: file.to_string(), subject: subject.clone(), extra });
+    every_definition(ont).into_iter().filter(|o| !o.extra.is_empty()).collect()
+}
+
+/// Every definition in a compiled space that has an `extra:` or a review date, in the order
+/// `every_extra` lists them.
+pub fn every_definition(ont: &Ontology) -> Vec<Owned<'_>> {
+    struct Out<'a>(Vec<Owned<'a>>);
+    impl<'a> Out<'a> {
+        #[allow(clippy::too_many_arguments)] // one call per kind of definition; a struct would only rename them
+        fn add(&mut self, kind: &'static str, name: String, file: &str, subject: &Option<(&'static str, String)>, extra: &'a IndexMap<String, Yaml>, review_by: Option<&'a str>, owner: Option<(&'static str, String)>, top: &(&'static str, String)) {
+            if !extra.is_empty() || review_by.is_some_and(|r| !r.trim().is_empty()) {
+                self.0.push(Owned { kind, name, file: file.to_string(), subject: subject.clone(), extra, review_by, owner, top: top.clone() });
+            }
+        }
+        fn decided(&mut self, kind: &'static str, owner: &str, list: &'a [Decision], file: &str, subject: &Option<(&'static str, String)>, top: &(&'static str, String)) {
+            for (i, d) in list.iter().enumerate() {
+                let which = d.id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| (i + 1).to_string());
+                self.add("decision", format!("{which} of {}", words(kind, owner)), file, subject, &d.extra, d.review_by.as_deref(), Some((kind, owner.to_string())), top);
+            }
+        }
+        fn field(&mut self, name: String, p: &'a Property, file: &str, subject: &Option<(&'static str, String)>, top: &(&'static str, String)) {
+            self.add("field", name.clone(), file, subject, &p.extra, p.review_by.as_deref(), None, top);
+            self.decided("field", &name, &p.decided, file, subject, top);
         }
     }
-    fn decided<'a>(out: &mut Vec<Owned<'a>>, owner: &str, list: &'a [Decision], file: &str, subject: &Option<(&'static str, String)>) {
-        for (i, d) in list.iter().enumerate() {
-            let which = d.id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| (i + 1).to_string());
-            add(out, "decision", format!("{which} of {owner}"), file, subject, &d.extra);
-        }
-    }
-    fn field<'a>(out: &mut Vec<Owned<'a>>, name: String, p: &'a Property, file: &str, subject: &Option<(&'static str, String)>) {
-        add(out, "field", name.clone(), file, subject, &p.extra);
-        decided(out, &words("field", &name), &p.decided, file, subject);
-    }
+    let mut out = Out(Vec::new());
     const MANIFEST: &str = "ontology.yaml";
 
-    add(&mut out, "space", ont.manifest.name.clone(), MANIFEST, &None, &ont.manifest.extra);
+    let space = ("space", ont.manifest.name.clone());
+    out.add("space", ont.manifest.name.clone(), MANIFEST, &None, &ont.manifest.extra, None, None, &space);
     for d in &ont.manifest.domains {
-        add(&mut out, "area", d.name.clone(), MANIFEST, &Some(("area", d.name.clone())), &d.extra);
+        let top = ("area", d.name.clone());
+        out.add("area", d.name.clone(), MANIFEST, &Some(("area", d.name.clone())), &d.extra, d.review_by.as_deref(), None, &top);
         for s in &d.areas {
             let path = format!("{}{}{}", d.name, AREA_SEP, s.name);
-            add(&mut out, "sub-area", path.clone(), MANIFEST, &Some(("area", path)), &s.extra);
+            let top = ("sub-area", path.clone());
+            out.add("sub-area", path.clone(), MANIFEST, &Some(("area", path)), &s.extra, s.review_by.as_deref(), None, &top);
         }
     }
     for t in ont.types.values() {
         let on = Some(("entity", t.name.clone()));
-        add(&mut out, "entity", t.name.clone(), &t.file, &on, &t.extra);
+        let top = ("entity", t.name.clone());
+        out.add("entity", t.name.clone(), &t.file, &on, &t.extra, t.review_by.as_deref(), None, &top);
         for (n, p) in t.own_properties() {
             if let PropertySpec::Full(p) = p {
-                field(&mut out, format!("{}.{}", t.name, n), p, &t.file, &on);
+                out.field(format!("{}.{}", t.name, n), p, &t.file, &on, &top);
             }
         }
         for (n, l) in &t.relationships {
             let link = format!("{}.{}", t.name, n);
-            add(&mut out, "link", link.clone(), &t.file, &on, &l.extra);
+            out.add("link", link.clone(), &t.file, &on, &l.extra, l.review_by.as_deref(), None, &top);
             for (f, p) in &l.properties {
                 if let PropertySpec::Full(p) = p {
-                    field(&mut out, format!("{link}.{f}"), p, &t.file, &on);
+                    out.field(format!("{link}.{f}"), p, &t.file, &on, &top);
                 }
             }
-            decided(&mut out, &words("link", &link), &l.decided, &t.file, &on);
+            out.decided("link", &link, &l.decided, &t.file, &on, &top);
         }
-        decided(&mut out, &words("entity", &t.name), &t.decided, &t.file, &on);
+        out.decided("entity", &t.name, &t.decided, &t.file, &on, &top);
         for (which, b) in [("source", t.source.as_ref()), ("sample", t.sample.as_ref())].into_iter().filter_map(|(w, b)| b.map(|b| (w, b))) {
-            decided(&mut out, &format!("{}'s {which}", words("entity", &t.name)), &b.decided, &t.file, &on);
+            for (i, d) in b.decided.iter().enumerate() {
+                let n = d.id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| (i + 1).to_string());
+                out.add("decision", format!("{n} of {}'s {which}", words("entity", &t.name)), &t.file, &on, &d.extra, d.review_by.as_deref(), Some(("entity", t.name.clone())), &top);
+            }
         }
     }
     // a link in its own file: its own `extra:`, its fields' and its decisions'
     for r in ont.relationships.iter().filter(|r| ont.types.get(&r.from).is_none_or(|t| !t.relationships.contains_key(&r.name))) {
         let link = r.qualified();
         let on = Some(("entity", r.from.clone()));
-        add(&mut out, "link", link.clone(), &r.file, &on, &r.extra);
+        let top = ("entity", r.from.clone());
+        out.add("link", link.clone(), &r.file, &on, &r.extra, r.review_by.as_deref(), None, &top);
         for (f, p) in &r.properties {
-            field(&mut out, format!("{link}.{f}"), p, &r.file, &on);
+            out.field(format!("{link}.{f}"), p, &r.file, &on, &top);
         }
-        decided(&mut out, &words("link", &link), &r.decided, &r.file, &on);
+        out.decided("link", &link, &r.decided, &r.file, &on, &top);
     }
     for s in ont.field_sets.values() {
-        add(&mut out, "field set", s.name.clone(), &s.file, &None, &s.extra);
+        let top = ("field set", s.name.clone());
+        out.add("field set", s.name.clone(), &s.file, &None, &s.extra, s.review_by.as_deref(), None, &top);
         for (n, p) in &s.properties {
             if let PropertySpec::Full(p) = p {
-                field(&mut out, format!("{}.{}", s.name, n), p, &s.file, &None);
+                out.field(format!("{}.{}", s.name, n), p, &s.file, &None, &top);
             }
         }
     }
     for c in ont.constraints.values() {
         let on = Some(("guardrail", c.id.clone()));
-        add(&mut out, "guardrail", c.id.clone(), &c.file, &on, &c.extra);
-        decided(&mut out, &words("guardrail", &c.id), &c.decided, &c.file, &on);
+        let top = ("guardrail", c.id.clone());
+        out.add("guardrail", c.id.clone(), &c.file, &on, &c.extra, c.review_by.as_deref(), None, &top);
+        out.decided("guardrail", &c.id, &c.decided, &c.file, &on, &top);
     }
     for a in ont.actions.values() {
         let on = Some(("action", a.name.clone()));
-        add(&mut out, "action", a.name.clone(), &a.file, &on, &a.extra);
-        decided(&mut out, &words("action", &a.name), &a.decided, &a.file, &on);
+        let top = ("action", a.name.clone());
+        out.add("action", a.name.clone(), &a.file, &on, &a.extra, a.review_by.as_deref(), None, &top);
+        out.decided("action", &a.name, &a.decided, &a.file, &on, &top);
     }
     for m in ont.metrics.values() {
         let on = Some(("metric", m.name.clone()));
-        add(&mut out, "metric", m.name.clone(), &m.file, &on, &m.extra);
+        let top = ("metric", m.name.clone());
+        out.add("metric", m.name.clone(), &m.file, &on, &m.extra, m.review_by.as_deref(), None, &top);
         for (i, v) in m.variants.iter().enumerate() {
             let which = match v.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
                 Some(n) => format!("{}[{}]", m.name, n),
                 None => format!("{} variant {}", m.name, i + 1),
             };
-            add(&mut out, "variant", which.clone(), &m.file, &on, &v.extra);
-            decided(&mut out, &words("variant", &which), &v.decided, &m.file, &on);
+            out.add("variant", which.clone(), &m.file, &on, &v.extra, v.review_by.as_deref(), None, &top);
+            out.decided("variant", &which, &v.decided, &m.file, &on, &top);
         }
-        decided(&mut out, &words("metric", &m.name), &m.decided, &m.file, &on);
+        out.decided("metric", &m.name, &m.decided, &m.file, &on, &top);
     }
     for f in ont.functions.values() {
         let on = Some(("function", f.name.clone()));
-        add(&mut out, "function", f.name.clone(), &f.file, &on, &f.extra);
-        decided(&mut out, &words("function", &f.name), &f.decided, &f.file, &on);
+        let top = ("function", f.name.clone());
+        out.add("function", f.name.clone(), &f.file, &on, &f.extra, f.review_by.as_deref(), None, &top);
+        out.decided("function", &f.name, &f.decided, &f.file, &on, &top);
     }
     for s in ont.sources.values() {
         let on = Some(("source", s.connection.clone()));
-        add(&mut out, "source", s.connection.clone(), &s.file, &on, &s.extra);
-        decided(&mut out, &words("source", &s.connection), &s.decided, &s.file, &on);
+        let top = ("source", s.connection.clone());
+        out.add("source", s.connection.clone(), &s.file, &on, &s.extra, None, None, &top);
+        out.decided("source", &s.connection, &s.decided, &s.file, &on, &top);
     }
     for g in &ont.glossary {
         let on = Some(("term", g.term.clone()));
-        add(&mut out, "word", g.term.clone(), g.file_or_default(), &on, &g.extra);
-        decided(&mut out, &words("word", &g.term), &g.decided, g.file_or_default(), &on);
+        let top = ("word", g.term.clone());
+        out.add("word", g.term.clone(), g.file_or_default(), &on, &g.extra, g.review_by.as_deref(), None, &top);
+        out.decided("word", &g.term, &g.decided, g.file_or_default(), &on, &top);
     }
-    out
+    out.0
 }
 
 #[cfg(test)]

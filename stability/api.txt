@@ -9,6 +9,18 @@ enum Error::Io { message: String }
 enum Error::NewerFormat { message: String }
 enum Error::NotFound { dir: std::path::PathBuf }
 enum Error::Refused { message: String }
+enum Event [non_exhaustive] Clone, Debug, PartialEq, Serialize; serde(tag = "kind", rename_all = "snake_case")   [experimental]
+enum Event::CheckBlocked { space: String, action: String, actor: Actor, caller: Option<String>, known_by: Option<String>, verdict: String, failed: Vec<String>, warned: Vec<String>, requires_approval_from: String, at: String }   [experimental]
+enum Event::CheckPassed { space: String, action: String, actor: Actor, caller: Option<String>, known_by: Option<String>, verdict: String, failed: Vec<String>, warned: Vec<String>, requires_approval_from: String, at: String }   [experimental]
+enum Event::EventsDropped { count: u64, at: String }   [experimental]
+enum Event::ProposalAccepted { space: String, id: String, by: Actor, commit: Option<String>, files: Vec<String>, partial: bool, at: String }   [experimental]
+enum Event::ProposalApproved { space: String, id: String, by: Actor, approvals: usize, needed: usize, at: String }   [experimental]
+enum Event::ProposalCreated { space: String, id: String, actor: Actor, files: Vec<String>, summary: String, at: String }   [experimental]
+enum Event::ProposalDismissed { space: String, id: String, by: Actor, at: String }   [experimental]
+enum Event::ProposalReopened { space: String, id: String, by: Actor, at: String }   [experimental]
+enum Event::ProposalTakenBack { space: String, id: String, by: Actor, commit: Option<String>, files: Vec<String>, at: String }   [experimental]
+enum Event::SpaceChanged { space: String, files: Vec<String>, by: Option<Actor>, summary: Option<String>, commit: Option<String>, outside: bool, at: String }   [experimental]
+enum Event::TokenUsed { token: String, via: String, level: String, at: String }   [experimental]
 enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Level::Error
 enum Level::Warning
@@ -34,7 +46,18 @@ fn Change::ops(ops: impl IntoIterator<Item = serde_json::Value>) -> Change
 fn Decider::app(self, name: &str) -> Decider   [experimental]
 fn Decider::person(name: &str) -> Decider   [experimental]
 fn Decider::reason(self, why: &str) -> Decider   [experimental]
+fn Decider::verified(who: &Verified) -> Decider   [experimental]
 fn Error::code(&self) -> Option<&str>
+fn Event::at(&self) -> &str   [experimental]
+fn Event::kind(&self) -> &'static str   [experimental]
+fn Event::space(&self) -> Option<&str>   [experimental]
+fn HostCaller::new(who: Verified, level: TokenLevel) -> HostCaller cfg(feature = "serve")   [experimental]
+fn HostCaller::private(self, yes: bool) -> HostCaller cfg(feature = "serve")   [experimental]
+fn HostCaller::spaces<'a>(self, ids: impl IntoIterator<Item = &'a str>) -> HostCaller cfg(feature = "serve")   [experimental]
+fn HostCaller::tools(self, set: ToolSet) -> HostCaller cfg(feature = "serve")   [experimental]
+fn HostRequest<'_>::header(&self, name: &str) -> Option<&str> cfg(feature = "serve")   [experimental]
+fn HostRequest<'_>::method(&self) -> &str cfg(feature = "serve")   [experimental]
+fn HostRequest<'_>::path(&self) -> &str cfg(feature = "serve")   [experimental]
 fn Import::app(self, name: &str) -> Import   [experimental]
 fn Import::by(name: &str) -> Import   [experimental]
 fn Import::reason(self, why: &str) -> Import   [experimental]
@@ -43,10 +66,13 @@ fn Inputs::kind(self, input: &str, entity: &str) -> Inputs
 fn Inputs::metric(self, name: &str, value: impl Into<serde_json::Value>) -> Inputs
 fn Inputs::new() -> Inputs
 fn Inputs::set(self, input: &str, value: impl Into<serde_json::Value>) -> Inputs
+fn Inputs::verified(self, who: &Verified) -> Inputs   [experimental]
 fn MarkdownOptions::new() -> MarkdownOptions   [experimental]
 fn McpOptions::acts_as(self, name: &str) -> McpOptions   [experimental]
 fn McpOptions::allow_private(self) -> McpOptions   [experimental]
+fn McpOptions::events_private(self) -> McpOptions   [experimental]
 fn McpOptions::new() -> McpOptions   [experimental]
+fn McpOptions::on_event(self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> McpOptions   [experimental]
 fn McpOptions::read_only(self) -> McpOptions   [experimental]
 fn McpOptions::tools(self, set: ToolSet) -> McpOptions   [experimental]
 fn McpSession::handle(&mut self, message: &str) -> Option<String>   [experimental]
@@ -70,11 +96,14 @@ fn Run::reason(self, reason: &str) -> Run   [experimental]
 fn Run::step(self, n: u64, action: &str, result: &str) -> Run   [experimental]
 fn ServeOptions::agent_token(self, token: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::allow_edit(self, allow: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::events_private(self, yes: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::host(self, host: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::identify(self, hook: impl std::ops::Fn (&HostRequest) -> Option<HostCaller> + std::marker::Send + std::marker::Sync + 'static) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::login_token(self, token: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::new() -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::oauth(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::oauth_redirect(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::on_event(self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::port(self, port: u16) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::public_url(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::tools(self, set: ToolSet) -> ServeOptions cfg(feature = "serve")   [experimental]
@@ -89,6 +118,7 @@ fn Space::accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted
 fn Space::check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error>
 fn Space::dir(&self) -> &std::path::Path
 fn Space::dismiss(&self, waiting: &Waiting, decider: &Decider) -> Result<(), Error>   [experimental]
+fn Space::events_private(&self, yes: bool) -> Space   [experimental]
 fn Space::export_markdown(&self, dir: impl AsRef<std::path::Path>, options: &MarkdownOptions) -> Result<Exported, Error>   [experimental]
 fn Space::import_markdown(&self, dir: impl AsRef<std::path::Path>, who: &Import) -> Result<Queued, Error>   [experimental]
 fn Space::include_private(&self) -> Space
@@ -97,6 +127,7 @@ fn Space::is_stale(&self) -> bool
 fn Space::learn_run(&self, run: &Run) -> Result<Learned, Error>   [experimental]
 fn Space::load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error>
 fn Space::markdown_notes(&self, options: &MarkdownOptions) -> Result<Vec<MarkdownNote>, Error>   [experimental]
+fn Space::on_event(&self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> Space   [experimental]
 fn Space::plan(&self, change: &Change) -> Result<Plan, Error>
 fn Space::proposals(&self) -> Result<Vec<Waiting>, Error>   [experimental]
 fn Space::propose(&self, change: &Change, note: &Note) -> Result<Queued, Error>
@@ -117,6 +148,7 @@ fn TokenSpec::direct() -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::private(self, yes: bool) -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::propose() -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::read() -> TokenSpec cfg(feature = "serve")   [experimental]
+fn TokenSpec::spaces<'a>(self, ids: impl IntoIterator<Item = &'a str>) -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::tools(self, set: ToolSet) -> TokenSpec cfg(feature = "serve")   [experimental]
 fn Tokens::add(&self, name: &str, spec: &TokenSpec) -> Result<String, Error> cfg(feature = "serve")   [experimental]
 fn Tokens::list(&self) -> Result<Vec<TokenRow>, Error> cfg(feature = "serve")   [experimental]
@@ -124,8 +156,13 @@ fn Tokens::open(dir: impl AsRef<std::path::Path>) -> Result<Tokens, Error> cfg(f
 fn Tokens::revoke(&self, name: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
 fn ToolSet::names(&self) -> Vec<String>   [experimental]
 fn ToolSet::parse(text: &str) -> Result<ToolSet, Error>   [experimental]
+fn Verified::name(&self) -> &str   [experimental]
+fn Verified::new(name: &str, verified_by: &str) -> Result<Verified, Error>   [experimental]
+fn Verified::verified_at(&self) -> &str   [experimental]
+fn Verified::verified_by(&self) -> &str   [experimental]
 impl From<ToolSet> for String
 impl std::error::Error for Error
+impl std::fmt::Debug for HostRequest<'_> cfg(feature = "serve")
 impl std::fmt::Debug for McpSession
 impl std::fmt::Debug for PullOptions cfg(feature = "git-builtin")
 impl std::fmt::Debug for PushOptions cfg(feature = "git-builtin")
@@ -133,8 +170,10 @@ impl std::fmt::Debug for ServeOptions cfg(feature = "serve")
 impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
 impl std::fmt::Debug for Tokens cfg(feature = "serve")
+impl std::fmt::Debug for Verified
 impl std::fmt::Display for Error
 struct Accepted [non_exhaustive] Clone, Debug, Serialize   [experimental]
+struct Accepted.approvers: Option<Approvers>   [experimental]
 struct Accepted.by: String   [experimental]
 struct Accepted.commit: Option<String>   [experimental]
 struct Accepted.commit_error: Option<String>   [experimental]
@@ -142,15 +181,27 @@ struct Accepted.files: Vec<String>   [experimental]
 struct Accepted.id: String   [experimental]
 struct Accepted.notes: Vec<String>   [experimental]
 struct Accepted.summary: String   [experimental]
+struct Accepted.written: bool   [experimental]
+struct Actor [non_exhaustive] Clone, Debug, Eq, PartialEq, Serialize   [experimental]
+struct Actor.known_by: String   [experimental]
+struct Actor.label: String   [experimental]
+struct Actor.name: String   [experimental]
+struct Actor.token: Option<String>   [experimental]
+struct Actor.via: String   [experimental]
 struct Approval [non_exhaustive] Clone, Debug, Serialize
 struct Approval.by: Vec<String>
 struct Approval.entry: Option<usize>
 struct Approval.of: usize
 struct Approval.when: Option<String>
+struct Approvers [non_exhaustive] Clone, Copy, Debug, Eq, PartialEq, Serialize   [experimental]
+struct Approvers.have: usize   [experimental]
+struct Approvers.need: usize   [experimental]
 struct Caller [non_exhaustive] Clone, Debug, Serialize
 struct Caller.allowed: bool
 struct Caller.known_by: String
 struct Caller.name: String
+struct Caller.verified_at: Option<String>; serde(skip_serializing_if = "Option::is_none")
+struct Caller.verified_by: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct Change Clone, Debug
 struct Check [non_exhaustive] Clone, Debug, Serialize
 struct Check.action: String
@@ -189,6 +240,8 @@ struct Exported.not_in_export: Vec<std::path::PathBuf>   [experimental]
 struct Exported.skipped: Vec<String>   [experimental]
 struct Exported.unchanged: usize   [experimental]
 struct Exported.written: Vec<std::path::PathBuf>   [experimental]
+struct HostCaller Clone, Debug cfg(feature = "serve")   [experimental]
+struct HostRequest cfg(feature = "serve")   [experimental]
 struct Import Clone, Debug   [experimental]
 struct Inputs Clone, Debug, Default
 struct Learned [non_exhaustive] Clone, Debug, Serialize   [experimental]
@@ -285,9 +338,11 @@ struct TokenRow.last_used: Option<String>   [experimental]
 struct TokenRow.level: TokenLevel   [experimental]
 struct TokenRow.name: String   [experimental]
 struct TokenRow.private: bool   [experimental]
+struct TokenRow.spaces: Option<Vec<String>>   [experimental]
 struct TokenRow.tools: Option<ToolSet>   [experimental]
 struct TokenSpec Clone, Debug cfg(feature = "serve")   [experimental]
 struct Tokens cfg(feature = "serve")   [experimental]
+struct Verified Clone   [experimental]
 struct Waiting [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct Waiting.acceptable: bool   [experimental]
 struct Waiting.areas: Option<Vec<WaitingArea>>   [experimental]

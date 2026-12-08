@@ -1053,7 +1053,8 @@ mod tests {
             if l.starts_with("rule ") || l.starts_with("word ") || path == "file" {
                 continue;
             }
-            // no preview ships in 0.4.0, and the fixture is read by real binaries, which have no test preview
+            // the fixture turns on no preview: every real binary reads it, and a preview may change
+            // or be withdrawn in any 0.4.x release (rule 4)
             if path == "ontology.preview" && !crate::preview::HAS_TEST_PREVIEW {
                 continue;
             }
@@ -1622,7 +1623,8 @@ mod api_tests {
                 _ => {}
             }
         }
-        let builtin = ["String", "Vec", "Option", "Result", "bool", "u16", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "serde_json::Value"];
+        // std's own names, written without `std::` (`Arc`, `Fn`, `Send` and `Sync` are a callback's, #74)
+        let builtin = ["String", "Vec", "Option", "Result", "bool", "u16", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "Arc", "Fn", "Send", "Sync", "serde_json::Value"];
         let leaks: BTreeSet<String> = names.0.into_iter().filter(|n| !own.contains(n) && !builtin.contains(&n.as_str()) && !n.starts_with("std::")).collect();
         assert!(leaks.is_empty(), "a public signature or field in src/api.rs names a type that is not the library's own, std's or serde_json::Value: {:?}", leaks);
         // the list says it too: no `crate::` anywhere
