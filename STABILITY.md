@@ -317,15 +317,18 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              preview, token, the flag `mcp --as`, and the flag `--tools`
              on `mcp`, `serve` and `token add`, and what the sets `core`
              and `stable` hold; the global flag `--examples` (0.4.4);
-             `serve --events-log`, `--events-webhook` and
-             `--events-secret-file` (0.4.5)
+             `serve --events-log`, `--events-private`, `--events-webhook`,
+             `--events-webhook-file` and `--events-secret-file` (0.4.5)
 Events       the events for a host (0.4.5): their `kind` words
              (`proposal_created`, `proposal_accepted`,
-             `proposal_approved`, `proposal_dismissed`, `check_blocked`,
+             `proposal_approved`, `proposal_dismissed`,
+             `proposal_reopened`, `proposal_taken_back`, `check_blocked`,
              `check_passed`, `space_changed`, `token_used`,
-             `events_dropped`), their fields, when each is sent, the
+             `events_dropped`), their fields and the actor's `via` words,
+             when each is sent, what stays out without private detail, the
              `events.jsonl` line, the webhook's POST and its
-             `X-Lorefile-Signature` header. New kinds and fields may come;
+             `X-Lorefile-Delivery`, `X-Lorefile-Timestamp` and
+             `X-Lorefile-Signature` headers. New kinds and fields may come;
              `.lorefile/activity.jsonl` and its sentences are unchanged by
              them. The `webhook` Cargo feature, off by default.
 CLI flags    export --markdown, import --from-markdown, and the notes they
@@ -349,8 +352,8 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `ToolSet`, `ServeOptions::tools`, `McpOptions::tools` and
              `McpOptions::acts_as`; `Tokens`, `TokenSpec`, `TokenLevel` and
              `TokenRow`; `Waiting::caller` (0.4.4); `Event`, `Actor`,
-             `Space::on_event`, `ServeOptions::on_event` and
-             `McpOptions::on_event` (0.4.5)
+             `Space::on_event`, `ServeOptions::on_event`,
+             `McpOptions::on_event` and the three `events_private` (0.4.5)
 
 ## Internal
 
