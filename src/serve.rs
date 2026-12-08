@@ -4057,11 +4057,16 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
     // a caller who may not see private definitions hears of no change made only under `private/`
     let private = may_private(who);
     // what the session last read is what it knows; a space it has not read starts as it is kept now
-    let mut last = kept_prints(reg, space, private);
-    // a caller with a list hears of its own spaces only (#78)
-    if let Some(list) = &reach {
-        last.retain(|id, _| list.contains(id));
-    }
+    // a caller with a list hears of its own spaces only (#78), at the first look and every later one
+    // (0.4.5 review, security 3)
+    let kept = || {
+        let mut p = kept_prints(reg, space, private);
+        if let Some(list) = &reach {
+            p.retain(|id, _| list.contains(id));
+        }
+        p
+    };
+    let mut last = kept();
     for (id, fp) in last.iter_mut() {
         if let Some(s) = seen.get(id) {
             *fp = Some(*s);
@@ -4090,7 +4095,7 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
                     }
                 }
             }
-            let (moved, next) = prints_moved(&last, kept_prints(reg, space, private));
+            let (moved, next) = prints_moved(&last, kept());
             last = next;
             if moved && !stream_out(&mut w, chunked, &format!("data: {}\n\n", LIST_CHANGED)) {
                 return;

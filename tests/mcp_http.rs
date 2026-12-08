@@ -703,3 +703,38 @@ fn a_listed_tokens_space_enum_holds_only_its_spaces_and_no_stream_opens_on_anoth
     let (status, _, body) = http(srv.port, "GET", "/s/bolt-gym/mcp", &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Mcp-Session-Id", &sid)], "");
     assert_eq!((status, serde_json::from_str::<serde_json::Value>(&body).ok()), (404, Some(serde_json::json!({ "error": "no space named 'bolt-gym'" }))), "{}", body);
 }
+
+/// A listed token's notification stream hears of its own spaces only, at the first look and every
+/// later one (0.4.5 review, security 3): nothing at open, nothing when a space outside its list
+/// changes, and `list_changed` when one of its own does.
+#[test]
+fn a_listed_tokens_stream_hears_of_its_own_spaces_only() {
+    let dir = three_spaces(7847);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["token", "add", "nightly", "--level", "read", "--space", "acme-shop", "--json", "--dir"]).arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let token = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["token"].as_str().unwrap().to_string();
+    let srv = start(dir.clone(), 7847, &["--no-examples"]);
+    let summary_of = |bearer: &str, sid: Option<&str>, space: &str| {
+        let (status, _, body) = post_in(srv.port, "/mcp", bearer, sid, &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"summary","arguments":{"space": space}}}));
+        assert_eq!(status, 200, "{}", body);
+    };
+    let edit = |id: &str| {
+        let path = dir.join(id).join("ontology.yaml");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{}\n# edited in a notes app\n", text.trim_end())).unwrap();
+    };
+    let sid = init_as(srv.port, "/mcp", &token);
+    summary_of(&token, Some(&sid), "acme-shop");
+    let mut st = open_stream(srv.port, "/mcp", &token, &sid);
+    assert_eq!(st.status, 200, "{} {}", st.head, st.body);
+    assert_eq!(st.next(Duration::from_secs(5)), sse::Next::Line(": open".into()));
+    assert_eq!(st.events(Duration::from_millis(800)), Vec::<String>::new(), "nothing changed: nothing at open");
+    // a space outside its list changes, and the owner's agent reads it: the stream says nothing
+    edit("bolt-gym");
+    summary_of(AGENT, None, "bolt-gym");
+    assert_eq!(st.events(Duration::from_millis(1200)), Vec::<String>::new(), "a change outside its list is not its news");
+    // its own space changes: said once
+    edit("acme-shop");
+    summary_of(AGENT, None, "acme-shop");
+    st.until(LIST_CHANGED, Duration::from_secs(5)).unwrap_or_else(|got| panic!("no list_changed: {:?}", got));
+}
