@@ -107,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/lorefile/lorefile/main/scripts/inst
 
 **Full or slim.** Each release has two builds per platform. The full one (about 70 MB) includes DuckDB, so the `query` tool and the Data & SQL page can run SQL over local CSV, Parquet and DuckDB files. The slim one (`-slim`, about 10 MB) leaves DuckDB out, and reads sheets for `import --from-sheets` as a folder of CSV files only (no `.xlsx` workbook); everything else works the same, Ossie and RDF export and import included. `npx` uses the full build. From source: `cargo install lorefile --locked --no-default-features --features rdf` builds the slim one in a minute or two.
 
-**Nothing on the network unless you ask.** Lorefile calls nothing on the network by itself. The small examples and packs (369 KB) are inside the binary, so a first run works offline. Large examples, such as the airport one to come, are to live in their own repository (`lorefile/examples`) and be fetched only when a person asks for one by name: `lorefile examples add <name>`, the first-run question, or Download on the New space screen. Then Lorefile runs `curl` once for that one file, checks its SHA-256 against the list compiled into the binary ([`examples.lock`](examples.lock)), and only then unpacks it. With no network, `lorefile examples add ./file.tar.gz` adds a file someone gave you, checked the same way. **None are published yet:** the examples repository does not exist yet and the list in `examples.lock` is empty, so `lorefile examples` says "No large examples to download for Lorefile 0.4.3 yet."
+**Nothing on the network unless you ask.** Lorefile calls nothing on the network by itself, unless you start it with `--events-webhook` (in a build with the `webhook` Cargo feature, which the release binaries and `cargo install lorefile` leave out). The small examples and packs (369 KB) are inside the binary, so a first run works offline. Large examples, such as the airport one to come, are to live in their own repository (`lorefile/examples`) and be fetched only when a person asks for one by name: `lorefile examples add <name>`, the first-run question, or Download on the New space screen. Then Lorefile runs `curl` once for that one file, checks its SHA-256 against the list compiled into the binary ([`examples.lock`](examples.lock)), and only then unpacks it. With no network, `lorefile examples add ./file.tar.gz` adds a file someone gave you, checked the same way. **None are published yet:** the examples repository does not exist yet and the list in `examples.lock` is empty, so `lorefile examples` says "No large examples to download for Lorefile 0.4.3 yet."
 
 The rest of this page writes `lorefile`; from a checkout, read it as `./target/release/lorefile`.
 
@@ -2121,6 +2121,29 @@ Without `--allow-edit` the page is read-only and says so. The login is one share
 
 An agent calls `propose_patch` with one small fact (`add_source`, `add_type` (with its fields in `properties`, and `key`), `add_property`, `set_source` (with `columns` when a header differs from the field), `add_metric`, `add_function`, `add_term`, `set_property_description`, `add_relationship`, `add_constraint` and the other page operations, or `record_check` to report a check, which is always queued), or with `ops: [...]` for several that depend on each other, planned in order and queued as one proposal with every file in it; or `propose_change` with the full new text of one file, plus a reason; or `learn_file` for a file the user gave it, which builds those ops by fixed rules from the column names. A newer `learn_file` for a file that is still waiting replaces the waiting proposal ("replaced by p-…") instead of queueing a second one. The server's instructions tell agents to offer this the moment the user settles a definition during their work: which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means. That is the loop: the first report writes the definition down, and the next day's question runs the same way for everyone. When the server allows edits and the change is clean, it is written and logged, and graded proposed; a change to something a person accepted or checked is queued instead. Otherwise it is queued under `<ontology>/.lorefile/proposals/` and shows up on the Agents page; its review screen shows it by meaning (§7), where a person accepts or sets it aside, and accepting writes it through the same checked path. A change with errors is not queued: the agent gets the errors. A proposal made from ops keeps them (or, for `learn_file`, its input without the examples), so it can be applied again to today's files if the space moved on. Over HTTP the result carries `review_at`, a link to its review screen (`accept_at` is the old name, kept). `set_metric` changes a metric's words only (owner, description, caveats, grain, basis). Activity (who changed or proposed what, when) is kept in `<ontology>/.lorefile/activity.jsonl`. The `.lorefile/` folder is local state and is ignored by git.
 
+**Events for a host** (0.4.5, experimental). The activity log is a sentence for a person per line, and a check writes none. A host that keeps an audit log, pings a reviewer when a proposal waits, or counts blocked checks gets the same facts typed, one JSON object per event, beside the log (which stays as it is):
+
+```bash
+lorefile serve --events-log ~/acme/events.jsonl      # one line per event, appended; outside the folder or under its .lorefile/
+```
+
+```json
+{"kind":"proposal_created","space":"acme-shop","id":"p-20261207-1402-1","actor":{"name":"support-agent","via":"agent via MCP (token \"nightly\", made 5 Dec)","known_by":"connection"},"files":["types/order.yaml"],"summary":"proposed a note on Order","at":"2026-12-07T14:02:11Z"}
+{"kind":"check_blocked","space":"acme-shop","action":"refund_order","caller":"support-agent","known_by":"connection","verdict":"fail","rules":["RT-002"],"requires_approval_from":"","at":"2026-12-07T14:02:11Z"}
+```
+
+| `kind` | When | Beyond `space` and `at` |
+|---|---|---|
+| `proposal_created` | a proposal is queued (an agent's change, a reported check, a bundle, an import) | `id`, `actor` (`name`, `via`, `known_by`), `files`, `summary` |
+| `proposal_accepted` | a person accepted it and its files were written | `id`, `by`, `commit` (or null), `files`, `partial` (some areas of an import accepted, the rest waits) |
+| `proposal_approved` | one of the approvers a space's `policy:` asks for said yes; nothing is written yet | `id`, `by`, `approvals`, `needed` |
+| `proposal_dismissed` | set aside (`reopened: false`), or made to wait again: Look again, Take it back (`true`) | `id`, `by`, `reopened` |
+| `check_blocked` / `check_passed` | a check over MCP, the page or the library: `fail` or `unknown` / `pass` or `warn` | `action`, `caller`, `known_by`, `verdict`, `rules` (ids that failed or warned), `requires_approval_from` |
+| `space_changed` | Lorefile saved the space's files (`outside: false`, with `by` and `files`), or a request found them changed outside it (`outside: true`) | `files`, `by`, `outside` |
+| `token_used` | a named token or OAuth connection: its session's first request, then at most every 300 seconds | `token`, `via` (`token` or `connection`), `level` (no `space`) |
+
+An event carries what the caller who caused it was shown: a check by a caller who may not see private definitions names its guardrails by id only, as its answer does, and a file under `private/` reads `(private)`. Each event is written once the request's answer has been sent, so a slow disk never slows an agent. `lorefile check` on the command line sends none, and a person's draft (until Publish) and a Push are no events. With the `webhook` Cargo feature, `--events-webhook https://host.example/hook` POSTs each event as JSON from a thread of its own (no retries; past 1,000 waiting the oldest go, and one `events_dropped` event says how many), and `--events-secret-file <file>` signs each body: `X-Lorefile-Signature: sha256=<HMAC-SHA256 of the body>`. The address is HTTPS, or HTTP to this machine. Without the feature the flag is refused, and Lorefile calls nothing on the network.
+
 **Who asked** (0.4.4). A proposal's author says which agent sent it: `agent via MCP (Claude Code)` over stdio and the agent token, `agent via MCP (token "nightly", made 5 Dec)` for a named token, `agent via MCP (connection "ChatGPT", approved 27 Nov)` for an OAuth connection. When a person bound a caller to the connection (`lorefile mcp --as`, `token add --as`, "Acts as" at Allow, or an app's `McpOptions::acts_as`), the author ends with it: `agent via MCP (Claude Code) as Assistant`, so two agents bound to different callers through one client are told apart. The proposal keeps the name in `caller`, and the review shows "checks ran as Assistant". The word "agent" stays first, so the change is graded an agent's, and the commit's author address stays `agent-via-mcp-claude-code@localhost`: the caller is in the name only. A name an agent passes in its own `caller` argument never reaches the author, and a proposal made before 0.4.4 shows as it did.
 
 ### Spaces: one server, many ontologies
@@ -2249,7 +2272,7 @@ lorefile tables                what SQL can see: ontology tables, data views, bi
 lorefile mcp [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--as CALLER] [--tools SET] [--examples]   MCP server on stdio;
                                --allow-edit lets propose_patch and propose_change write; --as binds the caller every check
                                carries; --tools all|stable|core|names narrows the tools offered
-lorefile serve --port 7070 [--host H] [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--token T --agent-token A | --no-auth [--i-know]]
+lorefile serve --port 7070 [--host H] [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--token T --agent-token A | --no-auth [--i-know]] [--events-log FILE] [--events-webhook URL [--events-secret-file FILE]]
                [--allow-host NAME] [--no-oauth] [--public-url URL] [--oauth-redirect URL] [--tools SET] [--examples]
                                web page and JSON API behind the login token, MCP over HTTP at /mcp behind the agent token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address
@@ -2432,6 +2455,7 @@ lorefile::McpSession::open("me/", &lorefile::McpOptions::new())?.run(std::io::st
 | A person accepts | on the page, in your app's process | in your own review screen, with `Space::accept` (a proposal, an import or a bundle, whole) |
 | Remote connectors (ChatGPT, claude.ai) | with `oauth(true)` and an HTTPS address your app provides | no |
 | They hear of an outside edit | a note on the session's next answer, and `resources/list_changed` on its stream | a note on the next answer |
+| Your app hears what happened | `ServeOptions::on_event`: proposals, checks, saves, outside edits, tokens in use | `McpOptions::on_event`: its client's proposals and checks, outside edits |
 | A port | yes, `127.0.0.1` by default | no |
 | Cost | `tiny_http`, `getrandom`, the page's HTML | nothing |
 | Built-in examples, example downloads, DuckDB | no (DuckDB with the `duckdb` feature) | no |
@@ -2470,6 +2494,17 @@ t.revoke("lm-studio")?;
 ```
 
 `TokenSpec::read()`, `propose()` and `direct()` are `--level`; `.private(true)`, `.acts_as("words-bot")` and `.tools(..)` are `--private`, `--as` and `--tools`. A refusal is `Error::Refused` with the command's sentence (a name in use, a bad name, a 101st token, a bad caller). Making a token from Lorefile's own page is not in this change: the page lists and revokes.
+
+**Events for your app** (0.4.5, experimental). `Space::on_event`, `ServeOptions::on_event` and `McpOptions::on_event` take a callback that is told each `lorefile::Event` its calls cause, the same events `lorefile serve --events-log` writes (§ "Proposals from agents"): a proposal queued, accepted or set aside, a check, a save, a change made outside (the library notices one when `Space::refresh` reads the files again), and for a `Server`, named tokens in use. The callback runs on the caller's thread once the write or answer is complete, never inside one of Lorefile's locks (for a `Server`, once the request's answer is sent): queue the event and return.
+
+```rust
+use lorefile::{Event, Space};
+use std::sync::{mpsc, Arc, Mutex};
+let (tx, rx) = mpsc::channel::<Event>();
+let tx = Mutex::new(tx);
+let space = Space::load("me/")?.on_event(Arc::new(move |e: &Event| { let _ = tx.lock().unwrap().send(e.clone()); }));
+// elsewhere: for e in rx { if let Event::CheckBlocked { action, rules, .. } = &e { /* count it */ } }
+```
 
 `Server` is the server `lorefile serve` runs, with its sign-in always on: the tokens come from `ServeOptions` or `.lorefile/auth.toml` (made on the first start), never from the environment. It prints nothing, so where the program would warn it refuses instead: on an address other than this machine's (`0.0.0.0`, a network address) a login token under 16 characters is an `Error::Refused`. `McpSession` queues what the client suggests, runs no git that writes, and holds private definitions back unless `McpOptions::allow_private()`. `cargo run --example mcp_helper -- examples/ecommerce` and `cargo run --example serve_inprocess --no-default-features --features serve` show each.
 

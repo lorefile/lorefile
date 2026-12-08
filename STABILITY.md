@@ -316,7 +316,18 @@ Within stable tools
 CLI          query, tables, instances, neighbors, path, trust, examples,
              preview, token, the flag `mcp --as`, and the flag `--tools`
              on `mcp`, `serve` and `token add`, and what the sets `core`
-             and `stable` hold; the global flag `--examples` (0.4.4)
+             and `stable` hold; the global flag `--examples` (0.4.4);
+             `serve --events-log`, `--events-webhook` and
+             `--events-secret-file` (0.4.5)
+Events       the events for a host (0.4.5): their `kind` words
+             (`proposal_created`, `proposal_accepted`,
+             `proposal_approved`, `proposal_dismissed`, `check_blocked`,
+             `check_passed`, `space_changed`, `token_used`,
+             `events_dropped`), their fields, when each is sent, the
+             `events.jsonl` line, the webhook's POST and its
+             `X-Lorefile-Signature` header. New kinds and fields may come;
+             `.lorefile/activity.jsonl` and its sentences are unchanged by
+             them. The `webhook` Cargo feature, off by default.
 CLI flags    export --markdown, import --from-markdown, and the notes they
              write and read (front matter, file names, what import
              understands)
@@ -337,7 +348,9 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              line of them in `stability/api.txt` ends `[experimental]`);
              `ToolSet`, `ServeOptions::tools`, `McpOptions::tools` and
              `McpOptions::acts_as`; `Tokens`, `TokenSpec`, `TokenLevel` and
-             `TokenRow`; `Waiting::caller` (0.4.4)
+             `TokenRow`; `Waiting::caller` (0.4.4); `Event`, `Actor`,
+             `Space::on_event`, `ServeOptions::on_event` and
+             `McpOptions::on_event` (0.4.5)
 
 ## Internal
 
