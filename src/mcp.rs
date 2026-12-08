@@ -2831,6 +2831,10 @@ pub struct Hub<'r> {
     pub seen: Option<HashMap<String, crate::spaces::Fingerprint>>,
 }
 
+/// What a caller with a list of spaces (#78) is told when none of them is on the server now: at
+/// `initialize`, and for every call.
+const REACHES_NOTHING: &str = "This connection reaches no space this server holds now: the spaces it was made for are gone. A person makes it again for the spaces it should reach.";
+
 /// What the first tool answer after an outside change says, over stdio and in an HTTP session, as
 /// a second `content` item (the answer itself is unchanged). It names no file: a file's name can
 /// be a private definition's.
@@ -2981,7 +2985,7 @@ impl Hub<'_> {
             },
             None => match ids.as_slice() {
                 [one] => Ok(one.clone()),
-                [] => Err("this connection reaches no space this server holds now".into()),
+                [] => Err(REACHES_NOTHING.into()),
                 more => Err(format!("say which space you mean (space: \"{}\"). Spaces here: {}", more[0], more.join(", "))),
             },
         }
@@ -3106,6 +3110,8 @@ impl Hub<'_> {
         let listed_one = (self.spaces.is_some() && mine.len() == 1 && shipped == 0).then(|| mine[0].id.clone());
         let scope = match (self.only.as_ref().or(listed_one.as_ref()), mine.len()) {
             (Some(o), _) => format!("This Lorefile server holds one ontology space, '{}'.", o),
+            // a caller with a list whose spaces are all gone (0.4.5 review, engineer 5)
+            (None, 0) if self.spaces.is_some() && shipped == 0 => REACHES_NOTHING.to_string(),
             (None, 0) => format!("This Lorefile server holds no space of the user's own yet, only {} shipped examples (ids start with @). Name one with `space`, e.g. \"@supply-chain\".", shipped),
             (None, 1) if hide => format!("This Lorefile server holds the ontology space '{}'. Tools default to it.", mine[0].id),
             (None, 1) => format!("This Lorefile server holds the ontology space '{}'{}. Tools default to it; pass `space` to look at a shipped example (ids start with @).", mine[0].id, if shipped > 0 { format!(" plus {} shipped examples", shipped) } else { String::new() }),

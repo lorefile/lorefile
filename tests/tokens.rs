@@ -831,3 +831,20 @@ fn the_global_space_flag_never_limits_a_token() {
     let out = bin().args(["--dir", dir, "-s", "acme-shop", "describe", "Order", "--no-examples"]).output().unwrap();
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Order"), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// A token whose spaces are all gone is told so plainly, at `initialize` and for a call, never that
+/// the server holds shipped examples it can't reach (0.4.5 review, engineer 5).
+#[test]
+fn a_token_whose_spaces_are_gone_is_told_it_reaches_none() {
+    let s = Scratch::new("spaces-gone");
+    five_spaces(&s.0);
+    let lonely = token_add(&s.0, "lonely", &["--level", "read", "--space", "dune-books"]);
+    fs::remove_dir_all(s.0.join("dune-books")).unwrap();
+    let _srv = serve(&s.0, 7828, &[]);
+    let sentence = "This connection reaches no space this server holds now: the spaces it was made for are gone. A person makes it again for the spaces it should reach.";
+    let init = rpc(7828, &lonely, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "t", "version": "1" }, "capabilities": {} } }));
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(text.starts_with(sentence) && !text.contains("shipped examples"), "{}", text);
+    let (err, said) = tool(7828, &lonely, "summary", json!({}));
+    assert!(err && said[0] == sentence, "{:?}", said);
+}
