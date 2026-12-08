@@ -63,9 +63,10 @@ pub struct Proposal {
     /// The person who set it aside or looked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<String>,
-    /// Who verified the person who accepted it or set it aside (#73): the issuer of a host's
-    /// `lorefile::Verified`, `acme-sign-in`; `None` when nobody verified them (the page, a plain
-    /// `Decider::person`).
+    /// Who verified the person who last accepted it or set it aside (#73): the `verified_by` of a
+    /// host's `lorefile::Verified`, `acme-sign-in`; `None` when nobody verified them (the page, a
+    /// plain `Decider::person`). Every later decision clears it, and only a verified one sets it
+    /// again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_by: Option<String>,
     /// Why it was set aside, in the person's words (the agent sees this).
@@ -523,6 +524,8 @@ pub fn set_aside(root: &Path, id: &str, by: &str, why: &str) -> Result<Proposal,
     p.status = "set_aside".into();
     p.resolved_at = now();
     p.decided_by = Some(by.to_string());
+    // who verified the last decider is this decision's to say again (`mark_verified`), never kept
+    p.verified_by = None;
     let why: String = why.trim().chars().take(300).collect();
     p.why = if why.is_empty() { None } else { Some(why) };
     write(root, &p)?;
@@ -540,6 +543,7 @@ pub fn reopen(root: &Path, id: &str, by: &str) -> Result<Proposal, String> {
     p.status = "pending".into();
     p.resolved_at = String::new();
     p.decided_by = Some(by.to_string());
+    p.verified_by = None;
     p.why = None;
     write(root, &p)?;
     Ok(p)
@@ -557,6 +561,7 @@ pub fn sign(root: &Path, id: &str, by: Option<&str>, trust_was: Option<String>, 
             "set_aside" if anon(&p.decided_by) => p.decided_by = Some(by.to_string()),
             _ => return Err(format!("{} already says who decided it", p.id)),
         }
+        p.verified_by = None;
     }
     if let Some(snap) = p.snapshot.as_mut() {
         if trust_was != trust_now && snap.trust_after == trust_was {
@@ -573,6 +578,7 @@ pub fn mark_accepted(root: &Path, id: &str, by: &str, fixes: Vec<String>, snapsh
     p.status = "accepted".into();
     p.resolved_at = now();
     p.accepted_by = Some(by.to_string());
+    p.verified_by = None;
     p.fixes = fixes;
     p.snapshot = snapshot;
     p.commit = commit;
@@ -620,6 +626,7 @@ pub fn mark_taken_back(root: &Path, id: &str, by: &str) -> Result<Proposal, Stri
     p.status = "pending".into();
     p.resolved_at = String::new();
     p.taken_back_by = Some(by.to_string());
+    p.verified_by = None;
     p.snapshot = None;
     p.commit = None;
     p.fixes = Vec::new();
@@ -734,6 +741,35 @@ mod tests {
         assert_eq!(b.id, "p-x-1-2");
         assert_eq!(list(&root).len(), 2);
         assert_eq!(get(&root, "p-x-1").unwrap().file, "a.yaml", "the first proposal is intact");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #73, 0.4.5 review S1: `verified_by` says who verified the last decider only. A verified
+    /// set-aside, then Kim's Look again and Accept on the page, leaves no `verified_by`; so does a
+    /// take-back, and a name put on a decision.
+    #[test]
+    fn verified_by_belongs_to_the_last_decision_only() {
+        let root = std::env::temp_dir().join(format!("lorefile-proposals-verified-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(proposals_dir(&root)).unwrap();
+        let mut p = Proposal { id: "p-v-1".into(), file: "a.yaml".into(), content: "a".into(), created_at: now(), status: "pending".into(), ok: true, ..Default::default() };
+        write_new(&root, &mut p).unwrap();
+        let verified = |root: &Path| get(root, "p-v-1").unwrap().verified_by;
+        set_aside(&root, "p-v-1", "Sam via library, verified by acme-sign-in", "").unwrap();
+        mark_verified(&root, "p-v-1", "acme-sign-in").unwrap();
+        assert_eq!(verified(&root).as_deref(), Some("acme-sign-in"));
+        reopen(&root, "p-v-1", "Kim via page").unwrap();
+        assert_eq!(verified(&root), None, "Look again is Kim's");
+        mark_verified(&root, "p-v-1", "acme-sign-in").unwrap();
+        mark_accepted(&root, "p-v-1", "Kim via page", vec![], None, None, vec![]).unwrap();
+        assert_eq!(verified(&root), None, "Kim's accept is nobody's verified one");
+        mark_verified(&root, "p-v-1", "acme-sign-in").unwrap();
+        mark_taken_back(&root, "p-v-1", "Kim via page").unwrap();
+        assert_eq!(verified(&root), None, "a take-back clears it");
+        set_aside(&root, "p-v-1", "person via page", "").unwrap();
+        mark_verified(&root, "p-v-1", "acme-sign-in").unwrap();
+        sign(&root, "p-v-1", Some("Kim via page"), None, None).unwrap();
+        assert_eq!(verified(&root), None, "a name put on a decision clears it");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
