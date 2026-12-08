@@ -429,6 +429,11 @@ enum TokenCmd {
         /// the server's --tools, wider or narrower; without it the token gets the server's set.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
+        /// [experimental] A space this token reaches, by id (repeatable): another space is 404 to
+        /// it, as one that isn't there. Without it the token reaches every space. Give it after
+        /// `token add`: the global `-s`/`--space` before it is refused here.
+        #[arg(long, value_name = "SPACE")]
+        space: Vec<String>,
     },
     /// Revoke a token: a server running on this folder refuses it from its next request.
     Revoke { name: String },
@@ -955,6 +960,11 @@ pub fn main() -> Result<()> {
     }
     // named agent tokens (#43): the folder's own file, before any space is loaded or example written
     if let Cmd::Token { op } = &cli.cmd {
+        // the global `-s` names the space other commands work on; it never limits a token (0.4.5
+        // review, engineer 4): clap hands it to `token add --space`, so it is refused here
+        if matches!(op, Some(TokenCmd::Add { .. })) && global_space_before_add(&std::env::args().collect::<Vec<_>>()) {
+            bail!("{}", GLOBAL_SPACE_ON_TOKEN_ADD);
+        }
         let dir = resolve_dir(cli.dir.clone());
         if !dir.exists() {
             bail!("folder not found: {}", dir.display());
@@ -2121,18 +2131,55 @@ fn token_day(at: Option<&str>, today_too: bool) -> String {
     local.format("%-d %b").to_string()
 }
 
+/// What `lorefile -s <space> token add …` is told: the global flag says which space other commands
+/// work on, and a token's spaces are its own flag, after `token add`.
+const GLOBAL_SPACE_ON_TOKEN_ADD: &str = "-s/--space before `token add` names the space other commands work on, and does not limit a token. Use --space after it for the spaces a token reaches: lorefile token add <name> --space <id>";
+
+/// Whether a `-s`/`--space` comes before `add` in `lorefile … token … add …`: the global flag,
+/// which clap would hand to `token add --space`. The flags before `add` that take a value are the
+/// global `-d`/`--dir`, `-s`/`--space` and `--data-dir`.
+fn global_space_before_add(args: &[String]) -> bool {
+    let mut words = 0;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            return false;
+        }
+        if a == "-s" || a == "--space" || a.starts_with("--space=") || (a.starts_with("-s") && !a.starts_with("--")) {
+            return true;
+        }
+        if matches!(a, "-d" | "--dir" | "--data-dir") {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            // `token`, then `add`
+            words += 1;
+            if words == 2 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// `lorefile token add | list | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     match op {
-        TokenCmd::Add { name, level, acts_as, private, tools } => {
-            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref()).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        TokenCmd::Add { name, level, acts_as, private, tools, space } => {
+            let token = tokens::add_in(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref(), space).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            // the spaces as the file keeps them: each resolved to the folder's id
+            let spaces = tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| &t.name == name)).and_then(|t| t.spaces);
             if json_out {
-                print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as, "tools": tools.as_ref().map(|t| t.flag()) }));
+                print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as, "tools": tools.as_ref().map(|t| t.flag()), "spaces": spaces }));
                 return Ok(());
             }
             let who = acts_as.as_ref().map(|a| format!("acts as {}", a)).unwrap_or_else(|| "acts as no caller".into());
             let set = tools.as_ref().map(|t| format!(" · tools: {}", t.words())).unwrap_or_default();
-            println!("Made the token {}: {} · {} · private definitions {}{}", name, level.words(), who, if *private { "on" } else { "off" }, set);
+            let reach = spaces.map(|s| format!(" · spaces: {}", s.join(", "))).unwrap_or_default();
+            println!("Made the token {}: {} · {} · private definitions {}{}{}", name, level.words(), who, if *private { "on" } else { "off" }, set, reach);
             println!();
             println!("  {}", token);
             println!();
@@ -2150,19 +2197,22 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 println!("No named tokens. Make one: lorefile token add <name> --level read");
                 return Ok(());
             }
-            let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Tools".into(), "Made".into(), "Last used".into()]];
+            let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Tools".into(), "Spaces".into(), "Made".into(), "Last used".into()]];
             for t in &list {
+                // a space of its list the folder no longer holds is marked; the token keeps the others (#78)
+                let spaces = t.spaces.as_ref().map(|s| s.iter().map(|x| if t.gone.contains(x) { format!("{} (gone)", x) } else { x.clone() }).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| "all".into());
                 rows.push([
                     t.name.clone(),
                     t.level.words().to_string(),
                     if t.private { "on" } else { "off" }.to_string(),
                     t.acts_as.clone().unwrap_or_else(|| "-".into()),
                     t.tools.clone().unwrap_or_else(|| "-".into()),
+                    spaces,
                     token_day(Some(&t.created), false),
                     token_day(t.last_used.as_deref(), true),
                 ]);
             }
-            let widths: Vec<usize> = (0..7).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+            let widths: Vec<usize> = (0..8).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
             for r in &rows {
                 let line: Vec<String> = r.iter().enumerate().map(|(i, c)| format!("{:<w$}", c, w = widths[i])).collect();
                 println!("{}", line.join("  ").trim_end());

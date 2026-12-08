@@ -9,7 +9,7 @@
 mod common;
 
 use common::*;
-use lorefile::{Change, Decider, Error, Inputs, Level, Note, Run, Space, SummaryAsk, Verdict};
+use lorefile::{Change, Decider, Error, Inputs, Level, Note, Run, Space, SummaryAsk, Verdict, Verified};
 use serde_json::{json, Value as Json};
 use std::fs;
 
@@ -1890,4 +1890,122 @@ fn an_import_waits_on_its_branch_and_the_accept_merges_it_with_the_folders_hooks
     assert_eq!(done.commit.as_deref(), Some(git(&dir, &["rev-parse", "--short", "main"]).as_str()));
     assert_eq!(git(&dir, &["branch", "--list", &format!("imports/{}", queued.id)]), "", "the branch is closed");
     assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+}
+
+// ---------------- a caller the host verified (#73) ----------------
+
+/// An RFC 3339 time in UTC, to the second: `2026-12-07T14:02:11Z`.
+fn utc_second(t: &str) -> bool {
+    let b = t.as_bytes();
+    t.len() == 20 && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':' && b[16] == b':' && b[19] == b'Z' && t.chars().filter(|c| c.is_ascii_digit()).count() == 14
+}
+
+fn report() -> Json {
+    json!({ "report_id": "R-1", "status": "final" })
+}
+
+#[test]
+fn a_verified_caller_answers_as_a_connection_with_its_issuer_and_time() {
+    let (_s, dir) = Scratch::copy("verified-check", "tests/fixtures/verdicts/spaces/callers", "callers");
+    let space = Space::load(&dir).unwrap();
+    let who = Verified::new("reporting-agent", "acme-sign-in").unwrap();
+    assert_eq!((who.name(), who.verified_by()), ("reporting-agent", "acme-sign-in"));
+    assert!(utc_second(who.verified_at()), "{}", who.verified_at());
+    // Debug says who and by whom, never the time
+    assert_eq!(format!("{:?}", who), "Verified { name: \"reporting-agent\", verified_by: \"acme-sign-in\" }");
+    let check = space.check("send_report", &Inputs::new().set("report", report()).verified(&who)).unwrap();
+    assert_eq!(check.verdict, Verdict::Pass, "{:?}", check);
+    let c = check.caller.clone().unwrap();
+    assert_eq!((c.name.as_str(), c.known_by.as_str(), c.allowed, c.verified_by.as_deref(), c.verified_at.as_deref()), ("reporting-agent", "connection", true, Some("acme-sign-in"), Some(who.verified_at())));
+    // serialized: the three fields, then the two
+    let j = serde_json::to_value(&check).unwrap();
+    assert_eq!(j["caller"], json!({ "name": "reporting-agent", "known_by": "connection", "allowed": true, "verified_by": "acme-sign-in", "verified_at": who.verified_at() }));
+    // the agent's own word is never the caller: ignored, with the usual note
+    let check = space.check("send_report", &Inputs::new().set("report", report()).caller("marketing-agent").verified(&who)).unwrap();
+    assert_eq!((check.verdict, check.caller.as_ref().unwrap().name.as_str()), (Verdict::Pass, "reporting-agent"));
+    assert!(check.notes.iter().any(|n| n == "caller \"marketing-agent\" ignored: this connection is reporting-agent"), "{:?}", check.notes);
+    // a verified caller the function doesn't list fails, whatever it says
+    let other = Verified::new("marketing-agent", "acme-sign-in").unwrap();
+    let check = space.check("send_report", &Inputs::new().set("report", report()).caller("reporting-agent").verified(&other)).unwrap();
+    assert_eq!((check.verdict, check.caller.as_ref().unwrap().allowed), (Verdict::Fail, false));
+    // without it, as before: taken as said, and neither field
+    let check = space.check("send_report", &Inputs::new().set("report", report()).caller("reporting-agent")).unwrap();
+    let c = check.caller.unwrap();
+    assert_eq!((c.known_by.as_str(), c.verified_by, c.verified_at), ("said", None, None));
+    assert_eq!(serde_json::to_value(space.check("send_report", &Inputs::new().set("report", report()).caller("reporting-agent")).unwrap()).unwrap()["caller"], json!({ "name": "reporting-agent", "known_by": "said", "allowed": true }));
+}
+
+#[test]
+fn verified_refuses_a_name_as_refuses_and_an_issuer_that_is_not_a_plain_label() {
+    let refused = |name: &str, verified_by: &str| match Verified::new(name, verified_by) {
+        Err(Error::Refused { message }) => message,
+        other => panic!("{:?}", other),
+    };
+    assert_eq!(refused("nobody", "acme-sign-in"), "`nobody` means no agent at all; a verified caller is someone your app signed in, by name");
+    assert_eq!(refused("  ", "acme-sign-in"), "a verified caller needs a name, like support-agent");
+    assert!(refused("ops@acme.example", "acme-sign-in").contains("is an address"));
+    assert!(refused(&"a".repeat(61), "acme-sign-in").contains("at most 60 characters"));
+    assert!(refused("bot<script>", "acme-sign-in").contains("letters, digits, spaces"));
+    let label = "verified_by is 1 to 60 of a-z, 0-9, - _ . (`acme-sign-in`): a plain label for who verified the caller, never a token";
+    for bad in ["", "Acme", "acme sign-in", "acme\"x", "acme/sso", &"a".repeat(61)] {
+        assert_eq!(refused("support-agent", bad), label, "{:?}", bad);
+    }
+    for good in ["acme-sign-in", "okta.acme", "sso_2", &"a".repeat(60)] {
+        assert!(Verified::new(" support-agent ", good).is_ok_and(|v| v.name() == "support-agent"), "{:?}", good);
+    }
+}
+
+/// #73, watch-out 2: on a space that keeps something private, a check's answer goes through the
+/// last guard; who verified the caller and when are the host's words, and come through as given,
+/// even a `verified_by` spelled as a private word.
+#[test]
+fn the_issuer_and_time_come_through_the_private_guard() {
+    let (_s, dir) = Scratch::copy("verified-private", "tests/fixtures/verdicts/spaces/callers", "callers");
+    fs::create_dir_all(dir.join("private")).unwrap();
+    fs::write(dir.join("private/glossary.yaml"), "terms:\n  - term: vault\n    means: Report\n    description: What finance calls a held report.\n").unwrap();
+    let space = Space::load(&dir).unwrap();
+    assert!(space.validate().ok(), "{:?}", space.validate().diagnostics());
+    let who = Verified::new("reporting-agent", "vault").unwrap();
+    for s in [space.clone(), space.include_private()] {
+        let c = s.check("send_report", &Inputs::new().set("report", report()).verified(&who)).unwrap().caller.unwrap();
+        assert_eq!((c.verified_by.as_deref(), c.verified_at.as_deref()), (Some("vault"), Some(who.verified_at())), "include_private: {}", s.includes_private());
+    }
+}
+
+#[test]
+fn a_verified_decider_is_recorded_with_its_issuer() {
+    let (_s, dir) = Scratch::copy("verified-decider", "examples/ecommerce", "shop");
+    let space = Space::load(&dir).unwrap();
+    let term = |t: &str| Change::ops([json!({ "op": "add_term", "term": t, "means": "Customer", "description": "What the shop floor says." })]);
+    for t in ["patron", "guest", "regular"] {
+        space.propose(&term(t), &Note::new("the shop floor's word").from_agent("shop-assistant")).unwrap();
+    }
+    let record = |id: &str| -> Json { serde_json::from_str(&fs::read_to_string(dir.join(".lorefile/proposals").join(format!("{}.json", id))).unwrap()).unwrap() };
+    let activity = || fs::read_to_string(dir.join(".lorefile/activity.jsonl")).unwrap();
+    let sam = Verified::new("Sam", "acme-sign-in").unwrap();
+    let w = space.proposals().unwrap();
+    // accepted by a person the host verified
+    let done = space.accept(&w[0], &Decider::verified(&sam).app("shop-assistant")).unwrap();
+    assert_eq!(done.by, "Sam via library (shop-assistant), verified by acme-sign-in");
+    let r = record(&w[0].id);
+    assert_eq!((r["accepted_by"].as_str(), r["verified_by"].as_str()), (Some("Sam via library (shop-assistant), verified by acme-sign-in"), Some("acme-sign-in")));
+    assert!(activity().lines().any(|l| l.contains("Sam (verified by acme-sign-in) accepted")), "{}", activity());
+    // set aside by one, too
+    let w = space.proposals().unwrap();
+    space.dismiss(&w[0], &Decider::verified(&sam).reason("not ours")).unwrap();
+    let r = record(&w[0].id);
+    assert_eq!((r["decided_by"].as_str(), r["verified_by"].as_str()), (Some("Sam via library, verified by acme-sign-in"), Some("acme-sign-in")));
+    assert!(activity().lines().any(|l| l.contains("Sam (verified by acme-sign-in) set aside")), "{}", activity());
+    // a plain person stays allowed (decision 2), and its record has no verified_by
+    let w = space.proposals().unwrap();
+    let plain = space.accept(&w[0], &Decider::person("Priya")).unwrap();
+    assert_eq!(plain.by, "Priya via library");
+    assert!(record(&w[0].id).get("verified_by").is_none());
+    // a verified name that reads as an agent's is still no person's
+    space.propose(&term("member"), &Note::new("the shop floor's word")).unwrap();
+    let w = space.proposals().unwrap();
+    match space.accept(&w[0], &Decider::verified(&Verified::new("support-agent", "acme-sign-in").unwrap())) {
+        Err(Error::Refused { message }) => assert!(message.starts_with("\"support-agent\" reads as an agent's name or a stand-in"), "{}", message),
+        other => panic!("{:?}", other),
+    }
 }

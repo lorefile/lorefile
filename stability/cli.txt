@@ -129,6 +129,7 @@ lorefile token add                           command
 lorefile token add --as                      a value
 lorefile token add --level                   one of: read, propose, direct
 lorefile token add --private                 flag
+lorefile token add --space                   a value, repeatable
 lorefile token add --tools                   a value
 lorefile token add <name>                    a value, required
 lorefile token list                          command

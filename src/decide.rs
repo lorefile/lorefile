@@ -28,6 +28,14 @@ pub struct AcceptAsk<'a> {
     pub seen: &'a str,
     pub fixes: &'a [Json],
     pub leave_out: Option<&'a Json>,
+    /// Who verified the person who accepts (#73, the library's `Decider::verified`): kept on the
+    /// record and said in the activity line. The page sends none.
+    pub verified_by: Option<&'a str>,
+}
+
+/// " (verified by acme-sign-in)", the activity line's words for a person a host verified (#73).
+fn verified_words(verified_by: Option<&str>) -> String {
+    verified_by.map(|i| format!(" (verified by {})", i)).unwrap_or_default()
 }
 
 /// An answer that wrote nothing.
@@ -65,7 +73,10 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
         };
         if out.written {
             let _ = proposals::mark_accepted(&now.dir, &p.id, by, vec![], None, out.commit.clone(), vec![]);
-            proposals::log(&now.dir, by, &format!("{} confirmed the check of {} {} against {} reported by {}", name, c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
+            if let Some(verified_by) = ask.verified_by {
+                let _ = proposals::mark_verified(&now.dir, &p.id, verified_by);
+            }
+            proposals::log(&now.dir, by, &format!("{}{} confirmed the check of {} {} against {} reported by {}", name, verified_words(ask.verified_by), c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
         }
         let mut j = out.to_json();
         j["proposal_id"] = json!(p.id);
@@ -206,7 +217,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
                     };
                     let n = q.approvals.len();
                     let what = review::object_words(p, &review::compare(&now.ont, &after));
-                    proposals::log(&now.dir, by, &format!("{} approved {} ({} of {})", name, what, n, need), &p.file);
+                    proposals::log(&now.dir, by, &format!("{}{} approved {} ({} of {})", name, verified_words(ask.verified_by), what, n, need), &p.file);
                     let left = need - n;
                     return Decided {
                         status: 200,
@@ -300,6 +311,9 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             None
         };
         let _ = proposals::mark_accepted(&now.dir, &p.id, by, fix_words.clone(), snapshot, out.commit.clone(), errors_before);
+        if let Some(verified_by) = ask.verified_by {
+            let _ = proposals::mark_verified(&now.dir, &p.id, verified_by);
+        }
         // the Nth approver's Accept, kept beside the others (preview origin-policy, #76)
         if let Some(need) = policy_need {
             if let Ok(q) = proposals::add_approval(&now.dir, &p.id, name) {
@@ -328,7 +342,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             Some(need) => format!(" ({} of {}, with {})", approved_by.len(), need, crate::policy::and_list(&others)),
             None => String::new(),
         };
-        proposals::log(&now.dir, by, &format!("{} accepted {}{}{}", name, review::object_words(p, &changes), fixes, with), &out.file);
+        proposals::log(&now.dir, by, &format!("{}{} accepted {}{}{}", name, verified_words(ask.verified_by), review::object_words(p, &changes), fixes, with), &out.file);
         j["summary"] = json!(format!("Accepted: {}", review::object_words(p, &changes)));
         j["git"] = Json::Null;
         j["stats"] = Json::Null;
@@ -340,12 +354,17 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
 
 /// Set aside ("Not now"): the proposal waits no more, with the person's reason. No file of the
 /// space is written.
-pub fn set_aside(now: &Loaded, p: &proposals::Proposal, by: &str, name: &str, why: &str) -> Decided {
+/// `verified_by`: who verified the person (#73), kept on the record and said in the activity line.
+pub fn set_aside(now: &Loaded, p: &proposals::Proposal, by: &str, name: &str, why: &str, verified_by: Option<&str>) -> Decided {
     let changes = review::own_changes(&now.ont, p);
     match proposals::set_aside(&now.dir, &p.id, by, why) {
         Ok(p) => {
+            let p = match verified_by.map(|verified_by| proposals::mark_verified(&now.dir, &p.id, verified_by)) {
+                Some(Ok(q)) => q,
+                _ => p,
+            };
             let why = p.why.as_ref().map(|w| format!(": \"{}\"", w)).unwrap_or_default();
-            proposals::log(&now.dir, by, &format!("{} set aside {}{}", name, review::object_words(&p, &changes), why), &p.file);
+            proposals::log(&now.dir, by, &format!("{}{} set aside {}{}", name, verified_words(verified_by), review::object_words(&p, &changes), why), &p.file);
             answer(200, json!({ "ok": true, "proposal": p, "summary": "Set aside" }))
         }
         Err(e) => answer(409, json!({ "error": e, "state": p.status })),
@@ -392,7 +411,7 @@ mod tests {
         // decided once: a second accept is refused in the page's words, and so is set aside
         let again = accept(&now, edit, &d, &proposals::get(&d, &p.id).unwrap(), &AcceptAsk::default(), "Sam via test", "Sam");
         assert_eq!((again.status, again.written), (409, false));
-        assert_eq!(set_aside(&now, &proposals::get(&d, &p.id).unwrap(), "Sam via test", "Sam", "").status, 409);
+        assert_eq!(set_aside(&now, &proposals::get(&d, &p.id).unwrap(), "Sam via test", "Sam", "", None).status, 409);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

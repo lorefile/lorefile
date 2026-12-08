@@ -563,6 +563,34 @@ struct Connection {
     /// the OAuth endpoints never change it after approval, a refresh included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acts_as: Option<String>,
+    /// The spaces a person ticked for it on the Allow page (#78), by id; `None` (also for every
+    /// connection approved before 0.4.5): every space. Its `resource` then ends with
+    /// `SPACES_MARK`, so an older Lorefile, which reads no list, matches no address and refuses
+    /// it rather than giving it every space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spaces: Option<Vec<String>>,
+}
+
+/// What a connection with a list of spaces adds to its stored `resource` (#78): the client's
+/// address stays `/mcp` (decision 2); an older Lorefile compares the whole stored text and so
+/// refuses the connection, never widening it to every space.
+const SPACES_MARK: &str = "#spaces";
+
+/// A connection's stored resource without `SPACES_MARK`: the address the client asked for. The
+/// mark comes off only when the connection still carries its list: a file an older Lorefile
+/// rewrote keeps the mark and drops the list, and that connection then matches no address and is
+/// refused, never read as every space (0.4.5 review, security 1).
+fn base_resource(c: &Connection) -> &str {
+    match c.spaces {
+        Some(_) => c.resource.strip_suffix(SPACES_MARK).unwrap_or(&c.resource),
+        None => &c.resource,
+    }
+}
+
+/// A connection approved with a list of spaces whose list is gone (an older Lorefile rewrote the
+/// file): it reaches nothing, and its refresh is refused, until a person connects it again.
+fn lost_its_list(c: &Connection) -> bool {
+    c.spaces.is_none() && c.resource.ends_with(SPACES_MARK)
 }
 
 pub const WAIT: &str = "wait";
@@ -682,6 +710,8 @@ pub struct Grant {
     /// "Acts as" (#42): the caller every check names. `None`: it acts as no caller. `name` is the
     /// app's own claim and is never a caller.
     pub acts_as: Option<String>,
+    /// The spaces a person ticked for it (#78), by id; `None`: every space.
+    pub spaces: Option<Vec<String>>,
 }
 
 impl Grant {
@@ -729,6 +759,8 @@ struct Code {
     writes: String,
     /// "Acts as", as typed on the approval page (#42).
     acts_as: Option<String>,
+    /// The spaces ticked on the approval page (#78); `None`: every space.
+    spaces: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -784,6 +816,13 @@ pub struct Req<'a> {
     /// Where the request came from, for the registration limit: the address a tunnel or proxy
     /// reports when there is one, else the peer's. Empty when unknown.
     pub peer: &'a str,
+    /// The person's own spaces, by id, for a browser signed in on the page only (empty otherwise):
+    /// the Allow page offers a box for each when a client asks for `/mcp` on a server of two or
+    /// more (#78). A visitor who has not signed in is told no space's name (0.4.5 review, B1).
+    pub spaces: &'a [String],
+    /// The request carries the page's sign-in (its cookie, no bearer): the Allow page may name the
+    /// spaces. Approving still needs `approver`.
+    pub signed_in: bool,
 }
 
 /// What `serve` sends back.
@@ -855,6 +894,20 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// What the Allow page's boxes mean (#78, 0.4.5 review N1): every box ticked is every space, later
+/// ones too; one unticked is a fixed list. Said under the boxes.
+const SPACES_MEAN: &str = "<p>With every box ticked it reaches every space, ones made later too. With one unticked it reaches the ticked ones only, and a space made later doesn't join them. To change its spaces, disconnect it and connect again.</p>";
+
+/// What the Allow page says when every space box was unticked (#78).
+const NO_SPACE_TICKED: &str = "Tick at least one space for it to reach, or press Deny.";
+
+/// The values of a form's numbered fields `<prefix>0`, `<prefix>1`, … in their order (#78).
+fn numbered(form: &HashMap<String, String>, prefix: &str) -> Vec<String> {
+    let mut found: Vec<(usize, String)> = form.iter().filter_map(|(k, v)| k.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok()).map(|n| (n, v.clone()))).collect();
+    found.sort();
+    found.into_iter().map(|(_, v)| v).collect()
 }
 
 /// The return address with `params` added to its query.
@@ -1044,12 +1097,16 @@ impl Server {
         let (h, want) = (hash(bearer), resource.url(origin));
         let mut st = self.lock();
         let c = st.store.connections.iter_mut().find(|c| c.access.iter().any(|a| a.hash == h && a.expires > now))?;
-        if c.resource != want || c.refresh.expires <= now {
+        // a connection with a list of spaces (#78) was approved for `/mcp` and opens `/s/<id>/mcp`
+        // too: `serve` answers a space outside its list with the guest's 404
+        let base = base_resource(c);
+        let fits = base == want || (c.spaces.is_some() && matches!(resource, Resource::Space(_)) && base == Resource::All.url(origin));
+        if !fits || c.refresh.expires <= now {
             return None;
         }
         let stale = c.last_used.map(|t| now - t >= USE_SAVE_EVERY).unwrap_or(true);
         c.last_used = Some(now);
-        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone() };
+        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone(), spaces: c.spaces.clone() };
         if stale {
             let _ = self.save(&st);
         }
@@ -1072,13 +1129,16 @@ impl Server {
             .connections
             .iter()
             .map(|c| {
-                let issuer = issuer_of(&c.resource);
-                let space = parse_resource(issuer, &c.resource).and_then(|r| match r {
+                let resource = base_resource(c).strip_suffix(SPACES_MARK).unwrap_or(base_resource(c));
+                let issuer = issuer_of(resource);
+                let space = parse_resource(issuer, resource).and_then(|r| match r {
                     Resource::Space(id) => Some(id),
                     Resource::All => None,
                 });
                 json!({
-                    "id": c.id, "name": c.name, "address": issuer, "resource": c.resource, "space": space,
+                    "id": c.id, "name": c.name, "address": issuer, "resource": resource, "space": space,
+                    // a connection whose list an older Lorefile dropped reaches no space (it is refused)
+                    "spaces": if lost_its_list(c) { Some(Vec::new()) } else { c.spaces.clone() },
                     "scopes": c.scopes, "approved": stamp(c.approved), "approved_with": c.approved_with,
                     "last_used": c.last_used.map(stamp), "writes": c.writes, "private": c.private,
                     "acts_as": c.acts_as,
@@ -1342,15 +1402,24 @@ impl Server {
             origin: r.origin.to_string(),
             created: now,
         };
-        let page = self.approval_page(&pending, &id, &client.name, None, "", now);
+        let page = self.approval_page(&pending, &id, &client.name, None, "", now, (r.spaces, r.signed_in));
         st.pending.insert(id, pending);
         page
     }
 
     /// The approval page; `error` comes back with its status (401 not signed in, 400 a bad "Acts
     /// as"), and `acts_as` is what was typed, shown again escaped.
-    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64) -> Reply {
+    #[allow(clippy::too_many_arguments)] // the request, what to say again, and the spaces to offer
+    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64, (spaces, signed_in): (&[String], bool)) -> Reply {
         let what = match &p.space {
+            // the client asked for /mcp on a server of two or more spaces: one box each, all
+            // ticked, as `/mcp` means today (#78)
+            None if spaces.len() > 1 => {
+                let boxes: String = spaces.iter().enumerate().map(|(i, s)| format!("<label><input type=\"checkbox\" name=\"space_{i}\" value=\"{v}\" checked> {v}</label><input type=\"hidden\" name=\"shown_{i}\" value=\"{v}\">", i = i, v = html_escape(s))).collect();
+                format!("read these spaces on this server (untick the ones it should not reach):<div class=\"choices\">{}</div>{}", boxes, SPACES_MEAN)
+            }
+            // no name before sign-in: the boxes need the page's sign-in, as "Acts as" suggestions do
+            None if !signed_in => "read every space on this server (sign in to Lorefile in this browser and reload this page to choose which spaces it reaches)".to_string(),
             None => "read every space on this server".to_string(),
             Some(s) => format!("read only the space <b>{}</b>", html_escape(s)),
         };
@@ -1420,13 +1489,21 @@ impl Server {
         // and an Origin that matches; a token typed into the form or sent in a header never does
         // nor does it give back an "Acts as" it was sent: only the signed-in page's own form keeps it
         let Some(approved_with) = r.approver else {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now);
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now, (r.spaces, r.signed_in));
         };
         // "Acts as" (#42): only the person approving names the caller; a bad name keeps the request
         let acts_as = match crate::approvals::acts_as(f("acts_as")) {
             Ok(a) => a,
-            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now),
+            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now, (r.spaces, r.signed_in)),
         };
+        // the spaces ticked (#78): only boxes the page showed, of spaces the server holds now; every
+        // box ticked is every space, as `/mcp` means today; none ticked asks again
+        let shown: Vec<String> = numbered(&form, "shown_").into_iter().filter(|s| r.spaces.contains(s)).collect();
+        let ticked: Vec<String> = numbered(&form, "space_").into_iter().filter(|s| shown.contains(s)).collect();
+        if !shown.is_empty() && ticked.is_empty() {
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, NO_SPACE_TICKED)), f("acts_as"), now, (r.spaces, r.signed_in));
+        }
+        let spaces = (st.pending[&id].space.is_none() && shown.iter().any(|s| !ticked.contains(s))).then_some(ticked);
         let p = st.pending.remove(&id).expect("checked above");
         let mut scopes = vec![READ.to_string()];
         if p.scopes.iter().any(|s| s == PROPOSE) && f("propose") == "on" {
@@ -1441,7 +1518,7 @@ impl Server {
                 st.codes.remove(&oldest);
             }
         }
-        st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string(), acts_as });
+        st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string(), acts_as, spaces });
         let reply = Reply::redirect(back(&p, &mut vec![("code", code)]));
         drop(st);
         self.approved_on(r.origin);
@@ -1532,11 +1609,12 @@ impl Server {
                 }
                 let (Some(cid), Some(a), Some(rt)) = (random(6), random(32), random(32)) else { return Reply::error(500, "server_error", "no random bytes") };
                 let (access, refresh) = (format!("lfa_{}", a), format!("lfr_{}", rt));
+                let resource = if code.spaces.is_some() { format!("{}{}", code.resource, SPACES_MARK) } else { code.resource.clone() };
                 let conn = Connection {
                     id: format!("c{}", cid),
                     client: client.id.clone(),
                     name: client.name.clone(),
-                    resource: code.resource.clone(),
+                    resource,
                     scopes: code.scopes.clone(),
                     approved: code.created,
                     approved_with: code.approved_with.clone(),
@@ -1546,6 +1624,7 @@ impl Server {
                     writes: code.writes.clone(),
                     private: false,
                     acts_as: code.acts_as.clone(),
+                    spaces: code.spaces.clone(),
                 };
                 if let Some(c) = st.codes.get_mut(&h) {
                     c.used_by = Some(conn.id.clone());
@@ -1568,9 +1647,9 @@ impl Server {
                 let c = &st.store.connections[i];
                 let resource_ok = match form.get("resource").map(|s| s.trim()).filter(|s| !s.is_empty()) {
                     None => true,
-                    Some(s) => parse_resource(r.origin, s).map(|res| res.url(r.origin) == c.resource).unwrap_or(false),
+                    Some(s) => parse_resource(r.origin, s).map(|res| res.url(r.origin) == base_resource(c)).unwrap_or(false),
                 };
-                if c.client != client.id || issuer_of(&c.resource) != r.origin || !resource_ok {
+                if c.client != client.id || issuer_of(&c.resource) != r.origin || !resource_ok || lost_its_list(c) {
                     return grant();
                 }
                 let current = c.refresh.hash == h;
@@ -1857,7 +1936,7 @@ mod tests {
         fn run_from(&self, peer: &str, method: &str, path: &str, query: &[(&str, &str)], hdrs: &[(&'static str, &str)], body: &str, signed_in: bool) -> Reply {
             let q: HashMap<String, String> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             let get = headers(hdrs);
-            self.srv.handle(&Req { method, path, query: &q, header: &get, body, origin: ORIGIN, approver: if signed_in { Some("signed-in browser") } else { None }, peer })
+            self.srv.handle(&Req { method, path, query: &q, header: &get, body, origin: ORIGIN, approver: if signed_in { Some("signed-in browser") } else { None }, peer, spaces: &[], signed_in })
         }
 
         fn register_from(&self, peer: &str) -> Reply {

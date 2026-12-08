@@ -1341,7 +1341,7 @@ fn decide(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, path: &str, 
     };
     match path {
         "/api/proposals/dismiss" => {
-            let d = crate::decide::set_aside(st, &p, &by, &name, str_field(body, "why"));
+            let d = crate::decide::set_aside(st, &p, &by, &name, str_field(body, "why"), None);
             json_response_private(d.status, &d.body)
         }
         "/api/proposals/reopen" => {
@@ -1417,7 +1417,7 @@ fn sign_proposal(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, 
 #[allow(clippy::too_many_arguments)] // the space, the decision and who made it; a struct would only rename them
 fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposals::Proposal, body: &Json, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     let fixes = body.get("fixes").and_then(|f| f.as_array()).map(|f| f.as_slice()).unwrap_or(&[]);
-    let ask = crate::decide::AcceptAsk { seen: str_field(body, "seen"), fixes, leave_out: body.get("leave_out") };
+    let ask = crate::decide::AcceptAsk { seen: str_field(body, "seen"), fixes, leave_out: body.get("leave_out"), verified_by: None };
     let d = crate::decide::accept(st, edit, spaces_root, p, &ask, by, name);
     // a server inside an app prints nothing (#38): the note goes where the program's other notes go
     for note in &d.notes {
@@ -1948,12 +1948,12 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
 /// (#38, decisions 2 and 3). It prints nothing: the program's `run` says the start-up lines, and
 /// `lorefile::Server` is this in an app. A port that can't be bound is the error.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool) -> Result<Running> {
-    start_quiet(reg, host, port, edit, login, flags, tools, examples, STOP_QUIET)
+pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>) -> Result<Running> {
+    start_quiet(reg, host, port, edit, login, flags, tools, examples, identify, STOP_QUIET)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, quiet: Duration) -> Result<Running> {
+fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, quiet: Duration) -> Result<Running> {
     let addr = format!("{}:{}", host, port);
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
@@ -1994,7 +1994,7 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
         let changes = Arc::clone(&changes);
         reg.on_change(Arc::new(move |id: &str| changes.space(id)));
     }
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()) });
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, identify, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
@@ -2009,7 +2009,7 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
 /// picked an example); `None` is the page's root, which lands on your first space.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
 pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool) -> Result<()> {
-    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples)?;
+    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples, None)?;
     let f = &running.facts;
     let (mine, fetched, shipped) = (f.mine, f.fetched, f.shipped);
     // the address to open from this machine: 0.0.0.0 listens everywhere, 127.0.0.1 reaches it
@@ -2146,6 +2146,9 @@ struct Ctx {
     tools: crate::mcp::ToolSet,
     /// `--examples` (#57): a `core` caller is offered the built-in examples too.
     examples: bool,
+    /// A host's own sign-in (#73, the library's `ServeOptions::identify`): asked first about every
+    /// request to `/mcp`. The program sets none.
+    identify: Option<Identify>,
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,
     /// so a refresh does not compile them again.
     ghosts: Mutex<HashMap<String, Json>>,
@@ -2244,6 +2247,8 @@ enum Holder {
     Owner,
     Token(String, i64),
     Connection(String),
+    /// A caller a host verified (#73): who verified it and its name.
+    Host(String, String),
 }
 
 impl Holder {
@@ -2252,6 +2257,7 @@ impl Holder {
             Caller::Owner => Holder::Owner,
             Caller::Token(g) => Holder::Token(g.name.clone(), g.created),
             Caller::Connection(g) => Holder::Connection(g.id.clone()),
+            Caller::Host(g) => Holder::Host(g.verified_by.clone(), g.name.clone()),
         }
     }
 
@@ -2262,6 +2268,8 @@ impl Holder {
             Holder::Owner => true,
             Holder::Token(name, made) => ctx.tokens.has(name, *made),
             Holder::Connection(id) => ctx.oauth.as_ref().is_some_and(|o| o.alive(id)),
+            // the host is asked again at each request; between them its session stands
+            Holder::Host(..) => true,
         }
     }
 }
@@ -2381,34 +2389,125 @@ impl Changes {
 }
 
 /// Who is calling `/mcp`: the owner (the agent token, Claude Code's header), a named agent token
-/// (#43), or a connection that signed in with OAuth.
+/// (#43), a connection that signed in with OAuth, or a caller the host's own sign-in verified
+/// (#73, `ServeOptions::identify`).
 enum Caller {
     Owner,
     Token(tokens::Grant),
     Connection(oauth::Grant),
+    Host(HostGrant),
 }
 
-/// The agent token first, then a named token, then an OAuth access token issued for exactly this
-/// MCP address on the public address this request came through. The login token is the page's
-/// password and is not taken here (0.3.6): an agent that holds it could sign in to the page and
-/// accept. With `--no-auth` everyone is the owner, so a named token means nothing there.
-fn caller(req: &Request, ctx: &Ctx, public: Option<&str>, space: Option<&str>) -> Option<Caller> {
-    if ctx.token.is_none() {
-        return Some(Caller::Owner);
+/// What a host's sign-in hook sees of a request to `/mcp` (#73, decision 3): its method, its path
+/// and its headers, never its body and never one of Lorefile's own tokens (the agent token, the
+/// login token, a named token, an OAuth token: an `Authorization` that carries one is left out, and
+/// so is the page's cookie). The library's `HostRequest` reads it.
+pub struct HostAsk<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub headers: Vec<(String, String)>,
+}
+
+/// A caller a host's sign-in verified (#73): its name, who verified it and when, and what it may
+/// do, as a named token's grant says it. It reaches `/mcp` only, never the page.
+#[derive(Debug, Clone)]
+pub struct HostGrant {
+    pub name: String,
+    pub verified_by: String,
+    pub at: String,
+    pub level: tokens::Level,
+    pub private: bool,
+    pub tools: Option<crate::mcp::ToolSet>,
+    /// The spaces it reaches (#78), by id; `None`: every space.
+    pub spaces: Option<Vec<String>>,
+}
+
+impl HostGrant {
+    /// `agent via MCP (host "acme-sign-in")`: the author in proposals and history, before the
+    /// caller's name (`… as support-agent`, #68). The quote marks can't come from a `verified_by`, whose
+    /// characters are a-z, 0-9, `-`, `_` and `.`.
+    pub fn label(&self) -> String {
+        format!("{} (host \"{}\")", crate::mcp::VIA, self.verified_by)
     }
-    let given = bearer(req)?;
+}
+
+/// A host's sign-in hook, as the server holds it (#73): `None` lets the request through to the
+/// agent token, the named tokens and OAuth; `Err` refuses it with the host's words (a tool set
+/// that doesn't read).
+pub type Identify = Arc<dyn Fn(&HostAsk) -> Option<Result<HostGrant, String>> + Send + Sync>;
+
+/// The spaces a caller may reach (#78): a named token's `--space` list, an OAuth connection's
+/// ticked spaces, a host caller's; `None` for every space (the agent token, and a token,
+/// connection or host caller with no list). Every other space is one that isn't there, to it.
+fn reach_of(who: &Caller) -> Option<Vec<String>> {
+    match who {
+        Caller::Owner => None,
+        Caller::Token(g) => g.spaces.clone(),
+        Caller::Connection(g) => g.spaces.clone(),
+        Caller::Host(g) => g.spaces.clone(),
+    }
+}
+
+/// What a read-only host caller is told when it calls a propose tool (#73).
+const HOST_READ_ONLY: &str = "this caller may only read: the app that signed it in made it so";
+
+/// One of Lorefile's own tokens, which a host's hook never sees: the agent token, the login token,
+/// and anything with the prefix of a named token or an OAuth token or client.
+fn lorefile_bearer(given: &str, ctx: &Ctx) -> bool {
+    ctx.agent.as_deref().is_some_and(|a| same_token(given, a)) || ctx.token.as_deref().is_some_and(|t| same_token(given, t)) || [tokens::PREFIX, "lfa_", "lfr_", "lfc_", "lfs_"].iter().any(|p| given.starts_with(p))
+}
+
+/// The request as a host's hook sees it (`HostAsk`): every header but an `Authorization` that
+/// carries one of Lorefile's own tokens, and the page's cookie taken out of `Cookie`.
+fn host_ask<'a>(req: &Request, ctx: &Ctx, method: &'a str, path: &'a str) -> HostAsk<'a> {
+    let mut headers = Vec::new();
+    for h in req.headers() {
+        let (name, value) = (h.field.as_str().as_str().to_string(), h.value.as_str().to_string());
+        if name.eq_ignore_ascii_case("Authorization") {
+            let own = value.trim().split_once(' ').is_some_and(|(scheme, rest)| scheme.eq_ignore_ascii_case("bearer") && lorefile_bearer(rest.trim(), ctx));
+            if own {
+                continue;
+            }
+        }
+        if name.eq_ignore_ascii_case("Cookie") {
+            let kept: Vec<&str> = value.split(';').map(str::trim).filter(|p| !p.is_empty() && p.split_once('=').is_none_or(|(k, _)| k.trim() != ctx.cookie)).collect();
+            if !kept.is_empty() {
+                headers.push((name, kept.join("; ")));
+            }
+            continue;
+        }
+        headers.push((name, value));
+    }
+    HostAsk { method, path, headers }
+}
+
+/// The host's sign-in first (#73), then the agent token, a named token, and an OAuth access token
+/// issued for exactly this MCP address on the public address this request came through. The login
+/// token is the page's password and is not taken here (0.3.6): an agent that holds it could sign in
+/// to the page and accept. With `--no-auth` everyone is the owner, so a named token means nothing
+/// there. `Err`: the host's hook answered with something the server can't take.
+fn caller(req: &Request, ctx: &Ctx, public: Option<&str>, space: Option<&str>, method: &str, path: &str) -> Result<Option<Caller>, String> {
+    if let Some(identify) = &ctx.identify {
+        if let Some(answer) = identify(&host_ask(req, ctx, method, path)) {
+            return answer.map(|g| Some(Caller::Host(g)));
+        }
+    }
+    if ctx.token.is_none() {
+        return Ok(Some(Caller::Owner));
+    }
+    let Some(given) = bearer(req) else { return Ok(None) };
     if ctx.agent.as_deref().is_some_and(|a| same_token(&given, a)) {
-        return Some(Caller::Owner);
+        return Ok(Some(Caller::Owner));
     }
     if let Some(g) = ctx.tokens.check(&given) {
-        return Some(Caller::Token(g));
+        return Ok(Some(Caller::Token(g)));
     }
-    let (o, origin) = (ctx.oauth.as_ref()?, public?);
+    let (Some(o), Some(origin)) = (ctx.oauth.as_ref(), public) else { return Ok(None) };
     let resource = match space {
         None => oauth::Resource::All,
         Some(id) => oauth::Resource::Space(id.to_string()),
     };
-    o.check(&given, origin, &resource).map(Caller::Connection)
+    Ok(o.check(&given, origin, &resource).map(Caller::Connection))
 }
 
 fn reply_response(r: oauth::Reply) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -2631,7 +2730,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let from_here = get("Origin").is_some_and(|o| o.trim().eq_ignore_ascii_case(origin));
             let approver = (ctx.token.is_some() && page_signed_in(&req, ctx) && bearer(&req).is_none() && from_here).then_some("signed-in browser");
             let peer = peer_of(req.remote_addr().map(|a| a.ip()), get("X-Forwarded-For"));
-            let r = oauth::Req { method: method.as_str(), path: &full_path, query: &params, header: &get, body: &body, origin, approver, peer: &peer };
+            // the person's own spaces, for the Allow page's boxes (#78): only for a browser signed in on
+            // the page, so a visitor who has not signed in learns no space's name (0.4.5 review, B1)
+            let signed_in = ctx.token.is_some() && page_signed_in(&req, ctx) && bearer(&req).is_none();
+            let spaces: Vec<String> = if signed_in { lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect() } else { Vec::new() };
+            let r = oauth::Req { method: method.as_str(), path: &full_path, query: &params, header: &get, body: &body, origin, approver, peer: &peer, spaces: &spaces, signed_in };
             let reply = o.handle(&r);
             let _ = req.respond(reply_response(reply));
             return;
@@ -2669,7 +2772,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     let mut who = None;
     if path == "/mcp" {
         // MCP clients send the bearer header (the agent token, or an OAuth access token); the page's cookie does not open it
-        who = caller(&req, ctx, public.as_deref(), prefix_space.as_deref());
+        who = match caller(&req, ctx, public.as_deref(), prefix_space.as_deref(), method.as_str(), &full_path) {
+            Ok(w) => w,
+            Err(why) => {
+                let _ = req.respond(json_response(403, &json!({ "error": why })));
+                return;
+            }
+        };
         // the page's password sent here: say which token agents use and where it is, never echo either
         if who.is_none() && ctx.token.as_deref().is_some_and(|want| bearer(&req).is_some_and(|t| same_token(&t, want))) {
             let _ = req.respond(json_response(401, &json!({ "error": LOGIN_TOKEN_ON_MCP })).with_header(header("WWW-Authenticate", "Bearer")));
@@ -3680,7 +3789,7 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Err(e) => return json_response(400, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } })),
     };
     // a named token is a connection without the sign-in (#43): a guest, like an OAuth one
-    let guest = matches!(who, Caller::Connection(_) | Caller::Token(_));
+    let guest = matches!(who, Caller::Connection(_) | Caller::Token(_) | Caller::Host(_));
     let only = match space {
         None => None,
         Some(id) => {
@@ -3702,6 +3811,14 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
             }
         }
     };
+    // a space the caller's list doesn't name is one that isn't there, to it (#78): the guest's
+    // sentence, so nothing about the other spaces is told
+    let reach = reach_of(who);
+    if let (Some(id), Some(list)) = (&only, &reach) {
+        if !list.contains(id) {
+            return json_response(404, &json!({ "error": format!("no space named '{}'", space.unwrap_or(id.as_str())) }));
+        }
+    }
     // the session this request belongs to (#61): `initialize` starts one, so an id it carries is
     // not looked at; any other request's id must be a session of this caller's, else it is unknown
     // here (404: the client starts again). No id, no session: nothing to compare with, so no note.
@@ -3724,9 +3841,11 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         (Caller::Owner, None) => (true, crate::mcp::VIA.to_string()),
         (Caller::Token(g), _) => (g.level != tokens::Level::Read, g.label()),
         (Caller::Connection(g), _) => (g.can_propose(), g.label()),
+        (Caller::Host(g), _) => (g.level != tokens::Level::Read, g.label()),
     };
     let read_only = match who {
         Caller::Token(_) => tokens::READ_ONLY,
+        Caller::Host(_) => HOST_READ_ONLY,
         _ => oauth::read_only_refusal(),
     };
     // a connection set to "wait for me" never writes, whatever --allow-edit says; the owner's own agents keep the flag
@@ -3734,6 +3853,8 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Connection(g) if !g.direct => EditConfig { allow: false, commit: false, ..ctx.edit },
         // a named token writes only at `direct`, and only on a server with --allow-edit
         Caller::Token(g) if g.level != tokens::Level::Direct => EditConfig { allow: false, commit: false, ..ctx.edit },
+        // a host's caller as a named token: it writes only at `direct`, on a server that allows edits
+        Caller::Host(g) if g.level != tokens::Level::Direct => EditConfig { allow: false, commit: false, ..ctx.edit },
         _ => ctx.edit,
     };
     // the hub holds the registry only to find a space, never while a tool runs
@@ -3744,15 +3865,22 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Connection(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| oauth::UNNAMED.to_string())),
         // a named token's caller is its --as; without one it acts as no caller, like a connection
         Caller::Token(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| tokens::UNNAMED.to_string())),
+        // a host's caller is the name it verified (#73), never the agent's own word
+        Caller::Host(g) => (Some(g.name.clone()), None),
         Caller::Owner => (None, None),
+    };
+    let verified = match who {
+        Caller::Host(g) => Some(crate::approvals::HostVerified { verified_by: g.verified_by.clone(), at: g.at.clone() }),
+        _ => None,
     };
     let may_private = may_private(who);
     // the tools on offer (#40): a named token's own set wins over the server's; one person made both
     let (tools, tools_by) = match who {
         Caller::Token(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "this token was made with"),
+        Caller::Host(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "the app that signed this caller in gave it"),
         _ => (ctx.tools.clone(), "this server was started with"),
     };
-    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, may_private, show_examples: ctx.examples, embedded: false, changed: pending, seen };
+    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, verified, may_private, show_examples: ctx.examples, embedded: false, changed: pending, seen, spaces: reach };
     let reply = hub.handle_body(&msg);
     // kept once the answer is built, never before: a note a failed call carries is still said once
     let (client, seen, changed) = (hub.client.take(), hub.seen.take(), hub.changed);
@@ -3798,6 +3926,7 @@ fn may_private(who: &Caller) -> bool {
         Caller::Owner => true,
         Caller::Token(g) => g.private,
         Caller::Connection(g) => g.private,
+        Caller::Host(g) => g.private,
     }
 }
 
@@ -3894,6 +4023,15 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
         let _ = req.respond(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
         return;
     }
+    // a space the caller's list doesn't name: the guest's 404, before anything else is looked at (#78)
+    let reach = reach_of(who);
+    if let (Some(id), Some(list)) = (space, &reach) {
+        let found = lock(reg).resolve(Some(id)).ok();
+        if !found.is_some_and(|f| list.contains(&f)) {
+            let _ = req.respond(json_response(404, &json!({ "error": format!("no space named '{}'", id) })));
+            return;
+        }
+    }
     let holder = Holder::of(who);
     let Some(sid) = header_value(&req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
         let _ = req.respond(json_response(400, &json!({ "error": "open the stream with the Mcp-Session-Id that initialize gave" })));
@@ -3919,7 +4057,16 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
     // a caller who may not see private definitions hears of no change made only under `private/`
     let private = may_private(who);
     // what the session last read is what it knows; a space it has not read starts as it is kept now
-    let mut last = kept_prints(reg, space, private);
+    // a caller with a list hears of its own spaces only (#78), at the first look and every later one
+    // (0.4.5 review, security 3)
+    let kept = || {
+        let mut p = kept_prints(reg, space, private);
+        if let Some(list) = &reach {
+            p.retain(|id, _| list.contains(id));
+        }
+        p
+    };
+    let mut last = kept();
     for (id, fp) in last.iter_mut() {
         if let Some(s) = seen.get(id) {
             *fp = Some(*s);
@@ -3948,7 +4095,7 @@ fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str
                     }
                 }
             }
-            let (moved, next) = prints_moved(&last, kept_prints(reg, space, private));
+            let (moved, next) = prints_moved(&last, kept());
             last = next;
             if moved && !stream_out(&mut w, chunked, &format!("data: {}\n\n", LIST_CHANGED)) {
                 return;
@@ -4026,7 +4173,7 @@ mod tests {
         let reg = crate::spaces::Registry::discover(&dir, false, false).unwrap();
         let (login, agent) = ("stop-test-login-token-0123456789abcdefghijk", "stop-test-agent-token-0123456789abcdefghijk");
         let auth = super::resolve_login_given(&dir, Some(login.into()), Some(agent.into())).unwrap();
-        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, Duration::from_millis(100)).unwrap();
+        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, None, Duration::from_millis(100)).unwrap();
         let addr = running.addr;
         // the headers, and a little of the body they promise (over 1 KB, so tiny_http hands the request
         // over before its body has come)
