@@ -87,3 +87,11 @@ direction = "stricter"
 warning   = "the check's answer, which says the connection acts as no caller (found at check time only: who a connection is isn't in a space's files)"
 changelog = "Over an OAuth connection a check's caller is the name a person set for it (Acts as), never the name the app gave itself: a connection with none fails an action limited by `may_be_called_by`."
 pins      = ["callers/send_report/said-on-the-list"]
+
+[[change]]
+id        = "0.4.4-pattern-links"
+since     = "0.4.4"
+direction = "stricter"
+warning   = "W132"
+changelog = "A check that read rows through a link whose name holds `*`, `?` or `[` and points out of the space now says it can't read them."
+pins      = ["supply-chain/qualify_supplier/pass"]
