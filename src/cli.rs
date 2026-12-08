@@ -1203,7 +1203,7 @@ pub fn main() -> Result<()> {
             }
         }
         // with neither flag, exactly as before; with one, the words MCP `summary` answers (0.3.6, #12)
-        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &crate::task::Ask { area: None, task: task.as_deref(), max_words, left_out: &private::left_out(public.map(|_| loaded.private_set())) }, crate::mcp::CEILING) {
+        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &DataLayer::new(ont), &crate::task::Ask { area: None, task: task.as_deref(), max_words, left_out: &private::left_out(public.map(|_| loaded.private_set())) }, crate::mcp::CEILING) {
             None => print!("{}", seen_text(ont, &format!("{}{}", ont.summary_markdown(), not_shown), &[])),
             Some(Ok(text)) => print!("{}", seen_text(ont, &text, &task.as_deref().map(|t| private::task_slots(t, &text)).unwrap_or_default())),
             Some(Err(why)) => bail!(why),
@@ -1318,12 +1318,17 @@ pub fn main() -> Result<()> {
             // personal and restricted values masked, as everywhere rows are listed (format 4)
             data::mask_rows(ont, &name, &mut shown);
             let sample = data.sample_note(&name);
+            // notes a markdown source passed over (#70)
+            let skipped = data.skipped_note(&name);
             // an entity this space extends says where each row comes from, beside the rows (#71)
             let from = data::row_from(ont, &data, &name, 0, shown.len());
             if cli.json {
                 let mut j = json!({ "type": name, "total": total, "rows": shown });
                 if let Some(n) = &sample {
                     j["from_sample"] = json!(n);
+                }
+                if let Some(s) = &skipped {
+                    j["skipped"] = json!(s);
                 }
                 if let Some(f) = &from {
                     j["row_from"] = json!(f);
@@ -1332,6 +1337,9 @@ pub fn main() -> Result<()> {
             } else {
                 if let Some(n) = &sample {
                     eprintln!("{}", n);
+                }
+                if let Some(s) = &skipped {
+                    eprintln!("{}", s);
                 }
                 if let Some(f) = &from {
                     eprintln!("{}", data::row_from_words(f));
@@ -1745,6 +1753,10 @@ fn export_markdown(ont: &Ontology, report: &validate::Report, out: Option<PathBu
     let at = markdown::resolved(&out);
     if at.starts_with(&root) {
         bail!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display());
+    }
+    // a folder of notes the space reads as rows (#70) is never written to: the export would write over them
+    if let Some(why) = markdown::source_folder(ont, &at) {
+        bail!("{}", why);
     }
     if !report.ok() {
         eprintln!("note: this space has {} compile errors; the export shows it as it is", report.errors().len());

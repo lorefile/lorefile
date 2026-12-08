@@ -119,6 +119,31 @@ fn uses_bases_resolve_as_in_the_program() {
 // ---------------- summary ----------------
 
 #[test]
+fn a_task_summary_that_names_a_row_is_the_programs_word_for_word() {
+    // #69: the rows a task names are read through the same door in the library and the program
+    let s = Scratch::new("task-rows");
+    let put = |rel: &str, text: &str| {
+        let p = s.0.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    put("ontology.yaml", "name: acme-shop\nformat: 5\ndescription: A small online shop.\n");
+    put(
+        "types/routine.yaml",
+        "entity: Routine\ndescription: Something that happens on a schedule.\nproperties:\n  routine_id: { type: string, key: true, description: The id. }\n  name: { type: string, description: The name. }\n  schedule: { type: string, description: In words. }\n  owner_email: { type: string, sensitivity: personal, description: Who runs it. }\n  steps: { type: string, description: What it does in order. }\ninstances:\n  - { routine_id: restock-report, name: Restock report, schedule: every Monday 8am, owner_email: sam@acme.example, steps: \"1. Export low stock. 2. Email the supplier. 3. Log the order.\" }\n",
+    );
+    put("actions/run_routine.yaml", "action: run_routine\ndescription: Run one of the routines now.\ninputs:\n  routine: Routine\napprovals:\n  - by: Sam\n");
+    let space = Space::load(&s.0).unwrap();
+    for max in [150, 60] {
+        let text = space.summary(&SummaryAsk::new().task("run the restock report").max_words(max)).unwrap();
+        assert!(text.contains("\nRows\n  Routine restock-report: Restock report"), "{}", text);
+        assert!(!text.contains("sam@acme.example"), "{}", text);
+        let o = bin().args(["summary", "--task", "run the restock report", "--max-words", &max.to_string(), "--no-examples", "--dir"]).arg(&s.0).output().unwrap();
+        assert_eq!(text, String::from_utf8_lossy(&o.stdout), "{} words: the task summary is not `lorefile summary --task`'s", max);
+    }
+}
+
+#[test]
 fn summary_is_mcps_without_the_history_line_and_the_task_summary_is_word_for_word() {
     for name in ["ecommerce", "supply-chain"] {
         let dir = root().join("examples").join(name);

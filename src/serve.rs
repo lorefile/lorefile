@@ -11,7 +11,8 @@
 //! token itself); agents send the agent token to `/mcp` as `Authorization: Bearer`.
 //! Page writes take the cookie only, so an agent can propose and never accept.
 //! `POST /mcp` speaks MCP's Streamable HTTP transport through the same `Hub`
-//! as `lorefile mcp` does over stdio.
+//! as `lorefile mcp` does over stdio; `GET /mcp` opens a session's notification
+//! stream (#61).
 
 use crate::decide::trust_json;
 use crate::edit::{self, Change, EditConfig, Note, Outcome, PAGE};
@@ -1859,6 +1860,8 @@ impl Running {
         if let Some(server) = &self.server {
             server.unblock();
         }
+        // the notification streams end, so a stop does not wait on them
+        self.ctx.changes.stop();
     }
 
     /// Stop: accept nothing new, answer what is being answered and what the connections open at
@@ -1938,7 +1941,7 @@ pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Log
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, quiet: Duration) -> Result<Running> {
+fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, quiet: Duration) -> Result<Running> {
     let addr = format!("{}:{}", host, port);
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
@@ -1973,7 +1976,13 @@ fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &L
         hosts.extend(allowed_host(host).ok());
     }
     let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
+    // a request that finds a space's files changed wakes the notification streams (#61)
+    let changes = Arc::new(Changes::default());
+    {
+        let changes = Arc::clone(&changes);
+        reg.on_change(Arc::new(move |id: &str| changes.space(id)));
+    }
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
@@ -2130,8 +2139,14 @@ struct Ctx {
     ghosts: Mutex<HashMap<String, Json>>,
     /// Each space's drafts and each person's draft view (`Drafts`).
     drafts: Mutex<Drafts>,
-    /// MCP sessions over HTTP (`Mcp-Session-Id`) and the name each agent gave in `initialize`.
-    mcp_clients: Mutex<std::collections::VecDeque<(String, String)>>,
+    /// MCP sessions over HTTP (`Mcp-Session-Id`, #61): whose each is, the name its agent gave in
+    /// `initialize`, and what it last read of each space.
+    sessions: Mutex<Sessions>,
+    /// What wakes the notification streams (#61), and what a host's events can wait on (#74).
+    changes: Arc<Changes>,
+    /// The notification streams open now: `MAX_STREAMS` in all, `MAX_STREAMS_EACH` for one token
+    /// or connection.
+    streams: Mutex<Streams>,
     /// Each space's whole plane, kept with the version it was worked out for: a large space's
     /// first plane, its areas and entities by name, and the List's pages are all cut from it.
     planes: Mutex<HashMap<String, (String, Arc<Json>)>>,
@@ -2156,6 +2171,200 @@ impl Ctx {
             Ok(mut k) => *k = Some(key),
             Err(e) => *e.into_inner() = Some(key),
         }
+    }
+}
+
+/// At most this many MCP sessions over HTTP are kept; past it, the one used longest ago goes.
+const MAX_SESSIONS: usize = 10_000;
+
+/// At most this many sessions for one named token or OAuth connection; past it, its own session
+/// used longest ago goes, so one caller's flood of `initialize` never ends another's session.
+/// The owner has no share of its own: only `MAX_SESSIONS`.
+const MAX_SESSIONS_EACH: usize = 200;
+
+/// At most this many notification streams are open at once: each holds a thread.
+const MAX_STREAMS: usize = 32;
+
+/// At most this many streams for one named token or OAuth connection, so one caller can't hold
+/// them all. The owner has no share of its own: only `MAX_STREAMS`.
+const MAX_STREAMS_EACH: usize = 4;
+
+/// What the stream past `MAX_STREAMS` is told (503).
+const STREAMS_FULL: &str = "this server holds 32 notification streams; close one, or ask without a stream: every answer carries a note when files changed";
+
+/// What a token's or connection's stream past `MAX_STREAMS_EACH` is told (503).
+const STREAMS_FULL_EACH: &str = "this token or connection already holds 4 notification streams; close one, or ask without a stream: every answer carries a note when files changed";
+
+/// A session id this caller has no session under (404, as MCP says): the client starts again.
+const UNKNOWN_SESSION: &str = "no such MCP session here: it ended, the server restarted, or it belongs to another connection. Send initialize without an Mcp-Session-Id to start a new one";
+
+/// `GET /mcp` that does not ask for the stream (405): an old client's probe reads where the stream is.
+const NO_STREAM_ASKED: &str = "GET /mcp opens a session's notification stream: send Accept: text/event-stream with the Mcp-Session-Id that initialize gave. POST JSON-RPC messages to /mcp";
+
+/// A notification stream sends a keep-alive comment this often, so proxies keep it open, and
+/// checks that its session, token or connection still stands. It reads no file: a change reaches
+/// it only through a request that read the changed files (`Changes`).
+const STREAM_TICK: Duration = Duration::from_secs(15);
+
+/// A notification stream ends after this long; the client opens another.
+const STREAM_LIFE: Duration = Duration::from_secs(24 * 3600);
+
+/// The one notification a stream carries.
+const LIST_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/resources/list_changed"}"#;
+
+/// `STREAM_TICK`, or in a debug build `LOREFILE_TEST_STREAM_TICK_MS`, so a test need not wait
+/// 15 seconds for a keep-alive (as `LOREFILE_TEST_PORT` moves the first run's port).
+fn stream_tick() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("LOREFILE_TEST_STREAM_TICK_MS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|ms| *ms > 0) {
+        return Duration::from_millis(ms);
+    }
+    STREAM_TICK
+}
+
+/// Whom an MCP session over HTTP belongs to (#61): the owner, a named token (its name and when it
+/// was made), or an OAuth connection (its id). Never the bearer itself: an OAuth access token
+/// changes when it is refreshed, mid-session. A token revoked and made again under the same name
+/// in the same second is the same holder: only the new token's owner could use the old session,
+/// and only with its id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Holder {
+    Owner,
+    Token(String, i64),
+    Connection(String),
+}
+
+impl Holder {
+    fn of(who: &Caller) -> Holder {
+        match who {
+            Caller::Owner => Holder::Owner,
+            Caller::Token(g) => Holder::Token(g.name.clone(), g.created),
+            Caller::Connection(g) => Holder::Connection(g.id.clone()),
+        }
+    }
+
+    /// Still let in: a named token not revoked (by the page, or `lorefile token revoke` from
+    /// another process, seen once `tokens.json` changed), a connection not disconnected.
+    fn alive(&self, ctx: &Ctx) -> bool {
+        match self {
+            Holder::Owner => true,
+            Holder::Token(name, made) => ctx.tokens.has(name, *made),
+            Holder::Connection(id) => ctx.oauth.as_ref().is_some_and(|o| o.alive(id)),
+        }
+    }
+}
+
+/// One MCP session over HTTP, from `initialize` until `DELETE /mcp`, a restart or the cap: in
+/// memory only, a cache of what one client last saw (nothing on disk).
+struct Session {
+    holder: Holder,
+    /// The name the agent gave in `initialize`: an agent on the agent token is named by it in
+    /// proposals and history.
+    client: Option<String>,
+    /// Each space's fingerprint as this session last read it (`Hub::seen`).
+    seen: HashMap<String, crate::spaces::Fingerprint>,
+    /// The files changed since its last call and no tool answer has said so yet (`Hub::changed`).
+    pending: bool,
+    /// Its last request: past the cap, the session used longest ago goes.
+    last: Instant,
+}
+
+/// The sessions by id: at most `MAX_SESSIONS`, and `MAX_SESSIONS_EACH` for one token or connection.
+#[derive(Default)]
+struct Sessions(HashMap<String, Session>);
+
+impl Sessions {
+    fn add(&mut self, id: String, s: Session) {
+        // a token or connection over its share loses its own oldest session, never another caller's
+        if s.holder != Holder::Owner {
+            while self.0.values().filter(|o| o.holder == s.holder).count() >= MAX_SESSIONS_EACH {
+                let Some(oldest) = self.0.iter().filter(|(_, o)| o.holder == s.holder).min_by_key(|(_, o)| o.last).map(|(k, _)| k.clone()) else { break };
+                self.0.remove(&oldest);
+            }
+        }
+        self.0.insert(id, s);
+        while self.0.len() > MAX_SESSIONS {
+            let Some(oldest) = self.0.iter().min_by_key(|(_, s)| s.last).map(|(k, _)| k.clone()) else { break };
+            self.0.remove(&oldest);
+        }
+    }
+
+    /// The session `id`, if it is `holder`'s: another caller's session is unknown to this one.
+    fn mine(&mut self, id: &str, holder: &Holder) -> Option<&mut Session> {
+        self.0.get_mut(id).filter(|s| &s.holder == holder)
+    }
+
+    /// `DELETE /mcp`: end `holder`'s session `id`; `false` when it has none under that id.
+    fn end(&mut self, id: &str, holder: &Holder) -> bool {
+        if self.mine(id, holder).is_none() {
+            return false;
+        }
+        self.0.remove(id).is_some()
+    }
+}
+
+/// What wakes the notification streams (#61): a count per space, raised each time a request (any
+/// session's, or the page's) finds the space's files changed and keeps the new state, or saves it
+/// (`Registry::on_change`); and a count for what else may end a stream (a session ended, a token
+/// revoked, a connection disconnected). Nothing watches files: a change is learned only from a
+/// request that read the changed files, so on a quiet server a stream says nothing until one
+/// comes. A host's events (#74) can wait on the same counts.
+#[derive(Default)]
+struct Changes {
+    counts: Mutex<ChangeCounts>,
+    cond: std::sync::Condvar,
+}
+
+#[derive(Default, Clone)]
+struct ChangeCounts {
+    /// Everything counted so far: what a waiter compares.
+    total: u64,
+    /// Each space's new states so far.
+    spaces: HashMap<String, u64>,
+    /// The rest so far.
+    other: u64,
+    /// The server is stopping: every stream ends.
+    stopping: bool,
+}
+
+impl Changes {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ChangeCounts> {
+        self.counts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn bump(&self, f: impl FnOnce(&mut ChangeCounts)) {
+        {
+            let mut c = self.lock();
+            c.total += 1;
+            f(&mut c);
+        }
+        self.cond.notify_all();
+    }
+
+    /// A new state of space `id` was kept.
+    fn space(&self, id: &str) {
+        self.bump(|c| *c.spaces.entry(id.to_string()).or_default() += 1);
+    }
+
+    /// Something besides a space changed that may end a stream.
+    fn other(&self) {
+        self.bump(|c| c.other += 1);
+    }
+
+    fn stop(&self) {
+        self.bump(|c| c.stopping = true);
+    }
+
+    fn now(&self) -> ChangeCounts {
+        self.lock().clone()
+    }
+
+    /// The counts once something was counted after `since` (a `total`), the server stops, or
+    /// `timeout` passed.
+    fn wait(&self, since: u64, timeout: Duration) -> ChangeCounts {
+        let c = self.lock();
+        let (c, _) = self.cond.wait_timeout_while(c, timeout, |c| c.total == since && !c.stopping).unwrap_or_else(|e| e.into_inner());
+        c.clone()
     }
 }
 
@@ -2223,7 +2432,11 @@ fn tokens_api(req: &Request, ctx: &Ctx, method: &Method, path: &str) -> Response
                 return json_response_private(400, &json!({ "error": "say which token: POST /api/tokens/<name>/revoke" }));
             }
             match ctx.tokens.revoke(&name) {
-                Ok(()) => json_response_private(200, &answer(true)),
+                Ok(()) => {
+                    // the streams of its sessions close now (#61)
+                    ctx.changes.other();
+                    json_response_private(200, &answer(true))
+                }
                 Err(e) => json_response_private(400, &json!({ "error": e })),
             }
         }
@@ -2345,6 +2558,8 @@ fn oauth_api(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, p
             }
             match o.disconnect(&id) {
                 Ok(n) => {
+                    // the streams of its sessions close now (#61)
+                    ctx.changes.other();
                     let mut j = o.connections_json();
                     j["ok"] = json!(true);
                     j["disconnected"] = json!(n);
@@ -2578,24 +2793,35 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         return;
     }
 
-    // MCP over Streamable HTTP: one JSON-RPC message or a batch per POST, answered as plain JSON
+    // MCP over Streamable HTTP: one JSON-RPC message or a batch per POST, answered as plain JSON;
+    // a session's notification stream on GET (#61)
     if path == "/mcp" {
+        let who = who.as_ref().unwrap_or(&Caller::Owner);
+        if method == Method::Get && header_value(&req, "Accept").is_some_and(|a| a.to_ascii_lowercase().contains("text/event-stream")) {
+            mcp_stream(req, reg, ctx, prefix_space.as_deref(), who);
+            return;
+        }
         let resp = match method {
             Method::Post => {
                 // where a person opens the page from here: the public address, else this machine's own
                 let base = public.clone().or_else(|| header_value(&req, "Host").filter(|h| is_loopback(host_only(h))).map(|h| format!("http://{}", h)));
-                mcp_http(&req, reg, ctx, prefix_space.as_deref(), json_body, &body_text, who.as_ref().unwrap_or(&Caller::Owner), base)
+                mcp_http(&req, reg, ctx, prefix_space.as_deref(), json_body, &body_text, who, base)
             }
-            // no server-to-client stream and no sessions: this server only answers what it is asked
-            Method::Get => json_response(405, &json!({ "error": "this MCP server sends no event stream; POST JSON-RPC messages to /mcp" })).with_header(header("Allow", "POST, DELETE")),
-            Method::Delete => {
-                // the agent ends its session: its name is forgotten
-                if let Some(sid) = header_value(&req, "Mcp-Session-Id") {
-                    ctx.mcp_clients.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| *k != sid.trim());
+            Method::Get => json_response(405, &json!({ "error": NO_STREAM_ASKED })).with_header(header("Allow", "GET, POST, DELETE")),
+            Method::Delete => match header_value(&req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                // the agent ends its session: its name and what it last read are forgotten, and its stream closes
+                Some(sid) => {
+                    let ended = sessions(ctx).end(&sid, &Holder::of(who));
+                    if ended {
+                        ctx.changes.other();
+                        Response::from_string(String::new()).with_status_code(StatusCode(204))
+                    } else {
+                        json_response(404, &json!({ "error": UNKNOWN_SESSION }))
+                    }
                 }
-                Response::from_string(String::new()).with_status_code(StatusCode(204))
-            }
-            _ => json_response(405, &json!({ "error": "method not allowed" })).with_header(header("Allow", "POST, DELETE")),
+                None => Response::from_string(String::new()).with_status_code(StatusCode(204)),
+            },
+            _ => json_response(405, &json!({ "error": "method not allowed" })).with_header(header("Allow", "GET, POST, DELETE")),
         };
         let _ = req.respond(resp);
         return;
@@ -3460,9 +3686,23 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
             }
         }
     };
-    // an agent on the agent token that said its name in `initialize` keeps it for its session
-    let session = header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let known = session.as_ref().and_then(|sid| ctx.mcp_clients.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| k == sid).map(|(_, n)| n.clone()));
+    // the session this request belongs to (#61): `initialize` starts one, so an id it carries is
+    // not looked at; any other request's id must be a session of this caller's, else it is unknown
+    // here (404: the client starts again). No id, no session: nothing to compare with, so no note.
+    let holder = Holder::of(who);
+    let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
+    let session = header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !initialize);
+    let (known, seen, pending) = match &session {
+        None if initialize => (None, Some(HashMap::new()), Some(false)),
+        None => (None, None, None),
+        Some(sid) => match sessions(ctx).mine(sid, &holder) {
+            Some(s) => {
+                s.last = Instant::now();
+                (s.client.clone(), Some(s.seen.clone()), Some(s.pending))
+            }
+            None => return json_response(404, &json!({ "error": UNKNOWN_SESSION })),
+        },
+    };
     let (can_propose, via) = match (who, &known) {
         (Caller::Owner, Some(n)) => (true, crate::mcp::named_via(n)),
         (Caller::Owner, None) => (true, crate::mcp::VIA.to_string()),
@@ -3490,34 +3730,252 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Token(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| tokens::UNNAMED.to_string())),
         Caller::Owner => (None, None),
     };
-    // who may read private definitions (format 5 spec, M2): the agent token, and a connection a person allowed
-    let may_private = match who {
-        Caller::Owner => true,
-        Caller::Token(g) => g.private,
-        Caller::Connection(g) => g.private,
-    };
+    let may_private = may_private(who);
     // the tools on offer (#40): a named token's own set wins over the server's; one person made both
     let (tools, tools_by) = match who {
         Caller::Token(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "this token was made with"),
         _ => (ctx.tools.clone(), "this server was started with"),
     };
-    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, may_private, show_examples: ctx.examples, embedded: false, changed: None };
-    let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
-    match hub.handle_body(&msg) {
-        // a new session for an agent that said its name: proposals and history carry it
-        Some(reply) if initialize && matches!(who, Caller::Owner) && hub.client.is_some() => {
-            let sid = new_token().unwrap_or_default();
-            let mut list = ctx.mcp_clients.lock().unwrap_or_else(|e| e.into_inner());
-            list.push_back((sid.clone(), hub.client.clone().unwrap_or_default()));
-            while list.len() > 10_000 {
-                list.pop_front();
-            }
-            drop(list);
-            json_response(200, &reply).with_header(header("Mcp-Session-Id", &sid))
+    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, may_private, show_examples: ctx.examples, embedded: false, changed: pending, seen };
+    let reply = hub.handle_body(&msg);
+    // kept once the answer is built, never before: a note a failed call carries is still said once
+    let (client, seen, changed) = (hub.client.take(), hub.seen.take(), hub.changed);
+    let mut new_session = None;
+    if initialize && reply.is_some() {
+        // a session for every caller (#61); an agent on the agent token that said its name keeps it
+        if let Ok(sid) = new_token() {
+            sessions(ctx).add(sid.clone(), Session { holder, client, seen: seen.unwrap_or_default(), pending: false, last: Instant::now() });
+            new_session = Some(sid);
         }
-        Some(reply) => json_response(200, &reply),
+    } else if let Some(sid) = &session {
+        if let Some(s) = sessions(ctx).mine(sid, &holder) {
+            s.seen.extend(seen.unwrap_or_default());
+            s.pending = changed == Some(true);
+        }
+    }
+    match reply {
+        Some(reply) => match new_session {
+            Some(sid) => json_response(200, &reply).with_header(header("Mcp-Session-Id", &sid)),
+            None => json_response(200, &reply),
+        },
         // notifications only: accepted, nothing to answer
         None => Response::from_string(String::new()).with_status_code(StatusCode(202)),
+    }
+}
+
+/// The MCP sessions, held for a moment.
+fn sessions(ctx: &Ctx) -> std::sync::MutexGuard<'_, Sessions> {
+    ctx.sessions.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Each space a notification stream covers, with the fingerprint of the state kept for it (`None`:
+/// not read yet).
+type Prints = HashMap<String, Option<crate::spaces::Fingerprint>>;
+
+/// The spaces a notification stream covers (`Prints`): the one space of `/s/<id>/mcp`, else the
+/// user's spaces (the shipped ones when there are none), as `resources/list` gives them. Nothing
+/// is read from disk.
+/// Who may read private definitions (format 5 spec, M2): the agent token, a named token made with
+/// `--private`, and a connection a person allowed.
+fn may_private(who: &Caller) -> bool {
+    match who {
+        Caller::Owner => true,
+        Caller::Token(g) => g.private,
+        Caller::Connection(g) => g.private,
+    }
+}
+
+/// The streams open now, in all and for each holder (`MAX_STREAMS`, `MAX_STREAMS_EACH`).
+#[derive(Default)]
+struct Streams {
+    all: usize,
+    each: HashMap<Holder, usize>,
+}
+
+/// Count a new stream of `holder`'s, or say why it can't open (503).
+fn open_stream<'a>(ctx: &'a Ctx, holder: &Holder) -> Result<OpenStream<'a>, &'static str> {
+    let mut st = ctx.streams.lock().unwrap_or_else(|e| e.into_inner());
+    if *holder != Holder::Owner && st.each.get(holder).copied().unwrap_or(0) >= MAX_STREAMS_EACH {
+        return Err(STREAMS_FULL_EACH);
+    }
+    if st.all >= MAX_STREAMS {
+        return Err(STREAMS_FULL);
+    }
+    st.all += 1;
+    *st.each.entry(holder.clone()).or_default() += 1;
+    Ok(OpenStream(&ctx.streams, holder.clone()))
+}
+
+/// Each space's kept fingerprint, as a caller who may (`private`) or may not see private
+/// definitions compares it (`Loaded::print`).
+fn kept_prints(reg: &Mutex<Registry>, space: Option<&str>, private: bool) -> Prints {
+    let slots: Vec<(String, Arc<Slot>)> = {
+        let mut r = lock(reg);
+        let ids: Vec<String> = match space {
+            Some(id) => vec![id.to_string()],
+            None => {
+                let mine: Vec<String> = r.user_spaces().iter().map(|s| s.id.clone()).collect();
+                if mine.is_empty() { r.spaces.keys().cloned().collect() } else { mine }
+            }
+        };
+        ids.into_iter().filter_map(|id| r.slot(&id).ok().map(|s| (id, s))).collect()
+    };
+    slots.into_iter().map(|(id, s)| (id, s.kept().map(|l| l.print(private)))).collect()
+}
+
+/// What a stream saw last, brought up to `now`: whether the resources changed (a space came or
+/// went, or one read both times has another fingerprint; a space read for the first time is no
+/// change), and what to compare with next time.
+fn prints_moved(last: &Prints, now: Prints) -> (bool, Prints) {
+    let moved = last.len() != now.len()
+        || now.iter().any(|(id, fp)| match (last.get(id), fp) {
+            (None, _) => true,
+            (Some(Some(a)), Some(b)) => a != b,
+            _ => false,
+        });
+    let next = now.into_iter().map(|(id, fp)| {
+        let fp = fp.or_else(|| last.get(&id).copied().flatten());
+        (id, fp)
+    });
+    (moved, next.collect())
+}
+
+/// One piece of a stream's body, sent at once: a chunk on HTTP/1.1, the bytes as they are on
+/// HTTP/1.0 (whose body ends when the connection closes). `false` once the client is gone.
+fn stream_out(w: &mut dyn std::io::Write, chunked: bool, text: &str) -> bool {
+    let sent = if chunked { w.write_all(format!("{:X}\r\n{}\r\n", text.len(), text).as_bytes()) } else { w.write_all(text.as_bytes()) };
+    sent.and_then(|_| w.flush()).is_ok()
+}
+
+/// A stream counted in `Ctx::streams` while it is open.
+struct OpenStream<'a>(&'a Mutex<Streams>, Holder);
+
+impl Drop for OpenStream<'_> {
+    fn drop(&mut self) {
+        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        st.all = st.all.saturating_sub(1);
+        if let Some(n) = st.each.get_mut(&self.1) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                st.each.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// `GET /mcp` with `Accept: text/event-stream` (#61): the notification stream of the session the
+/// request names, for the caller that opened it. It carries one notification,
+/// `notifications/resources/list_changed`, once each time a space it covers has new files (or one
+/// came or went), and a keep-alive comment every 15 seconds. Nothing watches files: the change is
+/// learned only when a request for that space (any session's, or the page's) reads the changed
+/// files, which wakes the stream; on a quiet server it says nothing until then. A caller who may
+/// not see private definitions hears of no change made only under `private/`. It ends when the
+/// client goes away, on `DELETE /mcp`, when the session's token is revoked or its connection
+/// disconnected, when the server stops, or after 24 hours. At most `MAX_STREAMS` at once and
+/// `MAX_STREAMS_EACH` for one token or connection, one thread each.
+fn mcp_stream(req: Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, who: &Caller) {
+    if !origin_matches(&req) {
+        let _ = req.respond(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
+        return;
+    }
+    let holder = Holder::of(who);
+    let Some(sid) = header_value(&req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        let _ = req.respond(json_response(400, &json!({ "error": "open the stream with the Mcp-Session-Id that initialize gave" })));
+        return;
+    };
+    let seen = match sessions(ctx).mine(&sid, &holder) {
+        Some(s) => {
+            s.last = Instant::now();
+            s.seen.clone()
+        }
+        None => {
+            let _ = req.respond(json_response(404, &json!({ "error": UNKNOWN_SESSION })));
+            return;
+        }
+    };
+    let _open = match open_stream(ctx, &holder) {
+        Ok(o) => o,
+        Err(full) => {
+            let _ = req.respond(json_response(503, &json!({ "error": full })));
+            return;
+        }
+    };
+    // a caller who may not see private definitions hears of no change made only under `private/`
+    let private = may_private(who);
+    // what the session last read is what it knows; a space it has not read starts as it is kept now
+    let mut last = kept_prints(reg, space, private);
+    for (id, fp) in last.iter_mut() {
+        if let Some(s) = seen.get(id) {
+            *fp = Some(*s);
+        }
+    }
+    let v = req.http_version();
+    let chunked = (v.0, v.1) >= (1, 1);
+    let mut w = req.into_writer();
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\nConnection: close\r\n{}\r\n", if chunked { "Transfer-Encoding: chunked\r\n" } else { "" });
+    if w.write_all(head.as_bytes()).is_err() || !stream_out(&mut w, chunked, ": open\n\n") {
+        return;
+    }
+    let tick = stream_tick();
+    let opened = Instant::now();
+    let mut ping_at = opened + tick;
+    let mut counts = ctx.changes.now();
+    // a change between the session's last read and this stream is said at once
+    let mut look = true;
+    loop {
+        if look {
+            // a space not read when the stream opened: what the session read of it since is what it knows
+            if last.values().any(Option::is_none) {
+                if let Some(s) = sessions(ctx).mine(&sid, &holder) {
+                    for (id, fp) in last.iter_mut().filter(|(_, fp)| fp.is_none()) {
+                        *fp = s.seen.get(id).copied();
+                    }
+                }
+            }
+            let (moved, next) = prints_moved(&last, kept_prints(reg, space, private));
+            last = next;
+            if moved && !stream_out(&mut w, chunked, &format!("data: {}\n\n", LIST_CHANGED)) {
+                return;
+            }
+        }
+        let now = Instant::now();
+        if now.duration_since(opened) >= STREAM_LIFE {
+            break;
+        }
+        if now >= ping_at {
+            if !stream_out(&mut w, chunked, ": keep-alive\n\n") {
+                return;
+            }
+            ping_at = now + tick;
+        }
+        let next = ctx.changes.wait(counts.total, ping_at.saturating_duration_since(Instant::now()));
+        if next.stopping {
+            break;
+        }
+        let ticked = Instant::now() >= ping_at;
+        if ticked || next.other != counts.other {
+            // its session ended, its token was revoked, or its connection disconnected
+            let mine = match sessions(ctx).mine(&sid, &holder) {
+                Some(s) => {
+                    s.last = Instant::now();
+                    true
+                }
+                None => false,
+            };
+            if !mine || !holder.alive(ctx) {
+                break;
+            }
+        }
+        look = ticked
+            || match space {
+                Some(id) => next.spaces.get(id) != counts.spaces.get(id),
+                None => next.spaces != counts.spaces,
+            };
+        counts = next;
+    }
+    if chunked {
+        let _ = w.write_all(b"0\r\n\r\n");
+        let _ = w.flush();
     }
 }
 

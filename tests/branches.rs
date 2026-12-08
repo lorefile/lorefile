@@ -468,10 +468,13 @@ fn agents_on_the_agent_token_are_named_by_the_name_they_give_when_they_connect()
     assert_eq!(proposal(&dir, &named)["via"], "agent via MCP (Claude Code)");
     let plain = propose("shopper", None);
     assert_eq!(proposal(&dir, &plain)["via"], "agent via MCP", "with no session, as before");
-    // the session ends: its name is forgotten
+    // the session ends: its name is forgotten, and its id is unknown from then on (404: the client
+    // starts again, as MCP says, #61)
     let (status, _, _) = http(port, "DELETE", "/mcp", &[("Authorization", &bearer), ("Mcp-Session-Id", &sid)], None);
     assert_eq!(status, 204);
-    let after = propose("buyer", Some(&sid));
+    let (status, r, _) = http(port, "POST", "/mcp", &[("Authorization", &bearer), ("Mcp-Session-Id", &sid)], Some(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })));
+    assert_eq!(status, 404, "{}", r);
+    let after = propose("buyer", None);
     assert_eq!(proposal(&dir, &after)["via"], "agent via MCP");
     drop(srv);
     let _ = fs::remove_dir_all(&s);

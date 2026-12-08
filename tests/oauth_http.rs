@@ -15,6 +15,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "support/sse.rs"]
+mod sse;
+
 const TOKEN: &str = "oauth-test-login-token-0123456789abcdefghijk";
 /// The agent token (0.3.6): what agents send to `/mcp`. The page never takes it.
 const AGENT: &str = "oauth-test-agent-token-0123456789abcdefghijk";
@@ -1078,6 +1081,43 @@ fn disconnect_needs_a_real_id() {
     assert_eq!((r.status, r.json()["disconnected"].as_u64()), (200, Some(1)));
     assert_eq!(mcp(port, OTTER, "/mcp", &access, &tools_list()).status, 401);
     assert_eq!(write("/api/oauth/connections/all/revoke").status, 200, "all, with nothing left, is fine");
+}
+
+/// #61: a connection's `initialize` starts a session bound to the connection, not to the access
+/// token, so it outlives a refresh; another connection's token is a stranger to it; and once a
+/// person disconnects, its notification stream closes.
+#[test]
+fn a_connections_session_outlives_a_refresh_and_its_stream_ends_when_disconnected() {
+    let folder = Folder::new(7174);
+    let port = 7174;
+    let _srv = start(&folder.0, port, &["--no-examples"], &[("LOREFILE_TOKEN", TOKEN), ("LOREFILE_TEST_STREAM_TICK_MS", "200")]);
+    let (client, access, rt) = connect(port, OTTER, "https://quiet-otter.example/mcp", true);
+    let init = mcp(port, OTTER, "/mcp", &access, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ChatGPT","version":"1"}}}));
+    assert_eq!(init.status, 200, "{}", init.body);
+    assert_eq!(init.json()["result"]["capabilities"]["resources"]["listChanged"], json!(true));
+    let sid = init.header("Mcp-Session-Id").expect("a connection gets a session");
+    let ping = json!({"jsonrpc":"2.0","id":2,"method":"ping"});
+    let in_session = |bearer: &str| {
+        let auth = format!("Bearer {}", bearer);
+        http(port, "POST", "/mcp", &with(&tunnel(OTTER), &[("Authorization", &auth), ("Content-Type", "application/json"), ("Mcp-Session-Id", &sid)]), &ping.to_string()).status
+    };
+    let t = refresh(port, OTTER, &client, &rt);
+    assert_eq!(t.status, 200, "{}", t.body);
+    let fresh = t.json()["access_token"].as_str().unwrap().to_string();
+    assert_ne!(fresh, access);
+    assert_eq!(in_session(&fresh), 200, "the same session after a refresh");
+    let (_, stranger, _) = connect(port, OTTER, "https://quiet-otter.example/mcp", false);
+    assert_eq!(in_session(&stranger), 404, "another connection's token");
+    assert_eq!(in_session(AGENT), 404, "the owner's token");
+    let auth = format!("Bearer {}", fresh);
+    let mut st = sse::open(([127, 0, 0, 1], port).into(), "/mcp", &with(&tunnel(OTTER), &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Mcp-Session-Id", &sid)]));
+    assert_eq!(st.status, 200, "{} {}", st.head, st.body);
+    assert_eq!(st.next(Duration::from_secs(5)), sse::Next::Line(": open".into()));
+    let cookie = page_cookie(port, TOKEN);
+    let r = http(port, "POST", "/api/oauth/connections/all/revoke", &[("Cookie", &cookie), ("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(st.ends_within(Duration::from_secs(5)), "the stream closes once its connection is gone");
+    assert_eq!(in_session(&fresh), 401);
 }
 
 // ---------------------------------------------------------------------------

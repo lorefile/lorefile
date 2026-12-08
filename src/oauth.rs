@@ -669,6 +669,9 @@ pub struct Config {
 /// One connection's rights, from a valid access token.
 #[derive(Clone, Debug)]
 pub struct Grant {
+    /// The connection's own id (one approval), the same across refreshes: what an MCP session over
+    /// HTTP is bound to (#61), never the access token, which changes when it is refreshed.
+    pub id: String,
     pub name: String,
     pub scopes: Vec<String>,
     pub approved: i64,
@@ -1046,11 +1049,18 @@ impl Server {
         }
         let stale = c.last_used.map(|t| now - t >= USE_SAVE_EVERY).unwrap_or(true);
         c.last_used = Some(now);
-        let grant = Grant { name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone() };
+        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone() };
         if stale {
             let _ = self.save(&st);
         }
         Some(grant)
+    }
+
+    /// Whether the connection `id` (`Grant::id`) is still there and may still refresh: an MCP
+    /// session opened with it ends once a person disconnects it (#61).
+    pub fn alive(&self, id: &str) -> bool {
+        let now = self.clock.now();
+        self.lock().store.connections.iter().any(|c| c.id == id && c.refresh.expires > now)
     }
 
     // --- Settings › Connections -------------------------------------------
