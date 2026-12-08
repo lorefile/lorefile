@@ -810,6 +810,7 @@ impl History for Builtin {
     }
 
     fn push(&self, repo: &Path, url: &str, host: &str, token: Option<&str>) -> Result<(), String> {
+        let url = &far(repo, url);
         let r = open(repo)?;
         let branch = current_branch(&r)?;
         let head = r.head().and_then(|h| h.peel_to_commit()).map_err(words)?.id();
@@ -841,6 +842,7 @@ impl History for Builtin {
     }
 
     fn fetch(&self, repo: &Path, url: &str, host: &str, branch: &str, token: Option<&str>) -> Result<(), String> {
+        let url = &far(repo, url);
         reachable(repo, url, None, token.is_some())?;
         let plain = no_settings(repo)?;
         let mut remote = plain.remote_anonymous(url).map_err(words)?;
@@ -859,12 +861,14 @@ impl History for Builtin {
     }
 
     fn push_ready(&self, repo: &Path, url: &str, token: Option<&str>) -> Result<(), String> {
+        let url = &far(repo, url);
         let r = open(repo)?;
         let branch = current_branch(&r)?;
         reachable(repo, url, Some(&branch), token.is_some())
     }
 
     fn remote_refs(&self, repo: &Path, url: &str, host: &str, token: Option<&str>) -> Result<Vec<(String, String)>, String> {
+        let url = &far(repo, url);
         reachable(repo, url, None, token.is_some())?;
         let plain = no_settings(repo)?;
         let mut remote = plain.remote_anonymous(url).map_err(words)?;
@@ -1143,6 +1147,18 @@ const REDIRECTED: &str = "sent on to another host: ";
 /// other `<helper>::`), an ssh address (the built-in has no ssh, and runs no ssh program), and a
 /// folder address inside the space or holding a partial clone. A folder address is reached in this
 /// process: no `git-upload-pack` or `git-receive-pack` starts, and no hook of the far repository runs.
+/// A folder address as the git program reads it under `git -C <repo>`: a relative one
+/// (`../shared.git`) from the repository's top, never from this process's folder (#54, the second
+/// review's item 4). Every other address (with a scheme, `host:path`, absolute) is as written.
+fn far(repo: &Path, url: &str) -> String {
+    let scp = url.split_once(':').is_some_and(|(before, _)| before.len() > 1 && !before.contains('/'));
+    if url.is_empty() || url.contains("://") || url.contains("::") || scp || Path::new(url).is_absolute() {
+        return url.to_string();
+    }
+    let joined = repo.join(url);
+    std::fs::canonicalize(&joined).unwrap_or(joined).to_string_lossy().to_string()
+}
+
 fn reachable(repo: &Path, url: &str, pushing: Option<&str>, token: bool) -> Result<(), String> {
     let lower = url.to_ascii_lowercase();
     let scheme = lower.split_once("://").map(|(s, _)| s);
@@ -1493,6 +1509,28 @@ mod tests {
         assert!(e.travel.is_none(), "nothing listed");
         assert!(at_other.lock().unwrap().is_empty(), "the look asked the hidden push address: {:?}", at_other.lock().unwrap());
         assert!(at_shown.lock().unwrap().iter().any(|l| l.contains("Basic ")), "the shown address was offered the token: {:?}", at_shown.lock().unwrap());
+    }
+
+    /// The second review's item 4 (N12): a relative folder address is read from the repository's top,
+    /// as the git program reads it under `git -C`, and never from this process's folder; the look's
+    /// question goes to the same folder.
+    #[test]
+    fn a_relative_folder_address_is_read_from_the_repository() {
+        let d = space("relative");
+        let name = format!("{}-far.git", d.file_name().unwrap().to_string_lossy());
+        let far_repo = d.parent().unwrap().join(&name);
+        Repository::init_bare(&far_repo).unwrap().set_head("refs/heads/main").unwrap();
+        let url = format!("../{}", name);
+        Builtin.set_remote(&d, &url).unwrap();
+        assert_eq!(Builtin.remote_refs(&d, &url, "", None).unwrap(), Vec::<(String, String)>::new(), "the empty far repository answers");
+        Builtin.push(&d, &url, "", None).unwrap();
+        let head = Repository::open(&d).unwrap().head().unwrap().target().unwrap();
+        assert_eq!(Repository::open_bare(&far_repo).unwrap().find_reference("refs/heads/main").unwrap().target(), Some(head), "the sibling folder has the branch");
+        assert!(Builtin.remote_refs(&d, &url, "", None).unwrap().iter().any(|(id, name)| name == "refs/heads/main" && *id == head.to_string()));
+        assert_eq!(far(Path::new("/srv/a"), "git@github.com:you/x.git"), "git@github.com:you/x.git");
+        assert_eq!(far(Path::new("/srv/a"), "https://github.com/you/x.git"), "https://github.com/you/x.git");
+        assert_eq!(far(Path::new("/srv/a"), "/srv/b.git"), "/srv/b.git");
+        assert_eq!(far(Path::new("/srv/a"), "../b.git"), "/srv/a/../b.git");
     }
 
     /// The security review of item 3: a redirect whose user name hides another host. libgit2 decodes

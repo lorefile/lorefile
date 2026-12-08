@@ -2982,7 +2982,7 @@ const NO_GIT_TO_SHARE: &str = "git was not found on this computer, so this space
 pub fn git_set_remote(root: &Path, spaces_root: &Path, url: &str) -> Result<String, String> {
     let url = url.trim();
     if url.is_empty() {
-        return Err("paste the address of an empty repository, e.g. git@github.com:you/brand-two.git".into());
+        return Err("paste the address of an empty repository, e.g. https://github.com/you/brand-two.git".into());
     }
     if url.starts_with('-') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("that does not look like a git address: no spaces, and it cannot start with a dash".into());
@@ -3220,7 +3220,7 @@ impl Travel {
         if n > REFUSAL_LINES {
             lines.push(format!("…and {} more (Settings › Share lists them all).", n - REFUSAL_LINES));
         }
-        lines.push("To send it all the same, Push anyway with your name: the activity log records who decided.".into());
+        lines.push("To send it all the same, press Push anyway on the page (Settings › Share) and give your name: the activity log records who decided.".into());
         lines.join("\n")
     }
 
@@ -6236,7 +6236,7 @@ mod tests {
         assert!(e.words.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent.\n"), "{}", e.words);
         assert!(e.words.contains("\nTherapist is private and types/people.yaml is a file Push sends: move the file to private/, or turn `private` off.\n"), "{}", e.words);
         assert!(!e.words.contains("is pushed to the remote"), "nothing was sent, and the words say so: {}", e.words);
-        assert!(e.words.ends_with("Push anyway with your name: the activity log records who decided."), "{}", e.words);
+        assert!(e.words.ends_with("press Push anyway on the page (Settings › Share) and give your name: the activity log records who decided."), "{}", e.words);
         assert_eq!(o.remote_paths(), "", "nothing was sent");
         assert_eq!(private_in_push(&o.dir).unwrap(), t);
         let j = t.json();

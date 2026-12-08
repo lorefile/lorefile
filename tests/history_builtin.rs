@@ -117,6 +117,8 @@ fn history_proposals_accept_undo_and_push_work_with_no_git_program() {
     }
     let pushed = space.push(&PushOptions::new()).unwrap();
     assert!(pushed.starts_with("Pushed to"), "{}", pushed);
+    // the space's activity line, as the page's Push writes one (the second review's item 5)
+    assert_eq!(last_activity(&dir), (String::from("person via library"), pushed.clone()));
     let far = git2::Repository::open_bare(&shared).unwrap();
     assert_eq!(far.find_reference("refs/heads/main").unwrap().target(), Some(merge.id()), "the far copy has main");
     // with no git program here the built-in pushed too, and ran no hook
@@ -244,6 +246,12 @@ fn a_space_inside_an_apps_repository_is_not_shared_from_the_library() {
     assert!(err.contains("lives inside the repository at"), "{}", err);
     let err = space.push(&PushOptions::new()).unwrap_err().to_string();
     assert!(err.contains("lives inside the repository at"), "{}", err);
+    // and `lorefile push`, as `lorefile pull` already was (the second review's item 5)
+    for cmd in ["push", "pull"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args([cmd, "--dir"]).arg(app.join("lore")).output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("lives inside the repository at"), "{}: {}", cmd, String::from_utf8_lossy(&out.stderr));
+    }
     assert!(git2::Repository::open_bare(&origin).unwrap().references().unwrap().next().is_none(), "nothing was pushed to the app's origin");
 }
 
@@ -284,4 +292,47 @@ fn a_private_definition_stops_space_push_and_lorefile_push() {
     assert!(said.contains("Push refused: 1 private definition") && said.contains("Therapist"), "{}", said);
     let far = git2::Repository::open_bare(&shared).unwrap();
     assert!(far.references().unwrap().next().is_none(), "nothing reached the far copy");
+}
+
+/// The newest activity line of a space: who, and what.
+fn last_activity(dir: &Path) -> (String, String) {
+    let text = fs::read_to_string(dir.join(".lorefile/activity.jsonl")).unwrap_or_default();
+    let line: serde_json::Value = serde_json::from_str(text.lines().last().unwrap_or("{}")).unwrap();
+    (line["who"].as_str().unwrap_or("").to_string(), line["text"].as_str().unwrap_or("").to_string())
+}
+
+/// #54, the second security review, item 2: an exported `GIT_DIR` (a git hook running `lorefile
+/// push`, `git rebase --exec`, a CI step) never sends a push to another repository than the space's.
+/// The built-in reads none of git's location variables and the git program is started without them,
+/// so Push's look and the push see the same history: pushing the clean space sends the clean
+/// space's history and never the other's private definition, and pushing the space that holds one
+/// is refused whatever `GIT_DIR` names.
+#[test]
+fn an_exported_git_dir_never_turns_a_push_to_another_repository() {
+    let s = Scratch::new("git-dir");
+    let clean = started(&s, "clean");
+    let other = started(&s, "other");
+    fs::create_dir_all(other.join("types")).unwrap();
+    fs::write(other.join("types/people.yaml"), THERAPIST).unwrap();
+    commit_all(&other, "Add Therapist");
+    let far = s.0.join("far.git");
+    git2::Repository::init_bare(&far).unwrap();
+    Space::load(&clean).unwrap().set_share_address(&far.to_string_lossy()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["push", "--dir"]).arg(&clean).env("GIT_DIR", other.join(".git")).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let far_repo = git2::Repository::open_bare(&far).unwrap();
+    let tip = far_repo.find_reference("refs/heads/main").unwrap().peel_to_commit().unwrap();
+    assert_eq!(tip.id(), git2::Repository::open(&clean).unwrap().head().unwrap().target().unwrap(), "the far copy has the clean space's history");
+    assert!(tip.tree().unwrap().get_path(Path::new("types/people.yaml")).is_err(), "and not the other's private file");
+    // the command line's activity line (the second review's item 5)
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(last_activity(&clean), (String::from("person via CLI"), said));
+    // the other way round: the space with the private definition, while GIT_DIR names the clean one
+    let far2 = s.0.join("far2.git");
+    git2::Repository::init_bare(&far2).unwrap();
+    Space::load(&other).unwrap().set_share_address(&far2.to_string_lossy()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["push", "--dir"]).arg(&other).env("GIT_DIR", clean.join(".git")).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Push refused: 1 private definition"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(git2::Repository::open_bare(&far2).unwrap().references().unwrap().next().is_none(), "nothing reached the far copy");
 }

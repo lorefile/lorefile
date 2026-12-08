@@ -2627,7 +2627,10 @@ impl Space {
     pub fn push(&self, options: &PushOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
         crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
-        crate::edit::git_push_with(dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|e| Error::Refused { message: e.words })
+        let said = crate::edit::git_push_with(dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|e| Error::Refused { message: e.words })?;
+        // the space's activity line, as the page's Push writes one (#54, the second review's item 5)
+        crate::proposals::log(dir, SHARE_VIA, &said, "");
+        Ok(said)
     }
 
     /// \[experimental\] Pull, fast-forward only; answers what it did, in words (`"Pulled 2 changes
@@ -2635,7 +2638,9 @@ impl Space {
     /// among an app's files is refused, so the app's own files are never pulled over.
     pub fn pull(&self, options: &PullOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
-        crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|message| Error::Refused { message })
+        let said = crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|message| Error::Refused { message })?;
+        crate::proposals::log(dir, SHARE_VIA, &said, "");
+        Ok(said)
     }
 
     /// \[experimental\] The address a Push with no token sends to, when the space's history is its
@@ -2656,6 +2661,10 @@ impl Space {
         crate::edit::git_set_remote(dir, dir, address).map_err(|message| Error::Refused { message })
     }
 }
+
+/// Who the activity log says pushed or pulled from an app (#54): the app gives no person's name.
+#[cfg(feature = "git-builtin")]
+const SHARE_VIA: &str = "person via library";
 
 /// \[experimental\] What one [`Space::push`] is told: needs the `git-builtin` feature.
 #[cfg(feature = "git-builtin")]

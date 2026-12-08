@@ -512,7 +512,15 @@ impl Repo {
 
 /// History › Branches: `main`, then every open draft (whose, how many changes, since when) and
 /// proposal or import branch (by whom, what, open or set aside), each with what opens it.
+/// What the branches listing says of a history with no commit yet (#54, the second review's item 9).
+pub const NO_CHANGE_YET: &str = "this history has no change yet";
+
 pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option<&str>) -> Result<Json, String> {
+    // a history with no commit yet: one plain sentence, whichever history answers (the git
+    // program's "Needed a single revision" and libgit2's "revspec 'HEAD' not found" said nothing)
+    if history::current().verify(&repo.top, "HEAD", How::Plumb) == Some(false) {
+        return Err(NO_CHANGE_YET.into());
+    }
     let head = repo.head()?;
     let main_line = history::current().log(&repo.top, &history::LogAsk { rev: &head, limit: Some(1), ..Default::default() }, How::Plumb)?.into_iter().next().unwrap_or_default();
     let m = [main_line.short, main_line.subject, main_line.author, main_line.at];
@@ -622,6 +630,23 @@ mod tests {
         crate::spaces::write_starter(&dir).unwrap();
         assert_eq!(edit::init_space(&dir, &dir, "person via CLI"), "on");
         dir
+    }
+
+    /// #54, the second review's item 9: a history with no commit yet lists no branch and says so in
+    /// one plain sentence, the same under the git program and the built-in (CI's history job runs
+    /// this file under both).
+    #[test]
+    fn a_history_with_no_change_yet_says_so_in_one_sentence() {
+        if !edit::git_available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("lorefile-branch-unborn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::spaces::write_starter(&dir).unwrap();
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        let repo = Repo::of(&dir, &dir).unwrap().expect("its own repository");
+        assert_eq!(listing(&repo, &[], None).unwrap_err(), NO_CHANGE_YET);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -313,15 +313,17 @@ enum Cmd {
     /// with your own git sign-in, or for an https address a token from `--token-stdin`.
     Push {
         /// Read a token for an https address from the first line of stdin (a personal access
-        /// token that may write to the repository). It is used for this push only, never kept or
-        /// printed; it needs a Lorefile built with the built-in git (the default).
+        /// token that may write to the repository), piped in: a terminal is refused, since it
+        /// would show the token as you type. It is used for this push only, never kept or printed
+        /// by Lorefile; it needs a Lorefile built with the built-in git (the default).
         #[arg(long)]
         token_stdin: bool,
     },
     /// Bring in what the shared copy has and this one doesn't (fast-forward only), as the page's
     /// Pull does.
     Pull {
-        /// Read a token for an https address from the first line of stdin, for this pull only.
+        /// Read a token for an https address from the first line of stdin, piped in (a terminal is
+        /// refused), for this pull only.
         #[arg(long)]
         token_stdin: bool,
     },
@@ -905,8 +907,20 @@ struct MigrateAsk<'a> {
 /// A command written wrong: its sentence, and exit 2, as a flag clap doesn't know exits (spec E1).
 /// The first line of stdin, for a token: never echoed, never written anywhere.
 fn token_from_stdin() -> Result<String> {
+    use std::io::IsTerminal as _;
+    let stdin = std::io::stdin();
+    let terminal = stdin.is_terminal();
+    read_token(stdin.lock(), terminal)
+}
+
+/// The token from the first line of `input`. A terminal is refused before anything is read: it
+/// would show the token on the screen as it is typed (#54, the second review's item 6).
+fn read_token(mut input: impl std::io::BufRead, terminal: bool) -> Result<String> {
+    if terminal {
+        bail!("--token-stdin reads the token from a pipe, never from what you type (a terminal shows it as you type it): pipe it in, e.g. `lorefile push --token-stdin < token.txt`");
+    }
     let mut line = String::new();
-    std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)?;
+    input.read_line(&mut line)?;
     let t = line.trim().to_string();
     if t.is_empty() {
         bail!("--token-stdin: the first line of stdin was empty; pipe the token in, e.g. `lorefile push --token-stdin < token.txt`");
@@ -1112,9 +1126,17 @@ pub fn main() -> Result<()> {
         let token = if *token_stdin { Some(token_from_stdin()?) } else { None };
         let ask = edit::NetAsk { token: token.as_deref(), anyway: None };
         // Push looks first at what it would send (#60): a private definition refuses it, in words
-        // that name each item and its fix; Push anyway is the page's, where a person names themself
-        let done = if matches!(cli.cmd, Cmd::Push { .. }) { edit::git_push_with(&info.dir, ask).map_err(|e| e.words) } else { edit::git_pull_with(&info.dir, &reg.root, ask) };
+        // that name each item and its fix; Push anyway is the page's, where a person names themself.
+        // Like Pull, it acts on the space's own history (or the folder of spaces'), never on a
+        // repository the space merely sits in (#54, the second review's item 5).
+        let done = if matches!(cli.cmd, Cmd::Push { .. }) {
+            edit::own_repo(&info.dir, &reg.root).and_then(|_| edit::git_push_with(&info.dir, ask).map_err(|e| e.words))
+        } else {
+            edit::git_pull_with(&info.dir, &reg.root, ask)
+        };
         let said = done.map_err(|e| anyhow::anyhow!(e))?;
+        // the space's activity line, as the page's Push and Pull write one
+        proposals::log(&info.dir, "person via CLI", &said, "");
         if cli.json {
             print_json(&serde_json::json!({ "ok": true, "summary": said }));
         } else {
@@ -2609,4 +2631,20 @@ fn own_copy(target: &Path, from: &str) -> Result<()> {
     eprintln!("Copied {} into {} (a space of your own; history {})", from, target.display(), history);
     eprintln!("Next: lorefile serve --dir {} --allow-edit", target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #54, the second review's item 6: `--token-stdin` reads a token from a pipe only. A terminal
+    /// is refused before anything is read (it would show the token as it is typed), and the refusal
+    /// never holds what was typed.
+    #[test]
+    fn a_token_is_read_from_a_pipe_never_from_a_terminal() {
+        let e = read_token(&b"tok-typed-1234\n"[..], true).unwrap_err().to_string();
+        assert!(e.contains("pipe it in") && !e.contains("tok-typed-1234"), "{}", e);
+        assert_eq!(read_token(&b"  tok-piped-5678 \n"[..], false).unwrap(), "tok-piped-5678");
+        assert!(read_token(&b"\n"[..], false).unwrap_err().to_string().contains("was empty"));
+    }
 }
