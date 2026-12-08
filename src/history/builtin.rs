@@ -1036,9 +1036,11 @@ fn no_settings(repo: &Path) -> Result<Repository, String> {
     Ok(r)
 }
 
-/// How long the built-in waits on a server, to connect and then for each answer: 90 seconds, as
-/// long as the git program's whole Push or Pull may take (`git_net`). A Push holds the history's
-/// lock, so a server that never answers must not hold it for ever (#54, engineer review 5).
+/// How long the built-in waits on a server, to connect and then for each answer: 90 seconds. A Push
+/// holds the history's lock, so a server that never answers must not hold it for ever (#54, engineer
+/// review 5). It is a limit on each wait, not on the whole call as the git program's 90 seconds
+/// (`git_net`) is: a server that sends a little at a time, or lists refs without end, isn't stopped
+/// by it, and WinHTTP (Windows) reads neither setting. A known issue, for a follow-up.
 const NET_WAIT_MS: i32 = 90_000;
 
 /// A shorter wait for one test (milliseconds; 0: `NET_WAIT_MS`).

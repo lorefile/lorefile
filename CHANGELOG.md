@@ -16,7 +16,7 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 
 - Every git question and write goes through one module, `src/history/`, with two backends: the git program (0.4.5's code, moved unchanged: the same commands, the same settings turned off, the 5 s limit and the 30 s back-off, the Push and Pull guard) and the built-in.
 - Which repository holds a space is asked once per folder and kept while no `.git` appears or disappears on its path: a propose, list, accept sequence asked `git rev-parse` 15 times, and now asks once. "No repository" is not kept while a `.git` is on the path, so one failed answer never turns history off until a restart.
-- The built-in's Push and Pull go to the address Share shows and nowhere else: a `pushurl`, `insteadOf` or `pushInsteadOf` line in the folder's settings or the computer's is not read, a token is offered only to that address's host (never to one a redirect names), and a server that hasn't answered in 90 seconds stops the call, as the git program is stopped. **Change address** drops a `pushurl` the folder came with, on both backends.
+- The built-in's Push and Pull go to the address Share shows and nowhere else: a `pushurl`, `insteadOf` or `pushInsteadOf` line in the folder's settings or the computer's is not read, a token is offered only to that address's host (never to one a redirect names), and a server that sends nothing for 90 seconds is stopped (not yet one that sends a little at a time or lists refs without end, and on Windows the built-in has no network time limit: see Known issues). **Change address** drops a `pushurl` the folder came with, on both backends.
 - `Space::pull`, `Space::push`, `Space::share_address` and `Space::set_share_address` act only on a space whose history is its own repository, as `Space::accept` commits there: a space kept among an app's files is refused, and the app's repository is left alone.
 - A save that writes a new file `.gitignore` ignores is refused in the git program's words by the built-in too, instead of a commit without that file.
 - With no git program, the Share card shows an https example, says what a token is and where to get one, and libgit2's own refusals read as the git program's do ("Pull first, then push", "There is no repository at that address"). The slim build's "History is off" card points at the full build, which needs no git program.
@@ -51,6 +51,7 @@ The file format is still 5. `stability/api.txt` gains 12 lines and `cli.txt` 4; 
 
 - **No proxy in the built-in.** It reads neither git's `http.proxy` nor `https_proxy`. Behind a proxy you must go through, Push and Pull need the git program, with no token.
 - **Windows is untested.** The built-in ships in the Windows full build, and no CI job runs it there.
+- **The built-in's network time limit is narrower than the git program's.** A server that sends nothing for 90 seconds is stopped. One that sends a little at a time, or lists refs without end, is not stopped yet, and a Push holds the space's saves while it waits; on Windows the built-in has no network time limit at all. The git program stops a whole Push or Pull at 90 seconds.
 
 ## 0.4.5 (2026-12-08)
 

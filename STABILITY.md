@@ -176,7 +176,9 @@ Three levels:
    it is a partial clone, and sends a token as a sign-in for that call only:
    to the address Share shows and nowhere else (no `pushurl`, `insteadOf` or
    `pushInsteadOf` setting is read), never to a host a redirect names, and
-   it gives up on a server that hasn't answered in 90 seconds.
+   it gives up on a server that sends nothing for 90 seconds (not yet
+   on one that sends a little at a time or lists refs without end, and on
+   Windows the built-in has no network time limit).
    **Without the feature**, as before: besides a
    save's own `git` commands (the ones the page's save runs, and so the
    folder's git hooks and config: accept only in folders you trust), the one
