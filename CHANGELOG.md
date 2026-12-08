@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 (unreleased)
+
+Push no longer sends a private definition or a tracked file under `private/` to a remote: it asks the remote what it already has and refuses the rest, with a typed name to push anyway (#60). A space can add fields and rows to an entity it uses from a base (preview `extend@1`, #71), the order of `uses:` is stated and shown ("from space org (through space mid)"), and a definition can be proposed into the base it should live in (#75). A decided fact keeps its own words (`extra:`, #67), a definition can carry a date by which a person should look at it again (preview `review-by@1`, #77), and a space can say which changes need more than one person or none at all, by where a fact came from (preview `origin-policy@1`, #76). The task summary shows the rows a task names (#69), and a folder of Markdown notes can be a read-only data source (`kind: markdown`, #70). An app that embeds the library picks its tool set, binds its caller and makes named tokens (#55, #56, #68), accepts an import or a bundle whole (#58), and exports and imports Markdown without the program (#59); `--tools core` leaves the examples out (#57). Clients over HTTP each get their own session and hear when the space's files change (#61). A changed file keeps its YAML indentation and list style (#63), and the small program's and the library's tests pass without DuckDB, RDF or sheets (#62). The file format is still 5. Built-in git (#54) is not in this release: it follows in 0.4.5.
 
 ### Added
 
@@ -92,6 +94,14 @@ None. Every pinned verdict holds: an extension adds fields and rows (data), the 
 Outside the pinned verdicts, one answer changes on purpose: a check that read rows through a link whose name holds `*`, `?` or `[` and points out of the space now says it can't read them (see Fixed).
 
 The file format is still 5: `extend:`, `review_by:`, `origin:` and `policy:` are preview keys, kept out of `stability/format-5.txt`, and a decision's `accepted_on`, `approved_by`, `confirmed_by`, `confirmed_in` and `reported_by` live under `extra:`. `stability/previews.txt` (`extend@1`, `review-by@1`, `origin-policy@1`), `codes.txt` (E044, W166, W167, W168, W169), `source-kinds.txt` (`markdown`), `cli.txt` (`propose promote`), `mcp.txt` (`propose_patch op promote` and `set_review_by`, both experimental) and `api.txt` (the library additions above, with `Accepted.written`, `Accepted.approvers` and `Approvers`) gain lines; nothing is removed.
+
+### Known issues
+
+- Push and Pull ask the remote what it has first, so a password prompt from your own askpass program (with no credential helper keeping the login), or a security key's touch, comes twice per Push. A `pushInsteadOf` and `insteadOf` pair can make that question go to one address and the push to another (README §11).
+- "Move to private/" writes the `/private/` line into `.gitignore` but doesn't commit it; the moved file is ignored and never pushed.
+- An HTTP caller's share of change streams and sessions is per token or connection, but the totals are shared and the owner has no room set aside: enough tokens at their share still fill the server. A closed stream's place comes back within about 30 seconds.
+- An extension's rows are checked against a base's rows only where those rows can be read on this computer (inline, csv, parquet or DuckDB); for a base bound to a warehouse, keep the extension's keys apart from the base's there.
+- 0.4.3's known issues stand.
 
 ## 0.4.3 (2026-12-06)
 
