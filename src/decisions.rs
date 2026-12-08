@@ -31,20 +31,321 @@ pub struct Row {
     pub file: String,
     /// The definition to open for it (`describe` takes this name).
     pub open: String,
+    /// Who reported it, where it was confirmed and the day it was accepted, in words (#67, from the
+    /// decision's `extra:`): "reported by an agent · confirmed in the chat · accepted 2026-12-07".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts: Option<String>,
 }
 
 impl Row {
     fn of(on: &'static str, name: String, open: &str, file: &str, d: &Decision) -> Row {
-        Row { on, name, id: d.id.clone(), by: d.by.trim().to_string(), at: d.at.trim().to_string(), status: d.status_word(), statement: d.statement.trim().to_string(), sources: d.sources(), supersedes: d.supersedes.clone(), file: file.to_string(), open: open.to_string() }
+        Row { on, name, id: d.id.clone(), by: d.by.trim().to_string(), at: d.at.trim().to_string(), status: d.status_word(), statement: d.statement.trim().to_string(), sources: d.sources(), supersedes: d.supersedes.clone(), file: file.to_string(), open: open.to_string(), facts: list_facts(d) }
     }
 
     /// One line for `list`: "open · metric revenue · Head of finance, 2026-11-20 (gmail 7f3e…): Revenue excludes staff orders."
+    /// A decision that says who reported it, where it was confirmed and when it was accepted (#67)
+    /// says so inside the same parenthesis: "(run Invoice run#4 · reported by an agent · confirmed in
+    /// the chat · accepted 2026-12-07)".
     pub fn line(&self) -> String {
-        let src: Vec<String> = self.sources.iter().map(|s| format!("{}{}", s.kind, s.reference.as_deref().map(|r| format!(" {}", r)).unwrap_or_default())).collect();
+        let mut src: Vec<String> = self.sources.iter().map(|s| format!("{}{}", s.kind, s.reference.as_deref().map(|r| format!(" {}", r)).unwrap_or_default())).collect();
         let when = if self.at.is_empty() { String::new() } else { format!(", {}", self.at) };
         let who = if self.by.is_empty() { "someone".to_string() } else { self.by.clone() };
-        let src = if src.is_empty() { String::new() } else { format!(" ({})", src.join("; ")) };
+        let facts = self.facts.as_deref().map(|f| if src.is_empty() { f.to_string() } else { format!(" · {}", f) });
+        let src = match (src.is_empty(), facts) {
+            (true, None) => String::new(),
+            (_, f) => {
+                let joined = std::mem::take(&mut src).join("; ");
+                format!(" ({}{})", joined, f.unwrap_or_default())
+            }
+        };
         format!("- {} · {} {} · {}{}{}: {}", self.status, self.on, self.name, who, when, src, self.statement)
+    }
+}
+
+/// The keys under a decision's `extra:` that Lorefile writes itself (#67): the day a person accepted
+/// it, who approved it under the space's policy (#76, a list of names), who said yes in the chat (as
+/// the agent tells it), where the person confirmed it (`chat`, `page` or `none`) and who typed its
+/// words (`agent` or `person`). Display facts no check reads (rule 5). An agent may not write them
+/// (`agent_problem`); a person may edit them on the page like any `extra`.
+pub const OWNED_EXTRA: [&str; 5] = ["accepted_on", "approved_by", "confirmed_by", "confirmed_in", "reported_by"];
+
+/// "confirmed in the chat by Sam, the agent says": where a person confirmed it, with who said yes
+/// when the run named them, hedged when an agent reported the yes.
+fn confirmed_words(d: &Decision) -> Option<String> {
+    let w = owned(&d.extra, "confirmed_in")?;
+    let by = owned(&d.extra, "confirmed_by");
+    let agent = owned(&d.extra, "reported_by").as_deref() == Some("agent");
+    Some(match (w.as_str(), by) {
+        ("chat", Some(who)) if agent => format!("confirmed in the chat by {}, the agent says", who),
+        ("chat", Some(who)) => format!("confirmed in the chat by {}", who),
+        ("chat", None) => "confirmed in the chat".to_string(),
+        ("page", _) => "confirmed on the page".to_string(),
+        ("none", _) => "not confirmed".to_string(),
+        (other, _) => format!("confirmed in {}", other),
+    })
+}
+
+/// "approved by Sam and Priya": the people whose Accepts a policy asked for (#76).
+fn approved_words(d: &Decision) -> Option<String> {
+    let names: Vec<String> = match d.extra.get("approved_by")? {
+        Yaml::Sequence(list) => list.iter().map(crate::ontology::yaml_words).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        other => vec![crate::ontology::yaml_words(other).trim().to_string()].into_iter().filter(|s| !s.is_empty()).collect(),
+    };
+    (!names.is_empty()).then(|| format!("approved by {}", crate::policy::and_list(&names)))
+}
+
+/// One of the decision's Lorefile-owned facts, as text: `None` when absent or empty.
+fn owned(d: &indexmap::IndexMap<String, Yaml>, key: &str) -> Option<String> {
+    d.get(key).map(crate::ontology::yaml_words).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The facts in words, as the page and `describe` say them: the first line ("Reported by an agent ·
+/// confirmed in the chat · run 6 Dec") and the second ("Accepted by Sam, 7 Dec"), either `None` when
+/// the decision says nothing of it. A value a person wrote that is not one of Lorefile's words is
+/// said as written.
+pub fn facts_words(d: &Decision) -> (Option<String>, Option<String>) {
+    let reported = owned(&d.extra, "reported_by").map(|w| match w.as_str() {
+        "agent" => "Reported by an agent".to_string(),
+        "person" => "Reported by a person".to_string(),
+        other => format!("Reported by {}", other),
+    });
+    let confirmed = confirmed_words(d);
+    // the run's day, when the decision points at a run: `at` is the day it was decided
+    let run_day = (d.sources().iter().any(|s| s.kind.trim().eq_ignore_ascii_case(crate::run::RUN_KIND)) && !d.at.trim().is_empty() && (reported.is_some() || confirmed.is_some())).then(|| format!("run {}", crate::trust::short_date(d.at.trim())));
+    let mut first: Vec<String> = reported.into_iter().chain(confirmed).chain(run_day).collect();
+    if let Some(f) = first.first_mut() {
+        if let Some(c) = f.get(..1) {
+            let up = c.to_uppercase();
+            f.replace_range(..1, &up);
+        }
+    }
+    let first = if first.is_empty() { None } else { Some(first.join(" · ")) };
+    let accepted = owned(&d.extra, "accepted_on").map(|on| {
+        let who = d.by.trim();
+        if who.is_empty() { format!("Accepted {}", crate::trust::short_date(&on)) } else { format!("Accepted by {}, {}", who, crate::trust::short_date(&on)) }
+    });
+    // who approved it under the space's policy (#76): "Accepted by Priya, 7 Dec · approved by Sam and Priya"
+    let second = match (accepted, approved_words(d)) {
+        (None, None) => None,
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(format!("A{}", &b[1..])),
+        (Some(a), Some(b)) => Some(format!("{} · {}", a, b)),
+    };
+    (first, second)
+}
+
+/// The facts as one sentence for `describe`: "Reported by an agent · confirmed in the chat · run 6
+/// Dec. Accepted by Sam, 7 Dec." `None` when the decision says none of them.
+pub fn facts_sentence(d: &Decision) -> Option<String> {
+    let facts = match facts_words(d) {
+        (None, None) => None,
+        (Some(a), None) => Some(format!("{}.", a)),
+        (None, Some(b)) => Some(format!("{}.", b)),
+        (Some(a), Some(b)) => Some(format!("{}. {}.", a, b)),
+    };
+    // its origin (preview `origin-policy@1`, #76), then its review date (preview `review-by@1`, #77),
+    // said once it is past
+    let facts = match (facts, d.origin) {
+        (f, None) => f,
+        (None, Some(o)) => Some(format!("Origin: {}.", o.word())),
+        (Some(f), Some(o)) => Some(format!("{} Origin: {}.", f, o.word())),
+    };
+    let review = d.review_by.as_deref().and_then(crate::review_dates::sentence);
+    match (facts, review) {
+        (None, None) => None,
+        (Some(f), None) => Some(f),
+        (None, Some(r)) => Some(r),
+        (Some(f), Some(r)) => Some(format!("{} {}", f, r)),
+    }
+}
+
+/// The facts as `list` puts them in its parenthesis, lower case, the day as written:
+/// "reported by an agent · confirmed in the chat · accepted 2026-12-07".
+fn list_facts(d: &Decision) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(w) = owned(&d.extra, "reported_by") {
+        parts.push(match w.as_str() {
+            "agent" => "reported by an agent".into(),
+            "person" => "reported by a person".into(),
+            other => format!("reported by {}", other),
+        });
+    }
+    if let Some(w) = confirmed_words(d) {
+        parts.push(w);
+    }
+    if let Some(on) = owned(&d.extra, "accepted_on") {
+        parts.push(format!("accepted {}", on));
+    }
+    if let Some(w) = approved_words(d) {
+        parts.push(w);
+    }
+    if let Some(o) = d.origin {
+        parts.push(format!("origin {}", o.word()));
+    }
+    if parts.is_empty() { None } else { Some(parts.join(" · ")) }
+}
+
+/// Every decision in a `describe` answer gains `words`: its facts in one sentence (`facts_sentence`),
+/// wherever a `decided:` list sits in it (the definition, its fields, links, variants, binding).
+pub fn with_words(j: &mut serde_json::Value) {
+    match j {
+        serde_json::Value::Object(m) => {
+            if let Some(serde_json::Value::Array(list)) = m.get_mut("decided") {
+                for d in list.iter_mut() {
+                    let Ok(dec) = serde_json::from_value::<Decision>(d.clone()) else { continue };
+                    if let (Some(w), Some(o)) = (facts_sentence(&dec), d.as_object_mut()) {
+                        o.insert("words".into(), serde_json::Value::String(w));
+                    }
+                }
+            }
+            for (k, v) in m.iter_mut() {
+                if k != "decided" && k != "extra" {
+                    with_words(v);
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(with_words),
+        _ => {}
+    }
+}
+
+/// Every `decided:` entry an op carries (one decision or a list), as JSON objects.
+fn op_decisions(op: &serde_json::Value) -> Vec<&serde_json::Map<String, serde_json::Value>> {
+    match op.get("decided") {
+        Some(serde_json::Value::Object(d)) => vec![d],
+        Some(serde_json::Value::Array(a)) => a.iter().filter_map(|d| d.as_object()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Why an agent's ops may not be queued (#67): a Lorefile-owned fact of a decision written by the
+/// agent, through `set_extra` on a decision or inside an op's `decided.extra`. Said by name, so the
+/// agent knows which: an agent can't write "confirmed on the page". `None` when nothing is.
+pub fn agent_problem(ops: &[serde_json::Value]) -> Option<String> {
+    for op in ops {
+        let field = |k: &str| op.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+        if field("op") == "set_extra" && field("kind") == "decision" {
+            let key = op.get("key").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if OWNED_EXTRA.contains(&key.as_str()) {
+                return Some(owned_refusal(&key));
+            }
+        }
+        for d in op_decisions(op) {
+            if let Some(serde_json::Value::Object(x)) = d.get("extra") {
+                if let Some(k) = x.keys().find(|k| OWNED_EXTRA.contains(&k.trim())) {
+                    return Some(owned_refusal(k.trim()));
+                }
+            }
+            if let Some(o) = d.get("origin").and_then(|o| o.as_str()).filter(|o| matches!(o.trim().to_ascii_lowercase().as_str(), "person" | "system")) {
+                return Some(origin_refusal(o.trim()));
+            }
+        }
+    }
+    None
+}
+
+fn origin_refusal(word: &str) -> String {
+    format!("`origin: {}` on a decision says a person made it (or Lorefile, `system`), and only a person's own edit is a person origin, so an agent can't write it. Leave `origin` out: Lorefile fills it from who proposed it", word)
+}
+
+fn owned_refusal(key: &str) -> String {
+    format!("`extra.{}` on a decision is Lorefile's own: it says who reported a decision, who said yes and where, when a person accepted it and who approved it, so an agent can't write it. Leave it out; Lorefile writes it", key)
+}
+
+/// Every decision mapping in a YAML file, wherever its `decided:` sits (never inside `extra:`).
+fn yaml_decisions(v: &Yaml, out: &mut Vec<serde_yaml::Mapping>) {
+    match v {
+        Yaml::Mapping(m) => {
+            for (k, x) in m {
+                match k.as_str() {
+                    Some("extra") => {}
+                    Some("decided") => match x {
+                        Yaml::Sequence(s) => out.extend(s.iter().filter_map(|d| d.as_mapping().cloned())),
+                        Yaml::Mapping(d) => out.push(d.clone()),
+                        _ => {}
+                    },
+                    _ => yaml_decisions(x, out),
+                }
+            }
+        }
+        Yaml::Sequence(s) => s.iter().for_each(|x| yaml_decisions(x, out)),
+        _ => {}
+    }
+}
+
+/// A decision mapping says a person or Lorefile made it: the word.
+fn person_origin(d: &serde_yaml::Mapping) -> Option<String> {
+    d.get(Yaml::String("origin".into())).and_then(|o| o.as_str()).map(|o| o.trim().to_string()).filter(|o| matches!(o.to_ascii_lowercase().as_str(), "person" | "system"))
+}
+
+/// A decision mapping carries a Lorefile-owned fact: the key it carries.
+fn owned_key(d: &serde_yaml::Mapping) -> Option<String> {
+    let x = d.get(Yaml::String("extra".into()))?.as_mapping()?;
+    x.keys().filter_map(|k| k.as_str()).find(|k| OWNED_EXTRA.contains(&k.trim())).map(|k| k.trim().to_string())
+}
+
+/// Why an agent's whole new text of a file may not be queued (#67): a decision with a Lorefile-owned
+/// fact that the file did not already hold, exactly as written, or (#76) an origin an agent can't
+/// write: `person`, `system`, or `run` on a fact from a web address. An agent's rewrite may keep the
+/// decisions a file has, facts and all; it may not add or change one. `None` when nothing is.
+pub fn agent_file_problem(before: &str, after: &str) -> Option<String> {
+    let after_v: Yaml = serde_yaml::from_str(after).ok()?;
+    let mut now = Vec::new();
+    yaml_decisions(&after_v, &mut now);
+    let mut was = Vec::new();
+    if let Ok(b) = serde_yaml::from_str::<Yaml>(before) {
+        yaml_decisions(&b, &mut was);
+    }
+    for d in now {
+        if was.contains(&d) {
+            continue;
+        }
+        if let Some(k) = owned_key(&d) {
+            return Some(owned_refusal(&k));
+        }
+        if let Some(o) = person_origin(&d) {
+            return Some(origin_refusal(&o));
+        }
+        // a whole file is not rewritten, so an origin that says less than its sources is refused:
+        // `origin: run` on a fact from a web page (0.4.4 review, B1)
+        if let Ok(j) = serde_json::to_value(Yaml::Mapping(d.clone())) {
+            let written = j.get("origin").and_then(|o| o.as_str()).and_then(crate::schema::Origin::parse);
+            if written.is_some_and(|w| w != crate::policy::agent_origin(&j)) {
+                return Some(format!("`origin: {}` on a decision whose source is a web address: Lorefile works out an agent's origin from its sources, and this one is `web`. Leave `origin` out, or write `web`", written.map(|w| w.word()).unwrap_or("")));
+            }
+        }
+    }
+    None
+}
+
+/// The page's edit request (one op, or `ops`), each decision stamped as `stamp_person` says.
+pub fn stamp_person_body(body: &mut serde_json::Value, origin: bool) {
+    match body.get_mut("ops") {
+        Some(serde_json::Value::Array(ops)) => stamp_person(ops, origin),
+        _ => stamp_person(std::slice::from_mut(body), origin),
+    }
+}
+
+/// A person's ops from the page (#67): each decision they write says it was reported by a person and
+/// confirmed on the page, unless the person wrote those facts themselves; and, in a space that turns
+/// on preview `origin-policy` (#76), that its origin is a person, unless they wrote another.
+pub fn stamp_person(ops: &mut [serde_json::Value], origin: bool) {
+    for op in ops.iter_mut() {
+        let stamp = |d: &mut serde_json::Map<String, serde_json::Value>| {
+            let x = d.entry("extra").or_insert_with(|| serde_json::json!({}));
+            if let Some(x) = x.as_object_mut() {
+                x.entry("reported_by").or_insert_with(|| serde_json::json!("person"));
+                x.entry("confirmed_in").or_insert_with(|| serde_json::json!("page"));
+            }
+            if origin {
+                d.entry("origin").or_insert_with(|| serde_json::json!("person"));
+            }
+        };
+        match op.get_mut("decided") {
+            Some(serde_json::Value::Object(d)) => stamp(d),
+            Some(serde_json::Value::Array(a)) => a.iter_mut().filter_map(|d| d.as_object_mut()).for_each(stamp),
+            _ => {}
+        }
     }
 }
 
@@ -117,13 +418,13 @@ pub fn all(ont: &Ontology) -> Vec<Row> {
     // approved exceptions are decisions too: a skip that says who and when, and every waiver
     for a in ont.actions.values() {
         for k in a.skips.iter().filter(|k| k.by.is_some() || k.at.is_some() || k.source.is_some()) {
-            out.push(Row { on: "skip", name: format!("{} skips {}", a.name, k.id), id: None, by: k.by.clone().unwrap_or_default(), at: k.at.clone().unwrap_or_default(), status: "decided".into(), statement: k.reason.trim().to_string(), sources: k.source.clone().into_iter().collect(), supersedes: None, file: a.file.clone(), open: a.name.clone() });
+            out.push(Row { on: "skip", name: format!("{} skips {}", a.name, k.id), id: None, by: k.by.clone().unwrap_or_default(), at: k.at.clone().unwrap_or_default(), status: "decided".into(), statement: k.reason.trim().to_string(), sources: k.source.clone().into_iter().collect(), supersedes: None, file: a.file.clone(), open: a.name.clone(), facts: None });
         }
     }
     let waivers = ont.types.values().map(|t| (&t.name, &t.file, &t.waivers)).chain(ont.actions.values().map(|a| (&a.name, &a.file, &a.waivers)));
     for (owner, file, ws) in waivers {
         for w in ws {
-            out.push(Row { on: "waiver", name: format!("{} waives {} for {}", owner, w.rule, w.row), id: None, by: w.by.trim().to_string(), at: w.at.trim().to_string(), status: "decided".into(), statement: w.reason.trim().to_string(), sources: w.source.clone().into_iter().collect(), supersedes: None, file: file.clone(), open: owner.clone() });
+            out.push(Row { on: "waiver", name: format!("{} waives {} for {}", owner, w.rule, w.row), id: None, by: w.by.trim().to_string(), at: w.at.trim().to_string(), status: "decided".into(), statement: w.reason.trim().to_string(), sources: w.source.clone().into_iter().collect(), supersedes: None, file: file.clone(), open: owner.clone(), facts: None });
         }
     }
     out

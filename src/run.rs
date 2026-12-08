@@ -240,7 +240,7 @@ fn run_name_ok(name: &str) -> Result<(), String> {
         return Err(format!("`run_name` holds something that looks like a secret; name the run in plain words, {}", LIKE));
     }
     // the default statement carries the name, and every decision's statement is checked (W139)
-    if crate::decisions::statement_ok(&default_statement(name, &[1], "", false)).is_err() {
+    if crate::decisions::statement_ok(&default_statement(name, &[1], "")).is_err() {
         return Err(format!("`run_name` reads like part of a message (a mail header or a quote); name the run in plain words, {}", LIKE));
     }
     Ok(())
@@ -349,10 +349,14 @@ pub fn check(ont: &Ontology, input: &RunInput) -> (Vec<Planned>, Vec<Refused>) {
                 let mut op = c.op.clone();
                 let decided = decision_for(input, c, &by);
                 // the agent's own sentence, when it can't be the statement as it is
-                if let Some(Err(why)) = own_statement(input, c, &by, &copies) {
+                if let Some(Err(why)) = own_statement(c, &copies) {
                     notes.insert(0, format!("its statement is not used ({}); the decision says \"{}\"", why, decided["statement"].as_str().unwrap_or("")));
                 }
                 op["decided"] = decided;
+                // where the fact came from (preview origin-policy, #76): an agent's run
+                if crate::policy::is_on(ont) {
+                    op["decided"]["origin"] = json!("run");
+                }
                 let note = if notes.is_empty() { None } else { Some(notes.join("; ")) };
                 planned.push(Planned { n: c.n, saves: saves(&c.op), needs_yes: needs_yes(&c.op), steps: c.steps.clone(), note, op });
             }
@@ -645,12 +649,14 @@ fn lacks_rationale(op: &Json) -> bool {
 // ---------------------------------------------------------------------------
 
 /// The decision each claim's op carries: by (the person the run was for, as the agent says; left
-/// out when `by` is empty; Accept puts the person who accepted it there), at (the run's day), one
-/// `{kind: run, ref: "<run_name>#<step>"}` per cited step (a list when more than one), and the
-/// statement, which keeps whose word it is: the claim's own if it passes the rules every
-/// statement follows and check 4, else "An agent saw this at step 14 of its run <run_name>, for
-/// Sam."; either way followed by "Sam said yes in the chat, the agent says." for a claim that
-/// needed a yes and is in `answers.confirmed`.
+/// out when `by` is empty; Accept puts the person who accepted it there), at (the run's day: the
+/// day it was decided, which Accept leaves alone), one `{kind: run, ref: "<run_name>#<step>"}` per
+/// cited step (a list when more than one), the statement, which is the claim's own words if they
+/// pass the rules every statement follows and check 4, else "An agent saw this at step 14 of its
+/// run <run_name>, for Sam.", and nothing more (#67); and in `extra:` the facts beside it, in their
+/// own keys: `reported_by: agent`, and `confirmed_in: chat` with `confirmed_by: <by>` (who said yes,
+/// as the agent tells it) for a claim that needed a yes and is in `answers.confirmed` (else
+/// `confirmed_in: none`).
 pub fn decision_for(input: &RunInput, claim: &Claim, by: &str) -> Json {
     let mut d = Map::new();
     if !by.trim().is_empty() {
@@ -669,11 +675,15 @@ pub fn decision_for(input: &RunInput, claim: &Claim, by: &str) -> Json {
     }
     let copies = StepWords::new(&input.steps);
     let by = by.trim();
-    let statement = match own_statement(input, claim, by, &copies) {
+    let statement = match own_statement(claim, &copies) {
         Some(Ok(s)) => s,
-        _ => default_statement(&input.run_name, &claim.steps, by, said_yes(input, claim, by)),
+        _ => default_statement(&input.run_name, &claim.steps, by),
     };
     d.insert("statement".into(), json!(statement));
+    // who typed the words and where the person said yes: facts beside the statement, never in it
+    // and who said yes, as the agent tells it, so it stays when another person accepts (0.4.4 review, S2)
+    let extra = if said_yes(input, claim, by) { json!({ "confirmed_by": by, "confirmed_in": "chat", "reported_by": "agent" }) } else { json!({ "confirmed_in": "none", "reported_by": "agent" }) };
+    d.insert("extra".into(), extra);
     Json::Object(d)
 }
 
@@ -683,13 +693,9 @@ fn said_yes(input: &RunInput, claim: &Claim, by: &str) -> bool {
     !by.trim().is_empty() && needs_yes(&claim.op) && confirmed_of(input).contains(&claim.n)
 }
 
-fn yes_words(by: &str) -> String {
-    format!("{} said yes in the chat, the agent says.", by.trim())
-}
-
-/// The claim's own statement as the decision would say it (with the yes, when there was one),
-/// or why it can't be used; `None` when the claim sent none.
-fn own_statement(input: &RunInput, claim: &Claim, by: &str, copies: &StepWords) -> Option<Result<String, String>> {
+/// The claim's own statement as the decision says it, word for word, or why it can't be used;
+/// `None` when the claim sent none. Who said yes goes in `extra.confirmed_in`, not here (#67).
+fn own_statement(claim: &Claim, copies: &StepWords) -> Option<Result<String, String>> {
     let s = claim.statement.as_deref()?.trim();
     if let Some(why) = text_problem("statement", s, copies, false, MAX_TEXT) {
         return Some(Err(why));
@@ -697,28 +703,20 @@ fn own_statement(input: &RunInput, claim: &Claim, by: &str, copies: &StepWords) 
     if let Err(why) = crate::decisions::statement_ok(s) {
         return Some(Err(why));
     }
-    if !said_yes(input, claim, by) {
-        return Some(Ok(s.to_string()));
-    }
-    let end = if s.ends_with(['.', '!', '?']) { "" } else { "." };
-    let with_yes = format!("{}{} {}", s, end, yes_words(by));
-    Some(match crate::decisions::statement_ok(&with_yes) {
-        Ok(()) => Ok(with_yes),
-        Err(why) => Err(format!("with who said yes added, {}", why)),
-    })
+    Some(Ok(s.to_string()))
 }
 
 /// "An agent saw this at step 14 of its run weekly newsletter, 5 Dec, for Sam." / "… at steps 14
-/// and 22 …", then "Sam said yes in the chat, the agent says." when `yes`. The run's name is cut
-/// with "…" when the whole would be over a statement's 280 characters.
-fn default_statement(run_name: &str, steps: &[u64], by: &str, yes: bool) -> String {
+/// and 22 …". The run's name is cut with "…" when the whole would be over a statement's 280
+/// characters.
+fn default_statement(run_name: &str, steps: &[u64], by: &str) -> String {
     let at = match steps {
         [] => " in".to_string(),
         [one] => format!(" at step {} of", one),
         [rest @ .., last] => format!(" at steps {} and {} of", rest.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "), last),
     };
     let by = by.trim();
-    let tail = format!("{}.{}", if by.is_empty() { String::new() } else { format!(", for {}", by) }, if yes && !by.is_empty() { format!(" {}", yes_words(by)) } else { String::new() });
+    let tail = format!("{}.", if by.is_empty() { String::new() } else { format!(", for {}", by) });
     let say = |name: &str| format!("An agent saw this{} its run {}{}", at, name, tail);
     let name = run_name.trim().trim_end_matches('.');
     let full = say(name);
@@ -1391,9 +1389,10 @@ mod tests {
             assert_eq!(d["source"], json!({ "kind": "run", "ref": format!("weekly newsletter, 5 Dec#{}", step) }));
             assert_eq!(d["by"], json!("Sam"));
             assert_eq!(d["at"], json!("2026-11-30"));
-            // whose word it is: the agent saw it, and (for the claim that needed it) says Sam said yes
-            let yes = if step == 14 { " Sam said yes in the chat, the agent says." } else { "" };
-            assert_eq!(d["statement"], json!(format!("An agent saw this at step {} of its run weekly newsletter, 5 Dec, for Sam.{}", step, yes)));
+            // whose word it is: the agent saw it; that Sam said yes (to the claim that needed it) is a fact beside it (#67)
+            assert_eq!(d["statement"], json!(format!("An agent saw this at step {} of its run weekly newsletter, 5 Dec, for Sam.", step)));
+            let said = if step == 14 { json!({ "confirmed_by": "Sam", "confirmed_in": "chat", "reported_by": "agent" }) } else { json!({ "confirmed_in": "none", "reported_by": "agent" }) };
+            assert_eq!(d["extra"], said);
             // the decision passes every rule but the unknown kind, which is kept as written (W139)
             let dec: crate::schema::Decision = serde_json::from_value(d.clone()).unwrap();
             let hard: Vec<String> = crate::decisions::problems(&dec).into_iter().filter(|p| !p.contains("kept as written")).collect();
@@ -1520,32 +1519,47 @@ mod tests {
 
     #[test]
     fn the_default_statement_says_an_agent_saw_it_and_fits_a_statement() {
-        assert_eq!(default_statement("weekly newsletter, 5 Dec", &[14], "Sam", false), "An agent saw this at step 14 of its run weekly newsletter, 5 Dec, for Sam.");
-        assert_eq!(default_statement("weekly newsletter, 5 Dec", &[14], "Sam", true), "An agent saw this at step 14 of its run weekly newsletter, 5 Dec, for Sam. Sam said yes in the chat, the agent says.");
-        // with no person named yet, no "for" and no yes
-        assert_eq!(default_statement("weekly newsletter, 5 Dec", &[14, 22], "", true), "An agent saw this at steps 14 and 22 of its run weekly newsletter, 5 Dec.");
-        // the longest of everything: the run's name is cut, and the whole passes the statement rules
+        assert_eq!(default_statement("weekly newsletter, 5 Dec", &[14], "Sam"), "An agent saw this at step 14 of its run weekly newsletter, 5 Dec, for Sam.");
+        // with no person named yet, no "for"
+        assert_eq!(default_statement("weekly newsletter, 5 Dec", &[14, 22], ""), "An agent saw this at steps 14 and 22 of its run weekly newsletter, 5 Dec.");
+        // the longest run name with three steps fits whole now that nothing is appended (#67)
         let name = "n".repeat(MAX_RUN_NAME);
         let by = "Priya Raghunathan-Okonkwo of the Customer Operations Team";
-        let s = default_statement(&name, &[999_997, 999_998, 999_999], by, true);
-        assert!(s.chars().count() <= MAX_STATEMENT, "{} chars: {}", s.chars().count(), s);
-        assert!(s.contains("n…, for Priya") && s.ends_with("said yes in the chat, the agent says."), "{}", s);
+        let s = default_statement(&name, &[999_997, 999_998, 999_999], by);
+        assert_eq!(s, format!("An agent saw this at steps 999997, 999998 and 999999 of its run {}, for {}.", name, by));
         assert!(crate::decisions::statement_ok(&s).is_ok(), "{}", s);
+        // a longer name than any run has is still cut with "…" to fit a statement
+        let long = default_statement(&"n".repeat(300), &[1], by);
+        assert!(long.chars().count() <= MAX_STATEMENT && long.contains("n…, for Priya"), "{}", long);
     }
 
     #[test]
-    fn the_claims_own_statement_keeps_the_yes_or_gives_way_to_the_default() {
+    fn the_claims_own_statement_keeps_its_words_and_the_yes_goes_in_extra() {
         let ont = shop();
         let mut args = with(example(), "answers", json!({ "by": "Sam", "confirmed": [1] }));
         args["claims"][0]["statement"] = json!("Big lists wait for the manager");
         let (_, planned, _) = run(&ont, &args);
-        assert_eq!(planned[0].op["decided"]["statement"], json!("Big lists wait for the manager. Sam said yes in the chat, the agent says."));
-        // one that fits alone but not with the yes: the default, and a note says why
+        // the claim's words exactly as written (#67), and the facts beside them
+        assert_eq!(planned[0].op["decided"]["statement"], json!("Big lists wait for the manager"));
+        // who said yes too, so it stays when another person accepts (0.4.4 review, S2)
+        assert_eq!(planned[0].op["decided"]["extra"], json!({ "confirmed_by": "Sam", "confirmed_in": "chat", "reported_by": "agent" }));
+        assert_eq!(planned[0].op["decided"]["at"], json!("2026-11-30"));
+        // a statement of 270 characters fits now that nothing is appended to it
         let long = format!("{}.", "Big lists wait for the manager every week".repeat(6).chars().take(270).collect::<String>());
         args["claims"][0]["statement"] = json!(long);
         let (_, planned, _) = run(&ont, &args);
-        assert_eq!(planned[0].op["decided"]["statement"], json!("An agent saw this at step 14 of its run weekly newsletter, 5 Dec, for Sam. Sam said yes in the chat, the agent says."));
-        assert!(planned[0].note.as_deref().unwrap().starts_with("its statement is not used (with who said yes added, a decision's statement is at most 280 characters"), "{:?}", planned[0].note);
+        assert_eq!(planned[0].op["decided"]["statement"], json!(long));
+        assert!(planned[0].note.is_none(), "{:?}", planned[0].note);
+        // one over 280: the default, without any sentence appended, and a note says why
+        let over = format!("{}.", "Big lists wait for the manager every week".repeat(8).chars().take(290).collect::<String>());
+        args["claims"][0]["statement"] = json!(over);
+        let (_, planned, _) = run(&ont, &args);
+        assert_eq!(planned[0].op["decided"]["statement"], json!("An agent saw this at step 14 of its run weekly newsletter, 5 Dec, for Sam."));
+        assert!(planned[0].note.as_deref().unwrap().starts_with("its statement is not used ("), "{:?}", planned[0].note);
+        // a claim nobody said yes to: confirmed nowhere
+        let args = with(example(), "answers", json!({ "by": "Sam", "confirmed": [] }));
+        let (_, planned, _) = run(&ont, &args);
+        assert_eq!(planned[0].op["decided"]["extra"], json!({ "confirmed_in": "none", "reported_by": "agent" }));
     }
 
     #[test]
@@ -1835,7 +1849,7 @@ mod tests {
             { "kind": "run", "ref": "weekly newsletter, 5 Dec#14" },
             { "kind": "run", "ref": "weekly newsletter, 5 Dec#22" }
         ]));
-        assert_eq!(planned[0].op["decided"]["statement"], json!("An agent saw this at steps 14 and 22 of its run weekly newsletter, 5 Dec, for Sam. Sam said yes in the chat, the agent says."));
+        assert_eq!(planned[0].op["decided"]["statement"], json!("An agent saw this at steps 14 and 22 of its run weekly newsletter, 5 Dec, for Sam."));
         let (input, planned2, refused) = run(&ont, &args);
         assert_eq!(dry_run(&input, &planned2, &refused)["would_save"][0]["step"], json!([14, 22]));
 

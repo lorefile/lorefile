@@ -139,6 +139,7 @@ mod format4;
 mod iri;
 mod learn;
 mod review;
+mod review_dates;
 mod approvals;
 mod changes;
 mod extra;
@@ -158,6 +159,7 @@ mod page;
 mod patch;
 mod people;
 mod plane;
+mod policy;
 mod promote;
 mod proposals;
 #[cfg(feature = "rdf")]

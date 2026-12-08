@@ -171,12 +171,29 @@ fn with_answers_one_proposal_waits_with_each_claim_pointing_at_its_step() {
     assert_eq!(run["by"], "Sam", "{}", rv);
     assert_eq!(run["claims"][0]["steps"][0]["result"], "Refused: lists over 500 need approval", "{}", rv);
     assert_eq!(run["claims"][0]["yes"], "The agent says Sam said yes to this in the chat.", "{}", rv);
-    let (status, ok) = http(7661, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
+    // Priya accepts Sam's run: who said yes in the chat stays Sam (0.4.4 review, S2)
+    let (status, ok) = http(7661, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Priya", "seen": rv["fingerprint"] }).to_string());
     assert_eq!(status, 200, "{}", ok);
     let all = yaml_text(&d);
     assert!(all.contains("kind: run") && all.contains("weekly newsletter, 5 Dec#14") && all.contains("weekly newsletter, 5 Dec#22"), "{}", all);
     assert!(all.contains("Large lists need approval") && all.contains("It autosaves every 30 seconds."), "{}", all);
     assert!(!all.contains("Refused: lists over 500"), "{}", all);
+    // #67: each statement is the claim's words; who reported it, where the person said yes and the
+    // Accept day are facts beside it, and `at` is the run's day
+    assert!(!all.contains("said yes in the chat") && !all.contains("The run was on"), "{}", all);
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    for (file, confirmed) in [("constraints", "chat"), ("types/draft.yaml", "none")] {
+        let text: String = walk(&d).into_iter().filter(|p| p.to_string_lossy().contains(file)).map(|p| fs::read_to_string(p).unwrap()).collect();
+        assert!(text.contains(&format!("confirmed_in: {}", confirmed)) && text.contains("reported_by: agent"), "{}: {}", file, text);
+        assert_eq!(text.contains("confirmed_by: Sam"), confirmed == "chat", "{}: {}", file, text);
+        assert!(text.contains("by: Priya"), "{}: {}", file, text);
+        assert!(text.contains(&format!("accepted_on: {}", today)) || text.contains(&format!("accepted_on: '{}'", today)), "{}: {}", file, text);
+        assert!(text.contains("at: 2026-11-28") || text.contains("at: '2026-11-28'"), "{}: {}", file, text);
+    }
+    // describe and list say the facts in words
+    let (_, draft) = http(7661, "GET", "/api/describe?name=Draft", "");
+    let words = draft["decided"][0]["words"].as_str().unwrap_or("");
+    assert_eq!(words, format!("Reported by an agent · not confirmed · run 28 Nov. Accepted by Priya, {}.", chrono::Utc::now().format("%-d %b")), "{}", draft);
     // `run` is a known decision source kind in format 5: no W139 (0.3.6, on format 4, said it was
     // kept as written and expected)
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();
@@ -185,6 +202,25 @@ fn with_answers_one_proposal_waits_with_each_claim_pointing_at_its_step() {
     // the space validates with no warning at all
     assert_eq!(v["ok"], true, "{}", v);
     assert!(diags.is_empty(), "{:?}", diags);
+}
+
+#[test]
+fn a_decision_a_person_writes_on_the_page_says_so_and_a_person_may_edit_the_facts() {
+    // #67: the page's edit route stamps a person's decision; a person may change the facts by hand
+    let d = newsletter("page-decision");
+    let _srv = serve(&d, 8461);
+    let (status, r) = http(8461, "POST", "/api/patch", &json!({ "op": "add_decision", "kind": "entity", "name": "Draft", "decided": { "id": "D-9", "by": "Sam", "at": "2026-12-02", "statement": "Drafts stay for 30 days." }, "by": "Sam" }).to_string());
+    assert_eq!(status, 200, "{}", r);
+    let draft = fs::read_to_string(d.join("types/draft.yaml")).unwrap();
+    assert!(draft.contains("reported_by: person") && draft.contains("confirmed_in: page"), "{}", draft);
+    assert!(draft.contains("statement: Drafts stay for 30 days."), "{}", draft);
+    assert!(draft.contains("at: 2026-12-02") || draft.contains("at: '2026-12-02'"), "{}", draft);
+    let (_, j) = http(8461, "GET", "/api/describe?name=Draft", "");
+    assert_eq!(j["decided"][0]["words"], "Reported by a person · confirmed on the page.", "{}", j);
+    // a person's own set_extra on one of Lorefile's names is an edit like any other
+    let (status, r) = http(8461, "POST", "/api/patch", &json!({ "op": "set_extra", "kind": "decision", "name": "D-9", "key": "confirmed_in", "value": "chat", "by": "Sam" }).to_string());
+    assert_eq!(status, 200, "{}", r);
+    assert!(fs::read_to_string(d.join("types/draft.yaml")).unwrap().contains("confirmed_in: chat"));
 }
 
 #[test]

@@ -125,6 +125,7 @@ impl std::fmt::Debug for Space
 impl std::fmt::Debug for Tokens cfg(feature = "serve")
 impl std::fmt::Display for Error
 struct Accepted [non_exhaustive] Clone, Debug, Serialize   [experimental]
+struct Accepted.approvers: Option<Approvers>   [experimental]
 struct Accepted.by: String   [experimental]
 struct Accepted.commit: Option<String>   [experimental]
 struct Accepted.commit_error: Option<String>   [experimental]
@@ -132,11 +133,15 @@ struct Accepted.files: Vec<String>   [experimental]
 struct Accepted.id: String   [experimental]
 struct Accepted.notes: Vec<String>   [experimental]
 struct Accepted.summary: String   [experimental]
+struct Accepted.written: bool   [experimental]
 struct Approval [non_exhaustive] Clone, Debug, Serialize
 struct Approval.by: Vec<String>
 struct Approval.entry: Option<usize>
 struct Approval.of: usize
 struct Approval.when: Option<String>
+struct Approvers [non_exhaustive] Clone, Copy, Debug, Eq, PartialEq, Serialize   [experimental]
+struct Approvers.have: usize   [experimental]
+struct Approvers.need: usize   [experimental]
 struct Caller [non_exhaustive] Clone, Debug, Serialize
 struct Caller.allowed: bool
 struct Caller.known_by: String

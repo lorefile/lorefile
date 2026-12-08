@@ -56,7 +56,8 @@ Three levels:
    may change shape, or be withdrawn, in any 0.4.x release. A copy that can't
    read the shape a space uses refuses the space; it never guesses. Shipped
    packs never use one. 0.4.0 to 0.4.3 shipped none; 0.4.4 ships `extend@1`
-   (#71); `stability/previews.txt` lists them.
+   (#71), `review-by@1` (#77) and `origin-policy@1` (#76);
+   `stability/previews.txt` lists them.
 5. **`extra:` is never read by a check.** Lorefile keeps it, shows it and
    exports it. Nothing under it changes a verdict, a mask, a grade or what a
    check runs.

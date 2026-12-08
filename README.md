@@ -339,7 +339,7 @@ learn_run  run_name: "weekly newsletter, 28 Nov"  run_at: 2026-11-28
   answers: { by: Sam, confirmed: [1] }
 ```
 
-Without `answers` nothing is saved and the agent gets the questions to ask: whose run it was, and a yes in the chat for a claim that changes what agents may do (a blocking guardrail, or who approves an action). With them, one proposal waits for a person, always, even in edit mode. The review screen puts each claim beside its step, says what the agent reported as the agent's ("for Sam, the agent says", "The agent says Sam said yes to this in the chat"), and **Leave out** takes one claim out before Accept ("Accept 1 of 2"), from the claims and from the list of changes below them; each file there shows the decision Accept writes, with your name and today; a left-out claim never reaches the space's history. Each saved definition gets a decision that points at `weekly newsletter, 28 Nov#14`, names the person who accepted it as `by` (a run needs a name to be accepted), is dated the day of Accept, and keeps the agent's account and the run's day in its statement ("An agent saw this at step 14 of its run … for Sam. … The run was on 2026-11-28."); the step's text never goes into a file. The agent's `reason` does: it is the change's commit message, so it holds no address and nothing secret either. A claim already true of the space is `already_known`: the same guardrail is the same action, rule and severity, so another name or a reworded rationale is no second rule, and the answer's note says the wording differs. Three things are not wording: a rationale, description or owner the space's guardrail doesn't have yet (that claim goes to a person), a rule on another place (the entity `Draft` is not the action `draft`), and a rule that is just `true` (a reminder, or a `sql:` guardrail whose query is the check), which is the same only when every field is. One run that sends the same guardrail twice saves it once. When two waiting runs carry the same thing, the second's review marks it "already in the space" and its Accept leaves it out. The same run sent twice is queued once.
+Without `answers` nothing is saved and the agent gets the questions to ask: whose run it was, and a yes in the chat for a claim that changes what agents may do (a blocking guardrail, or who approves an action). With them, one proposal waits for a person, always, even in edit mode. The review screen puts each claim beside its step, says what the agent reported as the agent's ("for Sam, the agent says", "The agent says Sam said yes to this in the chat"), and **Leave out** takes one claim out before Accept ("Accept 1 of 2"), from the claims and from the list of changes below them; each file there shows the decision Accept writes, with your name and today; a left-out claim never reaches the space's history. Each saved definition gets a decision that points at `weekly newsletter, 28 Nov#14`, names the person who accepted it as `by` (a run needs a name to be accepted), keeps the run's day as `at` (the day it was decided), and keeps the claim's own words as its statement, word for word (or, when the claim sent none or its words break a statement's rules, "An agent saw this at step 14 of its run … for Sam."). Who reported it, where and by whom the person said yes and the day of Accept sit beside the statement in its `extra:`, as `reported_by: agent`, `confirmed_in: chat` (or `none`), `confirmed_by: Sam` (with `chat` only: the run's person, as the agent tells it, kept when someone else accepts) and `accepted_on`; `describe`, `list` and the page say them in words: "Reported by an agent · confirmed in the chat by Sam, the agent says · run 28 Nov. Accepted by Priya, 30 Nov." The step's text never goes into a file. The agent's `reason` does: it is the change's commit message, so it holds no address and nothing secret either. A claim already true of the space is `already_known`: the same guardrail is the same action, rule and severity, so another name or a reworded rationale is no second rule, and the answer's note says the wording differs. Three things are not wording: a rationale, description or owner the space's guardrail doesn't have yet (that claim goes to a person), a rule on another place (the entity `Draft` is not the action `draft`), and a rule that is just `true` (a reminder, or a `sql:` guardrail whose query is the check), which is the same only when every field is. One run that sends the same guardrail twice saves it once. When two waiting runs carry the same thing, the second's review marks it "already in the space" and its Accept leaves it out. The same run sent twice is queued once.
 
 ### 6. Teach it a file
 
@@ -1025,7 +1025,8 @@ A long list whose rows all carry the same stamp (thirty imported metrics, say) s
 | What is private here? | any tool with `include_private: true` | Everything, each private definition tagged; without it, private definitions are left out and counted ([Private definitions](#private-definitions)). stdio and the agent token may ask; an OAuth connection once a person allows it |
 | Keep Client out of what agents read | `propose_patch(set_private)` | `{kind, name, on: true}`; `on: false` always waits for a person |
 | Note that Gate is table ZGATE in the ERP | `propose_patch(set_extra)` | `{kind, name, key, value}`: a plain value no check reads, kept, returned by `describe` as `extra` and carried by both exports |
-| Turn a preview on for this space | `propose_patch(set_preview)` | `{name, on}`; always waits for a person, since older copies stop reading a space with a preview on. 0.4.0 ships no preview |
+| Turn a preview on for this space | `propose_patch(set_preview)` | `{name, on}`; always waits for a person, since older copies stop reading a space with a preview on. `lorefile preview list` says which this copy has |
+| Set when a person looks at something again | `propose_patch(set_review_by)` | `{kind, name, decision?, field?, link?, review_by}` (preview `review-by`); an empty date takes it out; an agent's always waits for a person. Experimental |
 
 **Levels.** Every tool says its level in `tools/list` (`_meta: {"lorefile/level": "stable"}`), and an experimental one starts its description with "[experimental]". Stable in every 0.4.x release ([STABILITY.md](STABILITY.md)): `spaces`, `summary`, `search`, `list`, `describe`, `constraints_for`, `validate`, `where_is`, `match_file`, `learn_file` and `propose_patch`, with `propose_patch`'s ops (0.4.0 adds three: `set_retired`, `set_extra` and `set_preview`). Experimental: `query`, `tables`, `instances`, `neighbors`, `path`, `propose_change`, `propose_bundle`, `learn_run` and the `ontology://` resources. What 0.3.6 added inside stable tools is stable from 0.4.0: `summary`'s `task` and `max_words`, `where_is`'s `url`, the ops `add_site_page`, `add_site_note` and `set_approval`, and `add_source`'s `pages` and `notes`. Every argument, and every op with its fields, is listed with its level in [`stability/mcp.txt`](stability/mcp.txt). A check answer that read a preview's keys names the previews in `previews` (absent when none).
 
@@ -1698,6 +1699,69 @@ metrics:
 - `status: open` is a question asked and not settled; `status: conflict` is two sources that disagree (`source:` then lists both). Both show on the review board under "To settle", and `list(kind="decision", status="open")` returns both.
 - An approved exception to a rule for **one row** is a waiver: `waivers: [{ rule: OR-001, row: O-7, by: Founder, at: 2026-11-21, reason: "A launch-partner rate agreed once." }]` on the entity (every action) or on an action (that action only). The check passes that row and says who approved it; every other row still blocks. A skip, which turns a rule off for every row an action takes, may say `by`, `at` and `source` too.
 - Agents record decisions with any `propose_patch` op (each takes `decided`), and four ops make one op per kind of decision: `add_variant` (a variant on an existing metric), `set_filter` (an existing metric's filter), `set_row` (one inline row, such as a settings value) and `add_decision` (a decision on something that already says it). A person adding a decision keeps a checked grade: it changes no number.
+- **The words as written, the facts beside them.** `statement` holds the decision and nothing else: Lorefile never appends a sentence to it. `at` is the day it was decided, never the day a person accepted it. The facts sit in the decision's `extra:` instead, written by Lorefile: `reported_by` (`agent` or `person`: who typed the words), `confirmed_in` (`chat`, `page` or `none`: where a person said yes), `confirmed_by` (who said yes in the chat, as the agent tells it), `accepted_on` (the day a person accepted it) and, under a policy that asks for approvers ([Origin and policy](#origin-and-policy)), `approved_by` (every approver's name). `learn_run` writes the first three; Accept adds `accepted_on`; a decision a person writes through the page's edit route says `reported_by: person` and `confirmed_in: page`. An agent's other decisions (`propose_patch`) carry none of them, so a missing `reported_by` means nobody said. They are display facts no check reads (`extra:`'s rule), so they change no verdict and no grade. An agent can't write them: `set_extra` on one of these names, or a `decided` that carries one, is refused by name, so an agent can't say a person confirmed something on the page. A person may edit them like any `extra`. Sheets don't carry a decision's `extra:`, so these facts don't travel through sheets.
+
+```yaml
+decided:
+  - by: Sam                        # who accepted it
+    at: 2026-12-06                 # the run's day: the day it was decided
+    source: { kind: run, ref: "Invoice run, 2026-12-06#4" }
+    statement: Invoices for Acme go out on the 1st.
+    extra:
+      accepted_on: 2026-12-07
+      confirmed_by: Sam            # who said yes in the chat, as the agent tells it
+      confirmed_in: chat           # chat | page | none
+      reported_by: agent           # agent | person
+```
+
+### Origin and policy
+
+A decision's `source` names a channel; with preview `origin-policy` on (`lorefile preview on origin-policy`), it may also say where the fact came from, and the space may say which changes need more than one click:
+
+```yaml
+# ontology.yaml
+preview: [origin-policy]
+policy:
+  - when: { origin: web }            # a fact an agent read on a web page
+    deny: true
+  - when: { entity: Supplier, fields: [bank_account] }
+    approvers: 2
+
+# a decision the agent proposed
+decided:
+  - by: Sam
+    at: 2026-12-07
+    origin: web                      # person | run | web | system
+    source: { kind: url, link: "https://supplier.example/bank" }
+    statement: Blue Supplies changed their bank account.
+```
+
+- **`origin` comes from who proposed it and what it cites**, never from the word an agent wrote: an agent's decision is `web` when a source is a web address (`kind: url`, or a `document` whose link starts with `http://` or `https://`) or the agent itself said `web`, and `run` otherwise (`learn_run` writes `run`); a decision a person writes through the page is `person`, and a person may set any value there. An agent that writes `origin: person` or `system` is refused by name; an agent's `origin: run` on a fact from a web address is replaced by `web` in an op and refused in a whole file. So `web` and `run` are what the agent reported: an agent that leaves the web page out of `source` is `run`. **To guard a thing against every agent, name the thing** (`entity`, `fields`, `name`), not the origin: in the example, entry 2 is the one that protects the bank account. `reported_by` (in `extra:`) says who typed the words; `origin` says where the fact came from, and `reported_by: person` never makes it a person origin.
+- **`policy:`** holds up to 20 entries (W169 for more, for an entry that can't do what it says, and for an entity, field or name the space doesn't have). Each matches by `when: { origin, kind, name, entity, fields }` (every part given must match; `entity` covers its fields, links and binding; `fields` narrows to those fields) and says `deny: true` or `approvers: N`. A field is matched when its definition changes, when an inline row's value for it is added, changed or removed (`set_row`), and when where its rows are read changes (`set_source`: the connection, table or column). A source's own settings (a file source's `path`, a warehouse's project) are the source's: `when: { kind: source, name: shop_files }` guards them. Rows read from files and warehouses are data, and Lorefile never writes them.
+- **The policy is a person's.** Any agent change to `policy:` (an entry added, changed or taken out) waits for a person, even with edits on, and its review card says it changes the policy, a bundle's card too: its headline is "An agent wants to remove an entry from the space's policy" (or to take it out, add to it or change it), and so is the commit Accept makes. An agent can't take an entry out and then make the change it guarded.
+- **Before:** an agent learned a supplier's new bank account from a web page, and one click made it live. **After:** a denied change waits with the reason on its card ("Policy 1: a change from a web origin may not land in this space by Accept. A person can make it their own decision by editing it on the page."), in the library's `Waiting::blocked`, and as Accept's refusal; it never vanishes. A change that needs 2 approvers: the first person's Accept records them ("Approved by Sam: 1 of 2. It waits for 1 more person.", and on the card "1 of 2: Sam"), the same name again is refused, and a second, different name writes it. **Approvers are counted by typed name**, with case, spaces and punctuation set aside ("Sam", "sam " and "Sam." are one), never by sign-in: the page has one sign-in for everyone, so Lorefile can't tell two people apart beyond their names. An agent never counts. The activity says "Sam approved … (1 of 2)", then "Priya accepted … (2 of 2, with Sam)"; the change that lands keeps every name: in each decision it adds (`extra.approved_by: [Sam, Priya]`), in the `note:` of each grade in `trust.yaml` ("Approved by Sam and Priya (Policy 2: …)") and in the commit. An agent's change that a policy denies tells the agent so: Accept can't land it, and a person can make it their own decision by editing it on the page.
+- **What it never does.** A policy never accepts anything by itself, never changes a check's verdict, and governs only proposals: a person's own edit on the page is theirs. A bundle or an import part that a policy guards is not accepted by group while the preview lasts. The library's `Accepted` says `written` (false for one approver of several) and `approvers` (`Approvers { have: 1, need: 2 }`). An Ossie export without `--include-private` leaves out a policy entry that names a private definition (in any case, as the policy matches it), and counts it in its notes; the Turtle export carries no policy. "Approvers" here are people accepting a proposal; an action's `approvals:` (who approves an action) is another thing.
+
+### Review dates
+
+A grade says who stood behind a definition and when; a review date says when a person should look at it again. With preview `review-by` on (`lorefile preview on review-by`), any definition but the space and a source, and any decision, may say `review_by:`:
+
+```yaml
+# glossary.yaml
+terms:
+  - term: day rate
+    means: Job
+    decided:
+      - by: Sam
+        at: 2026-01-10
+        statement: The day rate is 900 dollars.
+        review_by: 2026-06-30
+```
+
+- **Before:** an accepted price from January read "accepted" in September, and an agent quoted it. **After:** past its date, `validate` says W166 ("decision 1 on word \"day rate\" is past its review date (2026-06-30). Look at it again, then set a new review_by."), `summary` says "Past review (1): day rate (since 30 Jun). Say \"past review\" when you use it." beside the Trust line (an area's summary names only what is in the area; the word-budget form has it in its header) and marks the item's line PAST REVIEW, `describe` adds `past_review` ("Past its review date (2026-06-30): look at it again."), and a check that reads the item adds a note.
+- **It never changes an answer.** A review date is about attention, not correctness: no verdict, result, mask or grade reads it, and the trust fingerprint leaves it out, so setting one keeps a checked grade checked. "Today" is the UTC day (`LOREFILE_NOW` sets it, as for every date check).
+- **Setting the next one.** On a metric's page, **Reviewed · next in 6 months** sets it, as a person's edit. Agents and scripts use `propose_patch` op `set_review_by {kind, name, review_by}` (`decision` for one decision by its id, `field` or `link` for an entity's); an agent's always waits for a person, since a review date says a person looked again. Accept never moves one: an accepted wording fix is not a review.
+- **Where.** An area, an entity, a field (in its long form), a link, a field set, a guardrail, an action, a metric and a variant, a function, a word, and a decision. Not the space, and not a source: a source keeps any other key as a setting, so `review_by:` there stays a setting.
 
 ### Who stands behind what: `trust.yaml`
 
@@ -1873,6 +1937,7 @@ extra:
 - **No check reads it.** Nothing under it changes a verdict, a mask, a grade or what a check runs, and the rule language can't reach it. A key spelled like a real key of its definition gets W155, so a rule never hides there: "`extra.severity` on guardrail OPS-004 is not read by any check. If you meant the guardrail's severity, write `severity:` beside `rule:`."
 - **Kept and shown.** Every edit keeps it; `describe` returns it as `extra`; both exports carry it; `summary`, `search` and `list` never show or search it. The page shows it on a definition's About tab under "Extra · not read by any check", and may read a few names for display (first: `icon`), which are experimental.
 - **Where.** On the space (`ontology.yaml`), an area and a sub-area, an entity, a field (in its long form), a link, a field set, a guardrail, an action, a metric and a variant, a function, a source, a word and a decision.
+- **Five names are Lorefile's.** On a decision, `accepted_on`, `approved_by`, `confirmed_by`, `confirmed_in` and `reported_by` say when a person accepted it, who approved it under a policy, who said yes in the chat, where a person confirmed it and who typed its words ([Decisions](#decisions-who-decided-when-and-where)). Lorefile writes them; an agent's `set_extra` on them is refused by name; a person may edit them.
 - **Agents and sheets.** `propose_patch` op `set_extra {kind, name, key, value}` (an empty value takes the key out); a sheets column named `extra.<key>` reads into that row's `extra:`.
 
 ### Private definitions
@@ -1914,12 +1979,16 @@ terms:
 
 ### Previews
 
-A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. 0.4.0 to 0.4.3 shipped none; 0.4.4 ships `extend@1` ([Add to a used entity](#add-to-a-used-entity)), and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
+A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. 0.4.0 to 0.4.3 shipped none; 0.4.4 ships `extend@1` ([Add to a used entity](#add-to-a-used-entity)), `review-by@1` ([Review dates](#review-dates)) and `origin-policy@1` ([Origin and policy](#origin-and-policy)), and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
 
 ```
 $ lorefile preview list
 extend@1               since 0.4.4  off  used in 0 places
     Add fields and rows to an entity from a used pack or space (`extend: true` on an entity), without copying it.
+review-by@1            since 0.4.4  off  used in 0 places
+    A review date, `review_by:`, on a definition or a decision: validate, summary, describe and check say when one is past.
+origin-policy@1        since 0.4.4  off  used in 0 places
+    Where a decided fact came from (`origin:` on a decision) and a `policy:` in ontology.yaml on which changes an Accept may not land or that need several people.
 This space turns on: nothing
 ```
 
@@ -2518,8 +2587,10 @@ t.revoke("lm-studio")?;
 | W163 | `retired:` that doesn't add up: `use:` names nothing or something retired, or a definition not retired still points at a retired one, such as a word that means a retired entity ([Retired definitions](#retired-definitions)) |
 | W164 | A rule compares a field that may be empty with `""` (`x != ""`), which a missing value passes: write `filled(x)` ([A rule](#a-rule)). Not for a field marked `required: true`, a rule that already handles null, or a space older than format 5 |
 | W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it (E001), so W165 is only said of an older space |
+| W166 | A review date is past (`review_by:`, preview `review-by`): look at it again, then set a new one ([Review dates](#review-dates)). Also said of a `review_by:` that is no date. It never changes a verdict |
 | W167 | A folder of Markdown notes (`kind: markdown`) that can't be read as it says: notes skipped by mistake (front matter that can't be read or isn't `key: value` lines, no key, a key another note already has, more than 1 MB, not UTF-8, a link to a file outside the space, past the first 5,000), each of the first three named with its reason, and what to do; a glob this release doesn't read (`**`); or a `key_from` other than `filename`. A note with no front matter is counted by `where_is` and `instances`, never warned about |
 | W168 | A definition this space writes that is the same, word for word, as the one a used pack or space defines (after a promote, say), and not recorded in `overrides:`: remove this copy, and the base's is read here. It takes W147's place for such a copy; a copy recorded on purpose, to pin it, stays silent ([Promote a definition to a base](#promote-a-definition-to-a-base)) |
+| W169 | A `policy:` entry that can't do what it says (preview `origin-policy`, [Origin and policy](#origin-and-policy)): past the 20th (not read), neither `deny` nor `approvers` or both, `approvers` under 2, `fields` with no `entity`, a `kind` a policy doesn't match, an empty `when` (it matches every change), or an entity, field or name the space doesn't have (it guards nothing yet) |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs

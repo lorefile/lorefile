@@ -994,6 +994,10 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     if !ont.previews_on.is_empty() {
         manifest.insert("preview".into(), json!(crate::preview::render(&ont.previews_on)));
     }
+    // and a policy (preview origin-policy, #76), so the space comes back as it was
+    if !ont.manifest.policy.is_empty() {
+        manifest.insert("policy".into(), to_json(&ont.manifest.policy)?);
+    }
     insert_if(&mut root_ext, "manifest", Json::Object(manifest));
     // a setting's value that could be a secret never leaves in an export (screen-gaps batch 3)
     insert_if(&mut root_ext, "sources", Json::Array(ont.sources.values().map(|s| to_json(s).map(|mut j| { crate::sources::mask_location(s, &mut j); for (k, v) in crate::sources::safe_config(s) { j[k] = v; } j })).collect::<Result<_>>()?));

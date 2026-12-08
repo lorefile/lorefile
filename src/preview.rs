@@ -8,9 +8,9 @@
 //! the preview is refused too (E037). That check reads the YAML before it is parsed, from the one
 //! table below, so no preview can forget its own gate.
 //!
-//! No preview shipped in 0.4.0 to 0.4.3; `extend@1` (#71) is the first. Test builds also hold
-//! `test-flag@1` (one key on an action) and a few more, all named `test-…`, for the replaced,
-//! withdrawn and stable states.
+//! No preview shipped in 0.4.0 to 0.4.3; 0.4.4 ships three: `extend@1` (#71), `review-by@1` (#77)
+//! and `origin-policy@1` (#76). Test builds also hold `test-flag@1` (one key on an action) and a
+//! few more, all named `test-…`, for the replaced, withdrawn and stable states.
 
 // Every shipped preview is current, so outside test builds the replaced, withdrawn and stable paths
 // (and what lists them) are reached only by the tests below.
@@ -86,6 +86,25 @@ pub struct Preview {
     pub state: State,
 }
 
+/// The kinds `review_by` sits on: every definition kind a preview may add a key to, but the space
+/// (a date for a whole space is out of scope) and a source (a source keeps any other key as a
+/// setting, so `review_by:` there was a setting before this preview and stays one).
+const REVIEW_KEYS: &[(&str, &str)] = &[
+    ("area", "review_by"),
+    ("sub-area", "review_by"),
+    ("entity", "review_by"),
+    ("field", "review_by"),
+    ("link", "review_by"),
+    ("field set", "review_by"),
+    ("guardrail", "review_by"),
+    ("action", "review_by"),
+    ("metric", "review_by"),
+    ("variant", "review_by"),
+    ("function", "review_by"),
+    ("word", "review_by"),
+    ("decision", "review_by"),
+];
+
 /// `extend@1` (#71, 0.4.4): `extend: true` on an entity adds fields and rows to the entity of the
 /// same name that a used pack or space defines, instead of replacing it.
 pub const EXTEND: Preview = Preview {
@@ -97,15 +116,25 @@ pub const EXTEND: Preview = Preview {
     state: State::Current,
 };
 
-/// The previews this release ships.
-#[cfg(not(test))]
-const TABLE: &[Preview] = &[EXTEND];
+/// `review-by@1` (#77): when a person should look at a definition or a decided fact again.
+const REVIEW_BY: Preview = Preview { name: "review-by", revision: 1, about: "A review date, `review_by:`, on a definition or a decision: validate, summary, describe and check say when one is past.", keys: REVIEW_KEYS, since: "0.4.4", state: State::Current };
 
-/// Test builds only. `test-flag@1` is the test-only preview phase 1 names; the others give the
-/// replaced, withdrawn and stable states something to stand on.
+/// `origin-policy@1` (#76): where a decided fact came from, and the space's policy on which changes
+/// may not land by Accept or need more than one person.
+const ORIGIN_POLICY: Preview = Preview { name: "origin-policy", revision: 1, about: "Where a decided fact came from (`origin:` on a decision) and a `policy:` in ontology.yaml on which changes an Accept may not land or that need several people.", keys: &[("decision", "origin"), ("space", "policy")], since: "0.4.4", state: State::Current };
+
+/// The previews this Lorefile ships.
+#[cfg(not(test))]
+const TABLE: &[Preview] = &[EXTEND, REVIEW_BY, ORIGIN_POLICY];
+
+/// Test builds: the shipped previews, then the test-only ones. `test-flag@1` is the test-only
+/// preview phase 1 names; the others give the replaced, withdrawn and stable states something to
+/// stand on.
 #[cfg(test)]
 const TABLE: &[Preview] = &[
     EXTEND,
+    REVIEW_BY,
+    ORIGIN_POLICY,
     Preview { name: "test-flag", revision: 1, about: "A flag on an action, for tests.", keys: &[("action", "test_flag")], since: "0.4", state: State::Current },
     Preview { name: "test-shape", revision: 1, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4", state: State::Replaced { name: "test-shape", revision: 2 } },
     Preview { name: "test-shape", revision: 2, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4.1", state: State::Current },
@@ -195,6 +224,8 @@ pub fn read(listed: &[String]) -> (Vec<Named>, Vec<String>) {
 /// `stability/format-5.txt`, since the table, not the frozen format, says what it is.
 pub fn is_preview_line(path: &str) -> bool {
     let Some((owner, key)) = path.split_once('.') else { return false };
+    // a key that holds a shape of its own (`policy:`) lists what is inside it too: `ontology.policy[].when`
+    let key = key.split(['.', '[']).next().unwrap_or(key);
     TABLE.iter().any(|p| p.keys.iter().any(|(k, y)| *y == key && KINDS.iter().any(|(kind, names)| kind == k && names.contains(&owner))))
 }
 
@@ -319,7 +350,13 @@ fn plain<'a>(m: &'a Mapping, kind: &'static str, name_key: &str, out: &mut Vec<D
 /// Each `decided:` entry on a definition, as "decision 2 of action refund_order" (by its `id` when
 /// it has one).
 fn decisions<'a>(m: &'a Mapping, owner: &str, subject: &Option<(&'static str, String)>, out: &mut Vec<Def<'a>>) {
-    for (i, d) in m.get("decided").and_then(Yaml::as_sequence).into_iter().flatten().enumerate() {
+    // a list of decisions, or one written alone (an inline row may say `decided: { … }`)
+    let list: Vec<&'a Yaml> = match m.get("decided") {
+        Some(Yaml::Sequence(s)) => s.iter().collect(),
+        Some(one @ Yaml::Mapping(_)) => vec![one],
+        _ => Vec::new(),
+    };
+    for (i, d) in list.into_iter().enumerate() {
         let Some(d) = d.as_mapping() else { continue };
         let id = text(d, "id");
         let which = if id.is_empty() { (i + 1).to_string() } else { id };
@@ -353,6 +390,15 @@ fn entity<'a>(m: &'a Mapping, out: &mut Vec<Def<'a>>) {
     for binding in ["source", "sample"] {
         if let Some(b) = m.get(binding).and_then(Yaml::as_mapping) {
             decisions(b, &format!("{}'s {binding}", words("entity", &name)), &subject, out);
+        }
+    }
+    // an inline row's decisions, unless the entity has a field called `decided` (then it is data)
+    let has_field = m.get("properties").and_then(Yaml::as_mapping).is_some_and(|p| p.contains_key("decided"));
+    if !has_field {
+        for (i, row) in m.get("instances").and_then(Yaml::as_sequence).into_iter().flatten().enumerate() {
+            if let Some(r) = row.as_mapping() {
+                decisions(r, &format!("row {} of {}", i + 1, words("entity", &name)), &subject, out);
+            }
         }
     }
 }

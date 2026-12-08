@@ -44,6 +44,9 @@ pub struct Relationship {
     /// Plain values no check reads (format 5).
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     pub extra: IndexMap<String, serde_yaml::Value>,
+    /// When a person should look at it again (preview `review-by@1`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_by: Option<String>,
     pub file: String,
 }
 
@@ -462,6 +465,25 @@ fn field_words(p: &Property) -> String {
     format!("is {}", field_kind_words(p))
 }
 
+/// The kind (in `preview::KINDS`' words) and name a `describe` answer is about: (`entity`, `Order`),
+/// (`link`, `Order.refunds`), (`guardrail`, `OR-001`).
+fn described(j: &Json) -> Option<(String, String)> {
+    let kind: String = match j["kind"].as_str() {
+        Some("type") => "entity".into(),
+        Some("relationship") => "link".into(),
+        Some("constraint") | Some("guardrail") => "guardrail".into(),
+        Some("field_set") => "field set".into(),
+        Some("term") | Some("word") => "word".into(),
+        Some(k) => k.to_string(),
+        None => return None,
+    };
+    // a guardrail is named by its id (its `name` is a title)
+    let id_first = kind == "guardrail";
+    let name = if id_first { j["id"].as_str() } else { None };
+    let name = name.or_else(|| j["qualified"].as_str()).or_else(|| j["name"].as_str()).or_else(|| j["id"].as_str()).or_else(|| j["connection"].as_str()).or_else(|| j["term"].as_str()).unwrap_or("").to_string();
+    Some((kind, name))
+}
+
 /// A JSON value as words: text as it is, anything else as written.
 pub(crate) fn yaml_words_json(v: &Json) -> String {
     match v {
@@ -615,6 +637,7 @@ impl Ontology {
                     private: r.private,
                     retired: r.retired.clone(),
                     extra: r.extra.clone(),
+                    review_by: r.review_by.clone(),
                     file: t.file.clone(),
                 });
             }
@@ -636,6 +659,7 @@ impl Ontology {
                 private: r.private,
                 retired: r.retired,
                 extra: r.extra,
+                review_by: r.review_by,
                 file: r.file,
             };
             if !link_names.insert((rel.from.clone(), rel.name.clone())) {
@@ -2282,9 +2306,51 @@ impl Ontology {
     pub fn describe(&self, name: &str) -> Option<Json> {
         let mut j = self.describe_as_written(name)?;
         self.with_extra(&mut j);
+        // each decision's facts in words: who reported it, where it was confirmed, when accepted (#67)
+        crate::decisions::with_words(&mut j);
+        self.with_review(&mut j);
         self.with_layer(&mut j);
         self.retired_first(name, &mut j);
         Some(j)
+    }
+
+    /// A review date in a `describe` answer (preview `review-by@1`, #77): `review_by` as written
+    /// and, once it is past, `past_review`, the sentence beside the trust one ("Past its review date
+    /// (2026-06-30): look at it again."); on each field and link an entity's answer lists too. A
+    /// decision's is in its `words`.
+    fn with_review(&self, j: &mut Json) {
+        if !crate::review_dates::is_on(self) {
+            return;
+        }
+        let all = crate::review_dates::all(self);
+        if all.is_empty() {
+            return;
+        }
+        let find = |kind: &str, name: &str| all.iter().find(|d| d.kind == kind && d.name == name).map(|d| d.date.clone());
+        let put = |it: &mut Json, date: String| {
+            if let Some(s) = crate::review_dates::sentence(&date) {
+                it["past_review"] = json!(s);
+            }
+            it["review_by"] = json!(date);
+        };
+        let Some((kind, name)) = described(j) else { return };
+        if let Some(date) = find(&kind, &name) {
+            put(&mut *j, date);
+        }
+        if kind == "entity" || kind == "field set" {
+            for list in ["properties", "relationships"] {
+                let item_kind = if list == "properties" { "field" } else { "link" };
+                if let Some(items) = j.get_mut(list).and_then(|x| x.as_array_mut()) {
+                    for it in items.iter_mut() {
+                        let owner = it["from"].as_str().unwrap_or(&name).to_string();
+                        let n = format!("{}.{}", owner, it["name"].as_str().unwrap_or(""));
+                        if let Some(date) = find(item_kind, &n) {
+                            put(it, date);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Where a definition comes from (#75), in a space built on others: `comes_from` with the base's
@@ -2407,17 +2473,8 @@ impl Ontology {
             return;
         }
         let find = |kind: &str, name: &str| owned.iter().find(|o| o.kind == kind && o.name == name).and_then(|o| serde_json::to_value(o.extra).ok());
-        let kind: String = match j["kind"].as_str() {
-            Some("type") => "entity".into(),
-            Some("relationship") => "link".into(),
-            Some("constraint") | Some("guardrail") => "guardrail".into(),
-            Some("field_set") => "field set".into(),
-            Some("term") | Some("word") => "word".into(),
-            Some(k) => k.to_string(),
-            None => return,
-        };
+        let Some((kind, name)) = described(j) else { return };
         let kind = kind.as_str();
-        let name = j["qualified"].as_str().or_else(|| j["name"].as_str()).or_else(|| j["id"].as_str()).or_else(|| j["connection"].as_str()).unwrap_or("").to_string();
         if j.get("extra").map(|x| x.is_null()).unwrap_or(true) {
             if let Some(x) = find(kind, &name) {
                 j["extra"] = x;
@@ -2870,7 +2927,15 @@ impl Ontology {
     }
 
     pub fn describe_markdown(&self, name: &str) -> Option<String> {
-        let mut md = self.describe_markdown_as_written(name)?;
+        let md = self.describe_markdown_as_written(name)?;
+        // past its review date (preview `review-by@1`, #77): said right under the title
+        let mut md = match self.describe(name).and_then(|j| j["past_review"].as_str().map(str::to_string)) {
+            Some(s) => match md.split_once('\n') {
+                Some((title, rest)) => format!("{}\n{}\n{}", title, s, rest),
+                None => format!("{}\n{}\n", md, s),
+            },
+            None => md,
+        };
         // where it comes from, in a space built on others (#75), and what this space adds (#71)
         if let Some(j) = self.describe(name) {
             if let Some(w) = j["comes_from"].as_str() {
@@ -3114,6 +3179,26 @@ impl Ontology {
         if self.graded.has_file {
             md.push_str(&format!("{}\n\n", self.graded.line()));
         }
+        // review dates past (preview `review-by@1`, #77): one line beside the Trust line, and each
+        // past item's own line marked; an area's summary names only what is in the area
+        let past = if crate::review_dates::is_on(self) { crate::review_dates::past(self) } else { Vec::new() };
+        let past = match scope {
+            Some(_) if !past.is_empty() => {
+                let mut tops: HashSet<(&'static str, String)> = HashSet::new();
+                tops.extend(types.iter().map(|t| ("entity", t.name.clone())));
+                tops.extend(guards.iter().map(|c| ("guardrail", c.id.clone())));
+                tops.extend(actions.iter().map(|a| ("action", a.name.clone())));
+                tops.extend(metrics.iter().map(|m| ("metric", m.name.clone())));
+                tops.extend(functions.iter().map(|f| ("function", f.name.clone())));
+                tops.extend(words.iter().map(|g| ("word", g.term.clone())));
+                crate::review_dates::within(&past, &tops)
+            }
+            _ => past,
+        };
+        if let Some(line) = crate::review_dates::line(&past, 5) {
+            md.push_str(&format!("{}\n\n", line));
+        }
+        let past_mark = |k: &str, n: &str| -> &'static str { if crate::review_dates::of(&past, k, n).is_empty() { "" } else { " [PAST REVIEW]" } };
         if scope.is_none() {
             if let Some(line) = crate::people::owners_line(self) {
                 md.push_str(&format!("{}\n\n", line));
@@ -3160,11 +3245,12 @@ impl Ontology {
                     data.push_str(" [file from the user]");
                 }
                 md.push_str(&format!(
-                    "- **{}**{}{}{}: {}{}\n",
+                    "- **{}**{}{}{}{}: {}{}\n",
                     t.name,
                     kind,
                     own,
                     data,
+                    past_mark("entity", &t.name),
                     truncate(&t.description, 160),
                     if rels.is_empty() { String::new() } else { format!(" [{}]", rels.join(", ")) }
                 ));
@@ -3186,7 +3272,7 @@ impl Ontology {
         let start = md.len();
         for c in blocks.iter().take(caps[BLOCKS]) {
             let m = mark(TKind::Guardrail, &c.id).map(|m| format!(" [{}]", if m.starts_with("UNVERIFIED") { "UNVERIFIED".to_string() } else { m })).unwrap_or_default();
-            md.push_str(&format!("- **{}** ({}){}: {} — `{}`\n", c.id, c.applies_to, m, c.name, c.rule));
+            md.push_str(&format!("- **{}** ({}){}{}: {} — `{}`\n", c.id, c.applies_to, m, past_mark("guardrail", &c.id), c.name, c.rule));
         }
         parts[BLOCKS] = (md.len() - start, blocks.len().min(caps[BLOCKS]));
         // a rule an agent wrote (or a person imported) that is not blocking is still named, so it is
@@ -3214,9 +3300,10 @@ impl Ontology {
             for a in actions.iter().take(caps[ACTIONS]) {
                 let inputs: Vec<String> = a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect();
                 md.push_str(&format!(
-                    "- **{}**({}): {}{}\n",
+                    "- **{}**({}){}: {}{}\n",
                     a.name,
                     inputs.join(", "),
+                    past_mark("action", &a.name),
                     truncate(&a.description, 140),
                     { let w = crate::approvals::summary_words(a); if w.is_empty() { String::new() } else { format!(" Approval: {}.", w) } }
                 ));
@@ -3253,7 +3340,7 @@ impl Ontology {
             md.push_str("## Metrics (what counts, and where it comes from)\n\n");
             let start = md.len();
             for m in metrics.iter().take(caps[METRICS]) {
-                let tags: Vec<String> = Self::basis_words(m).into_iter().chain(mark(TKind::Metric, &m.name)).collect();
+                let tags: Vec<String> = Self::basis_words(m).into_iter().chain(mark(TKind::Metric, &m.name)).chain((!past_mark("metric", &m.name).is_empty()).then(|| "PAST REVIEW".to_string())).collect();
                 md.push_str(&format!(
                     "- **{}**{}{}: {} — {}{}\n",
                     m.name,
@@ -3276,7 +3363,7 @@ impl Ontology {
             let start = md.len();
             for f in functions.iter().take(caps[FUNCTIONS]) {
                 let io = |m: &IndexMap<String, String>| m.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ");
-                md.push_str(&format!("- **{}**({}) → {}: {} — {}\n", f.name, io(&f.inputs), io(&f.outputs), truncate(&f.description, 110), function_runs_brief(f)));
+                md.push_str(&format!("- **{}**({}) → {}{}: {} — {}\n", f.name, io(&f.inputs), io(&f.outputs), past_mark("function", &f.name), truncate(&f.description, 110), function_runs_brief(f)));
             }
             parts[FUNCTIONS] = (md.len() - start, functions.len().min(caps[FUNCTIONS]));
             if scope.is_some() && functions.len() > caps[FUNCTIONS] {
@@ -3290,7 +3377,7 @@ impl Ontology {
             let start = md.len();
             for g in words.iter().take(caps[WORDS]) {
                 let m = mark(TKind::Term, &g.term).map(|_| " [UNVERIFIED]".to_string()).unwrap_or_default();
-                md.push_str(&format!("- \"{}\" means **{}**{}\n", g.term, g.means, m));
+                md.push_str(&format!("- \"{}\" means **{}**{}{}\n", g.term, g.means, m, past_mark("word", &g.term)));
             }
             parts[WORDS] = (md.len() - start, words.len().min(caps[WORDS]));
             if scope.is_some() && words.len() > caps[WORDS] {
@@ -3535,6 +3622,12 @@ impl Ontology {
         ));
         if self.graded.has_file {
             head.push_str(&format!("{}\n\n", self.graded.line()));
+        }
+        // review dates past (preview `review-by@1`, #77), beside the Trust line as in the full form
+        if crate::review_dates::is_on(self) {
+            if let Some(line) = crate::review_dates::line(&crate::review_dates::past(self), 5) {
+                head.push_str(&format!("{}\n\n", line));
+            }
         }
         head.push_str(&format!("This space has {}, too many to list in one answer, so `summary` is a map. Follow its pointers: each is a call.\n\n", plural(st.types, "entity")));
         let area_head = if subs > 0 { format!("## Areas ({}, with {} sub-areas)\n", grouped(tops.len()), grouped(subs)) } else { format!("## Areas ({})\n", grouped(tops.len())) };

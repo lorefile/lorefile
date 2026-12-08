@@ -1490,6 +1490,18 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
     if plan.files.is_empty() {
         return json_response_private(409, &json!({ "error": "Nothing of that group is left in this proposal." }));
     }
+    // the space's policy (preview origin-policy, #76): a group it guards is not accepted by group
+    // while the preview lasts; nothing is written
+    if crate::policy::guards(&st.ont) {
+        let ov: Vec<(String, Option<String>)> = plan.files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        if let Some((after, _)) = review::overlay(&st.dir, &ov) {
+            let judged = crate::policy::judge(&st.ont, &after, crate::policy::agent_proposed(p));
+            if !judged.is_empty() {
+                let said = crate::policy::card(&judged, &p.approvals)["words"].as_str().unwrap_or("").to_string();
+                return json_response_private(409, &json!({ "error": format!("{} What the space's policy guards is not accepted by group while the preview lasts: ask the agent for it as a proposal of its own.", said) }));
+            }
+        }
+    }
     // a proposal on its own branch: the group's files are a merge commit of that branch into main
     let branch_tip = match (&p.branch, edit.commit && edit.own) {
         (Some(b), true) => crate::branch::Repo::of(&st.dir, spaces_root).ok().flatten().and_then(|r| {
@@ -3104,6 +3116,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
 
     // writes: edit, create, delete, and propose_change through /api/tool. One writer per space at
     // a time; requests that only read go on with the space as it was until the write lands.
+    // a decision a person writes through the page's edit route says so (#67): reported by a person,
+    // confirmed on the page, and (preview origin-policy, #76) a person origin, unless they wrote those
+    if method == Method::Post && path == "/api/patch" {
+        crate::decisions::stamp_person_body(&mut body, crate::policy::is_on(&st.ont));
+    }
     let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle");
     let is_write = as_tool
         || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people" || path == "/api/seen" || path == "/api/migrate" || path == "/api/remove_copy"))

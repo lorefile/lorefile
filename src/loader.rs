@@ -128,6 +128,12 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         _ => None,
     };
     raw.current = matches!(disk, Ok(Some(f)) if f == FORMAT);
+    // `preview:` as written, for a manifest that doesn't parse (a typo inside `policy:`): the gate
+    // still knows which previews are on, so it never says to turn on one that is (0.4.4 review, S6)
+    let listed_as_written: Vec<String> = match manifest_value.as_ref().and_then(|v| v.get("preview")) {
+        Some(Yaml::Sequence(list)) => list.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        _ => Vec::new(),
+    };
     let manifest: Option<Manifest> = manifest_value.map(|mut v| {
         if raw.older_format.is_some() {
             crate::migrate::up(manifest_rel, &mut v);
@@ -136,7 +142,7 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     }).and_then(|v| serde_yaml::from_value(v).ok());
     // previews (format freeze spec, 3a): the space's own list, read before any file is parsed, so
     // the gate can judge each file's preview keys
-    raw.previews_listed = manifest.as_ref().map(|m| m.preview.clone()).unwrap_or_default();
+    raw.previews_listed = manifest.as_ref().map(|m| m.preview.clone()).unwrap_or(listed_as_written);
     raw.previews_on = crate::preview::read(&raw.previews_listed).0;
     // a value that could change what the files define, not just a value in them, fills nothing
     // and is a load error (E001) that names the param

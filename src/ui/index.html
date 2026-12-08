@@ -3904,7 +3904,7 @@ const srcLink = (s) => s.link && /^https?:\/\//.test(s.link) ? `<a href="${esc(s
 // who decided a definition, when and where, newest last: on a metric's page (its variants' too) and a guardrail's
 function decidedHtml(list){
   if (!list || !list.length) return '';
-  const one = (d) => { const src = [].concat(d.source || []); return `<div class="drow"><span class="hint">${esc(d.when ? 'when ' + d.when : (d.status && d.status !== 'decided' ? d.status : 'decided'))}</span><span>${esc(d.statement || '')}<br><span class="hint">${esc(d.by || 'someone')}${d.at ? ', ' + esc(d.at) : ''}${src.length ? ' · ' + src.map(srcLink).join(' · ') : ''}${d.when && d.status && d.status !== 'decided' ? ' · ' + esc(d.status) : ''}</span></span></div>`; };
+  const one = (d) => { const src = [].concat(d.source || []); return `<div class="drow"><span class="hint">${esc(d.when ? 'when ' + d.when : (d.status && d.status !== 'decided' ? d.status : 'decided'))}</span><span>${esc(d.statement || '')}<br><span class="hint">${esc(d.by || 'someone')}${d.at ? ', ' + esc(d.at) : ''}${src.length ? ' · ' + src.map(srcLink).join(' · ') : ''}${d.when && d.status && d.status !== 'decided' ? ' · ' + esc(d.status) : ''}</span>${d.words ? `<br><span class="hint">${esc(d.words)}</span>` : ''}</span></div>`; };
   return `<h4 class="lg-h">Decided</h4><div class="details">${list.map(one).join('')}</div>`;
 }
 function settleHtml(list){
@@ -4478,6 +4478,19 @@ async function goNamed(name){
 // `extra:`: what a definition says that no check, verdict or grade reads, as key and value (an icon, an ERP table)
 const extraOf = (x) => x && typeof x === 'object' && !Array.isArray(x) && Object.keys(x).length ? x : null;
 const extraDl = (x) => `<dl class="xtra">${Object.entries(x).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(Array.isArray(v) ? v.join(', ') : String(v))}</dd>`).join('')}</dl>`;
+// a review date (preview review-by@1, #77) beside the grade: when a person should look at it again, said in
+// words once it is past, and "Reviewed · next in 6 months", a person's edit that sets the next one
+function reviewHtml(kind, name, d){
+  if (!d || !d.review_by) return '';
+  const when = d.past_review ? `<span class="warnc">${esc(d.past_review)}</span>` : `<span class="hint">Look at it again by ${esc(longDate(d.review_by))} ${esc(String(d.review_by).slice(0, 4))}.</span>`;
+  const btn = ro() ? '' : `<button type="button" class="small" onclick="markReviewed(${jq(kind)},${jq(name)})">Reviewed · next in 6 months</button>`;
+  return `<div class="row review-by">${when}${btn}</div>`;
+}
+async function markReviewed(kind, name){
+  const d = new Date(); d.setUTCMonth(d.getUTCMonth() + 6);
+  const r = await patch({ op: 'set_review_by', kind, name, review_by: d.toISOString().slice(0, 10) });
+  if (r) toast(r);
+}
 // "Extra · not read by any check" on a definition's page: its own, then each field's and link's (an entity), or nothing
 function extraHtml(d){
   if (!d) return '';
@@ -4825,6 +4838,7 @@ async function renderMetric(v, name){
   const body = `<div class="metric-page col">
     <div class="row"><span class="lg-stamp">${stamp(t, { big: true })}</span><span class="f-kind mono">${esc(m.name)}</span>${bases.map(b => tag(b)).join('')}</div>
     ${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}
+    ${reviewHtml('metric', m.name, d)}
     ${more ? `<div class="say-ro">${more}</div>` : ''}${m.description ? `<p class="muted">${esc(m.description)}</p>` : ''}
     ${m.caveats ? `<div class="card"><b>Caveat</b><div>${esc(m.caveats)}</div></div>` : ''}
     ${ownerLine(m)}
@@ -5767,6 +5781,9 @@ function localWhen(iso){
   return t.toLocaleDateString([], { day: 'numeric', month: 'short', year: t.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) + ', ' + time;
 }
 const agentOf = (via) => { const m = /connection "([^"]+)"/.exec(via || ''); return m ? m[1] : 'An agent'; };
+// what the space's policy asks of a proposal (preview origin-policy, #76): "Policy 1: … needs 2 approvers. 1 of 2: Sam."
+// A denied one says so in why_not already
+const policyLine = (r) => r.policy && !(r.policy.denied || []).length ? `<div class="hint warnc">${esc(r.policy.words)}</div>` : '';
 const decidedWords = (p) => p.status === 'accepted' ? `accepted by ${whoWords(p.accepted_by)}` : p.status === 'replaced' ? 'replaced by a newer version' : p.status === 'set_aside' ? `set aside by ${whoWords(p.decided_by)}${p.why ? ': “' + p.why + '”' : ''}` : p.status;
 async function renderAgents(v){
   TOOLS = TOOLS || await api(B + '/api/tools');
@@ -5937,7 +5954,7 @@ function bigHtml(r){
     const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const topBtn = top && can.groups ? nameBtn(`Accept ${top.name} (${pluralN(top.entities, 'entity', 'entities')} and what belongs to them)${(top.take || []).length > 1 ? ' with ' + top.take.slice(1).map(gname).join(', ') : ''}`, 'Type your name to accept', `bgAccept(${jq(JSON.stringify(top.take && top.take.length ? top.take : [top.key]))})`, 'small') : '';
     const topSlot = topBtn ? `<span class="bg-top">${topBtn}</span>` : '';
-    actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${r.branch ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.</div>` : ''}`;
+    actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.branch ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.</div>` : ''}`;
   } else {
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>`;
   }
@@ -6002,6 +6019,7 @@ async function bgAcceptAll(id){
   if (!decideName()) return;
   const res = await post(B + '/api/proposals/accept', { id, seen: r.fingerprint || '', fixes: [] });
   if (res.written) { toast(res); ui.bg = null; ui.rv = null; await loadSummary(); renderReview($('view')); return; }
+  if (res.approved) { toast(res); ui.rv = null; renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   if (res.stale) renderReview($('view'));
 }
@@ -6049,7 +6067,7 @@ function reviewHtml(r){
   if (r.status === 'pending') {
     const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(r.id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const confirmRm = removes.length && ui.rv.confirmRemove ? `<div class="rv-note bad"><span aria-hidden="true">−</span> <span>Accepting removes ${removes.map(x => esc(x.label)).join(', ')}. Press again to confirm.</span></div>` : '';
-    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runKept(r) < ((r.run || {}).claims || []).length ? `Accept ${runKept(r)} of ${r.run.claims.length} as {n}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
+    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runKept(r) < ((r.run || {}).claims || []).length ? `Accept ${runKept(r)} of ${r.run.claims.length} as {n}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
   } else {
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/map')})">Show on the map</button>` : ''}</div>`;
   }
@@ -6103,6 +6121,7 @@ async function acceptP(id){
   const left = runLeft(r);
   const res = await post(B + '/api/proposals/accept', left.length ? { id, seen: r.fingerprint || '', fixes, leave_out: left } : { id, seen: r.fingerprint || '', fixes });
   if (res.written) { toast(res); ui.rv = null; await loadSummary(); renderReview($('view')); return; }
+  if (res.approved) { toast(res); ui.rv = null; renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   renderReview($('view'));
 }

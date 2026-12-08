@@ -1,8 +1,9 @@
 //! Previews on the real binary (format freeze spec F2; format 5 spec, build step 6). This copy ships
-//! one, `extend@1` (#71): a space that turns on one it lacks is refused in one sentence (E036), an
-//! import that names one is refused, `lorefile preview` lists what it has, and `extend:` without the
-//! preview is E037. The gate, W153 and W154 also run on the test-only previews in `src/preview.rs`.
-//! Every space here is made up.
+//! three: `extend@1` (#71), `review-by@1` (#77) and `origin-policy@1` (#76). A space that turns on
+//! one it lacks is refused in one sentence (E036), an import that names one is refused, `lorefile
+//! preview` lists what it has, each is turned on and off, its keys without it are E037, and
+//! `--version` names them. The gate, W153 and W154 also run on the test-only previews in
+//! `src/preview.rs`. Every space here is made up.
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
 
@@ -75,19 +76,70 @@ fn a_space_that_turns_on_a_preview_this_copy_lacks_gets_e036_and_nothing_else() 
 }
 
 #[test]
-fn preview_list_names_extend_and_an_unknown_one_is_refused() {
+fn preview_list_names_the_shipped_previews_and_on_writes_one_and_an_unknown_one_is_refused() {
     let sp = Space::new("cli", &[("ontology.yaml", "name: shop\nformat: 5\n"), ORDER]);
     let (ok, said) = run(&sp.0, &["preview"]);
-    assert!(ok && said.contains("extend@1") && said.contains("This space turns on: nothing"), "{}", said);
-    assert!(!said.contains("test-"), "{}", said);
+    assert!(ok && said.contains("extend@1") && said.contains("review-by@1") && said.contains("origin-policy@1") && said.contains("since 0.4.4") && said.contains("This space turns on: nothing"), "{}", said);
+    assert!(!said.contains("test-"), "a test-only preview is never in a real binary: {}", said);
     let (ok, said) = run(&sp.0, &["preview", "on", "approvals"]);
     assert!(!ok && said.contains("has no preview `approvals`"), "{}", said);
     assert_eq!(sp.read("ontology.yaml"), "name: shop\nformat: 5\n", "nothing written");
     let (ok, said) = run(&sp.0, &["preview", "off", "approvals"]);
     assert!(!ok && said.contains("is not on in this space"), "{}", said);
+    // on, with its revision written; off again takes the line out
+    let (ok, said) = run(&sp.0, &["preview", "on", "review-by"]);
+    assert!(ok, "{}", said);
+    assert_eq!(sp.read("ontology.yaml"), "name: shop\nformat: 5\npreview: [review-by@1]\n");
+    let (ok, said) = run(&sp.0, &["preview", "off", "review-by"]);
+    assert!(ok, "{}", said);
+    assert_eq!(sp.read("ontology.yaml"), "name: shop\nformat: 5\n");
     // --version names the previews this copy has
     let out = bin().arg("--version").output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("previews: extend@1"), "{}", String::from_utf8_lossy(&out.stdout));
+    let v = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(v.contains("; previews: ") && v.contains("extend@1") && v.contains("review-by@1") && v.contains("origin-policy@1"), "{}", v);
+}
+
+#[test]
+fn origin_and_policy_without_the_preview_are_e037_and_with_it_validate() {
+    let decided = ("types/supplier.yaml", "entity: Supplier\ndescription: Someone we buy from.\nproperties:\n  supplier_id: { type: string, key: true }\ndecided:\n  - { by: Sam, at: 2026-12-07, statement: We buy from them., origin: web }\n");
+    let policy = "policy:\n  - when: { entity: Supplier, fields: [bank_account] }\n    approvers: 2\n";
+    let sp = Space::new("op-off", &[("ontology.yaml", &format!("name: shop\nformat: 5\n{}", policy)), ORDER, decided]);
+    let mut errors: Vec<String> = diags(&sp.0).iter().filter(|d| d["level"] == "error").map(|d| format!("{} {}", d["code"].as_str().unwrap(), d["message"].as_str().unwrap())).collect();
+    errors.sort();
+    assert_eq!(
+        errors,
+        vec![
+            "E037 `origin:` on decision 1 of entity Supplier is a preview. Turn it on with `lorefile preview on origin-policy`, or take the key out.".to_string(),
+            "E037 `policy:` on the space is a preview. Turn it on with `lorefile preview on origin-policy`, or take the key out.".to_string(),
+        ]
+    );
+    let sp = Space::new("op-on", &[("ontology.yaml", &format!("name: shop\nformat: 5\npreview: [origin-policy]\n{}", policy)), ORDER, decided]);
+    let ds = diags(&sp.0);
+    assert!(ds.iter().all(|d| d["level"] != "error"), "{:?}", ds);
+    // the list names the shipped previews
+    let (ok, said) = run(&sp.0, &["preview"]);
+    assert!(ok && said.contains("review-by@1") && said.contains("origin-policy@1") && said.contains("This space turns on: origin-policy@1"), "{}", said);
+    // an unknown origin word is refused as any unknown word is
+    let bad = Space::new("op-bad", &[("ontology.yaml", "name: shop\nformat: 5\npreview: [origin-policy]\n"), ORDER, ("types/supplier.yaml", &decided.1.replace("origin: web", "origin: email"))]);
+    assert!(diags(&bad.0).iter().any(|d| d["level"] == "error"), "{:?}", diags(&bad.0));
+}
+
+#[test]
+fn review_by_without_the_preview_is_e037_and_with_it_validates() {
+    let rules = ("constraints/orders.yaml", "constraints:\n  - id: OR-001\n    name: An order has an id\n    applies_to: Order\n    rule: order_id != ''\n    review_by: 2099-01-01\n");
+    let sp = Space::new("rb-off", &[("ontology.yaml", "name: shop\nformat: 5\n"), ORDER, rules]);
+    let errors: Vec<String> = diags(&sp.0).iter().filter(|d| d["level"] == "error").map(|d| format!("{} {}", d["code"].as_str().unwrap(), d["message"].as_str().unwrap())).collect();
+    assert_eq!(errors, vec!["E037 `review_by:` on guardrail OR-001 is a preview. Turn it on with `lorefile preview on review-by`, or take the key out.".to_string()]);
+    let sp = Space::new("rb-on", &[("ontology.yaml", "name: shop\nformat: 5\npreview: [review-by]\n"), ORDER, rules]);
+    let ds = diags(&sp.0);
+    assert!(ds.iter().all(|d| d["level"] != "error"), "{:?}", ds);
+    let w153: Vec<&Json> = ds.iter().filter(|d| d["code"] == "W153").collect();
+    assert_eq!(w153.len(), 1, "{:?}", ds);
+    assert!(w153[0]["message"].as_str().unwrap().starts_with("preview `review-by@1` is on"), "{:?}", w153);
+    assert!(ds.iter().all(|d| d["code"] != "W154" && d["code"] != "W166"), "used, and not past: {:?}", ds);
+    // a source keeps any other key as a setting: `review_by:` there is one, with or without the preview
+    let sp = Space::new("rb-source", &[("ontology.yaml", "name: shop\nformat: 5\n"), ORDER, ("sources/shop.yaml", "connection: shop\nkind: csv\npath: data\nreview_by: 2026-01-01\n")]);
+    assert!(diags(&sp.0).iter().all(|d| d["level"] != "error"), "{:?}", diags(&sp.0));
 }
 
 #[test]

@@ -153,6 +153,11 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary)?;
     p.kind = kind.to_string();
     p.name = format!("{} files", rels.len());
+    // what the space's policy asks of it, kept on the record as a single-file proposal keeps it, so
+    // the answer can say it (re-check of 0.4.4 lane D, 2); Accept judges it again on today's files
+    if crate::policy::guards(ont) {
+        p.policy = crate::policy::note(&crate::policy::judge(ont, &after_ont, crate::policy::agent_proposed(&p)));
+    }
     // what it adds by name, for an agent's error that names one (`review::waiting_hint`)
     let mut names: Vec<String> = after_ont.types.keys().filter(|n| ont.type_(n).is_none()).cloned().collect();
     names.extend(after_ont.metrics.keys().filter(|n| !ont.metrics.contains_key(*n)).cloned());
@@ -174,9 +179,20 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
 pub fn answer(q: &Queued, review: Option<String>) -> Json {
     let p = &q.proposal;
-    let note = match &p.branch {
-        Some(b) => format!("queued for review as one proposal, {}, on its own branch {}: nothing was written to main, which is what agents read. A person accepts it in the web page (Agents › To review, or History › Branches); Accept merges it", p.id, b),
-        None => format!("queued for review as one proposal, {}: nothing was written. A person accepts it in the web page (Agents › To review)", p.id),
+    let note = match (&p.policy, &p.branch) {
+        // a change the space's policy denies: Accept can't land it, so the answer never says a person accepts it
+        (Some(n), _) if !n.denied.is_empty() => {
+            let said: Vec<&str> = n.denied.iter().map(|d| d.split(". A person can").next().unwrap_or(d).trim_end_matches('.')).collect();
+            let on = p.branch.as_ref().map(|b| format!(", on its own branch {}", b)).unwrap_or_default();
+            format!("the space's policy says so ({}): queued as one proposal, {}{}. Nothing was written, and Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page", said.join("; "), p.id, on)
+        }
+        (_, Some(b)) => format!("queued for review as one proposal, {}, on its own branch {}: nothing was written to main, which is what agents read. A person accepts it in the web page (Agents › To review, or History › Branches); Accept merges it", p.id, b),
+        (_, None) => format!("queued for review as one proposal, {}: nothing was written. A person accepts it in the web page (Agents › To review)", p.id),
+    };
+    // approvers the policy asks for: one Accept is not enough
+    let note = match p.policy.as_ref().filter(|n| n.denied.is_empty()).and_then(|n| n.says.as_deref()) {
+        Some(says) => format!("{}. {}", note, says.trim_end_matches('.')),
+        None => note,
     };
     let mut j = json!({
         "ok": true,
