@@ -882,6 +882,7 @@ impl<'a> Server<'a> {
         }
         let why = if reason.is_empty() { String::new() } else { format!(": {}", reason) };
         if out.written {
+            // event: space_changed, from the save (edit::apply)
             proposals::log(root, via, &format!("{}{}", if summary.is_empty() { format!("changed {}", file) } else { summary.to_string() }, why), file);
             return (out, None);
         }
@@ -910,7 +911,9 @@ impl<'a> Server<'a> {
                 } else if changed {
                     let _ = proposals::save(root, &p);
                 }
-                proposals::log(root, via, &format!("proposed {} (waiting for review){}", if summary.is_empty() { format!("a change to {}", file) } else { summary.to_string() }, why), file);
+                let said = format!("proposed {} (waiting for review){}", if summary.is_empty() { format!("a change to {}", file) } else { summary.to_string() }, why);
+                proposals::log(root, via, &said, file);
+                crate::events::emit(root, crate::events::created(&p, if summary.is_empty() { said.as_str() } else { summary }, ont));
                 (out, Some(p))
             }
             Err(_) => (out, None),
@@ -944,6 +947,7 @@ impl<'a> Server<'a> {
         }
         let why = if reason.is_empty() { String::new() } else { format!(": {}", reason) };
         if out.written {
+            // event: space_changed, from the save (edit::apply_files)
             proposals::log(root, via, &format!("{}{}", summary, why), &out.file);
             return (out, None);
         }
@@ -981,6 +985,7 @@ impl<'a> Server<'a> {
                     let _ = proposals::save(root, &p);
                 }
                 proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &out.file);
+                crate::events::emit(root, crate::events::created(&p, &summary, ont));
                 (out, Some(p))
             }
             Err(_) => (out, None),
@@ -1033,7 +1038,9 @@ impl<'a> Server<'a> {
         };
         match proposals::store_check(&ont.root, &claim, &reason, via) {
             Ok(p) => {
-                proposals::log(&ont.root, via, &format!("reported a check of {} {} against {} (waiting for a person)", claim.kind, claim.name, claim.against), crate::trust::FILE);
+                let said = format!("reported a check of {} {} against {} (waiting for a person)", claim.kind, claim.name, claim.against);
+                proposals::log(&ont.root, via, &said, crate::trust::FILE);
+                crate::events::emit(&ont.root, crate::events::created(&p, &said, ont));
                 Self::text(Self::pretty(&json!({
                     "ok": true, "written": false, "queued": p.id, "kind": claim.kind, "name": claim.name, "against": claim.against,
                     "note": format!("queued as {}: nothing is graded yet. A person confirms the check in the web page (Agents › To review); only then is {} marked checked, in their name.", p.id, claim.name),
@@ -1592,6 +1599,13 @@ impl<'a> Server<'a> {
         if self.private_held && matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file" | "learn_run") && queued() {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
                 c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_HELD } else { PRIVATE_HELD } }));
+            }
+        }
+        // a host's event for the check (#74): read from the answer this caller gets, after the
+        // private scrub above, so it carries no more than the caller was shown
+        if matches!(name, "validate" | "check") && out["isError"].as_bool() != Some(true) && crate::events::listening() {
+            if let Some(ev) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).and_then(|j| crate::events::check(&j, &self.via, self.ont)) {
+                crate::events::emit(&self.ont.root, ev); // event: no activity line (a check writes none)
             }
         }
         if self.whole {
@@ -3474,6 +3488,8 @@ pub(crate) fn serve_lines(hub: &mut Hub<'_>, reader: impl BufRead, mut out: impl
                 writeln!(out, "{}", resp)?;
                 out.flush()?;
             }
+            // a host's events for this message, once its reply is out (`McpSession::run`, #74)
+            crate::events::flush();
         }
     }
     Ok(())

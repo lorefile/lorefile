@@ -224,6 +224,32 @@ enum Cmd {
         /// --tools gets that set instead, wider or narrower.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
+        /// [experimental] Append one JSON line per event to this file (#74): proposals queued,
+        /// accepted and set aside, checks, saves and changes made outside, named tokens in use.
+        /// Outside the served folder, or under its .lorefile/. The activity log is kept as before.
+        #[arg(long, value_name = "FILE")]
+        events_log: Option<PathBuf>,
+        /// [experimental] Events carry private definitions' names and words (a summary as written,
+        /// each file named, a private action by name), in the log and the webhook alike. Off by
+        /// default: an event reads the space as a caller who may not see private definitions.
+        #[arg(long)]
+        events_private: bool,
+        /// [experimental] POST each event as JSON to this URL, from a thread of its own, with no
+        /// retries (a build with the `webhook` Cargo feature only; Lorefile calls nothing on the
+        /// network otherwise). At most 1,000 wait; past that the oldest are dropped and counted.
+        /// It shows in `ps`: an address that holds a secret goes in --events-webhook-file.
+        #[arg(long, value_name = "URL", conflicts_with = "events_webhook_file")]
+        events_webhook: Option<String>,
+        /// [experimental] A file holding the webhook's address, read once at start: for an
+        /// address with a secret in it (a Slack-style hook), so it is not on the command line.
+        #[arg(long, value_name = "FILE")]
+        events_webhook_file: Option<PathBuf>,
+        /// [experimental] A file holding the webhook's shared secret: each POST then carries
+        /// `X-Lorefile-Signature: sha256=<HMAC-SHA256 of "<timestamp>.<delivery>.<body>">`, the
+        /// two from its `X-Lorefile-Timestamp` and `X-Lorefile-Delivery` headers. Never the secret
+        /// itself on the command line.
+        #[arg(long, value_name = "FILE")]
+        events_secret_file: Option<PathBuf>,
     },
     /// Who stands behind each definition: list the grades, accept, or record a check.
     Trust {
@@ -1025,7 +1051,8 @@ pub fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, .. } => {
+        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
+            let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
@@ -1036,7 +1063,7 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples);
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events);
         }
         _ => {}
     }
@@ -2236,6 +2263,61 @@ fn caller_arg(text: &str) -> Result<String, String> {
     approvals::acts_as_flag(text)?.ok_or_else(|| "--as needs a name, like support-agent".to_string())
 }
 
+/// `--events-log` and `--events-webhook` (#74): the host's events as one callback, with the
+/// start-up line's words. The webhook needs the `webhook` Cargo feature: without it the flag is
+/// refused, so this program calls nothing on the network by itself.
+fn host_events(root: &Path, log: Option<PathBuf>, private: bool, webhook: Option<String>, webhook_file: Option<PathBuf>, secret: Option<PathBuf>) -> Result<Option<(crate::events::Hook, String)>> {
+    let mut sinks = Vec::new();
+    let mut said = Vec::new();
+    if let Some(path) = log {
+        if let Some(why) = crate::events::log_path_refusal(root, &path) {
+            anyhow::bail!(why);
+        }
+        sinks.push(crate::events::jsonl(path.clone()).map_err(|e| anyhow::anyhow!(e))?);
+        said.push(format!("appended to {} (--events-log)", path.display()));
+    }
+    let webhook = match (webhook, webhook_file) {
+        (Some(url), _) => Some(url),
+        (None, Some(file)) => Some(read_webhook_file(&file)?),
+        (None, None) => None,
+    };
+    match (webhook, secret) {
+        (Some(url), secret) => {
+            let (sink, words) = webhook_sink(&url, secret.as_deref())?;
+            said.push(words);
+            sinks.push(sink);
+        }
+        (None, Some(_)) => anyhow::bail!("--events-secret-file signs the webhook's posts: give --events-webhook or --events-webhook-file too"),
+        (None, None) => {}
+    }
+    if private && !sinks.is_empty() {
+        said.push("with private definitions' names and words (--events-private)".into());
+    }
+    Ok(crate::events::fan_out(sinks).map(|sink| (crate::events::Hook { sink, private }, said.join("; "))))
+}
+
+/// The webhook's address from its file (`--events-webhook-file`): its first line, read once.
+/// Refused when anyone but this user may write it (someone could point the events elsewhere).
+fn read_webhook_file(path: &Path) -> Result<String> {
+    crate::events::file_others_may_write(path).map_err(|e| anyhow::anyhow!("--events-webhook-file {}: {}", path.display(), e))?;
+    let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("--events-webhook-file {}: {}", path.display(), e))?;
+    let url = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    if url.is_empty() {
+        bail!("--events-webhook-file {} is empty: put the webhook's address in it", path.display());
+    }
+    Ok(url)
+}
+
+#[cfg(feature = "webhook")]
+fn webhook_sink(url: &str, secret: Option<&Path>) -> Result<(crate::events::Sink, String)> {
+    crate::webhook::start(url, secret).map_err(|e| anyhow::anyhow!(e))
+}
+
+#[cfg(not(feature = "webhook"))]
+fn webhook_sink(_url: &str, _secret: Option<&Path>) -> Result<(crate::events::Sink, String)> {
+    anyhow::bail!("--events-webhook needs a Lorefile built with the `webhook` Cargo feature (cargo install lorefile --features webhook): this build calls nothing on the network by itself. --events-log writes the same events to a file")
+}
+
 fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
     let policy = if no_commit {
         edit::CommitPolicy::Never
@@ -2334,7 +2416,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false)
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false, None)
 }
 
 /// `lorefile examples`: list, add, remove.

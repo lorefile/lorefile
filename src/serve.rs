@@ -802,6 +802,8 @@ fn migrate_space(st: &mut State<'_>, spaces_root: &Path, body: &Json, by: &str) 
     match crate::migrate::write(&plan, leave_waiting, by, spaces_root) {
         Ok(words) => {
             proposals::log(&st.dir, by, &format!("moved the space from format {} to format {}", plan.from, to), crate::loader::manifest_rel(&st.dir, &Default::default()));
+            let moved: Vec<(String, Option<String>)> = plan.files.iter().map(|(f, _, m)| (f.clone(), Some(m.text.clone()))).chain(plan.trust.clone().map(|t| (crate::trust::FILE.to_string(), Some(t)))).collect();
+            crate::events::emit(&st.dir, crate::events::saved(by, &moved, &format!("Moved the space from format {} to format {}", plan.from, to), None, &[&st.ont]));
             st.reload();
             let mut j = json!({ "ok": true, "written": true, "summary": words, "from": plan.from, "to": to, "files": files, "set_aside": if leave_waiting { plan.waiting.len() } else { 0 }, "by": by });
             j["git"] = edit::git_status(&st.dir).unwrap_or(Json::Null);
@@ -878,6 +880,7 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
                     if matches!(op, edit::GradeOp::Sign { .. } | edit::GradeOp::Distinct { .. }) {
                         extra["summary"] = json!(what);
                     }
+                    // event: space_changed, from the save (edit::grade)
                     proposals::log(&st.dir, &by, &what, crate::trust::FILE);
                 }
                 out
@@ -999,10 +1002,13 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
     };
     if outcome.written {
         if path == "/api/patch" || path == "/api/people" || moves_to_private(path, body) {
+            // event: space_changed, from the save (edit::apply, apply_files)
             proposals::log(&st.dir, &by, extra["summary"].as_str().unwrap_or("edited"), &outcome.file);
         } else if path == "/api/edit" || path == "/api/create" {
+            // event: space_changed, from the save (edit::apply)
             proposals::log(&st.dir, &by, &format!("edited {}", outcome.file), &outcome.file);
         } else if *method == Method::Delete {
+            // event: space_changed, from the save (edit::apply, apply_files)
             proposals::log(&st.dir, &by, &format!("deleted {}", outcome.file), &outcome.file);
         }
         st.take_saved(outcome.state.take());
@@ -1200,8 +1206,10 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
         // a file under private/ is written to the folder, never to the draft (the 0.4.4 review's
         // item 6), and the activity log, which more than the owner read, names no private file
         if out.files.is_empty() && crate::private::under_private(&out.file) {
+            // event: space_changed, from the save (edit::apply_draft writes private/ to the folder)
             proposals::log(&view.dir, by, &format!("{} a file under private/ (on this computer only)", if *method == Method::Delete { "deleted" } else { "edited" }), "");
         } else {
+            // event: none (a draft is the person's own until Publish; agents read main)
             proposals::log(&view.dir, by, &format!("{} (in their draft, not published yet)", what), &out.file);
         }
         forget_drafts(ctx, space_id);
@@ -1281,6 +1289,7 @@ fn draft_api(req: &Request, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: 
             if out.written {
                 let n = d.changes.max(1);
                 let what = format!("published {} change{} from their draft", n, if n == 1 { "" } else { "s" });
+                // event: space_changed, from the save (edit::apply_files)
                 proposals::log(&w.dir, &by, &format!("{} {}", who, what), &out.file);
                 w.take_saved(out.state.take());
                 j["summary"] = json!(format!("Published {} change{}: agents read them now", n, if n == 1 { "" } else { "s" }));
@@ -1296,6 +1305,7 @@ fn draft_api(req: &Request, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: 
         }
         "/api/draft/discard" => match crate::branch::discard(&repo, &d) {
             Ok(()) => {
+                // event: none (a draft is the person's own; main is unchanged)
                 proposals::log(&w.dir, &by, &format!("{} discarded their draft ({} change{})", who, d.changes, if d.changes == 1 { "" } else { "s" }), "");
                 json_response_private(200, &json!({ "ok": true, "written": true, "summary": format!("Discarded your draft: {} change{} thrown away", d.changes, if d.changes == 1 { "" } else { "s" }), "draft": null }))
             }
@@ -1349,6 +1359,7 @@ fn decide(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, path: &str, 
             match proposals::reopen(&st.dir, &id, &by) {
                 Ok(p) => {
                     proposals::log(&st.dir, &by, &format!("{} looked again at {}", name, review::object_words(&p, &changes)), &p.file);
+                    crate::events::emit(&st.dir, crate::events::reopened(&p.id, &by));
                     json_response_private(200, &json!({ "ok": true, "proposal": p, "summary": "Waiting for review again" }))
                 }
                 Err(e) => json_response_private(409, &json!({ "error": e, "state": p.status })),
@@ -1403,6 +1414,7 @@ fn sign_proposal(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, 
     let changes = review::own_changes(&st.ont, p);
     let date = crate::trust::short_date(p.resolved_at.get(..10).unwrap_or(""));
     let what = format!("{} put their name on {} ({} {} with no name)", name, review::object_words(p, &changes), when, date);
+    // event: space_changed, from the save (edit::grade) when grades took the name; a name on the record alone changes no file
     proposals::log(&st.dir, by, &what, &p.file);
     st.reload();
     let mut j = out.to_json();
@@ -1578,6 +1590,7 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
     let from = review::big::from_words(&p.via);
     let said = if rest.is_empty() { "nothing is left waiting".to_string() } else { format!("{} still wait", review::big::thousands(left)) };
     proposals::log(&st.dir, by, &format!("{} accepted {} out of {}'s {} ({})", name, plan.words, from, if p.kind == crate::bundle::IMPORT { "import" } else { "bundle" }, said), &out.file);
+    crate::events::emit(&st.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &plan.files, !rest.is_empty(), &st.ont));
     st.take_saved(kept);
     let rest_words = match (&p.branch, rest.is_empty()) {
         (_, true) => "Nothing of it is left waiting.".to_string(),
@@ -1637,6 +1650,7 @@ fn take_back(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &propo
             crate::notice(&format!("warn  {} waits again without its branch: {}", p.id, e));
         }
         proposals::log(&st.dir, by, &format!("{} took back {}", name, what), &p.file);
+        crate::events::emit(&st.dir, crate::events::taken_back(&p.id, by, out.commit.clone(), if out.files.is_empty() { vec![out.file.clone()] } else { out.files.clone() }, &st.ont));
         st.reload();
         j["summary"] = json!(format!("{}; it waits for review again", summary));
         j["git"] = edit::git_status(&st.dir).unwrap_or(Json::Null);
@@ -1933,7 +1947,11 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
                 // a thread per request: a slow or stalled client holds its own thread, not the server
                 let _ = std::thread::Builder::new().stack_size(REQUEST_STACK).spawn(move || {
                     let _busy = busy;
-                    handle(req, &reg, &ctx)
+                    // what the request emits is told to the host once it is answered (#74)
+                    match &ctx.events {
+                        Some(hook) => crate::events::scoped(Some(hook), Some(space_namer(Arc::clone(&reg))), || handle(req, &reg, &ctx)),
+                        None => handle(req, &reg, &ctx),
+                    }
                 });
             }
             Ok(None) => {}
@@ -1944,16 +1962,29 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
     }
 }
 
+/// A space's id for a host's event, from its folder, as the server's addresses name it
+/// (`/s/<id>/`): looked up once the request is done, with no other lock held.
+fn space_namer(reg: Arc<Mutex<Registry>>) -> crate::events::Namer {
+    Arc::new(move |root: &Path| {
+        let r = lock(&reg);
+        if let Some(s) = r.spaces.values().find(|s| s.dir == root) {
+            return Some(s.id.clone());
+        }
+        let real = root.canonicalize().ok()?;
+        r.spaces.values().find(|s| s.dir.canonicalize().ok().as_ref() == Some(&real)).map(|s| s.id.clone())
+    })
+}
+
 /// Start the server: bind, build what every request reads, and answer on threads of its own
 /// (#38, decisions 2 and 3). It prints nothing: the program's `run` says the start-up lines, and
 /// `lorefile::Server` is this in an app. A port that can't be bound is the error.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>) -> Result<Running> {
-    start_quiet(reg, host, port, edit, login, flags, tools, examples, identify, STOP_QUIET)
+pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>) -> Result<Running> {
+    start_quiet(reg, host, port, edit, login, flags, tools, examples, identify, events, STOP_QUIET)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, quiet: Duration) -> Result<Running> {
+fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>, quiet: Duration) -> Result<Running> {
     let addr = format!("{}:{}", host, port);
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
@@ -1994,7 +2025,15 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
         let changes = Arc::clone(&changes);
         reg.on_change(Arc::new(move |id: &str| changes.space(id)));
     }
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, identify, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()) });
+    // a host's callback (#74) never takes a request's thread down with it: its panic is caught
+    let events = events.map(|h| {
+        let f = h.sink;
+        let sink: crate::events::Sink = Arc::new(move |e: &crate::api::Event| {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(e)));
+        });
+        crate::events::Hook { sink, private: h.private }
+    });
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, identify, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()), events, token_told: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
@@ -2008,8 +2047,12 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
 /// picked an example); `None` is the page's root, which lands on your first space.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool) -> Result<()> {
-    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples, None)?;
+pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool, events: Option<(crate::events::Hook, String)>) -> Result<()> {
+    let (events, events_said) = match events {
+        Some((sink, said)) => (Some(sink), Some(said)),
+        None => (None, None),
+    };
+    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples, None, events)?;
     let f = &running.facts;
     let (mine, fetched, shipped) = (f.mine, f.fetched, f.shipped);
     // the address to open from this machine: 0.0.0.0 listens everywhere, 127.0.0.1 reaches it
@@ -2104,6 +2147,9 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
         (None, Some((_, why))) => eprintln!("OAuth   {}{}", why, if flags.public_url.is_some() { "; --public-url is not used" } else { "" }),
         (None, None) => {}
     }
+    if let Some(said) = events_said {
+        eprintln!("Events  {}", said);
+    }
     if edit.allow {
         let commits = match edit.policy {
             edit::CommitPolicy::Auto => " and saves each change to the space's git history (a space inside another repository stays uncommitted)",
@@ -2165,6 +2211,12 @@ struct Ctx {
     /// Each space's whole plane, kept with the version it was worked out for: a large space's
     /// first plane, its areas and entities by name, and the List's pages are all cut from it.
     planes: Mutex<HashMap<String, (String, Arc<Json>)>>,
+    /// The host's events (#74): `ServeOptions::on_event`, `--events-log`, `--events-webhook`. Each
+    /// request collects what it emits and tells it here once its answer is sent (`accept_loop`).
+    events: Option<crate::events::Hook>,
+    /// When `token_used` was last told for each named token or connection: at each session's
+    /// first request, else at most every `tokens::USE_SAVE_EVERY` seconds.
+    token_told: Mutex<HashMap<(String, String), Instant>>,
 }
 
 impl Ctx {
@@ -2969,6 +3021,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     Ok(space) => {
                         let space = lock(reg).add_space(space);
                         proposals::log(&space.dir, PAGE, &format!("created the space {}{}", space.id, if str_field(&body, "from").is_empty() { String::new() } else { format!(" from {}", str_field(&body, "from")) }), "ontology.yaml");
+                        crate::events::emit(&space.dir, crate::events::saved(PAGE, &[("ontology.yaml".to_string(), None)], &format!("Created the space {}", space.id), None, &[]));
                         json_response_private(200, &json!({ "ok": true, "written": true, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": spaces_json(reg, edit) }))
                     }
                     Err(e) => json_response_private(400, &json!({ "error": e })),
@@ -3056,6 +3109,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     let mut j = out.to_json();
                     if out.written {
                         j["summary"] = json!(format!("Put back how things were before '{}'", out.name));
+                        // event: space_changed, from the save (edit::undo goes through apply_files)
                         proposals::log(&st.dir, &by, &format!("undid '{}'", out.name), &out.file);
                         st.reload();
                         j["git"] = edit::git_status(&st.dir).unwrap_or(Json::Null);
@@ -3094,7 +3148,12 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 Ok(s) => {
                     // a Push anyway wrote its own activity line, with the counts only (#60)
                     if decided_by.is_none() {
-                        proposals::log(&space.dir, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string()), &s, "");
+                        let who = usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string());
+                        proposals::log(&space.dir, &who, &s, "");
+                        // a Pull brings in what another copy changed; the other git actions change no file
+                        if what == "pull" && !s.starts_with("Already") {
+                            crate::events::emit(&space.dir, crate::events::saved(&who, &[], &s, None, &[]));
+                        }
                     }
                     if what == "pull" {
                         // the files changed under us: read them again now rather than on the next request
@@ -3749,7 +3808,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 Err(e) => json_response(400, &json!({ "error": e.to_string() })),
             }
         }
-        (Method::Post, "/api/check") => json_response(200, &mcp.call_tool("validate", &body)),
+        // a person's check on the page: its event's actor is the page (#74, 0.4.5 review S4)
+        (Method::Post, "/api/check") => json_response(200, &McpServer::with_data(ont, st.data()).with_private(&st).with_via(edit::PAGE).call_tool("validate", &body)),
         (Method::Post, "/api/tool") => {
             let name = body.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = body.get("arguments").cloned().unwrap_or(json!({}));
@@ -3880,6 +3940,7 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Host(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "the app that signed this caller in gave it"),
         _ => (ctx.tools.clone(), "this server was started with"),
     };
+    token_used(ctx, who, initialize);
     let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, verified, may_private, show_examples: ctx.examples, embedded: false, changed: pending, seen, spaces: reach };
     let reply = hub.handle_body(&msg);
     // kept once the answer is built, never before: a note a failed call carries is still said once
@@ -3904,6 +3965,37 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         },
         // notifications only: accepted, nothing to answer
         None => Response::from_string(String::new()).with_status_code(StatusCode(202)),
+    }
+}
+
+/// A host's `token_used` event (#74, decision 2) for a named token or an OAuth connection: at the
+/// first request of each session (`initialize`), and otherwise when none was told for it in the last
+/// `tokens::USE_SAVE_EVERY` seconds (the first use of a token in this process too). A caller the
+/// host's sign-in verified counts as its sign-in (`via: host`, the `verified_by` name). The owner's
+/// agent token is the owner, not a token to account for.
+fn token_used(ctx: &Ctx, who: &Caller, initialize: bool) {
+    if ctx.events.is_none() {
+        return;
+    }
+    let (key, name, via, level) = match who {
+        Caller::Owner => return,
+        Caller::Token(g) => (g.name.clone(), g.name.clone(), "token", g.level.word()),
+        Caller::Connection(g) => (g.id.clone(), g.name.clone(), "connection", if !g.can_propose() { "read" } else if g.direct { "direct" } else { "propose" }),
+        // a caller the host's sign-in vouched for (#73): named by the sign-in, as its label `host "…"` is
+        Caller::Host(g) => (g.verified_by.clone(), g.verified_by.clone(), "host", g.level.word()),
+    };
+    let every = Duration::from_secs(tokens::USE_SAVE_EVERY as u64);
+    let tell = {
+        let mut told = ctx.token_told.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (via.to_string(), key);
+        let due = initialize || told.get(&key).is_none_or(|at| at.elapsed() >= every);
+        if due {
+            told.insert(key, Instant::now());
+        }
+        due
+    };
+    if tell {
+        crate::events::emit(&ctx.root, crate::events::token_used(&name, via, level)); // event: no activity line (a token's use writes none)
     }
 }
 
@@ -4173,7 +4265,7 @@ mod tests {
         let reg = crate::spaces::Registry::discover(&dir, false, false).unwrap();
         let (login, agent) = ("stop-test-login-token-0123456789abcdefghijk", "stop-test-agent-token-0123456789abcdefghijk");
         let auth = super::resolve_login_given(&dir, Some(login.into()), Some(agent.into())).unwrap();
-        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, None, Duration::from_millis(100)).unwrap();
+        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, None, None, Duration::from_millis(100)).unwrap();
         let addr = running.addr;
         // the headers, and a little of the body they promise (over 1 KB, so tiny_http hands the request
         // over before its body has come)

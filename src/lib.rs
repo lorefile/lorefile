@@ -106,6 +106,7 @@
 //! | `serve` | through `cli` | \[experimental\] [`Server`]: the web server, its page, OAuth and named tokens, started and stopped inside your app. Adds `tiny_http` and `getrandom` |
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
+//! | `webhook` | no | \[experimental\] the program's `serve --events-webhook`: each [`Event`] POSTed to a URL. It turns `cli` on and adds an HTTPS client (`ureq`, rustls); without it nothing in Lorefile calls the network |
 //! | `choose-packs` | no | compile in only the packs named by a `pack-<name>` feature; for an application's own `Cargo.toml` |
 //! | `pack-<name>` | no | with `choose-packs`, keeps that pack in (`pack-personal`, `pack-stripe`, …) |
 //!
@@ -133,6 +134,7 @@ mod decisions;
 #[cfg(feature = "duckdb")]
 mod duck;
 mod edit;
+mod events;
 #[cfg(feature = "cli")]
 mod examples;
 mod format4;
@@ -181,6 +183,8 @@ mod task;
 mod tokens;
 mod trust;
 mod validate;
+#[cfg(feature = "webhook")]
+mod webhook;
 #[cfg(feature = "cli")]
 mod cli;
 

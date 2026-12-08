@@ -31,7 +31,7 @@ pub const UNNAMED: &str = "This token acts as no caller: a person makes it again
 /// What a read-only token is told when it calls a propose tool.
 pub const READ_ONLY: &str = "this token may only read; a person makes one that may suggest with `lorefile token add <name> --level propose`";
 /// "Last used" is saved at most this often per token, in seconds.
-const USE_SAVE_EVERY: i64 = 300;
+pub(crate) const USE_SAVE_EVERY: i64 = 300;
 /// The file's version when no token names its spaces: what 0.4.4 and earlier read and write.
 const VERSION: u32 = 1;
 /// The file's version once a token names its spaces (#78, decision 5): an older Lorefile refuses a

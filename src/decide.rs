@@ -77,6 +77,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
                 let _ = proposals::mark_verified(&now.dir, &p.id, verified_by);
             }
             proposals::log(&now.dir, by, &format!("{}{} confirmed the check of {} {} against {} reported by {}", name, verified_words(ask.verified_by), c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
+            crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &[(crate::trust::FILE.to_string(), String::new())], false, &now.ont));
         }
         let mut j = out.to_json();
         j["proposal_id"] = json!(p.id);
@@ -218,6 +219,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
                     let n = q.approvals.len();
                     let what = review::object_words(p, &review::compare(&now.ont, &after));
                     proposals::log(&now.dir, by, &format!("{}{} approved {} ({} of {})", name, verified_words(ask.verified_by), what, n, need), &p.file);
+                    crate::events::emit(&now.dir, crate::events::approved(&p.id, by, n, *need));
                     let left = need - n;
                     return Decided {
                         status: 200,
@@ -343,6 +345,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             None => String::new(),
         };
         proposals::log(&now.dir, by, &format!("{}{} accepted {}{}{}", name, verified_words(ask.verified_by), review::object_words(p, &changes), fixes, with), &out.file);
+        crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &files, false, &now.ont));
         j["summary"] = json!(format!("Accepted: {}", review::object_words(p, &changes)));
         j["git"] = Json::Null;
         j["stats"] = Json::Null;
@@ -365,6 +368,7 @@ pub fn set_aside(now: &Loaded, p: &proposals::Proposal, by: &str, name: &str, wh
             };
             let why = p.why.as_ref().map(|w| format!(": \"{}\"", w)).unwrap_or_default();
             proposals::log(&now.dir, by, &format!("{}{} set aside {}{}", name, verified_words(verified_by), review::object_words(&p, &changes), why), &p.file);
+            crate::events::emit(&now.dir, crate::events::dismissed(&p.id, by));
             answer(200, json!({ "ok": true, "proposal": p, "summary": "Set aside" }))
         }
         Err(e) => answer(409, json!({ "error": e, "state": p.status })),

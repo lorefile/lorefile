@@ -96,6 +96,11 @@ oxjsonld = { version = "0.2", optional = true }
 # is calamine's own; the importer uses it to refuse a workbook that would unpack to too much.
 calamine = { version = "0.35", optional = true, default-features = false }
 zip = { version = "7", optional = true, default-features = false, features = ["deflate"] }
+# `lorefile serve --events-webhook` (#74), with the `webhook` feature only: an HTTPS client (rustls,
+# with the webpki roots compiled in) and HMAC-SHA256 for the signature. The default build has
+# neither, so it calls nothing on the network by itself.
+ureq = { version = "3", optional = true, default-features = false, features = ["rustls"] }
+hmac = { version = "0.12", optional = true }
 
 [dev-dependencies]
 # The file format's key list (`stability/format-4.txt`), generated from the same structs and serde
@@ -124,6 +129,10 @@ duckdb = ["dep:duckdb"]
 rdf = ["cli", "dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
 # Sheets from an .xlsx workbook, for the program's `import --from-sheets`. Without it, a folder of CSV files only.
 xlsx = ["cli", "dep:calamine", "dep:zip"]
+# `lorefile serve --events-webhook <url>` (#74): POST each event for a host to a URL, from a thread of
+# its own. Off by default: without it the program calls nothing on the network by itself (README),
+# and `--events-webhook` is refused. `--events-log` and `ServeOptions::on_event` need no feature.
+webhook = ["cli", "dep:ureq", "dep:hmac"]
 # For an app that embeds the library and wants a small binary: with `choose-packs`, only the packs
 # named by a `pack-<name>` feature are compiled in (with none, no pack). Without it every pack is
 # in, and the `pack-<name>` features do nothing. The program (`cli`) always carries every pack.
