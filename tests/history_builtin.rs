@@ -336,3 +336,33 @@ fn an_exported_git_dir_never_turns_a_push_to_another_repository() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Push refused: 1 private definition"), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(git2::Repository::open_bare(&far2).unwrap().references().unwrap().next().is_none(), "nothing reached the far copy");
 }
+
+/// The library's Pull that brings changes in tells the space's `on_event` once, a `space_changed`,
+/// as the page's Pull does for its hooks; its Push tells nothing (a push changes no file); a Pull
+/// with nothing new tells nothing either (lane E's events, #74, with #54's Push and Pull).
+#[test]
+fn space_pull_tells_on_event_once_and_space_push_never() {
+    use std::sync::{Arc, Mutex};
+    let s = Scratch::new("events");
+    let a = started(&s, "a");
+    let far = s.0.join("far.git");
+    git2::Repository::init_bare(&far).unwrap().set_head("refs/heads/main").unwrap();
+    let heard: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let h = heard.clone();
+    let space = Space::load(&a).unwrap().on_event(Arc::new(move |e: &lorefile::Event| h.lock().unwrap().push(e.kind().to_string())));
+    space.set_share_address(&far.to_string_lossy()).unwrap();
+    assert!(space.push(&PushOptions::new()).unwrap().starts_with("Pushed to"));
+    assert!(heard.lock().unwrap().is_empty(), "a push changes no file: {:?}", heard.lock().unwrap());
+    // a teammate's copy changes the shared one
+    let b = s.0.join("b");
+    git2::Repository::clone(&far.to_string_lossy(), &b).unwrap();
+    let glossary = fs::read_to_string(b.join("glossary.yaml")).unwrap();
+    fs::write(b.join("glossary.yaml"), format!("{}# a teammate's note\n", glossary)).unwrap();
+    commit_all(&b, "A teammate's note");
+    assert!(Space::load(&b).unwrap().push(&PushOptions::new()).unwrap().starts_with("Pushed to"));
+    let said = space.pull(&PullOptions::new()).unwrap();
+    assert!(said.starts_with("Pulled 1 change"), "{}", said);
+    assert_eq!(*heard.lock().unwrap(), ["space_changed"], "one space_changed for the Pull that brought a change");
+    assert!(space.pull(&PullOptions::new()).unwrap().starts_with("Already"));
+    assert_eq!(heard.lock().unwrap().len(), 1, "a Pull with nothing new tells nothing");
+}
