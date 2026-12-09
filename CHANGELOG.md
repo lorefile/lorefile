@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Sync: two copies that both changed (#66, for 0.4.7)
+
+This block is 0.4.7's (lane X). When 0.4.6's notes below take their dated heading, it moves to a new `## Unreleased` above them.
+
+Pull is fast-forward only, so when the copy on a laptop and the one on a small server both changed, it stopped and said to merge the YAML with git. **Sync** lines them up: it makes each proposal a person accepted here again on top of the other copy's changes, through the save gate, with its original author, date and reason, then pushes. It asks a person only where both copies changed the same item. The file format is still 5, and no verdict changes.
+
+Added:
+
+- \[experimental\] `lorefile sync` with `--status`, `--keep ours|theirs|both ITEM` (repeatable), `--forget` and `--token-stdin`; a **Sync** button on the Share card beside Push and Pull, with each conflict listed and a button per side; and, with `git-builtin`, `Space::sync`, `SyncOptions`, `SyncKeep`, `Synced`, `SyncConflict` and `SyncSide`.
+- When one copy is simply ahead, Sync does what Pull or Push does. When both changed, an accepted proposal made of ops (`propose_patch`, `learn_file`) is replayed: its ops are planned again on the other copy's files, committed with its own author and date and a `Lorefile-Replayed: <old commit>` line, and its record names the new commit, so Take it back still works. A fact the other copy already has is not written twice. Any other change (a page save, a raw file proposal, a text editor's edit, an Accept with a person's fixes) is merged onto the other copy's files, line by line, else key by key and entry by entry, through the same gate.
+- A conflict is an item both copies changed: an entity's own settings, a field, a link, a word, a rule, a metric, a source, an action, a function, a field set, an area, a setting of the space, or a decided fact (by its id). Sync then writes nothing, keeps the list in `.lorefile/sync/<time>.json`, and names each item with both sides' words. **Keep both** on a decided fact keeps both decisions in the one list, each `status: conflict` and naming both sides' sources.
+- Sync never force-pushes and never sends `.lorefile/`. It moves only what is committed, keeps the state before under `refs/lorefile/sync-backup/` for 30 days (`--forget` drops them now), writes the other copy's files as git holds them (never through `git checkout`, never over a file history doesn't hold), moves the branch only if it hasn't moved, and on any refusal part way puts the folder and the branch back. A sync the computer stopped part way is put back by the next one.
+- The activity log and a host's events say a sync in counts only, and private definitions stay out of `lorefile sync`'s and `Space::sync`'s answers unless asked for.
+
+Changed:
+
+- Pull's refusal when both copies changed now points to Sync.
+- With the git program, a commit given an explicit author date keeps it (the built-in already did).
+- History entries carry the committer's name, so Sync's conflicts say who accepted an agent's change on the other copy.
+
 History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. For a person who has git nothing looks different: the same commits, authors, messages and History page. The file format is still 5.
 
 ### Added
