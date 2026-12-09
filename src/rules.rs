@@ -621,9 +621,19 @@ pub fn set_zone(z: Option<chrono_tz::Tz>) {
     ZONE.with(|c| c.set(z));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The day a test's thread is on, for a test that spans several.
+    pub(crate) static TEST_NOW: std::cell::Cell<Option<chrono::DateTime<chrono::Utc>>> = const { std::cell::Cell::new(None) };
+}
+
 /// Now: the system clock, or `LOREFILE_NOW` (an RFC 3339 time) so a test or a what-if runs on a
 /// fixed day.
 pub fn clock_now() -> chrono::DateTime<chrono::Utc> {
+    #[cfg(test)]
+    if let Some(t) = TEST_NOW.with(|t| t.get()) {
+        return t;
+    }
     std::env::var("LOREFILE_NOW").ok().and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok()).map(|d| d.with_timezone(&chrono::Utc)).unwrap_or_else(chrono::Utc::now)
 }
 

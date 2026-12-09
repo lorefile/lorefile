@@ -516,6 +516,15 @@ impl History for Builtin {
         commit_specs(&r, &specs, ask.author.as_ref(), ask.committer.as_ref(), ask.message, ask.skip_same, false, ("nothing was committed", "Commit it with git"))
     }
 
+    fn can_lay(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<(), String> {
+        let r = open(repo)?;
+        let tree = tree_at(&r, rev).map_err(words)?;
+        match first_filtered(&r, tree.as_ref(), paths)? {
+            Some((path, filter)) => Err(super::filtered_words(&path, &filter, super::NOT_IN_A_SYNC, super::NOT_SYNCED)),
+            None => Ok(()),
+        }
+    }
+
     fn can_commit(&self, repo: &Path, paths: &[String], merge: bool) -> Result<(), String> {
         let r = open(repo)?;
         let head = if merge { tree_at(&r, "HEAD").map_err(words)? } else { None };
@@ -602,7 +611,12 @@ impl History for Builtin {
 
     fn tip(&self, repo: &Path, refname: &str) -> Result<Option<String>, String> {
         let r = open(repo)?;
-        Ok(r.find_reference(refname).ok().and_then(|x| x.peel_to_commit().ok()).map(|c| c.id().to_string()))
+        let found = match r.find_reference(refname) {
+            Ok(x) => x.peel_to_commit().map(|c| Some(c.id().to_string())),
+            Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::InvalidSpec) => Ok(None),
+            Err(e) => Err(e),
+        };
+        found.map_err(words)
     }
 
     fn short(&self, repo: &Path, id: &str, _how: How) -> Result<String, String> {
@@ -665,6 +679,7 @@ impl History for Builtin {
                 short: short_of(&r, c.id())?,
                 author: String::from_utf8_lossy(a.name_bytes()).to_string(),
                 email: String::from_utf8_lossy(a.email_bytes()).to_string(),
+                committer: String::from_utf8_lossy(c.committer().name_bytes()).to_string(),
                 at: iso(a.when()),
                 ago: ago(a.when().seconds(), now),
                 committed_ago: ago(c.committer().when().seconds(), now),
@@ -757,19 +772,27 @@ impl History for Builtin {
     }
 
     fn blob(&self, repo: &Path, rev: &str, path: &str, _how: How) -> Result<Option<Vec<u8>>, String> {
-        let r = open(repo)?;
-        let Ok(c) = commit_of(&r, rev) else { return Ok(None) };
-        let tree = c.tree().map_err(words)?;
-        Ok(tree.get_path(Path::new(path)).ok().and_then(|e| e.to_object(&r).ok()).and_then(|o| o.into_blob().ok()).map(|b| b.content().to_vec()))
+        Ok(self.blobs(repo, rev, &[path.to_string()])?.pop().flatten())
     }
 
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {
         let r = open(repo)?;
         let tree = match commit_of(&r, rev) {
             Ok(c) => Some(c.tree().map_err(words)?),
-            Err(_) => None,
+            Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::UnbornBranch | ErrorCode::InvalidSpec | ErrorCode::Ambiguous) => None,
+            Err(e) => return Err(words(e)),
         };
-        Ok(paths.iter().map(|p| tree.as_ref().and_then(|t| t.get_path(Path::new(p)).ok()).and_then(|e| e.to_object(&r).ok()).and_then(|o| o.into_blob().ok()).map(|b| b.content().to_vec())).collect())
+        // no such path is `None`; a path that is there and can't be read is an error
+        let held = |p: &String| -> Result<Option<Vec<u8>>, String> {
+            let Some(t) = &tree else { return Ok(None) };
+            match t.get_path(Path::new(p)) {
+                Ok(e) if e.kind() == Some(git2::ObjectType::Blob) => e.to_object(&r).map(|o| o.into_blob().ok().map(|b| b.content().to_vec())).map_err(words),
+                Ok(_) => Ok(None),
+                Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+                Err(e) => Err(words(e)),
+            }
+        };
+        paths.iter().map(held).collect()
     }
 
     fn merge3(&self, ours: &str, base: &str, theirs: &str) -> Option<String> {
@@ -1130,12 +1153,14 @@ impl History for Builtin {
         if !self.is_ancestor(repo, &h, &t)? {
             // the one step only a git program does: say so to a person who has none
             return Err(if super::shell::git_present() == Some(true) {
-                "This space and the shared copy have both changed, so they cannot be lined up by themselves. Merge them in a terminal (git pull), then come back."
+                "This space and the shared copy have both changed, so Pull cannot line them up by itself. Press Sync (or run lorefile sync): it makes your accepted changes again on top of the shared copy's and asks you only where both changed the same thing. Or merge them in a terminal (git pull), then come back."
             } else {
-                "This space and the shared copy have both changed, so they cannot be lined up by themselves. Lining them up needs a git program, which this computer doesn't have (or a tool such as GitHub Desktop): merge them there, then come back."
+                "This space and the shared copy have both changed, so Pull cannot line them up by itself. Press Sync (or run lorefile sync): it makes your accepted changes again on top of the shared copy's and asks you only where both changed the same thing. Or line them up with git, which needs a git program, which this computer doesn't have (or a tool such as GitHub Desktop): merge them there, then come back."
             }
             .into());
         }
+        // nothing in `.lorefile` or `.git`, no link and no submodule, before any file changes
+        super::brought(self, repo, &h, &t).map_err(super::not_pulled)?;
         // a file a git filter is meant to change, by this folder's attributes or the shared copy's:
         // libgit2 would write it as the history holds it (still encrypted, or an LFS pointer), so the
         // Pull stops before any file changes (0.4.6 lane F)

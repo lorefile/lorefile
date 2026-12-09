@@ -50,7 +50,7 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 - **Local history ignores the machine's git.** With the feature, every local history operation is the built-in, always, whatever git the computer has; a folder's `.git/config` (filters, fsmonitor, signing) plays no part. Commits carry the bytes Lorefile wrote: no crlf or ident filter on the way in, so a file round-trips unchanged on Windows.
 - **The check for a git program on macOS** no longer runs `/usr/bin/git`: a git counts as there when `xcode-select -p` succeeds, or a git other than `/usr/bin/git` (Homebrew's) is first on `PATH`. Elsewhere it is `git --version`, as before. This holds with or without the feature.
 - **The slim release** (`lorefile-slim`, `--no-default-features --features rdf`) has no built-in git and uses the git program as before. An app embedding the library turns it on with `features = ["git-builtin"]`.
-- **Push over ssh** needs the git program; with none, it is refused in one sentence, and Connect says so when the address is saved. So does a `git://` address: the built-in refuses one (it has no encryption and no sign-in, and the built-in's transport takes https and http only). The Docker image keeps `git` for that. So does lining up a space and its shared copy when both have changed: with no git program, Pull says that this step needs one (or a tool such as GitHub Desktop).
+- **Push over ssh** needs the git program; with none, it is refused in one sentence, and Connect says so when the address is saved. So does a `git://` address: the built-in refuses one (it has no encryption and no sign-in, and the built-in's transport takes https and http only). The Docker image keeps `git` for that. Lining up a space and its shared copy when both have changed needs none: Sync does it (below).
 - **A token is made for GitHub, GitLab and Gitea.** It is sent as a sign-in with the user name `x-access-token`; Bitbucket wants another name, so with no git program Bitbucket needs one for now. The built-in's https was tested against a git server on the same computer (`git http-backend` behind TLS, in CI too); a run against the hosts themselves comes before the release.
 - **`lorefile --version` says how the build keeps history**: `lorefile 0.4.6 (file format 5; history: built-in; previews: extend@1, review-by@1, origin-policy@1)`, or `history: git program` for the slim build. A script that reads the version takes the second word, as before.
 - **`cargo install lorefile` needs `perl` and `make`**: it compiles libgit2 and, on macOS and Linux, OpenSSL in.
@@ -68,6 +68,32 @@ The file format is still 5. `stability/api.txt` gains 12 lines and `cli.txt` 4; 
 - **No proxy in the built-in.** It reads neither git's `http.proxy` nor `https_proxy`. Behind a proxy you must go through, Push and Pull need the git program, with no token.
 - **Windows is untested.** The built-in ships in the Windows full build, and no CI job runs it there.
 - 0.4.5's known issues stand, and 0.4.4's with them, except half of 0.4.4's line on Push: a merge commit's own changes are now looked at. A definition made shared since, whose older private text an unpushed commit still carries, is still not listed.
+
+### Sync: two copies that both changed (#66)
+
+Pull is fast-forward only, so when the copy on a laptop and the one on a small server both changed, it stopped and said to merge the YAML with git. **Sync** lines them up: it makes each proposal a person accepted here again on top of the other copy's changes, through the save gate, with its original author, date and reason, then pushes. It asks a person only where both copies changed the same item. The file format is still 5, and no verdict changes.
+
+Added:
+
+- \[experimental\] `lorefile sync` with `--status`, `--keep ours|theirs|both ITEM` (repeatable), `--forget` and `--token-stdin`; a **Sync** button on the Share card beside Push and Pull, with each conflict listed and a button per side; and, with `git-builtin`, `Space::sync`, `SyncOptions`, `SyncKeep`, `Synced`, `SyncConflict` and `SyncSide`.
+- When one copy is simply ahead, Sync does what Pull or Push does. When both changed, an accepted proposal made of ops (`propose_patch`, `learn_file`) is replayed: its ops are planned again on the other copy's files, committed with its own author and date and a `Lorefile-Replayed: <old commit>` line, and its record names the new commit, so Take it back still works. A fact the other copy already has is not written twice. Any other change (a page save, a raw file proposal, a text editor's edit, an Accept with a person's fixes) is merged onto the other copy's files, line by line, else key by key and entry by entry, through the same gate.
+- A conflict is an item both copies changed: an entity's own settings, a field, a link, a word, a rule, a metric, a source, an action, a function, a field set, an area, a setting of the space, or a decided fact (by its id). Sync then writes nothing, keeps the list in `.lorefile/sync/<time>.json`, and names each item with both sides' words. **Keep both** on a decided fact keeps both decisions in the one list, each `status: conflict` and naming both sides' sources.
+- Sync never force-pushes and adds nothing from `.lorefile/` to what it sends. It moves only what is committed, keeps the state before under `refs/lorefile/sync-backup/` for 30 days (`--forget` drops them now), writes the other copy's files as git holds them (never over a file history doesn't hold; one that needs a git filter is refused before anything is written), moves the branch only if it hasn't moved, and on any refusal part way puts the folder and the branch back. A sync the computer stopped part way is put back by the next one.
+- The grades a change wrote come over as they were given (who, when, against what), so a check given after an Accept stays. On a definition the other copy changed too, the grade no longer fits and reads "changed since". Where both copies graded one thing, the grade that fits stays, a check over an accept.
+- An answer counts for what the person was shown: if either copy changed since, nothing is written and the list comes again. `--keep` answers what `lorefile sync` listed, and it prints the whole command to run. A change that can't be made again at all is asked about too, and can be left out.
+- One proposal accepted on both copies (the folder was copied while it waited) is already there: it is neither asked about nor made twice. A read that fails stops the sync in words and is never taken for an answer.
+- One sync runs at a time in a repository.
+- An open draft that began on a change Sync makes again or leaves out moves along with only its own edits and still publishes. One whose edits clash stops the sync, which then changed nothing and names the draft.
+- The activity log and a host's events say a sync in counts only, and private definitions stay out of `lorefile sync`'s and `Space::sync`'s answers unless asked for.
+
+Changed:
+
+- Pull's refusal when both copies changed now points to Sync.
+- Accepting a proposal whose branch began on commits a sync replaced commits its files alone, so the old commits don't come back. In a space that never synced by replay, Accept merges the branch as before.
+- Pull and Sync bring nothing into `.lorefile/` or `.git/`, no link and no submodule: each looks at what the shared copy would bring, and refuses in words before any file changes. A history that already holds one goes on pulling.
+- A file Lorefile replaces in a space's folder is written to a temporary file that is always created new, never through a link.
+- With the git program, a commit given an explicit author date keeps it (the built-in already did).
+- History entries carry the committer's name, so Sync's conflicts say who accepted an agent's change on the other copy.
 
 ## 0.4.5 (2026-12-08)
 

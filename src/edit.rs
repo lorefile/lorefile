@@ -113,7 +113,14 @@ pub struct Note<'a> {
     /// folder has checked out: Accept of a proposal branch, Publish of a draft. The files are
     /// written as by any save; the commit gets the branch's tip as its second parent.
     pub merge: Option<(&'a str, &'a str)>,
+    /// The commit's author as another commit recorded it (name, email, and its date as seconds and
+    /// an offset in minutes) instead of `via`: what a change sync replays keeps (#66). `None`: `via`, now.
+    pub author: Option<Author<'a>>,
 }
+
+/// A commit's author as another commit recorded it: name, email, and its date as seconds and an
+/// offset in minutes (`None`: now).
+pub type Author<'a> = (&'a str, &'a str, Option<(i64, i32)>);
 
 impl<'a> Note<'a> {
     pub fn via(via: &'a str) -> Note<'a> {
@@ -1171,12 +1178,60 @@ fn write_atomic(full: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("creating {}: {}", parent.display(), e))?;
     }
-    let tmp = full.with_extension(format!("yaml.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, full).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    write_beside(full, text.as_bytes(), Perms::New).map_err(|e| e.to_string())
+}
+
+/// Who may read and run a file `write_beside` puts in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Perms {
+    /// As any new file here.
+    New,
+    /// As the file it replaces, when there is one.
+    AsItWas,
+    /// This user alone (mode 0600 on Unix), and on the disk before it takes the old one's place.
+    #[cfg_attr(not(feature = "serve"), allow(dead_code))] // the sign-in's files
+    OwnerOnly,
+}
+
+/// Write a file whole: into a new file beside it, which then takes its name. Every file Lorefile
+/// replaces in a space's folder by way of a temporary one is written here. The temporary file is
+/// always one made just now, under a name nobody can guess: whatever is at a name already, a link
+/// included, is neither written through nor removed.
+pub(crate) fn write_beside(full: &Path, bytes: &[u8], perms: Perms) -> std::io::Result<()> {
+    use std::hash::BuildHasher as _;
+    let names = (0..8).map(|i| full.with_file_name(format!(".lorefile-{:016x}.tmp", std::collections::hash_map::RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now(), i)))));
+    write_by_way_of(full, bytes, perms, names)
+}
+
+/// `write_beside` through the first of `names` that nothing is at.
+fn write_by_way_of(full: &Path, bytes: &[u8], perms: Perms, names: impl Iterator<Item = PathBuf>) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if perms == Perms::OwnerOnly {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    }
+    for tmp in names {
+        let mut f = match opts.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let written = f.write_all(bytes).and_then(|_| match perms {
+            Perms::New => Ok(()),
+            Perms::AsItWas => match std::fs::symlink_metadata(full) {
+                Ok(m) if m.is_file() => f.set_permissions(m.permissions()),
+                _ => Ok(()),
+            },
+            Perms::OwnerOnly => f.sync_all(),
+        });
+        drop(f);
+        return written.and_then(|_| std::fs::rename(&tmp, full)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        });
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name for a temporary file"))
 }
 
 /// Check a change and, when `cfg.allow` is on and there are no errors, write
@@ -1442,6 +1497,29 @@ impl SpaceLock {
     }
 }
 
+/// How often a lock held through a long step says it is still held: well within the 30 seconds after
+/// which one counts as left behind.
+const FRESH_EVERY: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
+
+/// Says these locks are still held until it is dropped, so a step that takes longer than 30 seconds (a
+/// sync's network calls, a large space) isn't taken for one that died.
+pub(crate) struct Fresh(#[allow(dead_code)] std::sync::mpsc::Sender<()>); // dropped: the thread ends
+
+impl Fresh {
+    pub(crate) fn keep(locks: &[SpaceLock]) -> Fresh {
+        let paths: Vec<PathBuf> = locks.iter().map(|l| l.0.clone()).collect();
+        let (held, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while ended.recv_timeout(FRESH_EVERY) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                for p in &paths {
+                    let _ = std::fs::File::options().write(true).open(p).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                }
+            }
+        });
+        Fresh(held)
+    }
+}
+
 impl Drop for SpaceLock {
     fn drop(&mut self) {
         if !self.0.as_os_str().is_empty() {
@@ -1455,10 +1533,10 @@ impl Drop for SpaceLock {
 /// save or every file from after it, never half of each (readiness WP 10).
 const WRITING: &str = "writing";
 
-struct Writing(PathBuf);
+pub(crate) struct Writing(PathBuf);
 
 impl Writing {
-    fn start(root: &Path) -> Writing {
+    pub(crate) fn start(root: &Path) -> Writing {
         let p = crate::spaces::lorefile_dir(root).join(WRITING);
         match std::fs::write(&p, std::process::id().to_string()) {
             Ok(()) => Writing(p),
@@ -2513,7 +2591,11 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     if paths.is_empty() {
         return Ok(None);
     }
-    let ask = history::CommitAsk { paths: &paths, author: Some(ident(note.via)), committer: note.accepted_by.map(ident), message, skip_same: true };
+    let author = match note.author {
+        Some((name, email, when)) => history::Ident { name: name.to_string(), email: email.to_string(), when },
+        None => ident(note.via),
+    };
+    let ask = history::CommitAsk { paths: &paths, author: Some(author), committer: note.accepted_by.map(ident), message, skip_same: true };
     history::current().commit(&repo, &ask)
 }
 
@@ -4141,7 +4223,7 @@ impl std::fmt::Debug for NetAsk<'_> {
 
 impl NetAsk<'_> {
     /// The token, when one was given and the build can use it; a sentence when it can't.
-    fn token(&self) -> Result<Option<&str>, String> {
+    pub(crate) fn token(&self) -> Result<Option<&str>, String> {
         match self.token.map(str::trim).filter(|t| !t.is_empty()) {
             Some(_) if !history::TAKES_TOKEN => Err("this Lorefile was built without the built-in git, so it can't push or pull with a token: Push and Pull use your own git sign-in".into()),
             t => Ok(t),
@@ -4260,6 +4342,62 @@ mod tests {
         compile_save(&dir, &draft, &mut files).unwrap();
         assert_eq!(files[0].1.as_deref(), Some(lf.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lock held through a long step never looks left behind; one nobody keeps fresh does.
+    #[test]
+    fn a_lock_held_for_long_is_not_taken_for_one_left_behind() {
+        let d = scratch("fresh");
+        std::fs::create_dir_all(&d).unwrap();
+        let lock = [SpaceLock::take(&d, "long.lock").unwrap()];
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40);
+        let age = || std::time::SystemTime::now().duration_since(std::fs::metadata(&lock[0].0).unwrap().modified().unwrap()).unwrap_or_default().as_secs();
+        let set_old = || std::fs::File::options().write(true).open(&lock[0].0).unwrap().set_modified(old).unwrap();
+        {
+            let _fresh = Fresh::keep(&lock);
+            set_old();
+            std::thread::sleep(FRESH_EVERY * 6);
+            assert!(age() < 5, "{}", age());
+        }
+        std::thread::sleep(FRESH_EVERY * 4);
+        set_old();
+        std::thread::sleep(FRESH_EVERY * 4);
+        assert!(age() >= 40, "kept fresh only while it is held");
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A file replaced by way of a temporary one: what is at a name already, a link included, is
+    /// neither written through nor removed; the next name is used, nothing is left beside the file, and
+    /// who may read it is as asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_is_always_a_new_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = scratch("beside");
+        std::fs::create_dir_all(&d).unwrap();
+        let (full, outside, planted, free) = (d.join("x.yaml"), d.join("outside"), d.join("planted"), d.join("free"));
+        std::fs::write(&outside, "mine").unwrap();
+        std::os::unix::fs::symlink(&outside, &planted).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        write_by_way_of(&full, b"one", Perms::New, [planted.clone(), free.clone()].into_iter()).unwrap();
+        assert_eq!(write_by_way_of(&full, b"two", Perms::New, [planted.clone()].into_iter()).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!((std::fs::read(&full).unwrap(), std::fs::read(&outside).unwrap()), (b"one".to_vec(), b"mine".to_vec()));
+        assert!(std::fs::symlink_metadata(&planted).unwrap().file_type().is_symlink() && !free.exists());
+        // a file that is itself a link is replaced, never written through
+        let linked = d.join("linked.yaml");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        write_beside(&linked, b"new", Perms::AsItWas).unwrap();
+        assert_eq!((std::fs::read(&linked).unwrap(), std::fs::read(&outside).unwrap()), (b"new".to_vec(), b"mine".to_vec()));
+        std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o750)).unwrap();
+        write_beside(&full, b"three", Perms::AsItWas).unwrap();
+        assert_eq!(mode(&full), 0o750);
+        write_beside(&full, b"four", Perms::OwnerOnly).unwrap();
+        assert_eq!(mode(&full), 0o600);
+        write_beside(&full, b"five", Perms::New).unwrap();
+        assert_eq!(mode(&full), mode(&outside), "as any new file here");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4, "nothing is left beside them");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

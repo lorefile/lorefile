@@ -106,7 +106,7 @@ Three levels:
    crate's Rust API (since 0.4.1) never runs an action, in any release, and
    reads no credential but the sign-in of a server it starts (below), and a
    token an app passes to one `Space::push` or `Space::pull` (0.4.6, the
-   `git-builtin` feature), used for that call, held in memory, written
+   `git-builtin` feature) or `Space::sync` (0.4.8), used for that call, held in memory, written
    nowhere and never printed; `Tokens` reads and writes that same sign-in
    file, `.lorefile/tokens.json`, for a server an app will start, and nothing
    else. Since
@@ -163,6 +163,39 @@ Three levels:
    own repository, as `Space::accept` commits there: a space kept among an
    app's files is refused, so the app's own repository is never pulled,
    pushed or re-pointed from here.
+
+   `Space::sync` (0.4.8, experimental, `git-builtin`, #66) is Pull and Push in
+   one and takes a token the same way, for that call only. When both copies
+   changed it writes in two steps, and says so here plainly. First, the
+   shared copy's committed files, written into the folder as the bytes git
+   already holds, with no compile, because that copy's own save gate passed
+   them (never through `git checkout`, so no filter or hook of the folder
+   runs, and a file that needs a filter is refused first; never over a file
+   the history doesn't hold, or one changed and not committed); the branch then moves there only if it still points where sync
+   found it. Second, each change of this copy's on top: an accepted
+   proposal's ops planned again, and any other change merged three ways,
+   each through the save gate as usual, committed with its original author,
+   date and reason (a file that is not the space's YAML, a README, has no
+   gate and is written as merged). The git it runs is the history module's (`fetch`,
+   `merge-base`, `update-ref` with the expected old value, a commit per
+   change, then Push's own push with Push's look at what it would send): it
+   never force-pushes, adds nothing from `.lorefile/` to what it sends,
+   keeps the state before at `refs/lorefile/sync-backup/`, and on any refusal part way puts the
+   folder and the branch back (a sync the computer stopped is put back by
+   the next one, unless something was saved since). It also moves a
+   person's open draft that began on one of the replaced commits: the
+   draft's branch, with only its own edits, never `main`'s files; a draft
+   that clashes stops the sync with nothing changed. Private definitions stay
+   out of its answer unless the space was opened with
+   `Space::include_private`. Where both copies changed the same item it
+   writes nothing until a person names the side to keep. An answer
+   counts only for what the person was shown (`SyncOptions::keep` takes the
+   conflict itself). No grade is given anew: those a change wrote come over
+   as they were given.
+
+   Neither `Space::pull` nor `Space::sync` writes anything the shared copy
+   has into `.lorefile/` or `.git/`, as a link or as a submodule (0.4.8):
+   each looks at what it would bring and refuses before any file changes.
 
    No other call writes a YAML file: `propose`, `learn_run` and (since
    0.4.4) `import_markdown` write one proposal under `.lorefile/`; on a

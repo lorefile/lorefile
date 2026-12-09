@@ -299,6 +299,19 @@ fn ask_ok(repo: &Path, args: &[&str]) -> Option<bool> {
     }
 }
 
+/// The answer of a question whose exit code is 0 for yes and 1 for no. Any other code is a question git
+/// could not answer, never a no.
+fn yes_or_no(out: &std::process::Output, what: &str) -> Result<bool, String> {
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if err.is_empty() { format!("git {} failed", what) } else { err })
+        }
+    }
+}
+
 /// A git step of the branch machinery (`crate::branch`): plumbing that never touches the
 /// folder's files or its index (a temporary index, `hash-object`, `commit-tree`, `update-ref`),
 /// with the same time limit and back-off as a read-only question, `input` on stdin and `env` set.
@@ -337,7 +350,10 @@ pub(crate) fn plumb_bytes(repo: &Path, args: &[&str], input: Option<Vec<u8>>) ->
     cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
     match run_limited_in(cmd, git_wait(), input) {
         Ok(o) if o.status.success() => Ok(o.stdout),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            Err(if err.is_empty() { format!("git {} failed", subcommand(args)) } else { err })
+        }
         Err(Unanswered::TimedOut) => {
             mark_silent(repo);
             Err(GIT_SILENT.into())
@@ -934,7 +950,7 @@ pub(crate) fn in_words(err: &str, host: &str) -> String {
     } else if has(&["non-fast-forward", "fetch first", "[rejected]"]) {
         "The shared copy has changes this space does not have yet. Pull first, then push.".to_string()
     } else if has(&["not possible to fast-forward", "diverging", "unrelated histories"]) {
-        "This space and the shared copy have both changed, so they cannot be lined up by themselves. Merge them in a terminal (git pull), then come back.".to_string()
+        "This space and the shared copy have both changed, so Pull cannot line them up by itself. Press Sync (or run lorefile sync): it makes your accepted changes again on top of the shared copy's and asks you only where both changed the same thing. Or merge them in a terminal (git pull), then come back.".to_string()
     } else if has(&["transport 'ext' not allowed"]) {
         "This space's own git settings give an address that is a command (ext::), and Lorefile doesn't run a command a folder's settings name. Check the address under Share.".to_string()
     } else if has(&["would be overwritten", "local changes"]) {
@@ -948,6 +964,9 @@ pub(crate) fn in_words(err: &str, host: &str) -> String {
 // ---------------------------------------------------------------------------
 // The backend
 // ---------------------------------------------------------------------------
+
+/// The tree with nothing in it: what a first Pull into a history with no commit is measured from.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// "No such ref yet" for `update-ref`'s old value.
 const ZERO: &str = "0000000000000000000000000000000000000000";
@@ -978,17 +997,17 @@ fn read_ok(repo: &Path, args: &[&str], how: How) -> Option<bool> {
 }
 
 /// The one log format every log reads: id, short id, author, email, `%aI`, `%ar`, `%cr`, `%ct`,
-/// parents, subject and body, each record started by RS and its head ended by GS; `--name-only`
-/// files follow the GS.
-const LOG_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%ar%x1f%cr%x1f%ct%x1f%P%x1f%s%x1f%b%x1d";
+/// the committer's name, parents, subject and body, each record started by RS and its head ended
+/// by GS; `--name-only` files follow the GS.
+const LOG_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%ar%x1f%cr%x1f%ct%x1f%cn%x1f%P%x1f%s%x1f%b%x1d";
 
 /// `git log` with `LOG_FORMAT` read back.
 fn parse_log(raw: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     for rec in raw.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
         let (head, rest) = rec.split_once('\u{1d}').unwrap_or((rec, ""));
-        let f: Vec<&str> = head.splitn(11, '\u{1f}').collect();
-        if f.len() < 10 {
+        let f: Vec<&str> = head.splitn(12, '\u{1f}').collect();
+        if f.len() < 11 {
             continue;
         }
         out.push(Entry {
@@ -1000,9 +1019,10 @@ fn parse_log(raw: &str) -> Vec<Entry> {
             ago: f[5].to_string(),
             committed_ago: f[6].to_string(),
             time: f[7].trim().parse().unwrap_or(0),
-            parents: f[8].split_whitespace().map(String::from).collect(),
-            subject: f[9].to_string(),
-            body: f.get(10).map(|b| b.to_string()).unwrap_or_default(),
+            committer: f[8].to_string(),
+            parents: f[9].split_whitespace().map(String::from).collect(),
+            subject: f[10].to_string(),
+            body: f.get(11).map(|b| b.to_string()).unwrap_or_default(),
             files: rest.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
         });
     }
@@ -1068,6 +1088,10 @@ impl History for Shell {
         com.extend(["commit".to_string(), "-q".to_string()]);
         if let Some(a) = &ask.author {
             com.push(format!("--author={}", author_arg(a)));
+            // an explicit author date (a change sync replays keeps its own, #66), as `commit-tree` takes it
+            if let Some((secs, off)) = a.when {
+                com.push(format!("--date=@{} {}{:02}{:02}", secs, if off < 0 { '-' } else { '+' }, off.abs() / 60, off.abs() % 60));
+            }
         }
         com.extend(["-m".to_string(), ask.message.to_string(), "--".to_string()]);
         com.extend(ask.paths.iter().cloned());
@@ -1144,12 +1168,9 @@ impl History for Shell {
     }
 
     fn tip(&self, repo: &Path, refname: &str) -> Result<Option<String>, String> {
-        match plumb(repo, &["rev-parse", "-q", "--verify", &format!("{}^{{commit}}", refname)], None, &[]) {
-            Ok(t) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
-            Ok(_) => Ok(None),
-            Err(e) if is_silent(&e) => Err(e),
-            Err(_) => Ok(None),
-        }
+        let out = ask_output(repo, &["rev-parse", "-q", "--verify", &format!("{}^{{commit}}", refname)])?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if yes_or_no(&out, "rev-parse")? { Ok(Some(id).filter(|t| !t.is_empty())) } else { Ok(None) }
     }
 
     fn short(&self, repo: &Path, id: &str, how: How) -> Result<String, String> {
@@ -1274,7 +1295,11 @@ impl History for Shell {
             let f: Vec<&str> = head.split_whitespace().collect();
             if f.len() == 3 && f[1] == "blob" {
                 let n: usize = f[2].parse().map_err(|_| "git cat-file: a size that is not a number")?;
-                let end = (at + n).min(raw.len());
+                let end = at + n;
+                // each text ends in a line end of git's own: without it the answer was cut short
+                if end >= raw.len() {
+                    return Err("git cat-file stopped early".into());
+                }
                 out.push(Some(raw[at..end].to_vec()));
                 at = end + 1;
             } else {
@@ -1300,11 +1325,11 @@ impl History for Shell {
         if !merge {
             return Ok(());
         }
-        let index = scratch_path("index");
-        let _clean = Scratch(vec![index.clone()]);
-        let env = [("GIT_INDEX_FILE", index.to_string_lossy().to_string())];
-        plumb(repo, &["read-tree", "HEAD"], None, &env)?;
-        refuse_filtered(repo, &env, paths)
+        filtered_at(repo, "HEAD", paths, (super::NOT_ON_A_BRANCH, super::NOT_SAVED))
+    }
+
+    fn can_lay(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<(), String> {
+        filtered_at(repo, rev, paths, (super::NOT_IN_A_SYNC, super::NOT_SYNCED))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1318,7 +1343,7 @@ impl History for Shell {
         let written: Vec<&(String, Option<String>)> = files.iter().filter(|(_, t)| t.is_some()).collect();
         // the texts go in as they are (a draft is read back the same way), so a file a git filter is
         // meant to change is refused before any is written (0.4.6 lane F)
-        refuse_filtered(repo, &env, &written.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>())?;
+        refuse_filtered(repo, &env, &written.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), (super::NOT_ON_A_BRANCH, super::NOT_SAVED))?;
         if !written.is_empty() {
             std::fs::create_dir_all(&texts).map_err(|e| format!("could not write a temporary file: {}", e))?;
             let mut paths = String::new();
@@ -1415,7 +1440,7 @@ impl History for Shell {
     }
 
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
-        ask_ok(repo, &["merge-base", "--is-ancestor", a, b]).ok_or_else(|| GIT_SILENT.to_string())
+        yes_or_no(&ask_output(repo, &["merge-base", "--is-ancestor", a, b])?, "merge-base")
     }
 
     fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str, _token: Option<&str>) -> Result<(), String> {
@@ -1430,10 +1455,17 @@ impl History for Shell {
         }
         fetch.extend(["origin", branch]);
         git_net(repo, &guard, &fetch).map_err(|e| left_out_words(in_words(&e, host), &guard))?;
+        // what it brings is looked at before any file changes: nothing in `.lorefile` or `.git`, no link
+        // and no submodule. When both copies changed, the merge below says so and writes nothing
+        let theirs = self.resolve(repo, "FETCH_HEAD", How::Plumb)?;
+        let head = self.resolve(repo, "HEAD", How::Plumb).ok();
+        if head.as_deref().map(|h| self.is_ancestor(repo, h, &theirs)).transpose()?.unwrap_or(true) {
+            super::brought(self, repo, head.as_deref().unwrap_or(EMPTY_TREE), &theirs).map_err(super::not_pulled)?;
+        }
         // the merge writes files and reaches nothing: `quiet_cmd` (`QUIET`'s fsmonitor, and no
         // transport, so a folder that says it is a partial clone fetches nothing through its own
         // programs), then the guard's filters and signature checker
-        let merged = quiet_cmd(repo).args(&guard.config).args(["merge", "-q", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"]).output().map_err(|e| format!("git: {}", e))?;
+        let merged = quiet_cmd(repo).args(&guard.config).args(["merge", "-q", "--ff-only", "--no-overwrite-ignore", &theirs]).output().map_err(|e| format!("git: {}", e))?;
         if !merged.status.success() {
             let err = String::from_utf8_lossy(&merged.stderr).trim().to_string();
             return Err(in_words(if err.is_empty() { "git merge failed" } else { &err }, host));
@@ -1581,11 +1613,23 @@ fn scratch_path(what: &str) -> PathBuf {
     std::env::temp_dir().join(format!("lorefile-{}-{}-{}", what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
 }
 
+/// Why a filtered file is refused, and what did not happen and what to do instead.
+type Refusal = (&'static str, (&'static str, &'static str));
+
+/// `refuse_filtered` with the `.gitattributes` the commit `rev` has.
+fn filtered_at(repo: &Path, rev: &str, paths: &[String], words: Refusal) -> Result<(), String> {
+    let index = scratch_path("index");
+    let _clean = Scratch(vec![index.clone()]);
+    let env = [("GIT_INDEX_FILE", index.to_string_lossy().to_string())];
+    plumb(repo, &["read-tree", rev], None, &env)?;
+    refuse_filtered(repo, &env, paths, words)
+}
+
 /// `Err` in words when one of `paths` (from the top) is a file a git filter is meant to change
 /// (git-crypt, Git LFS): by the folder's attributes, as `git add` reads them, or by the
 /// `.gitattributes` in the temporary index `env` names (the tree a branch commit is built on).
 /// `git check-attr` reads attributes and runs no program.
-fn refuse_filtered(repo: &Path, env: &[(&str, String)], paths: &[String]) -> Result<(), String> {
+fn refuse_filtered(repo: &Path, env: &[(&str, String)], paths: &[String], (why, end): Refusal) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -1595,7 +1639,7 @@ fn refuse_filtered(repo: &Path, env: &[(&str, String)], paths: &[String]) -> Res
         let said = plumb(repo, args, Some(asked.clone()), env)?;
         let fields: Vec<&str> = said.split('\0').collect();
         if let Some(f) = fields.chunks_exact(3).find(|f| !matches!(f[2], "unspecified" | "unset" | "set" | "")) {
-            return Err(super::filtered_words(f[0], f[2], super::NOT_ON_A_BRANCH, super::NOT_SAVED));
+            return Err(super::filtered_words(f[0], f[2], why, end));
         }
     }
     Ok(())

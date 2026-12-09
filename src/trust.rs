@@ -1585,6 +1585,51 @@ pub fn merge_undo(now: Option<&str>, then: Option<&str>, was: Option<&str>) -> O
     Some(render(&out))
 }
 
+/// `trust.yaml` with the grades one change wrote (`base` → `mine`) brought over as they are, for a
+/// change sync makes again (#66): who, when and what each was given for stay, so a grade on a definition
+/// the other copy changed too no longer fits it and reads "changed since". Where both copies graded one
+/// thing, the grade that fits the definition now (`fits`) stays, and of two that fit, a check over an
+/// accept; else the one here. `brings` says which of the change's grades came over at all (a part of a
+/// change may be left out). Returns the text, and the things whose grade here was kept over the change's.
+#[allow(clippy::type_complexity)] // two questions about one grade
+pub fn bring_grades(now: Option<&str>, base: Option<&str>, mine: Option<&str>, fits: &dyn Fn(Kind, &str, &TrustRecord) -> bool, brings: &dyn Fn(Kind, &str, Option<&TrustRecord>) -> bool) -> Result<(Option<String>, Vec<(Kind, String)>), String> {
+    let book = |t: Option<&str>| t.map(parse).unwrap_or_else(|| Ok(TrustBook::default()));
+    let (n, b, mut m) = (book(now)?, book(base)?, book(mine)?);
+    let rank = |r: &TrustRecord| match r.grade {
+        Grade::Checked => 2,
+        Grade::Accepted => 1,
+        _ => 0,
+    };
+    // the here-and-now book, with base's grade put where the change's wins, so `merge_draft` takes it
+    let (mut here, mut kept) = (n.clone(), Vec::new());
+    for k in Kind::ALL {
+        let names: Vec<String> = entries(&b, k).keys().chain(entries(&m, k).keys()).cloned().collect();
+        for name in names {
+            let (bv, mv, nv) = (entries(&b, k).get(&name).cloned(), entries(&m, k).get(&name).cloned(), entries(&n, k).get(&name).cloned());
+            let put = |book: &mut TrustBook, r: &Option<TrustRecord>| {
+                match r {
+                    Some(r) => entries_mut(book, k).insert(name.clone(), r.clone()),
+                    None => entries_mut(book, k).shift_remove(&name),
+                };
+            };
+            if bv == mv {
+                continue;
+            }
+            if !brings(k, &name, mv.as_ref()) {
+                put(&mut m, &bv);
+            } else if nv != bv && nv != mv {
+                let wins = mv.as_ref().is_some_and(|m| fits(k, &name, m) && nv.as_ref().is_none_or(|n| !fits(k, &name, n) || rank(m) > rank(n)));
+                if wins {
+                    put(&mut here, &bv);
+                } else if !kept.contains(&(k, name.clone())) {
+                    kept.push((k, name.clone()));
+                }
+            }
+        }
+    }
+    Ok((merge_draft(now.map(|_| render(&here)).as_deref(), base, mine.map(|_| render(&m)).as_deref())?, kept))
+}
+
 /// `trust.yaml` for a draft that meets `main` again (Publish, Update my draft): main's file with
 /// the draft's own changes laid over it, entry by entry. An entry main changed too since the draft
 /// began keeps main's, the newer decision; a pair the draft said is different on purpose comes
