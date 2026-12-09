@@ -202,7 +202,7 @@ impl Masker {
     /// Whether a file holds or names a private definition, today or with `text` (the file as a
     /// change writes it: a new file may make a definition private).
     fn hides_file(&self, f: &str, text: Option<&str>) -> bool {
-        crate::private::under_private(f) || !crate::private::in_file(&self.set, f).is_empty() || self.names(f) || text.is_some_and(|t| marks_private(t) || self.names(t))
+        crate::private::under_private(f) || !crate::private::in_file(&self.set, f).is_empty() || self.names(f) || text.is_some_and(|t| crate::private::marks_private(t) || self.names(t))
     }
 
     /// Read `ev` as a caller who may not see private definitions: each file that holds or names
@@ -241,30 +241,6 @@ impl Masker {
             }
             _ => {}
         }
-    }
-}
-
-/// Whether a YAML text marks a definition private, which no set read from the space before the
-/// change knows yet: a `private` key that is true, at any depth, however it is spelled (`"private":
-/// true`, `private:  true # note`, a flow map). Read as YAML, never matched as text (re-check of
-/// the 0.4.5 review, 1). A text that isn't YAML and says "private" anywhere counts as one: an event
-/// stays quiet when in doubt.
-fn marks_private(text: &str) -> bool {
-    fn walk(v: &serde_yaml::Value) -> bool {
-        match v {
-            serde_yaml::Value::Mapping(m) => m.iter().any(|(k, v)| {
-                let private = k.as_str().is_some_and(|k| k.trim().eq_ignore_ascii_case("private"));
-                let yes = v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
-                (private && yes) || walk(v)
-            }),
-            serde_yaml::Value::Sequence(s) => s.iter().any(walk),
-            serde_yaml::Value::Tagged(t) => walk(&t.value),
-            _ => false,
-        }
-    }
-    match serde_yaml::from_str::<serde_yaml::Value>(text) {
-        Ok(v) => walk(&v),
-        Err(_) => text.to_ascii_lowercase().contains("private"),
     }
 }
 
@@ -492,6 +468,9 @@ pub fn log_path_refusal(served: &Path, log: &Path) -> Option<String> {
     if std::fs::symlink_metadata(log).is_ok_and(|m| m.file_type().is_symlink()) {
         return Some(format!("--events-log {} is a link: give the file itself, outside the served folder or as .lorefile/events.jsonl", log.display()));
     }
+    if let Some(dir) = log.parent().filter(|d| d.file_name().is_some_and(|n| n == ".lorefile") && std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink())) {
+        return Some(format!("--events-log {}: {} is a link, and Lorefile writes none of its own files through a link. Remove the link, or put the log outside the folder", log.display(), dir.display()));
+    }
     let served = resolved(served);
     let log = resolved(log);
     if log.is_dir() {
@@ -545,6 +524,7 @@ fn resolved(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::private::marks_private;
     use std::sync::Mutex;
 
     fn catch_hook(private: bool) -> (Hook, Arc<Mutex<Vec<Event>>>) {
@@ -831,6 +811,10 @@ mod tests {
             assert!(log_path_refusal(&shop, &shop.join(".lorefile/events.jsonl")).unwrap().contains("is a link"));
             assert!(jsonl(shop.join(".lorefile/events.jsonl")).is_err());
             assert!(!dir.join("marker.txt").exists(), "nothing written through the link");
+            // `.lorefile` itself a link (0.4.8)
+            std::fs::create_dir_all(dir.join("other")).unwrap();
+            std::os::unix::fs::symlink(&dir, dir.join("other/.lorefile")).unwrap();
+            assert!(log_path_refusal(&dir.join("other"), &dir.join("other/.lorefile/events.jsonl")).unwrap().contains(".lorefile is a link"));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

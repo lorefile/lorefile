@@ -490,20 +490,55 @@ pub fn fingerprints(dirs: &[PathBuf]) -> (Fingerprint, Fingerprint) {
     (all, shown)
 }
 
-fn has_manifest(dir: &Path) -> bool {
+pub(crate) fn has_manifest(dir: &Path) -> bool {
     dir.join("ontology.yaml").is_file() || dir.join("ontology.yml").is_file()
 }
 
-/// `<root>/.lorefile`, created with a `.gitignore` that hides itself from git.
-pub fn lorefile_dir(root: &Path) -> PathBuf {
+/// `<root>/.lorefile`, created with a `.gitignore` that hides itself from git. An error in words when
+/// it is a link (0.4.8): a folder that came from somewhere else may hold one, and the sign-in, the
+/// proposals and the rest of what Lorefile keeps for itself would be written wherever it points.
+pub fn lorefile_dir(root: &Path) -> std::io::Result<PathBuf> {
     let d = root.join(".lorefile");
+    no_link(&d)?;
     if std::fs::create_dir_all(&d).is_ok() {
-        let gi = d.join(".gitignore");
-        if !gi.exists() {
-            let _ = std::fs::write(gi, "*\n");
+        // only where nothing is at the name, a link included
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(d.join(".gitignore")) {
+            let _ = std::io::Write::write_all(&mut f, b"*\n");
         }
     }
-    d
+    Ok(d)
+}
+
+/// Whether a `.gitignore`'s text hides everything beside it, as the one Lorefile writes into `.lorefile/`
+/// does: a line `*`, and besides it only blank lines, comments and `!.gitignore`, which shows that file
+/// alone. Any other line might show one again, so it doesn't. Read as git reads it: spaces at a line's
+/// start are part of it.
+#[cfg(feature = "serve")]
+pub(crate) fn hides_all(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.starts_with('#') && *l != "!.gitignore").peekable();
+    lines.peek().is_some() && lines.all(|l| l == "*")
+}
+
+/// One of Lorefile's own files or folders, `<root>/.lorefile/<rel>`, about to be written: an error in
+/// words when it, or a folder on the way to it, is a link.
+pub fn own_path(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
+    way_in(lorefile_dir(root)?, rel)
+}
+
+/// `dir/rel` when no part of `rel` is a link.
+pub(crate) fn way_in(dir: PathBuf, rel: &str) -> std::io::Result<PathBuf> {
+    rel.split('/').try_fold(dir, |at, part| {
+        let at = at.join(part);
+        no_link(&at).map(|_| at)
+    })
+}
+
+/// An error in words when `p` is a link. Nothing there is fine: it is about to be made.
+pub(crate) fn no_link(p: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => Err(std::io::Error::other(format!("{} is a link, and Lorefile writes none of its own files through a link. Remove the link and try again.", p.display()))),
+        _ => Ok(()),
+    }
 }
 
 /// Lower-case letters, digits and dashes; what a folder and a URL both accept.
@@ -531,11 +566,12 @@ fn extract_builtin(dest: &Path) -> Result<Vec<Space>> {
         let (name, _) = rel.split_once('/').ok_or_else(|| anyhow!("bad embedded path {}", rel))?;
         seen.entry(name.to_string()).or_insert_with(|| group.to_string());
         let p = dest.join(rel);
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-        }
         let same = std::fs::read(&p).map(|cur| cur.as_slice() == *bytes).unwrap_or(false);
         if !same {
+            way_in(dest.to_path_buf(), rel)?;
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            }
             std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
         }
     }
@@ -631,10 +667,10 @@ impl Registry {
         let mut reg = Registry { root: root.to_path_buf(), single, spaces: IndexMap::new(), examples_dir: None, loaded: HashMap::new(), with_db, on_change: None };
         reg.scan_user_spaces();
         if with_examples {
-            let mut dest = lorefile_dir(root).join("examples");
-            let mut shipped = extract_builtin(&dest);
+            let mut dest = root.join(".lorefile").join("examples");
+            let mut shipped = own_path(root, "examples").map_err(anyhow::Error::from).and_then(|d| extract_builtin(&d));
             if shipped.is_err() {
-                // a read-only folder: fall back to the temp dir
+                // a read-only folder, or a link on the way: fall back to the temp dir
                 dest = std::env::temp_dir().join("lorefile").join("examples");
                 shipped = extract_builtin(&dest);
             }
@@ -1103,6 +1139,17 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lorefile-spaces-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_gitignore_hides_all_with_a_star_and_nothing_that_shows_a_file_again() {
+        for yes in ["*\n", "*", "*\r\n", "*  \n", "# Lorefile's own state\n*\n", "\n*\n\n# kept here\n", "*\n!.gitignore\n", "!.gitignore\n# the team's\n*\n"] {
+            assert!(hides_all(yes), "{:?}", yes);
+        }
+        for no in ["", "\n", "# *\n", "!.gitignore\n", " *\n", "*.json\n", "*\n!auth.toml\n", "*\n!*\n", "*\n!*.toml\n", "*\n!proposals/\n", "*\n !.gitignore\n", "*\n!.gitignore*\n", "*\n\\!x\n", "auth.toml\ntokens.json\n"] {
+            assert!(!hides_all(no), "{:?}", no);
+        }
     }
 
     #[test]

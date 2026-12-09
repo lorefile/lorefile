@@ -13,7 +13,7 @@
 //! it first, in words (0.4.6 lane F). A `.git` libgit2 can't open (a SHA-256 repository) is said
 //! too, never taken for no repository.
 
-use super::{CommitAsk, DiffAsk, Entry, History, How, Ident, LogAsk, RefRow};
+use super::{canon_or, CommitAsk, DiffAsk, Entry, History, How, Ident, LogAsk, RefRow};
 use crate::edit::{canon, Carried, LOREFILE_EMAIL, LOREFILE_NAME};
 use git2::{AttrCheckFlags, AttrValue, Commit, Delta, DiffOptions, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort, Status, StatusOptions, Tree};
 use std::collections::HashMap;
@@ -114,28 +114,6 @@ fn from_top(work: &Path, here: &Path, path: &str) -> Option<String> {
     full.strip_prefix(work).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
 }
 
-/// A path made whole as far as it exists: a removed file (or a removed folder of files) keeps
-/// the part that is gone as written, after its nearest folder that is still there.
-fn canon_or(p: &Path) -> PathBuf {
-    let mut gone: Vec<std::ffi::OsString> = Vec::new();
-    let mut at = p.to_path_buf();
-    loop {
-        if let Ok(mut c) = at.canonicalize() {
-            for g in gone.iter().rev() {
-                c.push(g);
-            }
-            return c;
-        }
-        match (at.file_name().map(|f| f.to_os_string()), at.parent()) {
-            (Some(f), Some(up)) => {
-                gone.push(f);
-                at = up.to_path_buf();
-            }
-            _ => return p.to_path_buf(),
-        }
-    }
-}
-
 /// What a commit (or ref) `spec` names. `@{u}` is the upstream of the branch `HEAD` names.
 fn object<'r>(repo: &'r Repository, spec: &str) -> Result<git2::Object<'r>, git2::Error> {
     if spec == "@{u}" || spec == "@{upstream}" {
@@ -149,6 +127,16 @@ fn object<'r>(repo: &'r Repository, spec: &str) -> Result<git2::Object<'r>, git2
 
 fn commit_of<'r>(repo: &'r Repository, spec: &str) -> Result<Commit<'r>, git2::Error> {
     object(repo, spec)?.peel_to_commit()
+}
+
+/// The tree of the commit `rev` names; `None` when it names none (a history with no commit yet). A commit
+/// or a tree that is there and can't be read is an error.
+fn tree_if_any<'r>(repo: &'r Repository, rev: &str) -> Result<Option<Tree<'r>>, String> {
+    match commit_of(repo, rev) {
+        Ok(c) => c.tree().map(Some).map_err(words),
+        Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::UnbornBranch | ErrorCode::InvalidSpec | ErrorCode::Ambiguous) => Ok(None),
+        Err(e) => Err(words(e)),
+    }
 }
 
 fn tree_at<'r>(repo: &'r Repository, spec: &str) -> Result<Option<Tree<'r>>, git2::Error> {
@@ -236,15 +224,16 @@ fn stage(index: &mut Index, work: &Path, path: &str) -> Result<(), String> {
 }
 
 /// The paths (from the top) under `specs` that are new, changed or gone, staged or not, ignored
-/// files left out and submodules never looked into.
+/// files and this computer's own (`stays_here`) left out and submodules never looked into.
 fn changed_paths(repo: &Repository, specs: &[String]) -> Result<Vec<(String, Status)>, String> {
     let mut so = StatusOptions::new();
     so.include_untracked(true).recurse_untracked_dirs(true).exclude_submodules(true).include_ignored(false).disable_pathspec_match(true);
     for s in specs.iter().filter(|s| !s.is_empty()) {
         so.pathspec(s);
     }
+    let work = work(repo)?;
     let st = repo.statuses(Some(&mut so)).map_err(words)?;
-    Ok(st.iter().filter(|e| !e.status().is_ignored() && e.status() != Status::CURRENT).filter_map(|e| e.path().ok().map(|p| (p.to_string(), e.status()))).collect())
+    Ok(st.iter().filter(|e| !e.status().is_ignored() && e.status() != Status::CURRENT).filter_map(|e| e.path().ok().map(|p| (p.to_string(), e.status()))).filter(|(p, _)| !super::stays_here(&work, p)).collect())
 }
 
 /// The commit of `specs` (from the top; none: everything): the folder's files there staged as they
@@ -270,7 +259,7 @@ fn commit_specs(repo: &Repository, specs: &[String], author: Option<&Ident>, com
         opts.pathspec(s);
     }
     let diff = repo.diff_tree_to_index(head_tree.as_ref(), Some(&index), Some(&mut opts)).map_err(words)?;
-    let touched: Vec<String> = diff.deltas().filter_map(|d| d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
+    let touched: Vec<String> = diff.deltas().filter_map(|d| d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().replace('\\', "/"))).filter(|p| !super::stays_here(&work, p)).collect();
     index.write().map_err(words)?;
     if touched.is_empty() && !allow_empty {
         return if skip_same { Ok(None) } else { Err("nothing to commit, working tree clean".into()) };
@@ -775,13 +764,45 @@ impl History for Builtin {
         Ok(self.blobs(repo, rev, &[path.to_string()])?.pop().flatten())
     }
 
+    fn tracked(&self, repo: &Path, way: &[String]) -> Result<bool, String> {
+        let r = open(repo)?;
+        // any stage: a file two sides of a merge changed has no stage 0. (An index has no folders.)
+        let index = r.index().map_err(words)?;
+        if way.iter().any(|p| (0..=3).any(|stage| index.get_path(Path::new(p), stage).is_some())) {
+            return Ok(true);
+        }
+        // down HEAD's tree a folder at a time: `get_path` says the same of no such path and of a folder it
+        // can't read. The first part that is no folder ends it
+        let Some(mut tree) = tree_if_any(&r, "HEAD")? else { return Ok(false) };
+        let Some(file) = way.iter().max_by_key(|p| p.len()) else { return Ok(false) };
+        for (end, _) in file.match_indices('/').chain([(file.len(), "")]) {
+            let (at, name) = (&file[..end], file[..end].rsplit('/').next().unwrap_or(""));
+            let next = match tree.get_name(name) {
+                None => return Ok(false),
+                Some(e) if e.kind() == Some(git2::ObjectType::Tree) => r.find_tree(e.id()).map_err(words)?,
+                Some(_) => return Ok(way.iter().any(|p| p == at)),
+            };
+            tree = next;
+        }
+        Ok(false)
+    }
+
+    fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String> {
+        let r = open(repo)?;
+        let odb = r.odb().map_err(words)?;
+        for b in super::as_git_has_it(bytes) {
+            match odb.read_header(git2::Oid::hash_object(git2::ObjectType::Blob, &b).map_err(words)?) {
+                Ok(_) => return Ok(true),
+                Err(e) if e.code() == ErrorCode::NotFound => {}
+                Err(e) => return Err(words(e)),
+            }
+        }
+        Ok(false)
+    }
+
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {
         let r = open(repo)?;
-        let tree = match commit_of(&r, rev) {
-            Ok(c) => Some(c.tree().map_err(words)?),
-            Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::UnbornBranch | ErrorCode::InvalidSpec | ErrorCode::Ambiguous) => None,
-            Err(e) => return Err(words(e)),
-        };
+        let tree = tree_if_any(&r, rev)?;
         // no such path is `None`; a path that is there and can't be read is an error
         let held = |p: &String| -> Result<Option<Vec<u8>>, String> {
             let Some(t) = &tree else { return Ok(None) };

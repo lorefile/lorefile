@@ -157,6 +157,8 @@ mod extra;
 mod loader;
 mod markdown;
 mod migrate;
+#[cfg(feature = "cli")]
+mod onefile;
 mod plainyaml;
 mod preview;
 mod private;
@@ -181,6 +183,8 @@ mod run;
 mod schema;
 #[cfg(feature = "serve")]
 mod serve;
+#[cfg(feature = "serve")]
+mod signin;
 mod sheets;
 mod site;
 mod sources;

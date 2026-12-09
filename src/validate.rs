@@ -251,18 +251,16 @@ fn private_checks(ont: &Ontology, r: &mut Report) {
     }
     let set = crate::private::PrivateSet::of(ont);
     let has_folder = crate::store::is_dir(&ont.root, crate::private::FOLDER.trim_end_matches('/'));
-    let keyed = set.iter().any(|(_, e)| e.why == crate::private::Why::Key && crate::private::pushed(&e.file));
+    let leaving = crate::private::leaving_with(ont, &set);
     // asked once, for both W161s
-    let remote = (has_folder || keyed) && crate::edit::has_remote(&ont.root);
+    let remote = (has_folder || !leaving.is_empty()) && crate::edit::has_remote(&ont.root);
     if has_folder && remote {
         r.diags.extend(crate::private::carried_private(&crate::edit::private_carried(&ont.root)));
     }
     if set.is_empty() {
         return;
     }
-    if keyed {
-        r.diags.extend(crate::private::pushed_private(&set, remote));
-    }
+    r.diags.extend(crate::private::pushed_private(&leaving, remote));
     r.diags.extend(crate::private::leaning_on_private(ont, &set));
 }
 

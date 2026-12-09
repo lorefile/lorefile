@@ -941,7 +941,7 @@ fn left_by_sync(repo: &Path, revs: &[&str]) -> Result<Option<BTreeSet<String>>, 
 
 /// Where a sync says what its next save writes, until it is over.
 fn saving_file(repo: &Path) -> PathBuf {
-    crate::spaces::lorefile_dir(repo).join("sync-saving.json")
+    repo.join(".lorefile").join("sync-saving.json")
 }
 
 /// A file's bytes, told from any others.
@@ -1794,6 +1794,7 @@ fn sync(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
             return Err("A sync is running here, or one was stopped part way: the next sync first puts everything back as it was, then goes on.".into());
         }
     } else {
+        crate::spaces::lorefile_dir(&repo).map_err(|e| e.to_string())?;
         let lock = [SpaceLock::take(&repo, "sync.lock").map_err(|_| "Another sync is running here: wait for it to finish, then sync again.".to_string())?];
         _sync = (edit::Fresh::keep(&lock), lock);
         put_back_stopped(&repo, &spaces)?;
@@ -2069,8 +2070,7 @@ fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)]
 
 /// Conflicts wait for a person: kept in `.lorefile/sync/<time>.json`, and said.
 fn stopped(root: &Path, label: &str, mut done: Done, open: Vec<Conflict>, seen: String) -> Done {
-    let dir = crate::spaces::lorefile_dir(root).join("sync");
-    if std::fs::create_dir_all(&dir).is_ok() {
+    if let Some(dir) = crate::spaces::own_path(root, "sync").ok().filter(|d| std::fs::create_dir_all(d).is_ok()) {
         let at = chrono::Utc::now();
         let text = serde_json::to_string_pretty(&json!({ "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "with": label, "conflicts": open })).unwrap_or_default();
         let _ = edit::write_beside(&dir.join(format!("{}.json", at.format("%Y%m%d-%H%M%S"))), text.as_bytes(), edit::Perms::New);
@@ -2083,7 +2083,7 @@ fn stopped(root: &Path, label: &str, mut done: Done, open: Vec<Conflict>, seen: 
 
 /// Where the command line keeps what it showed, so `--keep` answers that and nothing newer.
 fn shown_file(root: &Path) -> PathBuf {
-    crate::spaces::lorefile_dir(root).join("sync-shown.json")
+    root.join(".lorefile").join("sync-shown.json")
 }
 
 /// The two copies' commits the command line last showed items of, and every item it showed of them.
@@ -2104,6 +2104,9 @@ pub fn now_shown(root: &Path, done: &Done) {
         if !items.contains(&c.item) {
             items.push(c.item.clone());
         }
+    }
+    if crate::spaces::lorefile_dir(root).is_err() {
+        return;
     }
     let _ = edit::write_beside(&shown_file(root), json!((seen, items)).to_string().as_bytes(), edit::Perms::New);
 }
@@ -2195,7 +2198,8 @@ pub fn for_terminal(t: &str) -> String {
     t.chars().filter(|c| *c == '\n' || *c == '\t' || !(c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))).collect()
 }
 
-fn one_line(t: &str) -> String {
+/// `for_terminal`, on one line: what can't pass for another line of what Lorefile says.
+pub fn one_line(t: &str) -> String {
     for_terminal(t).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

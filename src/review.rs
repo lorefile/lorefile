@@ -2095,13 +2095,16 @@ fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
 }
 
 /// When an error names something only a waiting proposal adds, say so: the agent sends this
-/// together with that one, or after a person accepts it.
-pub fn waiting_hint(ont: &Ontology, text: &str) -> Option<String> {
+/// together with that one, or after a person accepts it. Without `private`, never of one that would
+/// add a private definition: the hint would tell a right guess from a made-up name. `scrub` is what the
+/// space keeps private today (`private::waits_private`).
+pub fn waiting_hint(ont: &Ontology, text: &str, private: bool, scrub: Option<&crate::private::Scrub>) -> Option<String> {
+    let said = |p: &Proposal| private || !crate::private::waits_private(p, scrub);
     for p in crate::proposals::list(&ont.root).into_iter().filter(|p| p.status == "pending" && p.check.is_none()) {
         // a large one is never compiled again for a hint: the names it was queued with, if any
         if big::large_by_shape(&p) {
             let new = |n: &&String| ont.type_(n).is_none() && !ont.metrics.contains_key(*n) && !ont.sources.contains_key(*n) && !ont.relationships.iter().any(|r| &r.name == *n);
-            if let Some(n) = p.names.iter().filter(new).find(|n| word_in(text, n)) {
+            if let Some(n) = p.names.iter().filter(new).find(|n| word_in(text, n)).filter(|_| said(&p)) {
                 return Some(format!("{} is waiting for review in {}; send this together with it (one propose_patch with all the ops), or after a person accepts it.", n, p.id));
             }
             continue;
@@ -2112,7 +2115,7 @@ pub fn waiting_hint(ont: &Ontology, text: &str) -> Option<String> {
         names.extend(after.metrics.keys().filter(|n| !ont.metrics.contains_key(*n)).cloned());
         names.extend(after.sources.keys().filter(|n| !ont.sources.contains_key(*n)).cloned());
         names.extend(after.relationships.iter().filter(|r| !ont.relationships.iter().any(|o| o.qualified() == r.qualified())).map(|r| r.name.clone()));
-        if let Some(n) = names.iter().find(|n| word_in(text, n)) {
+        if let Some(n) = names.iter().find(|n| word_in(text, n)).filter(|_| said(&p)) {
             return Some(format!("{} is waiting for review in {}; send this together with it (one propose_patch with all the ops), or after a person accepts it.", n, p.id));
         }
     }

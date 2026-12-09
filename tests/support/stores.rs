@@ -234,6 +234,14 @@ impl StateStore for Db {
         }
         self.state.lock(name)
     }
+    fn earlier(&self) -> Result<Vec<HistoryEntry>, Error> {
+        self.tick()?;
+        self.state.earlier()
+    }
+    fn put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error> {
+        self.tick()?;
+        self.state.put_earlier(changes)
+    }
 }
 
 /// What `Db::fail_call`'s failed call says.

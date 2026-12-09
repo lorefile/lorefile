@@ -108,7 +108,7 @@ Three levels:
    token an app passes to one `Space::push` or `Space::pull` (0.4.8, the
    `git-builtin` feature) or `Space::sync` (0.4.8), used for that call, held in memory, written
    nowhere and never printed; `Tokens` reads and writes that same sign-in
-   file, `.lorefile/tokens.json`, for a server an app will start, and nothing
+   file, `.lorefile/tokens.json` (or its successor in the git folder, below), for a server an app will start, and nothing
    else. Since
    0.4.2 it writes a space's YAML files in these ways only. The first three,
    and `Space::copy_to` at the end of the list, go through the page's save gate (the change compiled again on today's
@@ -137,7 +137,10 @@ Three levels:
      error, written as one change by a named person, its grades as they are.
      A space with private definitions, or a waiting proposal that would add
      one, is copied only through `include_private`, since the copy carries
-     every file and every waiting proposal.
+     every file and every waiting proposal. The list of past changes the space
+     came with, if it was loaded from a file or copied itself, is handed to
+     the new store's `StateStore::put_earlier` (#99): text to read, no YAML
+     file, and no part of the history or of who accepted what.
 
    **A space kept in a store (0.4.8, #72, experimental).** `Space::open` reads
    a space through an app's `Store`. For such a space, "written" above means
@@ -196,6 +199,9 @@ Three levels:
    Neither `Space::pull` nor `Space::sync` writes anything the shared copy
    has into `.lorefile/` or `.git/`, as a link or as a submodule (0.4.8):
    each looks at what it would bring and refuses before any file changes.
+   No call writes one of Lorefile's own files (`.lorefile/`) through a link
+   (0.4.8): a save, a proposal or a token is refused in words instead. No
+   commit a call makes takes a file from there.
 
    No other call writes a YAML file: `propose`, `learn_run` and (since
    0.4.4) `import_markdown` write one proposal under `.lorefile/`; on a
@@ -310,7 +316,8 @@ Three levels:
    changes one of its lines. A server the library starts keeps its sign-in
    (the login token, the agent token, OAuth grants, named tokens) under
    `.lorefile/`, and reads no credential of any other system and nothing from
-   the environment.
+   the environment. One of those files that git holds, could
+   commit, or can't be asked about, is not used: its successor is kept in the repository's git folder, under `lorefile/` (0.4.8).
 
 ## Stable
 
@@ -437,7 +444,9 @@ Events       the events for a host (0.4.5): their `kind` words
              them. The `webhook` Cargo feature, off by default.
 CLI flags    export --markdown, import --from-markdown, and the notes they
              write and read (front matter, file names, what import
-             understands)
+             understands); export --to, import --from, and the file they
+             write and read (0.4.8; it says its own version, 1). The library
+             neither writes nor reads that file
 Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an

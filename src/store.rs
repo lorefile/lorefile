@@ -417,6 +417,86 @@ fn content_hash(files: &[(String, String)]) -> String {
     format!("{:032x}", h)
 }
 
+/// The past changes a space brought along when it was loaded from a file or copied (#99): a list to
+/// read, newest first, in `.lorefile/earlier.jsonl`. Apart from the activity log, which decides who
+/// reviewed what and when: whoever wrote the file could type anything here, so it proves nothing, and
+/// it is read within limits.
+pub(crate) mod past {
+    use std::io::{self, Read};
+    use std::path::Path;
+
+    const FILE: &str = "earlier.jsonl";
+    /// The most changes kept, and the longest line of one.
+    pub const MOST: usize = 10_000;
+    pub const LONG: usize = 4096;
+
+    /// One past change, to read: no id, nothing to undo.
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub struct Change {
+        pub at: String,
+        pub who: String,
+        pub text: String,
+        #[serde(default)]
+        pub files: Vec<String>,
+    }
+
+    /// One line of at most `max` characters, with nothing a terminal or a page would act on.
+    pub fn clean(s: &str, max: usize) -> String {
+        let acts = |c: char| c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        s.chars().map(|c| if acts(c) { ' ' } else { c }).take(max).collect::<String>().trim().to_string()
+    }
+
+    /// A change within its limit: its sentence and its files cut, never the line. A date that is none
+    /// is left blank.
+    pub fn fit(c: Change, limit: usize) -> Change {
+        let at = chrono::DateTime::parse_from_rfc3339(c.at.trim()).map(|_| c.at.trim().to_string()).unwrap_or_default();
+        let mut c = Change { at, who: clean(&c.who, 120), text: clean(&c.text, 300), files: c.files.iter().take(50).map(|f| clean(f, 200)).collect() };
+        while !c.files.is_empty() && serde_json::to_string(&c).map_or(0, |s| s.len()) > limit {
+            c.files.pop();
+        }
+        c
+    }
+
+    /// One past change as someone who may not see private definitions may read it: no path under
+    /// `private/`, and each private name, today's (`scrub`) and those that were private once (`once`,
+    /// `edit::once_private`), as `(private)`.
+    pub fn hide(text: &mut String, files: &mut Vec<String>, scrub: &crate::private::Scrub, once: &[String]) {
+        let hidden = |t: &str| once.iter().fold(scrub.generated(t), |t, n| without(&t, n));
+        *text = hidden(text);
+        files.retain(|f| !crate::private::under_private(f));
+        files.iter_mut().for_each(|f| *f = hidden(f));
+    }
+
+    /// `text` with the whole word `name`, in any case, read as `(private)`.
+    fn without(text: &str, name: &str) -> String {
+        match regex::Regex::new(&format!(r"(?i)(^|[^\p{{L}}\p{{N}}_]){}($|[^\p{{L}}\p{{N}}_])", regex::escape(name))) {
+            // twice: two names side by side share the space between them
+            Ok(re) => re.replace_all(&re.replace_all(text, "${1}(private)${2}"), "${1}(private)${2}").into_owned(),
+            Err(_) => text.to_string(),
+        }
+    }
+
+    pub fn read(dir: &Path) -> io::Result<Vec<Change>> {
+        let f = match std::fs::File::open(dir.join(".lorefile").join(FILE)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut bytes = Vec::new();
+        f.take((MOST * (LONG + 1)) as u64).read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).lines().take(MOST).filter(|l| l.len() <= LONG).filter_map(|l| serde_json::from_str(l).ok()).map(|c| fit(c, LONG)).collect())
+    }
+
+    pub fn write(dir: &Path, list: &[Change]) -> io::Result<()> {
+        let mut text = String::new();
+        for c in list.iter().take(MOST) {
+            text.push_str(&serde_json::to_string(&fit(c.clone(), LONG))?);
+            text.push('\n');
+        }
+        crate::edit::write_beside(&crate::spaces::own_path(dir, FILE)?, text.as_bytes(), crate::edit::Perms::New)
+    }
+}
+
 /// A folder as a store (`FolderStore`'s methods): its YAML files, its history when the folder is its
 /// own repository, its `.lorefile/`. `Space::open` never reads a folder through these: it reads it as
 /// `Space::load` does. They serve an app that calls a `FolderStore` itself or wraps one.
@@ -526,10 +606,9 @@ pub(crate) mod folder {
     }
 
     pub(crate) fn put_proposal(dir: &Path, id: &str, json: &str, new: bool) -> Result<(), Error> {
-        let _ = crate::spaces::lorefile_dir(dir);
+        let path = crate::spaces::own_path(dir, &format!("proposals/{}.json", id_ok(id)?)).map_err(|e| Error::Io { message: e.to_string() })?;
         let d = proposals_dir(dir);
         std::fs::create_dir_all(&d).map_err(|e| Error::Io { message: format!("creating {}: {}", d.display(), e) })?;
-        let path = d.join(format!("{}.json", id_ok(id)?));
         if new {
             return match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut f) => std::io::Write::write_all(&mut f, json.as_bytes()).map_err(|e| Error::Io { message: format!("writing {}: {}", path.display(), e) }),
@@ -541,7 +620,7 @@ pub(crate) mod folder {
     }
 
     pub(crate) fn append_activity(dir: &Path, line: &str) -> Result<(), Error> {
-        let path = crate::spaces::lorefile_dir(dir).join("activity.jsonl");
+        let path = crate::spaces::own_path(dir, "activity.jsonl").map_err(|e| Error::Io { message: e.to_string() })?;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| Error::Io { message: format!("{}: {}", path.display(), e) })?;
         std::io::Write::write_all(&mut f, format!("{}\n", line.trim_end()).as_bytes()).map_err(|e| Error::Io { message: e.to_string() })
     }
@@ -550,6 +629,17 @@ pub(crate) mod folder {
         let text = std::fs::read_to_string(dir.join(".lorefile").join("activity.jsonl")).unwrap_or_default();
         let lines: Vec<String> = text.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
         Ok(lines[lines.len().saturating_sub(limit)..].to_vec())
+    }
+
+    /// The past changes the folder's space brought along (`past`).
+    pub(crate) fn earlier(dir: &Path) -> Result<Vec<HistoryEntry>, Error> {
+        let list = past::read(dir).map_err(|e| Error::Io { message: format!("reading the past changes it came with: {}", e) })?;
+        Ok(list.into_iter().map(|c| HistoryEntry::new("", &c.at, &c.who, &c.text, c.files)).collect())
+    }
+
+    pub(crate) fn put_earlier(dir: &Path, changes: &[HistoryEntry]) -> Result<(), Error> {
+        let list: Vec<past::Change> = changes.iter().map(|e| past::Change { at: e.at.clone(), who: e.author.clone(), text: e.summary.clone(), files: e.files.clone() }).collect();
+        past::write(dir, &list).map_err(|e| Error::Io { message: format!("keeping the past changes: {}", e) })
     }
 
     /// The folder's own lock file of this name (`decide.lock`, `trust.lock`), as the page takes it.
@@ -575,6 +665,7 @@ pub(crate) mod memory {
         pub version: u64,
         pub proposals: BTreeMap<String, String>,
         pub activity: Vec<String>,
+        pub earlier: Vec<HistoryEntry>,
         /// Each commit, oldest first: its number, when, who, its summary and its files.
         log: Vec<HistoryEntry>,
     }

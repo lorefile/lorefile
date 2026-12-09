@@ -145,7 +145,7 @@ fn a_save_to_an_older_space_is_refused_on_the_cli_mcp_and_the_page() {
     // the CLI: an import into the space (a Turtle import, which needs the `rdf` feature: without
     // it the missing feature is refused first; tests/README.md)
     if cfg!(feature = "rdf") {
-        let out = bin().args(["import", "--from-rdf"]).arg(root().join("tests/fixtures/rdf").read_dir().unwrap().flatten().next().unwrap().path()).args(["--into"]).arg(&sp.0).args(["--no-examples"]).output().unwrap();
+        let out = bin().args(["import", "--from-rdf"]).arg(root().join("tests/fixtures/rdf/orders-shacl.ttl")).args(["--into"]).arg(&sp.0).args(["--no-examples"]).output().unwrap();
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(!out.status.success() && said.contains("will not save to it"), "{}", said);
         assert_eq!(sp.read("types/order.yaml"), before, "nothing written by the CLI");

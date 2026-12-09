@@ -296,6 +296,62 @@ fn commit_all(dir: &Path, message: &str) {
     r.commit(Some("HEAD"), &who, &who, message, &tree, &[&head]).unwrap();
 }
 
+/// Put `rel` in git's index (hidden by `.gitignore` or not), or take it out and leave the file, and commit.
+fn commit_one(dir: &Path, rel: &str, hold: bool) {
+    let r = git2::Repository::open(dir).unwrap();
+    let mut index = r.index().unwrap();
+    if hold { index.add_path(Path::new(rel)).unwrap() } else { index.remove_path(Path::new(rel)).unwrap() }
+    index.write().unwrap();
+    let tree = r.find_tree(index.write_tree().unwrap()).unwrap();
+    let who = git2::Signature::now("Sam", "sam@example.invalid").unwrap();
+    let head = r.head().unwrap().peel_to_commit().unwrap();
+    r.commit(Some("HEAD"), &who, &who, "One file", &tree, &[&head]).unwrap();
+}
+
+/// 0.4.8: a space's policy may want two people's Accept (#76), and each is kept in the proposal's file. In
+/// a file git holds, nobody here is known to have given them, so they don't count, whether git still
+/// tracks it or a later commit took it out. The proposal waits, and once the file is out of git two
+/// people here accept it as usual.
+#[test]
+fn approvals_in_a_proposal_git_holds_dont_count() {
+    for taken_out in [false, true] {
+        let s = Scratch::new(&format!("approvals-{}", taken_out));
+        let dir = started(&s, "lore");
+        fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\npreview: [origin-policy]\npolicy:\n  - when: { entity: Supplier, fields: [bank_account] }\n    approvers: 2\n").unwrap();
+        fs::write(dir.join("types/supplier.yaml"), "entity: Supplier\ndescription: Someone Acme buys from.\nproperties:\n  supplier_id: { type: string, key: true }\n  bank_account: { type: string, description: Where Acme pays them. }\n").unwrap();
+        commit_all(&dir, "Two people for a bank account");
+        let space = Space::load(&dir).unwrap();
+        let op = json!({ "op": "set_property_description", "type": "Supplier", "property": "bank_account", "text": "The account on their bank page." });
+        space.propose(&lorefile::Change::ops([op]), &lorefile::Note::new("Learned from the supplier's page").from_agent("restock")).unwrap();
+        let rel = format!(".lorefile/proposals/{}.json", space.proposals().unwrap()[0].id);
+        let words = || space.proposals().unwrap()[0].detail["policy"]["words"].as_str().unwrap().to_string();
+        let (none, one) = ("Policy 1: a change to Supplier.bank_account needs 2 approvers. None of 2 yet.", "Policy 1: a change to Supplier.bank_account needs 2 approvers. 1 of 2: Priya.");
+        let mut kept: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(&rel)).unwrap()).unwrap();
+        kept["approvals"] = json!([{ "by": "Priya", "at": "2026-12-01T09:00:00Z" }]);
+        fs::write(dir.join(&rel), serde_json::to_string_pretty(&kept).unwrap()).unwrap();
+        assert_eq!(words(), one, "a file git doesn't hold: the approval counts");
+        commit_one(&dir, &rel, true);
+        if taken_out {
+            commit_one(&dir, &rel, false);
+        }
+        assert_eq!(words(), none, "taken out since: {}", taken_out);
+        let accept = |who: &str| space.accept(&space.proposals().unwrap()[0], &Decider::person(who));
+        if !taken_out {
+            match accept("Sam") {
+                Err(lorefile::Error::Refused { message }) => assert_eq!(message, format!("This proposal's file is in the folder's git history, so approvals kept in it don't count: they could have come with the repository. Set it aside and have it proposed again, or take the file out of git (git rm --cached {} in the space's folder, then commit) and approve it again.", rel)),
+                other => panic!("{:?}", other),
+            }
+            assert!(!fs::read_to_string(dir.join(&rel)).unwrap().contains("Priya"), "and the file no longer says it");
+            commit_one(&dir, &rel, false);
+        }
+        let first = accept("Sam").unwrap();
+        assert!(!first.written && first.approvers.is_some_and(|a| (a.have, a.need) == (1, 2)), "Sam is the first");
+        assert!(!fs::read_to_string(dir.join("types/supplier.yaml")).unwrap().contains("bank page"));
+        assert!(accept("Kim").unwrap().written, "and Kim the second");
+        assert!(space.proposals().unwrap().is_empty());
+    }
+}
+
 /// #54 review item 3: the library's Push and `lorefile push` look first too (#60), whichever
 /// history pushes: a `private: true` definition in a file Share sends refuses the push, in words
 /// that name it, and nothing reaches the far copy.
