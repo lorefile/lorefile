@@ -337,8 +337,9 @@ enum Cmd {
         #[arg(long)]
         status: bool,
         /// For an item both copies changed, keep `ours`, `theirs`, or (a decided fact) `both`:
-        /// `--keep theirs "entity Invoice"`. As often as needed, one per item the last `lorefile sync` (or
-        /// `--status`) listed. If either copy changed since that list, nothing is written and it lists again.
+        /// `--keep theirs "entity Invoice"`. As often as needed, one per item `lorefile sync` (or `--status`)
+        /// listed, all in one command, which it prints. If either copy changed since, nothing is written and
+        /// it lists again.
         #[arg(long, num_args = 2, value_names = ["SIDE", "ITEM"], action = clap::ArgAction::Append)]
         keep: Vec<String>,
         /// Drop the old states earlier syncs kept (refs/lorefile/sync-backup/…) now, and do nothing else.
@@ -1194,8 +1195,8 @@ pub fn main() -> Result<()> {
             answers.push((item.trim().to_string(), side));
         }
         let token = if *token_stdin { Some(token_from_stdin()?) } else { None };
-        // `--keep` answers what the last `lorefile sync` listed here; if a copy changed since, it lists again
-        let seen = if answers.is_empty() { None } else { crate::sync::last_shown(&info.dir, &answers) };
+        // `--keep` answers what `lorefile sync` listed here; if a copy changed since, it lists again
+        let seen = if answers.is_empty() { None } else { crate::sync::last_shown(&info.dir, &mut answers) };
         let done = crate::sync::run(&info.dir, &reg.root, &crate::sync::Ask { token: token.as_deref(), status: *status, keep: &answers, seen: seen.as_deref(), include_private: cli.include_private }).map_err(|e| anyhow::anyhow!(crate::sync::for_terminal(&e)))?;
         crate::sync::now_shown(&info.dir, &done);
         if !done.line.is_empty() {
@@ -1211,6 +1212,18 @@ pub fn main() -> Result<()> {
             println!("{}", crate::sync::for_terminal(&done.said));
             for c in &done.conflicts {
                 println!("\n{}", crate::sync::conflict_text(c));
+            }
+            if !done.conflicts.is_empty() {
+                let mut start = "lorefile sync".to_string();
+                for (flag, v) in [("--dir", cli.dir.as_ref().map(|d| d.display().to_string())), ("--space", cli.space.clone())] {
+                    start.extend(v.map(|v| format!(" {} {}", flag, crate::sync::shell_word(&v))));
+                }
+                for (flag, on) in [("--include-private", cli.include_private), ("--token-stdin", *token_stdin)] {
+                    start.push_str(&if on { format!(" {}", flag) } else { String::new() });
+                }
+                // the answers that counted: given for what was shown, and neither copy moved
+                let counted = if seen.is_some() && seen == done.seen { answers.as_slice() } else { &[] };
+                println!("\n{}", crate::sync::answer_command(&start, counted, &done.conflicts));
             }
         }
         if !done.conflicts.is_empty() && !status {

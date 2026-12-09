@@ -1473,10 +1473,10 @@ fn an_answer_counts_only_for_what_was_shown() {
         let first = with(None);
         assert!(!first.written && first.said.starts_with("An answer counts for what you were shown"), "{:?}", first);
         // the command line remembers what it listed, and only that
-        assert_eq!(last_shown(&p.a, &keep), None);
+        assert_eq!(last_shown(&p.a, &mut keep.clone()), None);
         now_shown(&p.a, &first);
-        assert_eq!(last_shown(&p.a, &keep), first.seen);
-        assert_eq!(last_shown(&p.a, &[("entity Project".to_string(), Keep::Ours)]), None);
+        assert_eq!(last_shown(&p.a, &mut keep.clone()), first.seen);
+        assert_eq!(last_shown(&p.a, &mut [("entity Project".to_string(), Keep::Ours)]), None);
         accepted(&p.b, describe("Invoice", "Kim's bill, said again."), "Kim");
         push(&p.b);
         let before = state(&p.a);
@@ -1489,7 +1489,7 @@ fn an_answer_counts_only_for_what_was_shown() {
         let done = with(mine.seen.as_deref());
         assert!(done.pushed && read(&p.a, "types/invoice.yaml").contains("Sam's bill, said again"), "{:?}", done);
         now_shown(&p.a, &done);
-        assert_eq!(last_shown(&p.a, &keep), None);
+        assert_eq!(last_shown(&p.a, &mut keep.clone()), None);
     }
 }
 
@@ -1681,4 +1681,27 @@ fn a_space_kept_in_a_store_is_not_synced_and_git_is_asked_nothing() {
     accepted(&p.a, describe("Invoice", "A bill."), "Sam");
     let space = Space::open(Arc::new(crate::FolderStore::new(&p.a).unwrap())).unwrap();
     assert!(space.sync(&crate::SyncOptions::new()).unwrap().pushed);
+}
+
+/// A command a person pastes holds the other copy's text as text: nothing in it is the shell's to read.
+#[cfg(unix)]
+#[test]
+fn a_printed_command_gives_the_shell_nothing_to_run() {
+    for word in ["entity Invoice", "decided entity Invoice: It's $(touch x) `id` \"now\" \\ !! ; | & > y", "file docs/a b.md", "word café"] {
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", shell_word(word))).output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), word);
+    }
+    assert_eq!(shell_word("a\u{1b}[2Jb"), "'a[2Jb'");
+    // a fact with no id is named by its words: printed on one line, and that line still answers it
+    let t = scratch("printed");
+    let side = || Side { change: "x".into(), says: "y".into(), ..Default::default() };
+    let item = "decided entity Invoice: Paid\n  means settled.";
+    let open = vec![Conflict { item: item.into(), ours: side(), theirs: side(), both: false, can_keep_ours: true, note: String::new() }];
+    let command = answer_command("lorefile sync", &[], &open);
+    assert!(command.ends_with("\n  lorefile sync --keep SIDE \"decided entity Invoice: Paid means settled.\""), "{}", command);
+    now_shown(&t, &Done { conflicts: open, seen: Some("a..b".into()), ..Default::default() });
+    let mut typed = [("decided entity Invoice: Paid means settled.".to_string(), Keep::Theirs)];
+    assert_eq!(last_shown(&t, &mut typed).as_deref(), Some("a..b"));
+    assert_eq!(typed[0].0, item);
+    let _ = std::fs::remove_dir_all(&t);
 }

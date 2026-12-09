@@ -1303,7 +1303,7 @@ impl Again<'_> {
         let o = self.o;
         let ours = Side { change: o.entry.subject.clone(), by: our_by(o), at: short_at(&o.entry.at), says: format!("could not be made again on the shared copy's files: {}", why) };
         let theirs = Side { change: "the shared copy as it is now".into(), says: "stays as it is".into(), ..Default::default() };
-        Stop::Clash(Box::new(Conflict { item: change_item(o), ours, theirs, both: false, can_keep_ours: false, note: "Keeping the shared copy's side leaves this change out. To keep it, change what it needs here or there, then sync again.".into() }))
+        Stop::Clash(Box::new(Conflict { item: change_item(o), ours, theirs, both: false, can_keep_ours: false, note: "Keeping the shared copy's side leaves this change out. A later change that builds on it may be asked about too. To keep it, change what it needs here or there, then sync again.".into() }))
     }
 
     /// The sync itself failed at this change (git, the disk): no answer of a person's helps.
@@ -1892,7 +1892,7 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
                     let change = !c.can_keep_ours;
                     let mut out = stopped(root, label, Done { to_send: done.to_send, to_get: done.to_get, ..Default::default() }, vec![*c], seen);
                     if change {
-                        out.said = format!("\"{}\" {}. Leave it out (lorefile sync --keep theirs \"{}\", or the Share card), or change what it needs, then sync again.", out.conflicts[0].ours.change, out.conflicts[0].ours.says.trim_end_matches('.'), out.conflicts[0].item);
+                        out.said = format!("\"{}\" {}. Leave it out, or change what it needs, then sync again.", out.conflicts[0].ours.change, out.conflicts[0].ours.says.trim_end_matches('.'));
                     }
                     out.said = format!("{} {}", out.said, back);
                     Ok(out)
@@ -2008,31 +2008,68 @@ fn stopped(root: &Path, label: &str, mut done: Done, open: Vec<Conflict>, seen: 
         let text = serde_json::to_string_pretty(&json!({ "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "with": label, "conflicts": open })).unwrap_or_default();
         let _ = edit::write_beside(&dir.join(format!("{}.json", at.format("%Y%m%d-%H%M%S"))), text.as_bytes(), edit::Perms::New);
     }
-    done.said = format!("{} both copies changed: keep one side for each (lorefile sync --keep ours|theirs <item>, or the Share card), then sync again. Nothing was written.", if open.len() == 1 { "1 item".to_string() } else { format!("{} items", open.len()) });
+    done.said = format!("{} both copies changed: keep one side for each, then sync again. Nothing was written.", if open.len() == 1 { "1 item".to_string() } else { format!("{} items", open.len()) });
     done.conflicts = open;
     done.seen = Some(seen);
     done
 }
 
-/// Where the command line keeps what it last showed, so `--keep` answers that and nothing newer.
+/// Where the command line keeps what it showed, so `--keep` answers that and nothing newer.
 fn shown_file(root: &Path) -> PathBuf {
     crate::spaces::lorefile_dir(root).join("sync-shown.json")
 }
 
-/// The command line showed these items (or none): the next `--keep` is about them.
-pub fn now_shown(root: &Path, done: &Done) {
-    let items: Vec<&str> = done.conflicts.iter().map(|c| c.item.as_str()).collect();
-    let _ = match &done.seen {
-        Some(seen) => edit::write_beside(&shown_file(root), json!({ "seen": seen, "items": items }).to_string().as_bytes(), edit::Perms::New),
-        None => std::fs::remove_file(shown_file(root)),
-    };
+/// The two copies' commits the command line last showed items of, and every item it showed of them.
+fn shown(root: &Path) -> Option<(String, Vec<String>)> {
+    serde_json::from_str(&std::fs::read_to_string(shown_file(root)).ok()?).ok()
 }
 
-/// What the command line last showed, when every item answered was on it.
-pub fn last_shown(root: &Path, keep: &[(String, Keep)]) -> Option<String> {
-    let j: Json = serde_json::from_str(&std::fs::read_to_string(shown_file(root)).ok()?).ok()?;
-    let on_it = |item: &str| j["items"].as_array().is_some_and(|l| l.iter().any(|i| i.as_str() == Some(item.trim())));
-    keep.iter().all(|(i, _)| on_it(i)).then(|| j["seen"].as_str().map(String::from)).flatten()
+/// The command line showed these items: the next `--keep` may answer them, and the ones it showed before
+/// while neither copy moved (a file clash or a refused change is only found once the first answers are
+/// in). When either moved it starts again, and with nothing to ask it forgets.
+pub fn now_shown(root: &Path, done: &Done) {
+    let Some(seen) = &done.seen else {
+        let _ = std::fs::remove_file(shown_file(root));
+        return;
+    };
+    let mut items = shown(root).filter(|(s, _)| s == seen).map(|(_, items)| items).unwrap_or_default();
+    for c in &done.conflicts {
+        if !items.contains(&c.item) {
+            items.push(c.item.clone());
+        }
+    }
+    let _ = edit::write_beside(&shown_file(root), json!((seen, items)).to_string().as_bytes(), edit::Perms::New);
+}
+
+/// What the command line showed, when every item answered was in it. An item is printed on one line, so
+/// each answer is given the item's own name again.
+pub fn last_shown(root: &Path, keep: &mut [(String, Keep)]) -> Option<String> {
+    let (seen, items) = shown(root)?;
+    for (item, _) in keep.iter_mut() {
+        *item = items.iter().find(|s| one_line(s) == one_line(item))?.clone();
+    }
+    Some(seen)
+}
+
+/// A word of a command a person may paste into a shell: it can hold the other copy's text, so nothing in
+/// it is the shell's to read.
+pub fn shell_word(t: &str) -> String {
+    let t = for_terminal(t);
+    if t.chars().all(|c| c.is_ascii_alphanumeric() || " ._:/-".contains(c)) {
+        format!("\"{}\"", t)
+    } else {
+        format!("'{}'", t.replace('\'', "'\\''"))
+    }
+}
+
+/// The whole command that answers what was just listed, after `start` (`lorefile sync --dir …`). Answers
+/// are taken all at once, so it repeats the ones `given` that counted and settled their item.
+pub fn answer_command(start: &str, given: &[(String, Keep)], open: &[Conflict]) -> String {
+    let side = |k: &Keep| json!(k).as_str().unwrap_or_default().to_string();
+    let to_fill = open.iter().any(|c| c.can_keep_ours);
+    let given: Vec<_> = given.iter().filter(|(i, _)| open.iter().all(|c| c.item != *i)).collect();
+    let keeps: Vec<String> = given.iter().map(|(i, k)| (i, side(k))).chain(open.iter().map(|c| (&c.item, if c.can_keep_ours { "SIDE".into() } else { side(&Keep::Theirs) }))).map(|(i, k)| format!(" --keep {} {}", k, shell_word(&one_line(i)))).collect();
+    format!("To answer, run this{}{}:\n  {}{}", if to_fill { " with a side in place of each SIDE" } else { "" }, if given.is_empty() { "" } else { " (it repeats your answers so far: they are taken all at once)" }, start, keeps.concat())
 }
 
 /// Drop the backups of syncs over 30 days old.
@@ -2068,10 +2105,13 @@ pub fn for_terminal(t: &str) -> String {
     t.chars().filter(|c| *c == '\n' || *c == '\t' || !(c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))).collect()
 }
 
+fn one_line(t: &str) -> String {
+    for_terminal(t).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A conflict as the CLI prints it: each side's words on one line of their own, so they can't pass for
 /// another line of it.
 pub fn conflict_text(c: &Conflict) -> String {
-    let one_line = |t: &str| for_terminal(t).split_whitespace().collect::<Vec<_>>().join(" ");
     let clean = |s: &Side| Side { change: one_line(&s.change), by: one_line(&s.by), at: one_line(&s.at), says: one_line(&s.says) };
     let (item, ours, theirs) = (one_line(&c.item), clean(&c.ours), clean(&c.theirs));
     let line = "-".repeat(65);
@@ -2082,7 +2122,7 @@ pub fn conflict_text(c: &Conflict) -> String {
     let choices = if !c.can_keep_ours {
         "--keep theirs"
     } else if c.both { "--keep ours | --keep theirs | --keep both" } else { "--keep ours | --keep theirs" };
-    format!("Conflict: {}\n{}\n{}\n{}\n{}\n{}  \"{}\"", item, line, side("Here", &ours), side("Shared copy", &theirs), line, if c.note.is_empty() { choices.to_string() } else { format!("{}\n{}", one_line(&c.note), choices) }, item)
+    format!("Conflict: {}\n{}\n{}\n{}\n{}\n{}  {}", item, line, side("Here", &ours), side("Shared copy", &theirs), line, if c.note.is_empty() { choices.to_string() } else { format!("{}\n{}", one_line(&c.note), choices) }, shell_word(&item))
 }
 
 #[cfg(test)]
