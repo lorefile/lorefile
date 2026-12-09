@@ -25,14 +25,14 @@ pub struct Workspace<'a> {
 
 impl Workspace<'_> {
     fn exists(&self, rel: &str) -> bool {
-        self.pending.contains_key(rel) || self.ont.root.join(rel).is_file()
+        self.pending.contains_key(rel) || crate::store::is_file(&self.ont.root, rel)
     }
 
     fn read(&self, rel: &str) -> Result<String, String> {
         if let Some(t) = self.pending.get(rel) {
             return Ok(t.clone());
         }
-        std::fs::read_to_string(self.ont.root.join(rel)).map_err(|e| format!("reading {}: {}", rel, e))
+        crate::store::read(&self.ont.root, rel).map_err(|e| format!("reading {}: {}", rel, e))
     }
 }
 

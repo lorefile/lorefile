@@ -245,7 +245,7 @@ fn keep(ont: Ontology, report: Report, all_existed: bool, stamp: &Stamp, trust_w
 
 /// trust.yaml has something in it (the loader skips an empty file, so it is not among the files read).
 fn trust_is_there(root: &Path) -> bool {
-    std::fs::read_to_string(root.join(trust::FILE)).map(|t| !t.trim().is_empty()).unwrap_or(false)
+    crate::store::read(root, trust::FILE).map(|t| !t.trim().is_empty()).unwrap_or(false)
 }
 
 impl Outcome {
@@ -371,6 +371,11 @@ pub fn safe_rel_path(file: &str) -> Result<String, String> {
 /// under the root, symlinks included: the deepest existing ancestor is
 /// canonicalised and must still be inside the (canonical) root.
 pub fn resolve_in_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    // a space kept in a store (#72) has no folder and no link: its paths are fenced by
+    // `safe_rel_path` alone, and what is joined here is read through the store (`store::read_at`)
+    if crate::store::is_bound(root) {
+        return Ok(root.join(rel));
+    }
     let root_c = root.canonicalize().map_err(|e| format!("ontology folder {}: {}", root.display(), e))?;
     let full = root_c.join(rel);
     let mut probe: &Path = full.as_path();
@@ -561,7 +566,7 @@ pub fn older_on_disk(root: &Path, base: &Overrides) -> Option<String> {
     let name = loader::manifest_rel(root, base);
     let text = match base.get(name) {
         Some(t) => t.clone(),
-        None => std::fs::read_to_string(root.join(name)).ok(),
+        None => crate::store::read(root, name).ok(),
     };
     let said = match text.as_deref().map(serde_yaml::from_str::<Yaml>) {
         Some(Ok(v)) => match loader::format_of(&v) {
@@ -636,7 +641,7 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
         let Some(text) = t.as_mut() else { continue };
         let was = match base.get(f.as_str()) {
             Some(b) => b.clone(),
-            None => safe_rel_path(f).ok().and_then(|rel| std::fs::read_to_string(root.join(rel)).ok()),
+            None => safe_rel_path(f).ok().and_then(|rel| crate::store::read(root, &rel).ok()),
         };
         *text = keep_line_ends(was.as_deref(), text);
     }
@@ -651,7 +656,7 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
         Some((_, t)) => t.clone(),
         None => match base.get(name) {
             Some(t) => t.clone(),
-            None => std::fs::read_to_string(root.join(name)).ok(),
+            None => crate::store::read(root, name).ok(),
         },
     };
     // an empty manifest (or one of comments only) is read as none: there is no manifest to raise,
@@ -711,6 +716,13 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
         return Outcome::refuse(&files[0].0, sentence);
     }
+    // a space kept in a store (#72): its version before anything is read, to commit against
+    let start = match store_start(root).filter(|_| cfg.allow) {
+        Some(Ok(rev)) => Some(rev),
+        Some(Err(e)) => return Outcome::refuse(&files[0].0, e),
+        None => None,
+    };
+    let bound = crate::store::is_bound(root);
     let mut rels: Vec<String> = Vec::new();
     let mut fulls: Vec<PathBuf> = Vec::new();
     for (file, text) in files {
@@ -730,7 +742,7 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         };
         match text {
             Some(t) if t.trim().is_empty() => return Outcome::refuse(&rel, "content is empty; to remove a file use delete"),
-            None if !full.is_file() => return Outcome::refuse(&rel, format!("{} does not exist", rel)),
+            None if !(if bound { crate::store::is_file(root, &rel) } else { full.is_file() }) => return Outcome::refuse(&rel, format!("{} does not exist", rel)),
             _ => {}
         }
         rels.push(rel);
@@ -788,7 +800,32 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     if !out.ok || !cfg.allow {
         return out;
     }
-    let all_existed = fulls.iter().all(|f| f.is_file());
+    let all_existed = if bound { rels.iter().all(|r| crate::store::is_file(root, r)) } else { fulls.iter().all(|f| f.is_file()) };
+    // a space kept in a store (#72): the files and the grades, handed to it as one commit
+    if let Some(expect) = start {
+        let trust_was_there = stamp.is_some() && trust_is_there(root);
+        let fallback = match (label, rels.len()) {
+            (Some((k, n)), _) if !k.is_empty() && !n.is_empty() => format!("Changed the {} {}", k, n),
+            (_, 1) if files[0].1.is_none() => format!("Deleted {}", rels[0]),
+            (_, 1) => format!("Edited {}", rels[0]),
+            (_, n) => format!("Changed {} files: {}", n, rels.join(", ")),
+        };
+        let set: Vec<(String, Option<String>)> = rels.iter().zip(files.iter()).map(|(r, (_, t))| (r.clone(), t.clone())).collect();
+        match store_commit(root, expect, &set, &stamp, note, &fallback) {
+            Ok(rev) => out.commit = Some(rev),
+            Err(e) => {
+                out.ok = false;
+                out.refused = Some(e);
+                return out;
+            }
+        }
+        out.written = true;
+        let saved_files: Vec<(String, Option<String>)> = set.into_iter().chain(stamp.is_some().then(|| (trust::FILE.to_string(), None))).collect();
+        // event: no activity line here; every save tells the host (#74), its caller writes the line
+        crate::events::emit(root, crate::events::saved(note.grader().1, &saved_files, &subject(note, &fallback), out.commit.clone(), &note.loaded.into_iter().chain([&after_ont]).collect::<Vec<_>>()));
+        out.state = keep(after_ont, after, all_existed, &stamp, trust_was_there);
+        return out;
+    }
     let trust_was_there = stamp.is_some() && trust_is_there(root);
     // a save that will be committed asks the history first, so a file it can't commit (a filtered
     // one) is refused before anything is written (0.4.6 lane F)
@@ -1099,6 +1136,42 @@ pub fn relevant(before: &Report, after: &Report, rel: &str) -> Vec<Diag> {
     out
 }
 
+/// For a space kept in a store (#72): the version a save commits against, the one its caller read
+/// the space at (an accept, under its decision lock) or else the store's now, read before the change
+/// is compiled; the refusal when the store can't say. `None` for a folder.
+fn store_start(root: &Path) -> Option<Result<crate::Rev, String>> {
+    let b = crate::store::binding(root)?;
+    Some(match crate::store::expected(root) {
+        Some(rev) => Ok(rev),
+        None => b.version(),
+    })
+}
+
+/// A save into a space kept in a store (#72): what the folder's save writes (`trust.yaml`'s new
+/// grades and `private/trust.yaml`'s first, then the files), handed to the store as one commit,
+/// written only if the store is still at `expect`. The new version, or the refusal in words.
+fn store_commit(root: &Path, expect: crate::Rev, files: &[(String, Option<String>)], stamp: &Stamp, note: &Note, fallback: &str) -> Result<String, String> {
+    let b = crate::store::binding(root).ok_or_else(|| "the space's store is gone".to_string())?;
+    let mut all: Vec<(String, Option<String>)> = Vec::new();
+    if let Some((text, _, _, private)) = stamp {
+        if let Some(p) = private {
+            all.push((trust::PRIVATE_FILE.to_string(), Some(p.clone())));
+        }
+        all.push((trust::FILE.to_string(), Some(text.clone())));
+    }
+    for (f, t) in files {
+        all.retain(|(g, _)| g != f);
+        all.push((f.clone(), t.clone()));
+    }
+    let author = if note.via.trim().is_empty() { PAGE } else { note.via };
+    let change = crate::Commit::made(all, author, note.accepted_by, subject(note, fallback), message(note, fallback), expect);
+    match crate::store::commit(&b, change) {
+        crate::store::Committed::Done(rev) => Ok(rev.as_str().to_string()),
+        crate::store::Committed::Moved => Err(crate::store::MOVED.to_string()),
+        crate::store::Committed::Failed(e) => Err(format!("the store did not confirm the change: {}. Read the space again before trying once more.", e.trim_end_matches('.'))),
+    }
+}
+
 fn write_atomic(full: &Path, text: &str) -> Result<(), String> {
     // a file written again keeps its line ends (CRLF stays CRLF), whatever text came to write it
     let text = &keep_line_ends(std::fs::read_to_string(full).ok().as_deref(), text);
@@ -1188,7 +1261,8 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         Ok(p) => p,
         Err(e) => return Outcome::refuse(&rel, e),
     };
-    let existed = full.is_file();
+    let bound = crate::store::is_bound(root);
+    let existed = if bound { crate::store::is_file(root, &rel) } else { full.is_file() };
     let (kind, name) = match &change {
         Change::Write(text) => {
             if text.trim().is_empty() {
@@ -1204,7 +1278,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
             if !existed {
                 return Outcome::refuse(&rel, format!("{} does not exist", rel));
             }
-            let text = std::fs::read_to_string(&full).unwrap_or_default();
+            let text = if bound { crate::store::read(root, &rel).unwrap_or_default() } else { std::fs::read_to_string(&full).unwrap_or_default() };
             describe_content(&rel, &text)
         }
     };
@@ -1213,6 +1287,12 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         _ => (kind, name),
     };
     let mut out = Outcome { file: rel.clone(), kind, name, ..Default::default() };
+    // a space kept in a store (#72): its version before anything is read, to commit against
+    let start = match store_start(root).filter(|_| cfg.allow) {
+        Some(Ok(rev)) => Some(rev),
+        Some(Err(e)) => return Outcome::refuse(&rel, e),
+        None => None,
+    };
 
     let _lock = if cfg.allow {
         match TrustLock::take(root) {
@@ -1262,6 +1342,32 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         return out;
     }
 
+    // a space kept in a store (#72): the file and the grades, handed to it as one commit
+    if let Some(expect) = start {
+        let trust_was_there = stamp.is_some() && trust_is_there(root);
+        let fallback = match &change {
+            Change::Delete => format!("Deleted {}", rel),
+            Change::Write(_) if existed && label.is_some() => format!("Added the {} {} to {}", out.kind, out.name, rel),
+            Change::Write(_) if existed => format!("Edited {}", rel),
+            Change::Write(_) if label.is_some() => format!("Added the {} {}", out.kind, out.name),
+            Change::Write(_) => format!("Created {}", rel),
+        };
+        let one = vec![(rel.clone(), match &change { Change::Write(t) => Some(t.clone()), Change::Delete => None })];
+        match store_commit(root, expect, &one, &stamp, note, &fallback) {
+            Ok(rev) => out.commit = Some(rev),
+            Err(e) => {
+                out.ok = false;
+                out.refused = Some(e);
+                return out;
+            }
+        }
+        out.written = true;
+        let saved_files: Vec<(String, Option<String>)> = one.into_iter().chain(stamp.is_some().then(|| (trust::FILE.to_string(), None))).collect();
+        // event: no activity line here; every save tells the host (#74), its caller writes the line
+        crate::events::emit(root, crate::events::saved(note.grader().1, &saved_files, &subject(note, &fallback), out.commit.clone(), &note.loaded.into_iter().chain([&after_ont]).collect::<Vec<_>>()));
+        out.state = keep(after_ont, after, existed, &stamp, trust_was_there);
+        return out;
+    }
     let trust_was_there = stamp.is_some() && trust_is_there(root);
     // a save that will be committed asks the history first (0.4.6 lane F): nothing is written yet
     if cfg.commit {
@@ -1343,7 +1449,8 @@ pub const PEOPLE_REFUSED: &str = "people.yaml is written by Lorefile from the Pe
 /// Not now, Look again, Take it back, and the replace rule). `mcp` on stdio and
 /// `serve` are separate processes that may work on the same space at once. A
 /// lock older than 30 seconds is stale.
-pub struct SpaceLock(PathBuf);
+/// For a space kept in a store (#72), the store's own lock: held for its drop.
+pub struct SpaceLock(PathBuf, #[allow(dead_code)] Option<crate::LockGuard>);
 
 /// The lock around a decision on a proposal; it is held outside the save gate's own lock.
 pub const DECIDE_LOCK: &str = "decide.lock";
@@ -1358,6 +1465,10 @@ impl TrustLock {
 
 impl SpaceLock {
     pub fn take(root: &Path, name: &str) -> Result<SpaceLock, String> {
+        // a space kept in a store (#72): the store's own lock of that name (`decide`, `trust`)
+        if let Some(held) = crate::store::lock(root, name.trim_end_matches(".lock")) {
+            return held.map(|g| SpaceLock(PathBuf::new(), Some(g)));
+        }
         let dir = crate::spaces::lorefile_dir(root);
         let path = dir.join(name);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -1365,7 +1476,7 @@ impl SpaceLock {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut f) => {
                     let _ = std::io::Write::write_all(&mut f, std::process::id().to_string().as_bytes());
-                    return Ok(SpaceLock(path));
+                    return Ok(SpaceLock(path, None));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     let stale = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|age| age.as_secs() > 30).unwrap_or(false);
@@ -1379,7 +1490,7 @@ impl SpaceLock {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 // a folder we cannot write into: the write itself will say so
-                Err(_) if !dir.is_dir() => return Ok(SpaceLock(PathBuf::new())),
+                Err(_) if !dir.is_dir() => return Ok(SpaceLock(PathBuf::new(), None)),
                 Err(e) => return Err(format!("could not take the save lock {}: {}", path.display(), e)),
             }
         }
@@ -1464,7 +1575,7 @@ pub fn wait_for_writes(root: &Path) {
 type Stamp = Option<(String, TrustBook, Vec<String>, Option<String>)>;
 
 fn stamp_for(root: &Path, note: &Note, after: &Ontology) -> Result<Stamp, String> {
-    stamp_over(root, note, after, || std::fs::read_to_string(root.join(trust::FILE)).unwrap_or_default())
+    stamp_over(root, note, after, || crate::store::read(root, trust::FILE).unwrap_or_default())
 }
 
 /// `stamp_for` with `trust.yaml` as `trust_text` gives it: the file on disk, or a draft's.
@@ -1510,7 +1621,7 @@ fn stamp_over(root: &Path, note: &Note, after: &Ontology, trust_text: impl FnOnc
         .collect();
     // the grades of private definitions go to private/trust.yaml, the rest to trust.yaml
     let (shared, private) = trust::split_private(after, &book);
-    let private_was = std::fs::read_to_string(root.join(trust::PRIVATE_FILE)).ok();
+    let private_was = crate::store::read(root, trust::PRIVATE_FILE).ok();
     let private_text = (!trust::is_empty(&private) || private_was.is_some()).then(|| trust::render(&private)).filter(|t| private_was.as_deref() != Some(t.as_str()));
     Ok(Some((trust::render(&shared), book, said, private_text)))
 }
@@ -1837,6 +1948,12 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
         return Outcome::refuse(trust::FILE, sentence);
     }
+    // a space kept in a store (#72): its version before anything is read, to commit against
+    let start = match store_start(root) {
+        Some(Ok(rev)) => Some(rev),
+        Some(Err(e)) => return Outcome::refuse(trust::FILE, e),
+        None => None,
+    };
     let _lock = match TrustLock::take(root) {
         Ok(l) => l,
         Err(e) => return Outcome::refuse(trust::FILE, e),
@@ -1845,7 +1962,7 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
         Ok(r) => Ontology::from_raw(r),
         Err(e) => return Outcome::refuse(trust::FILE, format!("{:#}", e)),
     };
-    let text = std::fs::read_to_string(root.join(trust::FILE)).unwrap_or_default();
+    let text = crate::store::read(root, trust::FILE).unwrap_or_default();
     let mut book = match trust::parse(&text) {
         Ok(b) => b,
         Err(e) => return Outcome::refuse(trust::FILE, format!("{}; fix or remove it by hand first", e)),
@@ -2004,7 +2121,7 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     // a private definition's grade goes to private/trust.yaml, never to trust.yaml (format 5 spec, B2)
     let (shared, private) = trust::split_private(&ont, &book);
     let new_text = trust::render(&shared);
-    let private_was = std::fs::read_to_string(root.join(trust::PRIVATE_FILE)).ok();
+    let private_was = crate::store::read(root, trust::PRIVATE_FILE).ok();
     let private_text = (!trust::is_empty(&private) || private_was.is_some()).then(|| trust::render(&private));
     // `distinct:` is format 2: ontology.yaml says what the space needs in the same save
     let mut set: Vec<(String, Option<String>)> = vec![(trust::FILE.to_string(), Some(new_text.clone()))];
@@ -2019,6 +2136,26 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     out.diagnostics = relevant(before, &after, "");
     out.ok = !out.diagnostics.iter().any(|d| d.level == Level::Error);
     if !out.ok {
+        return out;
+    }
+    // a space kept in a store (#72): the grades (and the manifest a `distinct:` raised), one commit
+    if let Some(expect) = start {
+        let note = Note { via: by, summary: &summary, reason: &area_body, ..Default::default() };
+        match store_commit(root, expect, &set, &None, &note, &summary) {
+            Ok(rev) => out.commit = Some(rev),
+            Err(e) => {
+                out.ok = false;
+                out.refused = Some(e);
+                return out;
+            }
+        }
+        if manifest_text.is_some() {
+            out.files.push("ontology.yaml".into());
+        }
+        out.written = true;
+        let graded: Vec<(String, Option<String>)> = out.files.iter().map(|f| (f.clone(), None)).chain(private_text.is_some().then(|| (trust::PRIVATE_FILE.to_string(), None))).collect();
+        // event: no activity line here; every save tells the host (#74), its caller writes the line
+        crate::events::emit(root, crate::events::saved(by, &graded, &summary, out.commit.clone(), &[&ont]));
         return out;
     }
     let full = match resolve_in_root(root, trust::FILE) {
@@ -2236,8 +2373,8 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
             let items = constraint_items(content)?;
             let text = if let Some(existing) = pending.get(&rel) {
                 append_constraints(existing, &items)?
-            } else if full.is_file() {
-                let existing = std::fs::read_to_string(&full).map_err(|e| format!("reading {}: {}", rel, e))?;
+            } else if crate::store::is_file_at(&full) {
+                let existing = crate::store::read_at(&full).map_err(|e| format!("reading {}: {}", rel, e))?;
                 append_constraints(&existing, &items)?
             } else {
                 wrap_constraints(&items)
@@ -2250,7 +2387,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
     expect_key(&v, keys, kind)?;
     let rel = safe_rel_path(file.unwrap_or(&format!("{}/{}.yaml", folder, slug)))?;
     let full = resolve_in_root(root, &rel)?;
-    if full.exists() || pending.contains_key(&rel) {
+    if (full.exists() || crate::store::is_file_at(&full)) || pending.contains_key(&rel) {
         return Err(format!("{} already exists; edit it instead", rel));
     }
     Ok((rel, content.to_string()))
@@ -2295,6 +2432,10 @@ pub(crate) fn canon(p: &Path) -> PathBuf {
 /// The git repository containing `dir`: `Ok(Some(top))`, `Ok(None)` when there is none (or no
 /// git), and `Err(GIT_SILENT)` when git did not answer, which is never taken for "no repository".
 pub fn git_root(dir: &Path) -> Result<Option<PathBuf>, String> {
+    // a space kept in a store (#72) has no repository: git is never asked about it
+    if crate::store::is_bound(dir) {
+        return Ok(None);
+    }
     history::root(dir)
 }
 
@@ -2456,6 +2597,40 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     };
     let ask = history::CommitAsk { paths: &paths, author: Some(author), committer: note.accepted_by.map(ident), message, skip_same: true };
     history::current().commit(&repo, &ask)
+}
+
+/// A change written into a folder as a store (`FolderStore::commit`, #72): each file whole, through
+/// a temporary file and a rename (`None` removes one), while the `writing` mark is up; then one
+/// commit when the folder is its own git repository, by `author`, `accepted_by` its committer. The
+/// caller ran the save gate; a commit git refused leaves the files written, as a save does.
+pub(crate) fn write_change(root: &Path, files: &[(String, Option<String>)], message: &str, author: &str, accepted_by: Option<&str>) -> Result<Option<String>, String> {
+    let mut fulls = Vec::new();
+    for (rel, _) in files {
+        fulls.push(resolve_in_root(root, &safe_rel_path(rel)?)?);
+    }
+    // as every save that will be committed (0.4.6 lane F): a file the history can't commit is refused
+    // before anything is written
+    let commits = owns_history(root, root) == Some(true);
+    if commits {
+        let will: Vec<PathBuf> = fulls.iter().zip(files).filter(|(_, (_, t))| t.is_some()).map(|(f, _)| f.clone()).collect();
+        if let Some(e) = commit_refused(root, &will, false) {
+            return Err(e);
+        }
+    }
+    {
+        let _writing = Writing::start(root);
+        for (full, (_, text)) in fulls.iter().zip(files) {
+            match text {
+                Some(t) => write_atomic(full, t)?,
+                None if full.is_file() => std::fs::remove_file(full).map_err(|e| e.to_string())?,
+                None => {}
+            }
+        }
+    }
+    if !commits {
+        return Ok(None);
+    }
+    commit_many(root, &fulls, message, &Note { via: author, summary: message, accepted_by, ..Default::default() })
 }
 
 /// Commit these files (paths inside the space) as one commit by `via`: what `lorefile migrate`
@@ -3974,9 +4149,9 @@ pub fn plan_to_private(root: &Path, file: &str) -> Result<Vec<(String, Option<St
     if !crate::private::pushed(&rel) || matches!(rel.as_str(), "ontology.yaml" | "ontology.yml") {
         return Err(format!("{} can't move to private/: only the space's own definition files do, never its manifest or a base's file", rel));
     }
-    let text = std::fs::read_to_string(resolve_in_root(root, &rel)?).map_err(|_| format!("{} does not exist", rel))?;
+    let text = crate::store::read_at(&resolve_in_root(root, &rel)?).map_err(|_| format!("{} does not exist", rel))?;
     let to = format!("{}{}", crate::private::FOLDER, rel);
-    if resolve_in_root(root, &to)?.exists() {
+    if crate::store::is_file_at(&resolve_in_root(root, &to)?) || resolve_in_root(root, &to)?.exists() {
         return Err(format!("{} is there already: move or merge the two by hand", to));
     }
     Ok(vec![(to, Some(text)), (rel, None)])

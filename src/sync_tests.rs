@@ -1660,3 +1660,25 @@ fn a_proposal_accepted_after_a_sync_brings_no_old_commit_back() {
         assert_eq!(log(&p.b, 1)[0].parents.len(), 2, "a merge, as ever");
     }
 }
+
+/// A space kept in a store (#72) has no repository: a sync, or a look at one, is refused in words with
+/// git asked nothing about it and the store left as it is. A folder opened as a store is the folder, and
+/// syncs as it does.
+#[cfg(feature = "git-builtin")]
+#[test]
+fn a_space_kept_in_a_store_is_not_synced_and_git_is_asked_nothing() {
+    use std::sync::Arc;
+    let store: Arc<dyn crate::Store> = Arc::new(crate::MemoryStore::new().with_file("ontology.yaml", "name: shop\nformat: 5\n").with_file("types/invoice.yaml", INVOICE));
+    let space = Space::open(store.clone()).unwrap();
+    let before = store.version().unwrap();
+    for ask in [crate::SyncOptions::new(), crate::SyncOptions::new().status(), crate::SyncOptions::new().token("tok-store-1")] {
+        let err = space.sync(&ask).unwrap_err();
+        assert!(matches!(&err, crate::Error::Refused { message } if message.contains("kept in a store") && message.contains("no git history to be synced") && !message.contains("tok-store-1")), "{:?}", err);
+    }
+    assert_eq!(history::root_asks(space.dir()), 0, "git was asked nothing");
+    assert_eq!(store.version().unwrap(), before);
+    let Some(p) = pair("folder-store") else { return };
+    accepted(&p.a, describe("Invoice", "A bill."), "Sam");
+    let space = Space::open(Arc::new(crate::FolderStore::new(&p.a).unwrap())).unwrap();
+    assert!(space.sync(&crate::SyncOptions::new()).unwrap().pushed);
+}

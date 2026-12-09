@@ -907,15 +907,20 @@ pub fn parse_ref(s: &str) -> Option<(String, Option<String>, String)> {
 }
 
 /// The folder of the space a reference names, beside `root` on this server: a folder of that
-/// name, or one whose `ontology.yaml` says `name:` so.
+/// name, or one whose `ontology.yaml` says `name:` so. The space itself by either name too, which is
+/// all a space kept in a store can name.
 fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
     let parent = root.parent()?;
     let own_name = |dir: &std::path::Path| -> Option<String> {
-        let text = std::fs::read_to_string(dir.join("ontology.yaml")).ok()?;
+        let text = crate::store::read(dir, "ontology.yaml").ok()?;
         serde_yaml::from_str::<serde_yaml::Value>(&text).ok()?.get("name")?.as_str().map(|s| s.to_string())
     };
     if own_name(root).map(|n| n.eq_ignore_ascii_case(space)).unwrap_or(false) || root.file_name().map(|f| f.to_string_lossy().eq_ignore_ascii_case(space)).unwrap_or(false) {
         return Some(root.to_path_buf());
+    }
+    // a space kept in a store (#72) has no folder, so none beside it
+    if crate::store::is_bound(root) {
+        return None;
     }
     let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(parent).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("ontology.yaml").is_file()).collect();
     dirs.sort();

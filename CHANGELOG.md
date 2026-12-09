@@ -2,9 +2,7 @@
 
 ## Unreleased
 
-### Sync: two copies that both changed (#66, for 0.4.7)
-
-This block is 0.4.7's (lane X). When 0.4.6's notes below take their dated heading, it moves to a new `## Unreleased` above them.
+### Sync: two copies that both changed (#66)
 
 Pull is fast-forward only, so when the copy on a laptop and the one on a small server both changed, it stopped and said to merge the YAML with git. **Sync** lines them up: it makes each proposal a person accepted here again on top of the other copy's changes, through the save gate, with its original author, date and reason, then pushes. It asks a person only where both copies changed the same item. The file format is still 5, and no verdict changes.
 
@@ -28,6 +26,18 @@ Changed:
 - A file Lorefile replaces in a space's folder is written to a temporary file that is always created new, never through a link.
 - With the git program, a commit given an explicit author date keeps it (the built-in already did).
 - History entries carry the committer's name, so Sync's conflicts say who accepted an agent's change on the other copy.
+
+### Added: a space kept in a store other than a folder (#72)
+
+An app that embeds the library can keep a space in its own database, object store or memory and open it with `Space::open(Arc::new(my_store))`, instead of copying it to a temporary folder for every request. The answers are a folder's for the same files (checked on every shipped example and fixture, and on every pinned verdict). An accept goes through the same save gate and reaches the store as one commit, written only if the store is still at the version the change was checked on; otherwise it is refused in the page's words with nothing written. A store call that fails fails the whole call, and is never read as a missing file; a list that names a file oddly or leaves the manifest out fails the load instead of reading the space without it. A proposal is kept in one write, in a folder too (the file is the same), so a piece of one never waits. Proposals, the activity log and the locks live in the store too. Nothing changes for a folder, the command line or the page. The file format is still 5.
+
+- \[experimental\] `Store` (read a file, list the files, a version token, one commit, an optional history, a rows folder) and `StateStore` (proposals, activity lines, named locks), with `Rev`, `Commit` (made only by the save gate), `HistoryEntry` and `LockGuard`.
+- \[experimental\] `Space::open`: a space read through a store. Every file is read at one version; `is_stale` and `refresh` compare the store's version; `propose`, `learn_run` and `import_markdown` keep the proposal in the store's state; `accept` and `dismiss` take the store's `decide` lock; `Space::dir` is a name Lorefile gives the space, never a folder.
+- \[experimental\] `FolderStore`, a space folder as a store (`Space::open` on one is `Space::load` on its folder, the same code), and `MemoryStore`, a space in memory for tests (`from_folder`, `with_file`, `with_rows`).
+- \[experimental\] `Space::history`: a folder's own git history, or what its store keeps.
+- \[experimental\] `Space::copy_to`: a space copied into an empty store (an app's own, a `MemoryStore` or an empty folder) through the save gate as one change by a named person, with the proposals still waiting. A space with private definitions, or a waiting proposal that would add one, is copied only through `include_private`. If the store takes the files and then fails on a proposal, the error names each one that did not come along. STABILITY.md rule 11 lists it among the library's write paths.
+- `Error::Conflict`, what a store returns when it moved since a change was checked (or a proposal's id is taken).
+- What only a folder has is refused in a sentence for a space in a store: `uses: {space: ..}` (it uses packs only), and W106 says a row file's path inside the space when the store names no folder for rows.
 
 History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. For a person who has git nothing looks different: the same commits, authors, messages and History page. The file format is still 5.
 

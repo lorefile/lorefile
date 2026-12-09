@@ -78,6 +78,9 @@ pub struct Loaded {
     /// The folders this state was read from: the space's own first, then each sibling space it
     /// uses (`compose::base_dirs`). A change to a YAML file in any of them is a change to it.
     pub watch: Vec<PathBuf>,
+    /// For a space kept in a store (#72): the store, bound to `dir` while this state is alive, and
+    /// the version every file was read at. `fp` and `shown` are made from that version.
+    pub store: Option<(Arc<crate::store::Binding>, crate::Rev)>,
     /// The space's DuckDB, opened by the first request that asks a question of the rows (not
     /// when the space loads: a load, or the reload after a save, opens no database nobody uses).
     #[cfg(feature = "duckdb")]
@@ -100,6 +103,9 @@ pub struct Loaded {
 
 impl Loaded {
     pub fn open(dir: &Path, with_db: bool) -> Result<Loaded> {
+        if let Some(b) = crate::store::binding(dir) {
+            return Loaded::open_store(b, with_db);
+        }
         // a save in another process writes many files: read them all from before it or all from
         // after it (readiness WP 10). Wait while one is writing; read again if one wrote meanwhile.
         for attempt in 0..4 {
@@ -117,12 +123,31 @@ impl Loaded {
         unreachable!("the last attempt always returns")
     }
 
+    /// A space kept in a store (#72): every file read at one version (the version asked before and
+    /// after; read again when a save landed in between), or an error, never half of two versions.
+    fn open_store(b: Arc<crate::store::Binding>, with_db: bool) -> Result<Loaded> {
+        for _ in 0..4 {
+            let before = b.version().map_err(anyhow::Error::msg)?;
+            let (ont, report) = load_ontology(&b.root)?;
+            let after = b.version().map_err(anyhow::Error::msg)?;
+            if after != before {
+                continue;
+            }
+            let fp = rev_print(&before);
+            let mut l = Loaded::of(&b.root, ont, report, (fp, fp), vec![b.root.clone()], with_db);
+            l.store = Some((b, before));
+            return Ok(l);
+        }
+        anyhow::bail!("the store changed each of the 4 times the space was read, so it was never read whole; try again in a moment")
+    }
+
     fn of(dir: &Path, ont: Ontology, report: Report, (fp, shown): (Fingerprint, Fingerprint), watch: Vec<PathBuf>, with_db: bool) -> Loaded {
         Loaded {
             dir: dir.to_path_buf(),
             fp,
             shown,
             watch,
+            store: None,
             ont,
             report,
             #[cfg(feature = "duckdb")]
@@ -153,7 +178,9 @@ impl Loaded {
                     return None;
                 }
                 let ont = crate::private::public_view(&self.ont, set);
-                Some(Box::new(Loaded::of(&self.dir, ont, Report::default(), (self.fp, self.shown), self.watch.clone(), self.with_db)))
+                let mut l = Loaded::of(&self.dir, ont, Report::default(), (self.fp, self.shown), self.watch.clone(), self.with_db);
+                l.store = self.store.clone();
+                Some(Box::new(l))
             })
             .as_deref()
     }
@@ -166,7 +193,15 @@ impl Loaded {
     /// A person's draft laid over the space (`crate::branch`): what they see until Publish.
     /// `fp` is the space's with the draft's tip mixed in, so whatever caches by it sees each save.
     pub fn overlay(&self, ont: Ontology, report: Report, fp: Fingerprint) -> Loaded {
-        Loaded::of(&self.dir, ont, report, (fp, fp), self.watch.clone(), self.with_db)
+        let mut l = Loaded::of(&self.dir, ont, report, (fp, fp), self.watch.clone(), self.with_db);
+        l.store = self.store.clone();
+        l
+    }
+
+    /// The store's version now, for a space kept in one (#72): `None` for a folder, and an error in
+    /// words when the store can't say it.
+    pub fn store_version(&self) -> Option<std::result::Result<crate::Rev, String>> {
+        self.store.as_ref().map(|(b, _)| b.version())
     }
 
     /// The fingerprint a caller compares (#61): every file for one who may see private
@@ -192,6 +227,10 @@ impl Loaded {
     /// which is what reading the files again would give; with none, the files read again.
     fn saved(&self, saved: Option<crate::edit::Kept>) -> Result<Loaded> {
         let Some(kept) = saved else { return Loaded::open(&self.dir, self.with_db) };
+        // a store's new version is the store's to say: read it again through the store
+        if self.store.is_some() {
+            return Loaded::open(&self.dir, self.with_db);
+        }
         let (ont, report) = *kept.0;
         // a save may have changed `uses:`: the folders are worked out again
         let watch = watch_dirs(&self.dir);
@@ -370,6 +409,11 @@ pub struct Registry {
 /// system's resolution) is not seen. Cheap enough to compute per request: one `stat` per file.
 /// The type is opaque outside this module: compared, and printed as a version.
 pub type Fingerprint = (usize, u64, u128);
+
+/// A store's version as a fingerprint (#72): what the code that compares fingerprints compares.
+pub fn rev_print(rev: &crate::Rev) -> Fingerprint {
+    (1, rev.as_str().len() as u64, fnv1a_128(&[b"lorefile-store\0", rev.as_str().as_bytes()]))
+}
 
 /// The folders a space at `dir` is read from: its own, then each sibling space it uses.
 pub fn watch_dirs(dir: &Path) -> Vec<PathBuf> {

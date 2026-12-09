@@ -347,7 +347,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
     }
     let before = crate::validate::validate(&target);
     // never written: edits are off for this save, so it is checked and queued
-    let (out, queued) = crate::mcp::Server::propose_many_titled(&target, EditConfig::default(), &before, &plan, ask.reason, ask.via, Some(&summary), None);
+    let (out, queued) = crate::mcp::Server::propose_many_titled(&target, EditConfig::default(), &before, &plan, ask.reason, ask.via, Some(&summary), None, |_| {});
     if let Some(r) = out.refused {
         return Err(format!("{}: {}", to.id, r));
     }

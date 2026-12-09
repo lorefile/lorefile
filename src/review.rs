@@ -1420,7 +1420,7 @@ fn only_format(before: &str, after: &str) -> Option<u32> {
 /// (0.3.6 re-check, R3). A run's claims are planned again at Accept and may give the same files after
 /// a hand edit (a description written over again), so the files as they stand count too.
 pub fn run_fingerprint(root: &std::path::Path, files: &[(String, String)]) -> String {
-    let with_today: Vec<(String, String)> = files.iter().flat_map(|(f, t)| [(format!("{}\u{0}after", f), t.clone()), (format!("{}\u{0}today", f), std::fs::read_to_string(root.join(f)).unwrap_or_default())]).collect();
+    let with_today: Vec<(String, String)> = files.iter().flat_map(|(f, t)| [(format!("{}\u{0}after", f), t.clone()), (format!("{}\u{0}today", f), crate::store::read(root, f).unwrap_or_default())]).collect();
     fingerprint(&with_today)
 }
 
@@ -1462,7 +1462,7 @@ pub enum Prepared {
 
 pub fn prepare(ont: &Ontology, p: &Proposal) -> Prepared {
     let mut parts = p.parts();
-    let today = |f: &str| std::fs::read_to_string(ont.root.join(f)).unwrap_or_default();
+    let today = |f: &str| crate::store::read(&ont.root, f).unwrap_or_default();
     // a manifest the proposal only gave a higher `format:` (the save raised it, 0.3.5), which has
     // only been given a higher `format:` since (an earlier Accept raised it too): today's text,
     // with the higher of the two numbers, and not a change to refuse
@@ -1811,7 +1811,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     // comments a rewrite would drop
     let mut files_out = Vec::new();
     for (f, t) in &after_files {
-        let before_text = std::fs::read_to_string(ont.root.join(f)).unwrap_or_default();
+        let before_text = crate::store::read(&ont.root, f).unwrap_or_default();
         let then = p.parts().into_iter().find(|(pf, _, _)| pf == f).map(|(_, _, b)| b).unwrap_or_default();
         let base = if p.status == "pending" { before_text } else { then };
         let lost = comments_lost(&base, t);
@@ -1893,12 +1893,12 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
     }
     if let Some(s) = &p.snapshot {
         for f in &s.files {
-            let now = std::fs::read_to_string(ont.root.join(&f.file)).ok();
+            let now = crate::store::read(&ont.root, &f.file).ok();
             if now != f.after {
                 return (false, Some(format!("Can't take back: {} has changed since. Press Start history in Settings to be able to undo any change.", f.file)));
             }
         }
-        let trust_now = std::fs::read_to_string(ont.root.join(crate::trust::FILE)).ok();
+        let trust_now = crate::store::read(&ont.root, crate::trust::FILE).ok();
         if trust_now != s.trust_after {
             return (false, Some(format!("Can't take back: {} has changed since (another grade was given). Press Start history in Settings to be able to undo any change.", crate::trust::FILE)));
         }

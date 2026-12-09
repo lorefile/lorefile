@@ -90,6 +90,13 @@ pub struct Raw {
     /// The changes laid over the folder to load it (`load_with`): what `validate`'s second compile
     /// without `private/` lays over too (E041), so a proposed change is checked as it would be.
     pub applied: Overrides,
+    /// For a space kept in a store (#72): the folder its rows are read from (`Store::rows`), or
+    /// `None` when the store names none. A folder's rows are under its root, as always.
+    pub rows: Option<PathBuf>,
+    /// For a space kept in a store (#72): its manifest's name and text as the store held them when
+    /// this was loaded, whatever `applied` lays over it. What is private is worked out from this,
+    /// long after the load, and never from a read that may fail then.
+    pub own_manifest: Option<(String, String)>,
 }
 
 /// Changes laid over the folder without touching the disk: relative path →
@@ -101,14 +108,21 @@ pub fn load(root: &Path) -> Result<Raw> {
     load_with(root, &Overrides::new())
 }
 
-/// Load the folder as it would look with `overrides` applied.
+/// Load the folder as it would look with `overrides` applied. A space kept in a store (#72) is read
+/// through it: its anchor names no folder, and its files are the store's (`store::listed`).
 pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("ontology folder not found: {}", root.display()))?;
+    let bound = crate::store::binding(root);
+    let root = match &bound {
+        Some(b) => b.root.clone(),
+        None => root
+            .canonicalize()
+            .with_context(|| format!("ontology folder not found: {}", root.display()))?,
+    };
     let mut raw = Raw {
         root: root.clone(),
         applied: overrides.clone(),
+        // made whole, as a folder's root is, so a row's path reads the same through a store
+        rows: bound.as_ref().map(|b| b.store.rows().map(|r| r.canonicalize().unwrap_or(r)).unwrap_or_else(|| b.root.clone())),
         ..Default::default()
     };
     let mut seen: HashSet<String> = HashSet::new();
@@ -117,7 +131,7 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     let manifest_text = match overrides.get(manifest_rel) {
         Some(Some(t)) => Some(t.clone()),
         Some(None) => None,
-        None => std::fs::read_to_string(root.join(manifest_rel)).ok(),
+        None => crate::store::read(&root, manifest_rel).ok(),
     };
     // the space's own number, read first: an older space's files go through the migrate steps in
     // memory, and its manifest too before its params are read
@@ -151,14 +165,37 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     }
     let params = manifest.as_ref().map(crate::compose::param_values).unwrap_or_default();
 
-    for entry in WalkDir::new(&root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|e| {
+    // a store's files, in the order a folder's walk gives them (#72)
+    if let Some(b) = &bound {
+        let listed = crate::store::listed(b).map_err(anyhow::Error::msg)?;
+        let own = self::manifest_rel(&root, &Overrides::new());
+        if let Ok(text) = b.read(own) {
+            // read by its name above and through the list below: a list without it would give a space
+            // with its format and without its policy and its packs
+            if !listed.iter().any(|f| f == own) {
+                anyhow::bail!("the store gives {} when asked for it and leaves it out of its list, so the space can't be read whole: `Store::list` names every file", own);
+            }
+            raw.own_manifest = Some((own.to_string(), text));
+        }
+        for rel in listed {
+            seen.insert(rel.clone());
+            let text = match overrides.get(&rel) {
+                Some(None) => continue,
+                Some(Some(text)) => text.clone(),
+                None => b.read(&rel).with_context(|| format!("reading {}", rel))?,
+            };
+            let text = if rel == manifest_rel { text } else { crate::compose::fill(&text, &params) };
+            ingest(&mut raw, &rel, &text);
+        }
+    }
+    // a folder's files (a store's anchor is no folder: never walked)
+    let walk = bound.is_none().then(|| {
+        WalkDir::new(&root).sort_by_file_name().into_iter().filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
             !(name == "data" || name.starts_with('.') || name == "target")
         })
-    {
+    });
+    for entry in walk.into_iter().flatten() {
         let entry = entry?;
         let path = entry.path();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -191,6 +228,11 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     for (rel, text) in added {
         let text = if rel == manifest_rel { text.clone() } else { crate::compose::fill(text, &params) };
         ingest(&mut raw, rel, &text);
+    }
+    // a store's file that could not be read is not a file that isn't there (#72): the manifest above
+    // reads as none then, and the space as an old one
+    if let Some(e) = bound.as_ref().and_then(|_| crate::store::failure()) {
+        anyhow::bail!("{}", e);
     }
     // the packs and spaces this one is built on (format 4), and the variants its params rule out
     crate::compose::apply(&mut raw, &root);
@@ -250,7 +292,7 @@ fn read_format(raw: &mut Raw, value: &Yaml) {
 pub fn manifest_rel(root: &Path, overrides: &Overrides) -> &'static str {
     let there = |n: &str| match overrides.get(n) {
         Some(t) => t.is_some(),
-        None => root.join(n).is_file(),
+        None => crate::store::is_file(root, n),
     };
     if !there("ontology.yaml") && there("ontology.yml") {
         "ontology.yml"

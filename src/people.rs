@@ -844,7 +844,7 @@ pub fn rename_plan(ont: &Ontology, from: &str, to: &str) -> Result<RenamePlan, S
     let mut files = Vec::new();
     let mut lossy = Vec::new();
     for (file, want) in &by_file {
-        let text = std::fs::read_to_string(ont.root.join(file)).map_err(|e| format!("reading {}: {}", file, e))?;
+        let text = crate::store::read(&ont.root, file).map_err(|e| format!("reading {}: {}", file, e))?;
         if serde_yaml::from_str::<serde_yaml::Value>(&text).is_err() {
             return Err(format!("{} doesn't parse; fix it first, then rename", file));
         }

@@ -1,4 +1,4 @@
-//! Sync (#66, 0.4.7): two copies of a space's history that both changed are lined up by replaying
+//! Sync (#66, 0.4.8): two copies of a space's history that both changed are lined up by replaying
 //! what a person already accepted here on top of what the other copy has, and a person is asked
 //! only where both changed the same item.
 //!
