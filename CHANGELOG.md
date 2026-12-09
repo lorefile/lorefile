@@ -109,6 +109,7 @@ Added:
 Fixed:
 
 - **A waiting proposal that would add a private definition is private while it waits.** `Space::proposals` gave its whole text, and `describe` (MCP and the command line) and the hint "… is waiting in p-…" gave its names, to a caller who may not see private definitions, most of all in a space that had nothing private yet. It is now held back like a proposal that touches a private definition: `Space::accept` takes it only from a listing made through `include_private`. Earlier releases do this too.
+- **A folder of the space's own called `uses/` is like any other.** `uses/<name>/…` is how Lorefile shows a file that comes from a pack or another space, and a folder of that name is now told apart from it by the space's own list of files. So a private definition in it stops Push, Sync and a one-file export, as it does in any folder that is shared; its definitions are edited where they are, and nothing says they come from a base.
 - **Push's look at a long history no longer holds every older version of every file in memory.** Looking through 3,000 changes to a 440 KB word list took 1.4 GB (measured through the export, which looks the same way). It reads them a few at a time now and keeps those that may hold something private; what it finds is the same.
 
 ## 0.4.5 (2026-12-08)

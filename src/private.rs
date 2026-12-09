@@ -178,6 +178,8 @@ pub struct PrivateSet {
     items: IndexMap<Item, Entry>,
     /// The private words, lower-cased: a word is asked for in any case.
     words: HashSet<String>,
+    /// The space's own files in a folder it calls `uses/` (`Ontology::own_uses`).
+    own_uses: HashSet<String>,
 }
 
 impl PrivateSet {
@@ -191,6 +193,13 @@ impl PrivateSet {
     #[cfg(test)]
     pub fn with_link_keys(ont: &Ontology, link_key: &dyn Fn(&Relationship) -> bool) -> PrivateSet {
         Self::build(ont, link_key)
+    }
+
+    /// Whether Share pushes the file a definition is shown with: one of the space's own, outside
+    /// `private/`. A base's (`uses/<base>/…`) is not; one in a folder of its own called `uses/` is.
+    pub fn pushed(&self, file: &str) -> bool {
+        let f = norm(file);
+        !f.is_empty() && !f.starts_with(FOLDER) && (!f.starts_with("uses/") || self.own_uses.contains(&f))
     }
 
     /// Whether this definition is private: in the set, or a part (a field, a sub-area) of one that
@@ -262,8 +271,9 @@ impl PrivateSet {
 
     fn build(ont: &Ontology, link_key: &dyn Fn(&Relationship) -> bool) -> PrivateSet {
         let bases = bases_of(ont);
-        let mark = |file: &str, key: bool| marked(&bases, file, key);
-        let mut s = PrivateSet::default();
+        // a file of the space's own is no base's, whatever its folder is called
+        let mark = |file: &str, key: bool| marked(if ont.own_uses.contains(file) { &[] } else { &bases }, file, key);
+        let mut s = PrivateSet { own_uses: ont.own_uses.clone(), ..Default::default() };
 
         // 1. what is marked: the key, the folder, a private base
         let manifest_file = match &ont.own_manifest {
@@ -528,13 +538,6 @@ fn norm(file: &str) -> String {
 /// The file is in this space's `private/` folder: it stays on this computer.
 pub fn under_private(file: &str) -> bool {
     norm(file).starts_with(FOLDER)
-}
-
-/// Share pushes the file: one of this space's own (a base's `uses/<base>/…` is not), outside
-/// `private/`.
-pub fn pushed(file: &str) -> bool {
-    let f = norm(file);
-    !f.is_empty() && !f.starts_with(FOLDER) && !f.starts_with("uses/")
 }
 
 /// Whether `name` (as written, any case or a word) is the entity `entity`.
@@ -2338,14 +2341,14 @@ pub fn of_listed(kind: crate::ontology::Listed) -> Option<Kind> {
 /// (#34): those files are not said to stay, and are listed on their own.
 pub fn share_json(ont: &Ontology, set: &PrivateSet, carried: &crate::edit::Carried) -> serde_json::Value {
     use serde_json::json;
-    let pushed_files = ont.files.iter().filter(|f| pushed(f)).count();
+    let pushed_files = ont.files.iter().filter(|f| set.pushed(f)).count();
     // a file under private/ that git tracks or doesn't ignore travels with a push (#34)
     let in_git = |f: &String| {
         let f = norm(f);
         carried.tracked.contains(&f) || carried.untracked.contains(&f)
     };
     let stay: Vec<&String> = ont.files.iter().filter(|f| under_private(f) && !in_git(f)).collect();
-    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
+    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && set.pushed(&e.file)).collect();
     let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
     let travel: Vec<serde_json::Value> = keyed.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).map(|(i, e)| json!({ "words": i.words(), "kind": i.kind.word(), "name": i.name, "file": e.file })).collect();
     json!({ "pushed_files": pushed_files, "stay": stay, "travel": travel, "carried": { "tracked": carried.tracked, "untracked": carried.untracked } })
@@ -2677,7 +2680,7 @@ pub fn pushed_private(set: &PrivateSet, has_remote: bool) -> Vec<Diag> {
     if !has_remote {
         return Vec::new();
     }
-    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
+    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && set.pushed(&e.file)).collect();
     let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
     keyed
         .iter()
@@ -2697,7 +2700,7 @@ pub fn pushed_private(set: &PrivateSet, has_remote: bool) -> Vec<Diag> {
 /// that says `private: true` in a file Share pushes, a part (a field, a decision, a sub-area) whose
 /// definition is listed too left out. Push asks it of the files it sends (#60, `edit::private_in_push`).
 pub fn keyed_pushed(set: &PrivateSet) -> Vec<(&Item, &Entry)> {
-    keyed_in(set, pushed)
+    keyed_in(set, |f| set.pushed(f))
 }
 
 /// The definitions that say `private: true` in a file `of` picks, as `keyed_pushed` lists them.
@@ -3002,7 +3005,7 @@ mod tests {
         assert!(s.visible(Kind::Word, "School Run", true), "shown to a caller who may see private definitions");
         assert!(!s.visible(Kind::Field, "Note.note_id", false));
         assert!(s.visible(Kind::Entity, "Preference", false), "what the private word means stays shared");
-        assert!(under_private("private/types/note.yaml") && !pushed("private/types/note.yaml") && pushed("types/preference.yaml") && !pushed("uses/pack-personal/types/x.yaml"));
+        assert!(under_private("private/types/note.yaml") && !s.pushed("private/types/note.yaml") && s.pushed("types/preference.yaml") && !s.pushed("uses/pack-personal/types/x.yaml"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

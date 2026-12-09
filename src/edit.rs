@@ -3746,7 +3746,7 @@ fn unreadable_line(f: &CarriedFile) -> String {
 /// manifest is a space, at any depth (a folder of spaces, a project that keeps spaces deep inside
 /// it), and each is looked at as the push would send it:
 ///
-/// - each definition that says `private: true` in a file Share pushes (`private::pushed`), in
+/// - each definition that says `private: true` in a file Share pushes (`PrivateSet::pushed`), in
 ///   HEAD's tree compiled through the loader: W161's first list (`private::keyed_pushed`), on what
 ///   the push sends rather than on the folder;
 /// - each such definition in an older version of a pushed file that a commit the push sends
@@ -4088,7 +4088,7 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
             if !tracked[i].iter().any(|(p, o)| *p == inner && *o == oid) {
                 earlier_files[i].entry(inner).or_default().push(oid);
             }
-        } else if loader_reads(&inner) && crate::private::pushed(&inner) && yaml[i].get(&inner) != Some(&oid) && listed.insert((i, inner.clone(), oid.clone())) {
+        } else if loader_reads(&inner) && yaml[i].get(&inner) != Some(&oid) && listed.insert((i, inner.clone(), oid.clone())) {
             older.push((i, inner, oid));
         }
     }
@@ -4142,7 +4142,7 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
         // in it (the 0.4.4 review's item 3): it is listed, by name
         let failed = |ont: &Ontology, key: &str| ont.failed_files.iter().any(|(f, _)| f.replace('\\', "/") == key);
         for (p, oid) in &yaml[i] {
-            if crate::private::pushed(p) && failed(&head, p) && says_private(&text_of(oid)?) && !left(&full(space, p), oid) {
+            if failed(&head, p) && says_private(&text_of(oid)?) && !left(&full(space, p), oid) {
                 out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: p.clone(), earlier: false, changed: older_there(&full(space, p), oid), ignored: false });
             }
         }
@@ -4230,7 +4230,9 @@ pub fn plan_to_private(root: &Path, file: &str) -> Result<Vec<(String, Option<St
     if crate::private::under_private(&rel) {
         return Err(format!("{} is in private/ already", rel));
     }
-    if !crate::private::pushed(&rel) || matches!(rel.as_str(), "ontology.yaml" | "ontology.yml") {
+    // `uses/<base>/…` is the name a base's file is shown by; a folder of the space's own may be called that
+    let base = rel.starts_with("uses/") && !crate::store::is_file_at(&resolve_in_root(root, &rel)?);
+    if rel.is_empty() || base || matches!(rel.as_str(), "ontology.yaml" | "ontology.yml") {
         return Err(format!("{} can't move to private/: only the space's own definition files do, never its manifest or a base's file", rel));
     }
     let text = crate::store::read_at(&resolve_in_root(root, &rel)?).map_err(|_| format!("{} does not exist", rel))?;

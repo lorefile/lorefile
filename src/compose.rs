@@ -738,9 +738,10 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>, o
 }
 
 /// A file under a `private/` folder: this space's (`private/…`) or a base's (`uses/<base>/private/…`).
-fn in_private_folder(file: &str) -> bool {
+/// `own_uses`: the space's own files in a folder it calls `uses/`, which are no base's.
+fn in_private_folder(file: &str, own_uses: &std::collections::HashSet<String>) -> bool {
     let f = file.replace('\\', "/");
-    match f.strip_prefix("uses/") {
+    match f.strip_prefix("uses/").filter(|_| !own_uses.contains(&f)) {
         Some(rest) => rest.split_once('/').map(|(_, inside)| inside.starts_with("private/")).unwrap_or(false),
         None => f.starts_with("private/"),
     }
@@ -832,11 +833,13 @@ fn extend_onto(base: &mut crate::schema::TypeDef, ext: &crate::schema::TypeDef, 
 
 /// `used` laid under `raw`: what `raw` writes under the same name wins (an override, said).
 fn merge(raw: &mut Raw, mut used: Raw, used_manifest: Option<Manifest>, label: &str, own: Option<&str>) {
-    // which of `raw`'s files are its own: not under `uses/`, or, for a base, under its own label
+    // which of `raw`'s files are its own: not under `uses/`, or in a folder of its own called that, or,
+    // for a base, under its own label
     let own_prefix = own.map(|l| format!("uses/{}/", l.replace(' ', "-")));
+    let own_uses = if own.is_none() { crate::ontology::own_uses(&raw.files) } else { Default::default() };
     let is_own = |file: &str| match &own_prefix {
         Some(p) => file.starts_with(p.as_str()),
-        None => !file.starts_with("uses/"),
+        None => !file.starts_with("uses/") || own_uses.contains(file),
     };
     macro_rules! take {
         ($field:ident, $kind:expr, $name:expr) => {
@@ -932,7 +935,7 @@ fn merge(raw: &mut Raw, mut used: Raw, used_manifest: Option<Manifest>, label: &
             // what an extension adds is shown with the entity: a file under `private/` (which never
             // leaves this computer) can't hold it for an entity that is shown, so it is refused and
             // nothing of it is laid on (the 0.4.4 security review, 1)
-            if in_private_folder(&ext.file) && !(merged.private || in_private_folder(&merged.file)) {
+            if in_private_folder(&ext.file, &own_uses) && !(merged.private || in_private_folder(&merged.file, &own_uses)) {
                 raw.coded.push(("E044", ext.file.clone(), format!("{} in {} extends {}'s {}, which is shown: the fields and rows an extension adds are shown with the entity, so a file under `private/` can't hold them. Keep the extension in a shared file (a field there can say `private: true`), or copy the entity into `private/`", ext.name, ext.file, label, ext.name)));
                 continue;
             }

@@ -251,7 +251,7 @@ fn private_checks(ont: &Ontology, r: &mut Report) {
     }
     let set = crate::private::PrivateSet::of(ont);
     let has_folder = crate::store::is_dir(&ont.root, crate::private::FOLDER.trim_end_matches('/'));
-    let keyed = set.iter().any(|(_, e)| e.why == crate::private::Why::Key && crate::private::pushed(&e.file));
+    let keyed = set.iter().any(|(_, e)| e.why == crate::private::Why::Key && set.pushed(&e.file));
     // asked once, for both W161s
     let remote = (has_folder || keyed) && crate::edit::has_remote(&ont.root);
     if has_folder && remote {

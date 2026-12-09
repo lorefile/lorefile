@@ -212,7 +212,11 @@ pub struct Ontology {
     pub field_sets: IndexMap<String, FieldSet>,
     /// Files that hold both metrics and functions (format 3).
     pub logic_files: Vec<String>,
+    /// The space's own files, as they lie in its folder: never a base's.
     pub files: Vec<String>,
+    /// Those of them in a folder of the space's own called `uses/`, the name a base's files are shown
+    /// by (`uses/pack-personal/…`). `layer_of` tells the two apart by it.
+    pub own_uses: std::collections::HashSet<String>,
     /// Problems the loader hit (bad YAML etc). Surfaced by the validator.
     pub load_problems: Vec<String>,
     /// Duplicates the loader saw; the validator turns these into errors.
@@ -340,6 +344,11 @@ pub fn is_rule_language(word: &str) -> bool {
 pub fn a_an(name: &str) -> String {
     let vowel = name.chars().next().map(|c| "AEIOUaeiou".contains(c)).unwrap_or(false);
     format!("{} {}", if vowel { "an" } else { "a" }, name)
+}
+
+/// Of a space's own files, those whose path reads like a base's (`uses/…`).
+pub fn own_uses(files: &[String]) -> std::collections::HashSet<String> {
+    files.iter().filter(|f| f.starts_with("uses/")).cloned().collect()
 }
 
 /// `PurchaseOrder` → `purchase_order`. Used for CEL variable names.
@@ -574,6 +583,7 @@ impl Ontology {
 
     pub fn from_raw(raw: Raw) -> Ontology {
         let mut ont = Ontology {
+            own_uses: own_uses(&raw.files),
             root: raw.root,
             manifest: raw.manifest.unwrap_or_else(|| Manifest {
                 name: "ontology".into(),
@@ -773,6 +783,7 @@ impl Ontology {
             field_sets: self.field_sets.clone(),
             logic_files: self.logic_files.clone(),
             files: self.files.clone(),
+            own_uses: self.own_uses.clone(),
             load_problems: self.load_problems.clone(),
             duplicates: self.duplicates.clone(),
             iris: Iris::default(),
@@ -1660,8 +1671,12 @@ impl Ontology {
     // ---------- layers (`uses:`, #75) ----------
 
     /// The base a definition comes from, by the file `compose` gave it (`uses/pack-personal/…`):
-    /// `pack personal`, `space acme-sales`. `None` for this space's own files.
+    /// `pack personal`, `space acme-sales`. `None` for this space's own files, those in a folder of its
+    /// own called `uses/` too.
     pub fn layer_of(&self, file: &str) -> Option<String> {
+        if self.own_uses.contains(file) {
+            return None;
+        }
         layer_of(&self.used, file)
     }
 
@@ -2374,7 +2389,7 @@ impl Ontology {
     /// extension adds, and `extension` and `extension_words` with the file and what it adds.
     fn with_layer(&self, j: &mut Json) {
         let Some(file) = j.get("file").and_then(|f| f.as_str()).map(str::to_string) else { return };
-        if self.used.is_empty() && !file.starts_with("uses/") {
+        if self.used.is_empty() && self.layer_of(&file).is_none() {
             return;
         }
         let kind = match j["kind"].as_str() {
@@ -2427,7 +2442,7 @@ impl Ontology {
     /// for this space's own. `None` in a space built on nothing. `kind` as overrides name it:
     /// entity, link, guardrail, action, source, word, metric, function, field set.
     pub fn layer_json(&self, kind: &str, name: &str, file: &str) -> Option<Json> {
-        if self.used.is_empty() && !file.starts_with("uses/") {
+        if self.used.is_empty() && self.layer_of(file).is_none() {
             return None;
         }
         let layer = self.layer_of(file);
@@ -2562,7 +2577,7 @@ impl Ontology {
             if let Some(o) = self.overrides.iter().find(|o| o.kind == "metric" && o.name == m.name) {
                 j["overrides"] = json!(o.from);
             }
-            if m.file.starts_with("uses/") {
+            if m.file.starts_with("uses/") && self.layer_of(&m.file).is_some() {
                 j["from_base"] = json!(m.file.split('/').nth(1).unwrap_or("").replace('-', " "));
             }
             if self.graded.has_file {
