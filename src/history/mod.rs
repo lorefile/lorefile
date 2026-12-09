@@ -64,6 +64,8 @@ pub(crate) struct Entry {
     pub short: String,
     pub author: String,
     pub email: String,
+    /// The committer's name: the person who accepted an agent's change (#66's sync says so).
+    pub committer: String,
     pub at: String,
     pub ago: String,
     pub committed_ago: String,

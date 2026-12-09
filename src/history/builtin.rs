@@ -560,6 +560,7 @@ impl History for Builtin {
                 short: short_of(&r, c.id())?,
                 author: String::from_utf8_lossy(a.name_bytes()).to_string(),
                 email: String::from_utf8_lossy(a.email_bytes()).to_string(),
+                committer: String::from_utf8_lossy(c.committer().name_bytes()).to_string(),
                 at: iso(a.when()),
                 ago: ago(a.when().seconds(), now),
                 committed_ago: ago(c.committer().when().seconds(), now),
@@ -1020,9 +1021,9 @@ impl History for Builtin {
         if !self.is_ancestor(repo, &h, &t)? {
             // the one step only a git program does: say so to a person who has none
             return Err(if super::shell::git_present() == Some(true) {
-                "This space and the shared copy have both changed, so they cannot be lined up by themselves. Merge them in a terminal (git pull), then come back."
+                "This space and the shared copy have both changed, so Pull cannot line them up by itself. Press Sync (or run lorefile sync): it makes your accepted changes again on top of the shared copy's and asks you only where both changed the same thing. Or merge them in a terminal (git pull), then come back."
             } else {
-                "This space and the shared copy have both changed, so they cannot be lined up by themselves. Lining them up needs a git program, which this computer doesn't have (or a tool such as GitHub Desktop): merge them there, then come back."
+                "This space and the shared copy have both changed, so Pull cannot line them up by itself. Press Sync (or run lorefile sync): it makes your accepted changes again on top of the shared copy's and asks you only where both changed the same thing. Or line them up with git, which needs a git program, which this computer doesn't have (or a tool such as GitHub Desktop): merge them there, then come back."
             }
             .into());
         }

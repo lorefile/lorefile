@@ -934,7 +934,7 @@ pub(crate) fn in_words(err: &str, host: &str) -> String {
     } else if has(&["non-fast-forward", "fetch first", "[rejected]"]) {
         "The shared copy has changes this space does not have yet. Pull first, then push.".to_string()
     } else if has(&["not possible to fast-forward", "diverging", "unrelated histories"]) {
-        "This space and the shared copy have both changed, so they cannot be lined up by themselves. Merge them in a terminal (git pull), then come back.".to_string()
+        "This space and the shared copy have both changed, so Pull cannot line them up by itself. Press Sync (or run lorefile sync): it makes your accepted changes again on top of the shared copy's and asks you only where both changed the same thing. Or merge them in a terminal (git pull), then come back.".to_string()
     } else if has(&["transport 'ext' not allowed"]) {
         "This space's own git settings give an address that is a command (ext::), and Lorefile doesn't run a command a folder's settings name. Check the address under Share.".to_string()
     } else if has(&["would be overwritten", "local changes"]) {
@@ -978,17 +978,17 @@ fn read_ok(repo: &Path, args: &[&str], how: How) -> Option<bool> {
 }
 
 /// The one log format every log reads: id, short id, author, email, `%aI`, `%ar`, `%cr`, `%ct`,
-/// parents, subject and body, each record started by RS and its head ended by GS; `--name-only`
-/// files follow the GS.
-const LOG_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%ar%x1f%cr%x1f%ct%x1f%P%x1f%s%x1f%b%x1d";
+/// the committer's name, parents, subject and body, each record started by RS and its head ended
+/// by GS; `--name-only` files follow the GS.
+const LOG_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%ar%x1f%cr%x1f%ct%x1f%cn%x1f%P%x1f%s%x1f%b%x1d";
 
 /// `git log` with `LOG_FORMAT` read back.
 fn parse_log(raw: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     for rec in raw.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
         let (head, rest) = rec.split_once('\u{1d}').unwrap_or((rec, ""));
-        let f: Vec<&str> = head.splitn(11, '\u{1f}').collect();
-        if f.len() < 10 {
+        let f: Vec<&str> = head.splitn(12, '\u{1f}').collect();
+        if f.len() < 11 {
             continue;
         }
         out.push(Entry {
@@ -1000,9 +1000,10 @@ fn parse_log(raw: &str) -> Vec<Entry> {
             ago: f[5].to_string(),
             committed_ago: f[6].to_string(),
             time: f[7].trim().parse().unwrap_or(0),
-            parents: f[8].split_whitespace().map(String::from).collect(),
-            subject: f[9].to_string(),
-            body: f.get(10).map(|b| b.to_string()).unwrap_or_default(),
+            committer: f[8].to_string(),
+            parents: f[9].split_whitespace().map(String::from).collect(),
+            subject: f[10].to_string(),
+            body: f.get(11).map(|b| b.to_string()).unwrap_or_default(),
             files: rest.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
         });
     }
@@ -1068,6 +1069,10 @@ impl History for Shell {
         com.extend(["commit".to_string(), "-q".to_string()]);
         if let Some(a) = &ask.author {
             com.push(format!("--author={}", author_arg(a)));
+            // an explicit author date (a change sync replays keeps its own, #66), as `commit-tree` takes it
+            if let Some((secs, off)) = a.when {
+                com.push(format!("--date=@{} {}{:02}{:02}", secs, if off < 0 { '-' } else { '+' }, off.abs() / 60, off.abs() % 60));
+            }
         }
         com.extend(["-m".to_string(), ask.message.to_string(), "--".to_string()]);
         com.extend(ask.paths.iter().cloned());
