@@ -17,11 +17,13 @@
 use crate::loader::Overrides;
 use crate::private::{Kind, PrivateSet, Scrub};
 use crate::store::past::{self, clean, fit, Change};
+use crate::decisions::OWNED_EXTRA;
 use crate::{edit, proposals, review, trust};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
+use serde_yaml::Value as Yaml;
 use std::collections::{BTreeSet, HashSet};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The version of the file's own layout.
@@ -47,7 +49,8 @@ pub struct Limits {
 
 pub const LIMITS: Limits = Limits { file: 256 * MB, entries: 20_000, yaml: 16 * MB, proposals: 500, proposal: 5 * MB as usize, changes: past::MOST, change: past::LONG };
 
-/// The first entry: what this is. Its counts are for a person who looks; the reader counts.
+/// The first entry: what this is. The reader counts for itself, and a file that holds less than its
+/// counts say was cut short.
 #[derive(Debug, Serialize, Deserialize)]
 struct About {
     lorefile_file: u64,
@@ -120,6 +123,8 @@ pub struct Loaded {
     pub changes: usize,
     /// `on`, or why the new space has no history.
     pub history: String,
+    /// The repository around the folder, when the load became its next commit.
+    pub committed_in: Option<PathBuf>,
     pub notes: Vec<String>,
 }
 
@@ -134,21 +139,23 @@ pub fn count(n: usize, one: &str) -> String {
 /// Write the space at `dir` into the new file `to`, outside the space's folder. Nothing is written
 /// over or through a link, and nothing is written when the export is refused.
 pub fn export(dir: &Path, to: &Path, include_private: bool) -> Result<Written, String> {
-    // as the notes' export: what lies in the folder is committed with it, and Share pushes that
+    // as the notes' export: what lies in a space's folder, this one's or another's, is committed with
+    // it, and Share pushes that
     let here = edit::canon(dir);
-    if crate::markdown::resolved(to).starts_with(&here) {
-        return Err(format!("write the file outside the space's folder ({}), which Share pushes", here.display()));
+    if let Some(space) = crate::markdown::resolved(to).ancestors().skip(1).find(|d| *d == here || crate::spaces::has_manifest(d)) {
+        return Err(format!("write the file outside the space's folder ({}), which Share pushes", space.display()));
     }
+    let taken = || format!("{} exists already; pick another name", to.display());
     if std::fs::symlink_metadata(to).is_ok() {
-        return Err(format!("{} exists already; pick another name", to.display()));
+        return Err(taken());
     }
     let (bytes, written) = pack(dir, include_private, &LIMITS)?;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| format!("could not make {}: {}", to.display(), e))?;
-    if let Err(e) = f.write_all(&bytes).and_then(|_| f.sync_all()) {
-        drop(f);
-        let _ = std::fs::remove_file(to);
-        return Err(format!("could not write {}: {}", to.display(), e));
-    }
+    // with private definitions in it, for this user's eyes alone
+    let perms = if include_private { edit::Perms::OwnerOnly } else { edit::Perms::OnDisk };
+    edit::write_new(to, &bytes, perms).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => taken(),
+        _ => format!("could not write {}: {}", to.display(), e),
+    })?;
     Ok(written)
 }
 
@@ -163,6 +170,10 @@ fn pack(dir: &Path, include_private: bool, limits: &Limits) -> Result<(Vec<u8>, 
     }
     let mut out = Written::default();
     let files = space_files(&now, include_private, &mut out.notes)?;
+    if let Some(why) = unfit(&files, limits) {
+        return Err(why);
+    }
+    unpublished(&now.dir, &mut out.notes);
     let carried = waiting(&now, include_private, limits, &mut out.notes);
     let changes = past_changes(&now, include_private, limits, &mut out.notes);
     for u in now.ont.manifest.uses.iter().filter_map(|u| u.space.as_deref()) {
@@ -194,7 +205,7 @@ fn pack(dir: &Path, include_private: bool, limits: &Limits) -> Result<(Vec<u8>, 
         return Err(format!("this space is {} MB as one file, and a file holds at most {} MB", bytes.len() as u64 / MB, limits.file / MB));
     }
     // never a file that can't be loaded again
-    unpack(&bytes[..], limits).map_err(|e| format!("this space can't go into one file: {}", e))?;
+    unpack(&bytes[..], limits).map_err(|e| format!("this space can't go into one file: {}. Change that in the space, then export again", e.trim_end_matches('.')))?;
     Ok((bytes, out))
 }
 
@@ -211,14 +222,63 @@ fn first_errors(report: &crate::validate::Report) -> String {
     report.errors().iter().take(3).map(|d| format!("{} {}", d.code, d.message)).collect::<Vec<_>>().join("; ")
 }
 
+/// Why a file of the space could not be loaded again somewhere else, with what to do about it.
+fn unfit(files: &[(String, String)], limits: &Limits) -> Option<String> {
+    let mut folded: std::collections::HashMap<String, &str> = Default::default();
+    for (rel, text) in files {
+        if let Some(why) = unportable(rel) {
+            return Some(format!("{} is {}: rename the file, then export again", shown(rel), why));
+        }
+        if let Some(other) = folded.insert(rel.to_lowercase(), rel) {
+            return Some(format!("{} and {} differ only in upper and lower case, and some computers hold one file for both: rename one, then export again", shown(other), shown(rel)));
+        }
+        if text.len() as u64 > limits.yaml {
+            return Some(format!("{} is larger than {} MB, the most one YAML file may be here: split it, then export again", shown(rel), limits.yaml / MB));
+        }
+    }
+    // the three entries beside them
+    (files.len() + 3 > limits.entries).then(|| format!("this space has {}, and one file holds at most {}: put several definitions in one YAML file, then export again", count(files.len(), "YAML file"), limits.entries - 3))
+}
+
+/// A person's draft is on a branch of its own, not in the space's files: said by name, since it can be
+/// work nobody has anywhere else.
+fn unpublished(dir: &Path, notes: &mut Vec<String>) {
+    use crate::branch::{draft, who_words, Kind, Repo};
+    let here = edit::canon(dir);
+    let found = Repo::of(&here, here.parent().unwrap_or(&here)).and_then(|repo| {
+        let mut said: Vec<String> = Vec::new();
+        if let Some(repo) = repo {
+            for b in repo.list()?.into_iter().filter(|b| b.kind == Kind::Draft) {
+                if let Some(d) = draft(&repo, &b.id)?.filter(|d| !d.files.is_empty()) {
+                    said.push(format!("{}'s draft ({})", who_words(&d.author), count(d.changes, "change")));
+                }
+            }
+        }
+        Ok(said)
+    });
+    match found {
+        Ok(said) if said.is_empty() => {}
+        Ok(said) => notes.push(format!("Left out, not published: {}. If that belongs in the file, publish it first, then export again.", said.join(", "))),
+        Err(_) => notes.push("Whether someone has a draft could not be read: one that is not published is not in the file.".into()),
+    }
+}
+
 /// The YAML files the loader reads, as written; without `include_private`, as anyone may read them.
 fn space_files(now: &crate::spaces::Loaded, include_private: bool, notes: &mut Vec<String>) -> Result<Vec<(String, String)>, String> {
     let mut files: Vec<(String, String)> = Vec::new();
+    let mut blank: Vec<String> = Vec::new();
     for rel in crate::store::folder::list(&now.dir).map_err(|e| e.to_string())? {
         let text = crate::store::read(&now.dir, &rel).map_err(|e| format!("reading {}: {}", rel, e))?;
-        if !text.trim().is_empty() {
+        if text.trim().is_empty() {
+            blank.push(rel);
+        } else {
             files.push((rel, text));
         }
+    }
+    // a save takes no empty file; its name is not said where it may be private
+    blank.retain(|f| include_private || !crate::private::under_private(f));
+    if !blank.is_empty() {
+        notes.push(format!("Left out: {} with nothing in {}.", count(blank.len(), "YAML file"), if blank.len() == 1 { "it" } else { "them" }));
     }
     let set = now.private_set();
     if include_private || set.is_empty() && !files.iter().any(|(f, _)| crate::private::under_private(f)) {
@@ -244,7 +304,7 @@ fn space_files(now: &crate::spaces::Loaded, include_private: bool, notes: &mut V
     let names = defined_names(set);
     let mut masked = 0;
     for (rel, text) in files.iter_mut() {
-        let stuck = |why: &str| format!("{} names a private definition {}: change it there, or add --include-private", rel, why);
+        let stuck = |why: &str| format!("{} {}, or add --include-private", rel, why);
         if *rel == trust::FILE {
             // a grade left behind by a definition that moved to private/
             let book = trust::parse(text)?;
@@ -254,7 +314,7 @@ fn space_files(now: &crate::spaces::Loaded, include_private: bool, notes: &mut V
             }
         }
         if scrub.generated(rel) != *rel {
-            return Err(stuck("in its own path"));
+            return Err(stuck("names a private definition in its own path: rename the file"));
         }
         match mask(scrub, &names, text) {
             Ok(None) => {}
@@ -299,13 +359,13 @@ fn value(text: &str) -> Option<Json> {
 /// `(private)` there would be another rule. An error, in words, when the text can't be brought to
 /// exactly that: a name that shares its line with one that must stay, or runs over two lines.
 fn mask(scrub: &Scrub, names: &HashSet<String>, text: &str) -> Result<Option<String>, String> {
-    let was = value(text).ok_or("and could not be read")?;
+    let was = value(text).ok_or("could not be checked for private names, because its YAML does not read as plain values: write its keys and values as plain text")?;
     if let Some(n) = refers(&was, names, false) {
-        return Err(format!("where it can't be masked ({})", n));
+        return Err(format!("says {} where it can't be masked, and a private definition has that name: rename one of the two", n));
     }
     if scrub.generated(text) == text && !comments(text).iter().any(|c| scrub.generated(c) != *c) {
         // a name over two lines of prose is one name once the lines are read
-        return if scrub.export_json(was.clone()) == was { Ok(None) } else { Err("over two lines".into()) };
+        return if scrub.export_json(was.clone()) == was { Ok(None) } else { Err("names a private definition over two lines: put the name on one line".into()) };
     }
     let want = scrub.export_json(was.clone());
     let mut out: Vec<String> = text.split('\n').map(str::to_string).collect();
@@ -326,7 +386,7 @@ fn mask(scrub: &Scrub, names: &HashSet<String>, text: &str) -> Result<Option<Str
             }
             tries += 1;
             if tries > 5000 {
-                return Err("in too many places to mask".into());
+                return Err("names private definitions in too many places to mask: take some out".into());
             }
             out[i] = way;
             if value(&out.join("\n")).is_some_and(|v| prose_only(&was, &v, false)) {
@@ -337,10 +397,10 @@ fn mask(scrub: &Scrub, names: &HashSet<String>, text: &str) -> Result<Option<Str
     }
     let text = out.join("\n");
     if value(&text).as_ref() != Some(&want) {
-        return Err("beside text that must stay as it is, or over two lines".into());
+        return Err("names a private definition beside text that must stay as it is, or over two lines: put the name on a line of its own".into());
     }
     if comments(&text).iter().any(|c| scrub.generated(c) != *c) {
-        return Err("in a comment that can't be masked".into());
+        return Err("names a private definition in a comment that can't be masked: take the name out".into());
     }
     Ok(Some(text))
 }
@@ -402,7 +462,7 @@ fn names_private(scrubs: &[&Scrub], j: &Json) -> bool {
 
 /// The proposals still waiting, oldest first, each as it would be made today.
 fn waiting(now: &crate::spaces::Loaded, include_private: bool, limits: &Limits, notes: &mut Vec<String>) -> Vec<Carried> {
-    let (mut private, mut stale, mut large) = (0, 0, 0);
+    let (mut private, mut stale, mut large, mut people) = (0, 0, 0, 0);
     let mut out = Vec::new();
     for p in proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending") {
         let Some((c, files)) = carried(now, &p) else {
@@ -411,6 +471,10 @@ fn waiting(now: &crate::spaces::Loaded, include_private: bool, limits: &Limits, 
         };
         if !include_private && touches_private(now, &c, &files) {
             private += 1;
+            continue;
+        }
+        if c.ops.is_empty() && c.files.is_empty() && c.check.is_none() {
+            people += 1;
             continue;
         }
         if out.len() >= limits.proposals || serde_json::to_string(&c).map_or(true, |s| s.len() > limits.proposal) {
@@ -424,6 +488,9 @@ fn waiting(now: &crate::spaces::Loaded, include_private: bool, limits: &Limits, 
     }
     if stale > 0 {
         notes.push(format!("Left out: {} that no longer {} the space as it is.", count(stale, "proposal"), if stale == 1 { "fits" } else { "fit" }));
+    }
+    if people > 0 {
+        notes.push(format!("Left out: {} that only {} people.yaml or trust.yaml: a file carries no proposal for those.", count(people, "proposal"), if people == 1 { "changes" } else { "change" }));
     }
     if large > 0 {
         notes.push(format!("Left out: {} past what one file holds ({} proposals of {} MB each).", count(large, "proposal"), limits.proposals, limits.proposal as u64 / MB));
@@ -463,7 +530,7 @@ fn unowned(op: &Json) -> Json {
     let mut op = op.clone();
     let clean = |d: &mut Json| {
         if let Some(x) = d.get_mut("extra").and_then(|x| x.as_object_mut()) {
-            x.retain(|k, _| !crate::decisions::OWNED_EXTRA.contains(&k.trim()));
+            x.retain(|k, _| !OWNED_EXTRA.contains(&k.trim()));
             if x.is_empty() {
                 d.as_object_mut().map(|o| o.remove("extra"));
             }
@@ -492,7 +559,8 @@ fn touches_private(now: &crate::spaces::Loaded, c: &Carried, files: &[(String, S
 
 /// The past changes, newest first: the folder's own history, then what an earlier load brought.
 fn past_changes(now: &crate::spaces::Loaded, include_private: bool, limits: &Limits, notes: &mut Vec<String>) -> Vec<Change> {
-    let mut out = match own_changes(&now.dir, limits.changes) {
+    // one more than the file holds, to know whether there are more
+    let mut out = match own_changes(&now.dir, limits.changes + 1) {
         Ok(list) => list,
         Err(why) => {
             notes.push(format!("The past changes are not in the file: {}.", why));
@@ -507,10 +575,8 @@ fn past_changes(now: &crate::spaces::Loaded, include_private: bool, limits: &Lim
         // a definition that was private once may be gone from the files and still named in a sentence
         match edit::once_private(&now.dir) {
             Ok(once) => {
-                let hide = |t: &str| once.iter().fold(now.scrub().generated(t), |t, n| without(&t, n));
                 for c in out.iter_mut().chain(kept.iter_mut()) {
-                    c.text = hide(&c.text);
-                    c.files = c.files.iter().filter(|f| !crate::private::under_private(f)).map(|f| hide(f)).collect();
+                    past::hide(&mut c.text, &mut c.files, now.scrub(), &once);
                 }
                 if crate::store::is_dir(&now.dir, crate::private::FOLDER.trim_end_matches('/')) {
                     notes.push("A past change may still name something deleted from private/ since: nothing here remembers that name, so it can't be masked.".into());
@@ -519,19 +585,21 @@ fn past_changes(now: &crate::spaces::Loaded, include_private: bool, limits: &Lim
             Err(why) => {
                 out.clear();
                 kept.clear();
-                notes.push(format!("The past changes are not in the file: their older versions could not be checked for private definitions ({}).", why.trim_end_matches('.')));
+                notes.push(format!("The past changes are not in the file: their older versions could not be checked for private definitions ({}). --include-private writes the list without that check, with everything private.", why.trim_end_matches('.')));
             }
         }
     }
     out.extend(kept);
     if out.len() > limits.changes {
-        notes.push(format!("The newest {} past changes are in the file, of {}.", limits.changes, out.len()));
+        notes.push(format!("Only the newest {} past changes are in the file; the older ones are not.", crate::ontology::grouped(limits.changes)));
         out.truncate(limits.changes);
     }
     out.into_iter().map(|c| fit(c, limits.change)).collect()
 }
 
-/// The folder's own line of changes, when the repository is the space's or its folder of spaces'.
+/// The folder's own line of changes, when the repository is the space's or its folder of spaces': those
+/// that touched a YAML file the loader reads, with those files. The folder may hold other work too (notes,
+/// scripts), which was never part of the space.
 fn own_changes(dir: &Path, limit: usize) -> Result<Vec<Change>, String> {
     let here = edit::canon(dir);
     let Some(repo) = edit::git_root(dir).map_err(|_| "git did not answer".to_string())? else { return Ok(Vec::new()) };
@@ -539,32 +607,34 @@ fn own_changes(dir: &Path, limit: usize) -> Result<Vec<Change>, String> {
         return Err("this space lives inside another project's repository, whose history is not only its own".into());
     }
     let h = crate::history::current();
-    let ask = crate::history::LogAsk { first_parent: true, merge_files: true, limit: Some(limit), names: true, ..Default::default() };
+    let ask = crate::history::LogAsk { first_parent: true, merge_files: true, names: true, ..Default::default() };
     let log = |ask: &crate::history::LogAsk| match h.log(&repo, ask, crate::history::How::Plain) {
         Err(e) if e.contains("does not have any commits") => Ok(Vec::new()),
         r => r,
     };
-    let mine = log(&crate::history::LogAsk { scope: Some(&here), ..ask.clone() })?;
     let inside = |f: &String| repo.join(f).strip_prefix(&here).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+    let its_yaml = |f: &String| inside(f).filter(|p| edit::loader_reads(p));
+    // asked for in larger pieces until there are enough of them
+    let mut piece = limit.max(1);
+    let mine = loop {
+        let got = log(&crate::history::LogAsk { scope: Some(&here), limit: Some(piece), ..ask.clone() })?;
+        let all = got.len() < piece;
+        let kept: Vec<_> = got.into_iter().filter(|e| e.files.iter().any(|f| its_yaml(f).is_some())).take(limit).collect();
+        if all || kept.len() >= limit {
+            break kept;
+        }
+        piece = piece.saturating_mul(4);
+    };
     // in a folder of spaces, a change that touched another space too may say what that one did
     let shared: HashSet<String> = if repo == here { HashSet::new() } else { log(&crate::history::LogAsk { limit: None, ..ask.clone() })?.into_iter().filter(|e| e.files.iter().any(|f| inside(f).is_none())).map(|e| e.id).collect() };
     Ok(mine
         .into_iter()
         .map(|e| {
-            let files: Vec<String> = e.files.iter().filter_map(inside).collect();
+            let files: Vec<String> = e.files.iter().filter_map(its_yaml).collect();
             let text = if shared.contains(&e.id) { format!("Changed {} here, and other spaces", count(files.len(), "file")) } else { e.subject.trim().to_string() };
             Change { at: e.at, who: e.author.trim().to_string(), text, files }
         })
         .collect())
-}
-
-/// `text` with the whole word `name`, in any case, read as `(private)`.
-fn without(text: &str, name: &str) -> String {
-    match regex::Regex::new(&format!(r"(?i)(^|[^\p{{L}}\p{{N}}_]){}($|[^\p{{L}}\p{{N}}_])", regex::escape(name))) {
-        // twice: two names side by side share the space between them
-        Ok(re) => re.replace_all(&re.replace_all(text, "${1}(private)${2}"), "${1}(private)${2}").into_owned(),
-        Err(_) => text.to_string(),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -608,13 +678,15 @@ fn unportable(rel: &str) -> Option<&'static str> {
 
 /// Read a file's entries into memory and check each: only what this module writes, within `limits`.
 fn unpack(from: impl Read, limits: &Limits) -> Result<Packed, String> {
-    let bad = |e: std::io::Error| format!("it is not a file `lorefile export --to` wrote ({})", shown(&e.to_string()));
+    let bad = |e: std::io::Error| format!("it is not a whole file that `lorefile export --to` wrote ({}); if it was copied or downloaded, do that again", shown(&e.to_string()));
     // one byte past the limit: a file that grew while it was read is seen
     let mut ar = tar::Archive::new(from.take(limits.file + 1));
     let mut out = Packed::default();
     let mut about: Option<About> = None;
     let (mut seen, mut folded): (BTreeSet<String>, HashSet<String>) = Default::default();
     let mut total = 0u64;
+    // the YAML files, the proposals and the past changes in it, read or not
+    let mut held = (0, 0, 0);
     for (n, item) in ar.entries().map_err(bad)?.enumerate() {
         let mut e = item.map_err(bad)?;
         if n >= limits.entries {
@@ -657,18 +729,26 @@ fn unpack(from: impl Read, limits: &Limits) -> Result<Packed, String> {
             return Err(format!("{} is in it twice, but for upper and lower case", shown(&name)));
         }
         let mut bytes = Vec::new();
+        let says = e.size();
         e.by_ref().take(max + 1).read_to_end(&mut bytes).map_err(bad)?;
+        if (bytes.len() as u64) < says.min(max + 1) {
+            return Err(format!("it is cut short inside {}. Copy or download it again", shown(&name)));
+        }
         total += bytes.len() as u64;
         if bytes.len() as u64 > max || total > limits.file {
             return Err(format!("{} is larger than a space's file may be", shown(&name)));
         }
         let text = String::from_utf8(bytes).map_err(|_| format!("{} is not text", shown(&name)))?;
         match rel {
-            Some(rel) => out.files.push((rel.to_string(), text)),
+            Some(rel) => {
+                held.0 += 1;
+                out.files.push((rel.to_string(), text));
+            }
             None if name == ABOUT => about = Some(read_about(&text)?),
             None => {
                 let (what, most, long) = if name == PROPOSALS { ("proposals", limits.proposals, limits.proposal) } else { ("past changes", limits.changes, limits.change) };
                 let rows: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+                *(if name == PROPOSALS { &mut held.1 } else { &mut held.2 }) = rows.len();
                 if rows.len() > most {
                     return Err(format!("it holds more than {} {}", most, what));
                 }
@@ -688,7 +768,13 @@ fn unpack(from: impl Read, limits: &Limits) -> Result<Packed, String> {
             }
         }
     }
-    let Some(about) = about else { return Err("it is empty".into()) };
+    let Some(about) = about else { return Err("it is empty; if it was copied or downloaded, do that again".into()) };
+    // a file cut between two entries reads as a whole one that holds less: it is held to what it says
+    // it holds, and to the entry every file ends with
+    if held != (about.files, about.proposals, about.changes) || !seen.contains(CHANGES) {
+        let list = |(f, p, c): (usize, usize, usize)| format!("{}, {} and {}", count(f, "YAML file"), count(p, "proposal"), count(c, "past change"));
+        return Err(format!("it is cut short: it says it holds {}, and {} are there. Copy or download it again", list((about.files, about.proposals, about.changes)), list(held)));
+    }
     if !out.files.iter().any(|(f, _)| f == "ontology.yaml" || f == "ontology.yml") {
         return Err("it holds no ontology.yaml".into());
     }
@@ -741,12 +827,30 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
         }
     }
 
+    if !keep_grades {
+        let (mut claims, mut again) = (0, 0);
+        for (_, text) in packed.files.iter_mut() {
+            if let Some((clean, n, whole)) = unclaimed(text) {
+                *text = clean;
+                claims += n;
+                again += usize::from(whole);
+            }
+        }
+        if claims > 0 {
+            let one = claims == 1;
+            out.notes.push(format!("{} in the file said who accepted or confirmed {}. Nobody here did, so that was taken out and the {} (--keep-grades, only for your own export).", count(claims, "decision"), if one { "it" } else { "them" }, if one { "decision stays" } else { "decisions stay" }));
+        }
+        if again > 0 {
+            out.notes.push(format!("{} written again for that, without {} comments.", if again == 1 { "1 file was".to_string() } else { format!("{} files were", again) }, if again == 1 { "its" } else { "their" }));
+        }
+    }
+
     match std::fs::read_dir(into) {
-        Ok(mut d) => {
+        Ok(d) => {
             if into.join("ontology.yaml").exists() || into.join("ontology.yml").exists() {
                 return Err(format!("{} holds a space already; load into a new or empty folder", into.display()));
             }
-            if d.next().is_some() {
+            if d.flatten().any(|e| !litter(&e.file_name())) {
                 return Err(format!("{} is not empty; load into a new or empty folder", into.display()));
             }
         }
@@ -775,6 +879,11 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
         undo(into, &made);
         return Err(why);
     }
+    // asked of the space as it reads here, however the file spells it
+    if !keep_grades && claimed(into) {
+        undo(into, &made);
+        return Err(refuse("it says who accepted a decision, in a way that could not be taken out".into()));
+    }
     out.files = packed.files.len();
 
     if !packed.changes.is_empty() {
@@ -783,25 +892,196 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
             Err(e) => out.notes.push(format!("The past changes could not be kept: {}.", e)),
         }
     }
-    out.history = edit::init_space_with(into, spaces_root, by, &format!("Loaded {} from {}", packed.space, name));
+    let first = format!("Loaded {} from {}", packed.space, name);
+    out.history = match edit::home(into, spaces_root) {
+        // the repository around it: its next commit, and the person is told whose
+        edit::Home::Own(repo) if repo != whole => {
+            match edit::join_history(into, by, &first) {
+                Ok(made) => out.committed_in = made.map(|_| repo),
+                Err(e) => out.notes.push(format!("The files were loaded, but not committed in {}: {}", repo.display(), e)),
+            }
+            "on".into()
+        }
+        _ => edit::init_space_with(into, spaces_root, by, &first),
+    };
     // event: space_changed, from the save (edit::apply_files)
     proposals::log(into, by, &format!("loaded the space from {} ({})", name, count(out.files, "file")), "ontology.yaml");
 
-    let mut left = packed.unread;
+    let (mut left, mut ungraded) = (packed.unread, 0);
     if !packed.proposals.is_empty() {
-        let l = crate::spaces::Loaded::open(into, false).map_err(|e| format!("{:#}", e))?;
-        for c in &packed.proposals {
-            if queue(&l, c) {
-                out.proposals += 1;
-            } else {
-                left += 1;
+        match crate::spaces::Loaded::open(into, false) {
+            Ok(l) => {
+                for c in &packed.proposals {
+                    if queue(&l, c) {
+                        out.proposals += 1;
+                    } else if c.check.is_some() && !keep_grades {
+                        ungraded += 1;
+                    } else {
+                        left += 1;
+                    }
+                }
             }
+            // the files are in: an error now would read as if nothing was
+            Err(e) => out.notes.push(format!("The files were loaded, but the {} in the file could not be made again: {:#}", count(packed.proposals.len(), "proposal"), e)),
         }
+    }
+    if ungraded > 0 {
+        out.notes.push(format!("Left out: {} that a definition was checked. Each is about a grade, and the grades were not loaded (--keep-grades, only for your own export).", count(ungraded, "report")));
     }
     if left > 0 {
         out.notes.push(format!("Left out: {} that {} not apply to this space.", count(left, "proposal"), if left == 1 { "does" } else { "do" }));
     }
     Ok(out)
+}
+
+/// Whether a decision of the space's own files says who accepted or confirmed it. One that can't be
+/// asked counts as one that does.
+fn claimed(dir: &Path) -> bool {
+    let Ok(l) = crate::spaces::Loaded::open(dir, false) else { return true };
+    let says = |o: &crate::extra::Owned<'_>| o.kind == "decision" && !o.file.starts_with("uses/") && o.extra.keys().any(|k| OWNED_EXTRA.contains(&k.trim()));
+    let any = crate::extra::every_extra(&l.ont).iter().any(says);
+    any
+}
+
+/// A file's text without what only Lorefile writes on a decision (who accepted it, who approved it,
+/// where it was confirmed): anyone can type that into a file, and nobody here did it. The decision stays,
+/// with its words, its source and who it says decided. `None` when no decision has any; else the text,
+/// how many had, and whether the file had to be written again.
+///
+/// Only the lines that say it go, or the parts of a line. The result has to read back as exactly the
+/// file without those keys; where it would not (a key in the same words elsewhere, taken one at a time
+/// then), the file is written again in its own layout, without its comments.
+fn unclaimed(text: &str) -> Option<(String, usize, bool)> {
+    let read = |t: &str| serde_yaml::from_str::<Yaml>(t).ok();
+    let mut want = read(text)?;
+    let n = drop_claims(&mut want);
+    if n == 0 {
+        return None;
+    }
+    let keys = OWNED_EXTRA.join("|");
+    let spots = |t: &str| -> Vec<usize> {
+        let re = regex::Regex::new(&format!(r#"(?m)(?:^|[\s{{,])((?:"(?:{keys})"|'(?:{keys})'|(?:{keys}))[ \t]*:(?:\s|$))"#));
+        re.map(|re| re.captures_iter(t).filter_map(|c| c.get(1)).map(|m| m.start()).collect()).unwrap_or_default()
+    };
+    let cut = |t: &str, at: usize| span(t, at).map(|(a, b)| format!("{}{}", &t[..a], &t[b..]));
+    // all of them, from the last: the places before stay where they are
+    let all = without_empty_extra(&spots(text).into_iter().rev().fold(text.to_string(), |t, at| cut(&t, at).unwrap_or(t)));
+    if read(&all).as_ref() == Some(&want) {
+        return Some((all, n, false));
+    }
+    let found = spots(text);
+    if found.len() <= 200 {
+        let mut out = text.to_string();
+        for at in found.into_iter().rev() {
+            // right when it takes out nothing but a claim
+            let fits = |t: &String| read(t).is_some_and(|mut v| {
+                drop_claims(&mut v);
+                v == want
+            });
+            if let Some(t) = cut(&out, at).map(|t| [without_empty_extra(&t), t]).and_then(|ways| ways.into_iter().find(fits)) {
+                // a claim's place, not words that only look like one
+                if read(&t) != read(&out) {
+                    out = t;
+                }
+            }
+        }
+        if read(&out).as_ref() == Some(&want) {
+            return Some((out, n, false));
+        }
+    }
+    crate::patch::write_yaml(text, &want).ok().map(|t| (t, n, true))
+}
+
+/// Take what is Lorefile's own off every decision in a file's value; how many had any.
+fn drop_claims(v: &mut Yaml) -> usize {
+    fn decision(d: &mut Yaml) -> usize {
+        let Some(m) = d.as_mapping_mut() else { return 0 };
+        let Some(x) = m.get_mut("extra").and_then(|x| x.as_mapping_mut()) else { return 0 };
+        let had = x.len();
+        x.retain(|k, _| !k.as_str().is_some_and(|k| OWNED_EXTRA.contains(&k.trim())));
+        let (left, gone) = (x.len(), had - x.len());
+        if left == 0 && gone > 0 {
+            m.remove("extra");
+        }
+        usize::from(gone > 0)
+    }
+    match v {
+        Yaml::Mapping(m) => m
+            .iter_mut()
+            .map(|(k, x)| match (k.as_str(), x) {
+                (Some("extra"), _) => 0,
+                (Some("decided"), Yaml::Sequence(s)) => s.iter_mut().map(decision).sum(),
+                (Some("decided"), one) => decision(one),
+                (_, x) => drop_claims(x),
+            })
+            .sum(),
+        Yaml::Sequence(s) => s.iter_mut().map(drop_claims).sum(),
+        _ => 0,
+    }
+}
+
+/// The part of `text` that holds the entry whose key begins at `at`: between braces, the entry and one
+/// comma; else its line, and the lines of its value under it.
+fn span(text: &str, at: usize) -> Option<(usize, usize)> {
+    let before = text[..at].trim_end();
+    if let Some(open @ ('{' | ',')) = before.chars().next_back() {
+        let end = entry_end(text, at)?;
+        return Some(match (text[end..].starts_with(','), open) {
+            (true, _) => (at, text.len() - text[end + 1..].trim_start_matches(' ').len()),
+            (false, ',') => (before.len() - 1, text[..end].trim_end().len()),
+            (false, _) => (at, end),
+        });
+    }
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    if !text[start..at].trim().is_empty() {
+        return None;
+    }
+    let mut end = start;
+    for (i, l) in text[start..].split_inclusive('\n').enumerate() {
+        let body = l.trim_start();
+        let deep = l.len() - body.len();
+        if i > 0 && (body.trim().is_empty() || !(deep > at - start || (deep == at - start && body.starts_with("- ")))) {
+            break;
+        }
+        end += l.len();
+    }
+    Some((start, end))
+}
+
+/// Where an entry between braces ends: at its comma, or at the brace that closes them.
+fn entry_end(text: &str, at: usize) -> Option<usize> {
+    let (mut depth, mut quote, mut last) = (0usize, None, ' ');
+    let mut chars = text[at..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some('"'), '\\') => {
+                chars.next();
+            }
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            // a quote opens a text only where a value or a key begins: never in O'Brien
+            (None, '"' | '\'') if i == 0 || matches!(last, '{' | '[' | ',' | ':') => quote = Some(c),
+            (None, '{' | '[') => depth += 1,
+            (None, '}' | ']') if depth > 0 => depth -= 1,
+            (None, ',' | '}') if depth == 0 => return Some(at + i),
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last = c;
+        }
+    }
+    None
+}
+
+/// `text` without an `extra:` that nothing is left in.
+fn without_empty_extra(text: &str) -> String {
+    let Ok(re) = regex::Regex::new(r"(?m)(?:^|[\s{,])(extra[ \t]*:[ \t]*(\{\s*\}|(?:#.*)?\r?$))") else { return text.to_string() };
+    let spots: Vec<(usize, bool)> = re.captures_iter(text).filter_map(|c| Some((c.get(1)?.start(), c.get(2)?.as_str().starts_with('{')))).collect();
+    spots.into_iter().rev().fold(text.to_string(), |t, (at, braces)| match span(&t, at) {
+        // written over lines: empty when no line is under it
+        Some((a, b)) if braces || t[a..b].lines().count() == 1 => format!("{}{}", &t[..a], &t[b..]),
+        _ => t,
+    })
 }
 
 /// The space's files through the save gate, as one change; then the folder holds exactly them.
@@ -827,6 +1107,12 @@ fn save(into: &Path, files: &[(String, String)], space: &str, name: &str, by: &s
     Ok(())
 }
 
+/// What a computer's own file browser leaves in a folder a person made and looked at: such a folder is
+/// still an empty one.
+fn litter(name: &std::ffi::OsStr) -> bool {
+    matches!(name.to_str(), Some(".DS_Store" | ".localized" | "Thumbs.db" | "desktop.ini" | ".directory"))
+}
+
 /// The folder as it was before a load that failed: gone, with the folders made around it, or empty.
 fn undo(into: &Path, made: &[PathBuf]) {
     if !made.is_empty() {
@@ -837,7 +1123,7 @@ fn undo(into: &Path, made: &[PathBuf]) {
         }
         return;
     }
-    for e in std::fs::read_dir(into).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(into).into_iter().flatten().flatten().filter(|e| !litter(&e.file_name())) {
         let _ = if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
     }
 }

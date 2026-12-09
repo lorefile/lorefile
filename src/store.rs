@@ -457,6 +457,25 @@ pub(crate) mod past {
         c
     }
 
+    /// One past change as someone who may not see private definitions may read it: no path under
+    /// `private/`, and each private name, today's (`scrub`) and those that were private once (`once`,
+    /// `edit::once_private`), as `(private)`.
+    pub fn hide(text: &mut String, files: &mut Vec<String>, scrub: &crate::private::Scrub, once: &[String]) {
+        let hidden = |t: &str| once.iter().fold(scrub.generated(t), |t, n| without(&t, n));
+        *text = hidden(text);
+        files.retain(|f| !crate::private::under_private(f));
+        files.iter_mut().for_each(|f| *f = hidden(f));
+    }
+
+    /// `text` with the whole word `name`, in any case, read as `(private)`.
+    fn without(text: &str, name: &str) -> String {
+        match regex::Regex::new(&format!(r"(?i)(^|[^\p{{L}}\p{{N}}_]){}($|[^\p{{L}}\p{{N}}_])", regex::escape(name))) {
+            // twice: two names side by side share the space between them
+            Ok(re) => re.replace_all(&re.replace_all(text, "${1}(private)${2}"), "${1}(private)${2}").into_owned(),
+            Err(_) => text.to_string(),
+        }
+    }
+
     pub fn read(dir: &Path) -> io::Result<Vec<Change>> {
         let f = match std::fs::File::open(dir.join(".lorefile").join(FILE)) {
             Ok(f) => f,

@@ -615,6 +615,37 @@ fn a_copy_carries_the_past_changes_the_space_came_with() {
     assert!(listed(store.as_ref()));
 }
 
+/// Without asking for private definitions, the list goes on as an export masks it (#99's security
+/// review, M1): no path under `private/`, and no name that was private here once.
+#[cfg(feature = "git-builtin")]
+#[test]
+fn a_copy_masks_what_was_private_once_in_the_list() {
+    let scratch = Scratch::new("store-earlier-masked");
+    let dir = scratch.0.join("shop");
+    for (f, t) in shop() {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=Sam", "-c", "user.email=sam@example.com"]).args(args).output().is_ok_and(|o| o.status.success());
+    if !git(&["init", "-q", "-b", "main"]) {
+        return;
+    }
+    let quiet = dir.join("types/quokka.yaml");
+    std::fs::write(&quiet, "entity: Quokka\ndescription: A quiet donor.\nprivate: true\nproperties:\n  quokka_id: { type: string, key: true, description: The id. }\n").unwrap();
+    assert!(git(&["add", "-A"]) && git(&["commit", "-q", "-m", "Start"]));
+    std::fs::remove_file(&quiet).unwrap();
+    assert!(git(&["add", "-A"]) && git(&["commit", "-q", "-m", "Gone"]));
+    let list = vec![HistoryEntry::new("", "2026-12-01T10:00:00+00:00", "Sam", "Wrote down Quokka", vec!["private/types/hush.yaml".into(), "types/order.yaml".into()])];
+    FolderStore::new(&dir).unwrap().put_earlier(&list).unwrap();
+    let sam = Decider::person("Sam");
+    let (shared, all) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
+    Space::load(&dir).unwrap().copy_to(shared.clone(), &sam).unwrap();
+    let got = shared.earlier().unwrap().remove(0);
+    assert_eq!((got.summary.as_str(), got.files), ("Wrote down (private)", vec!["types/order.yaml".to_string()]));
+    Space::load(&dir).unwrap().include_private().copy_to(all.clone(), &sam).unwrap();
+    assert_eq!(all.earlier().unwrap(), list);
+}
+
 /// A copy moves all of it or says what it left: whichever one call to either store fails, the copy
 /// is whole, or nothing was written, or the error names each proposal that did not come along, and
 /// the list of past changes when that did not (#99).

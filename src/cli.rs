@@ -1913,34 +1913,37 @@ fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<Pat
 
 /// `lorefile export --to acme.tar` (#99): the whole space in one new file.
 fn export_one_file(dir: &Path, to: &Path, include_private: bool, as_json: bool) -> Result<()> {
-    use crate::onefile::count;
-    let done = crate::onefile::export(dir, to, include_private).map_err(|e| anyhow::anyhow!(crate::sync::for_terminal(&e)))?;
+    use crate::{onefile::count, sync::one_line};
+    let done = crate::onefile::export(dir, to, include_private).map_err(|e| anyhow::anyhow!(one_line(&e)))?;
     if as_json {
         print_json(&json!({ "ok": true, "file": to, "files": done.files, "proposals": done.proposals, "changes": done.changes, "notes": done.notes }));
         return Ok(());
     }
     println!("Wrote {}: {}, {}, {}.", to.display(), count(done.files, "YAML file"), count(done.proposals, "proposal"), count(done.changes, "past change"));
     for n in &done.notes {
-        println!("{}", crate::sync::for_terminal(n));
+        println!("{}", one_line(n));
     }
     Ok(())
 }
 
 /// `lorefile import --from`: a file `export --to` wrote, maybe a stranger's. Its text is printed only
-/// with what a terminal would act on taken out, and never in a command to paste.
+/// with what a terminal would act on taken out, each message on one line, so a name with a line break in
+/// it can't pass for a line of Lorefile's own; and never in a command to paste.
 fn import_one_file(file: &Path, into: &Path, keep_grades: bool, as_json: bool) -> Result<()> {
-    use crate::onefile::count;
-    let done = crate::onefile::load(file, into, keep_grades, "person via CLI").map_err(|e| anyhow::anyhow!(crate::sync::for_terminal(&e)))?;
+    use crate::{onefile::count, sync::one_line};
+    let done = crate::onefile::load(file, into, keep_grades, "person via CLI").map_err(|e| anyhow::anyhow!(one_line(&e)))?;
     if as_json {
-        print_json(&json!({ "ok": true, "into": into, "space": done.space, "files": done.files, "proposals": done.proposals, "changes": done.changes, "history": done.history, "notes": done.notes }));
+        print_json(&json!({ "ok": true, "into": into, "space": done.space, "files": done.files, "proposals": done.proposals, "changes": done.changes, "history": done.history, "committed_in": done.committed_in, "notes": done.notes }));
         return Ok(());
     }
-    println!("{}", crate::sync::for_terminal(&format!("Loaded {} into {}: {}, {} waiting, {} to read.", done.space, into.display(), count(done.files, "YAML file"), count(done.proposals, "proposal"), count(done.changes, "past change"))));
-    if done.history != "on" {
-        println!("History is {}.", done.history);
+    println!("Loaded {} into {}: {}, {} waiting, {} to read.", one_line(&done.space), into.display(), count(done.files, "YAML file"), count(done.proposals, "proposal"), count(done.changes, "past change"));
+    if let Some(repo) = &done.committed_in {
+        println!("Committed in the repository around it, {}.", repo.display());
+    } else if done.history != "on" {
+        println!("History is {}.", one_line(&done.history));
     }
     for n in &done.notes {
-        println!("{}", crate::sync::for_terminal(n));
+        println!("{}", one_line(n));
     }
     Ok(())
 }

@@ -164,7 +164,8 @@ impl Space {
     /// commit). The grades go as they are. Then each proposal still waiting is kept in the new
     /// store's [`StateStore`] under its id (one that waited on a branch waits without one), and
     /// the list of past changes this space came with, if it was loaded from a file or copied itself
-    /// ([`StateStore::earlier`]). Its own history and its activity log stay where they are. Returns
+    /// ([`StateStore::earlier`]; without [`Space::include_private`], a name in it that was private here
+    /// once reads `(private)`). Its own history and its activity log stay where they are. Returns
     /// the space read from the new store.
     ///
     /// A space with private definitions, or with a waiting proposal that would add one, is copied only
@@ -229,10 +230,17 @@ impl Space {
         // what still waits, oldest first, without a branch the new store doesn't hold. Read before
         // anything is written: a read that fails after it would leave them behind without a word
         let waiting: Vec<crate::proposals::Proposal> = crate::proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
-        let earlier = match &now.store {
+        let mut earlier = match &now.store {
             Some((b, _)) => b.store.state().earlier()?,
             None => crate::store::folder::earlier(&now.dir)?,
         };
+        // the list as the export masks it: it may name what was private here once
+        if !self.private && !earlier.is_empty() {
+            let once = crate::edit::once_private(&now.dir).map_err(|why| Error::Refused { message: format!("The past changes this space came with could not be checked for names that were private once ({}): copy the space through include_private(), which carries the list as it is. Nothing was written.", why.trim_end_matches('.')) })?;
+            for e in earlier.iter_mut() {
+                crate::store::past::hide(&mut e.summary, &mut e.files, now.scrub(), &once);
+            }
+        }
         if !self.private {
             for p in &waiting {
                 if private_proposal(&now, p) {

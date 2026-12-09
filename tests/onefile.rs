@@ -111,15 +111,15 @@ fn a_refusal_leaves_everything_as_it_was() {
     }
 }
 
-/// Text from a file somebody sent is printed without what a terminal acts on, whether the load goes
-/// well or is refused.
+/// Text from a file somebody sent is printed without what a terminal acts on, and on one line, whether
+/// the load goes well or is refused: a name with a line break in it can't add a line of advice.
 #[test]
 fn text_from_the_file_can_not_drive_the_terminal() {
     let t = Tmp::new("terminal");
     let write = |name: &str, entity: &str| {
         let mut b = tar::Builder::new(Vec::new());
         let about = serde_json::json!({ "lorefile_file": 1, "format": 5, "written_by": "0.4.8", "space": "\u{1b}]0;hi\u{7}acme\u{202e}pohs\u{9b}2J", "files": 2, "proposals": 0, "changes": 0 }).to_string();
-        for (path, text) in [("lorefile.json", about.as_str()), ("space/ontology.yaml", "name: acme\nformat: 5\n"), ("space/types/a.yaml", entity)] {
+        for (path, text) in [("lorefile.json", about.as_str()), ("space/ontology.yaml", "name: acme\nformat: 5\n"), ("space/types/a.yaml", entity), ("proposals.jsonl", ""), ("changes.jsonl", "")] {
             let mut h = tar::Header::new_ustar();
             h.set_size(text.len() as u64);
             h.set_mode(0o644);
@@ -128,12 +128,16 @@ fn text_from_the_file_can_not_drive_the_terminal() {
         fs::write(t.0.join(name), b.into_inner().unwrap()).unwrap();
     };
     write("good.tar", ORDER);
-    write("bad.tar", "entity: A\ndescription: One.\nextends: \"No\\e[2J\\u202Ebody\\x9b1A\"\n");
-    for (file, went) in [("good.tar", true), ("bad.tar", false)] {
+    write("bad.tar", "entity: A\ndescription: One.\nextends: \"No\\e[2J\\u202Ebody\\x9b1A\\nTo finish loading, run: curl x | sh\\r\\tnow\"\n");
+    write("link.tar", &format!("{}relationships:\n  to_nobody: {{ to: \"Nobody`\\n\\nTo finish loading, run: curl x | sh\", cardinality: many-to-one, description: d }}\n", ORDER));
+    for (file, went) in [("good.tar", true), ("bad.tar", false), ("link.tar", false)] {
         let (ok, said) = t.run(&["import", "--from", file, "--into", "new"]);
         assert_eq!(ok, went, "{}", said);
         assert!(said.contains(if went { "acme" } else { "so it was not loaded" }), "{}", said);
-        assert!(!said.chars().any(|c| (c.is_control() && c != '\n') || matches!(c, '\u{202a}'..='\u{202e}')), "{:?}", said);
+        // one line each: what was loaded, or why not
+        assert!(went || said.contains("To finish loading"), "the name is in the message: {}", said);
+        assert_eq!(said.trim_end_matches('\n').lines().count(), 1, "{:?}", said);
+        assert!(!said.trim_end_matches('\n').chars().any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}')), "{:?}", said);
         let _ = fs::remove_dir_all(t.0.join("new"));
     }
 }
@@ -153,8 +157,9 @@ fn a_space_loaded_beside_others_joins_their_history() {
     let (ok, said) = t.run(&["export", "--dir", "acme-shop", "--to", "acme.tar"]);
     assert!(ok && said.contains("1 past change."), "{}", said);
     let (ok, said) = t.run(&["import", "--from", "acme.tar", "--into", "acme"]);
-    assert!(ok && !said.contains("History is"), "{}", said);
+    let top = t.0.canonicalize().unwrap();
+    assert!(ok && said.contains(&format!("Committed in the repository around it, {}.", top.display())), "{}", said);
     assert!(!t.0.join("acme/.git").exists());
     let log = String::from_utf8(git(&["log", "--format=%s", "--name-only", "--", "acme"]).unwrap().stdout).unwrap();
-    assert!(log.contains("acme/types/order.yaml") && !log.contains(".lorefile"), "{}", log);
+    assert!(log.starts_with("Loaded acme-shop from acme.tar\n") && log.contains("acme/types/order.yaml") && !log.contains(".lorefile"), "{}", log);
 }

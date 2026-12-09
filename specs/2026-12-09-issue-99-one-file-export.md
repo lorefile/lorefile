@@ -113,3 +113,17 @@ As designed, with these points settled while building:
 - **The list of past changes** is read and written by the library (`store::past`), since the page and `copy_to` need it without `cli`. The two `StateStore` methods are `earlier` and `put_earlier`. `copy_to` carries the list a space came with; its own history stays where it is, as #96 says.
 - **The list a space came with** is masked like its own changes when it travels on: today's private names, those that were private once, and no path under `private/`.
 - **Text from the file** is printed through `sync::for_terminal`, and no command to paste is printed at all.
+
+After the engineer review of `3658d40`:
+
+- **A file cut short is refused.** A tar cut between two entries reads as a whole one, so the reader holds the file to the counts in `lorefile.json` and to its last entry. The counts are still never believed for anything else.
+- **The file appears whole** (`edit::write_new`): written beside its name, then given the name only if nothing has it.
+- **The export says what it leaves out:** a draft by its owner's name, past changes beyond 10,000, empty YAML files. The README lists what a file never holds.
+- **The look for names that were private once** can't be skipped when nothing ever was: knowing that takes the same reading. Measured on 3,000 to 5,000 changes it took 5 to 15 seconds in a debug build, far from its 90, but up to 1.4 GB of memory. It now reads older versions 50 at a time, for Push too.
+
+After the security review of `3658d40`:
+
+- **A decision's claim of acceptance** (`accepted_on`, `approved_by`, `confirmed_by`, `confirmed_in`, `reported_by` under its `extra:`) is taken out on loading without `--keep-grades`, as it is from a proposal. Only those lines change, and the result has to read back as the same file without them; where the lines can't be found, the file is written again without its comments, and the import says so. The compiled space is asked once more, and a claim still there refuses the file.
+- **Each message is printed on one line** (`sync::one_line`): a name with a line break in it can't pass for a line of Lorefile's own.
+- **Past changes are those that touched the space's YAML**, with those files only: a repository may hold other work.
+- **`copy_to` masks the list as the export does**, `--to` refuses any space's folder, and a file with private definitions is readable by its owner only.

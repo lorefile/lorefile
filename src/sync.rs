@@ -2195,7 +2195,8 @@ pub fn for_terminal(t: &str) -> String {
     t.chars().filter(|c| *c == '\n' || *c == '\t' || !(c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))).collect()
 }
 
-fn one_line(t: &str) -> String {
+/// `for_terminal`, on one line: what can't pass for another line of what Lorefile says.
+pub fn one_line(t: &str) -> String {
     for_terminal(t).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

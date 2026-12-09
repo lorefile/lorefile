@@ -1196,17 +1196,29 @@ Nobody here has approved these definitions yet: the grades and the people list i
 | | In the file | When it is loaded |
 |---|---|---|
 | YAML files | as written, comments too | checked together as one change; a space with an error is not loaded |
+| Who accepted a decision (`accepted_on`, `approved_by` …) | yes | only with `--keep-grades`: the decision stays, with who it says decided, and those lines are taken out |
 | Grades and `people.yaml` | yes | only with `--keep-grades`, for your own export |
 | Proposals still waiting | what each would do, why, and who sent it | wait again, as an agent's, for a person here to accept |
 | Past changes | when, who, one sentence, file names | a list to read: History › Before this copy |
 | Private definitions | only with `--include-private` | as they were |
 | Rows (`data/`), sign-in, tokens, git data | never | never |
 
-- **Writing.** `acme.tar` is always a new file, outside the space's folder. The files under `private/` stay out, and so does a waiting proposal that touches or would add a private definition. A private name in a description or a comment reads `(private)`. A definition marked `private: true` inside a shared file stops the export and names the file: move it to `private/`, or ask for everything with `--include-private`. A space with errors, or in an older format, is not written.
+- **Writing.** `acme.tar` is always a new file, outside any space's folder. With `--include-private`, only you can read it. The files under `private/` stay out, and so does a waiting proposal that touches or would add a private definition. A private name in a description or a comment reads `(private)`. A definition marked `private: true` inside a shared file stops the export and names the file: move it to `private/`, or ask for everything with `--include-private`. A space with errors, or in an older format, is not written.
 - **What can't be recognised.** When a definition was deleted from `private/`, nothing here remembers its name, so an old change's sentence may still say it. The export tells you so whenever the space has a `private/` folder.
-- **Loading** goes into a new or empty folder only. The file may come from a stranger, so nothing is unpacked: a link, a path with `..`, a hidden name, or any file Lorefile doesn't write refuses the whole file, and so does one past the limits (256 MB, 20,000 files, 500 proposals, 10,000 past changes). A refused file leaves nothing behind.
-- **History.** The loaded space starts a history of its own, with one change ("Loaded acme-shop from acme.tar"), and Undo works from there. The older changes are only a list: they can't be undone, and they prove nothing, since whoever wrote the file could type them. To hand over the real history, share the space's git address ([step 11](#11-keep-the-history-and-share-it)).
+- **Loading** goes into a new or empty folder only. A file that was cut short by a copy or a download is refused, never loaded in part. The file may come from a stranger, so nothing is unpacked: a link, a path with `..`, a hidden name, or any file Lorefile doesn't write refuses the whole file, and so does one past the limits (256 MB, 20,000 files, 500 proposals, 10,000 past changes). A refused file leaves nothing behind.
+- **History.** The loaded space starts a history of its own, with one change ("Loaded acme-shop from acme.tar"), and Undo works from there. When the folder you load into lies directly in a repository of yours, that change goes into that repository instead, and the command says so. The older changes are only a list: they can't be undone, and they prove nothing, since whoever wrote the file could type them. To hand over the real history, share the space's git address ([step 11](#11-keep-the-history-and-share-it)).
 - **Into an app's own store**, load the file into a folder, then `Space::load(folder)?.copy_to(store, &Decider::person("Sam"))`. The list of past changes goes along when the store keeps one (`StateStore::put_earlier`).
+
+**What is not in the file**, even with `--include-private`. If `acme.tar` is your backup, keep the folder itself too: a copy of the whole folder has all of this, the sign-in included, so keep that copy to yourself.
+
+- **A draft nobody published.** It is on its own branch, not in the space's files. The export says whose it is: publish it first if it belongs in the file.
+- **What was decided about proposals:** the accepted ones and those set aside, the approvals a waiting one has so far, and the steps of the run it came from. The `people.yaml` part of a waiting import stays behind too.
+- **The activity log:** who reviewed what and when, and the review dates worked out from it.
+- **The real history:** older versions to undo to, branches, the Share address. Of the past changes, the newest 10,000 that touched the space's YAML are listed, each with its author and the first 300 characters of its sentence, not who accepted it.
+- **Anything that is not the space's YAML:** rows, sign-in files and tokens, a `README.md`, a `.gitignore`, a YAML file with nothing in it.
+- **Another space this one uses** (`uses: {space: base}`). Load that one beside it first.
+
+The export also says when it leaves out a waiting proposal that no longer fits the space.
 
 For other tools, use the standards above: Apache Ossie (`--ossie`) and RDF (`--rdf`).
 

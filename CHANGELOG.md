@@ -102,13 +102,14 @@ To hand a space to someone you zipped its folder, with the sign-in files, the gi
 Added:
 
 - \[experimental\] `lorefile export --to <file>`: the YAML files as written, the proposals still waiting, and the past changes as a list (when, who, one sentence, file names). Never rows, sign-in files, tokens or git data. Private definitions stay out unless `--include-private` asks for them; one marked `private: true` inside a shared file stops the export and is named.
-- \[experimental\] `lorefile import --from <file> --into <folder>`, into a new or empty folder, through the save gate as one change. The file may be a stranger's: nothing is unpacked, anything Lorefile doesn't write there refuses the whole file, and a refused file leaves nothing behind. Nothing in it counts as approved here: grades and `people.yaml` load only with `--keep-grades`, and each proposal waits again as an agent's.
+- \[experimental\] `lorefile import --from <file> --into <folder>`, into a new or empty folder, through the save gate as one change. The file may be a stranger's: nothing is unpacked, anything Lorefile doesn't write there refuses the whole file, so does a file cut short, and a refused file leaves nothing behind. Nothing in it counts as approved here: grades, `people.yaml` and what a decision says about who accepted it load only with `--keep-grades`, and each proposal waits again as an agent's.
 - History on the page lists what a space came with under **Before this copy**: to read, with no Undo.
 - \[experimental\] `StateStore::earlier` and `StateStore::put_earlier`, both with a default that keeps nothing, so no store has to change. `Space::copy_to` carries that list into a store that keeps it.
 
 Fixed:
 
 - **A waiting proposal that would add a private definition is private while it waits.** `Space::proposals` gave its whole text, and `describe` (MCP and the command line) and the hint "… is waiting in p-…" gave its names, to a caller who may not see private definitions, most of all in a space that had nothing private yet. It is now held back like a proposal that touches a private definition: `Space::accept` takes it only from a listing made through `include_private`. Earlier releases do this too.
+- **Push's look at a long history no longer holds every older version of every file in memory.** Looking through 3,000 changes to a 440 KB word list took 1.4 GB (measured through the export, which looks the same way). It reads them a few at a time now and keeps those that may hold something private; what it finds is the same.
 
 ## 0.4.5 (2026-12-08)
 
