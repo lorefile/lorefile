@@ -2355,7 +2355,7 @@ let said = space.push(&PushOptions::new().token(&typed))?; // "Pushed to github.
 
 With no token and a git program on the computer, Push and Pull use it, with the person's own sign-in and the folder's hooks, as the page's do. Like the page's, `space.push` first looks at what it would send: a `private: true` definition, or a file under `private/`, refuses it with words that name each one and its fix ("Push refused: 1 private definition…"), and nothing is sent; Push anyway is the page's, where a person types their name. The feature adds about 4.9 MB to a release build on macOS arm64, most of it OpenSSL, compiled in so the program needs none on the computer (CHANGELOG.md); Linux builds it the same way.
 
-**Where the files live.** \[experimental, 0.4.7\] A space need not be a folder on the computer. An app that keeps hundreds of spaces in its own database used to copy each one to a temporary folder for every request, load it, and copy changes back, and two requests at once could lose a change. Now it implements `lorefile::Store` (read a file, list the files, a version token, one commit, and a place for proposals and locks) and opens the space through it:
+**Where the files live.** \[experimental, 0.4.8\] A space need not be a folder on the computer. An app that keeps hundreds of spaces in its own database used to copy each one to a temporary folder for every request, load it, and copy changes back, and two requests at once could lose a change. Now it implements `lorefile::Store` (read a file, list the files, a version token, one commit, and a place for proposals and locks) and opens the space through it:
 
 ```rust
 use lorefile::{Decider, Space};

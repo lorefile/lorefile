@@ -131,14 +131,15 @@ Three levels:
    - That server's agents, with `allow_edit(true)`: an agent's clean change
      is written straight in, marked unverified, as `lorefile serve
      --allow-edit` writes it.
-   - `Space::copy_to` (0.4.7, #72, experimental) copies a space into an empty
+   - `Space::copy_to` (0.4.8, #72, experimental) copies a space into an empty
      store (an app's own, a `MemoryStore`, or an empty folder): every YAML file
      it is read from, compiled together, refused if that space would have an
      error, written as one change by a named person, its grades as they are.
-     A space with private definitions is copied only through
-     `include_private`, since the copy carries every file.
+     A space with private definitions, or a waiting proposal that would add
+     one, is copied only through `include_private`, since the copy carries
+     every file and every waiting proposal.
 
-   **A space kept in a store (0.4.7, #72, experimental).** `Space::open` reads
+   **A space kept in a store (0.4.8, #72, experimental).** `Space::open` reads
    a space through an app's `Store`. For such a space, "written" above means
    handed to the store as one `Commit`, which only the save gate makes, made
    against the store's version the change was compiled on: `Store::commit`
