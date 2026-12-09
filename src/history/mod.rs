@@ -42,10 +42,10 @@ pub(crate) fn is_filtered(e: &str) -> bool {
 }
 
 /// What the built-in says of `path` (from the top of the repository), which `.gitattributes` sends
-/// through the git filter `filter`. `then` says what did not happen.
+/// through the git filter `filter`. `then` says what did not happen, `instead` what to do.
 #[cfg_attr(not(feature = "git-builtin"), allow(dead_code))] // only the built-in refuses
-pub(crate) fn filtered_words(path: &str, filter: &str, then: &str) -> String {
-    format!("{} {} (`filter={}` in .gitattributes), which Lorefile's built-in git can't run, so {}. Use the slim release (it uses your git program), or remove the filter for this file.", path, FILTERED, filter, then)
+pub(crate) fn filtered_words(path: &str, filter: &str, then: &str, instead: &str) -> String {
+    format!("{} {} (`filter={}` in .gitattributes), which Lorefile's built-in git can't run, so {}. {}, or remove the filter for this file.", path, FILTERED, filter, then, instead)
 }
 
 /// How the shell backend asks git for a read, as each caller always has: a question with the time

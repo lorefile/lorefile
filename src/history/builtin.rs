@@ -91,10 +91,10 @@ fn first_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String]) -> Resu
 }
 
 /// `Err` in words when one of `paths` is a file a git filter is meant to change; `then` says what
-/// did not happen.
+/// did not happen. For a commit: the slim release commits with `git add`, which runs the filter.
 fn refuse_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String], then: &str) -> Result<(), String> {
     match first_filtered(r, tree, paths)? {
-        Some((path, filter)) => Err(super::filtered_words(&path, &filter, then)),
+        Some((path, filter)) => Err(super::filtered_words(&path, &filter, then, "Use the slim release (it uses your git program)")),
         None => Ok(()),
     }
 }
@@ -1141,7 +1141,12 @@ impl History for Builtin {
         let theirs_tree = theirs.tree().map_err(words)?;
         let diff = r.diff_tree_to_tree(head.tree().ok().as_ref(), Some(&theirs_tree), None).map_err(words)?;
         let brought: Vec<String> = diff.deltas().filter(|d| d.status() != Delta::Deleted).filter_map(|d| d.new_file().path().map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
-        refuse_filtered(&r, Some(&theirs_tree), &brought, "nothing was pulled into this folder")?;
+        // not "use the slim release": Lorefile's Pull through the git program runs no filter the
+        // folder's own settings name (`pull_runs_no_filter_a_sent_folder_names`), where git-crypt
+        // keeps its filter, so the file would still land encrypted. The person's own `git pull` runs it
+        if let Some((path, filter)) = first_filtered(&r, Some(&theirs_tree), &brought)? {
+            return Err(super::filtered_words(&path, &filter, "nothing was pulled into this folder", "Pull with a git program instead (git pull in a terminal)"));
+        }
         // a fast-forward: the files first, never over a file changed here or one the history
         // ignores (a person's own rows in data/), then the branch, only if it has not moved
         let mut co = git2::build::CheckoutBuilder::new();

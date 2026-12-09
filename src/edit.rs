@@ -7769,7 +7769,10 @@ mod tests {
         // the teammate pulls: refused, the folder as it was
         let head = |d: &Path| crate::history::current().resolve(d, "HEAD", How::Plain).unwrap();
         let (was_head, was) = (head(&b), std::fs::read_to_string(b.join("glossary.yaml")).unwrap());
-        assert_eq!(git_pull(&b, &b).unwrap_err(), sealed_words("nothing was pulled into this folder"));
+        assert_eq!(
+            git_pull(&b, &b).unwrap_err(),
+            "glossary.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile's built-in git can't run, so nothing was pulled into this folder. Pull with a git program instead (git pull in a terminal), or remove the filter for this file."
+        );
         assert_eq!(head(&b), was_head);
         assert_eq!(std::fs::read_to_string(b.join("glossary.yaml")).unwrap(), was);
         assert!(!b.join(".gitattributes").exists());
