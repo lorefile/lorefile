@@ -113,7 +113,14 @@ pub struct Note<'a> {
     /// folder has checked out: Accept of a proposal branch, Publish of a draft. The files are
     /// written as by any save; the commit gets the branch's tip as its second parent.
     pub merge: Option<(&'a str, &'a str)>,
+    /// The commit's author as another commit recorded it (name, email, and its date as seconds and
+    /// an offset in minutes) instead of `via`: what a change sync replays keeps (#66). `None`: `via`, now.
+    pub author: Option<Author<'a>>,
 }
+
+/// A commit's author as another commit recorded it: name, email, and its date as seconds and an
+/// offset in minutes (`None`: now).
+pub type Author<'a> = (&'a str, &'a str, Option<(i64, i32)>);
 
 impl<'a> Note<'a> {
     pub fn via(via: &'a str) -> Note<'a> {
@@ -1319,10 +1326,10 @@ impl Drop for SpaceLock {
 /// save or every file from after it, never half of each (readiness WP 10).
 const WRITING: &str = "writing";
 
-struct Writing(PathBuf);
+pub(crate) struct Writing(PathBuf);
 
 impl Writing {
-    fn start(root: &Path) -> Writing {
+    pub(crate) fn start(root: &Path) -> Writing {
         let p = crate::spaces::lorefile_dir(root).join(WRITING);
         match std::fs::write(&p, std::process::id().to_string()) {
             Ok(()) => Writing(p),
@@ -2300,7 +2307,11 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     if paths.is_empty() {
         return Ok(None);
     }
-    let ask = history::CommitAsk { paths: &paths, author: Some(ident(note.via)), committer: note.accepted_by.map(ident), message, skip_same: true };
+    let author = match note.author {
+        Some((name, email, when)) => history::Ident { name: name.to_string(), email: email.to_string(), when },
+        None => ident(note.via),
+    };
+    let ask = history::CommitAsk { paths: &paths, author: Some(author), committer: note.accepted_by.map(ident), message, skip_same: true };
     history::current().commit(&repo, &ask)
 }
 
@@ -3878,7 +3889,7 @@ impl std::fmt::Debug for NetAsk<'_> {
 
 impl NetAsk<'_> {
     /// The token, when one was given and the build can use it; a sentence when it can't.
-    fn token(&self) -> Result<Option<&str>, String> {
+    pub(crate) fn token(&self) -> Result<Option<&str>, String> {
         match self.token.map(str::trim).filter(|t| !t.is_empty()) {
             Some(_) if !history::TAKES_TOKEN => Err("this Lorefile was built without the built-in git, so it can't push or pull with a token: Push and Pull use your own git sign-in".into()),
             t => Ok(t),

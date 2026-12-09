@@ -1,0 +1,721 @@
+//! Sync (#66): two copies sharing one bare repository in a folder (no outside host), each test
+//! run under the history this build has, and under both backends where it has both.
+
+use super::*;
+use crate::{Change, Decider, Space};
+use serde_json::json;
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("lorefile-sync-{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    edit::canon(&d)
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn read(dir: &Path, rel: &str) -> String {
+    std::fs::read_to_string(dir.join(rel)).unwrap_or_default()
+}
+
+const INVOICE: &str = "entity: Invoice\ndescription: A bill sent to a client.\nproperties:\n  invoice_id: { type: string, key: true, description: The invoice number. }\n  amount: { type: decimal, description: What the client owes. }\n";
+const PROJECT: &str = "entity: Project\ndescription: Work done for one client.\nproperties:\n  project_id: { type: string, key: true, description: The project code. }\n";
+
+/// A bare repository at `far`, its HEAD on main.
+fn bare(far: &Path) {
+    #[cfg(feature = "git-builtin")]
+    git2::Repository::init_bare(far).unwrap().set_head("refs/heads/main").unwrap();
+    #[cfg(not(feature = "git-builtin"))]
+    {
+        std::fs::create_dir_all(far).unwrap();
+        let ok = std::process::Command::new("git").arg("-C").arg(far).args(["init", "-q", "--bare", "-b", "main"]).status().unwrap();
+        assert!(ok.success());
+    }
+}
+
+/// A copy of `far` at `to`, as `git clone` makes one.
+fn clone(far: &Path, to: &Path) {
+    #[cfg(feature = "git-builtin")]
+    git2::Repository::clone(&far.to_string_lossy(), to).unwrap();
+    #[cfg(not(feature = "git-builtin"))]
+    {
+        let ok = std::process::Command::new("git").args(["clone", "-q"]).arg(far).arg(to).status().unwrap();
+        assert!(ok.success());
+    }
+}
+
+/// Sam's laptop (`a`) and home server (`b`), one space shared through a bare repository: the
+/// laptop started it and pushed, the server cloned it. `None` with no history on this machine.
+struct Pair {
+    root: PathBuf,
+    far: PathBuf,
+    a: PathBuf,
+    b: PathBuf,
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn pair(tag: &str) -> Option<Pair> {
+    if history::available() != Some(true) {
+        return None;
+    }
+    let root = scratch(tag);
+    let far = root.join("far.git");
+    bare(&far);
+    let a = root.join("a");
+    write(&a, "ontology.yaml", "name: shop\nformat: 5\n");
+    write(&a, "types/invoice.yaml", INVOICE);
+    write(&a, "types/project.yaml", PROJECT);
+    assert_eq!(edit::init_space(&a, &a, "person via CLI"), "on");
+    edit::git_set_remote(&a, &a, &far.to_string_lossy()).unwrap();
+    edit::git_push_with(&a, edit::NetAsk::default()).unwrap();
+    let b = root.join("b");
+    clone(&far, &b);
+    let (a, b) = (edit::canon(&a), edit::canon(&b));
+    Some(Pair { root, far, a, b })
+}
+
+/// An agent proposes `op` on the copy at `dir` and `person` accepts it there: the proposal's id.
+fn accepted(dir: &Path, op: Json, person: &str) -> String {
+    let space = Space::load(dir).unwrap();
+    space.propose(&Change::ops([op]), &crate::Note::new("the client said so").from_agent("shop-assistant")).unwrap();
+    let w = space.proposals().unwrap().into_iter().next().expect("a proposal waits");
+    let done = space.accept(&w, &Decider::person(person)).unwrap();
+    assert!(done.written && done.commit.is_some(), "{:?}", done);
+    done.id
+}
+
+fn push(dir: &Path) {
+    edit::git_push_with(dir, edit::NetAsk::default()).unwrap();
+}
+
+fn sync(dir: &Path) -> Done {
+    run(dir, dir, &Ask::default()).unwrap()
+}
+
+fn sync_keeping(dir: &Path, keep: &[(&str, Keep)]) -> Result<Done, String> {
+    let keep: Vec<(String, Keep)> = keep.iter().map(|(i, k)| (i.to_string(), *k)).collect();
+    run(dir, dir, &Ask { keep: &keep, ..Default::default() })
+}
+
+fn head(dir: &Path) -> String {
+    history::current().resolve(dir, "HEAD", How::Plain).unwrap()
+}
+
+fn log(dir: &Path, n: usize) -> Vec<Entry> {
+    history::current().log(dir, &LogAsk { rev: "HEAD", limit: Some(n), ..Default::default() }, How::Plain).unwrap()
+}
+
+fn backups(dir: &Path) -> Vec<history::RefRow> {
+    history::current().refs(dir, &[BACKUP_REFS.to_string()]).unwrap()
+}
+
+fn describe(entity: &str, text: &str) -> Json {
+    json!({ "op": "set_type_description", "type": entity, "text": text })
+}
+
+/// The backends this build can run history under, each once.
+fn backends() -> Vec<history::Backend> {
+    let mut out = vec![history::Backend::Shell];
+    #[cfg(feature = "git-builtin")]
+    out.push(history::Backend::Builtin);
+    // the git program only where there is one
+    out.retain(|b| *b != history::Backend::Shell || history::shell::git_present() == Some(true));
+    out
+}
+
+/// The spec's first test: the laptop accepts one proposal, the server another on a different item;
+/// sync on the laptop replays its own on top of the server's and pushes, sync on the server then
+/// fast-forwards. Both trees end equal, history is one line with the authors kept, each replayed
+/// commit names the commit it came from, and the old state is kept.
+#[test]
+fn two_copies_that_both_accepted_a_proposal_line_up_by_replay() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("replay-{:?}", backend)) else { return };
+        let id = accepted(&p.a, json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "What Sam calls a monthly project." }), "Sam");
+        let old = head(&p.a);
+        let old_entry = log(&p.a, 1).remove(0);
+        accepted(&p.b, describe("Invoice", "A bill sent to a client after each milestone."), "Kim");
+        push(&p.b);
+        // what a sync would do, said before anything is written
+        let st = run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
+        assert_eq!((st.to_send, st.to_get, st.conflicts.len()), (1, 1, 0), "{:?}", st);
+        assert_eq!(head(&p.a), old, "--status writes nothing");
+        let done = sync(&p.a);
+        assert!(done.pushed && done.written, "{:?}", done);
+        assert_eq!(done.replayed.len(), 1, "{:?}", done);
+        assert_eq!(done.got.len(), 1, "{:?}", done);
+        assert!(done.said.starts_with("Got 1 change from") && done.said.contains("Replayed 1 of yours") && done.said.contains("Pushed"), "{}", done.said);
+        // the laptop has both: the server's description and its own word, on one line of history
+        assert!(read(&p.a, "types/invoice.yaml").contains("after each milestone"), "{}", read(&p.a, "types/invoice.yaml"));
+        assert!(read(&p.a, "glossary.yaml").contains("retainer"));
+        let top = log(&p.a, 1).remove(0);
+        assert_eq!(top.parents.len(), 1, "a replay is a plain commit, never a merge");
+        assert_eq!(top.author, old_entry.author, "the original author is kept");
+        assert_eq!(top.at, old_entry.at, "and the original date");
+        assert_eq!(top.subject, old_entry.subject);
+        assert!(top.body.contains(&format!("{}: {}", TRAILER, old)), "{}", top.body);
+        assert!(!top.body.contains("Merged proposals/"), "{}", top.body);
+        assert_eq!(backups(&p.a).len(), 1, "the state before is kept");
+        assert_eq!(backups(&p.a)[0].id, old);
+        // the record names the commit that holds it now
+        let rec = proposals::get(&p.a, &id).unwrap();
+        assert!(rec.commit.as_deref().is_some_and(|c| top.id.starts_with(c)), "{:?} vs {}", rec.commit, top.id);
+        // the folder is clean: everything written is committed
+        assert!(history::current().status(&p.a, &p.a).unwrap_or_default().is_empty());
+        // the server fast-forwards to the same files
+        let back = sync(&p.b);
+        assert!(back.said.starts_with("Got 1 change"), "{}", back.said);
+        assert_eq!(head(&p.a), head(&p.b));
+        for f in ["glossary.yaml", "types/invoice.yaml", "types/project.yaml", "trust.yaml"] {
+            assert_eq!(read(&p.a, f), read(&p.b, f), "{}", f);
+        }
+        // nothing under .lorefile/ ever reached the shared copy
+        let far_files = history::current().tree_blobs(&p.far, "main", std::time::Instant::now() + std::time::Duration::from_secs(60)).unwrap_or_default();
+        assert!(!far_files.is_empty() && !far_files.iter().any(|(_, f)| f.contains(".lorefile")), "{:?}", far_files);
+        // and again: nothing to do
+        assert!(sync(&p.a).said.starts_with("Nothing to sync"));
+    }
+}
+
+/// Both copies described Invoice differently: `--status` names the conflict and writes nothing; a
+/// sync with no answer stops, keeps the conflict in `.lorefile/sync/`, and writes nothing; Keep
+/// theirs leaves this copy's change out (its record says so) and pushes.
+#[test]
+fn the_same_item_changed_on_both_copies_waits_for_a_person_and_keep_theirs_leaves_ours_out() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("theirs-{:?}", backend)) else { return };
+        let id = accepted(&p.a, describe("Invoice", "A bill sent once per project per month."), "Sam");
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        let old = head(&p.a);
+        let st = run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
+        assert_eq!(st.conflicts.len(), 1, "{:?}", st);
+        let c = &st.conflicts[0];
+        assert_eq!(c.item, "entity Invoice");
+        assert!(c.ours.says.contains("once per project") && c.theirs.says.contains("milestone") && !c.both, "{:?}", c);
+        assert!(c.ours.by.contains("Sam") && c.theirs.by.contains("Kim"), "{:?}", c);
+        assert!(st.said.contains("1 to send, 1 to get, 1 conflict"), "{}", st.said);
+        // no answer: nothing written, the conflict kept for the page and the person
+        let stop = sync(&p.a);
+        assert_eq!(stop.conflicts.len(), 1);
+        assert!(!stop.written && !stop.pushed && stop.said.contains("Nothing was written"), "{:?}", stop);
+        assert_eq!(head(&p.a), old);
+        assert!(backups(&p.a).is_empty());
+        let kept: Vec<_> = std::fs::read_dir(p.a.join(".lorefile/sync")).unwrap().collect();
+        assert_eq!(kept.len(), 1);
+        assert!(conflict_text(c).contains("--keep ours | --keep theirs") && !conflict_text(c).contains("both"));
+        // Keep both is for a decided fact only
+        assert!(sync_keeping(&p.a, &[("entity Invoice", Keep::Both)]).unwrap_err().contains("decided fact"));
+        let done = sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap();
+        assert!(done.pushed && done.left_out.len() == 1 && done.replayed.is_empty(), "{:?}", done);
+        assert!(read(&p.a, "types/invoice.yaml").contains("after each milestone"));
+        let rec = proposals::get(&p.a, &id).unwrap();
+        assert_eq!((rec.commit.as_deref(), rec.replaced_by.as_deref()), (None, Some("sync")));
+        assert_eq!(head(&p.a), history::current().resolve(&p.far, "main", How::Plain).unwrap());
+    }
+}
+
+/// Keep ours: this copy's description wins, replayed over the other copy's, whose change stays in
+/// history; the other copy then fast-forwards to it.
+#[test]
+fn keep_ours_replays_this_copys_change_over_the_other_copys() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("ours-{:?}", backend)) else { return };
+        accepted(&p.a, describe("Invoice", "A bill sent once per project per month."), "Sam");
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        let theirs_tip = head(&p.b);
+        let done = sync_keeping(&p.a, &[("entity Invoice", Keep::Ours)]).unwrap();
+        assert!(done.pushed && done.replayed.len() == 1, "{:?}", done);
+        assert!(read(&p.a, "types/invoice.yaml").contains("once per project per month"));
+        assert!(history::current().is_ancestor(&p.a, &theirs_tip, "HEAD").unwrap(), "the other copy's change stays in history");
+        sync(&p.b);
+        assert_eq!(read(&p.a, "types/invoice.yaml"), read(&p.b, "types/invoice.yaml"));
+    }
+}
+
+/// Decision 2: Keep both on a decided fact both copies gave the same id: two entries in the one
+/// list, each `status: conflict`, each with its own words and naming both sides' sources.
+#[test]
+fn keep_both_on_a_decided_fact_keeps_two_decisions_marked_conflict() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("both-{:?}", backend)) else { return };
+        let decide = |by: &str, statement: &str, kind: &str, r: &str| json!({ "op": "add_decision", "kind": "entity", "name": "Invoice", "decided": { "id": "D-1", "by": by, "at": "2026-12-01", "statement": statement, "source": { "kind": kind, "ref": r } } });
+        accepted(&p.a, decide("Sam", "A bill is sent once per project per month.", "meeting", "m-1"), "Sam");
+        accepted(&p.b, decide("Kim", "A bill is sent after each milestone.", "call", "c-1"), "Kim");
+        push(&p.b);
+        let st = run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
+        assert_eq!(st.conflicts.len(), 1, "{:?}", st.conflicts);
+        let c = &st.conflicts[0];
+        assert_eq!(c.item, "decided entity Invoice D-1");
+        assert!(c.both && conflict_text(c).contains("--keep both"), "{:?}", c);
+        let done = sync_keeping(&p.a, &[("decided entity Invoice D-1", Keep::Both)]).unwrap();
+        assert!(done.pushed, "{:?}", done);
+        let (ont, report) = edit::check_many(&p.a, &Overrides::new()).unwrap();
+        assert!(!report.diags.iter().any(|d| d.level == crate::validate::Level::Error), "{:?}", report.diags);
+        let rows: Vec<_> = crate::decisions::all(&ont).into_iter().filter(|r| r.id.as_deref() == Some("D-1")).collect();
+        assert_eq!(rows.len(), 2, "{:?}", rows);
+        assert!(rows.iter().all(|r| r.status == "conflict" && r.sources.len() == 2), "{:?}", rows);
+        assert!(rows.iter().any(|r| r.by == "Sam" && r.statement.contains("once per project") && r.sources[0].kind == "meeting"));
+        assert!(rows.iter().any(|r| r.by == "Kim" && r.statement.contains("milestone") && r.sources[0].kind == "call"));
+        // W139 says only what is true of it: one id on two decisions, never a conflict naming one side
+        let w139: Vec<&str> = report.diags.iter().filter(|d| d.code == "W139").map(|d| d.message.as_str()).collect();
+        assert!(w139.iter().all(|m| m.contains("used by two decisions")), "{:?}", w139);
+        // the other copy fast-forwards to the same two
+        sync(&p.b);
+        assert_eq!(read(&p.a, "types/invoice.yaml"), read(&p.b, "types/invoice.yaml"));
+    }
+}
+
+/// Decision 4: a change with no ops (a text editor's edit, and a file that is not YAML) is carried
+/// as it was when the other copy didn't touch the same item, with its own author.
+#[test]
+fn a_text_editors_change_is_carried_when_it_touches_nothing_the_other_copy_changed() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("carry-{:?}", backend)) else { return };
+        write(&p.a, "types/project.yaml", &PROJECT.replace("Work done for one client.", "Work done for one client, billed monthly."));
+        write(&p.a, "README.md", "Sam's shop.\n");
+        edit::commit_files(&p.a, &["types/project.yaml".into(), "README.md".into()], "Words for Project, and a README", "Sam via editor").unwrap().unwrap();
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        let done = sync(&p.a);
+        assert!(done.pushed && done.carried.len() == 1 && done.replayed.is_empty() && done.conflicts.is_empty(), "{:?}", done);
+        assert!(read(&p.a, "types/project.yaml").contains("billed monthly"));
+        assert!(read(&p.a, "types/invoice.yaml").contains("after each milestone"));
+        assert_eq!(read(&p.a, "README.md"), "Sam's shop.\n");
+        let top = log(&p.a, 1).remove(0);
+        assert_eq!(top.author, "Sam via editor");
+        assert!(top.body.contains(TRAILER), "{}", top.body);
+        assert!(history::current().status(&p.a, &p.a).unwrap_or_default().is_empty());
+    }
+}
+
+/// The same edit by hand on an item the other copy changed is a conflict for a person; Keep ours
+/// lays this copy's text on.
+#[test]
+fn a_text_editors_change_to_an_item_the_other_copy_changed_is_a_conflict() {
+    let Some(p) = pair("carry-clash") else { return };
+    write(&p.a, "types/invoice.yaml", &INVOICE.replace("A bill sent to a client.", "A bill, sent by hand."));
+    edit::commit_files(&p.a, &["types/invoice.yaml".into()], "Words for Invoice", "Sam via editor").unwrap().unwrap();
+    accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+    push(&p.b);
+    let stop = sync(&p.a);
+    assert_eq!(stop.conflicts.iter().map(|c| c.item.as_str()).collect::<Vec<_>>(), ["entity Invoice"], "{:?}", stop);
+    let done = sync_keeping(&p.a, &[("entity Invoice", Keep::Ours)]).unwrap();
+    assert!(done.pushed && done.carried.len() == 1, "{:?}", done);
+    assert!(read(&p.a, "types/invoice.yaml").contains("A bill, sent by hand."));
+}
+
+/// A replay the space can't take (the other copy removed the entity this copy's link points to) is
+/// refused by the gate: sync stops with the sentence, and the folder, the branch and the records are
+/// as they were; the state before stays kept.
+#[test]
+fn a_replay_the_gate_refuses_puts_everything_back() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("refused-{:?}", backend)) else { return };
+        let id = accepted(&p.a, json!({ "op": "add_relationship", "type": "Invoice", "name": "project", "to": "Project", "cardinality": "many-to-one", "description": "The project it bills." }), "Sam");
+        let old = head(&p.a);
+        let before: Vec<String> = ["types/invoice.yaml", "types/project.yaml", "trust.yaml"].iter().map(|f| read(&p.a, f)).collect();
+        std::fs::remove_file(p.b.join("types/project.yaml")).unwrap();
+        edit::commit_files(&p.b, &["types/project.yaml".into()], "Drop Project", "Kim via editor").unwrap().unwrap();
+        push(&p.b);
+        let err = run(&p.a, &p.a, &Ask::default()).unwrap_err();
+        assert!(err.contains("could not be made again") && err.contains("Nothing changed here"), "{}", err);
+        assert_eq!(head(&p.a), old);
+        let after: Vec<String> = ["types/invoice.yaml", "types/project.yaml", "trust.yaml"].iter().map(|f| read(&p.a, f)).collect();
+        assert_eq!(before, after);
+        assert!(history::current().status(&p.a, &p.a).unwrap_or_default().is_empty(), "{:?}", history::current().status(&p.a, &p.a));
+        assert_eq!(backups(&p.a).len(), 1, "the state before stays kept");
+        assert!(proposals::get(&p.a, &id).unwrap().commit.is_some_and(|c| old.starts_with(&c)));
+        assert_ne!(history::current().resolve(&p.far, "main", How::Plain).unwrap(), old, "nothing was pushed");
+    }
+}
+
+/// The branch moved between the look and the write (a save landed): the branch is never moved
+/// over it, and nothing is written.
+#[test]
+fn a_branch_that_moved_during_sync_is_never_moved_over() {
+    let Some(p) = pair("moved") else { return };
+    accepted(&p.a, describe("Project", "Work for one client."), "Sam");
+    accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+    push(&p.b);
+    run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
+    let h = history::current();
+    let (was, theirs) = (head(&p.a), h.tip(&p.a, "refs/remotes/origin/main").unwrap().unwrap());
+    let spaces = spaces_in(&p.a, &p.a);
+    let d = classify(&p.a, &spaces, &was, &theirs).unwrap();
+    // a save lands
+    write(&p.a, "README.md", "landed meanwhile\n");
+    edit::commit_files(&p.a, &["README.md".into()], "A save", "Sam via page").unwrap().unwrap();
+    let moved = head(&p.a);
+    let err = rebase(&p.a, &p.a, &spaces, "far", d, &Ask::default(), Done::default()).unwrap_err();
+    assert!(err.contains("changed while sync was looking"), "{}", err);
+    assert_eq!(head(&p.a), moved);
+    assert!(backups(&p.a).is_empty());
+}
+
+/// Sync moves only what is in history: a file changed and not committed stops it first.
+#[test]
+fn uncommitted_changes_stop_a_sync_before_it_asks_anything() {
+    let Some(p) = pair("dirty") else { return };
+    write(&p.a, "types/project.yaml", &PROJECT.replace("one client", "two clients"));
+    let err = run(&p.a, &p.a, &Ask::default()).unwrap_err();
+    assert!(err.contains("not in history yet") && err.contains("types/project.yaml"), "{}", err);
+}
+
+/// One side ahead: sync is Push or Pull; `--forget` drops the backups.
+#[test]
+fn one_side_ahead_is_a_push_or_a_pull_and_forget_drops_the_backups() {
+    let Some(p) = pair("ahead") else { return };
+    accepted(&p.a, describe("Invoice", "A bill."), "Sam");
+    let sent = sync(&p.a);
+    assert!(sent.pushed && sent.said.starts_with("Sent 1 change"), "{:?}", sent);
+    let got = sync(&p.b);
+    assert!(got.written && got.said.starts_with("Got 1 change"), "{:?}", got);
+    assert_eq!(read(&p.b, "types/invoice.yaml"), read(&p.a, "types/invoice.yaml"));
+    // a backup over 30 days old goes by itself; a newer one stays until --forget
+    let h = history::current();
+    h.update_ref(&p.a, &format!("{}/20200101-000000-abc", BACKUP_REFS), &head(&p.a), None, "test").unwrap();
+    let fresh = format!("{}/{}-def", BACKUP_REFS, chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    h.update_ref(&p.a, &fresh, &head(&p.a), None, "test").unwrap();
+    forget_old(&p.a);
+    assert_eq!(backups(&p.a).iter().map(|r| r.name.clone()).collect::<Vec<_>>(), [fresh]);
+    assert_eq!(forget(&p.a, &p.a).unwrap(), "Dropped 1 sync backup.");
+    assert!(backups(&p.a).is_empty());
+    assert_eq!(forget(&p.a, &p.a).unwrap(), "No sync backups to drop.");
+}
+
+/// A path from the other copy sync never writes, and words a person types for a side.
+#[test]
+fn paths_sync_never_writes_and_the_words_for_a_side() {
+    for bad in ["", "/etc/passwd", "../x", "a/../b", ".git/hooks/post-checkout", "x/.GIT/config", ".lorefile/proposals/p.json", "shop/.lorefile/x", ".LOREFILE/tokens.json", ".Lorefile/x", ".lorefile./x", ".git /x", "C:/x", "a//b", "a\\b"] {
+        assert!(refused_path(bad), "{}", bad);
+    }
+    for good in ["types/invoice.yaml", "README.md", "shop/types/x.yaml", ".gitignore"] {
+        assert!(!refused_path(good), "{}", good);
+    }
+    assert_eq!(Keep::parse("Ours"), Ok(Keep::Ours));
+    assert_eq!(Keep::parse("server"), Ok(Keep::Theirs));
+    assert_eq!(Keep::parse("both"), Ok(Keep::Both));
+    assert!(Keep::parse("mine-ish").is_err());
+    // a debug print of what a sync is told never shows the token
+    assert!(!format!("{:?}", Ask { token: Some("tok-sync-1"), ..Default::default() }).contains("tok-sync-1"));
+}
+
+/// Never a force push (#66): sync pushes through Push alone, and neither backend's push forces.
+#[test]
+fn sync_never_force_pushes() {
+    let here = include_str!("sync.rs");
+    assert!(!here.contains("--force") && !here.contains("force_push"));
+    let shell = include_str!("history/shell.rs");
+    let push = &shell[shell.find("    fn push(&self").unwrap()..];
+    let push = &push[..push.find("\n    fn ").unwrap_or(push.len())];
+    assert!(!push.contains("--force") && !push.contains("\"+"), "{}", push);
+    #[cfg(feature = "git-builtin")]
+    {
+        let builtin = include_str!("history/builtin.rs");
+        let push = &builtin[builtin.find("    fn push(&self").unwrap()..];
+        let push = &push[..push.find("\n    fn ").unwrap_or(push.len())];
+        assert!(push.contains("format!(\"refs/heads/{0}:refs/heads/{0}\"") && !push.contains("\"+refs"), "{}", push);
+    }
+}
+
+/// The library's `Space::sync` (#66), on the same two copies: a conflict named with nothing
+/// written, then an answer, then the copies line up.
+#[cfg(feature = "git-builtin")]
+#[test]
+fn the_librarys_sync_names_a_conflict_then_takes_an_answer() {
+    let Some(p) = pair("library") else { return };
+    accepted(&p.a, describe("Invoice", "A bill sent once per project per month."), "Sam");
+    accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+    push(&p.b);
+    let space = Space::load(&p.a).unwrap();
+    let st = space.sync(&crate::SyncOptions::new().status()).unwrap();
+    assert_eq!((st.to_send, st.to_get, st.conflicts.len(), st.written), (1, 1, 1, false), "{:?}", st);
+    assert_eq!(st.conflicts[0].item, "entity Invoice");
+    assert!(!st.conflicts[0].can_keep_both);
+    let stopped = space.sync(&crate::SyncOptions::new()).unwrap();
+    assert!(!stopped.written && stopped.conflicts.len() == 1, "{:?}", stopped);
+    let done = space.sync(&crate::SyncOptions::new().keep("entity Invoice", crate::SyncKeep::Ours)).unwrap();
+    assert!(done.written && done.pushed && done.replayed.len() == 1 && done.backup.is_some(), "{:?}", done);
+    assert!(read(&p.a, "types/invoice.yaml").contains("once per project"));
+    // the activity line, as Push and Pull write theirs
+    let lines = std::fs::read_to_string(p.a.join(".lorefile/activity.jsonl")).unwrap_or_default();
+    assert!(lines.contains("got 1, replayed 1, pushed"), "{}", lines);
+    assert!(!lines.contains("Synced") || !lines.lines().filter(|l| l.contains("Synced")).any(|l| l.contains("Invoice")), "counts only: {}", lines);
+    // a debug print never shows the token
+    assert!(!format!("{:?}", crate::SyncOptions::new().token("tok-lib-1")).contains("tok-lib-1"));
+}
+
+/// Watch out 6: a folder of spaces shares one repository; sync runs per repository and names each
+/// space in what it asks (`shop: entity Invoice`), carrying another space's change alongside.
+#[test]
+fn a_folder_of_spaces_syncs_as_one_repository_and_names_each_space() {
+    if history::available() != Some(true) {
+        return;
+    }
+    let root = scratch("folder");
+    let far = root.join("far.git");
+    bare(&far);
+    let a = root.join("a");
+    write(&a, "README.md", "Sam's spaces.\n");
+    history::current().init(&a, &history::Ident::new("Sam", "sam@localhost"), "Start").unwrap();
+    for (space, file, text) in [("shop", "types/invoice.yaml", INVOICE), ("brand", "types/project.yaml", PROJECT)] {
+        write(&a.join(space), "ontology.yaml", &format!("name: {}\nformat: 5\n", space));
+        write(&a.join(space), file, text);
+        assert_eq!(edit::init_space(&a.join(space), &a, "person via CLI"), "on");
+    }
+    let (a, shop_a) = (edit::canon(&a), edit::canon(&a.join("shop")));
+    edit::git_set_remote(&shop_a, &a, &far.to_string_lossy()).unwrap();
+    edit::git_push_with(&shop_a, edit::NetAsk::default()).unwrap();
+    let b = root.join("b");
+    clone(&far, &b);
+    let shop_b = edit::canon(&b.join("shop"));
+    write(&shop_b, "types/invoice.yaml", &INVOICE.replace("A bill sent to a client.", "A bill, the server's words."));
+    edit::commit_files(&shop_b, &["types/invoice.yaml".into()], "Invoice, the server's words", "Kim via editor").unwrap().unwrap();
+    edit::git_push_with(&shop_b, edit::NetAsk::default()).unwrap();
+    write(&shop_a, "types/invoice.yaml", &INVOICE.replace("A bill sent to a client.", "A bill, the laptop's words."));
+    edit::commit_files(&shop_a, &["types/invoice.yaml".into()], "Invoice, the laptop's words", "Sam via editor").unwrap().unwrap();
+    let brand_a = edit::canon(&a.join("brand"));
+    write(&brand_a, "types/project.yaml", &PROJECT.replace("Work done for one client.", "Work for one brand."));
+    edit::commit_files(&brand_a, &["types/project.yaml".into()], "Project, in brand words", "Sam via editor").unwrap().unwrap();
+    let st = run(&shop_a, &a, &Ask { status: true, ..Default::default() }).unwrap();
+    assert_eq!(st.conflicts.iter().map(|c| c.item.as_str()).collect::<Vec<_>>(), ["shop: entity Invoice"], "{:?}", st);
+    let keep = vec![("shop: entity Invoice".to_string(), Keep::Theirs)];
+    let done = run(&shop_a, &a, &Ask { keep: &keep, ..Default::default() }).unwrap();
+    assert!(done.pushed && done.left_out.len() == 1 && done.carried.len() == 1, "{:?}", done);
+    assert!(read(&shop_a, "types/invoice.yaml").contains("the server's words"));
+    assert!(read(&brand_a, "types/project.yaml").contains("one brand"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// One sync right after another, in the same second: each keeps its own state before, and the
+/// second, with a conflict answered, lines up as the first did.
+#[test]
+fn two_syncs_in_one_second_each_keep_their_own_state() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("twice-{:?}", backend)) else { return };
+        accepted(&p.a, json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "A project billed monthly." }), "Sam");
+        accepted(&p.b, json!({ "op": "add_property", "type": "Invoice", "property": "due_date", "datatype": "date", "description": "When the client must pay." }), "Kim");
+        push(&p.b);
+        assert!(sync(&p.a).pushed);
+        sync(&p.b);
+        accepted(&p.a, describe("Invoice", "A bill sent once per project per month."), "Sam");
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        let done = sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap();
+        assert!(done.pushed && done.left_out.len() == 1, "{:?}", done);
+        assert_eq!(backups(&p.a).len(), 2);
+        assert!(read(&p.a, "glossary.yaml").contains("retainer") && read(&p.a, "types/invoice.yaml").contains("due_date"));
+    }
+}
+
+/// A commit made by hand in a copy: these files as given, by `who`.
+fn by_hand(dir: &Path, files: &[(&str, &str)], message: &str, who: &str) {
+    for (rel, text) in files {
+        write(dir, rel, text);
+    }
+    let rels: Vec<String> = files.iter().map(|(r, _)| r.to_string()).collect();
+    edit::commit_files(dir, &rels, message, who).unwrap().unwrap();
+}
+
+/// The other copy shares a file where this one keeps rows of its own, out of history: sync refuses,
+/// and those rows are neither written over nor removed.
+#[test]
+fn a_persons_own_rows_survive_a_refused_sync() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("rows-{:?}", backend)) else { return };
+        accepted(&p.a, describe("Project", "Work for one client."), "Sam");
+        write(&p.a, "data/customers.csv", "id\nSam's own rows\n");
+        assert!(changed_here(&p.a).unwrap().is_empty(), "data/ is ignored");
+        // the server's copy ignores nothing under data/, and shares a file of that name
+        by_hand(&p.b, &[(".gitignore", "")], "Share the rows", "Kim via editor");
+        by_hand(&p.b, &[("data/customers.csv", "id\nshared rows\n")], "The customers", "Kim via editor");
+        push(&p.b);
+        let old = head(&p.a);
+        let err = run(&p.a, &p.a, &Ask::default()).unwrap_err();
+        assert!(err.contains("data/customers.csv") && err.contains("Nothing changed here"), "{}", err);
+        assert_eq!(read(&p.a, "data/customers.csv"), "id\nSam's own rows\n");
+        assert_eq!(head(&p.a), old);
+        assert!(changed_here(&p.a).unwrap().is_empty());
+        assert!(history::current().refs(&p.a, &[WORKING_REFS.to_string()]).unwrap().is_empty());
+        // once the file is out of the way, the same sync goes through
+        std::fs::rename(p.a.join("data/customers.csv"), p.root.join("mine.csv")).unwrap();
+        assert!(sync(&p.a).pushed);
+        assert_eq!(read(&p.a, "data/customers.csv"), "id\nshared rows\n");
+    }
+}
+
+/// Keep ours decides the item both changed and nothing else: the field the other copy added to the
+/// same file stays.
+#[test]
+fn keep_ours_on_a_hand_edit_keeps_what_the_other_copy_changed_beside_it() {
+    let Some(p) = pair("beside") else { return };
+    by_hand(&p.a, &[("types/invoice.yaml", &INVOICE.replace("A bill sent to a client.", "A bill, in Sam's words."))], "Words for Invoice", "Sam via editor");
+    by_hand(&p.b, &[("types/invoice.yaml", &format!("{}  due_date: {{ type: date, description: When it must be paid. }}\n", INVOICE.replace("A bill sent to a client.", "A bill, in Kim's words.")))], "Invoice has a due date", "Kim via editor");
+    push(&p.b);
+    let done = sync_keeping(&p.a, &[("entity Invoice", Keep::Ours)]).unwrap();
+    assert!(done.pushed && done.carried.len() == 1, "{:?}", done);
+    let text = read(&p.a, "types/invoice.yaml");
+    assert!(text.contains("in Sam's words") && text.contains("due_date"), "{}", text);
+}
+
+/// Words added on both copies: different ones line up with no question, though both files are new
+/// and both lists grew; the same one is a conflict, and Keep ours works though the word is there
+/// already, beside the other copy's other word.
+#[test]
+fn words_added_on_both_copies_line_up_and_the_same_word_is_asked() {
+    let word = |t: &str, d: &str| json!({ "op": "add_term", "term": t, "means": "Project", "description": d });
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("words-{:?}", backend)) else { return };
+        by_hand(&p.a, &[("glossary.yaml", "terms:\n  - term: gig\n    means: Project\n")], "Gig", "Sam via editor");
+        by_hand(&p.b, &[("glossary.yaml", "terms:\n  - term: job\n    means: Project\n")], "Job", "Kim via editor");
+        push(&p.b);
+        assert!(sync(&p.a).pushed);
+        sync(&p.b);
+        let both = read(&p.a, "glossary.yaml");
+        assert!(both.contains("gig") && both.contains("job") && both == read(&p.b, "glossary.yaml"), "{}", both);
+        accepted(&p.a, word("retainer", "A project billed monthly."), "Sam");
+        accepted(&p.b, word("retainer", "A project paid ahead."), "Kim");
+        accepted(&p.b, word("sprint", "Two weeks of a project."), "Kim");
+        push(&p.b);
+        let st = run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
+        assert_eq!(st.conflicts.iter().map(|c| c.item.as_str()).collect::<Vec<_>>(), ["word retainer"], "{:?}", st);
+        let done = sync_keeping(&p.a, &[("word retainer", Keep::Ours)]).unwrap();
+        assert!(done.pushed && done.replayed.len() == 1, "{:?}", done);
+        let text = read(&p.a, "glossary.yaml");
+        assert!(text.contains("billed monthly") && !text.contains("paid ahead") && text.contains("sprint"), "{}", text);
+    }
+}
+
+/// A change the review screen has no words for is still an item: both copies changed Project in
+/// settings `review::compare` doesn't list.
+#[test]
+fn a_change_the_review_screen_does_not_list_is_still_asked_about() {
+    let Some(p) = pair("unlisted") else { return };
+    by_hand(&p.a, &[("types/project.yaml", &format!("{}tags: [billing]\n", PROJECT))], "Tag Project", "Sam via editor");
+    by_hand(&p.b, &[("types/project.yaml", &format!("{}extra: {{ team: studio }}\n", PROJECT))], "Project's team", "Kim via editor");
+    push(&p.b);
+    let st = run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
+    assert_eq!(st.conflicts.iter().map(|c| c.item.as_str()).collect::<Vec<_>>(), ["entity Project"], "{:?}", st);
+    assert!(st.conflicts[0].ours.says.contains("billing") && st.conflicts[0].theirs.says.contains("studio"), "{:?}", st.conflicts);
+}
+
+/// Watch out 4: a fact the other copy already has is not asked about and not written twice.
+#[test]
+fn the_same_fact_decided_on_both_copies_is_written_once() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("known-{:?}", backend)) else { return };
+        let decide = |by: &str| json!({ "op": "add_decision", "kind": "entity", "name": "Invoice", "decided": { "by": by, "at": "2026-12-01", "statement": "A bill is sent after each milestone.", "source": { "kind": "call", "ref": "c-1" } } });
+        accepted(&p.a, decide("Sam"), "Sam");
+        accepted(&p.b, decide("Kim"), "Kim");
+        push(&p.b);
+        let done = sync(&p.a);
+        assert!(done.conflicts.is_empty() && done.already_there.len() == 1 && done.replayed.is_empty(), "{:?}", done);
+        assert_eq!(read(&p.a, "types/invoice.yaml").matches("after each milestone").count(), 1);
+        assert_eq!(head(&p.a), head(&p.b));
+    }
+}
+
+/// The computer stopped after the branch moved and before this copy's changes were made again: the
+/// next sync puts the state before back first, so none of them is lost. Anything saved since is
+/// never taken back: then sync says where the state before is, and touches nothing.
+#[test]
+fn a_sync_the_computer_stopped_part_way_is_put_back_by_the_next_one() {
+    for (backend, saved_since) in backends().into_iter().flat_map(|b| [(b, false), (b, true)]) {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("stopped-{:?}-{}", backend, saved_since)) else { return };
+        accepted(&p.a, json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "A project billed monthly." }), "Sam");
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
+        let h = history::current();
+        let (from, onto) = (head(&p.a), h.tip(&p.a, "refs/remotes/origin/main").unwrap().unwrap());
+        for (name, at) in [("onto", &onto), ("from", &from)] {
+            h.update_ref(&p.a, &format!("{}/{}", WORKING_REFS, name), at, None, "test").unwrap();
+        }
+        let laid = lay(&p.a, &spaces_in(&p.a, &p.a), &from, &onto, &BTreeSet::new()).unwrap();
+        h.update_ref(&p.a, "HEAD", &onto, Some(&from), "test").unwrap();
+        h.reset_paths(&p.a, &laid);
+        assert!(!read(&p.a, "glossary.yaml").contains("retainer"), "as the computer left it");
+        if saved_since {
+            by_hand(&p.a, &[("README.md", "saved since\n")], "A save", "Sam via page");
+            let now = head(&p.a);
+            let err = run(&p.a, &p.a, &Ask::default()).unwrap_err();
+            assert!(err.contains("stopped part way") && err.contains(&from[..12]), "{}", err);
+            assert_eq!((head(&p.a), read(&p.a, "README.md")), (now, "saved since\n".to_string()));
+            continue;
+        }
+        let done = sync(&p.a);
+        assert!(done.pushed && done.replayed.len() == 1, "{:?}", done);
+        assert!(read(&p.a, "glossary.yaml").contains("retainer") && read(&p.a, "types/invoice.yaml").contains("milestone"));
+        assert!(h.refs(&p.a, &[WORKING_REFS.to_string()]).unwrap().is_empty());
+    }
+}
+
+/// A save by someone else that landed while sync worked is never taken back with sync's own.
+#[test]
+fn putting_back_never_takes_somebody_elses_save() {
+    let Some(p) = pair("elses") else { return };
+    let tip = head(&p.a);
+    by_hand(&p.a, &[("README.md", "landed\n")], "A save", "Kim via page");
+    let now = head(&p.a);
+    let err = restore(&p.a, &spaces_in(&p.a, &p.a), &tip, &tip, &BTreeSet::new()).unwrap_err();
+    assert!(err.contains("it is kept"), "{}", err);
+    assert_eq!((head(&p.a), read(&p.a, "README.md")), (now, "landed\n".to_string()));
+}
+
+/// Private definitions stay out of the answer unless asked for, and out of the activity line always.
+#[test]
+fn a_private_name_is_in_no_answer_unless_asked_for() {
+    let Some(p) = pair("private") else { return };
+    by_hand(&p.a, &[("types/people.yaml", "entity: Therapist\ndescription: Who Sam sees on Thursdays.\nprivate: true\nproperties:\n  therapist_id: { type: string, key: true, description: The number. }\n")], "Add Therapist", "Sam via editor");
+    accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+    push(&p.b);
+    let done = sync(&p.a);
+    assert!(done.carried.len() == 1 && !done.pushed, "Push keeps a private definition here: {:?}", done);
+    assert!(!format!("{:?}", done).contains("Therapist"), "{:?}", done);
+    assert!(done.line.contains("carried 1") && done.line.contains("not pushed"), "{}", done.line);
+    // the person's own page shows it
+    by_hand(&p.b, &[("README.md", "x\n")], "Readme", "Kim via editor");
+    push(&p.b);
+    let shown = run(&p.a, &p.a, &Ask { include_private: true, ..Default::default() }).unwrap();
+    assert!(shown.said.contains("Therapist") && !shown.line.contains("Therapist"), "{:?}", shown);
+}
+
+/// A merge keeps what only one side changed, entry by entry, and clashes or takes this copy's side
+/// only for what both did.
+#[test]
+fn a_merge_lines_lists_up_by_name() {
+    let base = "terms:\n  - term: a\n    means: X\ntags: [one, two]\n";
+    let now = "terms:\n  - term: a\n    means: Y\n  - term: b\n    means: X\ntags: [one, two, three]\n";
+    let mine = "terms:\n  - term: a\n    means: X\n  - term: c\n    means: X\ntags: [two]\n";
+    let v: Yaml = serde_yaml::from_str(&merge_text("glossary.yaml", now, base, mine, false).unwrap()).unwrap();
+    let want: Yaml = serde_yaml::from_str("terms:\n  - { term: a, means: Y }\n  - { term: b, means: X }\n  - { term: c, means: X }\ntags: [two, three]\n").unwrap();
+    assert_eq!(v, want);
+    let clash = mine.replace("means: X\n  - term: c", "means: Z\n  - term: c");
+    assert!(merge_text("glossary.yaml", now, base, &clash, false).is_none(), "both changed what `a` means");
+    let won = merge_text("glossary.yaml", now, base, &clash, true).unwrap();
+    assert!(won.contains("Z") && won.contains("term: b"), "{}", won);
+    // line ends stay as the file here has them
+    assert!(merge_text("x.yaml", "a: 1\r\nb: 1\r\n", "a: 1\nb: 1\n", "a: 1\nb: 2\n", false).unwrap().contains("b: 2\r\n"));
+}
