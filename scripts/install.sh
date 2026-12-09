@@ -10,13 +10,11 @@
 #
 #   LOREFILE_VERSION=0.3.0            that version instead of the latest
 #   LOREFILE_INSTALL_DIR=/opt/bin     install there (asks sudo if the folder needs it)
-#   LOREFILE_SLIM=1                   the slim build: no DuckDB, about 10 MB instead of 70, and no
-#                                     built-in git (its history needs the git program)
 #   LOREFILE_REPO=someone/lorefile    download from another GitHub repository (a fork)
 #   LOREFILE_DOWNLOAD_URL=https://... a folder holding the release archives (a mirror);
 #                                     needs LOREFILE_VERSION
 #
-#   curl -fsSL .../install.sh | LOREFILE_SLIM=1 sh
+#   curl -fsSL .../install.sh | LOREFILE_INSTALL_DIR=/opt/bin sh
 #
 # On Windows use `npx lorefile`, Docker, or the .zip from the releases page.
 
@@ -115,9 +113,10 @@ main() {
     version=$(latest_version) || die "could not find the latest release of $repo. Set LOREFILE_VERSION, or check https://github.com/$repo/releases"
   fi
 
-  suffix=""
-  if [ "${LOREFILE_SLIM:-}" = 1 ]; then suffix="-slim"; fi
-  name="lorefile-$version-$target$suffix"
+  if [ -n "${LOREFILE_SLIM:-}" ]; then
+    say "LOREFILE_SLIM is not used any more: there is one Lorefile build, and this installs it."
+  fi
+  name="lorefile-$version-$target"
   base="${LOREFILE_DOWNLOAD_URL:-https://github.com/$repo/releases/download/v$version}"
   base="${base%/}"
 
@@ -170,7 +169,7 @@ main() {
   $sudo mv -f "$dir/.lorefile.new" "$dir/lorefile"
 
   installed=$("$dir/lorefile" --version) || die "copied the binary to $dir/lorefile, but it does not run on this computer."
-  say "Installed $installed ($target$suffix) as $dir/lorefile"
+  say "Installed $installed ($target) as $dir/lorefile"
   case ":$PATH:" in
     *":$dir:"*) ;;
     *)

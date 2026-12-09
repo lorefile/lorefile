@@ -173,12 +173,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # the slim tests below include the pinned-verdict test, which reads the last release's pins
+      # the tests below include the pinned-verdict test, which reads the last release's pins
       - name: fetch the release tags
         run: git fetch --quiet --force --depth=1 origin 'refs/tags/v*:refs/tags/v*'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # The slim build is enough to exercise the launcher and skips compiling DuckDB. `--features
+      # A build without DuckDB is enough to exercise the launcher and skips compiling DuckDB. `--features
       # cli`: with no feature at all only the library is built (0.4.1).
       - run: cargo build --locked --no-default-features --features cli
       # The small CSV-only program's tests (#62): a test that needs DuckDB, RDF or sheets says so
@@ -197,8 +197,8 @@ jobs:
           if grep -E '^(rustls|hmac) ' "$RUNNER_TEMP/default-tree.txt"; then
             echo "::error::the default build has the webhook's HTTP client: the webhook must stay behind its feature"; exit 1
           fi
-          cargo tree --locked --no-default-features --features cli -e normal --prefix none > "$RUNNER_TEMP/slim-tree.txt"
-          if grep -E '^(ureq|rustls|native-tls|hmac) ' "$RUNNER_TEMP/slim-tree.txt"; then
+          cargo tree --locked --no-default-features --features cli -e normal --prefix none > "$RUNNER_TEMP/cli-tree.txt"
+          if grep -E '^(ureq|rustls|native-tls|hmac) ' "$RUNNER_TEMP/cli-tree.txt"; then
             echo "::error::a build without the built-in git has an HTTP client"; exit 1
           fi
           cargo clippy --locked --no-default-features --features webhook -- -D warnings
@@ -234,6 +234,10 @@ jobs:
 
           LOREFILE_INSTALL_DIR="$RUNNER_TEMP/bin" sh scripts/install.sh
           "$RUNNER_TEMP/bin/lorefile" --version
+          # LOREFILE_SLIM=1 (0.4.5 and earlier had a second, smaller build) installs the one build and says so
+          LOREFILE_SLIM=1 LOREFILE_INSTALL_DIR="$RUNNER_TEMP/bin-slim" sh scripts/install.sh | tee "$RUNNER_TEMP/slim-said.txt"
+          grep -q 'LOREFILE_SLIM is not used any more' "$RUNNER_TEMP/slim-said.txt"
+          "$RUNNER_TEMP/bin-slim/lorefile" --version
 
           # A wrong checksum must be refused by both, and nothing installed.
           echo "0000000000000000000000000000000000000000000000000000000000000000  $name.tar.gz" > "$assets/$name.tar.gz.sha256"
@@ -247,9 +251,9 @@ jobs:
           test ! -e "$RUNNER_TEMP/bin2/lorefile"
       - name: shellcheck the install script
         run: shellcheck scripts/install.sh
-      # The slim release's tests (`--features rdf`: RDF, no DuckDB) compile; last, since it rebuilds
+      # The tests of a build with RDF and no DuckDB (`--features rdf`) compile; last, since it rebuilds
       # the binary the launcher steps above ran. Running them took 14m29s on #79's first run (over
       # the 3 minutes #62 allowed), so they only compile here; run them locally with
       # `cargo test --locked --no-default-features --features rdf --no-fail-fast` (tests/README.md).
-      - name: the slim release's tests compile
+      - name: the tests of a build with RDF and no DuckDB compile
         run: cargo test --locked --no-default-features --features rdf --no-run

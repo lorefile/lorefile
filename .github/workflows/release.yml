@@ -2,9 +2,9 @@
 #
 # A tag like v0.3.0 makes a real release. Bump `version` in Cargo.toml first,
 # commit, then: git tag -a v0.3.0 -m "What changed" && git push origin v0.3.0
-#   - builds `lorefile` (with DuckDB) and `lorefile-slim` (without) for every
-#     target in the build matrix and attaches them, each with a .sha256 and one
-#     checksums.txt, to a GitHub Release whose notes are the tag's message;
+#   - builds `lorefile` for every target in the build matrix and attaches the
+#     archives, each with a .sha256 and one checksums.txt, to a GitHub Release
+#     whose notes are the tag's message;
 #   - pushes ghcr.io/<owner>/lorefile:<version> and :latest (linux/amd64, linux/arm64);
 #   - publishes the npm launcher and the crate with trusted publishing: npm and
 #     crates.io trust this repository's release.yml, and each job swaps the run's
@@ -137,8 +137,8 @@ jobs:
               "licence text is copied from the crate's own source package.",
               "A text that repeats one already shown is named instead of copied again.",
               "",
-              "The full build (the archives without -slim) also contains DuckDB, compiled from",
-              "source by the libduckdb-sys crate. https://github.com/duckdb/duckdb",
+              "The binaries also contain DuckDB, compiled from source by the libduckdb-sys",
+              "crate. https://github.com/duckdb/duckdb",
               "",
               "MIT License. Copyright Stichting DuckDB Foundation.",
               "",
@@ -224,14 +224,10 @@ jobs:
           # private one it needs a paid plan, or cross-compile with `cross`.
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
-          # Best effort: if the bundled DuckDB build fails on Windows, that step
-          # may fail, Windows ships lorefile-slim only, and the release job says so
-          # in a warning. The npm launcher falls back to the slim build when the
-          # full one is not published. crt-static: no Visual C++ runtime needed.
+          # crt-static: no Visual C++ runtime needed.
           - target: x86_64-pc-windows-msvc
             os: windows-2022
             exe: .exe
-            full_best_effort: true
             rustflags: -C target-feature=+crt-static
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -250,71 +246,47 @@ jobs:
           name: third-party-licences
 
       # No build cache on purpose: release binaries come from a clean build.
-      # Slim leaves out DuckDB only; the OWL/SKOS/SHACL bridge (`rdf`) is small and stays.
-      - name: build lorefile-slim (no DuckDB)
-        shell: bash
-        run: |
-          cargo build --release --locked --target "$TARGET" --no-default-features --features rdf
-          mkdir -p out/slim && cp "target/$TARGET/release/lorefile$EXE" out/slim/
-
-      - name: build lorefile (with DuckDB, compiled from source; 5 to 15 minutes)
-        continue-on-error: ${{ matrix.full_best_effort == true }}
+      - name: build lorefile (DuckDB is compiled from source; 5 to 15 minutes)
         shell: bash
         run: |
           cargo build --release --locked --target "$TARGET"
-          mkdir -p out/full && cp "target/$TARGET/release/lorefile$EXE" out/full/
+          mkdir -p out && cp "target/$TARGET/release/lorefile$EXE" out/
 
       # A binary that loads a library the runner happens to have (Homebrew's OpenSSL, say) passes the
       # smoke run here and dies on a computer without it (#54): only the system's own libraries.
       # otool reads the cross-built Intel Mac binary too.
-      - name: check the binaries link only the system's libraries
+      - name: check the binary links only the system's libraries
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          for variant in full slim; do
-            if [ -f "out/$variant/lorefile$EXE" ]; then
-              sh scripts/check-links.sh "out/$variant/lorefile$EXE"
-            fi
-          done
+          sh scripts/check-links.sh "out/lorefile$EXE"
 
-      - name: smoke-run the binaries
+      - name: smoke-run the binary
         if: matrix.cross != true
         shell: bash
         run: |
-          for variant in full slim; do
-            if [ -f "out/$variant/lorefile$EXE" ]; then
-              "out/$variant/lorefile$EXE" --version
-              "out/$variant/lorefile$EXE" validate --no-examples --dir examples/supply-chain >/dev/null
-            fi
-          done
+          "out/lorefile$EXE" --version
+          "out/lorefile$EXE" validate --no-examples --dir examples/supply-chain >/dev/null
 
       - name: package
         shell: bash
         run: |
           mkdir -p dist
-          for variant in full slim; do
-            if [ ! -f "out/$variant/lorefile$EXE" ]; then
-              echo "::warning title=No $variant build for $TARGET::The $variant build failed on $TARGET (allowed for this target), so only the other variant is released for it."
-              continue
-            fi
-            suffix=""
-            if [ "$variant" = slim ]; then suffix="-slim"; fi
-            name="lorefile-$VERSION-$TARGET$suffix"
-            mkdir -p "stage/$name"
-            cp "out/$variant/lorefile$EXE" LICENSE NOTICE README.md THIRD-PARTY-LICENSES.txt "stage/$name/"
-            if [ "$RUNNER_OS" = Windows ]; then
-              file="$name.zip"
-              (cd stage && 7z a -tzip "../dist/$file" "$name" >/dev/null)
-            else
-              file="$name.tar.gz"
-              tar -C stage -czf "dist/$file" "$name"
-            fi
-            if command -v sha256sum >/dev/null; then hash=$(sha256sum "dist/$file" | cut -d ' ' -f 1)
-            else hash=$(shasum -a 256 "dist/$file" | cut -d ' ' -f 1)
-            fi
-            printf '%s  %s\n' "$hash" "$file" > "dist/$file.sha256"
-            echo "$file  $(du -h "dist/$file" | cut -f 1)  sha256 $hash"
-          done
+          name="lorefile-$VERSION-$TARGET"
+          mkdir -p "stage/$name"
+          cp "out/lorefile$EXE" LICENSE NOTICE README.md THIRD-PARTY-LICENSES.txt "stage/$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            file="$name.zip"
+            (cd stage && 7z a -tzip "../dist/$file" "$name" >/dev/null)
+          else
+            file="$name.tar.gz"
+            tar -C stage -czf "dist/$file" "$name"
+          fi
+          if command -v sha256sum >/dev/null; then hash=$(sha256sum "dist/$file" | cut -d ' ' -f 1)
+          else hash=$(shasum -a 256 "dist/$file" | cut -d ' ' -f 1)
+          fi
+          printf '%s  %s\n' "$hash" "$file" > "dist/$file.sha256"
+          echo "$file  $(du -h "dist/$file" | cut -f 1)  sha256 $hash"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -350,16 +322,11 @@ jobs:
           for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc; do
             ext=tar.gz
             case $target in *windows*) ext=zip ;; esac
-            for suffix in "" -slim; do
-              file="lorefile-$VERSION-$target$suffix.$ext"
-              if [ -f "$file" ]; then continue; fi
-              if [ "$target" = x86_64-pc-windows-msvc ] && [ -z "$suffix" ]; then
-                echo "::warning title=Windows ships slim only::The full Windows build (with DuckDB) failed, so this release has only lorefile-slim for Windows. npx falls back to it there."
-              else
-                echo "::error title=Missing asset::$file was not built."
-                missing=1
-              fi
-            done
+            file="lorefile-$VERSION-$target.$ext"
+            if [ ! -f "$file" ]; then
+              echo "::error title=Missing asset::$file was not built."
+              missing=1
+            fi
           done
           if [ "$missing" != 0 ]; then exit 1; fi
           sha256sum -c ./*.sha256
@@ -387,7 +354,7 @@ jobs:
           ---
           **Install:** \`npx lorefile@$VERSION serve\` ·\`docker run -p 7070:7070 -v lorefile-spaces:/spaces $IMAGE:$VERSION\` · \`cargo install lorefile --version $VERSION --locked\` · or a binary below.
 
-          Each archive has a \`.sha256\` next to it and \`checksums.txt\` lists them all. The \`-slim\` builds leave out DuckDB and the built-in git: no SQL over local CSV, Parquet and DuckDB files, and history needs a git program on the computer. Third-party licences are in each archive.
+          Each archive has a \`.sha256\` next to it and \`checksums.txt\` lists them all. Third-party licences are in each archive.
           EOF
           cat notes.md
 

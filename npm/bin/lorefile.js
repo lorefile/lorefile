@@ -245,23 +245,10 @@ async function cachedBinary() {
   const base = (process.env.LOREFILE_DOWNLOAD_URL || `https://github.com/${REPO}/releases/download/v${VERSION}`).replace(/\/+$/, '');
   const ext = process.platform === 'win32' ? 'zip' : 'tar.gz';
 
-  // The full build (with DuckDB) first. If a release has no full build for this
-  // platform (Windows may ship slim only), use the slim one and say so.
-  let name = null;
-  let expected = null;
-  for (const suffix of ['', '-slim']) {
-    const candidate = `lorefile-${VERSION}-${target}${suffix}`;
-    expected = await publishedChecksum(base, `${candidate}.${ext}`);
-    if (expected) {
-      name = candidate;
-      break;
-    }
-  }
-  if (!name) {
+  const name = `lorefile-${VERSION}-${target}`;
+  const expected = await publishedChecksum(base, `${name}.${ext}`);
+  if (!expected) {
     fail(`Lorefile ${VERSION} has no build for ${target} at ${base}. Is ${VERSION} a published release? ${OTHER_WAYS}`);
-  }
-  if (name.endsWith('-slim')) {
-    say(`this release has no full build for ${PLATFORM_NAMES[process.platform]}; using lorefile-slim (no SQL over local files, and history needs a git program).`);
   }
 
   fs.mkdirSync(dir, { recursive: true });
