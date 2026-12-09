@@ -3595,6 +3595,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let home = edit::home(&st.dir, &spaces_root);
             let limit = params.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
             match home {
+                // why history is off, for the History page (0.4.6 lane F)
+                edit::Home::Unreadable(ref why) => json_response(200, &json!({ "history": home.word(), "unreadable": why, "commits": [], "total": 0 })),
                 edit::Home::NoGit | edit::Home::Nowhere | edit::Home::Unknown => json_response(200, &json!({ "history": home.word(), "commits": [], "total": 0 })),
                 _ => match edit::git_log(&st.dir, limit, params.get("file").map(|f| f.as_str())) {
                     Ok(mut j) => {

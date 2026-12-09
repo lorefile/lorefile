@@ -127,6 +127,32 @@ fn history_proposals_accept_undo_and_push_work_with_no_git_program() {
     }
 }
 
+/// 0.4.6 lane F: an Accept's merge commit is made of the texts themselves, so a file
+/// `.gitattributes` sends through a git filter (git-crypt, Git LFS) would go into history in plain
+/// text. It is refused before anything is written, whichever history answers, in the library as its
+/// other refusals are: the file, main and the proposal stay as they were.
+#[test]
+fn accepting_a_filtered_file_is_refused_with_nothing_written() {
+    let s = Scratch::new("filtered");
+    let dir = started(&s, "lore");
+    let said = agent_proposes(&dir, json!({ "op": "add_term", "term": "patron", "means": "Customer", "description": "What Sam calls a customer.", "reason": "Sam says patron." }));
+    assert!(said.contains("on its own branch proposals/"), "{}", said);
+    // then the glossary is sealed, as git-crypt seals a file
+    fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed diff=sealed\n").unwrap();
+    commit_all(&dir, "Seal the glossary");
+    let glossary = fs::read_to_string(dir.join("glossary.yaml")).unwrap();
+    let space = Space::load(&dir).unwrap();
+    let waiting = space.proposals().unwrap().remove(0);
+    let why = if builtin() { "can't run" } else { "doesn't run on a draft, an Accept or a Publish" };
+    match space.accept(&waiting, &Decider::person("Sam")) {
+        Err(lorefile::Error::Refused { message }) => assert_eq!(message, format!("glossary.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile {}, so it was not saved. Edit it outside Lorefile and commit it with git, or remove the filter for this file.", why)),
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(fs::read_to_string(dir.join("glossary.yaml")).unwrap(), glossary, "the file as it was");
+    assert_eq!(head_subject(&dir), "Seal the glossary", "main as it was");
+    assert_eq!(Space::load(&dir).unwrap().proposals().unwrap().len(), 1, "the proposal still waits");
+}
+
 /// A git program here (CI takes it away for this file).
 fn git_here() -> bool {
     Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
