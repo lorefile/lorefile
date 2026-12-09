@@ -39,6 +39,56 @@ impl Drop for Binding {
     }
 }
 
+/// One `Space` call that asks a store: the first of its store calls that failed, in the store's
+/// words, and whether its change is in the store already.
+#[derive(Default)]
+struct Frame {
+    failed: Option<String>,
+    committed: bool,
+}
+
+thread_local! {
+    static CALLS: std::cell::RefCell<Vec<Frame>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Run one `Space` call that asks a store. The code below it reads a file as a folder's is read,
+/// where a read that fails is often taken for "no such file" (`.ok()`, `unwrap_or_default()`): true
+/// enough of a disk, wrong of a database that drops one connection, where it would save a file
+/// without what it held. So a store call that fails is kept here: nothing is written after it
+/// (`commit`, `put_proposal`), and the call answers with the store's words, whatever it made of it.
+pub(crate) fn call<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    struct Pop;
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            CALLS.with(|c| c.borrow_mut().pop());
+        }
+    }
+    CALLS.with(|c| c.borrow_mut().push(Frame::default()));
+    let pop = Pop;
+    let out = f();
+    let failed = failure();
+    drop(pop);
+    match failed {
+        Some(message) => Err(Error::Io { message }),
+        None => out,
+    }
+}
+
+/// A store call failed. Once the call's change is in the store it is no longer the call's failure:
+/// the change was written, and saying otherwise would be wrong.
+fn note_failure(e: &Error) {
+    CALLS.with(|c| {
+        if let Some(f) = c.borrow_mut().last_mut().filter(|f| !f.committed) {
+            f.failed.get_or_insert_with(|| e.to_string());
+        }
+    });
+}
+
+/// What the store said when a call to it failed, in the `Space` call running on this thread.
+pub(crate) fn failure() -> Option<String> {
+    CALLS.with(|c| c.borrow().last().and_then(|f| f.failed.clone()))
+}
+
 static BOUND: std::sync::LazyLock<Mutex<HashMap<PathBuf, Weak<Binding>>>> = std::sync::LazyLock::new(Default::default);
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -58,13 +108,12 @@ fn base() -> &'static Path {
     })
 }
 
-/// Bind `store` to a new anchor, named after the space's `name:` (what an event calls the space).
-pub(crate) fn bind(store: Arc<dyn Store>) -> Arc<Binding> {
+/// Bind `store` to a new anchor, named after the `name:` of the manifest given (what an event calls
+/// the space).
+pub(crate) fn bind(store: Arc<dyn Store>, manifest: Option<&str>) -> Arc<Binding> {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let named = ["ontology.yaml", "ontology.yml"]
-        .iter()
-        .find_map(|m| store.read(m).ok().flatten())
-        .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
+    let named = manifest
+        .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(t).ok())
         .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(crate::spaces::slug))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "space".into());
@@ -101,7 +150,10 @@ impl Binding {
         match self.store.read(&rel) {
             Ok(Some(t)) => Ok(t),
             Ok(None) => Err(missing(format!("{} is not in the store", rel))),
-            Err(e) => Err(io::Error::other(e.to_string())),
+            Err(e) => {
+                note_failure(&e);
+                Err(io::Error::other(e.to_string()))
+            }
         }
     }
 
@@ -169,7 +221,10 @@ pub(crate) fn is_dir(root: &Path, rel: &str) -> bool {
 /// `data` or `target`, `.yaml` or `.yml` only, each once, in the walk's order (by name, folder by
 /// folder, a folder's files where its name sorts).
 pub(crate) fn listed(b: &Binding) -> Result<Vec<String>, String> {
-    let all = b.store.list().map_err(|e| format!("the store could not list its files: {}", e))?;
+    let all = b.store.list().map_err(|e| {
+        note_failure(&e);
+        format!("the store could not list its files: {}", e)
+    })?;
     let mut out: Vec<String> = all
         .into_iter()
         .filter_map(|f| {
@@ -198,13 +253,13 @@ pub(crate) fn lock(root: &Path, name: &str) -> Option<Result<LockGuard, String>>
 /// Every proposal's JSON in the store of `root`; `None` for a folder.
 pub(crate) fn proposal_texts(root: &Path) -> Option<Vec<String>> {
     let b = binding(root)?;
-    Some(b.store.state().proposals().unwrap_or_default())
+    Some(b.store.state().proposals().inspect_err(note_failure).unwrap_or_default())
 }
 
 /// One proposal's JSON in the store of `root` (`Some(None)`: there is none); `None` for a folder.
 pub(crate) fn proposal_text(root: &Path, id: &str) -> Option<Option<String>> {
     let b = binding(root)?;
-    Some(b.store.state().proposal(id).ok().flatten())
+    Some(b.store.state().proposal(id).inspect_err(note_failure).ok().flatten())
 }
 
 /// What keeping a proposal in a store came to.
@@ -215,13 +270,20 @@ pub(crate) enum Put {
     Failed(String),
 }
 
-/// Keep a proposal's JSON in the store of `root`; `None` for a folder.
+/// Keep a proposal's JSON in the store of `root`; `None` for a folder. Never after a store call that
+/// failed: what it would keep may be made from a file that read as missing.
 pub(crate) fn put_proposal(root: &Path, id: &str, json: &str, new: bool) -> Option<Put> {
     let b = binding(root)?;
+    if let Some(e) = failure() {
+        return Some(Put::Failed(e));
+    }
     Some(match b.store.state().put_proposal(id, json, new) {
         Ok(()) => Put::Kept,
         Err(Error::Conflict { .. }) if new => Put::Taken,
-        Err(e) => Put::Failed(format!("the store could not keep proposal {}: {}", id, e)),
+        Err(e) => {
+            note_failure(&e);
+            Put::Failed(format!("the store could not keep proposal {}: {}", id, e))
+        }
     })
 }
 
@@ -240,7 +302,7 @@ pub(crate) fn append_activity(root: &Path, line: &str) -> bool {
 /// The last `limit` activity lines of the store of `root`, oldest first; `None` for a folder.
 pub(crate) fn activity_lines(root: &Path, limit: usize) -> Option<Vec<String>> {
     let b = binding(root)?;
-    Some(b.store.state().activity(limit).unwrap_or_default())
+    Some(b.store.state().activity(limit).inspect_err(note_failure).unwrap_or_default())
 }
 
 // --- Writing: one commit per save ---
@@ -291,10 +353,24 @@ pub(crate) enum Committed {
 }
 
 /// Hand one change the save gate made to the store: these files (`None` removes one), only if the
-/// store is still at `expect`.
+/// store is still at `expect`. Never after a store call that failed (a change made from a file that
+/// read as missing would lose what the file holds), and only inside `call`, which knows of one.
 pub(crate) fn commit(b: &Binding, change: Commit) -> Committed {
+    if CALLS.with(|c| c.borrow().is_empty()) {
+        return Committed::Failed("the change was not made inside a call that watches the store".into());
+    }
+    if let Some(e) = failure() {
+        return Committed::Failed(e);
+    }
     match b.store.commit(&change) {
-        Ok(rev) => Committed::Done(rev),
+        Ok(rev) => {
+            CALLS.with(|c| {
+                if let Some(f) = c.borrow_mut().last_mut() {
+                    f.committed = true;
+                }
+            });
+            Committed::Done(rev)
+        }
         Err(Error::Conflict { .. }) => Committed::Moved,
         Err(e) => Committed::Failed(e.to_string()),
     }
@@ -543,7 +619,7 @@ mod tests {
     #[test]
     fn an_anchor_can_never_be_a_folder_and_goes_with_its_space() {
         let store: Arc<dyn Store> = Arc::new(crate::MemoryStore::new().with_file("ontology.yaml", "name: Acme Shop\nformat: 5\n"));
-        let b = bind(store);
+        let b = bind(store, Some("name: Acme Shop\n"));
         assert!(b.root.ends_with("acme-shop"), "{}", b.root.display());
         assert!(is_bound(&b.root));
         assert!(std::fs::create_dir_all(b.root.join(".lorefile")).is_err(), "a write that missed the store fails");
@@ -625,7 +701,7 @@ mod tests {
             .with_file("notes.md", "x")
             .with_file("../up.yaml", "x")
             .with_file("/abs.yaml", "x");
-        let b = bind(Arc::new(store));
+        let b = bind(Arc::new(store), None);
         assert_eq!(listed(&b).unwrap(), ["a/b.yaml", "a.yaml", "glossary.yaml", "ontology.yaml", "types/order.yaml"]);
     }
 }

@@ -215,6 +215,11 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         let text = if rel == manifest_rel { text.clone() } else { crate::compose::fill(text, &params) };
         ingest(&mut raw, rel, &text);
     }
+    // a store's file that could not be read is not a file that isn't there (#72): the manifest above
+    // reads as none then, and the space as an old one
+    if let Some(e) = bound.as_ref().and_then(|_| crate::store::failure()) {
+        anyhow::bail!("{}", e);
+    }
     // the packs and spaces this one is built on (format 4), and the variants its params rule out
     crate::compose::apply(&mut raw, &root);
     crate::compose::drop_variants(&mut raw);

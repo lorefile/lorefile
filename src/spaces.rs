@@ -124,13 +124,13 @@ impl Loaded {
     }
 
     /// A space kept in a store (#72): every file read at one version (the version asked before and
-    /// after; read again when a save landed in between), as `open` reads a folder whole.
+    /// after; read again when a save landed in between), or an error, never half of two versions.
     fn open_store(b: Arc<crate::store::Binding>, with_db: bool) -> Result<Loaded> {
-        for attempt in 0..4 {
+        for _ in 0..4 {
             let before = b.version().map_err(anyhow::Error::msg)?;
             let (ont, report) = load_ontology(&b.root)?;
             let after = b.version().map_err(anyhow::Error::msg)?;
-            if attempt < 3 && after != before {
+            if after != before {
                 continue;
             }
             let fp = rev_print(&before);
@@ -138,7 +138,7 @@ impl Loaded {
             l.store = Some((b, before));
             return Ok(l);
         }
-        unreachable!("the last attempt always returns")
+        anyhow::bail!("the store changed each of the 4 times the space was read, so it was never read whole; try again in a moment")
     }
 
     fn of(dir: &Path, ont: Ontology, report: Report, (fp, shown): (Fingerprint, Fingerprint), watch: Vec<PathBuf>, with_db: bool) -> Loaded {

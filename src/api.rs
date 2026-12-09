@@ -121,15 +121,15 @@ impl Space {
             return Space::load(&folder.dir);
         }
         // a store that can't be read says so in its own words; one with no manifest holds no space
-        let mut manifest = false;
-        for m in ["ontology.yaml", "ontology.yml"] {
-            manifest = manifest || store.read(m)?.is_some();
-        }
-        let bound = crate::store::bind(store);
-        if !manifest {
+        let manifest = match store.read("ontology.yaml")? {
+            Some(t) => Some(t),
+            None => store.read("ontology.yml")?,
+        };
+        let bound = crate::store::bind(store, manifest.as_deref());
+        if manifest.is_none() {
             return Err(Error::NotFound { dir: bound.root.clone() });
         }
-        let loaded = crate::spaces::Loaded::open(&bound.root, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let loaded = crate::store::call(|| crate::spaces::Loaded::open(&bound.root, false).map_err(|e| Error::Io { message: format!("{:#}", e) }))?;
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
@@ -190,7 +190,8 @@ impl Space {
     /// space or the store can't be read.
     pub fn copy_to(&self, to: Arc<dyn Store>, decider: &Decider) -> Result<Space, Error> {
         let (by, _) = decider.by()?;
-        self.scoped(|| self.copy_now(to, &by))
+        // always watched: the store is this space's, or the one it is copied to
+        self.scoped(|| crate::store::call(|| self.copy_now(to, &by)))
     }
 
     fn copy_now(&self, to: Arc<dyn Store>, by: &str) -> Result<Space, Error> {
@@ -229,7 +230,7 @@ impl Space {
         }
         let bound = match &folder {
             Some(_) => None,
-            None => Some(crate::store::bind(to.clone())),
+            None => Some(crate::store::bind(to.clone(), files.iter().find(|(f, _)| f == "ontology.yaml" || f == "ontology.yml").and_then(|(_, t)| t.as_deref()))),
         };
         let root = match (&folder, &bound) {
             (Some(dir), _) => dir.clone(),
@@ -371,7 +372,7 @@ impl Space {
             return Ok(self.clone());
         }
         let now = self.print_now();
-        self.scoped(|| {
+        self.scoped(|| self.watched(|| {
             let fresh = self.reload()?;
             // a change this space's own accept made was told when it was saved; compared, never
             // taken, so a second handle on the space (a clone, `include_private()`) agrees
@@ -380,7 +381,7 @@ impl Space {
                 crate::events::emit(&self.loaded.dir, crate::events::outside()); // event: no activity line (an edit outside Lorefile)
             }
             Ok(Space { loaded: fresh.loaded, ..self.clone() })
-        })
+        }))
     }
 
     /// This space read again, as it was first read: its folder as [`Space::load`] reads it, or its
@@ -404,6 +405,16 @@ impl Space {
     fn scoped<T>(&self, f: impl FnOnce() -> T) -> T {
         let hook = self.events.as_ref().map(|sink| crate::events::Hook { sink: sink.clone(), private: self.events_private });
         crate::events::scoped(hook.as_ref(), None, f)
+    }
+
+    /// Run one call that reads this space again: for a space kept in a store (#72), a store call that
+    /// fails inside it fails the call in the store's words, with nothing written after it
+    /// (`store::call`). A folder's call runs as it is.
+    fn watched<T>(&self, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        match &self.loaded.store {
+            Some(_) => crate::store::call(f),
+            None => f(),
+        }
     }
 
     /// Every E and W code, as `lorefile validate` gives them. Without
@@ -505,6 +516,10 @@ impl Space {
     /// [`Error::Refused`] for an op that doesn't plan, a space in an older format (W157), or
     /// (without [`Space::include_private`]) an op that touches a private definition.
     pub fn plan(&self, change: &Change) -> Result<Plan, Error> {
+        self.watched(|| self.plan_now(change))
+    }
+
+    fn plan_now(&self, change: &Change) -> Result<Plan, Error> {
         let l = &*self.loaded;
         let ont = &l.ont;
         // what MCP's last guard does to every answer (`Server::scrubbed`): a private name in Lorefile's
@@ -677,6 +692,10 @@ impl Space {
     /// [`Error::NewerFormat`] when the space now needs a newer Lorefile, [`Error::Io`] when it
     /// can't be read.
     pub fn proposals(&self) -> Result<Vec<Waiting>, Error> {
+        self.watched(|| self.proposals_now())
+    }
+
+    fn proposals_now(&self) -> Result<Vec<Waiting>, Error> {
         let dir = &self.loaded.dir;
         let now = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         if let Some(message) = now.ont.newer_refusal() {
@@ -757,7 +776,7 @@ impl Space {
     /// space would have an error with it. [`Error::NewerFormat`] when the space now needs a newer
     /// Lorefile.
     pub fn accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error> {
-        let done = self.scoped(|| self.accept_now(waiting, decider));
+        let done = self.scoped(|| self.watched(|| self.accept_now(waiting, decider)));
         if done.as_ref().is_ok_and(|a| a.written) {
             let now = self.print_now();
             *self.own.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
@@ -800,6 +819,10 @@ impl Space {
             if let Some(e) = &commit_error {
                 notes.push(format!("saved, but git did not commit it: {}", e));
             }
+            // a store (#72) that took the change and then failed to keep the decision's record
+            if now.store.is_some() && crate::proposals::get(dir, &p.id).is_none_or(|q| q.status == "pending") {
+                notes.push(format!("the change is written, but the store did not keep the record of this decision: {} may still show as waiting", p.id));
+            }
             return Ok(Accepted { id: p.id.clone(), summary: text_of(j, "summary"), files, commit: opt_text(j, "commit"), commit_error, by, notes, written: true, approvers: approvers_of(j) });
         }
         // one approver of several (preview origin-policy, #76): recorded, nothing written yet
@@ -823,7 +846,7 @@ impl Space {
     /// gone or already decided, or a space in an older format (W157); [`Error::NewerFormat`] as
     /// [`Space::accept`].
     pub fn dismiss(&self, waiting: &Waiting, decider: &Decider) -> Result<(), Error> {
-        self.scoped(|| {
+        self.scoped(|| self.watched(|| {
             let (by, name) = decider.by()?;
             let (_lock, now, p) = self.decision(&waiting.id)?;
             let d = crate::decide::set_aside(&now, &p, &by, &name, decider.reason.as_deref().unwrap_or(""), decider.verified_by.as_deref());
@@ -831,7 +854,7 @@ impl Space {
                 return Ok(());
             }
             Err(Error::Refused { message: opt_text(&d.body, "error").map(|e| format!("{}.", e)).unwrap_or_else(|| format!("{} was not set aside.", p.id)) })
-        })
+        }))
     }
 
     /// \[experimental\] Write this space as Markdown notes, one per entity, action, word and website,
@@ -882,7 +905,10 @@ impl Space {
     /// written is no error: it is in [`Exported::skipped`].
     pub fn export_markdown(&self, dir: impl AsRef<std::path::Path>, options: &MarkdownOptions) -> Result<Exported, Error> {
         let MarkdownOptions {} = options;
-        let out = dir.as_ref();
+        self.watched(|| self.export_now(dir.as_ref()))
+    }
+
+    fn export_now(&self, out: &std::path::Path) -> Result<Exported, Error> {
         if out.is_file() {
             return Err(Error::Refused { message: format!("{} is a file; the notes go in a folder", out.display()) });
         }
@@ -929,7 +955,7 @@ impl Space {
     /// Lorefile.
     pub fn markdown_notes(&self, options: &MarkdownOptions) -> Result<Vec<MarkdownNote>, Error> {
         let MarkdownOptions {} = options;
-        let now = self.read_again()?;
+        let now = self.watched(|| self.read_again())?;
         let ont = &now.ont;
         let shown = crate::private::for_export(ont, self.private);
         let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
@@ -995,7 +1021,7 @@ impl Space {
     /// can't be read, [`Error::NewerFormat`] when it now needs a newer Lorefile.
     pub fn import_markdown(&self, dir: impl AsRef<std::path::Path>, who: &Import) -> Result<Queued, Error> {
         let folder = dir.as_ref();
-        self.scoped(|| self.import_now(folder, who))
+        self.scoped(|| self.watched(|| self.import_now(folder, who)))
     }
 
     fn import_now(&self, folder: &std::path::Path, who: &Import) -> Result<Queued, Error> {
@@ -1206,7 +1232,7 @@ impl Space {
             Some(v) => server.with_connection(Some(v.name.clone())).with_verified(Some(v.fact())),
             None => server,
         };
-        let out = self.scoped(|| server.call_tool(tool, &args));
+        let out = self.scoped(|| self.watched(|| Ok(server.call_tool(tool, &args))))?;
         let text = out["content"][0]["text"].as_str().unwrap_or("").to_string();
         if out["isError"].as_bool() == Some(true) {
             return Err(Error::Refused { message: text });
@@ -3961,7 +3987,10 @@ fn pack_left_out(loaded: &crate::spaces::Loaded) -> Option<Error> {
 /// parquet, duckdb) are read from [`Store::rows`] when the store names a folder for them.
 ///
 /// Each method is called on the thread of the [`Space`] call that needs it. A method that fails
-/// fails that call, with its error.
+/// fails that call, in its own words, and nothing is written after it: a read that failed is never
+/// taken for a file that isn't there, so return `Ok(None)` only when there is none. Two failures
+/// don't fail the call: an activity line that could not be added is let go, and once a commit is
+/// in, a failure to keep the accepted proposal's record is said in [`Accepted::notes`].
 ///
 /// ```
 /// use lorefile::{Inputs, MemoryStore, Space, Verdict};

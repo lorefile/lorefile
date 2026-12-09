@@ -1147,7 +1147,7 @@ fn store_commit(root: &Path, expect: crate::Rev, files: &[(String, Option<String
     match crate::store::commit(&b, change) {
         crate::store::Committed::Done(rev) => Ok(rev.as_str().to_string()),
         crate::store::Committed::Moved => Err(crate::store::MOVED.to_string()),
-        crate::store::Committed::Failed(e) => Err(format!("the store did not take the change, so nothing was written: {}", e)),
+        crate::store::Committed::Failed(e) => Err(format!("the store did not confirm the change: {}. Read the space again before trying once more.", e.trim_end_matches('.'))),
     }
 }
 

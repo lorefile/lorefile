@@ -13,7 +13,7 @@ use lorefile::{Change, Decider, Error, Event, FolderStore, MemoryStore, Note, Sp
 use serde_json::{json, Value as Json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use stores::{Broken, Db, Wrapped};
+use stores::{Broken, Db, Wrapped, DROPPED};
 
 /// The spaces the parity test reads: every shipped example, and the fixtures that hold every kind
 /// of file format 5 has, private definitions, older formats read in memory (4, 3 and 2), websites,
@@ -473,4 +473,110 @@ fn a_store_has_no_share() {
     assert!(space.pull(&lorefile::PullOptions::new()).is_err());
     assert!(space.set_share_address("https://example.com/x.git").is_err());
     assert_eq!(space.share_address(), None);
+}
+
+/// A shop with an older word and its grade: what a save that misread a file would lose.
+fn graded_shop() -> Db {
+    let mut files = shop();
+    files.push(("glossary.yaml", "terms:\n  - term: basket\n    means: Order\n    description: An unpaid order.\n"));
+    files.push(("trust.yaml", "trust:\n  entities:\n    Order: { grade: accepted, by: Priya, at: \"2026-12-01\", of: \"000000000000\" }\n"));
+    Db::with_files(&files)
+}
+
+/// A call to the store that fails (a database drops one connection) is never read as "no such
+/// file": whichever one call of an accept fails, the accept is refused with nothing written, or
+/// every file is as the accept that had no failure leaves it. Older words and grades are never lost.
+#[test]
+fn a_store_call_that_fails_never_loses_a_file_or_a_grade() {
+    let ready = || {
+        let db = Arc::new(graded_shop());
+        let space = Space::open(db.clone()).unwrap();
+        assert!(space.validate().ok(), "{:?}", space.validate().diagnostics());
+        space.propose(&purchase(), &Note::new("Support says purchase")).unwrap();
+        let w = space.proposals().unwrap().remove(0);
+        db.fail_call(None);
+        (db, space, w)
+    };
+    let (db, space, w) = ready();
+    let before = db.files();
+    assert!(space.accept(&w, &Decider::person("Sam")).unwrap().written);
+    let (want, calls) = (db.files(), db.calls());
+    assert!(want["trust.yaml"].contains("Priya") && want["glossary.yaml"].contains("basket") && want["glossary.yaml"].contains("purchase"), "{:?}", want);
+    let (mut refused, mut wrong) = (0, Vec::new());
+    for n in 0..calls {
+        let (db, space, w) = ready();
+        db.fail_call(Some(n));
+        let done = space.accept(&w, &Decider::person("Sam"));
+        db.fail_call(None);
+        match done {
+            Err(e) => {
+                refused += 1;
+                if db.files() != before || !db.commits().is_empty() {
+                    wrong.push(format!("call {}: refused ({}), but the store was written", n, e));
+                }
+                if !e.to_string().contains(DROPPED) {
+                    wrong.push(format!("call {}: refused without the store's words: {}", n, e));
+                }
+            }
+            Ok(a) => {
+                if db.files() != want {
+                    wrong.push(format!("call {}: accepted, and the files are not what the change makes:\n{}\n{}", n, db.files().get("trust.yaml").cloned().unwrap_or_default(), db.files().get("glossary.yaml").cloned().unwrap_or_default()));
+                }
+                // written, and the record of it was lost: said, since the proposal still waits
+                if space.proposals().unwrap().iter().any(|x| x.id == w.id) && a.notes.is_empty() {
+                    wrong.push(format!("call {}: accepted, the proposal still waits, and nothing says so", n));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} calls:\n{}", wrong.len(), calls, wrong.join("\n"));
+    assert!(refused > 5, "only {} of {} calls refused the accept", refused, calls);
+}
+
+/// The same for what only reads or proposes: whichever one call fails, the answer is the store's
+/// error or the whole right answer, never one with a file or a proposal missing.
+#[test]
+fn a_store_call_that_fails_fails_the_call_never_shortens_the_answer() {
+    type Ask = fn(&Db, &Space) -> Result<Json, Error>;
+    let asks: [(&str, Ask); 5] = [
+        ("refresh", |db, s| {
+            db.poke("types/order.yaml", "entity: Order\ndescription: One checkout, again.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n");
+            let fresh = s.refresh()?;
+            Ok(json!([serde_json::to_value(fresh.validate()).unwrap(), fresh.plan(&purchase())?.files.len()]))
+        }),
+        ("summary", |_, s| s.summary(&SummaryAsk::new()).map(|t| json!(t))),
+        ("plan", |_, s| s.plan(&purchase()).map(|p| serde_json::to_value(p).unwrap())),
+        ("proposals", |_, s| s.proposals().map(|ws| json!(ws.iter().map(|w| json!([w.summary, w.acceptable, w.files.iter().map(|f| json!([f.path, f.before, f.after])).collect::<Vec<_>>()])).collect::<Vec<_>>()))),
+        ("propose", |db, s| {
+            let q = s.propose(&Change::ops([json!({ "op": "add_term", "term": "receipt", "means": "Order", "description": "A word." })]), &Note::new("receipt"))?;
+            db.fail_call(None);
+            let Some(w) = s.proposals().unwrap().into_iter().find(|w| w.id == q.id) else { return Ok(json!("queued, and nothing waits")) };
+            Ok(json!(w.files.iter().map(|f| json!([f.path, f.before, f.after])).collect::<Vec<_>>()))
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (name, ask) in asks {
+        let ready = || {
+            let db = graded_shop();
+            let db = Arc::new(db);
+            let space = Space::open(db.clone()).unwrap();
+            space.propose(&purchase(), &Note::new("Support says purchase")).unwrap();
+            db.fail_call(None);
+            (db, space)
+        };
+        let (db, space) = ready();
+        let want = ask(&db, &space).unwrap();
+        let calls = db.calls().max(12);
+        for n in 0..calls {
+            let (db, space) = ready();
+            db.fail_call(Some(n));
+            match ask(&db, &space) {
+                Err(e) if e.to_string().contains(DROPPED) => {}
+                Err(e) => wrong.push(format!("{} call {}: without the store's words: {}", name, n, e)),
+                Ok(got) if got == want => {}
+                Ok(got) => wrong.push(format!("{} call {}: {}", name, n, first_difference(&want, &got, "").unwrap_or_default().chars().take(300).collect::<String>())),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }

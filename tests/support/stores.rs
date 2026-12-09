@@ -43,13 +43,16 @@ impl Store for Wrapped {
 }
 
 /// An app's own store: files and a version of its own, every commit kept, a change from outside
-/// (`poke`), and a change that lands just before the next commit (`land_before_commit`), as a
-/// second writer would. Its state is a `MemoryStore`'s.
+/// (`poke`), a change that lands just before the next commit (`land_before_commit`), as a second
+/// writer would, and one call that fails (`fail_call`), as a database that drops a connection. Its
+/// state is a `MemoryStore`'s.
 #[derive(Default)]
 pub struct Db {
     inner: Mutex<Inner>,
     state: MemoryStore,
     rows: Option<PathBuf>,
+    /// The calls made since `fail_call`, and which of them fails.
+    calls: Mutex<(usize, Option<usize>)>,
 }
 
 #[derive(Default)]
@@ -58,14 +61,32 @@ struct Inner {
     version: u64,
     commits: Vec<Commit>,
     before_commit: Option<(String, String)>,
-    reads: usize,
 }
 
 impl Db {
+    /// From now on, call number `n` (from 0) to this store fails, once; `None`: none does.
+    pub fn fail_call(&self, n: Option<usize>) {
+        *self.calls.lock().unwrap() = (0, n);
+    }
+
+    /// The calls made since `fail_call`.
+    pub fn calls(&self) -> usize {
+        self.calls.lock().unwrap().0
+    }
+
+    fn tick(&self) -> Result<(), Error> {
+        let mut c = self.calls.lock().unwrap();
+        c.0 += 1;
+        match c.1 {
+            Some(n) if n + 1 == c.0 => Err(Error::Io { message: DROPPED.into() }),
+            _ => Ok(()),
+        }
+    }
+
     /// The YAML files of a folder (as `MemoryStore::from_folder` reads them), its rows read there.
     pub fn of_folder(dir: impl AsRef<Path>) -> Db {
         let mem = MemoryStore::from_folder(dir.as_ref()).unwrap();
-        Db { inner: Mutex::new(Inner { files: mem.files(), ..Default::default() }), state: MemoryStore::new(), rows: Some(dir.as_ref().to_path_buf()) }
+        Db { inner: Mutex::new(Inner { files: mem.files(), ..Default::default() }), rows: Some(dir.as_ref().to_path_buf()), ..Default::default() }
     }
 
     /// An empty store, its rows read from `dir`.
@@ -97,24 +118,23 @@ impl Db {
         self.inner.lock().unwrap().commits.clone()
     }
 
-    pub fn reads(&self) -> usize {
-        self.inner.lock().unwrap().reads
-    }
 }
 
 impl Store for Db {
     fn read(&self, path: &str) -> Result<Option<String>, Error> {
-        let mut i = self.inner.lock().unwrap();
-        i.reads += 1;
-        Ok(i.files.get(path).cloned())
+        self.tick()?;
+        Ok(self.inner.lock().unwrap().files.get(path).cloned())
     }
     fn list(&self) -> Result<Vec<String>, Error> {
+        self.tick()?;
         Ok(self.inner.lock().unwrap().files.keys().cloned().collect())
     }
     fn version(&self) -> Result<Rev, Error> {
+        self.tick()?;
         Ok(Rev::new(format!("v{}", self.inner.lock().unwrap().version)))
     }
     fn commit(&self, change: &Commit) -> Result<Rev, Error> {
+        self.tick()?;
         let mut i = self.inner.lock().unwrap();
         if let Some((p, t)) = i.before_commit.take() {
             i.files.insert(p, t);
@@ -134,12 +154,42 @@ impl Store for Db {
         Ok(Rev::new(format!("v{}", i.version)))
     }
     fn state(&self) -> &dyn StateStore {
-        &self.state
+        self
     }
     fn rows(&self) -> Option<PathBuf> {
         self.rows.clone()
     }
 }
+
+impl StateStore for Db {
+    fn proposals(&self) -> Result<Vec<String>, Error> {
+        self.tick()?;
+        self.state.proposals()
+    }
+    fn proposal(&self, id: &str) -> Result<Option<String>, Error> {
+        self.tick()?;
+        self.state.proposal(id)
+    }
+    fn put_proposal(&self, id: &str, json: &str, new: bool) -> Result<(), Error> {
+        self.tick()?;
+        self.state.put_proposal(id, json, new)
+    }
+    fn append_activity(&self, line: &str) -> Result<(), Error> {
+        self.tick()?;
+        self.state.append_activity(line)
+    }
+    fn activity(&self, limit: usize) -> Result<Vec<String>, Error> {
+        self.tick()?;
+        self.state.activity(limit)
+    }
+    fn lock(&self, name: &str) -> Result<LockGuard, Error> {
+        self.tick()?;
+        self.state.lock(name)
+    }
+}
+
+/// What `Db::fail_call`'s failed call says.
+pub const DROPPED: &str = "the database dropped the connection";
 
 /// A store that can't be read: every call fails, in its own words.
 pub struct Broken;
