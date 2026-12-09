@@ -794,9 +794,9 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         return out;
     }
     let all_existed = if bound { rels.iter().all(|r| crate::store::is_file(root, r)) } else { fulls.iter().all(|f| f.is_file()) };
-    let trust_was_there = stamp.is_some() && trust_is_there(root);
     // a space kept in a store (#72): the files and the grades, handed to it as one commit
     if let Some(expect) = start {
+        let trust_was_there = stamp.is_some() && trust_is_there(root);
         let fallback = match (label, rels.len()) {
             (Some((k, n)), _) if !k.is_empty() && !n.is_empty() => format!("Changed the {} {}", k, n),
             (_, 1) if files[0].1.is_none() => format!("Deleted {}", rels[0]),
@@ -819,6 +819,7 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         out.state = keep(after_ont, after, all_existed, &stamp, trust_was_there);
         return out;
     }
+    let trust_was_there = stamp.is_some() && trust_is_there(root);
     // a save that will be committed asks the history first, so a file it can't commit (a filtered
     // one) is refused before anything is written (0.4.6 lane F)
     if cfg.commit {
@@ -1286,9 +1287,9 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         return out;
     }
 
-    let trust_was_there = stamp.is_some() && trust_is_there(root);
     // a space kept in a store (#72): the file and the grades, handed to it as one commit
     if let Some(expect) = start {
+        let trust_was_there = stamp.is_some() && trust_is_there(root);
         let fallback = match &change {
             Change::Delete => format!("Deleted {}", rel),
             Change::Write(_) if existed && label.is_some() => format!("Added the {} {} to {}", out.kind, out.name, rel),
@@ -1312,6 +1313,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         out.state = keep(after_ont, after, existed, &stamp, trust_was_there);
         return out;
     }
+    let trust_was_there = stamp.is_some() && trust_is_there(root);
     // a save that will be committed asks the history first (0.4.6 lane F): nothing is written yet
     if cfg.commit {
         let mut will: Vec<PathBuf> = if matches!(change, Change::Write(_)) { vec![full.clone()] } else { vec![] };
