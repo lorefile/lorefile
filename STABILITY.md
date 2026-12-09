@@ -313,8 +313,8 @@ Three levels:
    changes one of its lines. A server the library starts keeps its sign-in
    (the login token, the agent token, OAuth grants, named tokens) under
    `.lorefile/`, and reads no credential of any other system and nothing from
-   the environment. One of those files that git holds, or could
-   commit, is not used: its successor is kept in the repository's git folder, under `lorefile/` (0.4.8).
+   the environment. One of those files that git holds, could
+   commit, or can't be asked about, is not used: its successor is kept in the repository's git folder, under `lorefile/` (0.4.8).
 
 ## Stable
 

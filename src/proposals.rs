@@ -556,10 +556,9 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
 /// space's policy may want several people's Accept (#76), and each is kept in the proposal's file. In a
 /// file git holds they may have come with the repository, so none of them counts; the proposal itself
 /// still waits. One that was accepted keeps its record.
-/// A repository that was asked and gave no answer is not a no, so then none counts either; one that can't
-/// be opened here keeps no history of the file that Lorefile knows of, and they count as before.
+/// A repository that can't be asked, or gave no answer, is not a no: then none counts either.
 fn approvals_given_here(root: &Path, file: &str, mut p: Proposal) -> Proposal {
-    if !p.approvals.is_empty() && p.status != "accepted" && !matches!(crate::history::held(root, &format!(".lorefile/proposals/{}", file)), Ok(false) | Err(Unasked::Closed)) {
+    if !p.approvals.is_empty() && p.status != "accepted" && !matches!(crate::history::held(root, &format!(".lorefile/proposals/{}", file)), Ok(false)) {
         p.approvals.clear();
     }
     p
@@ -575,7 +574,8 @@ pub fn approval_would_not_count(root: &Path, p: &Proposal) -> Option<String> {
     let rel = format!(".lorefile/proposals/{}.json", p.id);
     match crate::history::held(root, &rel).and_then(|held| Ok(held && crate::history::is_tracked(root, &rel)?)) {
         Ok(true) => {}
-        Ok(false) | Err(Unasked::Closed) => return None,
+        Ok(false) => return None,
+        Err(Unasked::Closed) => return Some("Lorefile can't open this folder's repository, so it can't tell whether this proposal's file came with it, and approvals kept in it don't count. Nothing was changed. While that is so, make a change that needs several people by hand and commit it with git.".into()),
         Err(Unasked::Failed(_)) => return Some("Lorefile could not ask git whether this proposal's file came with the repository, so it can't tell which approvals count. Nothing was changed: try again in a moment.".into()),
     }
     if let Err(e) = write(root, &Proposal { approvals: vec![], ..p.clone() }) {

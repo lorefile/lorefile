@@ -112,10 +112,34 @@ fn secs_env(name: &str, default: f64) -> std::time::Duration {
     std::time::Duration::from_secs_f64(s)
 }
 
-/// How long a read-only git question may take: 5 s (`LOREFILE_GIT_WAIT`, in seconds, for tests).
+/// How long a read-only git question may take: 5 s (`LOREFILE_GIT_WAIT`, in seconds, for tests), and
+/// twelve times that while this thread asks `patiently`.
 pub(crate) fn git_wait() -> std::time::Duration {
     static W: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *W.get_or_init(|| secs_env("LOREFILE_GIT_WAIT", 5.0))
+    *W.get_or_init(|| secs_env("LOREFILE_GIT_WAIT", 5.0)) * if PATIENT.get() { 12 } else { 1 }
+}
+
+thread_local! {
+    static PATIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Ask git about `dir` once more after it did not answer, without the back-off and with a minute for each
+/// question: for what a start-up must not get wrong because a computer is busy (0.4.8). `None` when that
+/// was tried here before and git did not answer then either, so a git that hangs holds a start up once.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))] // the sign-in's questions
+pub(crate) fn patiently<T>(dir: &Path, ask: impl Fn() -> Result<T, super::Unasked>) -> Option<Result<T, super::Unasked>> {
+    static GAVE_UP: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let dir = canon(dir);
+    if GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).contains(&dir) {
+        return None;
+    }
+    PATIENT.set(true);
+    let said = ask();
+    PATIENT.set(false);
+    if matches!(&said, Err(super::Unasked::Failed(e)) if is_silent(e)) {
+        GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).push(dir);
+    }
+    Some(said)
 }
 
 /// How long Lorefile stops asking about a folder git did not answer about: 30 s (`LOREFILE_GIT_RETRY`).
@@ -142,6 +166,9 @@ static SILENT: std::sync::Mutex<Vec<(PathBuf, std::time::Instant)>> = std::sync:
 /// git did not answer about this folder, one it lies in or one inside it, less than
 /// `git_retry()` ago: Lorefile does not ask again yet.
 pub fn git_silent_about(dir: &Path) -> bool {
+    if PATIENT.get() {
+        return false;
+    }
     // the empty path asks about git itself: only git itself not answering counts for it
     let d = if dir.as_os_str().is_empty() { PathBuf::new() } else { canon(dir) };
     let mut list = SILENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -155,6 +182,13 @@ pub(crate) fn mark_silent(dir: &Path) {
     let mut list = SILENT.lock().unwrap_or_else(|e| e.into_inner());
     list.retain(|(p, _)| *p != d);
     list.push((d, std::time::Instant::now()));
+}
+
+/// git answers about this folder again (tests).
+#[cfg(test)]
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub(crate) fn forget_silence(dir: &Path) {
+    SILENT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _)| *p != canon(dir));
 }
 
 /// How a command run with a time limit ended without an answer.

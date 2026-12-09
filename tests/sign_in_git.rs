@@ -370,24 +370,216 @@ fn a_space_whose_repository_holds_no_sign_in_file_starts_as_before() {
     }
 }
 
-/// A repository Lorefile can't open: it can't tell whether the file came with it, so it says so and goes
-/// on with the file.
-#[test]
-fn a_repository_lorefile_cant_open_is_said_and_the_login_stays() {
-    if cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell") {
-        return; // the git program reads some of these
+/// What git and Lorefile make of a repository, for the table below.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Repo {
+    Opens,
+    /// The folder belongs to somebody else: git's own switch says so to the git program, which then refuses
+    /// it. (libgit2 refuses one too and has no such switch: on the built-in this row is the one above.)
+    Others,
+    /// A partial clone, which libgit2 can't open and the git program can.
+    Partial,
+    /// A SHA-256 repository: the same.
+    Sha256,
+    /// The list of what git tracks is damaged: it opens, and nobody can say.
+    Damaged,
+}
+
+impl Repo {
+    /// Whether the history in use gets an answer from it.
+    fn answers(self) -> bool {
+        match self {
+            Repo::Opens => true,
+            Repo::Others => !by_the_git_program(),
+            Repo::Partial | Repo::Sha256 => by_the_git_program(),
+            Repo::Damaged => false,
+        }
     }
-    let s = Scratch::new("unreadable");
+}
+
+/// The history is the git program's (`LOREFILE_HISTORY=shell` in a `test-history` build).
+fn by_the_git_program() -> bool {
+    cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell")
+}
+
+/// The logins of three starts, next to the one that was there before.
+#[derive(Debug, PartialEq)]
+enum Logins {
+    /// The one that was there, every time.
+    Same,
+    /// A new one at the first start, and that one from then on.
+    NewOnce,
+    /// A new one at every start, and each says that it lasts until the server stops.
+    NewEach,
+}
+
+/// Every way a served folder lies in a repository, against whether git can be asked, whether the git folder
+/// takes a file, and whether git holds the sign-in's files: the login over three starts. Git can be asked
+/// and holds none: the one that was there. Else a new one, once, or at each start where it can't be kept,
+/// which each then says. Each start says one line at most.
+#[test]
+fn the_login_over_three_starts_however_the_folder_lies_in_git() {
+    let s = Scratch::new("table");
+    let template = s.0.join("template");
+    let [login, _, named] = served_before(&template);
+    let fill = |dir: &Path| {
+        space(dir);
+        fs::create_dir_all(dir.join(".lorefile")).unwrap();
+        for f in FILES.iter().copied().chain([".gitignore"]) {
+            fs::copy(template.join(".lorefile").join(f), dir.join(".lorefile").join(f)).unwrap();
+        }
+    };
+    let mut rows = 0;
+    for way in ["top", "inside", "worktree", "submodule"] {
+        for git in [Repo::Opens, Repo::Others, Repo::Partial, Repo::Sha256, Repo::Damaged] {
+            for (takes, held) in [(true, false), (true, true), (false, false), (false, true)] {
+                let what = format!("{} {:?}, the git folder takes a file: {}, git holds the files: {}", way, git, takes, held);
+                let top = s.0.join(format!("{}-{:?}-{}-{}", way, git, takes, held));
+                let (app, at) = (git2::Repository::init(&top).unwrap(), if way == "top" { "" } else { "lore/" });
+                let dir = match way {
+                    "worktree" => s.0.join(format!("wt-{:?}-{}-{}/lore", git, takes, held)),
+                    _ => top.join(at),
+                };
+                let mut tracked = vec![format!("{}ontology.yaml", at), format!("{}customer.yaml", at)];
+                if held {
+                    tracked.extend(own_files(at));
+                }
+                // the git folder the served folder has, and the one with the settings and the objects
+                let (own, common) = match way {
+                    "submodule" => {
+                        fill(&dir);
+                        let mut o = git2::RepositoryInitOptions::new();
+                        o.no_dotgit_dir(true).mkpath(true).workdir_path(&dir);
+                        let sub = git2::Repository::init_opts(top.join(".git/modules/lore"), &o).unwrap();
+                        tracked = tracked.iter().map(|p| p[at.len()..].to_string()).collect();
+                        commit(&sub, &tracked, true);
+                        (top.join(".git/modules/lore"), top.join(".git/modules/lore"))
+                    }
+                    _ => {
+                        fill(&top.join(at));
+                        commit(&app, &tracked, true);
+                        match way {
+                            "worktree" => {
+                                app.worktree("wt", dir.parent().unwrap(), None).unwrap();
+                                fill(&dir);
+                                (top.join(".git/worktrees/wt"), top.join(".git"))
+                            }
+                            _ => (top.join(".git"), top.join(".git")),
+                        }
+                    }
+                };
+                let set = |more: &str| {
+                    let c = fs::read_to_string(common.join("config")).unwrap().replace("repositoryformatversion = 0", "repositoryformatversion = 1");
+                    fs::write(common.join("config"), c + "[extensions]\n\t" + more + "\n").unwrap();
+                };
+                match git {
+                    Repo::Opens | Repo::Others => {}
+                    Repo::Partial => set("partialclone = origin"),
+                    Repo::Sha256 => set("objectformat = sha256"),
+                    Repo::Damaged => fs::write(own.join("index"), "DIRC, and then nothing git wrote").unwrap(),
+                }
+                if !takes {
+                    fs::write(own.join("lorefile"), "in the way").unwrap();
+                }
+                // the git program reads a SHA-256 repository: a real one for it
+                if git == Repo::Sha256 && by_the_git_program() {
+                    if way == "worktree" || way == "submodule" {
+                        continue;
+                    }
+                    fs::remove_dir_all(top.join(".git")).unwrap();
+                    let run = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&top).args(["-c", "user.name=t", "-c", "user.email=t@localhost"]).args(args).status().unwrap().success(), "{:?}", args);
+                    run(&["init", "-q", "--object-format=sha256"]);
+                    run(&[&["add", "-f", "--"], tracked.iter().map(|p| p.as_str()).collect::<Vec<_>>().as_slice()].concat());
+                    run(&["commit", "-q", "-m", "Files"]);
+                    if !takes {
+                        fs::write(top.join(".git/lorefile"), "in the way").unwrap();
+                    }
+                }
+                let env: &[(&str, &str)] = if git == Repo::Others { &[("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")] } else { &[] };
+                let before = FILES.map(|f| fs::read(dir.join(".lorefile").join(f)).unwrap());
+                let runs = [0, 1, 2].map(|_| Run::new(&dir, env));
+                let l = runs.each_ref().map(|r| r.login());
+                let got = match () {
+                    _ if l.iter().all(|x| *x == login) => Logins::Same,
+                    _ if l[0] != login && l[1] == l[0] && l[2] == l[0] => Logins::NewOnce,
+                    _ if !l.contains(&login) && l[0] != l[1] && l[1] != l[2] && l[0] != l[2] => Logins::NewEach,
+                    _ => panic!("{}: {:?} after {}", what, l, login),
+                };
+                let want = match (!git.answers() || held, takes) {
+                    (false, _) => Logins::Same,
+                    (true, true) => Logins::NewOnce,
+                    (true, false) => Logins::NewEach,
+                };
+                assert_eq!(got, want, "{}\n{:#?}", what, runs[0].said);
+                for (n, run) in runs.iter().enumerate() {
+                    let said: Vec<&String> = run.said.iter().filter(|l| l.contains("not used") || l.contains("Not used") || l.contains("could not check")).collect();
+                    match want {
+                        Logins::Same => assert!(said.is_empty(), "{}: start {} says {:?}", what, n + 1, said),
+                        Logins::NewOnce => assert!(said.len() == 1 && said[0].contains("they are not used") == (n == 0) && said[0].contains("set LOREFILE_TOKEN") == (n == 0), "{}: start {} says {:?}", what, n + 1, said),
+                        Logins::NewEach => assert!(said.len() == 1 && said[0].contains("last until it stops") && said[0].contains("set LOREFILE_TOKEN"), "{}: start {} says {:?}", what, n + 1, said),
+                    }
+                    let (old, named) = (run.status("/api/summary", &login), run.status("/mcp", &named));
+                    assert_eq!((old, named), if want == Logins::Same { (200, 200) } else { (401, 401) }, "{}: start {}", what, n + 1);
+                }
+                if want != Logins::Same {
+                    assert!(FILES.iter().zip(&before).all(|(f, b)| fs::read(dir.join(".lorefile").join(f)).unwrap() == *b), "{}: what is not used is not written to", what);
+                }
+                rows += 1;
+            }
+        }
+    }
+    assert_eq!(rows, if by_the_git_program() { 72 } else { 80 });
+}
+
+/// A `.git` this user may not look into can't be asked, and takes no file: a login for each run, in words.
+#[cfg(unix)]
+#[test]
+fn a_git_folder_nobody_may_look_into_gives_a_login_for_this_run_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("unseen");
     let dir = s.0.join("lore");
     let [login, ..] = served_before(&dir);
-    for sub in ["objects", "refs/heads"] {
-        fs::create_dir_all(dir.join(".git").join(sub)).unwrap();
+    let repo = git2::Repository::init(&dir).unwrap();
+    commit(&repo, &["ontology.yaml".into()], true);
+    let mode = |m: u32| fs::set_permissions(dir.join(".git"), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    // (a person who may look into everything skips this)
+    if fs::symlink_metadata(dir.join(".git/HEAD")).is_err() {
+        let runs = [Run::new(&dir, &[]), Run::new(&dir, &[])];
+        assert!(runs[0].login() != login && runs[1].login() != login && runs[0].login() != runs[1].login());
+        for run in &runs {
+            let line = run.line("Login ");
+            assert!(line.starts_with("Login   Lorefile could not check whether auth.toml, tokens.json, oauth.json and oauth.key in ") && line.contains(&format!("This server's own last until it stops, as {} can't be written (", dir.join(".git/lorefile").display())) && line.ends_with("For tokens that stay the same, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN."), "{}", line);
+        }
     }
-    fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    fs::write(dir.join(".git/config"), "[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\tobjectformat = sha256\n").unwrap();
-    let run = Run::new(&dir, &[]);
-    assert_eq!(run.login(), login);
-    assert_eq!(run.line("Login "), format!("Login   Lorefile could not check whether auth.toml, tokens.json, oauth.json and oauth.key in {} came with this folder's git history (it can't open the repository), and uses them. For tokens that stay the same, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN.", dir.join(".lorefile").display()));
+    mode(0o755);
+}
+
+/// A git program that is only slow costs nobody their login: it is asked again and given longer. Here each
+/// question takes three times what it is first given.
+#[cfg(unix)]
+#[test]
+fn a_slow_git_program_costs_nobody_their_login() {
+    use std::os::unix::fs::PermissionsExt;
+    if !by_the_git_program() {
+        return; // the built-in waits for no program
+    }
+    let s = Scratch::new("slow");
+    let dir = s.0.join("lore");
+    let [login, _, named] = served_before(&dir);
+    commit(&git2::Repository::init(&dir).unwrap(), &["ontology.yaml".into()], true);
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("git")).find(|p| p.is_file()).unwrap();
+    let slow = s.0.join("bin/git");
+    fs::create_dir_all(slow.parent().unwrap()).unwrap();
+    fs::write(&slow, format!("#!/bin/sh\nsleep 0.6\nexec '{}' \"$@\"\n", real.display())).unwrap();
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", slow.parent().unwrap().display(), std::env::var("PATH").unwrap());
+    for n in 1..=2 {
+        let run = Run::new(&dir, &[("PATH", &path), ("LOREFILE_GIT_WAIT", "0.2")]);
+        assert_eq!((run.login(), run.status("/mcp", &named)), (login.clone(), 200), "start {}: {:#?}", n, run.said);
+        assert!(run.said.iter().any(|l| l.contains("git did not answer")), "it was slow: {:#?}", run.said);
+        assert!(!run.said.iter().any(|l| l.starts_with("Login ")), "{:#?}", run.said);
+    }
 }
 
 /// A link that git tracks leads to the served folder, which is in no repository itself: its files did not

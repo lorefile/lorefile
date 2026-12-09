@@ -3,7 +3,8 @@
 //! They are in the served folder's `.lorefile/`, which hides itself from git. One that git holds all the
 //! same (it came with a clone, or a team committed it) other people may have, and one that git could
 //! commit (the `.gitignore` beside it is not Lorefile's own) they may have next: neither is used (0.4.8).
-//! Its successor is kept in the repository's own git folder, under `lorefile/` and the served folder's
+//! Nor is one in a repository that can't be asked, as it may have come with it: some repositories Lorefile
+//! can't open are made by whoever one clones from. Its successor is kept in the repository's own git folder, under `lorefile/` and the served folder's
 //! path from the top: git never commits, pushes or clones what is there, and it lasts as long as the
 //! clone does. A worktree or a submodule has a git folder of its own, so each served folder has files of
 //! its own. The server, `lorefile token` and the library all ask here.
@@ -28,13 +29,20 @@ pub(crate) struct Place {
     pub told: Option<Told>,
 }
 
-/// What whoever starts the server is told of one file in `.lorefile/`. Never what is in it.
+/// What whoever starts the server is told of one file in `.lorefile/`: that it is not used. Never what is
+/// in it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Told {
     name: String,
-    used: bool,
     /// Why; `None` for one that is not used since an earlier start.
     why: Option<Why>,
+}
+
+impl Told {
+    /// Whether that is only because git could not be asked.
+    pub fn unchecked(&self) -> bool {
+        matches!(self.why, Some(Why::Unchecked(_)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,12 +71,14 @@ fn is_there(p: &Path) -> bool {
 }
 
 /// The git folder of the repository `root` is in, and the path of the file `name` in it:
-/// `lorefile/<root from the top>/<name>`. No git is asked.
+/// `lorefile/<root from the top>/<name>`. No git is asked. One that can't be looked into counts: writing
+/// there then says why it can't.
 fn in_git(root: &Path, name: &str) -> Option<(PathBuf, String)> {
     let root = crate::edit::canon(root);
     root.ancestors().find_map(|top| {
         let from_top = root.strip_prefix(top).ok()?.join(name).to_string_lossy().replace('\\', "/");
-        crate::history::git_dir(top).map(|dir| (dir, format!("lorefile/{}", from_top)))
+        let dir = crate::history::git_dir(top).or_else(|| crate::history::may_be_one(top).then(|| top.join(".git")))?;
+        Some((dir, format!("lorefile/{}", from_top)))
     })
 }
 
@@ -88,7 +98,9 @@ pub(crate) fn begun(root: &Path) -> bool {
 }
 
 /// Why the file in `.lorefile/` is not to be used, or not to be made there; `None` when it may be.
-fn why_not(root: &Path, name: &str, there: bool) -> Option<Why> {
+/// `patient`: a git program that did not answer in time is asked once more and given far longer, so one
+/// that is only slow costs nobody their login.
+fn why_not(root: &Path, name: &str, there: bool, patient: bool) -> Option<Why> {
     let ask = || -> Result<Option<Why>, Unasked> {
         let rel = format!(".lorefile/{}", name);
         // not there, but git may still have the name: what is written to it would be git's to commit
@@ -102,16 +114,31 @@ fn why_not(root: &Path, name: &str, there: bool) -> Option<Why> {
         };
         Ok((!own || crate::history::is_tracked(root, ".lorefile/.gitignore")?).then_some(Why::Shown))
     };
-    ask().unwrap_or_else(|e| Some(e.into()))
+    let silent = |r: &Result<Option<Why>, Unasked>| matches!(r, Err(Unasked::Failed(e)) if crate::edit::is_silent(e));
+    let mut said = ask();
+    if patient && silent(&said) {
+        said = crate::history::shell::patiently(root, ask).unwrap_or(said);
+    }
+    said.unwrap_or_else(|e| Some(e.into()))
 }
 
 /// Where the file is, or goes when it is about to be made (`making`). Git is asked only about a file that
-/// is in `.lorefile/` with no successor in the git folder, or that is about to be made there.
+/// is in `.lorefile/` with no successor in the git folder, or that is about to be made there; with no
+/// repository around the folder, nothing can have come with one.
 pub(crate) fn place(root: &Path, name: &str, making: bool) -> Place {
+    find(root, name, making, true)
+}
+
+/// `place` for a running server, which waits for no slow git: what it knows already stands meanwhile.
+pub(crate) fn place_while_running(root: &Path, name: &str) -> Place {
+    find(root, name, false, false)
+}
+
+fn find(root: &Path, name: &str, making: bool, patient: bool) -> Place {
     let own = root.join(".lorefile").join(name);
     let (there, kept, begun) = (is_there(&own), in_git(root, name), successor(root, name).is_some());
-    let why = if begun || !(there || making) { None } else { why_not(root, name, there) };
-    let kept = kept.filter(|_| begun || matches!(why, Some(Why::Held | Why::Shown)));
+    let why = if begun || kept.is_none() || !(there || making) { None } else { why_not(root, name, there, patient) };
+    let kept = kept.filter(|_| begun || why.is_some());
     if making && kept.is_none() {
         // the line that hides the folder, for a file that is there already
         let _ = crate::spaces::lorefile_dir(root);
@@ -123,7 +150,7 @@ pub(crate) fn place(root: &Path, name: &str, making: bool) -> Place {
         name: name.to_string(),
         new: if used { !there } else { !begun },
         in_git: kept,
-        told: (there && (!used || matches!(why, Some(Why::Unchecked(_))))).then(|| Told { name: name.to_string(), used, why }),
+        told: (there && !used).then(|| Told { name: name.to_string(), why }),
     }
 }
 
@@ -150,7 +177,7 @@ impl Place {
 
     /// Why the file in `.lorefile/` is not used, until its successor is there: for `lorefile token`.
     pub fn why_new(&self) -> Option<String> {
-        let t = self.told.as_ref().filter(|t| self.new && !t.used)?;
+        let t = self.told.as_ref().filter(|_| self.new)?;
         Some(reason(&self.root, t.why?, &[t.name.as_str()]))
     }
 }
@@ -180,44 +207,40 @@ fn reason(root: &Path, why: Why, names: &[&str]) -> String {
 /// kept one in the git folder, so it says why and what to do; a later start only says which are not used.
 /// `unsaved`: why this start's tokens could not be kept.
 pub(crate) fn line(root: &Path, told: &[Told], first: bool, unsaved: Option<&str>) -> Option<String> {
-    const FIXED: &str = "For tokens that stay the same, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN.";
+    if told.is_empty() {
+        return None;
+    }
     let names = |pick: &dyn Fn(&Told) -> bool| -> Vec<&str> { told.iter().filter(|t| pick(t)).map(|t| t.name.as_str()).collect() };
+    let all = names(&|_| true);
     let mut out: Vec<String> = Vec::new();
-    let unused = names(&|t| !t.used);
-    if !unused.is_empty() {
-        let kept = in_git(root, "x").and_then(|(dir, inner)| dir.join(inner).parent().map(|p| p.display().to_string())).unwrap_or_default();
-        let whole = first || unsaved.is_some();
-        if whole {
-            let mut whys: Vec<Why> = Vec::new();
-            for w in told.iter().filter(|t| !t.used).filter_map(|t| t.why) {
-                if !whys.contains(&w) {
-                    whys.push(w);
-                }
-            }
-            out.extend(whys.into_iter().map(|w| reason(root, w, &names(&|t| !t.used && t.why == Some(w)))));
-        } else {
-            out.push(format!("Not used from {}: {}.", root.join(".lorefile").display(), listed(&unused)));
-        }
-        out.push(match unsaved {
-            None => format!("This server's own are kept in {}.", kept),
-            Some(e) => format!("This server's own last until it stops, as {} can't be written ({}).", kept, e),
-        });
-        if whole {
-            out.push(FIXED.to_string());
-            if unused.contains(&"tokens.json") {
-                out.push("Make each named token again with lorefile token add.".to_string());
-            }
-            if unused.iter().any(|n| n.starts_with("oauth")) {
-                out.push("ChatGPT and Claude connect again.".to_string());
+    let whole = first || unsaved.is_some();
+    if whole {
+        let mut whys: Vec<Why> = Vec::new();
+        for w in told.iter().filter_map(|t| t.why) {
+            if !whys.contains(&w) {
+                whys.push(w);
             }
         }
+        out.extend(whys.into_iter().map(|w| reason(root, w, &names(&|t| t.why == Some(w)))));
+    } else {
+        out.push(format!("Not used from {}: {}.", root.join(".lorefile").display(), listed(&all)));
     }
-    let unchecked = names(&|t| t.used);
-    if let Some(Why::Unchecked(e)) = told.iter().find(|t| t.used).and_then(|t| t.why) {
-        let them = if unchecked.len() > 1 { "them" } else { "it" };
-        out.push(format!("Lorefile could not check whether {} in {} came with this folder's git history ({}), and uses {}. {}", listed(&unchecked), root.join(".lorefile").display(), e, them, FIXED));
+    let kept = in_git(root, "x").and_then(|(dir, inner)| dir.join(inner).parent().map(|p| p.display().to_string())).unwrap_or_default();
+    out.push(match unsaved {
+        None => format!("This server's own are kept in {}.", kept),
+        Some(e) => format!("This server's own last until it stops, as {} can't be written ({}).", kept, e),
+    });
+    if whole {
+        out.push("For tokens that stay the same, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN.".to_string());
+        // neither can be kept where nothing can be written
+        if unsaved.is_none() && all.contains(&"tokens.json") {
+            out.push("Make each named token again with lorefile token add.".to_string());
+        }
+        if unsaved.is_none() && all.iter().any(|n| n.starts_with("oauth")) {
+            out.push("ChatGPT and Claude connect again.".to_string());
+        }
     }
-    (!out.is_empty()).then(|| out.join(" "))
+    Some(out.join(" "))
 }
 
 #[cfg(test)]
@@ -226,7 +249,7 @@ mod tests {
     use crate::history::{shell, use_for_tests, Backend};
 
     /// A build without the built-in asks the git program, which may not be there, not answer, or refuse the
-    /// folder. The file is used as before, and whoever starts the server is told it wasn't checked.
+    /// folder. The file is not used, whoever starts the server is told why, and there is one new file.
     #[test]
     fn a_git_that_cant_be_asked_is_said_and_never_taken_for_a_no() {
         use_for_tests(Backend::Shell);
@@ -246,14 +269,28 @@ mod tests {
             }
             std::fs::create_dir_all(dir.join(".lorefile")).unwrap();
             std::fs::write(dir.join(".lorefile/auth.toml"), "token = \"x\"\n").unwrap();
-            let there = place(&dir, "auth.toml", true);
+            // (a start asks a silent git again, and this one would answer: what a running server is told)
+            let there = if tag == "silent" { place_while_running(&dir, "auth.toml") } else { place(&dir, "auth.toml", true) };
             // a busy machine, where git itself did not answer another test just now: that is what is said
             if tag != "silent" && shell::git_silent_about(&dir) {
                 continue;
             }
-            let told = Told { name: "auth.toml".into(), used: true, why: Some(Why::Unchecked(why)) };
-            assert_eq!((there.told.as_ref(), there.read().unwrap().as_str()), (Some(&told), "token = \"x\"\n"), "{}", tag);
-            assert!(line(&dir, &[told], true, None).unwrap().contains(&format!("came with this folder's git history ({}), and uses it.", why)));
+            let told = Told { name: "auth.toml".into(), why: Some(Why::Unchecked(why)) };
+            assert_eq!((there.told.as_ref(), there.read().is_err(), there.path.clone()), (Some(&told), true, dir.join(".git/lorefile/auth.toml")), "{}", tag);
+            assert!(line(&dir, &[told], true, None).unwrap().contains(&format!("came with this folder's git history ({}): it is not used. This server's own are kept in {}.", why, dir.join(".git/lorefile").display())));
+            // of a waiting proposal's approvals none counts there, and Accept is told why
+            let kept = crate::proposals::Proposal { id: "p-1".into(), status: "pending".into(), approvals: vec![crate::proposals::PolicyApproval { by: "Priya".into(), at: "2026-12-01T09:00:00Z".into() }], ..Default::default() };
+            crate::proposals::save(&dir, &kept).unwrap_or_else(|_| {
+                std::fs::create_dir_all(dir.join(".lorefile/proposals")).unwrap();
+                crate::proposals::save(&dir, &kept).unwrap()
+            });
+            assert!(crate::proposals::get(&dir, "p-1").unwrap().approvals.is_empty(), "{}", tag);
+            let said = crate::proposals::approval_would_not_count(&dir, &kept).unwrap();
+            assert!(said.ends_with(if tag == "silent" { "try again in a moment." } else { "by hand and commit it with git." }), "{}: {}", tag, said);
+            // the next start finds it there, and asks nobody
+            std::fs::write(there.to_write().unwrap(), "token = \"new\"\n").unwrap();
+            let next = place(&dir, "auth.toml", true);
+            assert_eq!((next.read().unwrap().as_str(), next.told), ("token = \"new\"\n", Some(Told { name: "auth.toml".into(), why: None })), "{}", tag);
         }
         shell::FAKE_GIT.with(|g| *g.borrow_mut() = None);
         // a `.git` nobody may look into (a person who may look into everything skips this)
@@ -272,8 +309,9 @@ mod tests {
         let plain = base.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         std::fs::create_dir_all(plain.join(".lorefile")).unwrap();
-        std::fs::write(plain.join(".lorefile/auth.toml"), "").unwrap();
-        assert!(place(&plain, "auth.toml", true).told.is_none());
+        std::fs::write(plain.join(".lorefile/auth.toml"), "token = \"x\"\n").unwrap();
+        let there = place(&plain, "auth.toml", true);
+        assert!(there.told.is_none() && there.read().is_ok());
         let _ = std::fs::remove_dir_all(&base);
     }
     /// A repository that opens and can't be read through is not a no either: the sign-in says so, and of a

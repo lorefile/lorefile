@@ -367,6 +367,8 @@ struct State {
     used: HashMap<String, i64>,
     /// When each token's last use was last saved.
     saved: HashMap<String, i64>,
+    /// The server has started: what it knows stands while git gives no answer.
+    read: bool,
     /// What the start says of the file (`signin`).
     told: Option<crate::signin::Told>,
     /// The tokens already said on stderr to be off for a set of tools that no longer reads.
@@ -387,6 +389,7 @@ impl Live {
         {
             let mut st = t.lock();
             t.reload(&mut st);
+            st.read = true;
         }
         t
     }
@@ -405,8 +408,12 @@ impl Live {
         if now.is_none() && st.seen.is_none() && st.broken.is_none() && st.tokens.is_empty() {
             return;
         }
+        // at the start a slow git is waited for; later, what this server knows stands until git answers
+        let at = if st.read { crate::signin::place_while_running(&self.root, NAME) } else { crate::signin::place(&self.root, NAME, false) };
+        if st.read && at.told.as_ref().is_some_and(|t| t.unchecked()) {
+            return;
+        }
         st.seen = now;
-        let at = crate::signin::place(&self.root, NAME, false);
         st.told = at.told.clone();
         match read_at(&at) {
             Ok(tokens) => {
@@ -618,6 +625,35 @@ mod tests {
         assert!(tokens.check("lft_").is_none() && tokens.check("").is_none(), "an empty hash never matches");
         std::fs::write(d.join(".lorefile/tokens.json"), &good).unwrap();
         assert!(tokens.check(&t).is_some(), "fixed: it works again");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 0.4.8: whether git holds the file is asked again when it changes. A running server keeps the tokens it
+    /// knows while git gives no answer, and takes the change up when it does.
+    #[test]
+    fn a_running_server_keeps_its_tokens_while_git_gives_no_answer() {
+        use crate::history::{shell, use_for_tests, Backend};
+        use_for_tests(Backend::Shell);
+        if crate::history::available() != Some(true) {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("lorefile-tokens-unasked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let d = d.canonicalize().unwrap();
+        std::fs::write(d.join("ontology.yaml"), "name: acme\n").unwrap();
+        crate::history::current().init(&d, &crate::history::Ident::new("Sam", "sam@example.invalid"), "Start").unwrap();
+        let old = add(&d, "old", Level::Read, false, None, None).unwrap();
+        let live = Live::open(&d);
+        assert!(live.check(&old).is_some() && live.told().is_none());
+        // the file changes, and git is silent when the server looks again
+        let text = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
+        std::fs::write(d.join(".lorefile/tokens.json"), text.replace("\"old\"", "\"renamed\"")).unwrap();
+        shell::mark_silent(&d);
+        assert!(live.check(&old).is_some_and(|g| g.name == "old") && live.told().is_none(), "what it knew stands");
+        assert!(!d.join(".git/lorefile").exists());
+        shell::forget_silence(&d);
+        assert!(live.check(&old).is_some_and(|g| g.name == "renamed"), "and the change is taken up when git answers");
         let _ = std::fs::remove_dir_all(&d);
     }
 

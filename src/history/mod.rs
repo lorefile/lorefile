@@ -608,7 +608,7 @@ pub(crate) fn git_dir(top: &Path) -> Option<PathBuf> {
 
 /// Whether the `.git` in `top` may be a repository's, when nothing here can open it: it has a `HEAD`, or
 /// can't be looked into. An empty `.git`, or a `.git` file naming a folder that is gone, is none.
-fn may_be_one(top: &Path) -> bool {
+pub(crate) fn may_be_one(top: &Path) -> bool {
     let is_gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let at = top.join(".git");
     let dir = match std::fs::read_to_string(&at) {
