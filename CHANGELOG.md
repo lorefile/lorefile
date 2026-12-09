@@ -94,6 +94,21 @@ Changed:
 - With the git program, a commit given an explicit author date keeps it (the built-in already did).
 - History entries carry the committer's name, so Sync's conflicts say who accepted an agent's change on the other copy.
 
+### A space in one file (#99)
+
+To hand a space to someone you zipped its folder, with the sign-in files, the git data and the private definitions in it. Now `lorefile export --dir acme-shop --to acme.tar` writes the space alone, and `lorefile import --from acme.tar --into spaces/acme` loads it into a new folder ([README](README.md#a-space-in-one-file)). The file format is still 5, and no verdict changes.
+
+Added:
+
+- \[experimental\] `lorefile export --to <file>`: the YAML files as written, the proposals still waiting, and the past changes as a list (when, who, one sentence, file names). Never rows, sign-in files, tokens or git data. Private definitions stay out unless `--include-private` asks for them; one marked `private: true` inside a shared file stops the export and is named.
+- \[experimental\] `lorefile import --from <file> --into <folder>`, into a new or empty folder, through the save gate as one change. The file may be a stranger's: nothing is unpacked, anything Lorefile doesn't write there refuses the whole file, and a refused file leaves nothing behind. Nothing in it counts as approved here: grades and `people.yaml` load only with `--keep-grades`, and each proposal waits again as an agent's.
+- History on the page lists what a space came with under **Before this copy**: to read, with no Undo.
+- \[experimental\] `StateStore::earlier` and `StateStore::put_earlier`, both with a default that keeps nothing, so no store has to change. `Space::copy_to` carries that list into a store that keeps it.
+
+Fixed:
+
+- **A waiting proposal that would add a private definition is private while it waits.** `Space::proposals` gave its whole text, and `describe` (MCP and the command line) and the hint "… is waiting in p-…" gave its names, to a caller who may not see private definitions, most of all in a space that had nothing private yet. It is now held back like a proposal that touches a private definition: `Space::accept` takes it only from a listing made through `include_private`. Earlier releases do this too.
+
 ## 0.4.5 (2026-12-08)
 
 An app that embeds Lorefile can now say who is asking: a name the app's own sign-in has checked is trusted in a check, and on Accept, the same way as a name a person bound to a connection, and a `lorefile::Server` asks the app's sign-in about each request to `/mcp` before Lorefile's own tokens (#73). A named token, or an OAuth connection, can reach only some of a server's spaces, and every other space is not there for it (#78). Each thing that happens (a proposal made, accepted, set aside or taken back, a check that passed or was blocked, a save, a token's use) is also a typed event an app takes by callback, as one JSON line in a file, or, in a build with the new `webhook` Cargo feature, as a POST to a URL, signed when you give it a secret; an event leaves private definitions out unless you turn them on (#74). The file format is still 5. Built-in git (#54) is not in this release: it follows in 0.4.6.

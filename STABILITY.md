@@ -137,7 +137,10 @@ Three levels:
      error, written as one change by a named person, its grades as they are.
      A space with private definitions, or a waiting proposal that would add
      one, is copied only through `include_private`, since the copy carries
-     every file and every waiting proposal.
+     every file and every waiting proposal. The list of past changes the space
+     came with, if it was loaded from a file or copied itself, is handed to
+     the new store's `StateStore::put_earlier` (#99): text to read, no YAML
+     file, and no part of the history or of who accepted what.
 
    **A space kept in a store (0.4.8, #72, experimental).** `Space::open` reads
    a space through an app's `Store`. For such a space, "written" above means
@@ -437,7 +440,9 @@ Events       the events for a host (0.4.5): their `kind` words
              them. The `webhook` Cargo feature, off by default.
 CLI flags    export --markdown, import --from-markdown, and the notes they
              write and read (front matter, file names, what import
-             understands)
+             understands); export --to, import --from, and the file they
+             write and read (0.4.8; it says its own version, 1). The library
+             neither writes nor reads that file
 Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an

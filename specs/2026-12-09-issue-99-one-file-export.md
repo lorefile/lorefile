@@ -103,3 +103,13 @@ An app with its own store loads a file in two steps: `lorefile import` into a fo
 ## Out of scope
 
 Rows; loading into a space that has content; encryption or signing (the file proves nothing about who wrote it); compression; a button on the page.
+
+## As built (2026-12-10)
+
+As designed, with these points settled while building:
+
+- **The file goes outside the space's folder.** `--to` refuses a path inside it, as `export --markdown` does: what lies in the folder is committed with it, and Share pushes that. The file is made new, never over another or through a link.
+- **A load beside other spaces in one repository** joins that history, as a new space does, and asks it first: a file it can't commit (a git filter, #97) refuses the load with nothing written.
+- **The list of past changes** is read and written by the library (`store::past`), since the page and `copy_to` need it without `cli`. The two `StateStore` methods are `earlier` and `put_earlier`. `copy_to` carries the list a space came with; its own history stays where it is, as #96 says.
+- **The list a space came with** is masked like its own changes when it travels on: today's private names, those that were private once, and no path under `private/`.
+- **Text from the file** is printed through `sync::for_terminal`, and no command to paste is printed at all.
