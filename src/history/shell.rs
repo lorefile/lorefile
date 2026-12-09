@@ -1300,6 +1300,18 @@ impl History for Shell {
         }
     }
 
+    fn can_commit(&self, repo: &Path, paths: &[String], merge: bool) -> Result<(), String> {
+        // a direct save goes through `git add`, which runs the filter
+        if !merge {
+            return Ok(());
+        }
+        let index = scratch_path("index");
+        let _clean = Scratch(vec![index.clone()]);
+        let env = [("GIT_INDEX_FILE", index.to_string_lossy().to_string())];
+        plumb(repo, &["read-tree", "HEAD"], None, &env)?;
+        refuse_filtered(repo, &env, paths)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn commit_tree(&self, repo: &Path, base: &str, parents: &[&str], files: &[(String, Option<String>)], author: &Ident, committer: Option<&Ident>, message: &str) -> Result<String, String> {
         let index = scratch_path("index");
@@ -1309,6 +1321,9 @@ impl History for Shell {
         plumb(repo, &["read-tree", base], None, &env)?;
         let mut lines = String::new();
         let written: Vec<&(String, Option<String>)> = files.iter().filter(|(_, t)| t.is_some()).collect();
+        // the texts go in as they are (a draft is read back the same way), so a file a git filter is
+        // meant to change is refused before any is written (0.4.6 lane F)
+        refuse_filtered(repo, &env, &written.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>())?;
         if !written.is_empty() {
             std::fs::create_dir_all(&texts).map_err(|e| format!("could not write a temporary file: {}", e))?;
             let mut paths = String::new();
@@ -1569,6 +1584,26 @@ impl Drop for Scratch {
 fn scratch_path(what: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     std::env::temp_dir().join(format!("lorefile-{}-{}-{}", what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
+}
+
+/// `Err` in words when one of `paths` (from the top) is a file a git filter is meant to change
+/// (git-crypt, Git LFS): by the folder's attributes, as `git add` reads them, or by the
+/// `.gitattributes` in the temporary index `env` names (the tree a branch commit is built on).
+/// `git check-attr` reads attributes and runs no program.
+fn refuse_filtered(repo: &Path, env: &[(&str, String)], paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let asked: Vec<u8> = paths.iter().flat_map(|p| p.bytes().chain([0])).collect();
+    for (args, env) in [(&["check-attr", "-z", "--stdin", "filter"][..], &[][..]), (&["check-attr", "--cached", "-z", "--stdin", "filter"][..], env)] {
+        // <path> NUL filter NUL <value> NUL: a value that is none of git's three words names a filter
+        let said = plumb(repo, args, Some(asked.clone()), env)?;
+        let fields: Vec<&str> = said.split('\0').collect();
+        if let Some(f) = fields.chunks_exact(3).find(|f| !matches!(f[2], "unspecified" | "unset" | "set" | "")) {
+            return Err(super::filtered_words(f[0], f[2], super::NOT_ON_A_BRANCH, super::NOT_SAVED));
+        }
+    }
+    Ok(())
 }
 
 /// Author (and committer) for `commit-tree`, as the commit paths set them: whoever made the change
