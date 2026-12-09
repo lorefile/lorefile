@@ -1330,15 +1330,26 @@ impl History for Shell {
         }
     }
 
-    fn tracked(&self, repo: &Path, path: &str) -> Result<bool, String> {
-        if !plumb_bytes(repo, &["ls-files", "-z", "--", &format!(":(top,literal){}", path)], None)?.is_empty() {
+    fn tracked(&self, repo: &Path, way: &[String]) -> Result<bool, String> {
+        // the first part of the way, and with it all that is below: the index has no folders, so a name of
+        // the way's in this list is a file, a link or a submodule
+        let Some(first) = way.iter().min_by_key(|p| p.len()) else { return Ok(false) };
+        let listed = plumb_bytes(repo, &["ls-files", "-z", "--", &format!(":(top,literal){}", first)], None)?;
+        if listed.split(|b| *b == 0).any(|p| way.iter().any(|w| w.as_bytes() == p)) {
             return Ok(true);
         }
         // `ls-tree` lists nothing for no such path, and fails for a folder it can't read
-        match self.tip(repo, "HEAD")? {
-            Some(head) => Ok(!plumb_bytes(repo, &["ls-tree", "-z", "--full-tree", &head, "--", path], None)?.is_empty()),
-            None => Ok(false),
-        }
+        let Some(head) = self.tip(repo, "HEAD")? else { return Ok(false) };
+        let mut args = vec!["ls-tree", "-z", "--full-tree", &head, "--"];
+        args.extend(way.iter().map(|p| p.as_str()));
+        // <mode> <kind> <id> TAB <path>. Asked about a folder and a file below it, git lists the folder's
+        // other files too, so the names count
+        let listed = plumb_bytes(repo, &args, None)?;
+        let on_the_way = |l: &[u8]| -> bool {
+            let Some(tab) = l.iter().position(|b| *b == b'\t') else { return false };
+            l[..tab].split(|b| *b == b' ').nth(1) != Some(b"tree") && way.iter().any(|w| w.as_bytes() == &l[tab + 1..])
+        };
+        Ok(listed.split(|b| *b == 0).any(on_the_way))
     }
 
     fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String> {

@@ -764,25 +764,27 @@ impl History for Builtin {
         Ok(self.blobs(repo, rev, &[path.to_string()])?.pop().flatten())
     }
 
-    fn tracked(&self, repo: &Path, path: &str) -> Result<bool, String> {
+    fn tracked(&self, repo: &Path, way: &[String]) -> Result<bool, String> {
         let r = open(repo)?;
-        // any stage: a file two sides of a merge changed has no stage 0
+        // any stage: a file two sides of a merge changed has no stage 0. (An index has no folders.)
         let index = r.index().map_err(words)?;
-        if (0..=3).any(|stage| index.get_path(Path::new(path), stage).is_some()) {
+        if way.iter().any(|p| (0..=3).any(|stage| index.get_path(Path::new(p), stage).is_some())) {
             return Ok(true);
         }
+        // down HEAD's tree a folder at a time: `get_path` says the same of no such path and of a folder it
+        // can't read. The first part that is no folder ends it
         let Some(mut tree) = tree_if_any(&r, "HEAD")? else { return Ok(false) };
-        // a folder at a time: `get_path` says the same of no such path and of a folder it can't read
-        let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
-        for part in folders.split('/').filter(|p| !p.is_empty()) {
-            let next = match tree.get_name(part) {
+        let Some(file) = way.iter().max_by_key(|p| p.len()) else { return Ok(false) };
+        for (end, _) in file.match_indices('/').chain([(file.len(), "")]) {
+            let (at, name) = (&file[..end], file[..end].rsplit('/').next().unwrap_or(""));
+            let next = match tree.get_name(name) {
+                None => return Ok(false),
                 Some(e) if e.kind() == Some(git2::ObjectType::Tree) => r.find_tree(e.id()).map_err(words)?,
-                _ => return Ok(false),
+                Some(_) => return Ok(way.iter().any(|p| p == at)),
             };
             tree = next;
         }
-        let there = tree.get_name(name).is_some();
-        Ok(there)
+        Ok(false)
     }
 
     fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String> {

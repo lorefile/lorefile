@@ -581,6 +581,9 @@ pub fn approval_would_not_count(root: &Path, p: &Proposal) -> Option<String> {
     if let Err(e) = write(root, &Proposal { approvals: vec![], ..p.clone() }) {
         return Some(e);
     }
+    if std::fs::symlink_metadata(lorefile_dir(root).join(".git")).is_ok() {
+        return Some("This space's .lorefile is a git repository of its own, so approvals kept in it don't count: they could have come with it. Make .lorefile a plain folder that git doesn't track, then approve this again.".into());
+    }
     Some(format!("This proposal's file is in the folder's git history, so approvals kept in it don't count: they could have come with the repository. Set it aside and have it proposed again, or take the file out of git (git rm --cached .lorefile/proposals/{}.json in the space's folder, then commit) and approve it again.", p.id))
 }
 

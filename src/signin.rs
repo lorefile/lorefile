@@ -72,7 +72,8 @@ fn is_there(p: &Path) -> bool {
 
 /// The git folder of the repository `root` is in, and the path of the file `name` in it:
 /// `lorefile/<root from the top>/<name>`. No git is asked. One that can't be looked into counts: writing
-/// there then says why it can't.
+/// there then says why it can't. With no repository around `root` there may still be one at `.lorefile`
+/// itself: then its git folder.
 fn in_git(root: &Path, name: &str) -> Option<(PathBuf, String)> {
     let root = crate::edit::canon(root);
     root.ancestors().find_map(|top| {
@@ -80,6 +81,7 @@ fn in_git(root: &Path, name: &str) -> Option<(PathBuf, String)> {
         let dir = crate::history::git_dir(top).or_else(|| crate::history::may_be_one(top).then(|| top.join(".git")))?;
         Some((dir, format!("lorefile/{}", from_top)))
     })
+    .or_else(|| Some((crate::history::git_dir(&root.join(".lorefile"))?, format!("lorefile/{}", name))))
 }
 
 /// The file's successor in the git folder, when there is one.
@@ -366,6 +368,40 @@ mod tests {
             assert_eq!(counted(), 0, "{}", tag);
             assert!(crate::proposals::approval_would_not_count(&dir, &kept).unwrap().ends_with("Nothing was changed: try again in a moment."));
             assert_eq!(std::fs::read_to_string(own("proposals/p-1.json")).unwrap(), text, "{}: the file is as it was", tag);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    /// Git tracks some files in `.lorefile/` and not others: each is asked about by its own name, in the index
+    /// and in HEAD alone, on both backends.
+    #[test]
+    fn a_file_beside_one_git_tracks_is_not_tracked_itself() {
+        for backend in [
+            Backend::Shell,
+            #[cfg(feature = "git-builtin")]
+            Backend::Builtin,
+        ] {
+            use_for_tests(backend);
+            if crate::history::available() != Some(true) {
+                continue;
+            }
+            let dir = std::env::temp_dir().join(format!("lorefile-sign-in-beside-{:?}-{}", backend, std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join(".lorefile/proposals")).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let (h, who) = (crate::history::current(), crate::history::Ident::new("Sam", "sam@example.invalid"));
+            h.init(&dir, &who, "Start").unwrap();
+            let start = h.resolve(&dir, "HEAD", crate::history::How::Plumb).unwrap();
+            let theirs: Vec<(String, Option<String>)> = [".lorefile/auth.toml", ".lorefile/proposals/p-1.json"].map(|p| (p.to_string(), Some(format!("theirs: {}", p)))).to_vec();
+            let with = h.commit_tree(&dir, &start, &[&start], &theirs, &who, None, "Two of them").unwrap();
+            h.update_ref(&dir, &h.symbolic_head(&dir).unwrap(), &with, Some(&start), "Two of them").unwrap();
+            for indexed in [false, true] {
+                if indexed {
+                    h.reset_paths(&dir, &theirs.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
+                }
+                for (rel, want) in [(".lorefile/auth.toml", true), (".lorefile/tokens.json", false), (".lorefile/auth.tom", false), (".lorefile/proposals/p-1.json", true), (".lorefile/proposals/p-2.json", false), (".lorefile/proposals/p-1.json.x", false)] {
+                    assert_eq!(crate::history::is_tracked(&dir, rel), Ok(want), "{:?}, in the index: {}: {}", backend, indexed, rel);
+                }
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

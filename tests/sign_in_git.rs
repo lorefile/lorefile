@@ -615,6 +615,107 @@ fn a_served_folder_behind_a_link_git_tracks_keeps_its_login() {
     assert_eq!(key(&real.join(".lorefile/auth.toml"), "token"), login, "what the link leads to is as it was");
 }
 
+/// Make the folder `at` of the repository a submodule: a repository of its own with these files, whose git
+/// folder is in the outer one's, and one entry in the outer one's index and history.
+fn submodule(outer: &git2::Repository, at: &str, files: &[String]) {
+    let dir = outer.workdir().unwrap().join(at);
+    let mut o = git2::RepositoryInitOptions::new();
+    o.no_dotgit_dir(true).mkpath(true).workdir_path(&dir);
+    let sub = git2::Repository::init_opts(outer.path().join("modules").join(at), &o).unwrap();
+    commit(&sub, files, true);
+    let zero = git2::IndexTime::new(0, 0);
+    let id = sub.head().unwrap().target().unwrap();
+    let mut index = outer.index().unwrap();
+    index.add(&git2::IndexEntry { ctime: zero, mtime: zero, dev: 0, ino: 0, mode: 0o160000, uid: 0, gid: 0, file_size: 0, id, flags: 0, flags_extended: 0, path: at.as_bytes().to_vec() }).unwrap();
+    index.write().unwrap();
+    commit(outer, &[], true);
+}
+
+/// `.lorefile` as a submodule: the repository around the space has it as one entry and knows none of its
+/// files. They came with it all the same: none is used, and the new ones are in the outer repository's git
+/// folder. So it is with the entry alone, and with a repository there that nobody tracks. A submodule
+/// elsewhere in the space, or one that is the space, changes nothing.
+#[test]
+fn a_login_that_came_with_a_submodule_is_not_used() {
+    let s = Scratch::new("submodule");
+    for what in ["whole", "the entry alone", "its own repository alone", "elsewhere", "the space is one", "no repository around it"] {
+        let top = s.0.join(what.replace(' ', "-"));
+        let dir = if what == "the space is one" { top.join("lore") } else { top.clone() };
+        let [login, agent, named] = served_before(&dir);
+        let mut kept = top.join(".git/lorefile");
+        let of_lorefile: Vec<String> = FILES.map(String::from).to_vec();
+        if what == "no repository around it" {
+            commit(&git2::Repository::init(dir.join(".lorefile")).unwrap(), &of_lorefile, true);
+            kept = dir.join(".lorefile/.git/lorefile");
+        } else {
+            let outer = git2::Repository::init(&top).unwrap();
+            match what {
+                "elsewhere" => {
+                    commit(&outer, &["ontology.yaml".into(), "customer.yaml".into()], true);
+                    fs::create_dir_all(top.join("vendor")).unwrap();
+                    fs::write(top.join("vendor/auth.toml"), "token = \"theirs\"\n").unwrap();
+                    submodule(&outer, "vendor", &["auth.toml".into()]);
+                }
+                "the space is one" => submodule(&outer, "lore", &["ontology.yaml".into(), "customer.yaml".into()]),
+                _ => {
+                    commit(&outer, &["ontology.yaml".into(), "customer.yaml".into()], true);
+                    submodule(&outer, ".lorefile", &of_lorefile);
+                }
+            }
+            match what {
+                "the entry alone" => fs::remove_file(dir.join(".lorefile/.git")).unwrap(),
+                "its own repository alone" => commit(&outer, &[".lorefile".into()], false),
+                _ => {}
+            }
+        }
+        let before = FILES.map(|f| fs::read(dir.join(".lorefile").join(f)).unwrap());
+        let runs = [0, 1, 2].map(|_| Run::new(&dir, &[]));
+        let same = what == "elsewhere" || what == "the space is one";
+        for (n, run) in runs.iter().enumerate() {
+            let said = format!("{}, start {}: {:#?}", what, n + 1, run.said);
+            assert_eq!((run.login() == login, run.login() == runs[0].login()), (same, true), "{}", said);
+            assert_eq!((run.status("/api/summary", &login), run.status("/mcp", &agent), run.status("/mcp", &named)), if same { (200, 200, 200) } else { (401, 401, 401) }, "{}", said);
+            assert_eq!(run.said.iter().filter(|l| l.starts_with("Login ")).count(), if same { 0 } else { 1 }, "{}", said);
+        }
+        if same {
+            assert!(!kept.exists(), "{}", what);
+        } else {
+            assert_eq!(key(&kept.join("auth.toml"), "token"), runs[0].login(), "{}", what);
+            assert!(FILES.iter().zip(&before).all(|(f, b)| fs::read(dir.join(".lorefile").join(f)).unwrap() == *b), "{}: what came with it is as it was", what);
+        }
+    }
+}
+
+/// The same for a waiting proposal's approvals: those in a submodule at `.lorefile` don't count, and Accept
+/// says what to do.
+#[test]
+fn approvals_that_came_with_a_submodule_dont_count() {
+    let s = Scratch::new("submodule-approvals");
+    let dir = s.0.join("lore");
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\npreview: [origin-policy]\npolicy:\n  - when: { entity: Supplier, fields: [bank_account] }\n    approvers: 2\n").unwrap();
+    fs::write(dir.join("types/supplier.yaml"), "entity: Supplier\ndescription: Someone Acme buys from.\nproperties:\n  supplier_id: { type: string, key: true }\n  bank_account: { type: string, description: Where Acme pays them. }\n").unwrap();
+    let outer = git2::Repository::init(&dir).unwrap();
+    commit(&outer, &["ontology.yaml".into(), "types/supplier.yaml".into()], true);
+    let space = lorefile::Space::load(&dir).unwrap();
+    let op = serde_json::json!({ "op": "set_property_description", "type": "Supplier", "property": "bank_account", "text": "The account on their bank page." });
+    space.propose(&lorefile::Change::ops([op]), &lorefile::Note::new("Learned from the supplier's page").from_agent("restock")).unwrap();
+    let rel = format!("proposals/{}.json", space.proposals().unwrap()[0].id);
+    let file = dir.join(".lorefile").join(&rel);
+    let mut p: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    p["approvals"] = serde_json::json!([{ "by": "Priya", "at": "2026-12-01T09:00:00Z" }]);
+    fs::write(&file, serde_json::to_string_pretty(&p).unwrap()).unwrap();
+    let words = || space.proposals().unwrap()[0].detail["policy"]["words"].as_str().unwrap().to_string();
+    assert!(words().ends_with("1 of 2: Priya."), "{}", words());
+    submodule(&outer, ".lorefile", &[rel]);
+    assert!(words().ends_with("None of 2 yet."), "{}", words());
+    match space.accept(&space.proposals().unwrap()[0], &lorefile::Decider::person("Sam")) {
+        Err(lorefile::Error::Refused { message }) => assert_eq!(message, "This space's .lorefile is a git repository of its own, so approvals kept in it don't count: they could have come with it. Make .lorefile a plain folder that git doesn't track, then approve this again."),
+        other => panic!("{:?}", other),
+    }
+    assert!(!fs::read_to_string(dir.join("types/supplier.yaml")).unwrap().contains("bank page"));
+}
+
 /// A clone may bring its own `.gitignore` for `.lorefile/`, which hides nothing. Then a new login is kept in
 /// the git folder, as is the successor of one that was there, and Lorefile's own commits take nothing from
 /// `.lorefile/` whatever it says: Settings › Commit, Start history and what Sync calls uncommitted.

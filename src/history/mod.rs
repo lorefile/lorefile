@@ -292,8 +292,10 @@ pub(crate) trait History: Send + Sync {
     fn blob(&self, repo: &Path, rev: &str, path: &str, how: How) -> Result<Option<Vec<u8>>, String>;
     /// Several files' bytes at one commit, in one go, in order.
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String>;
-    /// Whether the index or `HEAD` has this path (from the top). A read that failed is an error.
-    fn tracked(&self, repo: &Path, path: &str) -> Result<bool, String>;
+    /// Whether the index or `HEAD` has one of these paths (from the top) as anything but a folder: a file,
+    /// and the parts of the way to it, of which one may be a submodule or a link. A read that failed is an
+    /// error.
+    fn tracked(&self, repo: &Path, way: &[String]) -> Result<bool, String>;
     /// Whether the repository has a file that reads just like this, under any name, in any commit. A
     /// read that failed is an error.
     fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String>;
@@ -561,30 +563,39 @@ pub(crate) enum Unasked {
 pub(crate) fn held(root: &Path, rel: &str) -> Result<bool, Unasked> {
     // an empty file is in nearly every repository, and there is nothing in it to know
     let text = |file: &Path| std::fs::read(file).ok().filter(|b| !b.is_empty());
-    around(root, rel, |h, top, path, file| Ok(h.tracked(top, path)? || text(file).map_or(Ok(false), |b| h.has_text(top, &b))?))
+    around(root, rel, |h, top, way, file| Ok(h.tracked(top, way)? || text(file).map_or(Ok(false), |b| h.has_text(top, &b))?))
 }
 
 /// Whether git tracks the file `rel` of the folder `root`, so what is written there next is git's to commit.
 pub(crate) fn is_tracked(root: &Path, rel: &str) -> Result<bool, Unasked> {
-    around(root, rel, |h, top, path, _| h.tracked(top, path))
+    around(root, rel, |h, top, way, _| h.tracked(top, way))
 }
 
-/// `ask` (the repository's top, the file from there, the file) of every repository around the folder
-/// `dir`, until one says yes: about its file `rel` under the name the disk has for it (links followed, in
-/// its own capitals), and about each link between the two, which a clone may have brought. A repository
+/// `ask` (the repository's top, the file from there with each part of the way to it, the file) of every
+/// repository around the folder `dir`, until one says yes: about its file `rel` under the name the disk has
+/// for it (links followed, in its own capitals), and about each link between the two, which a clone may
+/// have brought. The way is what lies between `dir` and the file: a submodule there is one entry of the
+/// repository around it, which knows none of its files. So a repository on the way, whoever tracks it,
+/// is a yes without a question: its files came with it, or are its to commit. A repository asked
 /// is `dir`, or a folder above it, with a `.git`: never one the files themselves are laid out as, and
 /// `dir` is where it really is, so a link that leads to it from some other repository says nothing.
-fn around(dir: &Path, rel: &str, ask: impl Fn(&dyn History, &Path, &str, &Path) -> Result<bool, String>) -> Result<bool, Unasked> {
+fn around(dir: &Path, rel: &str, ask: impl Fn(&dyn History, &Path, &[String], &Path) -> Result<bool, String>) -> Result<bool, Unasked> {
     let dir = crate::edit::canon(dir);
     let at = dir.join(rel);
+    if at.ancestors().skip(1).take_while(|p| *p != dir).any(|p| std::fs::symlink_metadata(p.join(".git")).is_ok()) {
+        return Ok(true);
+    }
     let links = at.ancestors().take_while(|p| *p != dir).filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
     let names: Vec<PathBuf> = std::iter::once(canon_or(&at)).chain(links.filter_map(|p| Some(canon_or(p.parent()?).join(p.file_name()?)))).collect();
     for top in dir.ancestors().filter(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()) {
         for file in &names {
-            let Ok(path) = file.strip_prefix(top).map(|p| p.to_string_lossy().replace('\\', "/")) else { continue };
+            let way: Vec<String> = file.ancestors().take_while(|p| !dir.starts_with(p)).filter_map(|p| p.strip_prefix(top).ok()).map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+            if way.is_empty() {
+                continue;
+            }
             match root(top) {
                 Ok(Some(r)) if r == top => {
-                    if ask(current(), top, &path, file).map_err(Unasked::Failed)? {
+                    if ask(current(), top, &way, file).map_err(Unasked::Failed)? {
                         return Ok(true);
                     }
                 }
