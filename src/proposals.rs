@@ -511,6 +511,32 @@ pub fn list(root: &Path) -> Vec<Proposal> {
     out
 }
 
+/// `list` of a space's folder, for a caller to whom a record that can't be read is not one that isn't there
+/// (Sync): the file and why, for the first that can't. One that doesn't parse is left out, as in `list`.
+pub(crate) fn list_whole(root: &Path) -> Result<Vec<Proposal>, (String, String)> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let dir = proposals_dir(root);
+    let said = |p: &Path, e: std::io::Error| (p.display().to_string(), e.to_string());
+    let mut out: Vec<Proposal> = Vec::new();
+    let rows = match std::fs::read_dir(&dir) {
+        Err(e) if gone(&e) => return Ok(out),
+        rows => rows.map_err(|e| said(&dir, e))?,
+    };
+    for row in rows {
+        let path = row.map_err(|e| said(&dir, e))?.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(b) => out.extend(serde_json::from_slice::<Proposal>(&b).ok().map(Proposal::normalize)),
+            Err(e) if gone(&e) => {}
+            Err(e) => return Err(said(&path, e)),
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    Ok(out)
+}
+
 pub fn get(root: &Path, id: &str) -> Option<Proposal> {
     if id.contains('/') || id.contains("..") {
         return None;

@@ -299,6 +299,19 @@ fn ask_ok(repo: &Path, args: &[&str]) -> Option<bool> {
     }
 }
 
+/// The answer of a question whose exit code is 0 for yes and 1 for no. Any other code is a question git
+/// could not answer, never a no.
+fn yes_or_no(out: &std::process::Output, what: &str) -> Result<bool, String> {
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if err.is_empty() { format!("git {} failed", what) } else { err })
+        }
+    }
+}
+
 /// A git step of the branch machinery (`crate::branch`): plumbing that never touches the
 /// folder's files or its index (a temporary index, `hash-object`, `commit-tree`, `update-ref`),
 /// with the same time limit and back-off as a read-only question, `input` on stdin and `env` set.
@@ -337,7 +350,10 @@ pub(crate) fn plumb_bytes(repo: &Path, args: &[&str], input: Option<Vec<u8>>) ->
     cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
     match run_limited_in(cmd, git_wait(), input) {
         Ok(o) if o.status.success() => Ok(o.stdout),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            Err(if err.is_empty() { format!("git {} failed", subcommand(args)) } else { err })
+        }
         Err(Unanswered::TimedOut) => {
             mark_silent(repo);
             Err(GIT_SILENT.into())
@@ -1152,12 +1168,9 @@ impl History for Shell {
     }
 
     fn tip(&self, repo: &Path, refname: &str) -> Result<Option<String>, String> {
-        match plumb(repo, &["rev-parse", "-q", "--verify", &format!("{}^{{commit}}", refname)], None, &[]) {
-            Ok(t) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
-            Ok(_) => Ok(None),
-            Err(e) if is_silent(&e) => Err(e),
-            Err(_) => Ok(None),
-        }
+        let out = ask_output(repo, &["rev-parse", "-q", "--verify", &format!("{}^{{commit}}", refname)])?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if yes_or_no(&out, "rev-parse")? { Ok(Some(id).filter(|t| !t.is_empty())) } else { Ok(None) }
     }
 
     fn short(&self, repo: &Path, id: &str, how: How) -> Result<String, String> {
@@ -1298,7 +1311,11 @@ impl History for Shell {
             let f: Vec<&str> = head.split_whitespace().collect();
             if f.len() == 3 && f[1] == "blob" {
                 let n: usize = f[2].parse().map_err(|_| "git cat-file: a size that is not a number")?;
-                let end = (at + n).min(raw.len());
+                let end = at + n;
+                // each text ends in a line end of git's own: without it the answer was cut short
+                if end >= raw.len() {
+                    return Err("git cat-file stopped early".into());
+                }
                 out.push(Some(raw[at..end].to_vec()));
                 at = end + 1;
             } else {
@@ -1439,7 +1456,7 @@ impl History for Shell {
     }
 
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
-        ask_ok(repo, &["merge-base", "--is-ancestor", a, b]).ok_or_else(|| GIT_SILENT.to_string())
+        yes_or_no(&ask_output(repo, &["merge-base", "--is-ancestor", a, b])?, "merge-base")
     }
 
     fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str, _token: Option<&str>) -> Result<(), String> {

@@ -172,14 +172,13 @@ fn has_manifest(d: &Path) -> bool {
 
 /// The spaces in `repo`: the repository itself when it is one space, else each folder in it with a
 /// manifest (a folder of spaces), and always `root`.
-fn spaces_in(repo: &Path, root: &Path) -> Vec<PathBuf> {
+fn spaces_in(repo: &Path, root: &Path) -> Result<Vec<PathBuf>, String> {
     let root = edit::canon(root);
     if has_manifest(repo) && root == repo {
-        return vec![root];
+        return Ok(vec![root]);
     }
-    let mut out: Vec<PathBuf> = std::fs::read_dir(repo)
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir() && !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true) && has_manifest(p)).map(|p| edit::canon(&p)).collect())
-        .unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::fs::read_dir(repo).and_then(|rd| rd.map(|e| e.map(|e| e.path())).collect()).map_err(|e| unread(&repo.display().to_string(), &e.to_string()))?;
+    let mut out: Vec<PathBuf> = dirs.into_iter().filter(|p| p.is_dir() && !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true) && has_manifest(p)).map(|p| edit::canon(&p)).collect();
     if has_manifest(repo) {
         out.push(repo.to_path_buf());
     }
@@ -188,7 +187,45 @@ fn spaces_in(repo: &Path, root: &Path) -> Vec<PathBuf> {
     }
     // the deepest first, so a path is matched to the space nearest to it
     out.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-    out
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reads: one that fails stops the sync in words. It is never "no such file", "not changed" or "not
+// the same", which would ask about a thing both copies have, or write it twice.
+// ---------------------------------------------------------------------------------------------
+
+/// Why a sync stopped at a read.
+fn unread(what: &str, why: &str) -> String {
+    if edit::is_silent(why) {
+        return edit::git_silent_save();
+    }
+    format!("{} could not be read ({}), so sync stopped: try again in a moment", what, why.trim().trim_end_matches('.'))
+}
+
+/// Words that name a failed read or write of this computer's, not something wrong with a change.
+fn is_unread(why: &str) -> bool {
+    why.contains("(os error ")
+}
+
+/// A file as the commit `rev` holds it, from the repository's top. `there`: the commit is known to have it,
+/// so an empty answer is a failed read too.
+fn file_at(repo: &Path, rev: &str, path: &str, there: bool) -> Result<Option<Vec<u8>>, String> {
+    let held = history::current().blobs(repo, rev, &[path.to_string()]).map_err(|e| unread(path, &e))?.pop().flatten();
+    if there && held.is_none() {
+        return Err(unread(path, "git gave nothing for it"));
+    }
+    Ok(held)
+}
+
+/// A file in the folder; `None` when there is none (nothing, or a folder, is there).
+fn file_here(full: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read(full) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) || full.is_dir() => Ok(None),
+        Err(e) => Err(unread(&full.display().to_string(), &e.to_string())),
+    }
 }
 
 /// Which space a path (from the repository's top) is in, and its path inside it.
@@ -424,32 +461,37 @@ fn items(before: &Ontology, after: &Ontology) -> Items {
 }
 
 /// The space as the commit `rev` has it, compiled: the folder (as `head` has it, since sync runs
-/// only on a folder whose files are all in history) with each file that differs laid over it.
-fn space_at(repo: &Path, space: &Path, head: &str, rev: &str) -> Option<Ontology> {
+/// only on a folder whose files are all in history) with each file that differs laid over it. `None` when
+/// a file in it is not text, so it doesn't load.
+fn space_at(repo: &Path, space: &Path, head: &str, rev: &str) -> Result<Option<Ontology>, String> {
     let h = history::current();
     let scope = space.to_string_lossy().to_string();
-    let listed = h.changed(repo, head, rev, &scope, false, How::Plumb).ok()?;
+    let listed = h.changed(repo, head, rev, &scope, false, How::Plumb).map_err(|e| unread("this space's history", &e))?;
     let mut ov = Overrides::new();
     for (st, path) in listed {
         let Ok(rel) = repo.join(&path).strip_prefix(space).map(|r| r.to_string_lossy().replace('\\', "/")) else { continue };
         if !is_yaml(&rel) {
             continue;
         }
-        let text = if st == 'D' { None } else { h.blob(repo, rev, &path, How::Plumb).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned()) };
+        let text = if st == 'D' { None } else { file_at(repo, rev, &path, true)?.map(|b| String::from_utf8_lossy(&b).into_owned()) };
         ov.insert(rel, text);
     }
-    edit::compile_many(space, &ov).ok()
+    match edit::compile_many(space, &ov) {
+        Ok(ont) => Ok(Some(ont)),
+        Err(e) if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidData)) => Ok(None),
+        Err(e) => Err(unread(&space.display().to_string(), &format!("{:#}", e))),
+    }
 }
 
 /// What a commit range (`from` → `to`) changed in each space it touched, by item, keyed by name as
 /// a person reads it (`shop: field Order.id` when the repository holds several spaces). A space that
 /// doesn't compile at one end is named by its changed files instead.
-fn range_items(repo: &Path, spaces: &[PathBuf], head: &str, from: &str, to: &str, files: &[(char, String)]) -> Items {
+fn range_items(repo: &Path, spaces: &[PathBuf], head: &str, from: &str, to: &str, files: &[(char, String)]) -> Result<Items, String> {
     let mut out = Items::default();
     let touched: BTreeSet<usize> = files.iter().filter_map(|(_, p)| space_of(repo, spaces, p).filter(|(_, rel)| is_yaml(rel)).map(|(i, _)| i)).collect();
     for i in touched {
         let space = &spaces[i];
-        match (space_at(repo, space, head, from), space_at(repo, space, head, to)) {
+        match (space_at(repo, space, head, from)?, space_at(repo, space, head, to)?) {
             (Some(b), Some(a)) => {
                 let its = items(&b, &a);
                 for (k, v) in its.says {
@@ -469,7 +511,7 @@ fn range_items(repo: &Path, spaces: &[PathBuf], head: &str, from: &str, to: &str
             }
         }
     }
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -539,18 +581,42 @@ struct Diverged {
     same: BTreeSet<String>,
 }
 
+/// Where the two copies' main lines parted: each side's changes are what came after. `ours` and `theirs`
+/// are each side's own commits, oldest first. Git's merge base is not always it: that can be a commit of a
+/// branch both copies merged, when one proposal waited on both (a folder copied while it waited, or the
+/// same proposal made on both in one second) and was accepted on each. Measured from there the shared copy
+/// would not have changed what that proposal changes, so this copy's Accept of it would not be seen as
+/// already there.
+fn parted(repo: &Path, head: &str, theirs_tip: &str, ours: &[Entry], theirs: &[Entry]) -> Result<String, String> {
+    let h = history::current();
+    // the newest commit of each main line that the other copy has too; the later of the two, when one
+    // copy took in the other's main line with a merge
+    let before = |l: &[Entry]| l.first().and_then(|e| e.parents.first()).cloned();
+    if let (Some(a), Some(b)) = (before(ours), before(theirs)) {
+        if a == b || h.is_ancestor(repo, &b, &a)? {
+            return Ok(a);
+        }
+        if h.is_ancestor(repo, &a, &b)? {
+            return Ok(b);
+        }
+    }
+    // each took in the other's, or a line goes back to its first commit
+    h.merge_base(repo, head, theirs_tip).map_err(|e| if edit::is_silent(&e) { e } else { "This space and the shared copy share no change at all, so sync cannot line them up. Was the shared copy started from another space?".to_string() })
+}
+
 fn classify(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result<Diverged, String> {
     let h = history::current();
-    let base = h.merge_base(repo, head, theirs).map_err(|_| "This space and the shared copy share no change at all, so sync cannot line them up. Was the shared copy started from another space?".to_string())?;
     let range = |a: &str, b: &str| -> Result<Vec<Entry>, String> {
         let r = format!("{}..{}", a, b);
         let mut l = h.log(repo, &LogAsk { rev: &r, first_parent: true, ..Default::default() }, How::Plumb)?;
         l.reverse();
         Ok(l)
     };
-    let records: Vec<Vec<Proposal>> = spaces.iter().map(|s| proposals::list(s)).collect();
+    let (our_commits, their_commits) = (range(theirs, head)?, range(head, theirs)?);
+    let base = parted(repo, head, theirs, &our_commits, &their_commits)?;
+    let records: Vec<Vec<Proposal>> = spaces.iter().map(|s| proposals::list_whole(s).map_err(|(f, e)| unread(&f, &e))).collect::<Result<_, _>>()?;
     let mut ours = Vec::new();
-    for entry in range(theirs, head)? {
+    for entry in our_commits {
         let parent = entry.parents.first().cloned().unwrap_or_else(|| base.clone());
         let files = h.changed(repo, &parent, &entry.id, ".", false, How::Plumb)?;
         if files.is_empty() {
@@ -561,23 +627,22 @@ fn classify(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result
             [Some(i)] => record_for(&entry, &records[*i]).and_then(|p| replay_of(&p).map(|r| (*i, p, r))),
             _ => None,
         };
-        let items = range_items(repo, spaces, head, &parent, &entry.id, &files);
+        let items = range_items(repo, spaces, head, &parent, &entry.id, &files)?;
         ours.push(Ours { entry, parent, files, replay, items });
     }
-    let their_commits = range(head, theirs)?;
     let all_theirs = h.changed(repo, &base, theirs, ".", false, How::Plumb)?;
-    let their_items = range_items(repo, spaces, head, &base, theirs, &all_theirs);
+    let their_items = range_items(repo, spaces, head, &base, theirs, &all_theirs)?;
     // who changed each item on the other copy: the newest of its commits that did (asked of the
     // last 30 only; older ones are said as the newest)
     let mut their_by: BTreeMap<String, Side> = BTreeMap::new();
     for e in their_commits.iter().rev().take(30) {
         let parent = e.parents.first().cloned().unwrap_or_else(|| base.clone());
-        let files = h.changed(repo, &parent, &e.id, ".", false, How::Plumb).unwrap_or_default();
-        for k in range_items(repo, spaces, head, &parent, &e.id, &files).says.into_keys() {
+        let files = h.changed(repo, &parent, &e.id, ".", false, How::Plumb)?;
+        for k in range_items(repo, spaces, head, &parent, &e.id, &files)?.says.into_keys() {
             their_by.entry(k).or_insert_with(|| Side { change: e.subject.clone(), by: commit_by(e), at: short_at(&e.at), says: String::new() });
         }
     }
-    let our_net = range_items(repo, spaces, head, &base, head, &h.changed(repo, &base, head, ".", false, How::Plumb)?);
+    let our_net = range_items(repo, spaces, head, &base, head, &h.changed(repo, &base, head, ".", false, How::Plumb)?)?;
     let same = our_net.says.iter().filter(|(k, says)| their_items.says.get(*k) == Some(says) && their_items.whole.get(*k) == our_net.whole.get(*k)).map(|(k, _)| k.clone()).collect();
     Ok(Diverged { head: head.to_string(), theirs: theirs.to_string(), ours, their_commits, their_items, their_by, same })
 }
@@ -865,10 +930,11 @@ fn left_by_sync(repo: &Path, revs: &[&str]) -> Result<Option<BTreeSet<String>>, 
     }
     let held: Vec<Vec<Option<Vec<u8>>>> = revs.iter().map(|r| history::current().blobs(repo, r, &dirty)).collect::<Result<_, _>>()?;
     let saving: BTreeMap<String, String> = std::fs::read_to_string(saving_file(repo)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let here: Vec<Option<Vec<u8>>> = dirty.iter().map(|p| file_here(&repo.join(p))).collect::<Result<_, _>>()?;
     let ours = |(i, p): (usize, &String)| {
-        let here = std::fs::read(repo.join(p)).ok();
+        let here = &here[i];
         let name = p.rsplit('/').next().unwrap_or("");
-        held.iter().any(|h| h[i] == here) || saving.get(p).is_some_and(|s| *s == mark(here.as_deref())) || (name.starts_with(".lorefile-") && name.ends_with(".tmp"))
+        held.iter().any(|h| h[i] == *here) || saving.get(p).is_some_and(|s| *s == mark(here.as_deref())) || (name.starts_with(".lorefile-") && name.ends_with(".tmp"))
     };
     Ok(dirty.iter().enumerate().all(ours).then(|| dirty.iter().cloned().collect()))
 }
@@ -1264,7 +1330,7 @@ impl Again<'_> {
             return Ok(out);
         }
         let why = refusal(&out);
-        Err(if out.written || edit::is_silent(&why) || why == edit::git_silent_save() { self.failed(&why) } else { self.refused(&why) })
+        Err(if out.written || edit::is_silent(&why) || why == edit::git_silent_save() || is_unread(&why) { self.failed(&why) } else { self.refused(&why) })
     }
 
     /// `trust.yaml` with the grades this change wrote, for the space with `files` laid over it; nothing
@@ -1272,12 +1338,10 @@ impl Again<'_> {
     fn grades_with(&mut self, space: usize, files: &[(String, Option<String>)], part: bool) -> Result<Option<String>, Stop> {
         use crate::trust::{fingerprint, things, Kind};
         let path = self.top_path(space, crate::trust::FILE);
-        if !self.o.files.iter().any(|(_, p)| *p == path) {
-            return Ok(None);
-        }
-        let h = history::current();
-        let at = |rev: &str| h.blob(self.repo, rev, &path, How::Plumb).map(|b| b.map(|b| String::from_utf8_lossy(&b).into_owned()));
-        let (base, mine) = (at(&self.o.parent)?, at(&self.o.entry.id)?);
+        let Some((st, _)) = self.o.files.iter().find(|(_, p)| *p == path) else { return Ok(None) };
+        let text = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8_lossy(&b).into_owned());
+        let base = if *st == 'A' { None } else { text(file_at(self.repo, &self.o.parent, &path, true)?) };
+        let mine = if *st == 'D' { None } else { text(file_at(self.repo, &self.o.entry.id, &path, true)?) };
         let dir = &self.spaces[space];
         let load = |ov: Overrides| edit::compile_many(dir, &ov).map_err(|e| self.failed(&format!("{:#}", e)));
         let (before, after) = (load(Overrides::new())?, load(files.iter().cloned().collect())?);
@@ -1286,7 +1350,7 @@ impl Again<'_> {
         let key = |k: Kind, n: &str| (Kind::ALL.iter().position(|x| *x == k).unwrap_or(0), n.to_string());
         let fits = |k: Kind, n: &str, r: &crate::schema::TrustRecord| is.get(&key(k, n)) == Some(&r.of);
         let brings = |k: Kind, n: &str, r: Option<&crate::schema::TrustRecord>| !part || was.get(&key(k, n)) != is.get(&key(k, n)) || r.is_some_and(|r| fits(k, n, r));
-        let now = std::fs::read_to_string(dir.join(crate::trust::FILE)).ok();
+        let now = text(file_here(&dir.join(crate::trust::FILE))?);
         let (text, kept) = crate::trust::bring_grades(now.as_deref(), base.as_deref(), mine.as_deref(), &fits, &brings)?;
         for (k, n) in kept {
             let words = named(self.repo, self.spaces, space, &k.name_words(&n));
@@ -1319,7 +1383,7 @@ impl Again<'_> {
             // the other copy's decision of that name, as the folder has it now
             let now = edit::compile_many(dir, &files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect()).map_err(|e| format!("{:#}", e))?;
             let theirs = definitions(&now).1.into_iter().find(|(n, _)| named(self.repo, self.spaces, space, n) == *k).map(|(_, f)| f).ok_or_else(|| format!("the other copy's decision for {} is gone", k))?;
-            let text = history::current().blob(self.repo, &self.o.entry.id, &self.top_path(space, &mine.file), How::Plumb)?.map(|b| String::from_utf8_lossy(&b).into_owned()).ok_or_else(|| format!("{} is not in this copy's change", mine.file))?;
+            let text = file_at(self.repo, &self.o.entry.id, &self.top_path(space, &mine.file), false)?.map(|b| String::from_utf8_lossy(&b).into_owned()).ok_or_else(|| format!("{} is not in this copy's change", mine.file))?;
             keep_both(dir, files, &theirs, &text, mine).map_err(|e| format!("Keep both could not be written for {}: {}", k, e))?;
         }
         Ok(())
@@ -1337,6 +1401,7 @@ impl Again<'_> {
         let planned: Result<Vec<(String, String)>, String> = if left.is_empty() && !there { crate::review::replay(&ont, r).map(|plan| plan.files) } else { self.ops_left(i, &ont, r, &left, &has) };
         let mut files = match planned {
             Ok(f) => f,
+            Err(e) if is_unread(&e) => return Err(self.failed(&e)),
             // both copies added the same thing, and it is the same or a person kept this copy's: the op
             // can't add it twice, so this copy's text of it is laid on instead
             Err(_) if left.is_empty() && (ours_kept || there) => {
@@ -1427,16 +1492,16 @@ impl Again<'_> {
             }
             // a file here that history doesn't hold (rows committed once, then taken out and kept) is the
             // person's own: whatever this change did with it, it is neither written over nor removed
-            if std::fs::symlink_metadata(repo.join(path)).is_ok() && h.blob(repo, "HEAD", path, How::Plumb)?.is_none() {
+            if std::fs::symlink_metadata(repo.join(path)).is_ok() && file_at(repo, "HEAD", path, false)?.is_none() {
                 continue;
             }
             // the grades come last, on the definitions as they are with the rest
             if space_of(repo, spaces, path).is_some_and(|(_, rel)| rel == crate::trust::FILE) {
                 continue;
             }
-            let old = if *st == 'A' { None } else { h.blob(repo, &o.parent, path, How::Plumb)? };
-            let new = if *st == 'D' { None } else { h.blob(repo, &o.entry.id, path, How::Plumb)? };
-            let now = std::fs::read(repo.join(path)).ok();
+            let old = if *st == 'A' { None } else { file_at(repo, &o.parent, path, true)? };
+            let new = if *st == 'D' { None } else { file_at(repo, &o.entry.id, path, true)? };
+            let now = file_here(&repo.join(path))?;
             if same(&now, &new) {
                 continue;
             }
@@ -1670,7 +1735,7 @@ pub fn run(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
         return sync(root, spaces_root, ask);
     }
     let Ok(repo) = edit::own_repo(root, spaces_root) else { return sync(root, spaces_root, ask) };
-    let spaces = spaces_in(&repo, root);
+    let spaces = spaces_in(&repo, root)?;
     let scrubs = || -> Vec<crate::private::Scrub> { spaces.iter().filter_map(|s| edit::compile_many(s, &Overrides::new()).ok()).map(|o| crate::private::Scrub::new(&o, &crate::private::PrivateSet::of(&o))).filter(|s| !s.is_empty()).collect() };
     // private before the sync, or after it: the other copy may have hidden something
     let before = scrubs();
@@ -1720,7 +1785,7 @@ fn sync(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
     if branch == "HEAD" {
         return Err("the folder is on no branch, so there is nothing to sync".into());
     }
-    let spaces = spaces_in(&repo, root);
+    let spaces = spaces_in(&repo, root)?;
     // one sync at a time for the repository, whichever space or process asks: only then are the marks of
     // an unfinished one a stopped one's, to put back, and not those of one that is still running
     let _sync;
@@ -1753,15 +1818,15 @@ fn sync(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
             if !h.is_ancestor(&repo, shared, &theirs).unwrap_or(false) {
                 return Err(format!("git fetched {} from {} but this folder still shows an older one: check this folder's git settings for origin, then sync again", branch, label));
             }
-            let subjects = |r: &str| -> Vec<String> { h.log(&repo, &LogAsk { rev: r, first_parent: true, ..Default::default() }, How::Plumb).map(|l| l.into_iter().rev().map(|e| e.subject).collect()).unwrap_or_default() };
+            let subjects = |r: &str| -> Result<Vec<String>, String> { Ok(h.log(&repo, &LogAsk { rev: r, first_parent: true, ..Default::default() }, How::Plumb)?.into_iter().rev().map(|e| e.subject).collect()) };
             if theirs == head {
                 Plan::Nothing
             } else if h.is_ancestor(&repo, &head, &theirs)? {
-                Plan::Forward(subjects(&format!("{}..{}", head, theirs)))
+                Plan::Forward(subjects(&format!("{}..{}", head, theirs))?)
             } else if h.is_ancestor(&repo, &theirs, &head)? {
-                Plan::Send(subjects(&format!("{}..{}", theirs, head)).len())
+                Plan::Send(subjects(&format!("{}..{}", theirs, head))?.len())
             } else {
-                Plan::Rebase(Box::new(classify(&repo, &spaces, &head, &theirs)?))
+                Plan::Rebase(Box::new(classify(&repo, &spaces, &head, &theirs).map_err(|e| if edit::is_silent(&e) { edit::git_silent_save() } else { e })?))
             }
         }
     };
@@ -1882,7 +1947,9 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
         Ok(records) => records,
         Err(Stop::Refused(why)) if why == OFF => return Err(why),
         Err(why) => {
-            let back = match restore(repo, spaces, &d.head, &tip, &touched) {
+            // a read that failed right after a commit of sync's own leaves `tip` behind it: then as the next
+            // sync would put it back, which looks at each commit
+            let back = match restore(repo, spaces, &d.head, &tip, &touched).or_else(|e| put_back_stopped(repo, spaces).map_err(|_| e)) {
                 Ok(()) => "Nothing changed here: the space is as it was before the sync.".to_string(),
                 Err(e) => format!("Putting the space back did not finish ({}): its state before the sync is kept at {}.", e, backup),
             };
