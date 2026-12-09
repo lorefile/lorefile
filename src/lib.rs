@@ -46,7 +46,9 @@
 //!
 //! # What the library never does
 //!
-//! It never runs an action, and reads no credential but the sign-in of a server it starts. It
+//! It never runs an action, and reads no credential but the sign-in of a server it starts and, with
+//! the `git-builtin` feature, a token an app passes to one `Space::push`, `Space::pull` or
+//! `Space::sync`, used for that call and kept nowhere. It
 //! writes a space's YAML files in these ways only, each through the page's save gate (compiled
 //! again on today's files, refused if the space would have an error, written, committed when the
 //! space has its own history, recorded): [`Space::accept`] accepts a proposal for a named person,
@@ -63,7 +65,8 @@
 //! own branch in a folder with its own history), [`Space::export_markdown`] writes Markdown notes
 //! outside the space and never a YAML file, and an [`McpSession`] only queues; with the
 //! `git-builtin` feature, `Space::pull` writes what the shared copy brings in, as the page's Pull
-//! does. It reads rows inside the space's folder only. With `git-builtin` it starts no process for
+//! does, and \[experimental\] `Space::sync` does the same and, when both copies changed, makes this
+//! copy's changes again on top, each through the save gate (STABILITY.md, rule 11). It reads rows inside the space's folder only. With `git-builtin` it starts no process for
 //! history: a save's commit, a proposal's or an import's branch and the W161 reads below run in
 //! libgit2, compiled in, and run no git hook; `Space::push` and `Space::pull` use the git program
 //! only when given no token and one is on the computer. Without it, an import's branch runs the

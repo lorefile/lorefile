@@ -229,7 +229,7 @@ Three levels:
    is decided by `xcode-select -p` or a git other than `/usr/bin/git` first
    on `PATH`, never by running `/usr/bin/git`, which opens a dialog on a Mac
    without the developer tools. Otherwise they use libgit2's git protocol
-   over Lorefile's own https transport (since 0.4.8's lane L: ureq, through
+   over Lorefile's own https transport (0.4.8: ureq, through
    the system's TLS on macOS and Windows and the OpenSSL compiled in on
    Linux, with the system's certificates and no proxy), or libgit2's folder
    transport (on Linux, OpenSSL's `SSL_CERT_FILE` and `SSL_CERT_DIR`
@@ -429,7 +429,9 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              and `stable` hold; the global flag `--examples` (0.4.4);
              `token add --space` (0.4.5);
              `serve --events-log`, `--events-private`, `--events-webhook`,
-             `--events-webhook-file` and `--events-secret-file` (0.4.5)
+             `--events-webhook-file` and `--events-secret-file` (0.4.5);
+             `sync` and its flags, and `push` and `pull` with
+             `--token-stdin` (0.4.8)
 Events       the events for a host (0.4.5): their `kind` words
              (`proposal_created`, `proposal_accepted`,
              `proposal_approved`, `proposal_dismissed`,

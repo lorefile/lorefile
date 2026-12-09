@@ -309,7 +309,7 @@ enum Cmd {
         #[arg(long = "param")]
         params: Vec<String>,
     },
-    /// Send this space's history to the address Share names (`origin`), as the page's Push does:
+    /// [experimental] Send this space's history to the address Share names (`origin`), as the page's Push does:
     /// with your own git sign-in, or for an https address a token from `--token-stdin`.
     Push {
         /// Read a token for an https address from the first line of stdin (a personal access
@@ -319,7 +319,7 @@ enum Cmd {
         #[arg(long)]
         token_stdin: bool,
     },
-    /// Bring in what the shared copy has and this one doesn't (fast-forward only), as the page's
+    /// [experimental] Bring in what the shared copy has and this one doesn't (fast-forward only), as the page's
     /// Pull does.
     Pull {
         /// Read a token for an https address from the first line of stdin, piped in (a terminal is

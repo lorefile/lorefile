@@ -116,7 +116,7 @@ jobs:
           echo "npm and crates.io: $mode"
 
       # Every archive carries the licences of the crates compiled into it, and
-      # DuckDB's (MIT) for the full build. Collected once here for all targets.
+      # DuckDB's (MIT). Collected once here for all targets.
       - name: collect third-party licences
         shell: bash
         run: |
@@ -159,7 +159,7 @@ jobs:
               "IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN",
               "CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
               "",
-              "The full build also contains libgit2 (the built-in git), compiled from source by",
+              "The binaries also contain libgit2 (the built-in git), compiled from source by",
               "the libgit2-sys crate, under the GNU GPL version 2 with a linking exception that",
               "allows linking it into any program; its COPYING, under libgit2-sys below, also",
               "covers the code libgit2 bundles. https://github.com/libgit2/libgit2",
