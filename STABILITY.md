@@ -150,8 +150,8 @@ Three levels:
    shared copy's committed files, written into the folder as the bytes git
    already holds, with no compile, because that copy's own save gate passed
    them (never through `git checkout`, so no filter or hook of the folder
-   runs; never over a file the history doesn't hold, or one changed and not
-   committed); the branch then moves there only if it still points where sync
+   runs, and a file that needs a filter is refused first; never over a file
+   the history doesn't hold, or one changed and not committed); the branch then moves there only if it still points where sync
    found it. Second, each change of this copy's on top: an accepted
    proposal's ops planned again, and any other change merged three ways,
    each through the save gate as usual, committed with its original author,
@@ -159,8 +159,8 @@ Three levels:
    gate and is written as merged). The git it runs is the history module's (`fetch`,
    `merge-base`, `update-ref` with the expected old value, a commit per
    change, then Push's own push with Push's look at what it would send): it
-   never force-pushes, never sends `.lorefile/`, keeps the state before at
-   `refs/lorefile/sync-backup/`, and on any refusal part way puts the
+   never force-pushes, adds nothing from `.lorefile/` to what it sends,
+   keeps the state before at `refs/lorefile/sync-backup/`, and on any refusal part way puts the
    folder and the branch back (a sync the computer stopped is put back by
    the next one, unless something was saved since). It also moves a
    person's open draft that began on one of the replaced commits: the
@@ -168,7 +168,12 @@ Three levels:
    that clashes stops the sync with nothing changed. Private definitions stay
    out of its answer unless the space was opened with
    `Space::include_private`. Where both copies changed the same item it
-   writes nothing until a person names the side to keep.
+   writes nothing until a person names the side to keep. An Accept made
+   again raises no grade on a definition the shared copy changed meanwhile.
+
+   Neither `Space::pull` nor `Space::sync` writes anything the shared copy
+   has into `.lorefile/` or `.git/`, as a link or as a submodule (0.4.7):
+   each looks at what it would bring and refuses before any file changes.
 
    No other call writes a YAML file: `propose`, `learn_run` and (since
    0.4.4) `import_markdown` write one proposal under `.lorefile/`; on a
