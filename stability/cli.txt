@@ -132,6 +132,11 @@ lorefile serve --tools                       a value
 lorefile summary                             command
 lorefile summary --max-words                 a value
 lorefile summary --task                      a value
+lorefile sync                                command
+lorefile sync --forget                       flag
+lorefile sync --keep                         a value, repeatable
+lorefile sync --status                       flag
+lorefile sync --token-stdin                  flag
 lorefile tables                              command
 lorefile token                               command
 lorefile token add                           command

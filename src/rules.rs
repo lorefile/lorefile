@@ -621,9 +621,19 @@ pub fn set_zone(z: Option<chrono_tz::Tz>) {
     ZONE.with(|c| c.set(z));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The day a test's thread is on, for a test that spans several.
+    pub(crate) static TEST_NOW: std::cell::Cell<Option<chrono::DateTime<chrono::Utc>>> = const { std::cell::Cell::new(None) };
+}
+
 /// Now: the system clock, or `LOREFILE_NOW` (an RFC 3339 time) so a test or a what-if runs on a
 /// fixed day.
 pub fn clock_now() -> chrono::DateTime<chrono::Utc> {
+    #[cfg(test)]
+    if let Some(t) = TEST_NOW.with(|t| t.get()) {
+        return t;
+    }
     std::env::var("LOREFILE_NOW").ok().and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok()).map(|d| d.with_timezone(&chrono::Utc)).unwrap_or_else(chrono::Utc::now)
 }
 
@@ -897,15 +907,20 @@ pub fn parse_ref(s: &str) -> Option<(String, Option<String>, String)> {
 }
 
 /// The folder of the space a reference names, beside `root` on this server: a folder of that
-/// name, or one whose `ontology.yaml` says `name:` so.
+/// name, or one whose `ontology.yaml` says `name:` so. The space itself by either name too, which is
+/// all a space kept in a store can name.
 fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
     let parent = root.parent()?;
     let own_name = |dir: &std::path::Path| -> Option<String> {
-        let text = std::fs::read_to_string(dir.join("ontology.yaml")).ok()?;
+        let text = crate::store::read(dir, "ontology.yaml").ok()?;
         serde_yaml::from_str::<serde_yaml::Value>(&text).ok()?.get("name")?.as_str().map(|s| s.to_string())
     };
     if own_name(root).map(|n| n.eq_ignore_ascii_case(space)).unwrap_or(false) || root.file_name().map(|f| f.to_string_lossy().eq_ignore_ascii_case(space)).unwrap_or(false) {
         return Some(root.to_path_buf());
+    }
+    // a space kept in a store (#72) has no folder, so none beside it
+    if crate::store::is_bound(root) {
+        return None;
     }
     let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(parent).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("ontology.yaml").is_file()).collect();
     dirs.sort();

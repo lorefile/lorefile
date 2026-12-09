@@ -349,23 +349,37 @@ pub fn now() -> String {
 
 /// Record a proposal that was validated but not written.
 /// A batch: several files, one proposal, accepted as one.
-pub fn store_many(root: &Path, files: &[ProposedFile], reason: &str, via: &str, out: &Outcome, summary: &str) -> Result<Proposal, String> {
+/// `fill` adds what else the caller knows of it (`store`).
+pub fn store_many(root: &Path, files: &[ProposedFile], reason: &str, via: &str, out: &Outcome, summary: &str, fill: impl FnOnce(&mut Proposal)) -> Result<Proposal, String> {
     let first = files.first().ok_or_else(|| "nothing to propose".to_string())?;
-    let mut p = store(root, &first.file, &first.content, reason, via, out, summary)?;
-    p.files = files.to_vec();
-    p.kind = if files.len() > 1 { "batch".into() } else { out.kind.clone() };
-    p.name = if files.len() > 1 { format!("{} files", files.len()) } else { out.name.clone() };
-    write(root, &p)?;
-    Ok(p)
+    store(root, &first.file, &first.content, reason, via, out, summary, |p| {
+        p.files = files.to_vec();
+        p.kind = if files.len() > 1 { "batch".into() } else { out.kind.clone() };
+        p.name = if files.len() > 1 { format!("{} files", files.len()) } else { out.name.clone() };
+        fill(p)
+    })
 }
 
-pub fn store(root: &Path, file: &str, content: &str, reason: &str, via: &str, out: &Outcome, summary: &str) -> Result<Proposal, String> {
+/// How many proposals the space keeps (the next id's number): its store's, or its folder's files,
+/// the folder made first.
+fn count(root: &Path) -> Result<usize, String> {
+    if let Some(all) = crate::store::proposal_texts(root) {
+        return Ok(all.len());
+    }
     let dir = proposals_dir(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {}", dir.display(), e))?;
+    Ok(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0))
+}
+
+/// Queue one proposal, kept in one write: `fill` adds what the caller knows of it (its other files,
+/// its ops, its run, what the policy asks) before anything is kept, so what waits is always the whole
+/// of it. Kept in parts, a store that failed between two would leave a piece a person could accept.
+#[allow(clippy::too_many_arguments)] // the change, why and by whom; a struct would only rename them
+pub fn store(root: &Path, file: &str, content: &str, reason: &str, via: &str, out: &Outcome, summary: &str, fill: impl FnOnce(&mut Proposal)) -> Result<Proposal, String> {
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0) + 1;
+    let n = count(root)? + 1;
     let id = format!("p-{}-{}", stamp, n);
-    let before = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+    let before = crate::store::read(root, file).unwrap_or_default();
     let p = Proposal {
         id: id.clone(),
         file: file.to_string(),
@@ -387,6 +401,7 @@ pub fn store(root: &Path, file: &str, content: &str, reason: &str, via: &str, ou
         ..Default::default()
     };
     let mut p = p;
+    fill(&mut p);
     write_new(root, &mut p)?;
     Ok(p)
 }
@@ -394,10 +409,8 @@ pub fn store(root: &Path, file: &str, content: &str, reason: &str, via: &str, ou
 /// Queue an agent's report of a check. Always queued, whatever the edit mode:
 /// an agent saying "I checked" is itself a model's output, so a person promotes it.
 pub fn store_check(root: &Path, claim: &CheckClaim, reason: &str, via: &str) -> Result<Proposal, String> {
-    let dir = proposals_dir(root);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {}", dir.display(), e))?;
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0) + 1;
+    let n = count(root)? + 1;
     let mut p = Proposal {
         id: format!("p-{}-{}", stamp, n),
         file: String::new(),
@@ -425,6 +438,13 @@ pub fn save(root: &Path, p: &Proposal) -> Result<(), String> {
 fn write(root: &Path, p: &Proposal) -> Result<(), String> {
     let path = proposals_dir(root).join(format!("{}.json", p.id));
     let text = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
+    // a space kept in a store (#72): its state keeps the proposal
+    match crate::store::put_proposal(root, &p.id, &text, false) {
+        Some(crate::store::Put::Kept) => return Ok(()),
+        Some(crate::store::Put::Taken) => return Err(format!("the store refused proposal {}", p.id)),
+        Some(crate::store::Put::Failed(e)) => return Err(e),
+        None => {}
+    }
     std::fs::write(&path, text).map_err(|e| format!("writing {}: {}", path.display(), e))
 }
 
@@ -436,6 +456,21 @@ fn write_new(root: &Path, p: &mut Proposal) -> Result<(), String> {
     let base = p.id.clone();
     for n in 1..=200u32 {
         let id = if n == 1 { base.clone() } else { format!("{}-{}", base, n) };
+        // a space kept in a store (#72): kept only under an id it has none of
+        if crate::store::is_bound(root) {
+            let mut q = p.clone();
+            q.id = id.clone();
+            let text = serde_json::to_string_pretty(&q).map_err(|e| e.to_string())?;
+            match crate::store::put_proposal(root, &id, &text, true) {
+                Some(crate::store::Put::Kept) => {
+                    p.id = id;
+                    return Ok(());
+                }
+                Some(crate::store::Put::Taken) => continue,
+                Some(crate::store::Put::Failed(e)) => return Err(e),
+                None => {}
+            }
+        }
         let path = dir.join(format!("{}.json", id));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
@@ -453,7 +488,10 @@ fn write_new(root: &Path, p: &mut Proposal) -> Result<(), String> {
 /// Every proposal, newest first.
 pub fn list(root: &Path) -> Vec<Proposal> {
     let dir = proposals_dir(root);
-    let mut out: Vec<Proposal> = match std::fs::read_dir(&dir) {
+    let mut out: Vec<Proposal> = match crate::store::proposal_texts(root) {
+        // a space kept in a store (#72)
+        Some(all) => all.iter().filter_map(|t| serde_json::from_str::<Proposal>(t).ok()).map(Proposal::normalize).collect(),
+        None => match std::fs::read_dir(&dir) {
         Ok(rd) => rd
             .filter_map(|e| e.ok())
             .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
@@ -462,25 +500,47 @@ pub fn list(root: &Path) -> Vec<Proposal> {
             .map(Proposal::normalize)
             .collect(),
         Err(_) => vec![],
+        },
     };
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
     out
+}
+
+/// `list` of a space's folder, for a caller to whom a record that can't be read is not one that isn't there
+/// (Sync): the file and why, for the first that can't. One that doesn't parse is left out, as in `list`.
+pub(crate) fn list_whole(root: &Path) -> Result<Vec<Proposal>, (String, String)> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let dir = proposals_dir(root);
+    let said = |p: &Path, e: std::io::Error| (p.display().to_string(), e.to_string());
+    let mut out: Vec<Proposal> = Vec::new();
+    let rows = match std::fs::read_dir(&dir) {
+        Err(e) if gone(&e) => return Ok(out),
+        rows => rows.map_err(|e| said(&dir, e))?,
+    };
+    for row in rows {
+        let path = row.map_err(|e| said(&dir, e))?.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(b) => out.extend(serde_json::from_slice::<Proposal>(&b).ok().map(Proposal::normalize)),
+            Err(e) if gone(&e) => {}
+            Err(e) => return Err(said(&path, e)),
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    Ok(out)
 }
 
 pub fn get(root: &Path, id: &str) -> Option<Proposal> {
     if id.contains('/') || id.contains("..") {
         return None;
     }
-    let path = proposals_dir(root).join(format!("{}.json", id));
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Proposal>(&t).ok()).map(Proposal::normalize)
-}
-
-/// Record what a `learn_file` proposal is about, so `match_file` recognises the file while it waits.
-pub fn set_learned(root: &Path, id: &str, learned: &Learned) -> Result<Proposal, String> {
-    let mut p = get(root, id).ok_or_else(|| format!("no proposal {}", id))?;
-    p.learned = Some(learned.clone());
-    write(root, &p)?;
-    Ok(p)
+    let text = match crate::store::proposal_text(root, id) {
+        Some(t) => t,
+        None => std::fs::read_to_string(proposals_dir(root).join(format!("{}.json", id))).ok(),
+    };
+    text.and_then(|t| serde_json::from_str::<Proposal>(&t).ok()).map(Proposal::normalize)
 }
 
 /// One more person's Accept of a proposal the policy wants several people for, unless they are
@@ -704,11 +764,15 @@ pub fn reopen_branch(root: &Path, spaces_root: &Path, p: &Proposal) -> Result<()
 
 /// Append one line to the activity log. Never fails loudly: the log is a convenience.
 pub fn log(root: &Path, who: &str, text: &str, file: &str) {
+    let line = json!({ "at": now(), "who": who, "text": text, "file": file });
+    // a space kept in a store (#72): its state keeps the line
+    if crate::store::append_activity(root, &line.to_string()) {
+        return;
+    }
     let dir = lorefile_dir(root);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let line = json!({ "at": now(), "who": who, "text": text, "file": file });
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("activity.jsonl")) {
         let _ = writeln!(f, "{}", line);
     }
@@ -717,7 +781,11 @@ pub fn log(root: &Path, who: &str, text: &str, file: &str) {
 /// The most recent activity entries, newest first.
 pub fn activity(root: &Path, limit: usize) -> Vec<Json> {
     let path = lorefile_dir(root).join("activity.jsonl");
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = match crate::store::activity_lines(root, limit) {
+        // a space kept in a store (#72)
+        Some(lines) => lines.join("\n"),
+        None => std::fs::read_to_string(path).unwrap_or_default(),
+    };
     let mut rows: Vec<Json> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     rows.reverse();
     rows.truncate(limit);

@@ -647,34 +647,7 @@ fn write_store(file: &Path, store: &Store) -> std::io::Result<()> {
 }
 
 pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    // a temporary name of this process's and this call's own, so two writers never share one
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-    let tmp = file.with_file_name(format!("{}.{}.{}.tmp", name, std::process::id(), n));
-    let written = (|| {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::rename(&tmp, file)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+    crate::edit::write_beside(file, text.as_bytes(), crate::edit::Perms::OwnerOnly)
 }
 
 // ---------------------------------------------------------------------------
@@ -1812,6 +1785,26 @@ mod tests {
     fn headers(pairs: &[(&'static str, &str)]) -> impl Fn(&'static str) -> Option<String> {
         let owned: Vec<(&'static str, String)> = pairs.iter().map(|(k, v)| (*k, v.to_string())).collect();
         move |name: &'static str| owned.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
+    }
+
+    /// The sign-in's files are replaced by way of a new temporary one: a link at a name Lorefile once
+    /// used for it is not written through, and only this user can read the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_an_old_temporary_name_gets_no_sign_in() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = std::env::temp_dir().join(format!("lorefile-oauth-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (file, outside) = (d.join("oauth.json"), d.join("outside"));
+        std::fs::write(&outside, "mine").unwrap();
+        for n in 0..500 {
+            std::os::unix::fs::symlink(&outside, d.join(format!("oauth.json.{}.{}.tmp", std::process::id(), n))).unwrap();
+        }
+        write_private(&file, "secret").unwrap();
+        assert_eq!((std::fs::read_to_string(&file).unwrap(), std::fs::read_to_string(&outside).unwrap()), ("secret".into(), "mine".into()));
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

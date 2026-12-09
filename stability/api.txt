@@ -4,6 +4,7 @@
 const FORMAT: u32
 const VERSION: &str
 enum Error [non_exhaustive] Debug
+enum Error::Conflict { message: String }
 enum Error::Invalid { diagnostics: Vec<Diagnostic> }
 enum Error::Io { message: String }
 enum Error::NewerFormat { message: String }
@@ -28,6 +29,10 @@ enum Severity Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "
 enum Severity::Block
 enum Severity::Info
 enum Severity::Warn
+enum SyncKeep [non_exhaustive] Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")   [experimental]
+enum SyncKeep::Both   [experimental]
+enum SyncKeep::Ours   [experimental]
+enum SyncKeep::Theirs   [experimental]
 enum TokenLevel [non_exhaustive] Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")   [experimental]
 enum TokenLevel::Direct   [experimental]
 enum TokenLevel::Propose   [experimental]
@@ -43,6 +48,13 @@ enum Verdict::Pass
 enum Verdict::Unknown
 enum Verdict::Warn
 fn Change::ops(ops: impl IntoIterator<Item = serde_json::Value>) -> Change
+fn Commit::accepted_by(&self) -> Option<&str>   [experimental]
+fn Commit::at(&self) -> &str   [experimental]
+fn Commit::author(&self) -> &str   [experimental]
+fn Commit::expect(&self) -> &Rev   [experimental]
+fn Commit::files(&self) -> &[(String, Option<String>)]   [experimental]
+fn Commit::message(&self) -> &str   [experimental]
+fn Commit::summary(&self) -> &str   [experimental]
 fn Decider::app(self, name: &str) -> Decider   [experimental]
 fn Decider::person(name: &str) -> Decider   [experimental]
 fn Decider::reason(self, why: &str) -> Decider   [experimental]
@@ -51,6 +63,9 @@ fn Error::code(&self) -> Option<&str>
 fn Event::at(&self) -> &str   [experimental]
 fn Event::kind(&self) -> &'static str   [experimental]
 fn Event::space(&self) -> Option<&str>   [experimental]
+fn FolderStore::dir(&self) -> &std::path::Path   [experimental]
+fn FolderStore::new(dir: impl AsRef<std::path::Path>) -> Result<FolderStore, Error>   [experimental]
+fn HistoryEntry::new(id: &str, at: &str, author: &str, summary: &str, files: Vec<String>) -> HistoryEntry   [experimental]
 fn HostCaller::new(who: Verified, level: TokenLevel) -> HostCaller cfg(feature = "serve")   [experimental]
 fn HostCaller::private(self, yes: bool) -> HostCaller cfg(feature = "serve")   [experimental]
 fn HostCaller::spaces<'a>(self, ids: impl IntoIterator<Item = &'a str>) -> HostCaller cfg(feature = "serve")   [experimental]
@@ -67,6 +82,7 @@ fn Inputs::metric(self, name: &str, value: impl Into<serde_json::Value>) -> Inpu
 fn Inputs::new() -> Inputs
 fn Inputs::set(self, input: &str, value: impl Into<serde_json::Value>) -> Inputs
 fn Inputs::verified(self, who: &Verified) -> Inputs   [experimental]
+fn LockGuard::new(release: impl FnOnce () + Send + 'static) -> LockGuard   [experimental]
 fn MarkdownOptions::new() -> MarkdownOptions   [experimental]
 fn McpOptions::acts_as(self, name: &str) -> McpOptions   [experimental]
 fn McpOptions::allow_private(self) -> McpOptions   [experimental]
@@ -78,6 +94,11 @@ fn McpOptions::tools(self, set: ToolSet) -> McpOptions   [experimental]
 fn McpSession::handle(&mut self, message: &str) -> Option<String>   [experimental]
 fn McpSession::open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error>   [experimental]
 fn McpSession::run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error>   [experimental]
+fn MemoryStore::files(&self) -> std::collections::BTreeMap<String, String>   [experimental]
+fn MemoryStore::from_folder(dir: impl AsRef<std::path::Path>) -> Result<MemoryStore, Error>   [experimental]
+fn MemoryStore::new() -> MemoryStore   [experimental]
+fn MemoryStore::with_file(self, path: &str, text: &str) -> MemoryStore   [experimental]
+fn MemoryStore::with_rows(self, dir: impl AsRef<std::path::Path>) -> MemoryStore   [experimental]
 fn Note::from_agent(self, name: &str) -> Note
 fn Note::new(reason: &str) -> Note
 fn PullOptions::new() -> PullOptions cfg(feature = "git-builtin")   [experimental]
@@ -88,6 +109,8 @@ fn Report::diagnostics(&self) -> &[Diagnostic]
 fn Report::errors(&self) -> impl Iterator<Item = &Diagnostic>
 fn Report::ok(&self) -> bool
 fn Report::warnings(&self) -> impl Iterator<Item = &Diagnostic>
+fn Rev::as_str(&self) -> &str   [experimental]
+fn Rev::new(token: impl Into<String>) -> Rev   [experimental]
 fn Run::answers(self, by: &str, confirmed: impl IntoIterator<Item = usize>) -> Run   [experimental]
 fn Run::claim(self, op: serde_json::Value) -> Run   [experimental]
 fn Run::from_agent(self, name: &str) -> Run   [experimental]
@@ -116,10 +139,12 @@ fn Server::stop(self) -> Result<(), Error> cfg(feature = "serve")   [experimenta
 fn Server::url(&self) -> String cfg(feature = "serve")   [experimental]
 fn Space::accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error>   [experimental]
 fn Space::check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error>
+fn Space::copy_to(&self, to: Arc<dyn Store>, decider: &Decider) -> Result<Space, Error>   [experimental]
 fn Space::dir(&self) -> &std::path::Path
 fn Space::dismiss(&self, waiting: &Waiting, decider: &Decider) -> Result<(), Error>   [experimental]
 fn Space::events_private(&self, yes: bool) -> Space   [experimental]
 fn Space::export_markdown(&self, dir: impl AsRef<std::path::Path>, options: &MarkdownOptions) -> Result<Exported, Error>   [experimental]
+fn Space::history(&self, limit: usize) -> Result<Vec<HistoryEntry>, Error>   [experimental]
 fn Space::import_markdown(&self, dir: impl AsRef<std::path::Path>, who: &Import) -> Result<Queued, Error>   [experimental]
 fn Space::include_private(&self) -> Space
 fn Space::includes_private(&self) -> bool
@@ -128,6 +153,7 @@ fn Space::learn_run(&self, run: &Run) -> Result<Learned, Error>   [experimental]
 fn Space::load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error>
 fn Space::markdown_notes(&self, options: &MarkdownOptions) -> Result<Vec<MarkdownNote>, Error>   [experimental]
 fn Space::on_event(&self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> Space   [experimental]
+fn Space::open(store: Arc<dyn Store>) -> Result<Space, Error>   [experimental]
 fn Space::plan(&self, change: &Change) -> Result<Plan, Error>
 fn Space::proposals(&self) -> Result<Vec<Waiting>, Error>   [experimental]
 fn Space::propose(&self, change: &Change, note: &Note) -> Result<Queued, Error>
@@ -137,12 +163,30 @@ fn Space::refresh(&self) -> Result<Space, Error>
 fn Space::set_share_address(&self, address: &str) -> Result<String, Error> cfg(feature = "git-builtin")   [experimental]
 fn Space::share_address(&self) -> Option<String> cfg(feature = "git-builtin")   [experimental]
 fn Space::summary(&self, ask: &SummaryAsk) -> Result<String, Error>
+fn Space::sync(&self, options: &SyncOptions) -> Result<Synced, Error> cfg(feature = "git-builtin")   [experimental]
 fn Space::validate(&self) -> Report
 fn Space::where_is(&self, entity: &str) -> Result<WhereIs, Error>
+fn StateStore::activity(&self, limit: usize) -> Result<Vec<String>, Error>   [experimental]
+fn StateStore::append_activity(&self, line: &str) -> Result<(), Error>   [experimental]
+fn StateStore::lock(&self, name: &str) -> Result<LockGuard, Error>   [experimental]
+fn StateStore::proposal(&self, id: &str) -> Result<Option<String>, Error>   [experimental]
+fn StateStore::proposals(&self) -> Result<Vec<String>, Error>   [experimental]
+fn StateStore::put_proposal(&self, id: &str, json: &str, new: bool) -> Result<(), Error>   [experimental]
+fn Store::commit(&self, change: &Commit) -> Result<Rev, Error>   [experimental]
+fn Store::history(&self, path: Option<&str>, limit: usize) -> Result<Vec<HistoryEntry>, Error>   [experimental]
+fn Store::list(&self) -> Result<Vec<String>, Error>   [experimental]
+fn Store::read(&self, path: &str) -> Result<Option<String>, Error>   [experimental]
+fn Store::rows(&self) -> Option<std::path::PathBuf>   [experimental]
+fn Store::state(&self) -> &dyn StateStore   [experimental]
+fn Store::version(&self) -> Result<Rev, Error>   [experimental]
 fn SummaryAsk::area(self, area: &str) -> SummaryAsk
 fn SummaryAsk::max_words(self, words: usize) -> SummaryAsk
 fn SummaryAsk::new() -> SummaryAsk
 fn SummaryAsk::task(self, task: &str) -> SummaryAsk
+fn SyncOptions::keep(self, conflict: &SyncConflict, side: SyncKeep) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
+fn SyncOptions::new() -> SyncOptions cfg(feature = "git-builtin")   [experimental]
+fn SyncOptions::status(self) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
+fn SyncOptions::token(self, token: &str) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
 fn TokenSpec::acts_as(self, name: &str) -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::direct() -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::private(self, yes: bool) -> TokenSpec cfg(feature = "serve")   [experimental]
@@ -160,15 +204,22 @@ fn Verified::name(&self) -> &str   [experimental]
 fn Verified::new(name: &str, verified_by: &str) -> Result<Verified, Error>   [experimental]
 fn Verified::verified_at(&self) -> &str   [experimental]
 fn Verified::verified_by(&self) -> &str   [experimental]
+impl Drop for LockGuard
 impl From<ToolSet> for String
+impl StateStore for FolderStore
+impl StateStore for MemoryStore
+impl Store for FolderStore
+impl Store for MemoryStore
 impl std::error::Error for Error
 impl std::fmt::Debug for HostRequest<'_> cfg(feature = "serve")
+impl std::fmt::Debug for LockGuard
 impl std::fmt::Debug for McpSession
 impl std::fmt::Debug for PullOptions cfg(feature = "git-builtin")
 impl std::fmt::Debug for PushOptions cfg(feature = "git-builtin")
 impl std::fmt::Debug for ServeOptions cfg(feature = "serve")
 impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
+impl std::fmt::Debug for SyncOptions cfg(feature = "git-builtin")
 impl std::fmt::Debug for Tokens cfg(feature = "serve")
 impl std::fmt::Debug for Verified
 impl std::fmt::Display for Error
@@ -225,6 +276,7 @@ struct CheckedInput.record: serde_json::Value
 struct CheckedInput.resolved: bool
 struct CheckedInput.type_name: String; serde(rename = "type")
 struct CheckedInput.value: Option<serde_json::Value>; serde(skip_serializing_if = "Option::is_none")
+struct Commit Clone, Debug   [experimental]
 struct Decider Clone, Debug   [experimental]
 struct Diagnostic [non_exhaustive] Clone, Debug, Serialize
 struct Diagnostic.code: String
@@ -240,6 +292,13 @@ struct Exported.not_in_export: Vec<std::path::PathBuf>   [experimental]
 struct Exported.skipped: Vec<String>   [experimental]
 struct Exported.unchanged: usize   [experimental]
 struct Exported.written: Vec<std::path::PathBuf>   [experimental]
+struct FolderStore Clone, Debug   [experimental]
+struct HistoryEntry [non_exhaustive] Clone, Debug, Eq, PartialEq, Serialize   [experimental]
+struct HistoryEntry.at: String   [experimental]
+struct HistoryEntry.author: String   [experimental]
+struct HistoryEntry.files: Vec<String>   [experimental]
+struct HistoryEntry.id: String   [experimental]
+struct HistoryEntry.summary: String   [experimental]
 struct HostCaller Clone, Debug cfg(feature = "serve")   [experimental]
 struct HostRequest cfg(feature = "serve")   [experimental]
 struct Import Clone, Debug   [experimental]
@@ -264,12 +323,14 @@ struct LearnedClaim.needs_yes: bool   [experimental]
 struct LearnedClaim.note: Option<String>   [experimental]
 struct LearnedClaim.saves: String   [experimental]
 struct LearnedClaim.steps: Vec<u64>   [experimental]
+struct LockGuard   [experimental]
 struct MarkdownNote [non_exhaustive] Clone, Debug, Eq, PartialEq, Serialize   [experimental]
 struct MarkdownNote.path: std::path::PathBuf   [experimental]
 struct MarkdownNote.text: String   [experimental]
 struct MarkdownOptions [non_exhaustive] Clone, Debug, Default   [experimental]
 struct McpOptions Clone, Debug, Default   [experimental]
 struct McpSession   [experimental]
+struct MemoryStore Debug, Default   [experimental]
 struct Note Clone, Debug
 struct Plan [non_exhaustive] Clone, Debug, Serialize
 struct Plan.diagnostics: Vec<Diagnostic>
@@ -296,6 +357,7 @@ struct RefusedClaim.n: usize   [experimental]
 struct RefusedClaim.why: String   [experimental]
 struct Report Clone, Debug, Serialize
 struct Report.diagnostics: Vec<Diagnostic>   [serialized, not public]
+struct Rev Clone, Debug, Eq, Hash, PartialEq   [experimental]
 struct RuleResult [non_exhaustive] Clone, Debug, Serialize
 struct RuleResult.applies_to: String
 struct RuleResult.because: String; serde(skip_serializing_if = "String::is_empty")
@@ -331,6 +393,34 @@ struct Suggestion.input: String
 struct Suggestion.label: String
 struct Suggestion.replace_with: String
 struct SummaryAsk Clone, Debug, Default
+struct SyncConflict [non_exhaustive] Clone, Debug, PartialEq, Serialize cfg(feature = "git-builtin")   [experimental]
+struct SyncConflict.can_keep_both: bool   [experimental]
+struct SyncConflict.can_keep_ours: bool   [experimental]
+struct SyncConflict.item: String   [experimental]
+struct SyncConflict.note: String   [experimental]
+struct SyncConflict.ours: SyncSide   [experimental]
+struct SyncConflict.seen: String; serde(skip)   [serialized, not public]   [experimental]
+struct SyncConflict.theirs: SyncSide   [experimental]
+struct SyncOptions Clone, Default cfg(feature = "git-builtin")   [experimental]
+struct SyncSide [non_exhaustive] Clone, Debug, PartialEq, Serialize cfg(feature = "git-builtin")   [experimental]
+struct SyncSide.at: String   [experimental]
+struct SyncSide.by: String   [experimental]
+struct SyncSide.change: String   [experimental]
+struct SyncSide.says: String   [experimental]
+struct Synced [non_exhaustive] Clone, Debug, Serialize cfg(feature = "git-builtin")   [experimental]
+struct Synced.already_there: Vec<String>   [experimental]
+struct Synced.backup: Option<String>   [experimental]
+struct Synced.carried: Vec<String>   [experimental]
+struct Synced.conflicts: Vec<SyncConflict>   [experimental]
+struct Synced.drafts: Vec<String>   [experimental]
+struct Synced.got: Vec<String>   [experimental]
+struct Synced.left_out: Vec<String>   [experimental]
+struct Synced.pushed: bool   [experimental]
+struct Synced.replayed: Vec<String>   [experimental]
+struct Synced.summary: String   [experimental]
+struct Synced.to_get: usize   [experimental]
+struct Synced.to_send: usize   [experimental]
+struct Synced.written: bool   [experimental]
 struct TokenRow [non_exhaustive] Clone, Debug, Serialize cfg(feature = "serve")   [experimental]
 struct TokenRow.acts_as: Option<String>   [experimental]
 struct TokenRow.created: String   [experimental]
@@ -369,3 +459,5 @@ struct WhereIs.hint: Option<String>
 struct WhereIs.readable_here: Option<bool>
 struct WhereIs.source_kind: Option<String>
 struct WhereIs.table: Option<String>
+trait StateStore: Send + Sync   [experimental]
+trait Store: std::any::Any + Send + Sync   [experimental]

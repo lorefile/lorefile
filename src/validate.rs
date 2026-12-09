@@ -68,6 +68,15 @@ impl Report {
     }
 }
 
+/// Where a row file was looked for, as W106 says it: its path on this computer; for a space kept in
+/// a store that names no folder for rows (#72), its path inside the space, and why.
+fn at_words(ont: &Ontology, path: &std::path::Path) -> String {
+    match (&ont.rows, path.strip_prefix(&ont.root)) {
+        (Some(rows), Ok(inner)) if rows == &ont.root => format!("{} (this space is kept in a store that names no folder for its rows)", inner.to_string_lossy().replace('\\', "/")),
+        _ => path.display().to_string(),
+    }
+}
+
 /// The local file a csv / parquet / duckdb binding reads, if the kind is file-based.
 fn local_file(ont: &Ontology, src: &crate::schema::SourceDef, table: &str) -> Option<std::path::PathBuf> {
     let kind = src.kind.to_ascii_lowercase();
@@ -76,11 +85,11 @@ fn local_file(ont: &Ontology, src: &crate::schema::SourceDef, table: &str) -> Op
             let folder = src.path.clone().unwrap_or_else(|| "data".into());
             let has_ext = std::path::Path::new(table).extension().is_some() || table.contains('*');
             let file = if has_ext { table.to_string() } else { format!("{}.{}", table, kind) };
-            Some(ont.root.join(folder).join(file))
+            Some(ont.rows_root().join(folder).join(file))
         }
-        "duckdb" => src.path.as_ref().map(|p| ont.root.join(p)),
+        "duckdb" => src.path.as_ref().map(|p| ont.rows_root().join(p)),
         // a folder of notes (#70): the folder its glob reads
-        "markdown" => crate::data::notes_at(src, &crate::schema::TypeSource { table: table.to_string(), ..Default::default() }).ok().map(|(dir, _)| ont.root.join(dir)),
+        "markdown" => crate::data::notes_at(src, &crate::schema::TypeSource { table: table.to_string(), ..Default::default() }).ok().map(|(dir, _)| ont.rows_root().join(dir)),
         _ => None,
     }
 }
@@ -120,7 +129,7 @@ fn skipped_notes(ont: &Ontology, layer: &crate::data::DataLayer, t: &crate::sche
 /// A file a binding names outside the space's folder and every `--data-dir` (W132): where it
 /// really is. It is never read, so W106 is not said about it as well.
 fn outside(ont: &Ontology, path: &std::path::Path) -> Option<std::path::PathBuf> {
-    match crate::sources::fence(&ont.root, path) {
+    match crate::sources::fence(ont.rows_root(), path) {
         Err(crate::sources::Unfenced::Outside(real)) => Some(real),
         _ => None,
     }
@@ -241,7 +250,7 @@ fn private_checks(ont: &Ontology, r: &mut Report) {
         r.diags.extend(d);
     }
     let set = crate::private::PrivateSet::of(ont);
-    let has_folder = ont.root.join(crate::private::FOLDER.trim_end_matches('/')).is_dir();
+    let has_folder = crate::store::is_dir(&ont.root, crate::private::FOLDER.trim_end_matches('/'));
     let keyed = set.iter().any(|(_, e)| e.why == crate::private::Why::Key && crate::private::pushed(&e.file));
     // asked once, for both W161s
     let remote = (has_folder || keyed) && crate::edit::has_remote(&ont.root);
@@ -555,7 +564,7 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
                             r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`: {}", t.name, crate::sources::outside_words(&src.connection, &real)));
                         } else if !path.exists() {
                             let what = if crate::data::is_markdown(src) { "folder" } else { "file" };
-                            r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: {} {} not found at {}", t.name, src.kind, what, path.display()));
+                            r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: {} {} not found at {}", t.name, src.kind, what, at_words(ont, &path)));
                         } else if crate::data::is_markdown(src) && t.sample.is_none() {
                             skipped_notes(ont, notes_layer.get_or_insert_with(|| crate::data::DataLayer::new(ont)), t, &mut r);
                         }
@@ -591,7 +600,7 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
                         if let Some(real) = outside(ont, &path) {
                             r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`'s sample: {}", t.name, crate::sources::outside_words(&src.connection, &real)));
                         } else if !path.exists() {
-                            r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: sample {} file not found at {}", t.name, src.kind, path.display()));
+                            r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: sample {} file not found at {}", t.name, src.kind, at_words(ont, &path)));
                         }
                     }
                 }
@@ -666,7 +675,7 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
                         if let Some(real) = outside(ont, &path) {
                             r.warn_on("W132", &rel.file, ("entity", &rel.from), format!("relationship `{}`: {}", rel.name, crate::sources::outside_words(&src.connection, &real)));
                         } else if !path.exists() {
-                            r.warn_on("W106", &rel.file, ("entity", &rel.from), format!("relationship `{}`: {} file not found at {}", rel.name, src.kind, path.display()));
+                            r.warn_on("W106", &rel.file, ("entity", &rel.from), format!("relationship `{}`: {} file not found at {}", rel.name, src.kind, at_words(ont, &path)));
                         }
                     }
                 }

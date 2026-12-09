@@ -113,7 +113,14 @@ pub struct Note<'a> {
     /// folder has checked out: Accept of a proposal branch, Publish of a draft. The files are
     /// written as by any save; the commit gets the branch's tip as its second parent.
     pub merge: Option<(&'a str, &'a str)>,
+    /// The commit's author as another commit recorded it (name, email, and its date as seconds and
+    /// an offset in minutes) instead of `via`: what a change sync replays keeps (#66). `None`: `via`, now.
+    pub author: Option<Author<'a>>,
 }
+
+/// A commit's author as another commit recorded it: name, email, and its date as seconds and an
+/// offset in minutes (`None`: now).
+pub type Author<'a> = (&'a str, &'a str, Option<(i64, i32)>);
 
 impl<'a> Note<'a> {
     pub fn via(via: &'a str) -> Note<'a> {
@@ -238,7 +245,7 @@ fn keep(ont: Ontology, report: Report, all_existed: bool, stamp: &Stamp, trust_w
 
 /// trust.yaml has something in it (the loader skips an empty file, so it is not among the files read).
 fn trust_is_there(root: &Path) -> bool {
-    std::fs::read_to_string(root.join(trust::FILE)).map(|t| !t.trim().is_empty()).unwrap_or(false)
+    crate::store::read(root, trust::FILE).map(|t| !t.trim().is_empty()).unwrap_or(false)
 }
 
 impl Outcome {
@@ -364,6 +371,11 @@ pub fn safe_rel_path(file: &str) -> Result<String, String> {
 /// under the root, symlinks included: the deepest existing ancestor is
 /// canonicalised and must still be inside the (canonical) root.
 pub fn resolve_in_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    // a space kept in a store (#72) has no folder and no link: its paths are fenced by
+    // `safe_rel_path` alone, and what is joined here is read through the store (`store::read_at`)
+    if crate::store::is_bound(root) {
+        return Ok(root.join(rel));
+    }
     let root_c = root.canonicalize().map_err(|e| format!("ontology folder {}: {}", root.display(), e))?;
     let full = root_c.join(rel);
     let mut probe: &Path = full.as_path();
@@ -554,7 +566,7 @@ pub fn older_on_disk(root: &Path, base: &Overrides) -> Option<String> {
     let name = loader::manifest_rel(root, base);
     let text = match base.get(name) {
         Some(t) => t.clone(),
-        None => std::fs::read_to_string(root.join(name)).ok(),
+        None => crate::store::read(root, name).ok(),
     };
     let said = match text.as_deref().map(serde_yaml::from_str::<Yaml>) {
         Some(Ok(v)) => match loader::format_of(&v) {
@@ -629,7 +641,7 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
         let Some(text) = t.as_mut() else { continue };
         let was = match base.get(f.as_str()) {
             Some(b) => b.clone(),
-            None => safe_rel_path(f).ok().and_then(|rel| std::fs::read_to_string(root.join(rel)).ok()),
+            None => safe_rel_path(f).ok().and_then(|rel| crate::store::read(root, &rel).ok()),
         };
         *text = keep_line_ends(was.as_deref(), text);
     }
@@ -644,7 +656,7 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
         Some((_, t)) => t.clone(),
         None => match base.get(name) {
             Some(t) => t.clone(),
-            None => std::fs::read_to_string(root.join(name)).ok(),
+            None => crate::store::read(root, name).ok(),
         },
     };
     // an empty manifest (or one of comments only) is read as none: there is no manifest to raise,
@@ -704,6 +716,13 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
         return Outcome::refuse(&files[0].0, sentence);
     }
+    // a space kept in a store (#72): its version before anything is read, to commit against
+    let start = match store_start(root).filter(|_| cfg.allow) {
+        Some(Ok(rev)) => Some(rev),
+        Some(Err(e)) => return Outcome::refuse(&files[0].0, e),
+        None => None,
+    };
+    let bound = crate::store::is_bound(root);
     let mut rels: Vec<String> = Vec::new();
     let mut fulls: Vec<PathBuf> = Vec::new();
     for (file, text) in files {
@@ -723,7 +742,7 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         };
         match text {
             Some(t) if t.trim().is_empty() => return Outcome::refuse(&rel, "content is empty; to remove a file use delete"),
-            None if !full.is_file() => return Outcome::refuse(&rel, format!("{} does not exist", rel)),
+            None if !(if bound { crate::store::is_file(root, &rel) } else { full.is_file() }) => return Outcome::refuse(&rel, format!("{} does not exist", rel)),
             _ => {}
         }
         rels.push(rel);
@@ -781,8 +800,46 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     if !out.ok || !cfg.allow {
         return out;
     }
-    let all_existed = fulls.iter().all(|f| f.is_file());
+    let all_existed = if bound { rels.iter().all(|r| crate::store::is_file(root, r)) } else { fulls.iter().all(|f| f.is_file()) };
+    // a space kept in a store (#72): the files and the grades, handed to it as one commit
+    if let Some(expect) = start {
+        let trust_was_there = stamp.is_some() && trust_is_there(root);
+        let fallback = match (label, rels.len()) {
+            (Some((k, n)), _) if !k.is_empty() && !n.is_empty() => format!("Changed the {} {}", k, n),
+            (_, 1) if files[0].1.is_none() => format!("Deleted {}", rels[0]),
+            (_, 1) => format!("Edited {}", rels[0]),
+            (_, n) => format!("Changed {} files: {}", n, rels.join(", ")),
+        };
+        let set: Vec<(String, Option<String>)> = rels.iter().zip(files.iter()).map(|(r, (_, t))| (r.clone(), t.clone())).collect();
+        match store_commit(root, expect, &set, &stamp, note, &fallback) {
+            Ok(rev) => out.commit = Some(rev),
+            Err(e) => {
+                out.ok = false;
+                out.refused = Some(e);
+                return out;
+            }
+        }
+        out.written = true;
+        let saved_files: Vec<(String, Option<String>)> = set.into_iter().chain(stamp.is_some().then(|| (trust::FILE.to_string(), None))).collect();
+        // event: no activity line here; every save tells the host (#74), its caller writes the line
+        crate::events::emit(root, crate::events::saved(note.grader().1, &saved_files, &subject(note, &fallback), out.commit.clone(), &note.loaded.into_iter().chain([&after_ont]).collect::<Vec<_>>()));
+        out.state = keep(after_ont, after, all_existed, &stamp, trust_was_there);
+        return out;
+    }
     let trust_was_there = stamp.is_some() && trust_is_there(root);
+    // a save that will be committed asks the history first, so a file it can't commit (a filtered
+    // one) is refused before anything is written (0.4.6 lane F)
+    if cfg.commit {
+        let mut will: Vec<PathBuf> = fulls.iter().zip(files.iter()).filter(|(_, (_, t))| t.is_some()).map(|(f, _)| f.clone()).collect();
+        if stamp.is_some() {
+            will.push(root.join(trust::FILE));
+        }
+        if let Some(e) = commit_refused(root, &will, note.merge.is_some()) {
+            out.ok = false;
+            out.refused = Some(e);
+            return out;
+        }
+    }
     // another process reading the space waits until every file is written (`being_written`)
     let writing = Writing::start(root);
     // trust.yaml first: a crash between the two leaves a harmless orphan grade (W114), never an unflagged fact
@@ -991,7 +1048,7 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
     let saved = made.and_then(|(_, c)| repo.set(&refname, &c, draft.map(|d| d.tip.as_str())));
     if let Err(e) = saved {
         out.ok = false;
-        out.refused = Some(if is_silent(&e) { git_silent_save() } else if draft.is_some() || e.contains("reference already exists") || e.contains("but expected") { "your draft changed while this was saved (another tab?); look again and save once more".to_string() } else { format!("could not save to your draft: {}", e) });
+        out.refused = Some(if is_silent(&e) { git_silent_save() } else if history::is_filtered(&e) { e } else if draft.is_some() || e.contains("reference already exists") || e.contains("but expected") { "your draft changed while this was saved (another tab?); look again and save once more".to_string() } else { format!("could not save to your draft: {}", e) });
         return out;
     }
     out.written = true;
@@ -1079,18 +1136,102 @@ pub fn relevant(before: &Report, after: &Report, rel: &str) -> Vec<Diag> {
     out
 }
 
+/// For a space kept in a store (#72): the version a save commits against, the one its caller read
+/// the space at (an accept, under its decision lock) or else the store's now, read before the change
+/// is compiled; the refusal when the store can't say. `None` for a folder.
+fn store_start(root: &Path) -> Option<Result<crate::Rev, String>> {
+    let b = crate::store::binding(root)?;
+    Some(match crate::store::expected(root) {
+        Some(rev) => Ok(rev),
+        None => b.version(),
+    })
+}
+
+/// A save into a space kept in a store (#72): what the folder's save writes (`trust.yaml`'s new
+/// grades and `private/trust.yaml`'s first, then the files), handed to the store as one commit,
+/// written only if the store is still at `expect`. The new version, or the refusal in words.
+fn store_commit(root: &Path, expect: crate::Rev, files: &[(String, Option<String>)], stamp: &Stamp, note: &Note, fallback: &str) -> Result<String, String> {
+    let b = crate::store::binding(root).ok_or_else(|| "the space's store is gone".to_string())?;
+    let mut all: Vec<(String, Option<String>)> = Vec::new();
+    if let Some((text, _, _, private)) = stamp {
+        if let Some(p) = private {
+            all.push((trust::PRIVATE_FILE.to_string(), Some(p.clone())));
+        }
+        all.push((trust::FILE.to_string(), Some(text.clone())));
+    }
+    for (f, t) in files {
+        all.retain(|(g, _)| g != f);
+        all.push((f.clone(), t.clone()));
+    }
+    let author = if note.via.trim().is_empty() { PAGE } else { note.via };
+    let change = crate::Commit::made(all, author, note.accepted_by, subject(note, fallback), message(note, fallback), expect);
+    match crate::store::commit(&b, change) {
+        crate::store::Committed::Done(rev) => Ok(rev.as_str().to_string()),
+        crate::store::Committed::Moved => Err(crate::store::MOVED.to_string()),
+        crate::store::Committed::Failed(e) => Err(format!("the store did not confirm the change: {}. Read the space again before trying once more.", e.trim_end_matches('.'))),
+    }
+}
+
 fn write_atomic(full: &Path, text: &str) -> Result<(), String> {
     // a file written again keeps its line ends (CRLF stays CRLF), whatever text came to write it
     let text = &keep_line_ends(std::fs::read_to_string(full).ok().as_deref(), text);
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("creating {}: {}", parent.display(), e))?;
     }
-    let tmp = full.with_extension(format!("yaml.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, full).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    write_beside(full, text.as_bytes(), Perms::New).map_err(|e| e.to_string())
+}
+
+/// Who may read and run a file `write_beside` puts in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Perms {
+    /// As any new file here.
+    New,
+    /// As the file it replaces, when there is one.
+    AsItWas,
+    /// This user alone (mode 0600 on Unix), and on the disk before it takes the old one's place.
+    #[cfg_attr(not(feature = "serve"), allow(dead_code))] // the sign-in's files
+    OwnerOnly,
+}
+
+/// Write a file whole: into a new file beside it, which then takes its name. Every file Lorefile
+/// replaces in a space's folder by way of a temporary one is written here. The temporary file is
+/// always one made just now, under a name nobody can guess: whatever is at a name already, a link
+/// included, is neither written through nor removed.
+pub(crate) fn write_beside(full: &Path, bytes: &[u8], perms: Perms) -> std::io::Result<()> {
+    use std::hash::BuildHasher as _;
+    let names = (0..8).map(|i| full.with_file_name(format!(".lorefile-{:016x}.tmp", std::collections::hash_map::RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now(), i)))));
+    write_by_way_of(full, bytes, perms, names)
+}
+
+/// `write_beside` through the first of `names` that nothing is at.
+fn write_by_way_of(full: &Path, bytes: &[u8], perms: Perms, names: impl Iterator<Item = PathBuf>) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if perms == Perms::OwnerOnly {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    }
+    for tmp in names {
+        let mut f = match opts.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let written = f.write_all(bytes).and_then(|_| match perms {
+            Perms::New => Ok(()),
+            Perms::AsItWas => match std::fs::symlink_metadata(full) {
+                Ok(m) if m.is_file() => f.set_permissions(m.permissions()),
+                _ => Ok(()),
+            },
+            Perms::OwnerOnly => f.sync_all(),
+        });
+        drop(f);
+        return written.and_then(|_| std::fs::rename(&tmp, full)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        });
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name for a temporary file"))
 }
 
 /// Check a change and, when `cfg.allow` is on and there are no errors, write
@@ -1120,7 +1261,8 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         Ok(p) => p,
         Err(e) => return Outcome::refuse(&rel, e),
     };
-    let existed = full.is_file();
+    let bound = crate::store::is_bound(root);
+    let existed = if bound { crate::store::is_file(root, &rel) } else { full.is_file() };
     let (kind, name) = match &change {
         Change::Write(text) => {
             if text.trim().is_empty() {
@@ -1136,7 +1278,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
             if !existed {
                 return Outcome::refuse(&rel, format!("{} does not exist", rel));
             }
-            let text = std::fs::read_to_string(&full).unwrap_or_default();
+            let text = if bound { crate::store::read(root, &rel).unwrap_or_default() } else { std::fs::read_to_string(&full).unwrap_or_default() };
             describe_content(&rel, &text)
         }
     };
@@ -1145,6 +1287,12 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         _ => (kind, name),
     };
     let mut out = Outcome { file: rel.clone(), kind, name, ..Default::default() };
+    // a space kept in a store (#72): its version before anything is read, to commit against
+    let start = match store_start(root).filter(|_| cfg.allow) {
+        Some(Ok(rev)) => Some(rev),
+        Some(Err(e)) => return Outcome::refuse(&rel, e),
+        None => None,
+    };
 
     let _lock = if cfg.allow {
         match TrustLock::take(root) {
@@ -1194,7 +1342,45 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         return out;
     }
 
+    // a space kept in a store (#72): the file and the grades, handed to it as one commit
+    if let Some(expect) = start {
+        let trust_was_there = stamp.is_some() && trust_is_there(root);
+        let fallback = match &change {
+            Change::Delete => format!("Deleted {}", rel),
+            Change::Write(_) if existed && label.is_some() => format!("Added the {} {} to {}", out.kind, out.name, rel),
+            Change::Write(_) if existed => format!("Edited {}", rel),
+            Change::Write(_) if label.is_some() => format!("Added the {} {}", out.kind, out.name),
+            Change::Write(_) => format!("Created {}", rel),
+        };
+        let one = vec![(rel.clone(), match &change { Change::Write(t) => Some(t.clone()), Change::Delete => None })];
+        match store_commit(root, expect, &one, &stamp, note, &fallback) {
+            Ok(rev) => out.commit = Some(rev),
+            Err(e) => {
+                out.ok = false;
+                out.refused = Some(e);
+                return out;
+            }
+        }
+        out.written = true;
+        let saved_files: Vec<(String, Option<String>)> = one.into_iter().chain(stamp.is_some().then(|| (trust::FILE.to_string(), None))).collect();
+        // event: no activity line here; every save tells the host (#74), its caller writes the line
+        crate::events::emit(root, crate::events::saved(note.grader().1, &saved_files, &subject(note, &fallback), out.commit.clone(), &note.loaded.into_iter().chain([&after_ont]).collect::<Vec<_>>()));
+        out.state = keep(after_ont, after, existed, &stamp, trust_was_there);
+        return out;
+    }
     let trust_was_there = stamp.is_some() && trust_is_there(root);
+    // a save that will be committed asks the history first (0.4.6 lane F): nothing is written yet
+    if cfg.commit {
+        let mut will: Vec<PathBuf> = if matches!(change, Change::Write(_)) { vec![full.clone()] } else { vec![] };
+        if stamp.is_some() {
+            will.push(root.join(trust::FILE));
+        }
+        if let Some(e) = commit_refused(root, &will, note.merge.is_some()) {
+            out.ok = false;
+            out.refused = Some(e);
+            return out;
+        }
+    }
     let trust_full = match write_stamp(root, &stamp) {
         Ok(p) => p,
         Err(e) => {
@@ -1263,7 +1449,8 @@ pub const PEOPLE_REFUSED: &str = "people.yaml is written by Lorefile from the Pe
 /// Not now, Look again, Take it back, and the replace rule). `mcp` on stdio and
 /// `serve` are separate processes that may work on the same space at once. A
 /// lock older than 30 seconds is stale.
-pub struct SpaceLock(PathBuf);
+/// For a space kept in a store (#72), the store's own lock: held for its drop.
+pub struct SpaceLock(PathBuf, #[allow(dead_code)] Option<crate::LockGuard>);
 
 /// The lock around a decision on a proposal; it is held outside the save gate's own lock.
 pub const DECIDE_LOCK: &str = "decide.lock";
@@ -1278,6 +1465,10 @@ impl TrustLock {
 
 impl SpaceLock {
     pub fn take(root: &Path, name: &str) -> Result<SpaceLock, String> {
+        // a space kept in a store (#72): the store's own lock of that name (`decide`, `trust`)
+        if let Some(held) = crate::store::lock(root, name.trim_end_matches(".lock")) {
+            return held.map(|g| SpaceLock(PathBuf::new(), Some(g)));
+        }
         let dir = crate::spaces::lorefile_dir(root);
         let path = dir.join(name);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -1285,7 +1476,7 @@ impl SpaceLock {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut f) => {
                     let _ = std::io::Write::write_all(&mut f, std::process::id().to_string().as_bytes());
-                    return Ok(SpaceLock(path));
+                    return Ok(SpaceLock(path, None));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     let stale = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|age| age.as_secs() > 30).unwrap_or(false);
@@ -1299,10 +1490,33 @@ impl SpaceLock {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 // a folder we cannot write into: the write itself will say so
-                Err(_) if !dir.is_dir() => return Ok(SpaceLock(PathBuf::new())),
+                Err(_) if !dir.is_dir() => return Ok(SpaceLock(PathBuf::new(), None)),
                 Err(e) => return Err(format!("could not take the save lock {}: {}", path.display(), e)),
             }
         }
+    }
+}
+
+/// How often a lock held through a long step says it is still held: well within the 30 seconds after
+/// which one counts as left behind.
+const FRESH_EVERY: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
+
+/// Says these locks are still held until it is dropped, so a step that takes longer than 30 seconds (a
+/// sync's network calls, a large space) isn't taken for one that died.
+pub(crate) struct Fresh(#[allow(dead_code)] std::sync::mpsc::Sender<()>); // dropped: the thread ends
+
+impl Fresh {
+    pub(crate) fn keep(locks: &[SpaceLock]) -> Fresh {
+        let paths: Vec<PathBuf> = locks.iter().map(|l| l.0.clone()).collect();
+        let (held, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while ended.recv_timeout(FRESH_EVERY) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                for p in &paths {
+                    let _ = std::fs::File::options().write(true).open(p).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                }
+            }
+        });
+        Fresh(held)
     }
 }
 
@@ -1319,10 +1533,10 @@ impl Drop for SpaceLock {
 /// save or every file from after it, never half of each (readiness WP 10).
 const WRITING: &str = "writing";
 
-struct Writing(PathBuf);
+pub(crate) struct Writing(PathBuf);
 
 impl Writing {
-    fn start(root: &Path) -> Writing {
+    pub(crate) fn start(root: &Path) -> Writing {
         let p = crate::spaces::lorefile_dir(root).join(WRITING);
         match std::fs::write(&p, std::process::id().to_string()) {
             Ok(()) => Writing(p),
@@ -1361,7 +1575,7 @@ pub fn wait_for_writes(root: &Path) {
 type Stamp = Option<(String, TrustBook, Vec<String>, Option<String>)>;
 
 fn stamp_for(root: &Path, note: &Note, after: &Ontology) -> Result<Stamp, String> {
-    stamp_over(root, note, after, || std::fs::read_to_string(root.join(trust::FILE)).unwrap_or_default())
+    stamp_over(root, note, after, || crate::store::read(root, trust::FILE).unwrap_or_default())
 }
 
 /// `stamp_for` with `trust.yaml` as `trust_text` gives it: the file on disk, or a draft's.
@@ -1407,7 +1621,7 @@ fn stamp_over(root: &Path, note: &Note, after: &Ontology, trust_text: impl FnOnc
         .collect();
     // the grades of private definitions go to private/trust.yaml, the rest to trust.yaml
     let (shared, private) = trust::split_private(after, &book);
-    let private_was = std::fs::read_to_string(root.join(trust::PRIVATE_FILE)).ok();
+    let private_was = crate::store::read(root, trust::PRIVATE_FILE).ok();
     let private_text = (!trust::is_empty(&private) || private_was.is_some()).then(|| trust::render(&private)).filter(|t| private_was.as_deref() != Some(t.as_str()));
     Ok(Some((trust::render(&shared), book, said, private_text)))
 }
@@ -1734,6 +1948,12 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
         return Outcome::refuse(trust::FILE, sentence);
     }
+    // a space kept in a store (#72): its version before anything is read, to commit against
+    let start = match store_start(root) {
+        Some(Ok(rev)) => Some(rev),
+        Some(Err(e)) => return Outcome::refuse(trust::FILE, e),
+        None => None,
+    };
     let _lock = match TrustLock::take(root) {
         Ok(l) => l,
         Err(e) => return Outcome::refuse(trust::FILE, e),
@@ -1742,7 +1962,7 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
         Ok(r) => Ontology::from_raw(r),
         Err(e) => return Outcome::refuse(trust::FILE, format!("{:#}", e)),
     };
-    let text = std::fs::read_to_string(root.join(trust::FILE)).unwrap_or_default();
+    let text = crate::store::read(root, trust::FILE).unwrap_or_default();
     let mut book = match trust::parse(&text) {
         Ok(b) => b,
         Err(e) => return Outcome::refuse(trust::FILE, format!("{}; fix or remove it by hand first", e)),
@@ -1901,7 +2121,7 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     // a private definition's grade goes to private/trust.yaml, never to trust.yaml (format 5 spec, B2)
     let (shared, private) = trust::split_private(&ont, &book);
     let new_text = trust::render(&shared);
-    let private_was = std::fs::read_to_string(root.join(trust::PRIVATE_FILE)).ok();
+    let private_was = crate::store::read(root, trust::PRIVATE_FILE).ok();
     let private_text = (!trust::is_empty(&private) || private_was.is_some()).then(|| trust::render(&private));
     // `distinct:` is format 2: ontology.yaml says what the space needs in the same save
     let mut set: Vec<(String, Option<String>)> = vec![(trust::FILE.to_string(), Some(new_text.clone()))];
@@ -1918,10 +2138,40 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     if !out.ok {
         return out;
     }
+    // a space kept in a store (#72): the grades (and the manifest a `distinct:` raised), one commit
+    if let Some(expect) = start {
+        let note = Note { via: by, summary: &summary, reason: &area_body, ..Default::default() };
+        match store_commit(root, expect, &set, &None, &note, &summary) {
+            Ok(rev) => out.commit = Some(rev),
+            Err(e) => {
+                out.ok = false;
+                out.refused = Some(e);
+                return out;
+            }
+        }
+        if manifest_text.is_some() {
+            out.files.push("ontology.yaml".into());
+        }
+        out.written = true;
+        let graded: Vec<(String, Option<String>)> = out.files.iter().map(|f| (f.clone(), None)).chain(private_text.is_some().then(|| (trust::PRIVATE_FILE.to_string(), None))).collect();
+        // event: no activity line here; every save tells the host (#74), its caller writes the line
+        crate::events::emit(root, crate::events::saved(by, &graded, &summary, out.commit.clone(), &[&ont]));
+        return out;
+    }
     let full = match resolve_in_root(root, trust::FILE) {
         Ok(p) => p,
         Err(e) => return Outcome::refuse(trust::FILE, e),
     };
+    // a grade that will be committed asks the history first (0.4.6 lane F): nothing is written yet
+    if cfg.commit {
+        let mut will = vec![full.clone()];
+        if manifest_text.is_some() {
+            will.push(root.join("ontology.yaml"));
+        }
+        if let Some(e) = commit_refused(root, &will, false) {
+            return Outcome::refuse(trust::FILE, e);
+        }
+    }
     if let Some(p) = &private_text {
         let written = resolve_in_root(root, trust::PRIVATE_FILE).and_then(|pf| {
             if let Some(dir) = pf.parent() {
@@ -2123,8 +2373,8 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
             let items = constraint_items(content)?;
             let text = if let Some(existing) = pending.get(&rel) {
                 append_constraints(existing, &items)?
-            } else if full.is_file() {
-                let existing = std::fs::read_to_string(&full).map_err(|e| format!("reading {}: {}", rel, e))?;
+            } else if crate::store::is_file_at(&full) {
+                let existing = crate::store::read_at(&full).map_err(|e| format!("reading {}: {}", rel, e))?;
                 append_constraints(&existing, &items)?
             } else {
                 wrap_constraints(&items)
@@ -2137,7 +2387,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
     expect_key(&v, keys, kind)?;
     let rel = safe_rel_path(file.unwrap_or(&format!("{}/{}.yaml", folder, slug)))?;
     let full = resolve_in_root(root, &rel)?;
-    if full.exists() || pending.contains_key(&rel) {
+    if (full.exists() || crate::store::is_file_at(&full)) || pending.contains_key(&rel) {
         return Err(format!("{} already exists; edit it instead", rel));
     }
     Ok((rel, content.to_string()))
@@ -2182,6 +2432,10 @@ pub(crate) fn canon(p: &Path) -> PathBuf {
 /// The git repository containing `dir`: `Ok(Some(top))`, `Ok(None)` when there is none (or no
 /// git), and `Err(GIT_SILENT)` when git did not answer, which is never taken for "no repository".
 pub fn git_root(dir: &Path) -> Result<Option<PathBuf>, String> {
+    // a space kept in a store (#72) has no repository: git is never asked about it
+    if crate::store::is_bound(dir) {
+        return Ok(None);
+    }
     history::root(dir)
 }
 
@@ -2199,6 +2453,10 @@ pub enum Home {
     Other(PathBuf),
     /// git did not answer in time (now, or less than 30 s ago): there may be a repository or not.
     Unknown,
+    /// A `.git` on the folder's path holds a repository the built-in can't open (a SHA-256 one),
+    /// with the sentence that says so ("History is off: …"). Never started over, never committed
+    /// to (0.4.6 lane F).
+    Unreadable(String),
 }
 
 /// The `history` word while git does not answer. The page says "History: unknown right now".
@@ -2213,7 +2471,21 @@ impl Home {
             Home::Own(_) => "on",
             Home::Other(_) => "off (inside another repository)",
             Home::Unknown => HISTORY_UNKNOWN,
+            Home::Unreadable(_) => HISTORY_UNREADABLE,
         }
+    }
+}
+
+/// The `history` word for a repository the built-in can't open; `/api/git` says why in `unreadable`.
+pub const HISTORY_UNREADABLE: &str = "off (the repository can't be read)";
+
+/// `git_root`'s error in words: git not answering as `silent` says it, and a repository the built-in
+/// can't open in its own sentence (0.4.6 lane F).
+fn root_error(e: String, silent: impl FnOnce() -> String) -> String {
+    if is_silent(&e) {
+        silent()
+    } else {
+        e
     }
 }
 
@@ -2224,7 +2496,8 @@ pub fn home(dir: &Path, spaces_root: &Path) -> Home {
         Some(true) => {}
     }
     match git_root(dir) {
-        Err(_) => Home::Unknown,
+        Err(e) if is_silent(&e) => Home::Unknown,
+        Err(e) => Home::Unreadable(e),
         Ok(None) => Home::Nowhere,
         Ok(Some(r)) if r == canon(dir) || r == canon(spaces_root) => Home::Own(r),
         Ok(Some(r)) => match ignored_by(&r, dir) {
@@ -2246,7 +2519,9 @@ fn ignored_by(repo: &Path, dir: &Path) -> Option<bool> {
 pub fn owns_history(dir: &Path, spaces_root: &Path) -> Option<bool> {
     match git_root(dir) {
         Ok(Some(r)) => Some(r == canon(dir) || r == canon(spaces_root)),
+        // a repository the built-in can't open is not committed to: its saves stay files
         Ok(None) => Some(false),
+        Err(e) if !is_silent(&e) => Some(false),
         Err(_) => None,
     }
 }
@@ -2275,6 +2550,22 @@ pub(crate) fn ident(via: &str) -> history::Ident {
     history::Ident { name, email, when: None }
 }
 
+/// Whether the history can commit these files (absolute) with the text a save is about to write:
+/// asked by every save that will be committed before it writes anything, so a file a git filter is
+/// meant to change (git-crypt, Git LFS) is refused with the space's files and its history as they
+/// were (0.4.6 lane F): by the built-in always, by the git program when the save is a `merge`
+/// (Accept, Publish). Files under `private/` are never committed, so never asked about. `None`: go
+/// on. No repository is left to the commit, as before.
+pub(crate) fn commit_refused(root: &Path, files: &[PathBuf], merge: bool) -> Option<String> {
+    let Ok(Some(repo)) = git_root(root) else { return None };
+    let private_dir = canon(root).join(crate::private::FOLDER.trim_end_matches('/'));
+    let paths: Vec<String> = files.iter().map(|f| canon_or(f)).filter(|f| !f.starts_with(&private_dir)).filter_map(|f| f.strip_prefix(&repo).ok().map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
+    if paths.is_empty() {
+        return None;
+    }
+    history::current().can_commit(&repo, &paths, merge).err().map(|e| root_error(e, git_silent_save))
+}
+
 /// Commit these files: the author is whoever made the change, the committer
 /// whoever accepted it (or the repository's own identity). `Ok(None)` when
 /// the files were already committed as they are.
@@ -2282,7 +2573,7 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
         Ok(None) => return Err("the ontology folder is not inside a git repository, so nothing was committed".to_string()),
-        Err(_) => return Err(silent_commit()),
+        Err(e) => return Err(root_error(e, silent_commit)),
     };
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2300,8 +2591,46 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     if paths.is_empty() {
         return Ok(None);
     }
-    let ask = history::CommitAsk { paths: &paths, author: Some(ident(note.via)), committer: note.accepted_by.map(ident), message, skip_same: true };
+    let author = match note.author {
+        Some((name, email, when)) => history::Ident { name: name.to_string(), email: email.to_string(), when },
+        None => ident(note.via),
+    };
+    let ask = history::CommitAsk { paths: &paths, author: Some(author), committer: note.accepted_by.map(ident), message, skip_same: true };
     history::current().commit(&repo, &ask)
+}
+
+/// A change written into a folder as a store (`FolderStore::commit`, #72): each file whole, through
+/// a temporary file and a rename (`None` removes one), while the `writing` mark is up; then one
+/// commit when the folder is its own git repository, by `author`, `accepted_by` its committer. The
+/// caller ran the save gate; a commit git refused leaves the files written, as a save does.
+pub(crate) fn write_change(root: &Path, files: &[(String, Option<String>)], message: &str, author: &str, accepted_by: Option<&str>) -> Result<Option<String>, String> {
+    let mut fulls = Vec::new();
+    for (rel, _) in files {
+        fulls.push(resolve_in_root(root, &safe_rel_path(rel)?)?);
+    }
+    // as every save that will be committed (0.4.6 lane F): a file the history can't commit is refused
+    // before anything is written
+    let commits = owns_history(root, root) == Some(true);
+    if commits {
+        let will: Vec<PathBuf> = fulls.iter().zip(files).filter(|(_, (_, t))| t.is_some()).map(|(f, _)| f.clone()).collect();
+        if let Some(e) = commit_refused(root, &will, false) {
+            return Err(e);
+        }
+    }
+    {
+        let _writing = Writing::start(root);
+        for (full, (_, text)) in fulls.iter().zip(files) {
+            match text {
+                Some(t) => write_atomic(full, t)?,
+                None if full.is_file() => std::fs::remove_file(full).map_err(|e| e.to_string())?,
+                None => {}
+            }
+        }
+    }
+    if !commits {
+        return Ok(None);
+    }
+    commit_many(root, &fulls, message, &Note { via: author, summary: message, accepted_by, ..Default::default() })
 }
 
 /// Commit these files (paths inside the space) as one commit by `via`: what `lorefile migrate`
@@ -2327,6 +2656,8 @@ pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -
         Home::NoGit => return Home::NoGit.word().into(),
         // never a second repository on a folder that may already lie inside one
         Home::Unknown => return Home::Unknown.word().into(),
+        // never a new repository over a `.git` that is there but can't be read (0.4.6 lane F)
+        Home::Unreadable(_) => return HISTORY_UNREADABLE.into(),
         Home::Other(_) => return Home::Other(PathBuf::new()).word().into(),
         Home::Own(repo) => {
             if repo != canon(dir) {
@@ -2348,6 +2679,11 @@ pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -
 fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
     let lock = repo_lock(dir);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // never over a `.git` that is there, readable or not: one git can't open as a repository (an
+    // empty folder, a `.git` file naming a folder that is gone) reads as no repository (0.4.6 lane F)
+    if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+        return Err("this folder has a .git already that can't be opened as a repository, so no new history was started over it".into());
+    }
     // the state folder hides itself before the first `git add`, and so do the rows in data/
     crate::spaces::lorefile_dir(dir);
     ignore_data(dir);
@@ -2462,7 +2798,7 @@ fn commit_all_as(root: &Path, message: &str, via: &str) -> Result<Option<String>
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
         Ok(None) => return Err("not inside a git repository".to_string()),
-        Err(_) => return Err(silent_commit()),
+        Err(e) => return Err(root_error(e, silent_commit)),
     };
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2560,6 +2896,13 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
     let repo = match &h {
         Home::Own(r) | Home::Other(r) => r.clone(),
         Home::Unknown => return unknown(),
+        // why history is off, for the Share card (0.4.6 lane F)
+        Home::Unreadable(why) => {
+            j["unreadable"] = json!(why);
+            j["repo"] = json!(false);
+            j["commits"] = json!(0);
+            return j;
+        }
         _ => {
             j["repo"] = json!(false);
             j["commits"] = json!(0);
@@ -2659,6 +3002,7 @@ pub fn history_line(root: &Path, spaces_root: &Path) -> String {
         Home::Nowhere => "History: off, no repository yet (a person can start it in the web page, Settings).".into(),
         Home::NoGit => "History: off (git not found on this machine).".into(),
         Home::Unknown => unknown(),
+        Home::Unreadable(why) => why,
     }
 }
 
@@ -2706,7 +3050,7 @@ pub fn git_authors(root: &Path, limit: usize) -> Vec<(String, String)> {
 /// The space's changes, newest first: id, author (agent or person), when,
 /// the message and the files, relative to the space. `file` narrows it to one file.
 pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, String> {
-    let repo = git_root(root).map_err(|_| silent_read())?.ok_or_else(|| "this space has no history yet".to_string())?;
+    let repo = git_root(root).map_err(|e| root_error(e, silent_read))?.ok_or_else(|| "this space has no history yet".to_string())?;
     let root_c = canon(root);
     let scope = match file.map(str::trim).filter(|f| !f.is_empty()) {
         Some(f) => root_c.join(safe_rel_path(f)?),
@@ -2792,7 +3136,7 @@ fn capped(mut diff: String) -> String {
 /// asks for one file's diff. A merge is shown as what it brought into the branch it is on (its
 /// diff against its first parent). Never one `git show` of thousands of files.
 pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>) -> Result<Json, String> {
-    let repo = git_root(root).map_err(|_| silent_read())?.ok_or_else(|| "this space has no history yet".to_string())?;
+    let repo = git_root(root).map_err(|e| root_error(e, silent_read))?.ok_or_else(|| "this space has no history yet".to_string())?;
     let h = history::current();
     let full = resolve_commit(&repo, hash, How::Asked)?;
     let quiet = |e: String| if is_silent(&e) { silent_read() } else { e };
@@ -2920,7 +3264,7 @@ pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
         Ok(None) => return Outcome::refuse("", "this space has no history to undo from"),
-        Err(_) => return Outcome::refuse("", git_silent_save()),
+        Err(e) => return Outcome::refuse("", root_error(e, git_silent_save)),
     };
     let h = history::current();
     let full = match resolve_commit(&repo, hash, How::Plain) {
@@ -2988,7 +3332,7 @@ pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str
 
 /// Commit every change under `root` (one space, or the whole spaces folder).
 pub fn git_commit_all(root: &Path, message: &str) -> Result<String, String> {
-    let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| "not inside a git repository".to_string())?;
+    let repo = git_root(root).map_err(|e| root_error(e, git_silent_save))?.ok_or_else(|| "not inside a git repository".to_string())?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let scope = root.canonicalize().map_err(|e| e.to_string())?.to_string_lossy().to_string();
@@ -3008,11 +3352,12 @@ pub(crate) fn own_repo(root: &Path, spaces_root: &Path) -> Result<PathBuf, Strin
         Home::Nowhere => Err("this space has no history yet: start it first (Settings, Start history)".into()),
         Home::NoGit => Err(NO_GIT_TO_SHARE.into()),
         Home::Unknown => Err(git_silent_save()),
+        Home::Unreadable(why) => Err(why),
     }
 }
 
-/// With no git program and no built-in (the slim build), there is no history: what Share says.
-const NO_GIT_TO_SHARE: &str = "git was not found on this computer, so this space has no history to share: install git, or use Lorefile's full build, which needs no git program";
+/// With no git program, and a build without the built-in (no release), there is no history: what Share says.
+const NO_GIT_TO_SHARE: &str = "git was not found on this computer, so this space has no history to share: install git, or use the Lorefile download, which needs no git program";
 
 /// Point `origin` at `url`, any address git accepts: SSH, HTTPS, or a folder
 /// holding a bare repository. Nothing is sent yet and nothing is stored but
@@ -3804,9 +4149,9 @@ pub fn plan_to_private(root: &Path, file: &str) -> Result<Vec<(String, Option<St
     if !crate::private::pushed(&rel) || matches!(rel.as_str(), "ontology.yaml" | "ontology.yml") {
         return Err(format!("{} can't move to private/: only the space's own definition files do, never its manifest or a base's file", rel));
     }
-    let text = std::fs::read_to_string(resolve_in_root(root, &rel)?).map_err(|_| format!("{} does not exist", rel))?;
+    let text = crate::store::read_at(&resolve_in_root(root, &rel)?).map_err(|_| format!("{} does not exist", rel))?;
     let to = format!("{}{}", crate::private::FOLDER, rel);
-    if resolve_in_root(root, &to)?.exists() {
+    if crate::store::is_file_at(&resolve_in_root(root, &to)?) || resolve_in_root(root, &to)?.exists() {
         return Err(format!("{} is there already: move or merge the two by hand", to));
     }
     Ok(vec![(to, Some(text)), (rel, None)])
@@ -3878,7 +4223,7 @@ impl std::fmt::Debug for NetAsk<'_> {
 
 impl NetAsk<'_> {
     /// The token, when one was given and the build can use it; a sentence when it can't.
-    fn token(&self) -> Result<Option<&str>, String> {
+    pub(crate) fn token(&self) -> Result<Option<&str>, String> {
         match self.token.map(str::trim).filter(|t| !t.is_empty()) {
             Some(_) if !history::TAKES_TOKEN => Err("this Lorefile was built without the built-in git, so it can't push or pull with a token: Push and Pull use your own git sign-in".into()),
             t => Ok(t),
@@ -3913,7 +4258,7 @@ pub fn git_push_with(root: &Path, ask: NetAsk) -> Result<String, PushRefused> {
         decider_ok(&crate::trust::who_said(name))?;
     }
     let token = ask.token()?;
-    let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| if history::available() == Some(false) { NO_GIT_TO_SHARE.to_string() } else { "not inside a git repository".to_string() })?;
+    let repo = git_root(root).map_err(|e| root_error(e, git_silent_save))?.ok_or_else(|| if history::available() == Some(false) { NO_GIT_TO_SHARE.to_string() } else { "not inside a git repository".to_string() })?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     // which history pushes, and where, decided once: the look asks that address that way
@@ -3997,6 +4342,62 @@ mod tests {
         compile_save(&dir, &draft, &mut files).unwrap();
         assert_eq!(files[0].1.as_deref(), Some(lf.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lock held through a long step never looks left behind; one nobody keeps fresh does.
+    #[test]
+    fn a_lock_held_for_long_is_not_taken_for_one_left_behind() {
+        let d = scratch("fresh");
+        std::fs::create_dir_all(&d).unwrap();
+        let lock = [SpaceLock::take(&d, "long.lock").unwrap()];
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40);
+        let age = || std::time::SystemTime::now().duration_since(std::fs::metadata(&lock[0].0).unwrap().modified().unwrap()).unwrap_or_default().as_secs();
+        let set_old = || std::fs::File::options().write(true).open(&lock[0].0).unwrap().set_modified(old).unwrap();
+        {
+            let _fresh = Fresh::keep(&lock);
+            set_old();
+            std::thread::sleep(FRESH_EVERY * 6);
+            assert!(age() < 5, "{}", age());
+        }
+        std::thread::sleep(FRESH_EVERY * 4);
+        set_old();
+        std::thread::sleep(FRESH_EVERY * 4);
+        assert!(age() >= 40, "kept fresh only while it is held");
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A file replaced by way of a temporary one: what is at a name already, a link included, is
+    /// neither written through nor removed; the next name is used, nothing is left beside the file, and
+    /// who may read it is as asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_is_always_a_new_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = scratch("beside");
+        std::fs::create_dir_all(&d).unwrap();
+        let (full, outside, planted, free) = (d.join("x.yaml"), d.join("outside"), d.join("planted"), d.join("free"));
+        std::fs::write(&outside, "mine").unwrap();
+        std::os::unix::fs::symlink(&outside, &planted).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        write_by_way_of(&full, b"one", Perms::New, [planted.clone(), free.clone()].into_iter()).unwrap();
+        assert_eq!(write_by_way_of(&full, b"two", Perms::New, [planted.clone()].into_iter()).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!((std::fs::read(&full).unwrap(), std::fs::read(&outside).unwrap()), (b"one".to_vec(), b"mine".to_vec()));
+        assert!(std::fs::symlink_metadata(&planted).unwrap().file_type().is_symlink() && !free.exists());
+        // a file that is itself a link is replaced, never written through
+        let linked = d.join("linked.yaml");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        write_beside(&linked, b"new", Perms::AsItWas).unwrap();
+        assert_eq!((std::fs::read(&linked).unwrap(), std::fs::read(&outside).unwrap()), (b"new".to_vec(), b"mine".to_vec()));
+        std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o750)).unwrap();
+        write_beside(&full, b"three", Perms::AsItWas).unwrap();
+        assert_eq!(mode(&full), 0o750);
+        write_beside(&full, b"four", Perms::OwnerOnly).unwrap();
+        assert_eq!(mode(&full), 0o600);
+        write_beside(&full, b"five", Perms::New).unwrap();
+        assert_eq!(mode(&full), mode(&outside), "as any new file here");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4, "nothing is left beside them");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -7530,5 +7931,388 @@ mod tests {
         crate::history::wire::trust_for_tests(None);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&bin);
+    }
+
+    // -- 0.4.6 lane F: a filtered file, and a repository the built-in can't open --
+
+    /// Every file under `dir` (recursively) with its size and when it last changed: what a test
+    /// compares to show nothing inside `.git` was written.
+    fn files_under(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let m = std::fs::symlink_metadata(e.path()).unwrap();
+                if m.is_dir() {
+                    todo.push(e.path());
+                } else {
+                    out.push((e.path().strip_prefix(dir).unwrap().to_string_lossy().to_string(), m.len(), m.modified().unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// What a save of the sealed glossary says: `why` Lorefile doesn't run the filter.
+    fn sealed_words(why: &str) -> String {
+        format!("glossary.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile {}, so it was not saved. Edit it outside Lorefile and commit it with git, or remove the filter for this file.", why)
+    }
+
+    /// 0.4.6 lane F, part 1: the built-in runs no filter program, so a file `.gitattributes` sends
+    /// through one (git-crypt encrypts, Git LFS swaps in a pointer) would go into history in plain
+    /// text. Every commit path refuses it, in words that name the file and the filter: a save, a save
+    /// of several files, Undo, a draft, an import's branch and the commit from Settings, each before
+    /// anything is written (the files, trust.yaml, the index, an object, a ref); and Start history,
+    /// which leaves no `.git` behind. `-filter` names no filter, and the save goes through. No git
+    /// program is needed, so this runs in the history job with git gone too.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_filtered_file_is_refused_by_the_built_in_before_anything_is_written() {
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let dir = starter("filtered");
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        let cfg = EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        assert!(cfg.commit, "{:?}", cfg);
+        // a change while nothing is sealed, committed: Undo takes it back below
+        let first = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap();
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(first.replace("term: user", "term: member")), &Note::via(PAGE), None);
+        let undo_me = out.commit.clone().unwrap_or_else(|| panic!("{:?}", out));
+        // then the glossary is sealed, as git-crypt seals a file
+        std::fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed diff=sealed\n").unwrap();
+        git_commit_all(&dir, "Seal the glossary").unwrap();
+        let head = |d: &Path| crate::history::current().resolve(d, "HEAD", How::Plain).unwrap();
+        let was_head = head(&dir);
+        let was = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap();
+        let customer = std::fs::read_to_string(dir.join("types/customer.yaml")).unwrap();
+        let trust_was = std::fs::read_to_string(dir.join(trust::FILE)).ok();
+        let git_was = files_under(&dir.join(".git"));
+        let unchanged = |what: &str| {
+            assert_eq!(std::fs::read_to_string(dir.join("glossary.yaml")).unwrap(), was, "{}: the glossary", what);
+            assert_eq!(std::fs::read_to_string(dir.join("types/customer.yaml")).unwrap(), customer, "{}: the other file", what);
+            assert_eq!(std::fs::read_to_string(dir.join(trust::FILE)).ok(), trust_was, "{}: trust.yaml", what);
+            assert_eq!(head(&dir), was_head, "{}: history", what);
+            assert_eq!(files_under(&dir.join(".git")), git_was, "{}: nothing written inside .git", what);
+        };
+        let clientele = was.replace("term: client", "term: clientele");
+
+        // a save: refused before the file is written
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(clientele.clone()), &Note::via(PAGE), None);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("can't run").as_str()), "{:?}", out);
+        assert!(!out.written && out.commit.is_none(), "{:?}", out);
+        unchanged("a save");
+        // a save of several files, one of them sealed: neither is written, nor the grade of the new one
+        let widget = "entity: Widget\ndescription: A thing we sell.\nproperties:\n  widget_id: { type: string, key: true }\n";
+        let out = apply_many(&dir, cfg, &validate::validate(&load(&dir)), &[("types/widget.yaml".into(), widget.into()), ("glossary.yaml".into(), clientele.clone())], &Note::via(PAGE), None);
+        assert!(!out.stamped.is_empty(), "the save would have written a grade into trust.yaml: {:?}", out);
+        assert!(!dir.join("types/widget.yaml").exists());
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("can't run").as_str()), "{:?}", out);
+        unchanged("a save of two files");
+        // Undo puts the glossary back through the same gate
+        let out = undo(&dir, cfg, &validate::validate(&load(&dir)), &undo_me, PAGE);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("can't run").as_str()), "{:?}", out);
+        unchanged("an Undo");
+        // a person's draft, built without touching the folder: no object, no branch
+        let repo = crate::branch::Repo::of(&dir, &dir).unwrap().unwrap();
+        let out = apply_draft(&dir, cfg, &repo, "sam", None, &validate::validate(&load(&dir)), &[("glossary.yaml".into(), Some(clientele.clone()))], &Note::via("Sam via page"), None);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("can't run").as_str()), "{:?}", out);
+        unchanged("a draft");
+        // an import's branch (a proposal's is made the same way)
+        let e = crate::branch::open(&repo, crate::branch::Kind::Import, "terms", &[("glossary.yaml".into(), Some(clientele.clone()))], PAGE, "Import terms").unwrap_err();
+        assert_eq!(e, sealed_words("can't run"));
+        unchanged("an import's branch");
+        // Accept and Publish end in a merge commit on main's tip, so main's own .gitattributes count:
+        // with the line taken out of the folder's copy only, still refused before the file is written
+        std::fs::write(dir.join(".gitattributes"), "").unwrap();
+        let out = apply_many(&dir, cfg, &validate::validate(&load(&dir)), &[("glossary.yaml".into(), clientele.clone())], &Note { merge: Some(("imports/terms", &was_head)), ..Note::via(PAGE) }, None);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("can't run").as_str()), "{:?}", out);
+        unchanged("an Accept");
+        std::fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed diff=sealed\n").unwrap();
+        // a change made outside the page, committed from Settings: refused before anything is staged
+        std::fs::write(dir.join("glossary.yaml"), &clientele).unwrap();
+        assert_eq!(git_commit_all(&dir, "Clientele").unwrap_err(), "glossary.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile can't run, so nothing was committed. Commit it with git, or remove the filter for this file.");
+        assert_eq!(head(&dir), was_head);
+        assert_eq!(files_under(&dir.join(".git")), git_was, "Settings › Commit: nothing written inside .git");
+        std::fs::write(dir.join("glossary.yaml"), &was).unwrap();
+
+        // `-filter` names no filter: the save goes through and is committed
+        std::fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed diff=sealed\nglossary.yaml -filter\n").unwrap();
+        git_commit_all(&dir, "Unseal the glossary").unwrap();
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(clientele.clone()), &Note::via(PAGE), None);
+        assert!(out.written && out.commit.is_some() && out.refused.is_none(), "{:?}", out);
+
+        // Start history in a folder whose .gitattributes sends every YAML file through Git LFS:
+        // no history is started, and no .git is left behind
+        let fresh = starter("filtered-start");
+        std::fs::write(fresh.join(".gitattributes"), "*.yaml filter=lfs diff=lfs merge=lfs -text\n").unwrap();
+        let word = init_space(&fresh, &fresh, PAGE);
+        assert!(word.starts_with("off (git could not start a repository: ") && word.contains("is set to go through a git filter (`filter=lfs` in .gitattributes)") && word.contains("which Lorefile can't run, so history was not started. Start it with git instead (git init, git add, git commit), or remove the filter for this file."), "{}", word);
+        assert!(!fresh.join(".git").exists(), "no .git left behind");
+        assert_eq!(home(&fresh, &fresh), Home::Nowhere);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fresh);
+    }
+
+    /// 0.4.6 lane F, part 1, Pull: libgit2 writes a file as the history holds it (no smudge filter
+    /// runs), so a sealed file would land on disk still sealed, which Lorefile can't read. The
+    /// built-in's Pull reads the attributes of what it brings and stops before any file changes,
+    /// in words. The sealing `.gitattributes` comes with the pull itself: this folder has none.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_pull_that_would_bring_a_filtered_file_stops_before_any_file_changes() {
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let a = starter("filtered-pull-a");
+        let bare = scratch("filtered-pull-shared.git");
+        git2::Repository::init_bare(&bare).unwrap();
+        assert_eq!(init_space(&a, &a, PAGE), "on");
+        git_set_remote(&a, &a, &bare.to_string_lossy()).unwrap();
+        git_push(&a, None).map_err(|e| e.words).unwrap();
+        // a second copy of the space, as a teammate has it
+        let b = scratch("filtered-pull-b");
+        let mut todo = vec![(a.clone(), b.clone())];
+        while let Some((from, to)) = todo.pop() {
+            std::fs::create_dir_all(&to).unwrap();
+            for e in std::fs::read_dir(&from).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    todo.push((e.path(), to.join(e.file_name())));
+                } else {
+                    std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+                }
+            }
+        }
+        // the first copy seals its glossary and changes it, committed and pushed by libgit2 itself
+        // (as a git program with the filter would push it)
+        let r = git2::Repository::open(&a).unwrap();
+        let parent = r.head().unwrap().peel_to_commit().unwrap();
+        let mut tb = r.treebuilder(Some(&parent.tree().unwrap())).unwrap();
+        tb.insert(".gitattributes", r.blob(b"glossary.yaml filter=sealed\n").unwrap(), 0o100644).unwrap();
+        tb.insert("glossary.yaml", r.blob(b"SEALED:terms:\nSEALED:  - term: client\nSEALED:    means: Customer\n").unwrap(), 0o100644).unwrap();
+        let tree = r.find_tree(tb.write().unwrap()).unwrap();
+        let sig = git2::Signature::now("Mate", "mate@localhost").unwrap();
+        r.commit(Some("HEAD"), &sig, &sig, "Seal the glossary", &tree, &[&parent]).unwrap();
+        r.find_remote("origin").unwrap().push(&["refs/heads/main:refs/heads/main"], None).unwrap();
+        // the teammate pulls: refused, the folder as it was
+        let head = |d: &Path| crate::history::current().resolve(d, "HEAD", How::Plain).unwrap();
+        let (was_head, was) = (head(&b), std::fs::read_to_string(b.join("glossary.yaml")).unwrap());
+        assert_eq!(
+            git_pull(&b, &b).unwrap_err(),
+            "glossary.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile can't run, so nothing was pulled into this folder. Pull with a git program instead (git pull in a terminal), or remove the filter for this file."
+        );
+        assert_eq!(head(&b), was_head);
+        assert_eq!(std::fs::read_to_string(b.join("glossary.yaml")).unwrap(), was);
+        assert!(!b.join(".gitattributes").exists());
+        for d in [&a, &b, &bare] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// 0.4.6 lane F, part 1: the git program runs the filter in `git add`, so a direct save in a build
+    /// without `git-builtin` still commits the file as the filter makes it, as 0.4.5 did.
+    #[cfg(unix)]
+    #[test]
+    fn the_git_program_still_runs_the_filter_on_a_save() {
+        crate::history::use_for_tests(crate::history::Backend::Shell);
+        if !git_available() {
+            return;
+        }
+        let dir = starter("filtered-shell");
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        std::fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed\n").unwrap();
+        sh(&dir, &["config", "filter.sealed.clean", "sed 's/^/SEALED:/'"]);
+        sh(&dir, &["config", "filter.sealed.smudge", "sed 's/^SEALED://'"]);
+        sh(&dir, &["config", "filter.sealed.required", "true"]);
+        sh(&dir, &["add", ".gitattributes"]);
+        sh(&dir, &["commit", "-q", "-m", "Seal the glossary"]);
+        let cfg = EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        let text = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap().replace("term: client", "term: clientele");
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(text), &Note::via(PAGE), None);
+        assert!(out.written && out.commit.is_some() && out.refused.is_none(), "{:?}", out);
+        let held = sh(&dir, &["cat-file", "-p", "HEAD:glossary.yaml"]);
+        assert!(held.starts_with("SEALED:terms:") && held.contains("SEALED:  - term: clientele"), "{}", held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A space on the git program whose glossary a working filter seals, for the branch commits: the
+    /// folder, its `EditConfig` and repository, and Sam's draft and an import's branch, both made
+    /// before the filter was set. `None` with no git.
+    #[cfg(unix)]
+    #[allow(clippy::type_complexity)]
+    fn sealed_on_the_git_program(tag: &str) -> Option<(PathBuf, EditConfig, crate::branch::Repo, crate::branch::Draft, (String, String))> {
+        crate::history::use_for_tests(crate::history::Backend::Shell);
+        if !git_available() {
+            return None;
+        }
+        let dir = starter(tag);
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        let cfg = EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        let repo = crate::branch::Repo::of(&dir, &dir).unwrap().unwrap();
+        let files = [("glossary.yaml".to_string(), Some(clientele(&dir)))];
+        let out = apply_draft(&dir, cfg, &repo, "sam", None, &validate::validate(&load(&dir)), &files, &Note::via("Sam via page"), None);
+        assert!(out.written, "{:?}", out);
+        let import = crate::branch::open(&repo, crate::branch::Kind::Import, "terms", &files, PAGE, "Import terms").unwrap();
+        std::fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed\n").unwrap();
+        sh(&dir, &["config", "filter.sealed.clean", "sed 's/^/SEALED:/'"]);
+        sh(&dir, &["config", "filter.sealed.smudge", "sed 's/^SEALED://'"]);
+        sh(&dir, &["config", "filter.sealed.required", "true"]);
+        sh(&dir, &["add", ".gitattributes"]);
+        sh(&dir, &["commit", "-q", "-m", "Seal the glossary"]);
+        let draft = crate::branch::draft(&repo, "sam").unwrap().unwrap();
+        Some((dir, cfg, repo, draft, import))
+    }
+
+    /// The glossary with one word changed, as each of these saves changes it.
+    #[cfg(unix)]
+    fn clientele(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("glossary.yaml")).unwrap().replace("term: client", "term: clientele")
+    }
+
+    /// Every file of the space, every ref with what it points at, `HEAD`, and every object: what a
+    /// refused save leaves as it was.
+    #[cfg(unix)]
+    fn space_and_history(dir: &Path) -> (Vec<(String, u64, std::time::SystemTime)>, String, String) {
+        let files = files_under(dir).into_iter().filter(|(f, _, _)| !f.starts_with(".git/") || f.starts_with(".git/objects/")).filter(|(f, _, _)| !f.starts_with(".lorefile/")).collect();
+        (files, sh(dir, &["for-each-ref"]), sh(dir, &["rev-parse", "HEAD"]))
+    }
+
+    /// 0.4.6 lane F: the git program's branch commits are made of the texts themselves (no `git
+    /// add`, so no filter), and a draft is read back the same way. A draft save of a file a git filter
+    /// is meant to change went into history in plain text since 0.4.0; now it is refused, a first
+    /// draft and one that is there already, with no object, ref or file written.
+    #[cfg(unix)]
+    #[test]
+    fn the_git_program_refuses_a_draft_of_a_filtered_file() {
+        let Some((dir, cfg, repo, draft, _)) = sealed_on_the_git_program("sealed-draft") else { return };
+        let was = space_and_history(&dir);
+        let files = [("glossary.yaml".to_string(), Some(clientele(&dir).replace("term: user", "term: member")))];
+        for (who, d) in [("priya", None), ("sam", Some(&draft))] {
+            let out = apply_draft(&dir, cfg, &repo, who, d, &validate::validate(&load(&dir)), &files, &Note::via("Sam via page"), None);
+            assert_eq!(out.refused.as_deref(), Some(sealed_words("doesn't run on a draft, an Accept or a Publish").as_str()), "{}: {:?}", who, out);
+            assert!(!out.written);
+            assert_eq!(space_and_history(&dir), was, "{}", who);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same for Publish, whose merge commit on main is made the same way: refused before the
+    /// folder's file is written. Main's own `.gitattributes` count too, when the folder's copy lost
+    /// the line.
+    #[cfg(unix)]
+    #[test]
+    fn the_git_program_refuses_to_publish_a_filtered_file() {
+        let Some((dir, cfg, repo, draft, _)) = sealed_on_the_git_program("sealed-publish") else { return };
+        for attributes in ["glossary.yaml filter=sealed\n", ""] {
+            std::fs::write(dir.join(".gitattributes"), attributes).unwrap();
+            let was = space_and_history(&dir);
+            let ont = load(&dir);
+            let out = publish_draft(&dir, cfg, &repo, &draft, &validate::validate(&ont), "Sam via page", &ont);
+            assert_eq!(out.refused.as_deref(), Some(sealed_words("doesn't run on a draft, an Accept or a Publish").as_str()), "{:?}", out);
+            assert!(!out.written && out.commit.is_none());
+            assert_eq!(space_and_history(&dir), was, "with {:?} in the folder's .gitattributes", attributes);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same for Accept of a proposal or an import that waits on its own branch.
+    #[cfg(unix)]
+    #[test]
+    fn the_git_program_refuses_to_accept_a_filtered_file() {
+        let Some((dir, cfg, _, _, (name, tip))) = sealed_on_the_git_program("sealed-accept") else { return };
+        let was = space_and_history(&dir);
+        let note = Note { via: "Priya via page", summary: "Accept: an import", accepted_by: Some("Priya via page"), merge: Some((&name, &tip)), ..Default::default() };
+        let out = apply_many(&dir, cfg, &validate::validate(&load(&dir)), &[("glossary.yaml".into(), clientele(&dir))], &note, None);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("doesn't run on a draft, an Accept or a Publish").as_str()), "{:?}", out);
+        assert!(!out.written && out.commit.is_none());
+        assert_eq!(space_and_history(&dir), was);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.4.6 lane F, part 2: a `.git` the built-in can't open (a SHA-256 repository; libgit2 1.9
+    /// reads only SHA-1) is said, never taken for no repository: `/api/git` and the Share card get
+    /// the sentence, an agent's history line says it, Share refuses with it, Start history never
+    /// runs over it, and a save is written as a file with nothing written inside `.git` (and, with
+    /// `--commit-edits`, a commit refused in the same words). The repository is a real one when this
+    /// computer's git makes it (2.29 or newer): `git log` is then unchanged, and the git program
+    /// commits the saved files, as the sentence says. Elsewhere (the history job with git gone, an older git)
+    /// it is the same `.git` written by hand, which libgit2 refuses the same way.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_repository_the_built_in_cant_open_is_said_and_never_written() {
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let dir = starter("sha256");
+        let real = git_available() && Command::new("git").args(["init", "-q", "--object-format=sha256"]).current_dir(&dir).status().is_ok_and(|s| s.success());
+        if real {
+            sh(&dir, &["config", "user.name", "Dev"]);
+            sh(&dir, &["config", "user.email", "dev@example.com"]);
+            sh(&dir, &["add", "-A"]);
+            sh(&dir, &["commit", "-q", "-m", "start"]);
+        } else {
+            for d in [".git/objects/info", ".git/objects/pack", ".git/refs/heads", ".git/refs/tags"] {
+                std::fs::create_dir_all(dir.join(d)).unwrap();
+            }
+            std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(dir.join(".git/config"), "[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n[extensions]\n\tobjectformat = sha256\n").unwrap();
+        }
+        let said = "History is off: this space's repository uses git's SHA-256 format, which Lorefile can't read yet. Saves still write the files; commit them with git.";
+        let git_was = files_under(&dir.join(".git"));
+        let log_was = if real { sh(&dir, &["log", "--format=%H %s"]) } else { String::new() };
+        assert_eq!(home(&dir, &dir), Home::Unreadable(said.to_string()));
+        let info = git_info(&dir, &dir);
+        assert_eq!(info["history"], HISTORY_UNREADABLE);
+        assert_eq!(info["unreadable"], said);
+        assert_eq!(info["repo"], false);
+        assert_eq!(history_line(&dir, &dir), said);
+        assert_eq!(own_repo(&dir, &dir).unwrap_err(), said);
+        assert_eq!(git_log(&dir, 5, None).unwrap_err(), said);
+        assert_eq!(init_space(&dir, &dir, PAGE), HISTORY_UNREADABLE, "never started over it");
+        // a save: written as a file, not committed
+        let cfg = EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        assert!(!cfg.commit && !cfg.git_silent && !cfg.own, "{:?}", cfg);
+        let text = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap().replace("term: client", "term: clientele");
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(text.clone()), &Note::via(PAGE), None);
+        assert!(out.written && out.commit.is_none() && out.git_error.is_none() && out.refused.is_none(), "{:?}", out);
+        // with --commit-edits: written, and the commit refused in the same words
+        let always = EditConfig { allow: true, policy: CommitPolicy::Always, ..Default::default() }.for_space(&dir, &dir);
+        let out = apply(&dir, always, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(text.replace("term: user", "term: member")), &Note::via(PAGE), None);
+        assert!(out.written && out.commit.is_none(), "{:?}", out);
+        assert_eq!(out.git_error.as_deref(), Some(said));
+        assert_eq!(git_commit_all(&dir, "x").unwrap_err(), said);
+        assert_eq!(files_under(&dir.join(".git")), git_was, "nothing written inside .git");
+        if real {
+            assert_eq!(sh(&dir, &["log", "--format=%H %s"]), log_was, "git log unchanged");
+            // git commits what the saves wrote, as the sentence says
+            crate::history::use_for_tests(crate::history::Backend::Shell);
+            assert_eq!(home(&dir, &dir), Home::Own(canon(&dir)));
+            assert!(git_commit_all(&dir, "Clientele and member").is_ok());
+            assert_eq!(sh(&dir, &["rev-list", "--count", "HEAD"]), "2");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.4.6 lane F, part 2: history never starts over a `.git` that is there, readable or not. An
+    /// empty `.git` folder, or a `.git` file naming a folder that is gone, is no repository to git
+    /// either, so the space reads as having none; Start history says why it can't, and the `.git`
+    /// is left exactly as it was. No git program is needed.
+    #[test]
+    fn history_never_starts_over_a_git_that_is_there() {
+        #[cfg(feature = "git-builtin")]
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        if !cfg!(feature = "git-builtin") && !git_available() {
+            return;
+        }
+        let empty = starter("empty-git");
+        std::fs::create_dir_all(empty.join(".git")).unwrap();
+        let gone = starter("gone-git");
+        std::fs::write(gone.join(".git"), "gitdir: /nowhere/at/all/.git\n").unwrap();
+        for (dir, is_file) in [(&empty, false), (&gone, true)] {
+            assert_eq!(home(dir, dir), Home::Nowhere, "{}", dir.display());
+            let word = init_space(dir, dir, PAGE);
+            assert_eq!(word, "off (git could not start a repository: this folder has a .git already that can't be opened as a repository, so no new history was started over it)");
+            if is_file {
+                assert_eq!(std::fs::read_to_string(dir.join(".git")).unwrap(), "gitdir: /nowhere/at/all/.git\n");
+            } else {
+                assert_eq!(std::fs::read_dir(dir.join(".git")).unwrap().count(), 0, "the empty .git stays empty");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

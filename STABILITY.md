@@ -105,16 +105,16 @@ Three levels:
 11. **The library does less than the program, on purpose.** The `lorefile`
    crate's Rust API (since 0.4.1) never runs an action, in any release, and
    reads no credential but the sign-in of a server it starts (below), and a
-   token an app passes to one `Space::push` or `Space::pull` (0.4.6, the
-   `git-builtin` feature), used for that call, held in memory, written
+   token an app passes to one `Space::push` or `Space::pull` (0.4.8, the
+   `git-builtin` feature) or `Space::sync` (0.4.8), used for that call, held in memory, written
    nowhere and never printed; `Tokens` reads and writes that same sign-in
    file, `.lorefile/tokens.json`, for a server an app will start, and nothing
    else. Since
-   0.4.2 it writes a space's YAML files in these ways only. The first three
-   go through the page's save gate (the change compiled again on today's
+   0.4.2 it writes a space's YAML files in these ways only. The first three,
+   and `Space::copy_to` at the end of the list, go through the page's save gate (the change compiled again on today's
    files, refused if the space would have an error, written, committed as one
    commit when the space's folder has its own history, and recorded); the
-   fourth, `Space::pull` (0.4.6), brings in changes accepted elsewhere:
+   fourth, `Space::pull` (0.4.8), brings in changes accepted elsewhere:
    - `Space::accept` accepts a proposal for a named person, and is the page's
      Accept and its Accept all, the same code: refused also if the space has
      changed since the proposal was listed, and recorded with who accepted.
@@ -131,6 +131,26 @@ Three levels:
    - That server's agents, with `allow_edit(true)`: an agent's clean change
      is written straight in, marked unverified, as `lorefile serve
      --allow-edit` writes it.
+   - `Space::copy_to` (0.4.8, #72, experimental) copies a space into an empty
+     store (an app's own, a `MemoryStore`, or an empty folder): every YAML file
+     it is read from, compiled together, refused if that space would have an
+     error, written as one change by a named person, its grades as they are.
+     A space with private definitions, or a waiting proposal that would add
+     one, is copied only through `include_private`, since the copy carries
+     every file and every waiting proposal.
+
+   **A space kept in a store (0.4.8, #72, experimental).** `Space::open` reads
+   a space through an app's `Store`. For such a space, "written" above means
+   handed to the store as one `Commit`, which only the save gate makes, made
+   against the store's version the change was compiled on: `Store::commit`
+   refuses when the store moved, and nothing is written. A proposal, an
+   activity line and a lock are the store's `StateStore`'s, never a file.
+   The library writes nothing else into a store, starts no process for it,
+   and writes no file on disk for it: such a space's `dir` is a path no
+   folder can have. What an app writes into its own store itself is the
+   app's, as a file a person edits in a folder is theirs. A `FolderStore` is
+   read and written as its folder is, the same code, with everything this
+   rule says of a folder.
 
    With edits off (the default) a server the library starts writes no YAML
    file: its page reads, and every change an agent sends waits for a person.
@@ -143,6 +163,39 @@ Three levels:
    own repository, as `Space::accept` commits there: a space kept among an
    app's files is refused, so the app's own repository is never pulled,
    pushed or re-pointed from here.
+
+   `Space::sync` (0.4.8, experimental, `git-builtin`, #66) is Pull and Push in
+   one and takes a token the same way, for that call only. When both copies
+   changed it writes in two steps, and says so here plainly. First, the
+   shared copy's committed files, written into the folder as the bytes git
+   already holds, with no compile, because that copy's own save gate passed
+   them (never through `git checkout`, so no filter or hook of the folder
+   runs, and a file that needs a filter is refused first; never over a file
+   the history doesn't hold, or one changed and not committed); the branch then moves there only if it still points where sync
+   found it. Second, each change of this copy's on top: an accepted
+   proposal's ops planned again, and any other change merged three ways,
+   each through the save gate as usual, committed with its original author,
+   date and reason (a file that is not the space's YAML, a README, has no
+   gate and is written as merged). The git it runs is the history module's (`fetch`,
+   `merge-base`, `update-ref` with the expected old value, a commit per
+   change, then Push's own push with Push's look at what it would send): it
+   never force-pushes, adds nothing from `.lorefile/` to what it sends,
+   keeps the state before at `refs/lorefile/sync-backup/`, and on any refusal part way puts the
+   folder and the branch back (a sync the computer stopped is put back by
+   the next one, unless something was saved since). It also moves a
+   person's open draft that began on one of the replaced commits: the
+   draft's branch, with only its own edits, never `main`'s files; a draft
+   that clashes stops the sync with nothing changed. Private definitions stay
+   out of its answer unless the space was opened with
+   `Space::include_private`. Where both copies changed the same item it
+   writes nothing until a person names the side to keep. An answer
+   counts only for what the person was shown (`SyncOptions::keep` takes the
+   conflict itself). No grade is given anew: those a change wrote come over
+   as they were given.
+
+   Neither `Space::pull` nor `Space::sync` writes anything the shared copy
+   has into `.lorefile/` or `.git/`, as a link or as a submodule (0.4.8):
+   each looks at what it would bring and refuses before any file changes.
 
    No other call writes a YAML file: `propose`, `learn_run` and (since
    0.4.4) `import_markdown` write one proposal under `.lorefile/`; on a
@@ -159,7 +212,7 @@ Three levels:
    be reverted with git (the page's Take it back works while nothing has
    changed the files since); the library never starts a history.
 
-   **With `git-builtin` (0.4.6) the library starts no process for history.**
+   **With `git-builtin` (0.4.8) the library starts no process for history.**
    A save's commit, a proposal's branch, Accept, Undo, Take it back and
    W161's three reads (the repository's top, its remote, what it carries of
    `private/`) run in libgit2, compiled in, and run no hook (`pre-commit`,
@@ -170,7 +223,7 @@ Three levels:
    is decided by `xcode-select -p` or a git other than `/usr/bin/git` first
    on `PATH`, never by running `/usr/bin/git`, which opens a dialog on a Mac
    without the developer tools. Otherwise they use libgit2's git protocol
-   over Lorefile's own https transport (since 0.4.6's lane L: ureq, through
+   over Lorefile's own https transport (since 0.4.8's lane L: ureq, through
    the system's TLS on macOS and Windows and the OpenSSL compiled in on
    Linux, with the system's certificates and no proxy), or libgit2's folder
    transport (on Linux, OpenSSL's `SSL_CERT_FILE` and `SSL_CERT_DIR`

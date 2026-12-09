@@ -591,7 +591,7 @@ fn check_zip(path: &Path) -> Result<()> {
 
 #[cfg(not(feature = "xlsx"))]
 fn read_workbook(path: &Path, _book: &mut Book) -> Result<()> {
-    bail!("this lorefile was built without .xlsx support (the `xlsx` feature), so it can't read {}. Export each tab as a CSV file into one folder (entities.csv, fields.csv …) and import the folder, or use a full release build", path.display())
+    bail!("this lorefile was built without .xlsx support (the `xlsx` feature), so it can't read {}. Export each tab as a CSV file into one folder (entities.csv, fields.csv …) and import the folder, or use a release build", path.display())
 }
 
 // ===========================================================================

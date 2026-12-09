@@ -271,6 +271,11 @@ pub struct Ontology {
     /// The changes laid over the folder to compile this (a proposal's files): `validate` compiles
     /// the space a second time without `private/` on top of them (E041).
     pub applied: crate::loader::Overrides,
+    /// For a space kept in a store (#72): the folder its rows are read from (`Store::rows`; the
+    /// anchor, where nothing is, when the store names none). `None` for a folder: its root.
+    pub rows: Option<PathBuf>,
+    /// For a space kept in a store (#72): its manifest's name and text, as loaded (`Raw::own_manifest`).
+    pub own_manifest: Option<(String, String)>,
     /// Set by `private::public_view`: per entity, the keys its rows carry that hold a private
     /// field's values (the field and its column), which the SQL door leaves out.
     pub hidden_columns: HashMap<String, Vec<String>>,
@@ -561,6 +566,12 @@ pub(crate) fn truncate(s: &str, n: usize) -> String {
 }
 
 impl Ontology {
+    /// Where the space's row files are read from (`data/`, and the paths its sources name): its
+    /// folder, or, for a space kept in a store (#72), the folder the store names for them.
+    pub fn rows_root(&self) -> &std::path::Path {
+        self.rows.as_deref().unwrap_or(&self.root)
+    }
+
     pub fn from_raw(raw: Raw) -> Ontology {
         let mut ont = Ontology {
             root: raw.root,
@@ -592,6 +603,8 @@ impl Ontology {
             overrides: raw.overrides,
             declared_params: raw.declared_params,
             applied: raw.applied,
+            rows: raw.rows,
+            own_manifest: raw.own_manifest,
             ..Default::default()
         };
         for fs in raw.field_sets {
@@ -786,6 +799,8 @@ impl Ontology {
             overrides: self.overrides.clone(),
             declared_params: self.declared_params.clone(),
             applied: self.applied.clone(),
+            rows: self.rows.clone(),
+            own_manifest: self.own_manifest.clone(),
             hidden_columns: self.hidden_columns.clone(),
             masked: self.masked.clone(),
             idx: Index::default(),
