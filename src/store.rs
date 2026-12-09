@@ -485,8 +485,12 @@ pub(crate) mod folder {
 
     /// The folder's history, as the page's History lists it: its own line, newest first.
     pub(crate) fn history(dir: &Path, path: Option<&str>, limit: usize) -> Result<Vec<HistoryEntry>, Error> {
-        if !matches!(crate::edit::owns_history(dir, dir), Some(true)) {
-            return Ok(Vec::new());
+        match crate::edit::home(dir, dir) {
+            // git that did not answer is said by `git_log`, below
+            crate::edit::Home::Own(_) | crate::edit::Home::Unknown => {}
+            // a repository that is there and can't be read is not a folder without history (lane F)
+            crate::edit::Home::Unreadable(message) => return Err(Error::Io { message }),
+            _ => return Ok(Vec::new()),
         }
         let log = crate::edit::git_log(dir, limit, path).map_err(|message| Error::Io { message })?;
         let s = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap_or("").to_string();
@@ -706,6 +710,101 @@ mod tests {
         assert!(matches!(crate::FolderStore::new(&dir).unwrap().commit(&stale), Err(Error::Conflict { .. })));
         assert!(std::fs::read_to_string(dir.join("types/order.yaml")).unwrap().contains("One checkout."));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Git is never asked about a space kept in a store, by lane F's question before a save no more
+    /// than by any other: not once, through an open, a proposal, an accept, a listing and a copy.
+    #[test]
+    fn git_is_never_asked_about_a_store() {
+        let shop = |m: crate::MemoryStore| m.with_file("ontology.yaml", "name: shop\nformat: 5\n").with_file("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n");
+        let space = crate::Space::open(Arc::new(shop(crate::MemoryStore::new()))).unwrap();
+        let root = space.dir().to_path_buf();
+        assert_eq!(crate::edit::commit_refused(&root, &[root.join("glossary.yaml"), root.join("private/a.yaml")], true), None);
+        let op = serde_json::json!({ "op": "add_term", "term": "purchase", "means": "Order", "description": "A word." });
+        space.propose(&crate::Change::ops([op]), &crate::Note::new("r")).unwrap();
+        assert!(space.accept(&space.proposals().unwrap()[0], &crate::Decider::person("Sam")).unwrap().written);
+        space.history(5).unwrap();
+        let copy = space.copy_to(Arc::new(crate::MemoryStore::new()), &crate::Decider::person("Sam")).unwrap();
+        for r in [root.as_path(), copy.dir()] {
+            assert_eq!(crate::history::root_asks(r), 0, "{}", r.display());
+        }
+    }
+
+    /// A folder whose history can't commit a file (a git filter is meant to change it, 0.4.6 lane F)
+    /// is refused before anything is written, by `copy_to` into it and by a commit of `FolderStore`
+    /// alike; without the filter the same copy goes in as one commit.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_filtered_file_stops_a_copy_and_a_folder_stores_commit_before_they_write() {
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let top = std::env::temp_dir().join(format!("lorefile-store-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let repo = |name: &str, attributes: &str| {
+            let d = top.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(".gitattributes"), attributes).unwrap();
+            let d = crate::edit::canon(&d);
+            assert_eq!(crate::edit::init_space(&d, &d, "person via CLI"), "on");
+            d
+        };
+        let yaml = |d: &Path| folder::list(d).unwrap();
+        let commits = |d: &Path| crate::edit::git_log(d, 50, None).unwrap()["total"].as_u64().unwrap();
+        let source = crate::Space::open(Arc::new(
+            crate::MemoryStore::new()
+                .with_file("ontology.yaml", "name: shop\nformat: 5\n")
+                .with_file("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n")
+                .with_file("glossary.yaml", "terms:\n  - term: basket\n    means: Order\n    description: A word.\n"),
+        ))
+        .unwrap();
+        let word = |t: &str| crate::Change::ops([serde_json::json!({ "op": "add_term", "term": t, "means": "Order", "description": "A word." })]);
+        source.propose(&word("cart"), &crate::Note::new("r")).unwrap();
+        let sam = crate::Decider::person("Sam");
+
+        let sealed = repo("sealed", "glossary.yaml filter=sealed\n");
+        let was = commits(&sealed);
+        match source.copy_to(Arc::new(crate::FolderStore::new(&sealed).unwrap()), &sam) {
+            Err(Error::Refused { message }) => assert!(message.contains("glossary.yaml is set to go through a git filter"), "{}", message),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+        assert!(yaml(&sealed).is_empty() && folder::proposals(&sealed).unwrap().is_empty(), "{:?}", yaml(&sealed));
+        assert_eq!(commits(&sealed), was);
+
+        let open = repo("open", "\n");
+        let was = commits(&open);
+        source.copy_to(Arc::new(crate::FolderStore::new(&open).unwrap()), &sam).unwrap();
+        assert_eq!((yaml(&open).len(), commits(&open)), (3, was + 1));
+
+        // sealed later, and written through a store that wraps the folder
+        std::fs::write(open.join(".gitattributes"), "glossary.yaml filter=sealed\n").unwrap();
+        crate::edit::git_commit_all(&open, "Seal the glossary").unwrap();
+        let (was, text) = (commits(&open), std::fs::read_to_string(open.join("glossary.yaml")).unwrap());
+        let space = crate::Space::open(Arc::new(Wrapped(crate::FolderStore::new(&open).unwrap()))).unwrap();
+        let said = space.accept(&space.proposals().unwrap()[0], &sam).unwrap_err().to_string();
+        assert!(said.contains("is set to go through a git filter"), "{}", said);
+        assert_eq!((std::fs::read_to_string(open.join("glossary.yaml")).unwrap(), commits(&open)), (text, was));
+        assert!(!open.join("trust.yaml").exists(), "nor the grade");
+        assert_eq!(space.proposals().unwrap().len(), 1, "it still waits");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// A repository that is there and can't be read is said by `Space::history`, never an empty list.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn history_says_why_a_repository_can_not_be_read() {
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let d = std::env::temp_dir().join(format!("lorefile-store-unreadable-{}", std::process::id())).join("shop");
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+        assert_eq!(crate::Space::load(&d).unwrap().history(5).unwrap(), Vec::new(), "no repository: nothing to list");
+        for f in ["objects", "refs/heads"] {
+            std::fs::create_dir_all(d.join(".git").join(f)).unwrap();
+        }
+        std::fs::write(d.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(d.join(".git/config"), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n").unwrap();
+        let said = crate::Space::load(&d).unwrap().history(5).unwrap_err().to_string();
+        assert!(said.contains("History is off"), "{}", said);
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 
     /// The store's files are read in the order a folder's walk reads them, with what the walk

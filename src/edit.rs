@@ -2524,6 +2524,15 @@ pub(crate) fn write_change(root: &Path, files: &[(String, Option<String>)], mess
     for (rel, _) in files {
         fulls.push(resolve_in_root(root, &safe_rel_path(rel)?)?);
     }
+    // as every save that will be committed (0.4.6 lane F): a file the history can't commit is refused
+    // before anything is written
+    let commits = owns_history(root, root) == Some(true);
+    if commits {
+        let will: Vec<PathBuf> = fulls.iter().zip(files).filter(|(_, (_, t))| t.is_some()).map(|(f, _)| f.clone()).collect();
+        if let Some(e) = commit_refused(root, &will, false) {
+            return Err(e);
+        }
+    }
     {
         let _writing = Writing::start(root);
         for (full, (_, text)) in fulls.iter().zip(files) {
@@ -2534,7 +2543,7 @@ pub(crate) fn write_change(root: &Path, files: &[(String, Option<String>)], mess
             }
         }
     }
-    if owns_history(root, root) != Some(true) {
+    if !commits {
         return Ok(None);
     }
     commit_many(root, &fulls, message, &Note { via: author, summary: message, accepted_by, ..Default::default() })
