@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.6 (2026-12-09)
 
-History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. For a person who has git nothing looks different: the same commits, authors, messages and History page. The file format is still 5.
+History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. For a person who has git nothing looks different: the same commits, authors, messages and History page. Each network call of the built-in stops at 90 seconds however slowly the server answers, on every platform, and a Push and a Pull were run against GitHub itself from Linux, macOS and Windows before this release. The file format is still 5.
 
 ### Added
 
@@ -39,7 +39,7 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 - **The check for a git program on macOS** no longer runs `/usr/bin/git`: a git counts as there when `xcode-select -p` succeeds, or a git other than `/usr/bin/git` (Homebrew's) is first on `PATH`. Elsewhere it is `git --version`, as before. This holds with or without the feature.
 - **The slim release** (`lorefile-slim`, `--no-default-features --features rdf`) has no built-in git and uses the git program as before. An app embedding the library turns it on with `features = ["git-builtin"]`.
 - **Push over ssh** needs the git program; with none, it is refused in one sentence, and Connect says so when the address is saved. So does a `git://` address: the built-in refuses one (it has no encryption and no sign-in, and the built-in's transport takes https and http only). The Docker image keeps `git` for that. So does lining up a space and its shared copy when both have changed: with no git program, Pull says that this step needs one (or a tool such as GitHub Desktop).
-- **A token is made for GitHub, GitLab and Gitea.** It is sent as a sign-in with the user name `x-access-token`; Bitbucket wants another name, so with no git program Bitbucket needs one for now. The built-in's https was tested against a git server on the same computer (`git http-backend` behind TLS, in CI too); a run against the hosts themselves comes before the release.
+- **A token is made for GitHub, GitLab and Gitea.** It is sent as a sign-in with the user name `x-access-token`; Bitbucket wants another name, so with no git program Bitbucket needs one for now. The built-in's https is tested against a git server on the same computer (`git http-backend` behind TLS, in CI), and was run against GitHub itself before this release, from Linux, macOS and Windows (the release build): a first push, a second push, a pull of a change made on the site, and a wrong token refused in a sentence. Against GitLab and Bitbucket it was run read-only: a pull from a public repository, and a sign-in refused.
 - **`lorefile --version` says how the build keeps history**: `lorefile 0.4.6 (file format 5; history: built-in; previews: extend@1, review-by@1, origin-policy@1)`, or `history: git program` for the slim build. A script that reads the version takes the second word, as before.
 - **`cargo install lorefile` needs `perl` and `make`**: it compiles libgit2 and, on macOS and Linux, OpenSSL in.
 - **A Push that passed can now be refused.** Push looks at a merge commit's own changes, so a merge resolution that added a private definition, or a file under `private/`, that a later commit took away again stops a Push that 0.4.5 let through: fold your unpushed commits as the Share card shows, or Push anyway with your name. No check's verdict changes.
@@ -54,7 +54,8 @@ The file format is still 5. `stability/api.txt` gains 12 lines and `cli.txt` 4; 
 ### Known issues
 
 - **No proxy in the built-in.** It reads neither git's `http.proxy` nor `https_proxy`. Behind a proxy you must go through, Push and Pull need the git program, with no token.
-- **Windows is untested.** The built-in ships in the Windows full build, and no CI job runs it there.
+- **Windows has no CI job.** The built-in ships in the Windows full build. Its push and pull were run once against GitHub from Windows (the release build, before the tag), and no CI job runs it there.
+- **A debug build stops at once on Windows.** `cargo build` without `--release` makes a `lorefile.exe` that says "thread 'main' has overflowed its stack" before it prints anything, as 0.4.5's did: Windows gives a program's first thread 1 MB. The release binaries and `cargo install lorefile` are release builds and are not affected.
 - 0.4.5's known issues stand, and 0.4.4's with them, except half of 0.4.4's line on Push: a merge commit's own changes are now looked at. A definition made shared since, whose older private text an unpushed commit still carries, is still not listed.
 
 ## 0.4.5 (2026-12-08)
