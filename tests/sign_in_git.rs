@@ -750,6 +750,15 @@ fn a_gitignore_that_hides_nothing_never_shows_a_login_to_git() {
         assert_eq!(tree.get_path(Path::new(".lorefile")).unwrap().to_object(&repo).unwrap().as_tree().unwrap().len(), 1, "{}: the clone's .gitignore alone", tag);
         assert_eq!(run.get("/api/git").1["uncommitted"], serde_json::json!([]), "{}", tag);
     }
+    // a comment, a blank line and `!.gitignore` hide as much as the line alone: the login stays
+    let dir = s.0.join("a-comment");
+    let [login, ..] = served_before(&dir);
+    fs::write(dir.join(".lorefile/.gitignore"), "# Lorefile's own state, not ours\n\n*\n!.gitignore\n").unwrap();
+    commit(&git2::Repository::init(&dir).unwrap(), &["ontology.yaml".into()], true);
+    for n in 1..=3 {
+        let run = Run::new(&dir, &[]);
+        assert!(run.login() == login && !run.said.iter().any(|l| l.starts_with("Login ")), "start {}: {:#?}", n, run.said);
+    }
     // the reason, the first time
     let dir = s.0.join("why");
     served_before(&dir);

@@ -510,10 +510,13 @@ pub fn lorefile_dir(root: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Whether a `.gitignore`'s text hides everything beside it, as the one Lorefile writes into `.lorefile/`
-/// does.
+/// does: a line `*`, and besides it only blank lines, comments and `!.gitignore`, which shows that file
+/// alone. Any other line might show one again, so it doesn't. Read as git reads it: spaces at a line's
+/// start are part of it.
 #[cfg(feature = "serve")]
 pub(crate) fn hides_all(text: &str) -> bool {
-    text.lines().map(str::trim).filter(|l| !l.is_empty()).eq(["*"])
+    let mut lines = text.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.starts_with('#') && *l != "!.gitignore").peekable();
+    lines.peek().is_some() && lines.all(|l| l == "*")
 }
 
 /// One of Lorefile's own files or folders, `<root>/.lorefile/<rel>`, about to be written: an error in
@@ -1136,6 +1139,17 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lorefile-spaces-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_gitignore_hides_all_with_a_star_and_nothing_that_shows_a_file_again() {
+        for yes in ["*\n", "*", "*\r\n", "*  \n", "# Lorefile's own state\n*\n", "\n*\n\n# kept here\n", "*\n!.gitignore\n", "!.gitignore\n# the team's\n*\n"] {
+            assert!(hides_all(yes), "{:?}", yes);
+        }
+        for no in ["", "\n", "# *\n", "!.gitignore\n", " *\n", "*.json\n", "*\n!auth.toml\n", "*\n!*\n", "*\n!*.toml\n", "*\n!proposals/\n", "*\n !.gitignore\n", "*\n!.gitignore*\n", "*\n\\!x\n", "auth.toml\ntokens.json\n"] {
+            assert!(!hides_all(no), "{:?}", no);
+        }
     }
 
     #[test]
