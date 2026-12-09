@@ -157,6 +157,10 @@ mod extra;
 mod loader;
 mod markdown;
 mod migrate;
+// #99: the two commands that call it come with the command line's part
+#[cfg(feature = "cli")]
+#[allow(dead_code)]
+mod onefile;
 mod plainyaml;
 mod preview;
 mod private;

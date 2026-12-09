@@ -45,7 +45,7 @@ Never written or read: `.lorefile/` (it holds the sign-in), `.git/` (hooks, sett
 - **takes plain files at the names above only.** A link, device, pipe, sparse file or other name refuses the whole file, where the example download skips hidden names;
 - **fences each path** with `safe_rel_path`. It also refuses a name that comes twice, twice but for upper and lower case (one file on a Mac), or that Windows can't hold (`con.yaml`, a `:`);
 - **has limits:** 256 MB for the file (checked before reading, so no header can ask for more), 20,000 entries, 16 MB a YAML file (a large space's `trust.yaml` runs to several MB), 500 proposals of up to 5 MB each (a bundle's limit), 10,000 past changes of up to 4 KB each. The export keeps to the same limits and says what it left out, so it never writes a file that can't be loaded;
-- **rebuilds each proposal** from its ops or files, its reason and its sender, under a new id, always waiting. Approvals (a forged "1 of 2"), decisions, branches, snapshots and old check results are never read. One that does not compile on the loaded space is left out and counted;
+- **makes each proposal again** by the tool an agent calls, edits off, from its ops or files and its reason, under a new id, always waiting. So the file has an agent's powers and no more. Its sender always reads as an agent's, from a file: `agent via file (crm-agent)`. Approvals (a forged "1 of 2"), decisions, branches, snapshots and old check results are never read. One the tool refuses is left out and counted. An agent's report of a check is one of these without `--keep-grades`: it is about a definition somebody here accepted;
 - **calls no address.** Loading reads no rows, and remote sources are refused today already.
 
 Grades matter most here: without `--keep-grades`, agents see a stranger's definitions as not approved by anyone, as after every other import.
@@ -73,8 +73,9 @@ Without `--include-private`:
 - **Files under `private/` are left out and counted.** The rest still compiles: E041 already makes sure shared files need nothing from `private/`.
 - **A private definition inside a shared file stops the export**, with the fix Push names **[Vinay 2]**. Cutting it out means rewriting the file, which loses its comments and layout.
 - **A private name in a shared file's prose or comments** reads `(private)`, as in the other exports. The result is compiled before it is written. A grade on a text changed this way no longer matches, and the export says how many.
-- **A proposal** that touches or names a private definition is left out and counted.
-- **A past change** has private names masked: today's, and those found in older versions of the files by Push's own look. **Limit:** a name whose definition was deleted from `private/` left no trace, so it can't be recognised if an old sentence says it. The export says this whenever the space keeps a `private/` folder.
+- **A private name anywhere else** stays as written when it is an ordinary value there (a rule's text, an enum's value), as in the other exports. Where it stands alone as a reference, or shares a line with text that must stay, the export stops and names the file.
+- **A proposal** that touches, names or would make a private definition is left out and counted. A run's step texts never travel, asked or not: they stay where the run was saved, as today.
+- **A past change** has private names masked: today's, and those found in older versions of the files by Push's own look. **Limit:** a name whose definition was deleted from `private/` left no trace, so it can't be recognised if an old sentence says it. The export says this whenever the space keeps a `private/` folder. When the older versions can't be checked, the list is left out and the export says why. In a folder of spaces with one history, a change that touched another space too reads "Changed 1 file here, and other spaces".
 
 With `--include-private` everything travels, and the command says that the file is now private.
 
@@ -87,8 +88,8 @@ An app with its own store loads a file in two steps: `lorefile import` into a fo
 ## 5. How it stacks on PR #96
 
 - **Uses from #96:** `copy_to`'s way through the save gate, `Space::history`, `StateStore`.
-- **New:** `src/onefile.rs`, `tests/onefile.rs`.
-- **Changed:** `src/cli.rs` and `stability/cli.txt` (#98 changes both), `src/api.rs` and `src/store.rs` (#96), `src/serve.rs` and `src/ui/index.html` (History's list; #97 and #98 change both), `src/lib.rs`, STABILITY.md rule 11, README, CHANGELOG. Not `src/history/`, not the file format.
+- **New:** `src/onefile.rs` with its tests in `src/onefile_tests.rs` (the module is private to the crate), and `tests/onefile.rs` for the two commands.
+- **Changed:** `src/cli.rs` and `stability/cli.txt` (#98 changes both), `src/api.rs` and `src/store.rs` (#96), `src/serve.rs` and `src/ui/index.html` (History's list; #97 and #98 change both), `src/lib.rs`, `src/edit.rs` (`once_private`, beside Push's look), STABILITY.md rule 11, README, CHANGELOG. Not `src/history/`, not the file format.
 - **Start:** it can begin before #96 merges, on a local branch from #96, with the reader, the writer and their tests, which touch no shared file. The command line and the History page wait for #97 and #98. Main takes squash merges and nobody force-pushes, so the PR is opened from a fresh branch off main once #96 is in.
 - **Size:** about 1,500 lines for files and proposals both ways, plus section 2's choice.
 

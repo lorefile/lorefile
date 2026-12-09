@@ -3853,6 +3853,35 @@ fn compile_over(dir: &Path, ov: &Overrides) -> Result<Ontology, Unanswered> {
     r
 }
 
+/// Every name that some version of the repository's shared files called private and no file shows
+/// now (#99): what a list of past changes masks beside today's. Push's own look, over every commit.
+/// An error, in words, when it can't be told for this space: a version of a file that could not be
+/// read, or one that holds a file of its `private/`, whose names this look doesn't read.
+#[cfg(feature = "cli")]
+pub(crate) fn once_private(root: &Path) -> Result<Vec<String>, String> {
+    let Some(repo) = git_root(root)? else { return Ok(Vec::new()) };
+    let seen = travel_in(&repo, root, &[], std::time::Instant::now() + PUSH_CHECK_WAIT).map_err(|e| match e {
+        Unanswered::TimedOut => "it took longer than 90 seconds".to_string(),
+        Unanswered::Failed(why) => why,
+    })?;
+    // of this space's own files: a change that touched a neighbour's is never told in its words
+    if seen.files.iter().any(|f| f.here) {
+        return Err("an older version holds a file of private/".into());
+    }
+    if let Some(f) = seen.unreadable.iter().find(|f| f.here) {
+        return Err(format!("a version of {} could not be read", f.file));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for k in &seen.keyed {
+        let own = k.name.rsplit(['.', '/']).next().unwrap_or("").trim();
+        names.extend([k.name.as_str(), own].into_iter().filter(|n| n.chars().count() >= 3).map(str::to_string));
+    }
+    // the longest first: `Order.internal_note` before `internal_note`
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    names.dedup();
+    Ok(names)
+}
+
 /// `private_in_push` for the space at `root` in `repo`, stopped at `until`.
 fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Instant) -> Result<Travel, Unanswered> {
     let h = history::current();
