@@ -163,3 +163,125 @@ fn a_space_loaded_beside_others_joins_their_history() {
     let log = String::from_utf8(git(&["log", "--format=%s", "--name-only", "--", "acme"]).unwrap().stdout).unwrap();
     assert!(log.starts_with("Loaded acme-shop from acme.tar\n") && log.contains("acme/types/order.yaml") && !log.contains(".lorefile"), "{}", log);
 }
+
+/// Every file under a folder, with its text.
+fn under(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).into_iter().flatten().map(|e| e.unwrap().path()) {
+        if e.is_dir() {
+            out.extend(under(&e));
+        } else {
+            out.push((e.clone(), String::from_utf8_lossy(&fs::read(&e).unwrap()).to_string()));
+        }
+    }
+    out
+}
+
+/// The real sign-in files, made by the program: in `.lorefile/`, and, once git holds one of those, in the
+/// repository's own git folder. No secret, hash or name of one is in a file, in a copy, or in the past
+/// changes, whoever asks; nor is the change that put one into git.
+#[test]
+fn no_real_sign_in_file_leaves_with_a_space() {
+    use lorefile::{Decider, MemoryStore, Space, StateStore};
+    let t = Tmp::new("sign-in");
+    let shop = t.0.join("acme-shop");
+    let git = |args: &[&str]| Command::new("git").arg("-C").arg(&shop).args(["-c", "user.name=Sam", "-c", "user.email=sam@example.com"]).args(args).output().is_ok_and(|o| o.status.success());
+    if !git(&["init", "-q", "-b", "main"]) {
+        return;
+    }
+    fs::write(shop.join(".gitignore"), "/private/\n").unwrap();
+    assert!(git(&["add", "-A"]) && git(&["commit", "-q", "-m", "Start"]));
+    let token = |name: &str| {
+        let (ok, said) = t.run(&["--json", "token", "add", name, "--level", "read", "--dir", "acme-shop"]);
+        assert!(ok, "{}", said);
+    };
+    // the server's own login, and a named token; then a team commits them
+    let serve = |port: &str, file: &dyn Fn() -> bool| {
+        let mut kid = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["serve", "--no-examples", "--port", port, "--dir"]).arg(&shop).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let since = std::time::Instant::now();
+        while !file() && since.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let made = file();
+        let _ = kid.kill();
+        let _ = kid.wait();
+        assert!(made, "the server made its login");
+    };
+    token("nightly");
+    serve("7926", &|| shop.join(".lorefile/auth.toml").exists());
+    assert!(git(&["add", "-f", ".lorefile/auth.toml", ".lorefile/tokens.json"]) && git(&["commit", "-q", "-m", "Keep the kookaburra login"]));
+    let kept = || under(&shop.join(".git/lorefile"));
+    token("weekly");
+    serve("7927", &|| kept().iter().any(|(p, t)| p.ends_with("auth.toml") && !t.is_empty()));
+    let files: Vec<(PathBuf, String)> = kept().into_iter().chain(["auth.toml", "tokens.json"].map(|f| (shop.join(".lorefile").join(f), fs::read_to_string(shop.join(".lorefile").join(f)).unwrap()))).collect();
+    assert!(kept().iter().any(|(p, _)| p.ends_with("tokens.json")) && kept().iter().any(|(p, _)| p.ends_with("auth.toml")), "{:?}", kept());
+    // what is in them that nobody else may have: every long word
+    let secrets: std::collections::BTreeSet<String> = files.iter().flat_map(|(_, t)| t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).filter(|w| w.len() >= 24).map(str::to_string).collect::<Vec<_>>()).collect();
+    assert!(secrets.len() >= 4, "{} long words in {} files", secrets.len(), files.len());
+    let clean = |what: &str, text: &str| {
+        assert!(!secrets.iter().any(|s| text.contains(s.as_str())), "{} holds a secret", what);
+        for name in ["auth.toml", "tokens.json", "kookaburra", "nightly", "weekly"] {
+            assert!(!text.contains(name), "{} says {}", what, name);
+        }
+    };
+    let (ok, said) = t.run(&["export", "--dir", "acme-shop", "--to", "shared.tar"]);
+    assert!(ok && said.contains("1 past change."), "{}", said);
+    let (ok, said) = t.run(&["export", "--dir", "acme-shop", "--to", "all.tar", "--include-private"]);
+    assert!(ok && said.contains("1 past change."), "{}", said);
+    for tar in ["shared.tar", "all.tar"] {
+        clean(tar, &String::from_utf8_lossy(&fs::read(t.0.join(tar)).unwrap()));
+        let into = tar.trim_end_matches(".tar");
+        assert!(t.run(&["import", "--from", tar, "--into", into]).0);
+        for (p, text) in under(&t.0.join(into)).into_iter().filter(|(p, _)| !p.components().any(|c| c.as_os_str() == ".git")) {
+            clean(&p.display().to_string(), &text);
+        }
+        // and on from there into an app's store, with the list
+        let store = std::sync::Arc::new(MemoryStore::new());
+        Space::load(t.0.join(into)).unwrap().include_private().copy_to(store.clone(), &Decider::person("Sam")).unwrap();
+        assert_eq!(store.earlier().unwrap().len(), 1);
+        clean("the store", &format!("{:?}{:?}{:?}{:?}", store.files(), store.proposals(), store.earlier(), store.activity(100)));
+    }
+    let store = std::sync::Arc::new(MemoryStore::new());
+    Space::load(&shop).unwrap().include_private().copy_to(store.clone(), &Decider::person("Sam")).unwrap();
+    clean("a copy of the space itself", &format!("{:?}{:?}{:?}{:?}", store.files(), store.proposals(), store.earlier(), store.activity(100)));
+}
+
+/// A space whose policy wants two people's Accept, loaded into a repository: the approval given where it
+/// came from is not in the file, and the ones given here count, in a repository of its own and beside other
+/// spaces in one.
+#[test]
+fn approvals_count_where_they_are_given() {
+    use lorefile::{Change, Decider, Note, Space};
+    let t = Tmp::new("approvals");
+    let git = |args: &[&str]| Command::new("git").arg("-C").arg(t.0.join("spaces")).args(["-c", "user.name=Sam", "-c", "user.email=sam@example.com"]).args(args).output();
+    fs::create_dir_all(t.0.join("spaces/other/types")).unwrap();
+    fs::write(t.0.join("spaces/other/ontology.yaml"), "name: other\nformat: 5\n").unwrap();
+    fs::write(t.0.join("spaces/other/types/order.yaml"), ORDER).unwrap();
+    if !git(&["init", "-q", "-b", "main"]).is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    git(&["add", "-A"]).unwrap();
+    assert!(git(&["commit", "-q", "-m", "Start"]).unwrap().status.success());
+    let shop = t.0.join("acme-shop");
+    fs::remove_dir_all(shop.join("private")).unwrap();
+    fs::write(shop.join("ontology.yaml"), "name: acme-shop\nformat: 5\npreview: [origin-policy]\npolicy:\n  - when: { entity: Order, fields: [order_id] }\n    approvers: 2\n").unwrap();
+    let s = Space::load(&shop).unwrap();
+    let op = serde_json::json!({ "op": "set_property_description", "type": "Order", "property": "order_id", "text": "The number on the receipt." });
+    s.propose(&Change::ops([op]), &Note::new("Learned at the till").from_agent("till")).unwrap();
+    let first = |s: &Space| s.proposals().unwrap().remove(0);
+    assert!(!s.accept(&first(&s), &Decider::person("Priya")).unwrap().written, "one of two");
+    assert!(t.run(&["export", "--dir", "acme-shop", "--to", "acme.tar"]).0);
+    for into in ["alone", "spaces/acme"] {
+        let (ok, said) = t.run(&["import", "--from", "acme.tar", "--into", into]);
+        assert!(ok && said.contains("1 proposal waiting") && said.contains("Committed in the repository around it") == (into != "alone"), "{}: {}", into, said);
+        let s = Space::load(t.0.join(into)).unwrap();
+        let words = |s: &Space| first(s).detail["policy"]["words"].as_str().unwrap().to_string();
+        assert!(words(&s).ends_with("None of 2 yet."), "{}: {}", into, words(&s));
+        assert!(!s.accept(&first(&s), &Decider::person("Ann")).unwrap().written);
+        assert!(words(&s).ends_with("1 of 2: Ann."), "{}: {}", into, words(&s));
+        assert!(s.accept(&first(&s), &Decider::person("Kim")).unwrap().written, "{}", into);
+        assert!(fs::read_to_string(t.0.join(into).join("types/order.yaml")).unwrap().contains("on the receipt"));
+    }
+    let held = String::from_utf8(git(&["ls-files"]).unwrap().stdout).unwrap();
+    assert!(held.contains("acme/types/order.yaml") && !held.contains(".lorefile"), "{}", held);
+}
