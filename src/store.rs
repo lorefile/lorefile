@@ -40,11 +40,11 @@ impl Drop for Binding {
 }
 
 /// One `Space` call that asks a store: the first of its store calls that failed, in the store's
-/// words, and whether its change is in the store already.
+/// words, and whether what it came to write is in the store already (a commit, a new proposal).
 #[derive(Default)]
 struct Frame {
     failed: Option<String>,
-    committed: bool,
+    written: bool,
 }
 
 thread_local! {
@@ -74,11 +74,21 @@ pub(crate) fn call<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> 
     }
 }
 
+/// What the call came to write is in the store.
+fn written() {
+    CALLS.with(|c| {
+        if let Some(f) = c.borrow_mut().last_mut() {
+            f.written = true;
+        }
+    });
+}
+
 /// A store call failed. Once the call's change is in the store it is no longer the call's failure:
-/// the change was written, and saying otherwise would be wrong.
+/// the change was written, and saying otherwise would be wrong. So nothing the change needs may be
+/// read after it: code that writes more than one thing reads all of it first (`Space::copy_to`).
 fn note_failure(e: &Error) {
     CALLS.with(|c| {
-        if let Some(f) = c.borrow_mut().last_mut().filter(|f| !f.committed) {
+        if let Some(f) = c.borrow_mut().last_mut().filter(|f| !f.written) {
             f.failed.get_or_insert_with(|| e.to_string());
         }
     });
@@ -216,26 +226,36 @@ pub(crate) fn is_dir(root: &Path, rel: &str) -> bool {
     }
 }
 
-/// The YAML files of a store, as the loader's walk of a folder finds them: paths inside the space
-/// with `/`, each fenced (no `..`, nothing absolute), none with a part that is hidden or named
-/// `data` or `target`, `.yaml` or `.yml` only, each once, in the walk's order (by name, folder by
-/// folder, a folder's files where its name sorts).
+/// The YAML files of a store, as the loader's walk of a folder finds them: each once, in the walk's
+/// order (by name, folder by folder, a folder's files where its name sorts). Only what the walk skips
+/// is skipped: a file that is not `.yaml` or `.yml`, or with a part that is hidden or named `data` or
+/// `target`. A YAML file listed any other way than a save would spell its path (`/types/order.yaml`,
+/// `types\order.yaml`, one with `..`) is an error that names it: a space read without it would answer
+/// without its guardrails, and nobody would know.
 pub(crate) fn listed(b: &Binding) -> Result<Vec<String>, String> {
     let all = b.store.list().map_err(|e| {
         note_failure(&e);
         format!("the store could not list its files: {}", e)
     })?;
-    let mut out: Vec<String> = all
-        .into_iter()
-        .filter_map(|f| {
-            let parts: Vec<&str> = f.split('/').collect();
-            if parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || p.starts_with('.') || *p == "data" || *p == "target") || f.contains('\\') || f.contains('\0') {
-                return None;
-            }
-            let ext = Path::new(&f).extension().and_then(|e| e.to_str()).unwrap_or("");
-            (ext == "yaml" || ext == "yml").then_some(f)
-        })
-        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for f in all {
+        if !(f.ends_with(".yaml") || f.ends_with(".yml")) {
+            continue;
+        }
+        let odd = |why: &str| format!("the store lists `{}`, which is not how a space's file is named ({}): list it as `types/order.yaml` is written, with `/` between folders and nothing before the first", f, why);
+        let parts: Vec<&str> = f.split('/').collect();
+        if f.contains(['\\', '\0']) || parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+            return Err(odd("an empty part, `.`, `..` or a backslash"));
+        }
+        if parts.iter().any(|p| p.starts_with('.') || *p == "data" || *p == "target") {
+            continue;
+        }
+        match crate::edit::safe_rel_path(&f) {
+            Ok(safe) if safe == f => out.push(f),
+            Ok(_) => return Err(odd("a space before or after it")),
+            Err(why) => return Err(odd(&why)),
+        }
+    }
     out.sort_by(|a, b| a.split('/').cmp(b.split('/')));
     out.dedup();
     Ok(out)
@@ -278,7 +298,13 @@ pub(crate) fn put_proposal(root: &Path, id: &str, json: &str, new: bool) -> Opti
         return Some(Put::Failed(e));
     }
     Some(match b.store.state().put_proposal(id, json, new) {
-        Ok(()) => Put::Kept,
+        Ok(()) => {
+            // a new proposal waits: saying the call failed would be wrong from here on
+            if new {
+                written();
+            }
+            Put::Kept
+        }
         Err(Error::Conflict { .. }) if new => Put::Taken,
         Err(e) => {
             note_failure(&e);
@@ -364,11 +390,7 @@ pub(crate) fn commit(b: &Binding, change: Commit) -> Committed {
     }
     match b.store.commit(&change) {
         Ok(rev) => {
-            CALLS.with(|c| {
-                if let Some(f) = c.borrow_mut().last_mut() {
-                    f.committed = true;
-                }
-            });
+            written();
             Committed::Done(rev)
         }
         Err(Error::Conflict { .. }) => Committed::Moved,
@@ -480,9 +502,9 @@ pub(crate) mod folder {
         dir.join(".lorefile").join("proposals")
     }
 
-    /// A proposal id as a file name: no folder, nothing hidden.
+    /// A proposal id as a file name: no folder, nothing hidden, no drive (`C:x` on Windows).
     fn id_ok(id: &str) -> Result<&str, Error> {
-        if id.is_empty() || id.contains(['/', '\\', '\0']) || id.starts_with('.') {
+        if id.is_empty() || id.contains(['/', '\\', '\0', ':']) || id.starts_with('.') {
             return Err(refused(format!("`{}` is not a proposal id", id)));
         }
         Ok(id)
@@ -690,7 +712,7 @@ mod tests {
     /// skips left out.
     #[test]
     fn a_store_is_listed_as_a_folder_is_walked() {
-        let store = crate::MemoryStore::new()
+        let store = || crate::MemoryStore::new()
             .with_file("types/order.yaml", "x")
             .with_file("glossary.yaml", "x")
             .with_file("a.yaml", "x")
@@ -698,10 +720,13 @@ mod tests {
             .with_file("ontology.yaml", "x")
             .with_file("data/rows.yaml", "x")
             .with_file("types/.hidden.yaml", "x")
-            .with_file("notes.md", "x")
-            .with_file("../up.yaml", "x")
-            .with_file("/abs.yaml", "x");
-        let b = bind(Arc::new(store), None);
+            .with_file("notes.md", "x");
+        let b = bind(Arc::new(store()), None);
         assert_eq!(listed(&b).unwrap(), ["a/b.yaml", "a.yaml", "glossary.yaml", "ontology.yaml", "types/order.yaml"]);
+        // a file the walk would read, under a name it would never give: said, never left out
+        for odd in ["../up.yaml", "/abs.yaml", "types//a.yaml", "types\\a.yaml", "./a.yaml", " a.yaml", "~a.yaml"] {
+            let b = bind(Arc::new(store().with_file(odd, "x")), None);
+            assert!(listed(&b).unwrap_err().contains(&format!("`{}`", odd)), "{:?}", odd);
+        }
     }
 }

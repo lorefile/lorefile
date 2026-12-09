@@ -580,3 +580,324 @@ fn a_store_call_that_fails_fails_the_call_never_shortens_the_answer() {
     }
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+// --- the reviews of ed9636c ---
+
+/// A copy moves all of it or says what it left: whichever one call to either store fails, the copy
+/// is whole, or nothing was written, or the error names each proposal that did not come along.
+#[test]
+fn a_copy_never_leaves_a_proposal_behind_without_a_word() {
+    let source = || {
+        let db = Arc::new(graded_shop());
+        let s = Space::open(db.clone()).unwrap();
+        for t in ["purchase", "receipt", "cart"] {
+            s.propose(&Change::ops([json!({ "op": "add_term", "term": t, "means": "Order", "description": "A word." })]), &Note::new(t)).unwrap();
+        }
+        db.fail_call(None);
+        (db, s)
+    };
+    let (from, s) = source();
+    let to = Arc::new(Db::default());
+    s.copy_to(to.clone(), &Decider::person("Sam")).unwrap();
+    let (reads, writes) = (from.calls(), to.calls());
+    assert_eq!((to.files(), to.kept().len()), (from.files(), 3));
+    let (mut wrong, mut partly) = (Vec::new(), 0);
+    for (side, n) in (0..reads).map(|n| ("source", n)).chain((0..writes).map(|n| ("target", n))) {
+        let (from, s) = source();
+        let to = Arc::new(Db::default());
+        if side == "source" { from.fail_call(Some(n)) } else { to.fail_call(Some(n)) }
+        let done = s.copy_to(to.clone(), &Decider::person("Sam"));
+        let (kept, ids) = (to.kept(), from.kept());
+        match done {
+            Ok(_) if to.files() == from.files() && kept.len() == 3 => {}
+            Ok(_) => wrong.push(format!("{} call {}: Ok, with {} of 3 proposals", side, n, kept.len())),
+            Err(e) if to.commits().is_empty() => {
+                if !to.files().is_empty() || !kept.is_empty() || !e.to_string().contains(DROPPED) {
+                    wrong.push(format!("{} call {}: refused, and the target holds something, or without the store's words: {}", side, n, e));
+                }
+            }
+            Err(e) => {
+                partly += 1;
+                let said = e.to_string();
+                let named: Vec<&String> = ids.keys().filter(|id| said.contains(id.as_str())).collect();
+                let missing: Vec<&String> = ids.keys().filter(|id| !kept.contains_key(*id)).collect();
+                if named != missing || !said.contains("were copied") || !said.contains(DROPPED) {
+                    wrong.push(format!("{} call {}: {:?} did not come along, and the error says: {}", side, n, missing, said));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), reads + writes, wrong.join("\n"));
+    assert!(partly >= 3, "each proposal's own write was made to fail");
+    // into a folder: a source that fails leaves the folder empty
+    for n in 0..reads {
+        let (from, s) = source();
+        from.fail_call(Some(n));
+        let dir = Scratch::new("copy-folder");
+        if s.copy_to(Arc::new(FolderStore::new(&dir.0).unwrap()), &Decider::person("Sam")).is_err() {
+            let left: Vec<String> = tree(&dir.0).into_iter().map(|(p, _)| p).filter(|p| p.ends_with(".yaml")).collect();
+            assert!(left.is_empty(), "source call {}: {:?}", n, left);
+        } else {
+            assert_eq!(std::fs::read_dir(dir.0.join(".lorefile/proposals")).unwrap().count(), 3, "source call {}", n);
+        }
+    }
+}
+
+/// A store that lists a file under a name that is not a space file's path, or leaves the manifest out
+/// of its list, is not read without that file (its guardrails, its policy): the load fails and says
+/// which. What a folder's walk skips is skipped.
+#[test]
+fn a_listing_that_is_off_fails_the_load_and_names_the_path() {
+    let rules = "constraints:\n  - id: R-1\n    name: Never\n    description: Never.\n    applies_to: Order\n    rule: has(self.order_id)\n    severity: block\n";
+    let mut files = shop();
+    files.push(("constraints/rules.yaml", rules));
+    for bad in ["/constraints/rules.yaml", "constraints\\rules.yaml", "constraints//rules.yaml", "./constraints/rules.yaml", "types/../constraints/rules.yaml", " constraints/rules.yaml", "~/rules.yaml"] {
+        let db = Db::with_files(&files);
+        db.list_as(&["ontology.yaml", "types/order.yaml", bad]);
+        match Space::open(Arc::new(db)) {
+            Err(e) => assert!(e.to_string().contains(bad), "{:?}: {}", bad, e),
+            Ok(_) => panic!("{:?} was left out without a word", bad),
+        }
+    }
+    let db = Db::with_files(&files);
+    db.list_as(&["types/order.yaml", "constraints/rules.yaml"]);
+    match Space::open(Arc::new(db)) {
+        Err(e) => assert!(e.to_string().contains("ontology.yaml") && e.to_string().contains("list"), "{}", e),
+        Ok(_) => panic!("read without its manifest"),
+    }
+    let db = Db::with_files(&files);
+    db.list_as(&["ontology.yaml", "types/order.yaml", "constraints/rules.yaml", "data/rows.yaml", "types/.draft.yaml", ".git/x.yaml", "target/y.yaml", "notes.md", "/readme.txt"]);
+    assert!(Space::open(Arc::new(db)).unwrap().validate().ok());
+}
+
+/// A rule that names its own space by its `name:` answers as in a folder, also when that name is not
+/// the short form Lorefile gives a store's space.
+#[test]
+fn a_space_in_a_store_knows_its_own_name() {
+    let files = [
+        ("ontology.yaml", "name: Acme_Shop\nformat: 5\n"),
+        ("types/order.yaml", shop()[1].1),
+        ("actions/close.yaml", "action: close_order\ndescription: Close it.\ninputs:\n  order: { type: Order }\n"),
+        ("constraints/rules.yaml", "constraints:\n  - id: R-1\n    name: Defined here\n    description: It is ours.\n    applies_to: close_order\n    rule: 'defined(\"Acme_Shop:entity:Order\")'\n    severity: block\n"),
+    ];
+    let t = Scratch::new("own-name");
+    let dir = t.0.join("till");
+    for (f, text) in files {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), text).unwrap();
+    }
+    let asked = |s: Space| json!([serde_json::to_value(s.validate()).unwrap(), serde_json::to_value(s.check("close_order", &lorefile::Inputs::new().set("order", json!({ "order_id": "O-1" }))).unwrap()).unwrap()]);
+    let folder = asked(Space::load(&dir).unwrap());
+    assert_eq!(folder[1]["verdict"], "pass", "{}", folder);
+    assert_eq!(asked(Space::open(Arc::new(Db::with_files(&files))).unwrap()), folder);
+}
+
+/// A proposal is kept whole or not at all: whichever store call fails, an error means nothing new
+/// waits, and what waits after an Ok holds every file, its ops and its run.
+#[test]
+fn nothing_waits_after_a_propose_that_failed() {
+    type Send = fn(&Space) -> Result<(), Error>;
+    let sends: [(&str, Send); 4] = [
+        ("one file", |s| s.propose(&purchase(), &Note::new("one")).map(|_| ())),
+        ("two files", |s| s.propose(&Change::ops([json!({ "op": "add_type", "name": "Customer", "description": "Buys.", "properties": { "customer_id": { "type": "string", "key": true, "description": "Id." } } }), json!({ "op": "add_term", "term": "buyer", "means": "Customer", "description": "A word." })]), &Note::new("two")).map(|_| ())),
+        ("a run", |s| s.learn_run(&lorefile::Run::new("weekly", "2026-12-04").step(2, "open", "seen").claim(json!({ "op": "set_type_description", "type": "Order", "text": "One checkout, numbered.", "evidence_step": 2 })).answers("Sam", [])).map(|l| assert!(l.saved))),
+        ("a run again", |s| s.learn_run(&lorefile::Run::new("monthly", "2026-12-04").step(2, "open", "seen").claim(json!({ "op": "set_type_description", "type": "Order", "text": "One checkout, again.", "evidence_step": 2 })).answers("Sam", [])).map(|l| assert!(l.saved))),
+    ];
+    // ids and times differ from one run to the next; the rest of the record must not
+    let plain = |t: &str| {
+        let mut j: Json = serde_json::from_str(t).unwrap();
+        for k in ["id", "created_at", "resolved_at", "replaced_by"] {
+            j.as_object_mut().unwrap().remove(k);
+        }
+        j
+    };
+    let mut wrong = Vec::new();
+    for (name, send) in sends {
+        let ready = || {
+            let db = Arc::new(graded_shop());
+            let s = Space::open(db.clone()).unwrap();
+            // the same run waits already, with other words: the new one replaces it
+            s.learn_run(&lorefile::Run::new("monthly", "2026-12-04").step(2, "open", "seen").claim(json!({ "op": "set_type_description", "type": "Order", "text": "One checkout, first try.", "evidence_step": 2 })).answers("Sam", [])).unwrap();
+            db.fail_call(None);
+            (db, s)
+        };
+        let (db, s) = ready();
+        let old: Vec<String> = db.kept().into_keys().collect();
+        send(&s).unwrap();
+        let calls = db.calls();
+        let new = |db: &Db, old: &[String]| db.kept().into_iter().filter(|(id, _)| !old.contains(id)).map(|(_, t)| plain(&t)).collect::<Vec<_>>();
+        let want = new(&db, &old);
+        assert_eq!(want.len(), 1, "{}", name);
+        for n in 0..calls {
+            let (db, s) = ready();
+            let (old, before): (Vec<String>, _) = (db.kept().into_keys().collect(), db.kept());
+            db.fail_call(Some(n));
+            let done = send(&s);
+            db.fail_call(None);
+            match done {
+                Err(e) if db.kept() != before => wrong.push(format!("{}, call {}: an error ({}), and something new waits", name, n, e)),
+                Err(_) => {}
+                Ok(()) if new(&db, &old) != want => wrong.push(format!("{}, call {}: Ok, and what waits is not the whole proposal", name, n)),
+                Ok(()) => {}
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The store took the change and its answer was lost: the accept doesn't say nothing was written,
+/// and looking again and accepting again writes nothing twice.
+#[test]
+fn a_commit_whose_answer_was_lost_is_not_written_twice() {
+    for change in [purchase(), Change::ops([json!({ "op": "set_type_description", "type": "Order", "text": "One checkout, paid." })])] {
+        let db = Arc::new(graded_shop());
+        let space = Space::open(db.clone()).unwrap();
+        space.propose(&change, &Note::new("say it")).unwrap();
+        let w = space.proposals().unwrap().remove(0);
+        db.lose_answer();
+        let said = space.accept(&w, &Decider::person("Sam")).unwrap_err().to_string();
+        assert!(said.contains("did not confirm") && !said.contains("nothing was written"), "{}", said);
+        let once = db.files();
+        assert_eq!(db.commits().len(), 1);
+        // the same listing again, and a fresh one
+        let _ = space.accept(&w, &Decider::person("Sam"));
+        for w in space.proposals().unwrap() {
+            let _ = space.accept(&w, &Decider::person("Sam"));
+        }
+        assert_eq!(db.files()["glossary.yaml"], once["glossary.yaml"]);
+        assert_eq!(db.files()["types/order.yaml"], once["types/order.yaml"]);
+    }
+}
+
+/// A report of a check, accepted on a space in a store: one commit of the grades, the metric's grade
+/// says checked and by whom, and a call that fails never loses another grade.
+#[test]
+fn accepting_a_check_goes_through_the_store() {
+    let t = Scratch::new("check");
+    let dir = t.0.join("shop");
+    for (f, text) in shop().into_iter().chain([("sources/shop.yaml", "connection: shop\nkind: bigquery\ndescription: The shop's tables.\n")]) {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), text).unwrap();
+    }
+    let s = Space::load(&dir).unwrap();
+    s.propose(&Change::ops([json!({ "op": "add_metric", "metric": "orders", "description": "How many orders.", "owner": "Sales", "sql": "select count(*) from orders" })]), &Note::new("count them")).unwrap();
+    s.accept(&s.proposals().unwrap()[0], &Decider::person("Priya")).unwrap();
+    // an agent reports a check over MCP, as it does on any folder
+    let mut mcp = lorefile::McpSession::open(&dir, &lorefile::McpOptions::new()).unwrap();
+    mcp.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "till", "version": "1" } } }).to_string());
+    let said = mcp.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "record_check", "kind": "metric", "name": "orders", "against": "shop", "note": "matched the till" } } }).to_string()).unwrap();
+    assert!(said.contains("queued as"), "{}", said);
+    let ready = || {
+        let db = Arc::new(Db::default());
+        let s = Space::load(&dir).unwrap().copy_to(db.clone(), &Decider::person("Sam")).unwrap();
+        let w = s.proposals().unwrap().remove(0);
+        db.fail_call(None);
+        (db, s, w)
+    };
+    let (db, s, w) = ready();
+    let before = db.files();
+    assert!(s.accept(&w, &Decider::person("Ann")).unwrap().written);
+    let (want, calls, commits) = (db.files(), db.calls(), db.commits());
+    assert_eq!(commits.len(), 2, "the copy, and the check");
+    assert_eq!(commits[1].files().iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), ["trust.yaml"]);
+    let line = want["trust.yaml"].lines().find(|l| l.trim_start().starts_with("orders:")).unwrap().to_string();
+    assert!(line.contains("grade: checked") && line.contains("Ann") && line.contains("matched the till"), "{}", line);
+    for n in 0..calls {
+        let (db, s, w) = ready();
+        db.fail_call(Some(n));
+        match s.accept(&w, &Decider::person("Ann")) {
+            Ok(_) => assert_eq!(db.files(), want, "call {}", n),
+            Err(_) => assert_eq!(db.files(), before, "call {}", n),
+        }
+    }
+}
+
+/// Two apps open the same store, and its lock keeps nobody out: the version alone keeps them apart.
+/// The one whose commit finds the other's is refused, and nothing of either is lost.
+#[test]
+fn compare_and_swap_alone_keeps_two_spaces_apart() {
+    let db = Arc::new(graded_shop());
+    db.loose_lock();
+    let (a, b) = (Space::open(db.clone()).unwrap(), Space::open(db.clone()).unwrap());
+    assert_ne!(a.dir(), b.dir(), "opened apart");
+    for t in ["purchase", "receipt"] {
+        a.propose(&Change::ops([json!({ "op": "add_term", "term": t, "means": "Order", "description": "A word." })]), &Note::new(t)).unwrap();
+    }
+    let mut ws = a.proposals().unwrap();
+    let (second, first) = (ws.remove(1), ws.remove(0));
+    let other = std::thread::spawn({
+        let (b, second) = (b.clone(), second.clone());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        // B accepts while A's commit is on its way
+        db.during_commit(move || {
+            go.send(()).unwrap();
+            ended.recv().unwrap();
+        });
+        move || {
+            wait.recv().unwrap();
+            let r = b.accept(&second, &Decider::person("Ann"));
+            done.send(()).unwrap();
+            r
+        }
+    });
+    let refused = a.accept(&first, &Decider::person("Sam")).unwrap_err().to_string();
+    assert!(other.join().unwrap().unwrap().written);
+    assert!(refused.contains("changed while you were looking"), "{}", refused);
+    let g = &db.files()["glossary.yaml"];
+    assert!(g.contains("basket") && g.contains("receipt") && !g.contains("purchase"), "{}", g);
+    let again = a.proposals().unwrap().into_iter().find(|w| w.id == first.id).unwrap();
+    assert!(a.accept(&again, &Decider::person("Sam")).unwrap().written);
+    let g = &db.files()["glossary.yaml"];
+    assert!(g.contains("basket") && g.contains("receipt") && g.contains("purchase"), "{}", g);
+    assert!(db.files()["trust.yaml"].contains("Priya"));
+}
+
+/// What is private is worked out from the files as they were loaded: a store call that fails later
+/// changes no answer after it, and `validate` asks the store nothing.
+#[test]
+fn a_failed_read_never_decides_what_is_private() {
+    let files = [("ontology.yaml", "name: client\nformat: 5\nuses:\n  - { pack: crm, private: true }\nareas:\n  - name: Pipeline\n    description: Our own pipeline.\n    entities: [Lead]\n"), ("types/lead.yaml", "entity: Lead\ndescription: Someone who may buy.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n")];
+    let answers = |s: &Space| json!([serde_json::to_value(s.validate()).unwrap(), s.summary(&SummaryAsk::new().area("Pipeline")).map_err(|e| e.to_string())]);
+    let want = answers(&Space::open(Arc::new(Db::with_files(&files))).unwrap());
+    assert!(want[1]["Ok"].as_str().is_some_and(|t| t.contains("Our own pipeline")), "{}", want);
+    for n in 0..8 {
+        let db = Arc::new(Db::with_files(&files));
+        let s = Space::open(db.clone()).unwrap();
+        db.fail_call(Some(n));
+        s.validate();
+        assert_eq!(db.calls(), 0, "validate asked the store");
+        let _ = s.summary(&SummaryAsk::new().area("Pipeline"));
+        db.fail_call(None);
+        assert_eq!(answers(&s), want, "after call {} failed", n);
+    }
+}
+
+/// A waiting proposal that would add a private definition is no more copied unasked than one in the
+/// files: under `private/`, or marked in a shared file.
+#[test]
+fn a_copy_refuses_a_proposal_that_would_add_a_private_definition() {
+    let store = Arc::new(mem_shop());
+    let s = Space::open(store.clone()).unwrap();
+    s.propose(&Change::ops([json!({ "op": "set_private", "kind": "entity", "name": "Order", "on": true })]), &Note::new("hide it")).unwrap();
+    let id = s.proposals().unwrap()[0].id.clone();
+    let to = Arc::new(MemoryStore::new());
+    match s.copy_to(to.clone(), &Decider::person("Sam")) {
+        Err(Error::Refused { message }) => assert!(message.contains(&id) && message.contains("include_private"), "{}", message),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    assert!(to.files().is_empty() && to.proposals().unwrap().is_empty());
+    s.include_private().copy_to(to.clone(), &Decider::person("Sam")).unwrap();
+    assert_eq!(to.proposals().unwrap().len(), 1);
+}
+
+/// A proposal id is a file name in a folder, on every system.
+#[test]
+fn a_folder_store_takes_no_id_that_leaves_its_folder() {
+    let t = Scratch::new("ids");
+    let f = FolderStore::new(&t.0).unwrap();
+    for id in ["C:evil", "../evil", "a/b", "a\\b", ".evil", "", "a\0b"] {
+        assert!(f.put_proposal(id, "{}", true).is_err() && f.proposal(id).is_err(), "{:?}", id);
+    }
+    f.put_proposal("p-20261209-100000-1", "{}", true).unwrap();
+}

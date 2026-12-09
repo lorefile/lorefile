@@ -53,6 +53,16 @@ pub struct Db {
     rows: Option<PathBuf>,
     /// The calls made since `fail_call`, and which of them fails.
     calls: Mutex<(usize, Option<usize>)>,
+    odd: Mutex<Odd>,
+}
+
+/// The ways this store is not a good one, for the test that asks.
+#[derive(Default)]
+struct Odd {
+    list_as: Option<Vec<String>>,
+    lose_answer: bool,
+    loose_lock: bool,
+    during_commit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Default)]
@@ -72,6 +82,31 @@ impl Db {
     /// The calls made since `fail_call`.
     pub fn calls(&self) -> usize {
         self.calls.lock().unwrap().0
+    }
+
+    /// `list` answers this, whatever the store holds.
+    pub fn list_as(&self, paths: &[&str]) {
+        self.odd.lock().unwrap().list_as = Some(paths.iter().map(|p| p.to_string()).collect());
+    }
+
+    /// The next commit is written, and its answer is lost on the way back.
+    pub fn lose_answer(&self) {
+        self.odd.lock().unwrap().lose_answer = true;
+    }
+
+    /// `lock` lets everyone in at once.
+    pub fn loose_lock(&self) {
+        self.odd.lock().unwrap().loose_lock = true;
+    }
+
+    /// Run `f` once, inside the next commit and before it looks at the version.
+    pub fn during_commit(&self, f: impl FnOnce() + Send + 'static) {
+        self.odd.lock().unwrap().during_commit = Some(Box::new(f));
+    }
+
+    /// The proposals it keeps, by id, with their JSON; no call is counted.
+    pub fn kept(&self) -> BTreeMap<String, String> {
+        self.state.proposals().unwrap().into_iter().map(|t| (serde_json::from_str::<serde_json::Value>(&t).unwrap()["id"].as_str().unwrap().to_string(), t)).collect()
     }
 
     fn tick(&self) -> Result<(), Error> {
@@ -127,6 +162,9 @@ impl Store for Db {
     }
     fn list(&self) -> Result<Vec<String>, Error> {
         self.tick()?;
+        if let Some(l) = &self.odd.lock().unwrap().list_as {
+            return Ok(l.clone());
+        }
         Ok(self.inner.lock().unwrap().files.keys().cloned().collect())
     }
     fn version(&self) -> Result<Rev, Error> {
@@ -135,6 +173,10 @@ impl Store for Db {
     }
     fn commit(&self, change: &Commit) -> Result<Rev, Error> {
         self.tick()?;
+        let meanwhile = self.odd.lock().unwrap().during_commit.take();
+        if let Some(f) = meanwhile {
+            f();
+        }
         let mut i = self.inner.lock().unwrap();
         if let Some((p, t)) = i.before_commit.take() {
             i.files.insert(p, t);
@@ -151,6 +193,9 @@ impl Store for Db {
         }
         i.version += 1;
         i.commits.push(change.clone());
+        if std::mem::take(&mut self.odd.lock().unwrap().lose_answer) {
+            return Err(Error::Io { message: DROPPED.into() });
+        }
         Ok(Rev::new(format!("v{}", i.version)))
     }
     fn state(&self) -> &dyn StateStore {
@@ -184,6 +229,9 @@ impl StateStore for Db {
     }
     fn lock(&self, name: &str) -> Result<LockGuard, Error> {
         self.tick()?;
+        if self.odd.lock().unwrap().loose_lock {
+            return Ok(LockGuard::new(|| {}));
+        }
         self.state.lock(name)
     }
 }

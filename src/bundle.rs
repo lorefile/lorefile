@@ -154,14 +154,9 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     };
     let out = Outcome { file: rels[0].clone(), files: rels.clone(), kind: kind.to_string(), name: format!("{} files", rels.len()), ok: true, diagnostics, ..Default::default() };
     let parts: Vec<ProposedFile> = files.iter().map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: crate::store::read(root, f).unwrap_or_default(), summary: String::new() }).collect();
-    let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary)?;
-    p.kind = kind.to_string();
-    p.name = format!("{} files", rels.len());
     // what the space's policy asks of it, kept on the record as a single-file proposal keeps it, so
     // the answer can say it (re-check of 0.4.4 lane D, 2); Accept judges it again on today's files
-    if crate::policy::guards(ont) {
-        p.policy = crate::policy::note(&crate::policy::judge(ont, &after_ont, crate::policy::agent_proposed(&p)));
-    }
+    let asks = if crate::policy::guards(ont) { crate::policy::note(&crate::policy::judge(ont, &after_ont, kind != IMPORT)) } else { None };
     // what it adds by name, for an agent's error that names one (`review::waiting_hint`)
     let mut names: Vec<String> = after_ont.types.keys().filter(|n| ont.type_(n).is_none()).cloned().collect();
     names.extend(after_ont.metrics.keys().filter(|n| !ont.metrics.contains_key(*n)).cloned());
@@ -170,8 +165,12 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     names.extend(after_ont.relationships.iter().filter(|r| !had.contains(&r.qualified())).map(|r| r.name.clone()));
     names.sort();
     names.dedup();
-    p.names = names;
-    proposals::save(root, &p)?;
+    let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary, |p| {
+        p.kind = kind.to_string();
+        p.name = format!("{} files", rels.len());
+        p.policy = asks;
+        p.names = names;
+    })?;
     if branch {
         proposals::open_branch_kind(root, spaces_root, &mut p, crate::branch::Kind::Import);
     }

@@ -93,6 +93,10 @@ pub struct Raw {
     /// For a space kept in a store (#72): the folder its rows are read from (`Store::rows`), or
     /// `None` when the store names none. A folder's rows are under its root, as always.
     pub rows: Option<PathBuf>,
+    /// For a space kept in a store (#72): its manifest's name and text as the store held them when
+    /// this was loaded, whatever `applied` lays over it. What is private is worked out from this,
+    /// long after the load, and never from a read that may fail then.
+    pub own_manifest: Option<(String, String)>,
 }
 
 /// Changes laid over the folder without touching the disk: relative path →
@@ -163,7 +167,17 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
 
     // a store's files, in the order a folder's walk gives them (#72)
     if let Some(b) = &bound {
-        for rel in crate::store::listed(b).map_err(anyhow::Error::msg)? {
+        let listed = crate::store::listed(b).map_err(anyhow::Error::msg)?;
+        let own = self::manifest_rel(&root, &Overrides::new());
+        if let Ok(text) = b.read(own) {
+            // read by its name above and through the list below: a list without it would give a space
+            // with its format and without its policy and its packs
+            if !listed.iter().any(|f| f == own) {
+                anyhow::bail!("the store gives {} when asked for it and leaves it out of its list, so the space can't be read whole: `Store::list` names every file", own);
+            }
+            raw.own_manifest = Some((own.to_string(), text));
+        }
+        for rel in listed {
             seen.insert(rel.clone());
             let text = match overrides.get(&rel) {
                 Some(None) => continue,

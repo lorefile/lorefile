@@ -349,14 +349,15 @@ pub fn now() -> String {
 
 /// Record a proposal that was validated but not written.
 /// A batch: several files, one proposal, accepted as one.
-pub fn store_many(root: &Path, files: &[ProposedFile], reason: &str, via: &str, out: &Outcome, summary: &str) -> Result<Proposal, String> {
+/// `fill` adds what else the caller knows of it (`store`).
+pub fn store_many(root: &Path, files: &[ProposedFile], reason: &str, via: &str, out: &Outcome, summary: &str, fill: impl FnOnce(&mut Proposal)) -> Result<Proposal, String> {
     let first = files.first().ok_or_else(|| "nothing to propose".to_string())?;
-    let mut p = store(root, &first.file, &first.content, reason, via, out, summary)?;
-    p.files = files.to_vec();
-    p.kind = if files.len() > 1 { "batch".into() } else { out.kind.clone() };
-    p.name = if files.len() > 1 { format!("{} files", files.len()) } else { out.name.clone() };
-    write(root, &p)?;
-    Ok(p)
+    store(root, &first.file, &first.content, reason, via, out, summary, |p| {
+        p.files = files.to_vec();
+        p.kind = if files.len() > 1 { "batch".into() } else { out.kind.clone() };
+        p.name = if files.len() > 1 { format!("{} files", files.len()) } else { out.name.clone() };
+        fill(p)
+    })
 }
 
 /// How many proposals the space keeps (the next id's number): its store's, or its folder's files,
@@ -370,7 +371,11 @@ fn count(root: &Path) -> Result<usize, String> {
     Ok(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0))
 }
 
-pub fn store(root: &Path, file: &str, content: &str, reason: &str, via: &str, out: &Outcome, summary: &str) -> Result<Proposal, String> {
+/// Queue one proposal, kept in one write: `fill` adds what the caller knows of it (its other files,
+/// its ops, its run, what the policy asks) before anything is kept, so what waits is always the whole
+/// of it. Kept in parts, a store that failed between two would leave a piece a person could accept.
+#[allow(clippy::too_many_arguments)] // the change, why and by whom; a struct would only rename them
+pub fn store(root: &Path, file: &str, content: &str, reason: &str, via: &str, out: &Outcome, summary: &str, fill: impl FnOnce(&mut Proposal)) -> Result<Proposal, String> {
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     let n = count(root)? + 1;
     let id = format!("p-{}-{}", stamp, n);
@@ -396,6 +401,7 @@ pub fn store(root: &Path, file: &str, content: &str, reason: &str, via: &str, ou
         ..Default::default()
     };
     let mut p = p;
+    fill(&mut p);
     write_new(root, &mut p)?;
     Ok(p)
 }
@@ -509,14 +515,6 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
         None => std::fs::read_to_string(proposals_dir(root).join(format!("{}.json", id))).ok(),
     };
     text.and_then(|t| serde_json::from_str::<Proposal>(&t).ok()).map(Proposal::normalize)
-}
-
-/// Record what a `learn_file` proposal is about, so `match_file` recognises the file while it waits.
-pub fn set_learned(root: &Path, id: &str, learned: &Learned) -> Result<Proposal, String> {
-    let mut p = get(root, id).ok_or_else(|| format!("no proposal {}", id))?;
-    p.learned = Some(learned.clone());
-    write(root, &p)?;
-    Ok(p)
 }
 
 /// One more person's Accept of a proposal the policy wants several people for, unless they are
