@@ -185,14 +185,21 @@ jobs:
       # (tests/README.md), so this set is green without them. It compiles no DuckDB either.
       - name: the CSV-only program's tests pass
         run: cargo test --locked --no-default-features --features cli --no-fail-fast
-      # The `webhook` feature (#74) is off by default: the program's own tree holds no HTTP client
-      # unless it is on (README: "calls nothing on the network by itself"). With it, the webhook
-      # lints clean and its tests pass against a receiver on this machine (nothing leaves it).
-      - name: the default program has no HTTP client, and the webhook feature's tests pass
+      # The `webhook` feature (#74) is off by default: the program's own tree holds none of its
+      # client (rustls, hmac) unless it is on (README: "calls nothing on the network by itself").
+      # The default build's one HTTP client is the built-in git's (`git-builtin`, lane L): ureq over
+      # native-tls, called only by Push, Pull and Push's look. A build without the built-in has no
+      # HTTP client at all. With the feature, the webhook lints clean and its tests pass against a
+      # receiver on this machine (nothing leaves it).
+      - name: the default program has no webhook client, and the webhook feature's tests pass
         run: |
           cargo tree --locked -e normal --prefix none > "$RUNNER_TEMP/default-tree.txt"
-          if grep -E '^(ureq|rustls|hmac) ' "$RUNNER_TEMP/default-tree.txt"; then
-            echo "::error::the default build has an HTTP client: the webhook must stay behind its feature"; exit 1
+          if grep -E '^(rustls|hmac) ' "$RUNNER_TEMP/default-tree.txt"; then
+            echo "::error::the default build has the webhook's HTTP client: the webhook must stay behind its feature"; exit 1
+          fi
+          cargo tree --locked --no-default-features --features cli -e normal --prefix none > "$RUNNER_TEMP/slim-tree.txt"
+          if grep -E '^(ureq|rustls|native-tls|hmac) ' "$RUNNER_TEMP/slim-tree.txt"; then
+            echo "::error::a build without the built-in git has an HTTP client"; exit 1
           fi
           cargo clippy --locked --no-default-features --features webhook -- -D warnings
           cargo test --locked --no-default-features --features webhook --test events_webhook --test events --no-fail-fast

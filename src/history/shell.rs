@@ -891,7 +891,7 @@ fn git_net(repo: &Path, guard: &NetGuard, args: &[&str]) -> Result<String, Strin
     };
     let out_t = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
     let err_t = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let deadline = std::time::Instant::now() + super::NET_LIMIT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -918,7 +918,7 @@ pub(crate) fn in_words(err: &str, host: &str) -> String {
     let e = err.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| e.contains(n));
     if e == "timed out" {
-        format!("git took longer than 90 seconds to reach {}, so it was stopped. Check the address and the network.", host)
+        super::net_stopped(host, super::NET_LIMIT)
     } else if has(&["could not read username", "could not read password", "authentication failed", "permission denied (publickey", "terminal prompts disabled", "invalid username or password", "access denied", "permission to", "error: 403"]) {
         // with the built-in, a token signs in where git can't (ontology review 5, note 9)
         let token = if super::TAKES_TOKEN { ", or give a token (`lorefile push --token-stdin`)" } else { "" };
@@ -1491,8 +1491,11 @@ impl History for Shell {
     }
 
     fn added_blobs(&self, repo: &Path, commits: &[String], scopes: &[String], until: std::time::Instant) -> Result<Vec<(String, String)>, Unanswered> {
-        // `--root`: the first commit's files too, whatever `log.showRoot` says
-        let mut args = vec!["log", "--no-walk=unsorted", "--stdin", "--root", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "--"];
+        // `--root`: the first commit's files too, whatever `log.showRoot` says; `-m`: a merge against
+        // each of its parents, the union, so what a merge resolution itself added is listed (lane L,
+        // S3), with `log.diffMerges` held at `separate`, which a person's settings could make
+        // `first-parent` (git before 2.31 reads `-m` as `separate` and ignores the setting)
+        let mut args = vec!["-c", "log.diffMerges=separate", "log", "--no-walk=unsorted", "--stdin", "--root", "-m", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "--"];
         args.extend(scopes.iter().map(String::as_str));
         Ok(crate::edit::parse_raw(&ask_until(repo, &args, Some(commits.join("\n").into_bytes()), until)?))
     }
@@ -1540,7 +1543,9 @@ fn ask_until(repo: &Path, args: &[&str], input: Option<Vec<u8>>, until: std::tim
         Ok(out.stdout)
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(Unanswered::Failed(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err }))
+        // the command's name, past a `-c name=value` before it
+        let what = args.iter().find(|a| !a.starts_with('-') && !a.contains('=')).unwrap_or(&"");
+        Err(Unanswered::Failed(if err.is_empty() { format!("git {} failed", what) } else { err }))
     }
 }
 

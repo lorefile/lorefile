@@ -6975,5 +6975,286 @@ mod tests {
         assert!(e.words.starts_with("Push refused: 1 private definition"), "{}", e.words);
         assert_eq!(e.travel.as_deref().map(|t| t.keyed[0].name.as_str()), Some("Client"));
         assert_eq!(sh(&o.bare, &["rev-parse", "main"]), before, "nothing was sent");
+        // lane L (S3): a merge whose resolution added Therapist, moved to private/ by the next
+        // commit. Both backends look at the merge against each of its parents and give the same
+        // verdict, and the built-in's Push refuses as the git program's does, sending nothing.
+        let m = merged_private("g3-merge");
+        let (shell, built) = looked_both_ways(&m.dir);
+        assert!(shell.keyed.iter().any(|k| k.name == "Therapist" && k.earlier && k.file == "types/people.yaml"), "{:?}", shell);
+        assert_eq!(built, shell);
+        let before = sh(&m.bare, &["rev-parse", "main"]);
+        let faked = FAKE_GIT.with(|g| g.borrow_mut().take());
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let refused = git_push(&m.dir, None);
+        FAKE_GIT.with(|g| *g.borrow_mut() = faked);
+        let e = refused.unwrap_err();
+        assert!(e.words.starts_with("Push refused: 1 private definition"), "{}", e.words);
+        assert_eq!(e.travel.as_deref().map(|t| (t.keyed[0].name.as_str(), t.keyed[0].earlier)), Some(("Therapist", true)));
+        assert_eq!(sh(&m.bare, &["rev-parse", "main"]), before, "nothing was sent");
+    }
+
+    /// Lane L's merge scenario (S3 of the reviews of #54): the space pushed once; then a side line
+    /// and a main line, merged by hand, the resolution adding Therapist (`private: true`) in
+    /// types/people.yaml; then a commit that moves the file to private/, which git ignores, so HEAD
+    /// holds Therapist nowhere. The merge commit still does, and a Push sends it.
+    #[cfg(unix)]
+    fn merged_private(tag: &str) -> Origin {
+        let o = Origin::new(tag);
+        git_push(&o.dir, None).map_err(|e| e.words).unwrap();
+        sh(&o.dir, &["checkout", "-q", "-b", "side"]);
+        o.write("types/widget.yaml", "entity: Widget\nproperties:\n  widget_id: { type: string, key: true }\n");
+        o.commit("A widget on the side");
+        sh(&o.dir, &["checkout", "-q", "main"]);
+        o.write("types/gadget.yaml", "entity: Gadget\nproperties:\n  gadget_id: { type: string, key: true }\n");
+        o.commit("A gadget on main");
+        sh(&o.dir, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+        o.write("types/people.yaml", THERAPIST);
+        o.commit("Merge the side line, and keep my notes");
+        std::fs::create_dir_all(o.dir.join("private/types")).unwrap();
+        std::fs::rename(o.dir.join("types/people.yaml"), o.dir.join("private/types/people.yaml")).unwrap();
+        o.commit("Move Therapist to private/");
+        assert!(!sh(&o.dir, &["ls-files"]).contains("people.yaml"), "HEAD holds Therapist nowhere");
+        assert_eq!(sh(&o.dir, &["rev-list", "--parents", "-n", "1", "HEAD~1"]).split(' ').count(), 3, "the commit before HEAD is a merge");
+        o
+    }
+
+    /// Lane L (S3): before it, the look skipped a commit with two parents, so this Push sent the
+    /// merge commit that holds Therapist with a plain "Pushed to". Now a merge is looked at against
+    /// each of its parents: Push refuses and names Therapist, and nothing reaches the remote. The
+    /// built-in gives the same answer (`the_built_ins_look_gives_the_git_programs_verdict`).
+    #[cfg(unix)]
+    #[test]
+    fn push_refuses_what_a_merge_resolution_added() {
+        if !git_available() {
+            return;
+        }
+        let o = merged_private("p60-merge");
+        let before = sh(&o.bare, &["rev-parse", "main"]);
+        let e = git_push(&o.dir, None).unwrap_err();
+        assert!(e.words.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent."), "{}", e.words);
+        let t = *e.travel.expect("the refusal carries the items");
+        assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: true, changed: false }]);
+        assert!(t.files.is_empty(), "{:?}", t.files);
+        assert_eq!(sh(&o.bare, &["rev-parse", "main"]), before, "nothing was sent");
+        assert!(!o.remote_paths().contains("people.yaml"), "{}", o.remote_paths());
+    }
+
+    // -- lane L: one time limit for each network call of the built-in, a cap on a list of refs --
+
+    /// A far side on this computer for lane L's tests, at `port` (7931 to 7939 are this lane's), or
+    /// a free one when something else holds it. Each connection is one request: its head and body
+    /// are read, then `answer` gets the request line and the connection, to write to as slowly as
+    /// it likes, or never.
+    #[cfg(feature = "git-builtin")]
+    fn far_side(port: u16, answer: impl Fn(&str, &mut std::net::TcpStream) + Send + Sync + 'static) -> u16 {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).or_else(|_| std::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answer = std::sync::Arc::new(answer);
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                let answer = answer.clone();
+                std::thread::spawn(move || {
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 16384];
+                    let end = loop {
+                        match conn.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                        if let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break i + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&got[..end]).to_string();
+                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    while got.len() < end + len {
+                        match conn.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    answer(head.lines().next().unwrap_or(""), &mut conn);
+                });
+            }
+        });
+        port
+    }
+
+    /// One pkt-line of git's protocol.
+    #[cfg(feature = "git-builtin")]
+    fn pkt(line: &str) -> String {
+        format!("{:04x}{}", line.len() + 4, line)
+    }
+
+    /// A smart http server's first lines for `service`, before its refs.
+    #[cfg(feature = "git-builtin")]
+    fn list_head(service: &str) -> String {
+        format!("{}0000", pkt(&format!("# service={}\n", service)))
+    }
+
+    /// An empty repository's whole list of refs for `service`.
+    #[cfg(feature = "git-builtin")]
+    fn empty_list(service: &str) -> String {
+        format!("{}{}0000", list_head(service), pkt(&format!("{} capabilities^{{}}\0report-status delete-refs side-band-64k ofs-delta\n", "0".repeat(40))))
+    }
+
+    /// An answer's head: 200, git's content type for it, the body until the connection closes.
+    #[cfg(feature = "git-builtin")]
+    fn open_answer(conn: &mut std::net::TcpStream, kind: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        conn.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-{}\r\nConnection: close\r\n\r\n", kind).as_bytes())
+    }
+
+    /// A ref line, one of an endless list.
+    #[cfg(feature = "git-builtin")]
+    fn ref_line(n: usize) -> String {
+        pkt(&format!("{} refs/heads/b{:08}\n", "1".repeat(40), n))
+    }
+
+    /// Lane L: the starter space with its history, an address on a far side at `port`, and a Push (or
+    /// a Pull) with a token, so the built-in carries it, on a thread whose network calls may take
+    /// `limit`. A page save starts while it waits. What the Push or Pull said and how long it took,
+    /// once the save has landed, and how long the save waited.
+    #[cfg(feature = "git-builtin")]
+    fn stopped_while_saving(tag: &str, port: u16, limit: std::time::Duration, pull: bool, cap: Option<u64>) -> (String, std::time::Duration, std::time::Duration) {
+        use std::time::{Duration, Instant};
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let dir = starter(tag);
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        git_set_remote(&dir, &dir, &format!("http://127.0.0.1:{}/sam/lore.git", port)).unwrap();
+        let d = dir.clone();
+        let began = Instant::now();
+        let call = std::thread::spawn(move || {
+            crate::history::use_for_tests(crate::history::Backend::Builtin);
+            crate::history::wire::limit_for_tests(Some(limit));
+            crate::history::wire::refs_cap_for_tests(cap);
+            let ask = NetAsk { token: Some("tok-lane-l"), anyway: None };
+            let said = if pull { git_pull_with(&d, &d, ask).unwrap_err() } else { git_push_with(&d, ask).unwrap_err().words };
+            (said, began.elapsed())
+        });
+        // the Push holds the repository's lock by now; a page save waits for it, then lands
+        std::thread::sleep(Duration::from_millis(500));
+        let cfg = EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        let text = format!("{}  - term: patron\n    means: Customer\n", std::fs::read_to_string(dir.join("glossary.yaml")).unwrap());
+        let saving = Instant::now();
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(text), &Note { via: PAGE, summary: "added the word patron", ..Default::default() }, None);
+        let waited = saving.elapsed();
+        let (said, took) = call.join().unwrap();
+        assert!(out.commit.is_some() && out.refused.is_none(), "the save landed once the call stopped: {:?}", out);
+        assert!(!said.contains("tok-lane-l"), "the token is in no error: {}", said);
+        let _ = std::fs::remove_dir_all(&dir);
+        (said, took, waited)
+    }
+
+    /// Checks one of lane L's stops at the time limit: the git program's sentence, within the limit,
+    /// and the save waited no longer than the call.
+    #[cfg(feature = "git-builtin")]
+    fn stopped_at_the_limit(said: &str, took: std::time::Duration, waited: std::time::Duration, limit: std::time::Duration) {
+        assert!(said.starts_with(&crate::history::net_stopped("127.0.0.1", limit)), "{}", said);
+        assert!(took >= limit - std::time::Duration::from_millis(300) && took < limit + std::time::Duration::from_secs(4), "stopped within the limit: {:?}", took);
+        assert!(waited < limit + std::time::Duration::from_secs(4), "the save waited {:?}", waited);
+    }
+
+    /// A server that takes the connection and never answers: Push's look stops at the limit, says
+    /// so in the git program's words, and frees the lock, so a page save made meanwhile lands.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_silent_server_stops_pushs_look_at_the_limit_and_the_save_lands() {
+        let limit = std::time::Duration::from_secs(3);
+        // the kernel takes the connection; nobody reads it or answers
+        let listener = std::net::TcpListener::bind("127.0.0.1:7931").or_else(|_| std::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (said, took, waited) = stopped_while_saving("lane-l-silent", port, limit, false, None);
+        stopped_at_the_limit(&said, took, waited, limit);
+        assert!(said.ends_with("Push couldn't reach the remote to check what it has, so nothing was sent."), "{}", said);
+        drop(listener);
+    }
+
+    /// A server that sends its list of refs a line every half second, never the end: each read
+    /// gets an answer in time, so only a limit on the whole call stops it (before lane L the
+    /// built-in waited as long as the server went on). Push's look and Pull's fetch both stop.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_slow_drip_stops_push_and_pull_at_the_limit_and_the_save_lands() {
+        use std::io::Write;
+        let limit = std::time::Duration::from_secs(3);
+        let port = far_side(7932, |line, conn| {
+            let service = if line.contains("git-receive-pack") { "git-receive-pack" } else { "git-upload-pack" };
+            if open_answer(conn, &format!("{}-advertisement", service)).and_then(|_| conn.write_all(list_head(service).as_bytes())).is_err() {
+                return;
+            }
+            for n in 0.. {
+                if conn.write_all(ref_line(n).as_bytes()).is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+        let (said, took, waited) = stopped_while_saving("lane-l-drip-push", port, limit, false, None);
+        stopped_at_the_limit(&said, took, waited, limit);
+        let (said, took, waited) = stopped_while_saving("lane-l-drip-pull", port, limit, true, None);
+        stopped_at_the_limit(&said, took, waited, limit);
+    }
+
+    /// A server that lists refs without end, as fast as it can: the list stops at the cap (here
+    /// 1 MiB; `REFS_CAP` is 64 MiB) long before the limit, in words, and the save lands. Before
+    /// lane L the process grew without bound (3.6 GB in 30 seconds).
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn an_endless_ref_list_stops_at_the_cap_and_the_save_lands() {
+        use std::io::Write;
+        assert_eq!(crate::history::wire::REFS_CAP, 64 * 1024 * 1024);
+        let port = far_side(7933, |line, conn| {
+            let service = if line.contains("git-receive-pack") { "git-receive-pack" } else { "git-upload-pack" };
+            if open_answer(conn, &format!("{}-advertisement", service)).and_then(|_| conn.write_all(list_head(service).as_bytes())).is_err() {
+                return;
+            }
+            let mut n = 0;
+            loop {
+                let chunk: String = (n..n + 1000).map(ref_line).collect();
+                n += 1000;
+                if conn.write_all(chunk.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        });
+        let limit = std::time::Duration::from_secs(60);
+        let (said, took, waited) = stopped_while_saving("lane-l-endless", port, limit, false, Some(1024 * 1024));
+        assert!(said.starts_with("127.0.0.1 listed more branches and tags than any real repository has (over 64 MB), so the push or pull was stopped."), "{}", said);
+        assert!(took < std::time::Duration::from_secs(30), "stopped at the cap, not the limit: {:?}", took);
+        assert!(waited < std::time::Duration::from_secs(30), "the save waited {:?}", waited);
+    }
+
+    /// A push that the server takes but answers a byte at a time: Push's look passes (the server
+    /// is an empty repository and the space holds nothing private), then the push itself stops at
+    /// the limit, and the save lands.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_slow_push_stops_at_the_limit_and_the_save_lands() {
+        use std::io::Write;
+        let limit = std::time::Duration::from_secs(3);
+        let port = far_side(7934, |line, conn| {
+            if line.starts_with("GET") {
+                let service = if line.contains("git-receive-pack") { "git-receive-pack" } else { "git-upload-pack" };
+                let body = empty_list(service);
+                let _ = conn.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-{}-advertisement\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", service, body.len(), body).as_bytes());
+                return;
+            }
+            // the pack taken; the answer is one long pkt-line, a byte at a time
+            if open_answer(conn, "git-receive-pack-result").and_then(|_| conn.write_all(b"fff0")).is_err() {
+                return;
+            }
+            loop {
+                if conn.write_all(b"x").is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+        let (said, took, waited) = stopped_while_saving("lane-l-slow-push", port, limit, false, None);
+        assert_eq!(said, crate::history::net_stopped("127.0.0.1", limit), "the push itself stopped, after the look passed");
+        stopped_at_the_limit(&said, took, waited, limit);
     }
 }

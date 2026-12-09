@@ -104,10 +104,15 @@ zip = { version = "7", optional = true, default-features = false, features = ["d
 # build machine's OpenSSL (Homebrew's) and not start on a Mac without it. Windows doesn't use it.
 # Building it needs `perl` and `make`. No ssh.
 git2 = { version = "0.21", optional = true, default-features = false, features = ["https", "vendored-libgit2", "vendored-openssl"] }
-# `lorefile serve --events-webhook` (#74), with the `webhook` feature only: an HTTPS client (rustls,
-# with the webpki roots compiled in) and HMAC-SHA256 for the signature. The default build has
-# neither, so it calls nothing on the network by itself.
-ureq = { version = "3", optional = true, default-features = false, features = ["rustls"] }
+# An HTTP client, for two features. `webhook` (#74): `lorefile serve --events-webhook`, over rustls
+# with the webpki roots compiled in, with HMAC-SHA256 for the signature. `git-builtin` (lane L): the
+# built-in git's own https for Push, Pull and Push's look, so one call has one time limit and a
+# server's list of refs a cap on every platform (libgit2's own http stops only a server that sends
+# nothing, and on Windows not even that). That one goes through native-tls, the TLS libgit2 used:
+# the system's on macOS and Windows, the OpenSSL compiled in for libgit2 on Linux, with the
+# system's certificates. It calls only the address Share shows, when a person pushes or pulls; the
+# build calls nothing on the network by itself.
+ureq = { version = "3", optional = true, default-features = false }
 hmac = { version = "0.12", optional = true }
 
 [dev-dependencies]
@@ -138,17 +143,18 @@ rdf = ["cli", "dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
 # Sheets from an .xlsx workbook, for the program's `import --from-sheets`. Without it, a folder of CSV files only.
 xlsx = ["cli", "dep:calamine", "dep:zip"]
 # History with no git program (#54): libgit2 compiled in does init, status, commit, log, diff,
-# branches, merge and undo, and Push and Pull over https with a token given for that one call. It
+# branches, merge and undo, and Push and Pull over https with a token given for that one call,
+# through its own transport (`ureq`, native-tls) with one 90-second limit per network call. It
 # runs no hook. In `default` (so `cargo install lorefile`, the release binaries and the Docker
 # image have it), not implied by `cli` or `serve`: the slim release leaves it out.
-git-builtin = ["dep:git2"]
+git-builtin = ["dep:git2", "dep:ureq", "ureq/native-tls-no-default"]
 # For Lorefile's own tests only: `history::use_for_tests` and `LOREFILE_HISTORY=shell|builtin`
 # pick the history backend. A release build has neither.
 test-history = []
 # `lorefile serve --events-webhook <url>` (#74): POST each event for a host to a URL, from a thread of
 # its own. Off by default: without it the program calls nothing on the network by itself (README),
 # and `--events-webhook` is refused. `--events-log` and `ServeOptions::on_event` need no feature.
-webhook = ["cli", "dep:ureq", "dep:hmac"]
+webhook = ["cli", "dep:ureq", "ureq/rustls", "dep:hmac"]
 # For an app that embeds the library and wants a small binary: with `choose-packs`, only the packs
 # named by a `pack-<name>` feature are compiled in (with none, no pack). Without it every pack is
 # in, and the `pack-<name>` features do nothing. The program (`cli`) always carries every pack.
