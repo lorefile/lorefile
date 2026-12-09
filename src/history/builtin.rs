@@ -611,7 +611,12 @@ impl History for Builtin {
 
     fn tip(&self, repo: &Path, refname: &str) -> Result<Option<String>, String> {
         let r = open(repo)?;
-        Ok(r.find_reference(refname).ok().and_then(|x| x.peel_to_commit().ok()).map(|c| c.id().to_string()))
+        let found = match r.find_reference(refname) {
+            Ok(x) => x.peel_to_commit().map(|c| Some(c.id().to_string())),
+            Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::InvalidSpec) => Ok(None),
+            Err(e) => Err(e),
+        };
+        found.map_err(words)
     }
 
     fn short(&self, repo: &Path, id: &str, _how: How) -> Result<String, String> {
@@ -767,19 +772,27 @@ impl History for Builtin {
     }
 
     fn blob(&self, repo: &Path, rev: &str, path: &str, _how: How) -> Result<Option<Vec<u8>>, String> {
-        let r = open(repo)?;
-        let Ok(c) = commit_of(&r, rev) else { return Ok(None) };
-        let tree = c.tree().map_err(words)?;
-        Ok(tree.get_path(Path::new(path)).ok().and_then(|e| e.to_object(&r).ok()).and_then(|o| o.into_blob().ok()).map(|b| b.content().to_vec()))
+        Ok(self.blobs(repo, rev, &[path.to_string()])?.pop().flatten())
     }
 
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {
         let r = open(repo)?;
         let tree = match commit_of(&r, rev) {
             Ok(c) => Some(c.tree().map_err(words)?),
-            Err(_) => None,
+            Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::UnbornBranch | ErrorCode::InvalidSpec | ErrorCode::Ambiguous) => None,
+            Err(e) => return Err(words(e)),
         };
-        Ok(paths.iter().map(|p| tree.as_ref().and_then(|t| t.get_path(Path::new(p)).ok()).and_then(|e| e.to_object(&r).ok()).and_then(|o| o.into_blob().ok()).map(|b| b.content().to_vec())).collect())
+        // no such path is `None`; a path that is there and can't be read is an error
+        let held = |p: &String| -> Result<Option<Vec<u8>>, String> {
+            let Some(t) = &tree else { return Ok(None) };
+            match t.get_path(Path::new(p)) {
+                Ok(e) if e.kind() == Some(git2::ObjectType::Blob) => e.to_object(&r).map(|o| o.into_blob().ok().map(|b| b.content().to_vec())).map_err(words),
+                Ok(_) => Ok(None),
+                Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+                Err(e) => Err(words(e)),
+            }
+        };
+        paths.iter().map(held).collect()
     }
 
     fn merge3(&self, ours: &str, base: &str, theirs: &str) -> Option<String> {
