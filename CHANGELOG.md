@@ -94,6 +94,10 @@ Changed:
 - With the git program, a commit given an explicit author date keeps it (the built-in already did).
 - History entries carry the committer's name, so Sync's conflicts say who accepted an agent's change on the other copy.
 
+### Two older fixes
+
+- **Undo keeps what you said is different on purpose.** Say Sam accepts a metric on Monday and on Tuesday marks `success` and `blended_roas` as different on purpose. Undoing Monday's change also dropped Tuesday's mark, so the "said twice" warning came back. Undo now treats those marks as it treats grades: what was said since stays, and what the undone change itself added or removed goes back. A draft or a sync that marks the same pair again, after its meaning changed, now keeps the new mark too. When an older `trust.yaml` can't be read, Undo leaves today's file as it is instead of removing it.
+
 ## 0.4.5 (2026-12-08)
 
 An app that embeds Lorefile can now say who is asking: a name the app's own sign-in has checked is trusted in a check, and on Accept, the same way as a name a person bound to a connection, and a `lorefile::Server` asks the app's sign-in about each request to `/mcp` before Lorefile's own tokens (#73). A named token, or an OAuth connection, can reach only some of a server's spaces, and every other space is not there for it (#78). Each thing that happens (a proposal made, accepted, set aside or taken back, a check that passed or was blocked, a save, a token's use) is also a typed event an app takes by callback, as one JSON line in a file, or, in a build with the new `webhook` Cargo feature, as a POST to a URL, signed when you give it a secret; an event leaves private definitions out unless you turn them on (#74). The file format is still 5. Built-in git (#54) is not in this release: it follows in 0.4.6.

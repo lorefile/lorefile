@@ -5262,6 +5262,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 0.4.8: Undo of an older change keeps what a person said is different on purpose since, and
+    /// Undo of that word itself takes only it back.
+    #[test]
+    fn undo_keeps_the_pairs_said_to_be_different_since() {
+        if !git_available() {
+            return;
+        }
+        let (dir, cfg) = shop("undo-distinct");
+        let report = |d: &Path| validate::validate(&load(d));
+        let p = crate::patch::plan(&load(&dir), &metric_op("blended_roas")).unwrap();
+        assert!(apply(&dir, cfg, &report(&dir), &p.file, Change::Write(p.text), &Note::via("agent via MCP"), None).written);
+        let accepted = grade(&dir, cfg, &report(&dir), &GradeOp::Accept { kind: TKind::Metric, name: "success".into() }, PAGE);
+        let said = grade(&dir, cfg, &report(&dir), &GradeOp::Distinct { a: "metric:success".into(), b: "metric:blended_roas".into(), why: "One is a rate.".into() }, PAGE);
+        assert!(accepted.written && said.written, "{:?} {:?}", accepted, said);
+        let pairs = book(&dir).distinct;
+        assert_eq!(pairs.len(), 1);
+        let out = undo(&dir, cfg, &report(&dir), accepted.commit.as_deref().unwrap(), PAGE);
+        assert!(out.written, "{:?}", out);
+        let b = book(&dir);
+        assert_ne!(b.metrics.get("success").map(|r| r.grade), Some(Grade::Accepted), "the undone grade went back");
+        assert_eq!(b.distinct, pairs, "the pair said since stays");
+        assert!(grade(&dir, cfg, &report(&dir), &GradeOp::Accept { kind: TKind::Metric, name: "blended_roas".into() }, PAGE).written);
+        let out = undo(&dir, cfg, &report(&dir), said.commit.as_deref().unwrap(), PAGE);
+        assert!(out.written, "{:?}", out);
+        let b = book(&dir);
+        assert!(b.distinct.is_empty(), "undoing the word itself takes it back");
+        assert_eq!(b.metrics["blended_roas"].grade, Grade::Accepted, "and only it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn two_saves_at_once_both_land_their_grades() {
         let (dir, cfg) = shop("lock");
