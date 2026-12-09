@@ -55,6 +55,68 @@ pub(crate) fn filtered_words(path: &str, filter: &str, why: &str, (then, instead
     format!("{} {} (`filter={}` in .gitattributes), which Lorefile {}, so {}. {}, or remove the filter for this file.", path, FILTERED, filter, why, then, instead)
 }
 
+/// The same when sync lays the shared copy's files, which no backend runs a filter for (#66).
+pub(crate) const NOT_IN_A_SYNC: &str = "doesn't run in a Sync";
+pub(crate) const NOT_SYNCED: (&str, &str) = ("nothing was synced into this folder", "Line the two copies up with git instead (git pull in a terminal)");
+
+/// Whether a path from the top of a repository leads out of it, or into `.git` or `.lorefile`, by any
+/// spelling a file system reads as one of them: another case, dots or spaces at the end, characters
+/// HFS+ passes over, a stream name after `:`, a backslash, Windows's short names (`GIT~1`,
+/// `LOREFI~1`). Those two folders are this computer's own (`.lorefile/` holds the sign-in and the
+/// proposals' records), so nothing a shared copy has is written there.
+pub(crate) fn is_own_path(path: &str) -> bool {
+    let unseen = |c: char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    let is = |part: &str, name: &str| {
+        let p: String = part.split(':').next().unwrap_or("").chars().filter(|c| !unseen(*c)).collect::<String>().to_ascii_lowercase();
+        let p = p.trim_end_matches(['.', ' ']);
+        // `.lorefile` is `LOREFI~1`, `LOREF~10`, or `LO1A2B~1` once four names share that start
+        let short = |stem: &str| stem.len() >= 2 && (name.chars().take(6).collect::<String>().starts_with(stem) || (stem.len() == 6 && stem.starts_with(&name[..2]) && stem[2..].bytes().all(|b| b.is_ascii_hexdigit())));
+        p.strip_prefix('.') == Some(name) || p.split_once('~').is_some_and(|(stem, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && stem.is_ascii() && short(stem))
+    };
+    let drive = path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic();
+    drive || path.split(['/', '\\']).any(|part| part.is_empty() || part == "." || part == ".." || is(part, "git") || is(part, "lorefile"))
+}
+
+/// What going from the commit `from` to `to` changes in the folder, each path with `A`, `D` or `M`
+/// (from the top), when all it brings may be written: an error, saying which, for a file in `.git` or
+/// `.lorefile` (`is_own_path`), a link or a submodule. Only what changes is looked at, so a history
+/// that already has such a file isn't stopped by it, and taking one away is fine.
+pub(crate) fn brought(h: &dyn History, repo: &Path, from: &str, to: &str) -> Result<Vec<(char, String)>, String> {
+    let listed = h.changed(repo, from, to, ".", false, How::Plumb)?;
+    if listed.iter().all(|(st, _)| *st == 'D') {
+        return Ok(listed);
+    }
+    let plain = plain_files(h, repo, to)?;
+    for (_, path) in listed.iter().filter(|(st, _)| *st != 'D') {
+        if is_own_path(path) {
+            return Err(format!("the shared copy brings {}, and that folder is this computer's own", path));
+        }
+        if !plain.contains(path) {
+            return Err(format!("the shared copy brings {} as a link or a submodule, which Lorefile doesn't write", path));
+        }
+    }
+    Ok(listed)
+}
+
+/// The ordinary files a commit has, from the top: no links, no submodules.
+pub(crate) fn plain_files(h: &dyn History, repo: &Path, rev: &str) -> Result<std::collections::HashSet<String>, String> {
+    // each as (its blob id, its path)
+    h.tree_blobs(repo, rev, Instant::now() + NET_LIMIT).map(|l| l.into_iter().map(|(_, p)| p).collect()).map_err(|e| match e {
+        Unanswered::TimedOut => crate::edit::git_silent_save(),
+        Unanswered::Failed(e) => e,
+    })
+}
+
+/// Why a Pull stopped before any file changed, from `brought`'s error.
+pub(crate) fn not_pulled(why: String) -> String {
+    if crate::edit::is_silent(&why) {
+        return crate::edit::git_silent_save();
+    }
+    let mut c = why.chars();
+    let why = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
+    format!("{}, so nothing was pulled into this folder. Ask whoever shares it to take that out, or look at it with git.", why)
+}
+
 /// How the shell backend asks git for a read, as each caller always has: a question with the time
 /// limit and the back-off (`Asked`), a plain command as a write step runs it (`Plain`), or a branch
 /// plumbing step (`Plumb`). A backend that runs no program reads the same either way.
@@ -88,6 +150,8 @@ pub(crate) struct Entry {
     pub short: String,
     pub author: String,
     pub email: String,
+    /// The committer's name: the person who accepted an agent's change (#66's sync says so).
+    pub committer: String,
     pub at: String,
     pub ago: String,
     pub committed_ago: String,
@@ -179,6 +243,10 @@ pub(crate) trait History: Send + Sync {
     /// filter it can't run; the git program refuses it on a merge only, as `git add` runs the filter
     /// on a direct save (0.4.6 lane F).
     fn can_commit(&self, repo: &Path, paths: &[String], merge: bool) -> Result<(), String>;
+    /// Whether these files (from the top) can be written into the folder as the commit `rev` holds
+    /// them, byte for byte, which is how sync lays the shared copy's (#66): refused when a git filter is
+    /// meant to change one, by this folder's attributes or `rev`'s own, as it would land still encrypted.
+    fn can_lay(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<(), String>;
     /// The branch the folder has checked out, as a short name (`HEAD` when on none).
     fn head_name(&self, repo: &Path, how: How) -> Result<String, String>;
     /// `HEAD`'s full ref when it names a branch (`refs/heads/main`).

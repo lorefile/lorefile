@@ -191,6 +191,7 @@ mod sources;
 mod spaces;
 #[cfg(test)]
 mod surface;
+mod sync;
 mod task;
 #[cfg(feature = "serve")]
 mod tokens;

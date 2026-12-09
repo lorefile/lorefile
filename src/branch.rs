@@ -465,6 +465,21 @@ pub fn draft_json(repo: &Repo, d: &Draft) -> Json {
     })
 }
 
+/// Where an agent's branch (a proposal, an import) began, when that is no longer in `main`'s history: a
+/// sync made those commits again, or left them out. `None` for every other branch. A draft is never
+/// asked: sync moves it along.
+fn began_elsewhere(top: &Path, head: &str, branch: &str, tip: &str) -> Result<Option<String>, String> {
+    if !matches!(Kind::of(branch), Some(Kind::Proposal | Kind::Import)) {
+        return Ok(None);
+    }
+    let h = history::current();
+    let began = h.log(top, &history::LogAsk { rev: tip, limit: Some(1), ..Default::default() }, How::Plumb)?.into_iter().next().and_then(|e| e.parents.into_iter().next());
+    match began {
+        Some(p) if !h.is_ancestor(top, &p, head)? => Ok(Some(p)),
+        _ => Ok(None),
+    }
+}
+
 /// The commit for Accept and Publish: `files` (absolute paths, written already by the save gate)
 /// committed on the branch the folder has checked out as a merge of `tip`, the branch's, without
 /// switching anything. Built in a temporary index from `main`'s tip; `main` moves by `update-ref`
@@ -485,7 +500,10 @@ pub fn merge_into_head(top: &Path, files: &[PathBuf], message: &str, note: &edit
     for _ in 0..3 {
         let head = repo.head()?;
         let set: Vec<(String, Option<String>)> = rels.iter().map(|r| (r.clone(), std::fs::read_to_string(top_c.join(r)).ok())).collect();
-        let new = repo.commit(&head, &[&head, tip], &set, note.via, committer, &message)?;
+        // a branch that began on commits a sync replaced is not joined: they would come back with it. Its
+        // files are committed alone, and the message still names it
+        let parents = if began_elsewhere(&top_c, &head, branch, tip)?.is_some() { vec![head.as_str()] } else { vec![head.as_str(), tip] };
+        let new = repo.commit(&head, &parents, &set, note.via, committer, &message)?;
         let h = history::current();
         if h.tree_of(&top_c, &new)? == h.tree_of(&top_c, &head)? {
             return Ok(None);
@@ -559,7 +577,9 @@ pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option
                         j["headline"] = json!(if p.summary.trim().is_empty() { format!("{} files", p.parts().len()) } else { p.summary.clone() });
                     }
                 }
-                let base = history::current().merge_base(&repo.top, &head, &b.tip)?;
+                let elsewhere = began_elsewhere(&repo.top, &head, &b.name, &b.tip)?;
+                let behind = elsewhere.is_some();
+                let base = elsewhere.map(Ok).unwrap_or_else(|| history::current().merge_base(&repo.top, &head, &b.tip))?;
                 let files = repo.changed(&base, &b.tip)?.len();
                 let range = format!("{}..{}", base, b.tip);
                 let log = history::current().log(&repo.top, &history::LogAsk { rev: &range, no_merges: true, ..Default::default() }, How::Plumb)?;
@@ -567,7 +587,7 @@ pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option
                 j["files"] = json!(files);
                 j["changes"] = json!(dates.len());
                 j["since"] = json!(dates.last().copied().unwrap_or(""));
-                j["behind"] = json!(base != head);
+                j["behind"] = json!(behind || base != head);
                 j["who"] = json!(who_words(&b.author));
                 let aside = j.get("set_aside").and_then(|v| v.as_bool()).unwrap_or(false);
                 j["state"] = json!(if aside { "set aside" } else { "open" });
@@ -597,7 +617,7 @@ pub fn diff(repo: &Repo, short: &str) -> Result<Json, String> {
     let refname = repo.refname(kind, &id)?;
     let Some(tip) = repo.tip(&refname)? else { return Err(format!("there is no branch {}", short)) };
     let head = repo.head()?;
-    let base = history::current().merge_base(&repo.top, &head, &tip)?;
+    let base = began_elsewhere(&repo.top, &head, short, &tip)?.map(Ok).unwrap_or_else(|| history::current().merge_base(&repo.top, &head, &tip))?;
     // no program the folder's settings name runs while a person reads the branch
     let rel = repo.prefix.trim_end_matches('/');
     let ask = history::DiffAsk { from: Some(&base), to: &tip, relative: (!rel.is_empty()).then_some(rel), spec: &[repo.pathspec()] };
