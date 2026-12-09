@@ -1210,20 +1210,20 @@ pub fn main() -> Result<()> {
             print_json(&done);
         } else {
             println!("{}", crate::sync::for_terminal(&done.said));
+            let shell = crate::sync::Shell::here();
             for c in &done.conflicts {
-                println!("\n{}", crate::sync::conflict_text(c));
+                println!("\n{}", crate::sync::conflict_text(c, shell));
             }
             if !done.conflicts.is_empty() {
-                let mut start = "lorefile sync".to_string();
-                for (flag, v) in [("--dir", cli.dir.as_ref().map(|d| d.display().to_string())), ("--space", cli.space.clone())] {
-                    start.extend(v.map(|v| format!(" {} {}", flag, crate::sync::shell_word(&v))));
-                }
-                for (flag, on) in [("--include-private", cli.include_private), ("--token-stdin", *token_stdin)] {
-                    start.push_str(&if on { format!(" {}", flag) } else { String::new() });
-                }
+                let dir = cli.dir.as_ref().map(|d| d.display().to_string());
+                let mut options = Vec::new();
+                options.extend(dir.as_deref().map(|d| ("--dir", Some(d))));
+                options.extend(cli.space.as_deref().map(|s| ("--space", Some(s))));
+                options.extend(cli.include_private.then_some(("--include-private", None)));
+                options.extend(token_stdin.then_some(("--token-stdin", None)));
                 // the answers that counted: given for what was shown, and neither copy moved
                 let counted = if seen.is_some() && seen == done.seen { answers.as_slice() } else { &[] };
-                println!("\n{}", crate::sync::answer_command(&start, counted, &done.conflicts));
+                println!("\n{}", crate::sync::answer_command(&options, counted, &done.conflicts, shell));
             }
         }
         if !done.conflicts.is_empty() && !status {

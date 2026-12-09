@@ -2054,25 +2054,48 @@ pub fn last_shown(root: &Path, keep: &mut [(String, Keep)]) -> Option<String> {
     Some(seen)
 }
 
-/// A word of a command a person may paste into a shell: it can hold the other copy's text, so nothing in
-/// it is the shell's to read.
-pub fn shell_word(t: &str) -> String {
-    let t = for_terminal(t);
-    if t.chars().all(|c| c.is_ascii_alphanumeric() || " ._:/-".contains(c)) {
-        format!("\"{}\"", t)
-    } else {
-        format!("'{}'", t.replace('\'', "'\\''"))
+/// The shells a printed command is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shell {
+    /// sh, bash, zsh
+    Unix,
+    /// cmd.exe and PowerShell, which share no way to quote every character.
+    Windows,
+}
+
+impl Shell {
+    pub fn here() -> Shell {
+        if cfg!(windows) { Shell::Windows } else { Shell::Unix }
     }
 }
 
-/// The whole command that answers what was just listed, after `start` (`lorefile sync --dir …`). Answers
-/// are taken all at once, so it repeats the ones `given` that counted and settled their item.
-pub fn answer_command(start: &str, given: &[(String, Keep)], open: &[Conflict]) -> String {
+/// A word of a command a person may paste into a shell: it can hold the other copy's text, so nothing in
+/// it is the shell's to read. `None` where that can't be promised: on Windows, anything but plain
+/// characters in double quotes. A `\` is plain there, except last in a word: the program would read it and
+/// the closing quote as a quote in the word.
+pub fn shell_word(t: &str, shell: Shell) -> Option<String> {
+    let plain = |t: &str, also: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || " ._:/-".contains(c) || also.contains(c));
+    if shell == Shell::Windows {
+        return (plain(t, "\\") && !t.ends_with('\\')).then(|| format!("\"{}\"", t));
+    }
+    let t = for_terminal(t);
+    Some(if plain(&t, "") { format!("\"{}\"", t) } else { format!("'{}'", t.replace('\'', "'\\''")) })
+}
+
+/// The whole command that answers what was just listed, with these options of `lorefile sync` (`--dir` and
+/// its folder). Answers are taken all at once, so it repeats the ones `given` that counted and settled
+/// their item. Where a word of it can't be written for the shell there is no command, and it says where
+/// to answer instead.
+pub fn answer_command(options: &[(&str, Option<&str>)], given: &[(String, Keep)], open: &[Conflict], shell: Shell) -> String {
     let side = |k: &Keep| json!(k).as_str().unwrap_or_default().to_string();
     let to_fill = open.iter().any(|c| c.can_keep_ours);
     let given: Vec<_> = given.iter().filter(|(i, _)| open.iter().all(|c| c.item != *i)).collect();
-    let keeps: Vec<String> = given.iter().map(|(i, k)| (i, side(k))).chain(open.iter().map(|c| (&c.item, if c.can_keep_ours { "SIDE".into() } else { side(&Keep::Theirs) }))).map(|(i, k)| format!(" --keep {} {}", k, shell_word(&one_line(i)))).collect();
-    format!("To answer, run this{}{}:\n  {}{}", if to_fill { " with a side in place of each SIDE" } else { "" }, if given.is_empty() { "" } else { " (it repeats your answers so far: they are taken all at once)" }, start, keeps.concat())
+    let options = options.iter().map(|(flag, value)| value.map_or(Some(format!(" {}", flag)), |v| Some(format!(" {} {}", flag, shell_word(v, shell)?))));
+    let keeps = given.iter().map(|(i, k)| (i, side(k))).chain(open.iter().map(|c| (&c.item, if c.can_keep_ours { "SIDE".into() } else { side(&Keep::Theirs) }))).map(|(i, k)| Some(format!(" --keep {} {}", k, shell_word(&one_line(i), shell)?)));
+    let Some(words) = options.chain(keeps).collect::<Option<String>>() else {
+        return "Answer on the page's Share card instead (lorefile serve --allow-edit): a name or a folder here has a character that a command line on Windows could read as its own.".into();
+    };
+    format!("To answer, run this{}{}:\n  lorefile sync{}", if to_fill { " with a side in place of each SIDE" } else { "" }, if given.is_empty() { "" } else { " (it repeats your answers so far: they are taken all at once)" }, words)
 }
 
 /// Drop the backups of syncs over 30 days old.
@@ -2113,8 +2136,8 @@ fn one_line(t: &str) -> String {
 }
 
 /// A conflict as the CLI prints it: each side's words on one line of their own, so they can't pass for
-/// another line of it.
-pub fn conflict_text(c: &Conflict) -> String {
+/// another line of it. Its last line has the item to paste, where the shell can be given it.
+pub fn conflict_text(c: &Conflict, shell: Shell) -> String {
     let clean = |s: &Side| Side { change: one_line(&s.change), by: one_line(&s.by), at: one_line(&s.at), says: one_line(&s.says) };
     let (item, ours, theirs) = (one_line(&c.item), clean(&c.ours), clean(&c.theirs));
     let line = "-".repeat(65);
@@ -2122,10 +2145,14 @@ pub fn conflict_text(c: &Conflict) -> String {
         let who = [s.by.as_str(), s.at.as_str()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", ");
         format!("{}{}:\n  {}\n  \"{}\"", name, if who.is_empty() { String::new() } else { format!(" ({})", who) }, s.change, s.says)
     };
-    let choices = if !c.can_keep_ours {
-        "--keep theirs"
-    } else if c.both { "--keep ours | --keep theirs | --keep both" } else { "--keep ours | --keep theirs" };
-    format!("Conflict: {}\n{}\n{}\n{}\n{}\n{}  {}", item, line, side("Here", &ours), side("Shared copy", &theirs), line, if c.note.is_empty() { choices.to_string() } else { format!("{}\n{}", one_line(&c.note), choices) }, shell_word(&item))
+    let sides: &[&str] = if !c.can_keep_ours {
+        &["theirs"]
+    } else if c.both { &["ours", "theirs", "both"] } else { &["ours", "theirs"] };
+    let choices = match shell_word(&item, shell) {
+        Some(word) => format!("{}  {}", sides.iter().map(|s| format!("--keep {}", s)).collect::<Vec<_>>().join(" | "), word),
+        None => format!("Keep {} on the Share card.", sides.join(" or ")),
+    };
+    format!("Conflict: {}\n{}\n{}\n{}\n{}\n{}", item, line, side("Here", &ours), side("Shared copy", &theirs), line, if c.note.is_empty() { choices } else { format!("{}\n{}", one_line(&c.note), choices) })
 }
 
 #[cfg(test)]
