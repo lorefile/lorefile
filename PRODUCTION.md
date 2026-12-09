@@ -68,13 +68,14 @@ Status: built. `validate --dir ./spaces` checks every space, for CI.
 
 ## 2. Where the files live: disk, git, or a bucket
 
-An ontology is a folder of small text files. The binary reads and writes a folder; it does not talk to buckets itself. So the question is how that folder gets onto the machine and how it survives a restart. Three answers.
+An ontology is a folder of small text files. The binary reads and writes a folder; it does not talk to buckets itself. So the question is how that folder gets onto the machine and how it survives a restart. Three answers for the program, and a fourth for an app that embeds the library.
 
 | | How it works | Good for | Watch out for |
 |---|---|---|---|
 | **A. A persistent disk** | Docker volume, EBS, a GCE persistent disk, mounted at `/spaces`. | The simplest start. One container, one disk. | One replica only (two servers on one folder would race). Back the disk up yourself. |
 | **B. Git is the home** (recommended for teams; the default inside the app) | Every accepted change is already a commit: a new space starts its own repository, and a `/spaces` that is one repository (cloned at boot) gets one commit per change, no flag. Push from Settings, or a small loop. The disk becomes disposable. | Review, history, rollback, and the change-management evidence SOC2 wants, for free. | Pushing from a container needs a deploy key in its secret store. Pushing by itself on every commit is a backlog flag (`--push-edits`), not built. |
 | **C. A bucket is the home** (S3, GCS) | A bucket is not a filesystem, so either mount it (`gcsfuse`, AWS `mountpoint-s3`, `s3fs`) at `/spaces`, or sync a disk to it (`rclone sync` on a timer). | Backups, and the data files (Parquet) that sit next to the ontology. | Writes through FUSE are slow and sometimes surprising; the `.lorefile/` state folder works but is chatty. Use a bucket as the backup target, not as the working copy. |
+| **D. Your app's own store** (the library, 0.4.7, experimental) | An app that embeds Lorefile implements `lorefile::Store` over its database or object store and opens each space with `Space::open`: the same YAML files, one commit per accepted change (compare and swap on the store's version), proposals and locks in the store too. No folder, no copy per request. | A host app that keeps many spaces in a database. | The program (`lorefile serve`, the CLI) still reads folders; branches, drafts, Push and Pull are a folder's; `uses: {space: ..}` needs a folder beside the space. |
 
 **Recommendation.** Git for the ontology, a disk for the working copy, a bucket for data files and backups. Concretely:
 

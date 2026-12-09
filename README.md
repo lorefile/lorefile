@@ -2355,6 +2355,22 @@ let said = space.push(&PushOptions::new().token(&typed))?; // "Pushed to github.
 
 With no token and a git program on the computer, Push and Pull use it, with the person's own sign-in and the folder's hooks, as the page's do. Like the page's, `space.push` first looks at what it would send: a `private: true` definition, or a file under `private/`, refuses it with words that name each one and its fix ("Push refused: 1 private definition…"), and nothing is sent; Push anyway is the page's, where a person types their name. The feature adds about 4.9 MB to a release build on macOS arm64, most of it OpenSSL, compiled in so the program needs none on the computer (CHANGELOG.md); Linux builds it the same way.
 
+**Where the files live.** \[experimental, 0.4.7\] A space need not be a folder on the computer. An app that keeps hundreds of spaces in its own database used to copy each one to a temporary folder for every request, load it, and copy changes back, and two requests at once could lose a change. Now it implements `lorefile::Store` (read a file, list the files, a version token, one commit, and a place for proposals and locks) and opens the space through it:
+
+```rust
+use lorefile::{Decider, Space};
+use std::sync::Arc;
+
+// before: a temporary folder per request
+//   let dir = tempdir()?; db.dump_space("acme", &dir)?; let space = Space::load(&dir)?; … db.load_space("acme", &dir)?;
+// after: read through the store, with the answers Space::load gives for a folder of the same files
+let space = Space::open(Arc::new(MyDbStore::new(pool, "acme")))?;
+let check = space.check("refund_order", &inputs)?;
+space.accept(&waiting, &Decider::person("Sam"))?; // one MyDbStore::commit, made by the save gate
+```
+
+The files stay YAML, one per path, as in a folder. An accept still goes through the save gate (compiled on today's files, refused on an error) and reaches the store as one `Commit`, written only if the store is still at the version the change was checked on; otherwise it is refused with nothing written, and the person looks again. A proposal lives in the store's `StateStore`, never in a file. `FolderStore` is a folder as a store (`Space::open` on one is `Space::load`), `MemoryStore` keeps a space in memory for tests, and `space.copy_to(store, &Decider::person("Sam"))` moves a space into an empty store, a folder's or your own, as one change. What only a folder has: branches and drafts (a proposal waits without a branch), `uses: {space: ..}` (a space in a store uses packs only), Push and Pull. Rows in files are read from the folder `Store::rows` names, if any.
+
 **On Rust 1.87 or 1.88**, also say which Rust your app builds with, so Cargo picks dependencies that compile on it (an app has no `Cargo.lock` of Lorefile's, and the newest `uuid` needs Rust 1.89):
 
 ```toml

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added in 0.4.7 lane W: a space kept in a store other than a folder (#72)
+
+An app that embeds the library can keep a space in its own database, object store or memory and open it with `Space::open(Arc::new(my_store))`, instead of copying it to a temporary folder for every request. The answers are a folder's for the same files (checked on every shipped example and fixture, and on every pinned verdict). An accept goes through the same save gate and reaches the store as one commit, written only if the store is still at the version the change was checked on; otherwise it is refused in the page's words with nothing written. Proposals, the activity log and the locks live in the store too. Nothing changes for a folder, the command line or the page. The file format is still 5.
+
+- \[experimental\] `Store` (read a file, list the files, a version token, one commit, an optional history, a rows folder) and `StateStore` (proposals, activity lines, named locks), with `Rev`, `Commit` (made only by the save gate), `HistoryEntry` and `LockGuard`.
+- \[experimental\] `Space::open`: a space read through a store. Every file is read at one version; `is_stale` and `refresh` compare the store's version; `propose`, `learn_run` and `import_markdown` keep the proposal in the store's state; `accept` and `dismiss` take the store's `decide` lock; `Space::dir` is a name Lorefile gives the space, never a folder.
+- \[experimental\] `FolderStore`, a space folder as a store (`Space::open` on one is `Space::load` on its folder, the same code), and `MemoryStore`, a space in memory for tests (`from_folder`, `with_file`, `with_rows`).
+- \[experimental\] `Space::history`: a folder's own git history, or what its store keeps.
+- \[experimental\] `Space::copy_to`: a space copied into an empty store (an app's own, a `MemoryStore` or an empty folder) through the save gate as one change by a named person, with the proposals still waiting. A space with private definitions is copied only through `include_private`. STABILITY.md rule 11 lists it among the library's write paths.
+- `Error::Conflict`, what a store returns when it moved since a change was checked (or a proposal's id is taken).
+- What only a folder has is refused in a sentence for a space in a store: `uses: {space: ..}` (it uses packs only), and W106 says a row file's path inside the space when the store names no folder for rows.
+
 History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. For a person who has git nothing looks different: the same commits, authors, messages and History page. The file format is still 5.
 
 ### Added
