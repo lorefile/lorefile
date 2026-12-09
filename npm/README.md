@@ -58,7 +58,7 @@ docker run -d -p 7070:7070 -v lorefile-spaces:/spaces -e LOREFILE_TOKEN=choose-a
 cargo install lorefile --locked
 ```
 
-This compiles DuckDB from source, which takes 5 to 10 minutes. `cargo install lorefile --locked --no-default-features --features rdf` builds the slim version in a minute or two (see below).
+This compiles DuckDB and libgit2 (and, on macOS and Linux, OpenSSL) from source, which takes 5 to 10 minutes and needs `perl` and `make` there. `cargo install lorefile --locked --no-default-features --features rdf` builds the slim version in a minute or two (see below).
 
 ### Install script (macOS and Linux, no Node needed)
 
@@ -90,7 +90,7 @@ Every release on <https://github.com/lorefile/lorefile/releases> has an archive 
 
 macOS builds need macOS 11 or newer. On Alpine and other musl Linux, use Docker or `cargo install`.
 
-**Full or slim.** Each platform comes in two builds. The full one (about 70 MB) includes DuckDB, so the `query` tool and the Data & SQL page can run SQL over local CSV, Parquet and DuckDB files. The slim one (`-slim` in the name, about 10 MB) leaves DuckDB out; everything else works the same, the Apache Ossie and OWL / SKOS / SHACL import and export included. `npx` uses the full build; if a release has no full build for your platform, it uses the slim one and says so.
+**Full or slim.** Each platform comes in two builds. The full one (about 70 MB) includes DuckDB, so the `query` tool and the Data & SQL page can run SQL over local CSV, Parquet and DuckDB files. The slim one (`-slim` in the name, about 10 MB) leaves DuckDB out and has no built-in git, so its history needs a git program on the computer; everything else works the same, the Apache Ossie and OWL / SKOS / SHACL import and export included. `npx` uses the full build; if a release has no full build for your platform, it uses the slim one and says so.
 
 ## First run: the login token
 

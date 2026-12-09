@@ -261,7 +261,7 @@ async function cachedBinary() {
     fail(`Lorefile ${VERSION} has no build for ${target} at ${base}. Is ${VERSION} a published release? ${OTHER_WAYS}`);
   }
   if (name.endsWith('-slim')) {
-    say(`this release has no full build for ${PLATFORM_NAMES[process.platform]}; using lorefile-slim (everything but SQL over local files).`);
+    say(`this release has no full build for ${PLATFORM_NAMES[process.platform]}; using lorefile-slim (no SQL over local files, and history needs a git program).`);
   }
 
   fs.mkdirSync(dir, { recursive: true });

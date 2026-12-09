@@ -387,7 +387,7 @@ jobs:
           ---
           **Install:** \`npx lorefile@$VERSION serve\` ·\`docker run -p 7070:7070 -v lorefile-spaces:/spaces $IMAGE:$VERSION\` · \`cargo install lorefile --version $VERSION --locked\` · or a binary below.
 
-          Each archive has a \`.sha256\` next to it and \`checksums.txt\` lists them all. The \`-slim\` builds leave out DuckDB: everything works except SQL over local CSV, Parquet and DuckDB files. Third-party licences are in each archive.
+          Each archive has a \`.sha256\` next to it and \`checksums.txt\` lists them all. The \`-slim\` builds leave out DuckDB and the built-in git: no SQL over local CSV, Parquet and DuckDB files, and history needs a git program on the computer. Third-party licences are in each archive.
           EOF
           cat notes.md
 
