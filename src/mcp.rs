@@ -600,6 +600,9 @@ pub struct Server<'a> {
     /// Whether this call's caller asked to see private definitions and may, also while the space has
     /// none (`private` is `None` then): what waits may add the first.
     sees: Cell<bool>,
+    /// On the public view a caller who may not see private definitions is answered from: the names the
+    /// space keeps private, which that view no longer holds. What waits may hang on one.
+    veil: Option<&'a crate::private::Scrub>,
     /// An answer kept whole, never cut to `CEILING` (the Rust library's answers; `with_whole`).
     whole: bool,
     /// Answering inside an app (`lorefile::McpSession`, #38): its notes name the app, not Settings.
@@ -656,7 +659,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), whole: false, embedded: false, hint: "" }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, hint: "" }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -683,7 +686,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), whole: self.whole, embedded: self.embedded, hint: "" }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, hint: "" }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
@@ -797,12 +800,17 @@ impl<'a> Server<'a> {
         self.link.as_ref().map(|l| format!("{}?review={}", l, id))
     }
 
+    /// The names the space keeps private, on the whole space or on the public view.
+    fn veiled(&self) -> Option<&crate::private::Scrub> {
+        self.veil.or(self.private.as_ref().map(|p| p.scrub))
+    }
+
     /// The proposals as this call's caller may see them: without private definitions, none that would
     /// add one. Asked of the proposals, since the space may have nothing private yet.
     fn waiting(&self) -> Vec<Proposal> {
         let mut all = proposals::list(&self.ont.root);
         if !self.sees.get() {
-            all.retain(|p| !crate::private::waits_private(p));
+            all.retain(|p| !crate::private::waits_private(p, self.veiled()));
         }
         all
     }
@@ -813,7 +821,7 @@ impl<'a> Server<'a> {
             return None;
         }
         let text: Vec<&str> = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| d.message.as_str()).collect();
-        crate::review::waiting_hint(self.ont, &text.join("\n"), self.sees.get())
+        crate::review::waiting_hint(self.ont, &text.join("\n"), self.sees.get(), self.veiled())
     }
 
     /// What happened to a proposed change, in a sentence: written, queued (and why), or refused.
@@ -1801,6 +1809,7 @@ impl<'a> Server<'a> {
         let view = || {
             let mut v = self.on(p.public);
             v.hint = crate::private::MAYBE_PRIVATE;
+            v.veil = Some(p.scrub);
             v
         };
         match name {
@@ -2361,7 +2370,7 @@ impl<'a> Server<'a> {
 
     /// An op that did not plan, with the "waiting in p-…" hint when it names what a waiting proposal adds.
     fn refusal(&self, e: &str) -> String {
-        match crate::review::waiting_hint(self.ont, e, self.sees.get()) {
+        match crate::review::waiting_hint(self.ont, e, self.sees.get(), self.veiled()) {
             Some(h) => format!("{} (nothing was written). {}", e, h),
             None => format!("{} (nothing was written)", e),
         }

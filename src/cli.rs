@@ -1380,7 +1380,7 @@ pub fn main() -> Result<()> {
             (Some(mut j), Some(mut md)) => {
                 // a source's recipe and an entity's waiting proposals, as MCP `describe` adds them; whether a
                 // source's files loaded is `lorefile tables` here, so describe says what the files define
-                let waiting: Vec<_> = proposals::list(&ont.root).into_iter().filter(|p| cli.include_private || !private::waits_private(p)).collect();
+                let waiting: Vec<_> = proposals::list(&ont.root).into_iter().filter(|p| cli.include_private || !private::waits_private(p, Some(loaded.scrub()))).collect();
                 sources::describe_more(ont, &DataLayer::new(ont), &waiting, &mut j);
                 if let Some(o) = j.as_object_mut() {
                     o.remove("loaded");

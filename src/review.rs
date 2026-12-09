@@ -2096,9 +2096,10 @@ fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
 
 /// When an error names something only a waiting proposal adds, say so: the agent sends this
 /// together with that one, or after a person accepts it. Without `private`, never of one that would
-/// add a private definition: the hint would tell a right guess from a made-up name.
-pub fn waiting_hint(ont: &Ontology, text: &str, private: bool) -> Option<String> {
-    let said = |p: &Proposal| private || !crate::private::waits_private(p);
+/// add a private definition: the hint would tell a right guess from a made-up name. `scrub` is what the
+/// space keeps private today (`private::waits_private`).
+pub fn waiting_hint(ont: &Ontology, text: &str, private: bool, scrub: Option<&crate::private::Scrub>) -> Option<String> {
+    let said = |p: &Proposal| private || !crate::private::waits_private(p, scrub);
     for p in crate::proposals::list(&ont.root).into_iter().filter(|p| p.status == "pending" && p.check.is_none()) {
         // a large one is never compiled again for a hint: the names it was queued with, if any
         if big::large_by_shape(&p) {

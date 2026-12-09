@@ -1958,7 +1958,8 @@ pub fn marks_private(text: &str) -> bool {
                 let private = k.as_str().is_some_and(|k| k.trim().eq_ignore_ascii_case("private"));
                 // `private: {{hide}}`, before the param is filled in, reads as a map of a map
                 let param = v.as_mapping().is_some_and(|m| m.keys().any(|k| k.is_mapping()));
-                let yes = param || v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
+                // (or as a text with the param in it: `t{{rest}}`)
+                let yes = param || v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true") || s.contains("{{"));
                 (private && yes) || walk(v)
             }),
             serde_yaml::Value::Sequence(s) => s.iter().any(walk),
@@ -1973,9 +1974,17 @@ pub fn marks_private(text: &str) -> bool {
 }
 
 /// Whether a proposal would add a private definition, read from its texts alone: what `describe` and
-/// a hint ask of each one that waits, without compiling the space for it (`would_add` does).
-pub fn waits_private(p: &crate::proposals::Proposal) -> bool {
-    p.parts().iter().any(|(f, text, _)| under_private(f) || marks_private(text))
+/// a hint ask of each one that waits, without compiling the space for it (`would_add` does). One that
+/// is private because of what it hangs on (an action that takes a private entity) has to name that, so
+/// with `scrub`, what the space keeps private today, a text that adds a line naming one counts too.
+pub fn waits_private(p: &crate::proposals::Proposal, scrub: Option<&Scrub>) -> bool {
+    p.parts().iter().any(|(f, text, before)| {
+        let names_one = |s: &Scrub| {
+            let had: HashSet<&str> = before.lines().collect();
+            text.lines().any(|l| !had.contains(l) && s.generated(l) != l)
+        };
+        under_private(f) || marks_private(text) || scrub.is_some_and(names_one)
+    })
 }
 
 /// Whether these files, laid over the space at `root`, would make something private that
@@ -3208,6 +3217,7 @@ mod tests {
     #[test]
     fn a_param_after_private_reads_as_private() {
         assert!(marks_private("action: a\nprivate: {{hide}}\n"));
+        assert!(marks_private("action: a\nprivate: t{{rest}}\n"));
         // a field that is called `private` marks nothing
         assert!(!marks_private("entity: A\nproperties:\n  private: { type: boolean, description: Is it. }\n"));
     }

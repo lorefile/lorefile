@@ -125,6 +125,39 @@ fn mcp_says_nothing_of_a_waiting_private_definition_unless_asked() {
     assert!(h.contains(&ids[2]), "{}", h);
 }
 
+/// One that is private only because of what it hangs on says nothing about itself: an action that takes
+/// a private entity, a kind of one. It is held back by the private name it has to use.
+#[test]
+fn what_hangs_on_a_private_definition_is_private_while_it_waits() {
+    let shop = Shop::new("hangs");
+    std::fs::write(shop.dir().join("types/patron.yaml"), "entity: Patron\ndescription: Who pays.\nprivate: true\nproperties:\n  patron_id: { type: string, key: true, description: The id. }\n").unwrap();
+    let mut s = session(&shop.dir(), true, None);
+    let mut ids = Vec::new();
+    for (file, content) in [
+        ("actions/tip.yaml", "action: tip_quoll\ndescription: Say thanks.\ninputs:\n  order: Order\n  patron: Patron\n"),
+        ("types/quoll.yaml", "entity: Quoll\ndescription: A rare one.\nextends: Patron\nwhere: { patron_id: q }\n"),
+        ("words/shared.yaml", "terms:\n  - term: basket\n    means: Order\n    description: An unpaid order.\n"),
+    ] {
+        let said = call(&mut s, "propose_change", json!({ "file": file, "content": content, "reason": "r", "include_private": true }));
+        ids.push(serde_json::from_str::<Json>(&said).unwrap()["queued"].as_str().unwrap_or_else(|| panic!("{}", said)).to_string());
+    }
+    for may in [false, true] {
+        let mut s = session(&shop.dir(), may, None);
+        let d = call(&mut s, "describe", json!({ "name": "Order" }));
+        assert!(!d.contains("quoll") && !d.contains(&ids[0]), "{}", d);
+        assert!(d.contains(&ids[2]), "a shared word that waits is still said: {}", d);
+        let hint = |s: &mut McpSession, entity: &str| call(s, "propose_patch", json!({ "op": "add_term", "term": "x", "means": entity, "description": "d", "reason": "r" })).replace(entity, "NAME");
+        assert_eq!(hint(&mut s, "Quoll"), hint(&mut s, "Nobody"));
+    }
+    let d = call(&mut session(&shop.dir(), true, None), "describe", json!({ "name": "Order", "include_private": true }));
+    assert!(d.contains("tip_quoll"), "{}", d);
+    #[cfg(feature = "cli")]
+    {
+        let run = |more: &[&str]| String::from_utf8(std::process::Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["describe", "Order", "--json", "--dir"]).arg(shop.dir()).args(more).output().unwrap().stdout).unwrap();
+        assert!(!run(&[]).contains("quoll") && run(&["--include-private"]).contains("tip_quoll"), "{}", run(&[]));
+    }
+}
+
 /// `private:` filled in from a param is private too: `describe` reads the texts as they were sent.
 #[test]
 fn a_param_that_says_private_is_read_as_private() {
