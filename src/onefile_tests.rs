@@ -288,6 +288,32 @@ fn a_file_loads_into_a_new_or_empty_folder_only() {
     assert_eq!(load(&tar, &t.0.join("empty"), false, "person via CLI").unwrap().files, 2);
 }
 
+/// Into a folder beside other spaces in one repository: a file its history can't commit (a git filter
+/// is meant to change it) stops the load before anything is written, also in a sub-folder that is not
+/// there yet; without the filter the load ends in a commit there.
+#[cfg(feature = "git-builtin")]
+#[test]
+fn a_filtered_file_stops_a_load_beside_other_spaces() {
+    crate::history::use_for_tests(crate::history::Backend::Builtin);
+    let t = Tmp::new("filtered");
+    let tar = t.0.join("shop.tar");
+    std::fs::write(&tar, with(&[])).unwrap();
+    for (name, attributes) in [("sealed", "shop/types/** filter=sealed\n"), ("open", "\n")] {
+        let top = t.space(name, &[(".gitattributes", attributes)]);
+        assert_eq!(edit::init_space(&top, &top, "person via CLI"), "on");
+        let commits = || edit::git_log(&top, 50, None).unwrap()["total"].as_u64().unwrap();
+        let (was, into) = (commits(), top.join("shop"));
+        match load(&tar, &into, false, "person via CLI") {
+            Err(said) => {
+                assert!(name == "sealed" && said.contains("shop.tar was not loaded: shop/types/") && said.contains("is set to go through a git filter"), "{}", said);
+                assert!(!into.exists());
+                assert_eq!(commits(), was);
+            }
+            Ok(l) => assert_eq!((name, l.files, l.history.as_str(), commits()), ("open", 2, "on", was + 1)),
+        }
+    }
+}
+
 /// What a stranger types is never taken for what a person here did: a grade, an approval, a record
 /// of a decision, an accepted area, Lorefile's own files through a proposal.
 #[test]

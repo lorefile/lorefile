@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The version of the file's own layout.
 const VERSION: u64 = 1;
@@ -785,6 +785,16 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
         Err(_) => false,
     };
     std::fs::create_dir_all(into).map_err(|e| format!("could not make {}: {}", into.display(), e))?;
+    // beside other spaces in one repository, the load ends in a commit there: a file it can't commit
+    // is refused before anything is written, as by every save (0.4.6 lane F)
+    let spaces_root = into.parent().unwrap_or(Path::new("."));
+    if edit::owns_history(into, spaces_root) == Some(true) {
+        let will: Vec<PathBuf> = packed.files.iter().filter_map(|(f, _)| edit::resolve_in_root(into, f).ok()).collect();
+        if let Some(why) = edit::commit_refused(into, &will, false) {
+            undo(into, existed);
+            return Err(format!("{} was not loaded: {}", name, why));
+        }
+    }
     if let Err(why) = save(into, &packed.files, &packed.space, &name, by) {
         undo(into, existed);
         return Err(why);
@@ -798,7 +808,7 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
             Err(e) => out.notes.push(format!("The past changes could not be kept: {}.", e)),
         }
     }
-    out.history = edit::init_space_with(into, into.parent().unwrap_or(Path::new(".")), by, &format!("Loaded {} from {}", packed.space, name));
+    out.history = edit::init_space_with(into, spaces_root, by, &format!("Loaded {} from {}", packed.space, name));
     // event: space_changed, from the save (edit::apply_files)
     proposals::log(into, by, &format!("loaded the space from {} ({})", name, count(out.files, "file")), "ontology.yaml");
 
