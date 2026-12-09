@@ -289,7 +289,7 @@ fn space_files(now: &crate::spaces::Loaded, include_private: bool, notes: &mut V
     // (asked of the files the export writes: a folder of the space's own may be called `uses/`, the
     // name a base's files are shown by)
     let its: HashSet<&str> = files.iter().map(|(f, _)| f.as_str()).filter(|f| !crate::private::under_private(f)).collect();
-    let keyed = crate::private::keyed_in(set, |f| its.contains(f));
+    let keyed = crate::private::leaving(set, |f| its.contains(f));
     if !keyed.is_empty() {
         let mut said: Vec<String> = keyed.iter().take(5).map(|(i, e)| format!("{} holds a private definition ({})", e.file, i.words())).collect();
         if keyed.len() > 5 {
