@@ -17,7 +17,8 @@
 //!    the folder as git holds them (with no compile: that copy's own save gate passed them), moves
 //!    the branch there only if it has not moved, replays and carries each of this copy's changes
 //!    through the save gate with its original author, date and reason (`Lorefile-Replayed: <old>`),
-//!    and pushes, fast-forward. Any refusal puts the folder and the branch back as they were; a
+//!    and pushes, fast-forward. An open draft that began on one of the replaced commits is moved
+//!    along with only its own edits; one that clashes stops the sync. Any refusal puts the folder and the branch back as they were; a
 //!    sync the computer stopped part way is put back by the next one (`WORKING_REFS`).
 //!
 //! Never a force push; `.lorefile/` never travels; nothing here runs a program the folder names.
@@ -37,7 +38,8 @@ use std::path::{Path, PathBuf};
 /// days or by `lorefile sync --forget`.
 pub const BACKUP_REFS: &str = "refs/lorefile/sync-backup";
 
-/// While a sync is moving the branch: where it was (`…/from`) and where it was moved to (`…/onto`).
+/// While a sync is moving the branch: where it was (`…/from`) and where it was moved to (`…/onto`),
+/// and each draft moved along, as it was (`…/was/drafts/sam`) and as it is (`…/now/drafts/sam`).
 /// Gone when the sync ends; still there when the computer stopped part way, for the next sync.
 const WORKING_REFS: &str = "refs/lorefile/sync-working";
 
@@ -132,6 +134,8 @@ pub struct Done {
     pub already_there: Vec<String>,
     /// This copy's changes a person left out (Keep theirs).
     pub left_out: Vec<String>,
+    /// The open drafts moved along onto the new history (`drafts/sam`), each with its own edits only.
+    pub drafts: Vec<String>,
     /// Items both changed, waiting for a person: nothing was written.
     pub conflicts: Vec<Conflict>,
     /// The folder's files changed.
@@ -726,6 +730,8 @@ fn restore(repo: &Path, spaces: &[PathBuf], head: &str, tip: &str, touched: &BTr
     if cur != tip {
         return Err("something else was saved here while sync worked, and it is kept".into());
     }
+    // looked at before anything is put back: a draft somebody went on with stays, and so does the rest
+    let drafts = drafts_back(repo)?;
     let left: Vec<String> = changed_here(repo)?.into_iter().filter(|p| touched.contains(p)).collect();
     for (p, b) in left.iter().zip(h.blobs(repo, &cur, &left)?) {
         set_file(&repo.join(p), b.as_deref())?;
@@ -739,8 +745,34 @@ fn restore(repo: &Path, spaces: &[PathBuf], head: &str, tip: &str, touched: &BTr
         }
         h.reset_paths(repo, &laid);
     }
+    for (refname, was, now) in drafts {
+        h.update_ref(repo, &refname, &was, Some(&now), "lorefile: sync stopped, draft put back")?;
+    }
     stop_working(repo);
     Ok(())
+}
+
+/// The drafts a sync moved along that are still where it put them: each branch, where it was and
+/// where it is. One that was not moved, that its author saved on as it was before, or discarded, is
+/// theirs and left alone; one saved on since it was moved can't go back without losing that save.
+fn drafts_back(repo: &Path) -> Result<Vec<(String, String, String)>, String> {
+    let h = history::current();
+    let kept = |what: &str| -> Result<BTreeMap<String, String>, String> {
+        let at = format!("{}/{}", WORKING_REFS, what);
+        Ok(h.refs(repo, std::slice::from_ref(&at))?.into_iter().filter_map(|r| r.name.strip_prefix(&format!("{}/", at)).map(|n| (n.to_string(), r.id.clone()))).collect())
+    };
+    let was = kept("was")?;
+    let mut out = Vec::new();
+    for (short, now) in kept("now")? {
+        let refname = format!("refs/heads/{}", short);
+        let (Some(was), Some(cur)) = (was.get(&short), h.tip(repo, &refname)?) else { continue };
+        if cur == now {
+            out.push((refname, was.clone(), now));
+        } else if h.is_ancestor(repo, &now, &cur)? {
+            return Err(format!("{} was saved since sync moved it, and that save is kept", short));
+        }
+    }
+    Ok(out)
 }
 
 /// The sync is over: nothing for the next one to put back.
@@ -757,16 +789,19 @@ fn stop_working(repo: &Path) {
 fn put_back_stopped(repo: &Path, spaces: &[PathBuf]) -> Result<(), String> {
     let h = history::current();
     let at = |what: &str| h.tip(repo, &format!("{}/{}", WORKING_REFS, what));
-    let Some(from) = at("from")? else { return Ok(()) };
+    let Some(from) = at("from")? else {
+        stop_working(repo);
+        return Ok(());
+    };
     let tip = h.resolve(repo, "HEAD", How::Plain)?;
     let own = match at("onto")? {
         Some(onto) if tip != from => h.is_ancestor(repo, &onto, &tip)? && h.log(repo, &LogAsk { rev: &format!("{}..{}", onto, tip), ..Default::default() }, How::Plain)?.iter().all(|e| e.body.contains(&format!("{}: ", TRAILER))),
         _ => tip == from,
     };
-    if own && changed_here(repo)?.is_empty() {
+    if own && changed_here(repo)?.is_empty() && drafts_back(repo).is_ok() {
         return restore(repo, spaces, &from, &tip, &BTreeSet::new());
     }
-    Err(format!("An earlier sync was stopped part way, and this folder has changed since, so sync leaves it alone. The space as it was before that sync is the commit {} (kept under {}). To go back to it, in this folder, in a terminal: git reset --hard {} (it drops what is here now), then git update-ref -d {}/from.", &from[..from.len().min(12)], BACKUP_REFS, &from[..from.len().min(12)], WORKING_REFS))
+    Err(format!("An earlier sync was stopped part way, and something here was saved since, so sync changes nothing. The space as it was before that sync is the commit {} (kept under {}, with each draft it moved). To go back to it, in this folder, in a terminal: git reset --hard {} (it drops what is here now), then git update-ref -d {}/from.", &from[..from.len().min(12)], BACKUP_REFS, &from[..from.len().min(12)], WORKING_REFS))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -787,6 +822,25 @@ enum Step {
 enum Stop {
     Refused(String),
     Clash(Box<Conflict>),
+    /// A test switched the computer off here: nothing more runs, nothing is put back.
+    #[cfg(test)]
+    Off,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Where the next sync on this thread stops dead (`off_at`).
+    static OFF_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: the computer goes off here, if this is the moment the test chose.
+fn off_at(_moment: &'static str) -> Result<(), Stop> {
+    #[cfg(test)]
+    if OFF_AT.with(|o| o.get()) == Some(_moment) {
+        OFF_AT.with(|o| o.set(None));
+        return Err(Stop::Off);
+    }
+    Ok(())
 }
 
 impl From<String> for Stop {
@@ -1263,6 +1317,134 @@ impl Again<'_> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Open drafts
+// ---------------------------------------------------------------------------------------------
+
+/// A person's open draft that began on one of this copy's commits that sync replaces. Left as it is,
+/// the replaced commits would count as the draft's own edits: a change left out would come back with
+/// Publish, or the draft would clash over a file its author never touched.
+struct OpenDraft {
+    space: usize,
+    /// `drafts/sam`
+    short: String,
+    tip: String,
+    /// Where it left this copy's `main`: its own edits are what came after.
+    base: String,
+    /// "Sam's draft (drafts/sam)"
+    words: String,
+}
+
+/// The drafts to move along. One that began before the two copies parted isn't one: what it is
+/// measured from stays in the history, so it publishes as it did.
+fn drafts_to_move(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result<Vec<OpenDraft>, String> {
+    let h = history::current();
+    let mut out: Vec<OpenDraft> = Vec::new();
+    for (space, dir) in spaces.iter().enumerate() {
+        let Some(r) = crate::branch::Repo::of(dir, repo)? else { continue };
+        for b in r.list()?.into_iter().filter(|b| b.kind == crate::branch::Kind::Draft) {
+            let base = match h.merge_base(repo, head, &b.tip) {
+                Ok(base) => base,
+                Err(e) if edit::is_silent(&e) => return Err(edit::git_silent_save()),
+                // a branch of that name that shares no history with this space is nobody's draft of it
+                Err(_) => continue,
+            };
+            if !h.is_ancestor(repo, &base, theirs)? && !out.iter().any(|d| d.short == b.name) {
+                out.push(OpenDraft { space, words: format!("{}'s draft ({})", crate::trust::who_said(&b.author), b.name), short: b.name, tip: b.tip, base });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One file of a draft (`base` → `mine`) on the text `main` has now; an error when the two clash.
+fn draft_file(rel: &str, now: Option<&str>, base: Option<&str>, mine: Option<&str>) -> Result<Option<String>, ()> {
+    if mine == base || now == mine {
+        return Ok(now.map(String::from));
+    }
+    if now == base {
+        return Ok(mine.map(String::from));
+    }
+    if edit::is_trust_file(rel) {
+        return crate::trust::merge_draft(now, base, mine).map_err(|_| ());
+    }
+    match (now, mine) {
+        (Some(n), Some(m)) => merge_text(rel, n, base.unwrap_or(""), m, false).map(Some).ok_or(()),
+        _ => Err(()),
+    }
+}
+
+/// The draft made again on `onto` (where `main` and the folder are now), with only its own edits: each
+/// of its saves as a commit by its author, at its time and in its words, so the draft counts as many
+/// changes as it did. No branch moves here. An error, naming the draft, when its edits clash with what
+/// is on `main` now, or the space would have an error with them.
+fn draft_on(repo: &Path, spaces: &[PathBuf], d: &OpenDraft, onto: &str) -> Result<String, String> {
+    let h = history::current();
+    let dir = &spaces[d.space];
+    let clash = |what: String| format!("{} {}. Publish or discard that draft first, then sync", d.words, what);
+    let paths: Vec<String> = h.changed(repo, &d.base, &d.tip, ".", false, How::Plumb)?.into_iter().map(|(_, p)| p).collect();
+    let rel = |p: &String| space_of(repo, spaces, p).map(|(_, rel)| rel).unwrap_or_else(|| p.clone());
+    let texts = |rev: &str| -> Result<Vec<Option<String>>, String> {
+        let blobs = if paths.is_empty() { vec![] } else { h.blobs(repo, rev, &paths)? };
+        blobs.into_iter().zip(&paths).map(|(b, p)| b.map(String::from_utf8).transpose().map_err(|_| clash(format!("holds {}, which is not text", p)))).collect()
+    };
+    let (now, base, mine) = (texts(onto)?, texts(&d.base)?, texts(&d.tip)?);
+    let mut last = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        last.push(draft_file(&rel(p), now[i].as_deref(), base[i].as_deref(), mine[i].as_deref()).map_err(|_| clash(format!("and what sync brings in changed the same lines of {}", p)))?);
+    }
+    // the space with the draft laid over it, as its author sees it: no error that main doesn't have
+    let over: Overrides = paths.iter().zip(&last).filter_map(|(p, t)| space_of(repo, spaces, p).filter(|(i, rel)| *i == d.space && is_yaml(rel)).map(|(_, rel)| (rel, t.clone()))).collect();
+    let said = |e: anyhow::Error| format!("{:#}", e);
+    let (before, after) = (edit::check_many(dir, &Overrides::new()).map_err(said)?.1, edit::check_many(dir, &over).map_err(|e| clash(format!("does not load on what sync brings in ({:#})", e)))?.1);
+    if let Some(e) = after.diags.iter().find(|x| x.level == crate::validate::Level::Error && !before.diags.iter().any(|y| y.code == x.code && y.file == x.file && y.message == x.message)) {
+        return Err(clash(format!("no longer fits what sync brings in ({}: {})", e.code, e.message.trim_end_matches('.'))));
+    }
+    let mut saves = h.log(repo, &LogAsk { rev: &format!("{}..{}", d.base, d.tip), no_merges: true, ..Default::default() }, How::Plumb)?;
+    saves.reverse();
+    if saves.is_empty() && last != now {
+        // a draft of merges alone (made with git): its edits are in the last of them
+        saves = h.log(repo, &LogAsk { rev: &d.tip, limit: Some(1), ..Default::default() }, How::Plumb)?;
+    }
+    let mut text = now.clone();
+    let mut parent = onto.to_string();
+    for (n, e) in saves.iter().enumerate() {
+        if n + 1 == saves.len() {
+            text.clone_from(&last);
+        } else if let Some(before) = e.parents.first() {
+            // a save on the way: what it changed, where that still lays on; the last one holds it all
+            let (was, is) = (texts(before)?, texts(&e.id)?);
+            for (i, p) in paths.iter().enumerate() {
+                if let Ok(t) = draft_file(&rel(p), text[i].as_deref(), was[i].as_deref(), is[i].as_deref()) {
+                    text[i] = t;
+                }
+            }
+        }
+        let files: Vec<(String, Option<String>)> = paths.iter().zip(&text).zip(&now).filter(|((_, t), n)| t != n).map(|((p, t), _)| (p.clone(), t.clone())).collect();
+        let author = history::Ident { name: e.author.clone(), email: e.email.clone(), when: when_of(e) };
+        let message = if e.body.trim().is_empty() { e.subject.clone() } else { format!("{}\n\n{}", e.subject, e.body.trim()) };
+        parent = h.commit_tree(repo, onto, &[&parent], &files, &author, None, &message)?;
+    }
+    Ok(parent)
+}
+
+/// Every draft made again first, then every branch moved, each only if its author hasn't saved on it
+/// meanwhile: one that clashes stops the sync with no draft moved.
+fn move_drafts(repo: &Path, spaces: &[PathBuf], drafts: &[OpenDraft]) -> Result<(), String> {
+    let h = history::current();
+    let onto = h.resolve(repo, "HEAD", How::Plain)?;
+    let made: Vec<String> = drafts.iter().map(|d| draft_on(repo, spaces, d, &onto)).collect::<Result<_, _>>()?;
+    let lock = edit::repo_lock(repo);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    for (d, new) in drafts.iter().zip(&made) {
+        h.update_ref(repo, &format!("{}/now/{}", WORKING_REFS, d.short), new, None, "lorefile: sync, a draft moved along")?;
+    }
+    for (d, new) in drafts.iter().zip(&made) {
+        h.update_ref(repo, &format!("refs/heads/{}", d.short), new, Some(&d.tip), "lorefile: sync, moved along").map_err(|_| format!("{} changed while sync worked: sync again", d.words))?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
 // Sync
 // ---------------------------------------------------------------------------------------------
 
@@ -1452,6 +1634,7 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
     // the time, then the commit it keeps: two syncs in one second keep two states, or one, never clash
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     let backup = format!("{}/{}-{}", BACKUP_REFS, stamp, &d.head[..d.head.len().min(12)]);
+    let drafts: Vec<OpenDraft>;
     {
         let _trust: Vec<SpaceLock> = spaces.iter().map(|s| SpaceLock::take(s, "trust.lock")).collect::<Result<_, _>>()?;
         let lock = edit::repo_lock(repo);
@@ -1460,7 +1643,10 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
             return Err("This space changed while sync was looking (a save or an Accept landed): sync again.".into());
         }
         all_committed(repo, spaces)?;
-        for (name, at) in [(backup.clone(), &d.head), (format!("{}/onto", WORKING_REFS), &d.theirs), (format!("{}/from", WORKING_REFS), &d.head)] {
+        drafts = drafts_to_move(repo, spaces, &d.head, &d.theirs)?;
+        // `from` last: it is what says a sync is under way
+        let kept = drafts.iter().flat_map(|x| [(format!("{}-{}", backup, x.short), &x.tip), (format!("{}/was/{}", WORKING_REFS, x.short), &x.tip)]);
+        for (name, at) in kept.chain([(backup.clone(), &d.head), (format!("{}/onto", WORKING_REFS), &d.theirs), (format!("{}/from", WORKING_REFS), &d.head)]) {
             if h.tip(repo, &name)?.as_ref() != Some(at) {
                 if let Err(e) = h.update_ref(repo, &name, at, None, "lorefile: sync, the state before") {
                     stop_working(repo);
@@ -1479,42 +1665,102 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
         }
         h.reset_paths(repo, &laid);
     }
-    let stop = |why: Stop, tip: &str, touched: &BTreeSet<String>, done: &Done| -> Result<Done, String> {
-        let put_back = restore(repo, spaces, &d.head, tip, touched);
-        // event: space_changed — the files moved and are as they were before the sync; no activity line
-        crate::events::emit(root, crate::events::saved("person via sync", &[], "Sync stopped and put this space back as it was", None, &[]));
-        let back = match put_back {
-            Ok(()) => "Nothing changed here: the space is as it was before the sync.".to_string(),
-            Err(e) => format!("Putting the space back did not finish ({}): its state before the sync is kept at {}.", e, backup),
-        };
-        match why {
-            Stop::Clash(c) => {
-                let mut out = stopped(root, label, Done { to_send: done.to_send, to_get: done.to_get, ..Default::default() }, vec![*c]);
-                out.said = format!("{} {}", out.said, back);
-                Ok(out)
-            }
-            Stop::Refused(why) => Err(format!("{}. {}", why.trim_end_matches('.'), back)),
+    // where sync left the branch, and the files its saves may have written
+    let (mut tip, mut touched) = (d.theirs.clone(), BTreeSet::new());
+    let records = match on_top(repo, spaces, &d, ask.keep, &drafts, &mut done, &mut tip, &mut touched) {
+        Ok(records) => records,
+        #[cfg(test)]
+        Err(Stop::Off) => return Err("off".into()),
+        Err(why) => {
+            let back = match restore(repo, spaces, &d.head, &tip, &touched) {
+                Ok(()) => "Nothing changed here: the space is as it was before the sync.".to_string(),
+                Err(e) => format!("Putting the space back did not finish ({}): its state before the sync is kept at {}.", e, backup),
+            };
+            // event: space_changed — the files moved and are as they were before the sync; no activity line
+            crate::events::emit(root, crate::events::saved("person via sync", &[], "Sync stopped and put this space back as it was", None, &[]));
+            return match why {
+                Stop::Clash(c) => {
+                    let mut out = stopped(root, label, Done { to_send: done.to_send, to_get: done.to_get, ..Default::default() }, vec![*c]);
+                    out.said = format!("{} {}", out.said, back);
+                    Ok(out)
+                }
+                Stop::Refused(why) => Err(format!("{}. {}", why.trim_end_matches('.'), back)),
+                #[cfg(test)]
+                Stop::Off => unreachable!(),
+            };
         }
     };
-    // where sync left the branch, and the files its saves may have written
-    let mut tip = d.theirs.clone();
-    let mut touched: BTreeSet<String> = BTreeSet::new();
+    // all of it is made: from here on a stopped computer leaves a finished sync that only isn't
+    // pushed, and the next one sends it
+    stop_working(repo);
+    // each record names the commit that now holds it; one that made none names none, and one a
+    // person left out says sync replaced it
+    for (i, id, commit, left) in records {
+        if let Some(mut p) = proposals::get(&spaces[i], &id) {
+            p.commit = commit;
+            if left {
+                p.replaced_by = Some("sync".into());
+            }
+            let _ = proposals::save(&spaces[i], &p);
+        }
+    }
+    drop(_decide);
+    forget_old(repo);
+    done.backup = Some(backup);
+    let mut said = format!("Got {} from {} ({}).", plural(done.got.len(), "change"), label, listed(&done.got));
+    let mut counts = vec![format!("got {}", done.got.len())];
+    for (list, words, count) in [
+        (&done.replayed, "Replayed N of yours on top", "replayed"),
+        (&done.carried, "Carried N of your other changes over", "carried"),
+        (&done.already_there, "N of yours the shared copy already had", "already there"),
+        (&done.left_out, "Left out N of yours, as you chose", "left out"),
+        (&done.drafts, "Open drafts moved along: N", "drafts moved"),
+    ] {
+        if !list.is_empty() {
+            said.push_str(&format!(" {} ({}).", words.replace('N', &list.len().to_string()), listed(list)));
+            counts.push(format!("{} {}", count, list.len()));
+        }
+    }
+    #[cfg(test)]
+    if off_at("before the push").is_err() {
+        return Err("off".into());
+    }
+    match edit::git_push_with(root, edit::NetAsk { token: ask.token, anyway: None }) {
+        Ok(_) => {
+            done.pushed = true;
+            said.push_str(" Pushed: the history is one line again.");
+        }
+        Err(e) => said.push_str(&format!(" Not pushed: {} This copy is lined up already; press Push once that is fixed.", e.words)),
+    }
+    done.line = format!("Synced with {}: {}, {}", label, counts.join(", "), if done.pushed { "pushed" } else { "not pushed" });
+    done.said = said;
+    Ok(done)
+}
+
+/// A proposal's record after a sync: its space, its id, the commit that holds it now, and whether a
+/// person left it out.
+type Record = (usize, String, Option<String>, bool);
+
+/// The branch and the folder are at the shared copy's: each of this copy's changes made again on top,
+/// then each open draft. An error leaves everything where it got to, for `restore`: `tip` is where sync
+/// left the branch, `touched` the files its saves may have written.
+#[allow(clippy::too_many_arguments)] // the sync so far and what it moves; a struct would only rename them
+fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)], drafts: &[OpenDraft], done: &mut Done, tip: &mut String, touched: &mut BTreeSet<String>) -> Result<Vec<Record>, Stop> {
+    let h = history::current();
+    off_at("the files laid")?;
     // the folder now holds exactly what the shared copy does, or git reads a file here another way
     let laid: BTreeSet<String> = h.changed(repo, &d.head, &d.theirs, ".", false, How::Plain)?.into_iter().map(|(_, p)| p).collect();
     let other: Vec<String> = changed_here(repo)?.into_iter().filter(|p| laid.contains(p)).collect();
     if !other.is_empty() {
-        return stop(Stop::Refused(format!("git reads {} another way in this folder than the shared copy holds it (a file marked as a program, or a git filter), so line the two copies up with git", listed(&other))), &tip, &laid, &done);
+        *touched = laid;
+        return Err(Stop::Refused(format!("git reads {} another way in this folder than the shared copy holds it (a file marked as a program, or a git filter), so line the two copies up with git", listed(&other))));
     }
     done.written = true;
     done.got = d.their_commits.iter().map(|e| e.subject.clone()).collect();
-    let mut records: Vec<(usize, String, Option<String>, bool)> = Vec::new();
+    let mut records: Vec<Record> = Vec::new();
     for o in &d.ours {
-        let step = match make_again(repo, spaces, o, ask.keep, &mut touched) {
-            Ok(step) => step,
-            Err(why) => return stop(why, &tip, &touched, &done),
-        };
         let subject = o.entry.subject.clone();
-        match step {
+        match make_again(repo, spaces, o, keep, touched)? {
             Step::Replayed { space, id, commit, dropped } => {
                 done.replayed.push(if dropped { format!("{} (part of it)", subject) } else { subject });
                 records.push((space, id, commit, false));
@@ -1532,48 +1778,14 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
         // one commit of sync's own on top, or none; anything else is somebody's save, which a later
         // refusal must not take back: `tip` then stays behind, and `restore` sees it
         let now = h.resolve(repo, "HEAD", How::Plain)?;
-        if now != tip && h.log(repo, &LogAsk { rev: &now, limit: Some(1), ..Default::default() }, How::Plain)?.first().is_some_and(|e| e.parents.first() == Some(&tip) && e.body.contains(&o.entry.id)) {
-            tip = now;
+        if now != *tip && h.log(repo, &LogAsk { rev: &now, limit: Some(1), ..Default::default() }, How::Plain)?.first().is_some_and(|e| e.parents.first() == Some(tip) && e.body.contains(&o.entry.id)) {
+            *tip = now;
         }
     }
-    // each record names the commit that now holds it; one that made none names none, and one a
-    // person left out says sync replaced it
-    for (i, id, commit, left) in records {
-        if let Some(mut p) = proposals::get(&spaces[i], &id) {
-            p.commit = commit;
-            if left {
-                p.replaced_by = Some("sync".into());
-            }
-            let _ = proposals::save(&spaces[i], &p);
-        }
-    }
-    stop_working(repo);
-    drop(_decide);
-    forget_old(repo);
-    done.backup = Some(backup);
-    let mut said = format!("Got {} from {} ({}).", plural(done.got.len(), "change"), label, listed(&done.got));
-    let mut counts = vec![format!("got {}", done.got.len())];
-    for (list, words, count) in [
-        (&done.replayed, "Replayed N of yours on top", "replayed"),
-        (&done.carried, "Carried N of your other changes over", "carried"),
-        (&done.already_there, "N of yours the shared copy already had", "already there"),
-        (&done.left_out, "Left out N of yours, as you chose", "left out"),
-    ] {
-        if !list.is_empty() {
-            said.push_str(&format!(" {} ({}).", words.replace('N', &list.len().to_string()), listed(list)));
-            counts.push(format!("{} {}", count, list.len()));
-        }
-    }
-    match edit::git_push_with(root, edit::NetAsk { token: ask.token, anyway: None }) {
-        Ok(_) => {
-            done.pushed = true;
-            said.push_str(" Pushed: the history is one line again.");
-        }
-        Err(e) => said.push_str(&format!(" Not pushed: {} This copy is lined up already; press Push once that is fixed.", e.words)),
-    }
-    done.line = format!("Synced with {}: {}, {}", label, counts.join(", "), if done.pushed { "pushed" } else { "not pushed" });
-    done.said = said;
-    Ok(done)
+    move_drafts(repo, spaces, drafts)?;
+    done.drafts = drafts.iter().map(|d| d.short.clone()).collect();
+    off_at("the drafts moved")?;
+    Ok(records)
 }
 
 /// Conflicts wait for a person: kept in `.lorefile/sync/<time>.json`, and said.
@@ -1594,7 +1806,7 @@ fn forget_old(repo: &Path) {
     let h = history::current();
     let cut = chrono::Utc::now() - chrono::Duration::days(KEEP_DAYS);
     for r in h.refs(repo, &[BACKUP_REFS.to_string()]).unwrap_or_default() {
-        let stamp = r.name.rsplit('/').next().unwrap_or("");
+        let stamp = r.name.strip_prefix(BACKUP_REFS).unwrap_or("").trim_start_matches('/');
         if let Ok(t) = chrono::NaiveDateTime::parse_from_str(stamp.get(..15).unwrap_or(stamp), "%Y%m%d-%H%M%S") {
             if t.and_utc() < cut {
                 let _ = h.delete_ref(repo, &r.name, &r.id);

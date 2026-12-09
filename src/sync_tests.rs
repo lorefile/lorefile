@@ -83,11 +83,21 @@ fn pair(tag: &str) -> Option<Pair> {
     Some(Pair { root, far, a, b })
 }
 
-/// An agent proposes `op` on the copy at `dir` and `person` accepts it there: the proposal's id.
-fn accepted(dir: &Path, op: Json, person: &str) -> String {
+/// An agent proposes `op` on the copy at `dir`: it waits on its own branch, as one over MCP does.
+fn proposed(dir: &Path, op: Json) -> String {
     let space = Space::load(dir).unwrap();
-    space.propose(&Change::ops([op]), &crate::Note::new("the client said so").from_agent("shop-assistant")).unwrap();
-    let w = space.proposals().unwrap().into_iter().next().expect("a proposal waits");
+    let id = space.propose(&Change::ops([op]), &crate::Note::new("the client said so").from_agent("shop-assistant")).unwrap().id;
+    let mut p = proposals::get(dir, &id).unwrap();
+    assert!(proposals::open_branch(dir, dir, &mut p).is_some());
+    id
+}
+
+/// An agent proposes `op` on the copy at `dir` and `person` accepts it there, which merges its
+/// branch: the proposal's id.
+fn accepted(dir: &Path, op: Json, person: &str) -> String {
+    let id = proposed(dir, op);
+    let space = Space::load(dir).unwrap();
+    let w = space.proposals().unwrap().into_iter().find(|w| w.id == id).expect("the proposal waits");
     let done = space.accept(&w, &Decider::person(person)).unwrap();
     assert!(done.written && done.commit.is_some(), "{:?}", done);
     done.id
@@ -144,6 +154,7 @@ fn two_copies_that_both_accepted_a_proposal_line_up_by_replay() {
         let id = accepted(&p.a, json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "What Sam calls a monthly project." }), "Sam");
         let old = head(&p.a);
         let old_entry = log(&p.a, 1).remove(0);
+        assert!(old_entry.parents.len() == 2 && old_entry.body.contains(&format!("Merged proposals/{}", id)), "Accept merged the proposal's branch: {:?}", old_entry);
         accepted(&p.b, describe("Invoice", "A bill sent to a client after each milestone."), "Kim");
         push(&p.b);
         // what a sync would do, said before anything is written
@@ -494,6 +505,7 @@ fn a_folder_of_spaces_syncs_as_one_repository_and_names_each_space() {
     let brand_a = edit::canon(&a.join("brand"));
     write(&brand_a, "types/project.yaml", &PROJECT.replace("Work done for one client.", "Work for one brand."));
     edit::commit_files(&brand_a, &["types/project.yaml".into()], "Project, in brand words", "Sam via editor").unwrap().unwrap();
+    draft_save(&shop_a, &a, "Sam", "glossary.yaml", "terms:\n  - term: bill\n    means: Invoice\n");
     let st = run(&shop_a, &a, &Ask { status: true, ..Default::default() }).unwrap();
     assert_eq!(st.conflicts.iter().map(|c| c.item.as_str()).collect::<Vec<_>>(), ["shop: entity Invoice"], "{:?}", st);
     let keep = vec![("shop: entity Invoice".to_string(), Keep::Theirs)];
@@ -501,6 +513,8 @@ fn a_folder_of_spaces_syncs_as_one_repository_and_names_each_space() {
     assert!(done.pushed && done.left_out.len() == 1 && done.carried.len() == 1, "{:?}", done);
     assert!(read(&shop_a, "types/invoice.yaml").contains("the server's words"));
     assert!(read(&brand_a, "types/project.yaml").contains("one brand"));
+    assert_eq!(done.drafts, ["drafts/shop/sam"]);
+    assert_eq!(draft_files(&shop_a, &a, "Sam"), ["glossary.yaml"]);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -718,4 +732,280 @@ fn a_merge_lines_lists_up_by_name() {
     assert!(won.contains("Z") && won.contains("term: b"), "{}", won);
     // line ends stay as the file here has them
     assert!(merge_text("x.yaml", "a: 1\r\nb: 1\r\n", "a: 1\nb: 1\n", "a: 1\nb: 2\n", false).unwrap().contains("b: 2\r\n"));
+}
+
+// Open drafts
+
+/// A save on the page by `who`, on their own draft, as the page makes it.
+fn draft_save(dir: &Path, spaces_root: &Path, who: &str, rel: &str, text: &str) {
+    let repo = crate::branch::Repo::of(dir, spaces_root).unwrap().unwrap();
+    let id = crate::branch::draft_id(who);
+    let d = crate::branch::draft(&repo, &id).unwrap();
+    let over = d.as_ref().map(|d| d.overrides()).unwrap_or_default();
+    let (_, before) = edit::check_many(dir, &over).unwrap();
+    let by = format!("{} via page", who);
+    let out = edit::apply_draft(dir, gate(), &repo, &id, d.as_ref(), &before, &[(rel.to_string(), Some(text.to_string()))], &Note { via: &by, summary: &format!("{} edits {}", who, rel), ..Default::default() }, None);
+    assert!(out.written, "{:?} {:?}", out.refused, out.diagnostics);
+}
+
+fn draft_of(dir: &Path, spaces_root: &Path, who: &str) -> crate::branch::Draft {
+    let repo = crate::branch::Repo::of(dir, spaces_root).unwrap().unwrap();
+    crate::branch::draft(&repo, &crate::branch::draft_id(who)).unwrap().unwrap()
+}
+
+/// What the page says the draft changes, its grades aside.
+fn draft_files(dir: &Path, spaces_root: &Path, who: &str) -> Vec<String> {
+    draft_of(dir, spaces_root, who).files.into_iter().map(|(f, _)| f).filter(|f| f != crate::trust::FILE).collect()
+}
+
+/// The page's Publish.
+fn publish(dir: &Path, who: &str) -> edit::Outcome {
+    let repo = crate::branch::Repo::of(dir, dir).unwrap().unwrap();
+    let (ont, before) = edit::check_many(dir, &Overrides::new()).unwrap();
+    edit::publish_draft(dir, gate(), &repo, &draft_of(dir, dir, who), &before, &format!("{} via page", who), &ont)
+}
+
+/// Everything a sync could move in a copy: `HEAD`, where each branch is, and every file's bytes.
+type State = (String, Vec<(String, String)>, BTreeMap<String, Vec<u8>>);
+
+fn state(dir: &Path) -> State {
+    fn walk(top: &Path, at: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(at).unwrap().flatten().filter(|e| ![".git", ".lorefile"].contains(&e.file_name().to_string_lossy().as_ref())) {
+            if e.path().is_dir() {
+                walk(top, &e.path(), out);
+            } else {
+                out.insert(e.path().strip_prefix(top).unwrap().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, dir, &mut files);
+    (head(dir), history::current().refs(dir, &["refs/heads".to_string()]).unwrap().into_iter().map(|r| (r.name, r.id)).collect(), files)
+}
+
+fn working(dir: &Path) -> Vec<String> {
+    history::current().refs(dir, &[WORKING_REFS.to_string()]).unwrap().into_iter().map(|r| r.name).collect()
+}
+
+const SAMS_PROJECT: &str = "entity: Project\ndescription: Work for one client, in Sam's words.\nproperties:\n  project_id: { type: string, key: true, description: The project code. }\n";
+
+/// Sam accepts a description of Invoice, then starts a draft that edits only Project; the server's
+/// Invoice is kept. The draft moves along with its own edit alone, its two saves as they were, and
+/// publishes; the change left out is in neither `main` nor its history.
+#[test]
+fn a_draft_begun_on_a_change_left_out_keeps_only_its_own_edits_and_publishes() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("draft-{:?}", backend)) else { return };
+        accepted(&p.a, describe("Invoice", "A bill sent once per project per month."), "Sam");
+        let left_out = head(&p.a);
+        draft_save(&p.a, &p.a, "Sam", "types/project.yaml", &PROJECT.replace("one client", "a client"));
+        draft_save(&p.a, &p.a, "Sam", "types/project.yaml", SAMS_PROJECT);
+        let before = draft_of(&p.a, &p.a, "Sam");
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        let done = sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap();
+        assert!(done.pushed && done.drafts == ["drafts/sam"] && done.said.contains("drafts/sam"), "{:?}", done);
+        assert!(!read(&p.a, "types/project.yaml").contains("Sam's words"), "a draft stays a draft");
+        let after = draft_of(&p.a, &p.a, "Sam");
+        assert_eq!(draft_files(&p.a, &p.a, "Sam"), ["types/project.yaml"]);
+        assert_eq!((after.changes, &after.author, &after.since, &after.last), (2, &before.author, &before.since, &before.last), "its saves are as they were");
+        assert_eq!(after.files.iter().find(|(f, _)| f == "types/project.yaml").unwrap().1.as_deref(), Some(SAMS_PROJECT));
+        assert!(!after.behind() && working(&p.a).is_empty());
+        assert_eq!(backups(&p.a).iter().filter(|r| r.name.ends_with("-drafts/sam") && r.id == before.tip).count(), 1, "the draft as it was is kept too");
+        let out = publish(&p.a, "Sam");
+        assert!(out.written, "{:?}", out.refused);
+        assert_eq!(read(&p.a, "types/project.yaml"), SAMS_PROJECT);
+        assert!(read(&p.a, "types/invoice.yaml").contains("after each milestone"));
+        assert!(!history::current().is_ancestor(&p.a, &left_out, "HEAD").unwrap(), "what was left out stays out of history");
+    }
+}
+
+/// With no conflict: the draft's base was replayed, and the draft still holds only its own edit, in
+/// the very file the other copy changed too.
+#[test]
+fn a_draft_begun_on_a_replayed_change_moves_along_in_a_file_both_changed() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("draft-replayed-{:?}", backend)) else { return };
+        accepted(&p.a, json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "A project billed monthly." }), "Sam");
+        draft_save(&p.a, &p.a, "Sam", "types/invoice.yaml", &INVOICE.replace("What the client owes.", "What the client owes with tax."));
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        assert_eq!(sync(&p.a).drafts, ["drafts/sam"]);
+        assert_eq!(draft_files(&p.a, &p.a, "Sam"), ["types/invoice.yaml"]);
+        assert!(publish(&p.a, "Sam").written);
+        let text = read(&p.a, "types/invoice.yaml");
+        assert!(text.contains("with tax") && text.contains("after each milestone"), "{}", text);
+    }
+}
+
+/// A draft begun before the copies parted isn't built on anything sync replaces: its branch is not
+/// touched, and it publishes as before.
+#[test]
+fn a_draft_not_built_on_a_replaced_change_is_left_as_it_is_and_publishes() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("draft-apart-{:?}", backend)) else { return };
+        draft_save(&p.a, &p.a, "Sam", "types/project.yaml", SAMS_PROJECT);
+        let before = draft_of(&p.a, &p.a, "Sam").tip;
+        accepted(&p.a, json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "A project billed monthly." }), "Sam");
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        let done = sync(&p.a);
+        assert!(done.pushed && done.drafts.is_empty(), "{:?}", done);
+        assert_eq!(draft_of(&p.a, &p.a, "Sam").tip, before);
+        let out = publish(&p.a, "Sam");
+        assert!(out.written, "{:?}", out.refused);
+        assert_eq!(read(&p.a, "types/project.yaml"), SAMS_PROJECT);
+        assert!(read(&p.a, "glossary.yaml").contains("retainer"));
+    }
+}
+
+/// Two people's drafts, one of which clashes with what sync brings in: nothing moves. `main`, both
+/// drafts, the files and the shared copy are as they were, and the words name the draft. Once that
+/// draft is discarded, the same sync goes through and the other draft moves along.
+#[test]
+fn one_draft_that_clashes_stops_the_sync_and_nothing_moves() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("draft-clash-{:?}", backend)) else { return };
+        let id = accepted(&p.a, json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "A project billed monthly." }), "Sam");
+        draft_save(&p.a, &p.a, "Ana", "types/project.yaml", SAMS_PROJECT);
+        draft_save(&p.a, &p.a, "Lee", "types/invoice.yaml", &INVOICE.replace("A bill sent to a client.", "A bill, in Lee's words."));
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        let (before, shared, record) = (state(&p.a), history::current().resolve(&p.far, "main", How::Plain).unwrap(), proposals::get(&p.a, &id).unwrap().commit);
+        let err = run(&p.a, &p.a, &Ask::default()).unwrap_err();
+        assert!(err.contains("Lee's draft (drafts/lee)") && err.contains("types/invoice.yaml") && err.contains("Nothing changed here"), "{}", err);
+        assert!(!err.contains("Ana"), "{}", err);
+        assert_eq!(state(&p.a), before, "main, both drafts and the files are as they were");
+        assert!(changed_here(&p.a).unwrap().is_empty() && working(&p.a).is_empty());
+        assert_eq!(history::current().resolve(&p.far, "main", How::Plain).unwrap(), shared, "nothing was pushed");
+        assert_eq!(proposals::get(&p.a, &id).unwrap().commit, record);
+        crate::branch::discard(&crate::branch::Repo::of(&p.a, &p.a).unwrap().unwrap(), &draft_of(&p.a, &p.a, "Lee")).unwrap();
+        let done = sync(&p.a);
+        assert!(done.pushed && done.drafts == ["drafts/ana"], "{:?}", done);
+        assert!(publish(&p.a, "Ana").written);
+    }
+}
+
+/// A draft whose edits merge but leave the space with an error (it links to what the other copy
+/// removed) stops the sync the same way.
+#[test]
+fn a_draft_that_no_longer_fits_the_space_stops_the_sync() {
+    let Some(p) = pair("draft-misfit") else { return };
+    accepted(&p.a, describe("Invoice", "A bill."), "Sam");
+    draft_save(&p.a, &p.a, "Sam", "types/invoice.yaml", &format!("{}relationships:\n  project: {{ to: Project, cardinality: many-to-one, description: What it bills. }}\n", read(&p.a, "types/invoice.yaml")));
+    std::fs::remove_file(p.b.join("types/project.yaml")).unwrap();
+    edit::commit_files(&p.b, &["types/project.yaml".into()], "Drop Project", "Kim via editor").unwrap().unwrap();
+    push(&p.b);
+    let before = state(&p.a);
+    let err = run(&p.a, &p.a, &Ask::default()).unwrap_err();
+    assert!(err.contains("Sam's draft (drafts/sam) no longer fits") && err.contains("Nothing changed here"), "{}", err);
+    assert_eq!(state(&p.a), before);
+}
+
+/// The computer goes off in the middle: right after the files are laid, or after the drafts moved and
+/// before the sync was over. The next sync puts `main`, the files and the drafts back, then does it
+/// all. A draft saved on since it was moved is never taken back: then nothing changes, and the words
+/// say where the old versions are.
+#[test]
+fn a_computer_that_goes_off_after_the_drafts_moved_gets_them_back() {
+    for (backend, moment, saved_since) in backends().into_iter().flat_map(|b| [(b, "the files laid", false), (b, "the drafts moved", false), (b, "the drafts moved", true)]) {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("draft-off-{:?}-{}-{}", backend, moment.len(), saved_since)) else { return };
+        accepted(&p.a, describe("Invoice", "A bill sent once per project per month."), "Sam");
+        draft_save(&p.a, &p.a, "Sam", "types/project.yaml", SAMS_PROJECT);
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        let before = state(&p.a);
+        let theirs = [("entity Invoice", Keep::Theirs)];
+        OFF_AT.with(|o| o.set(Some(moment)));
+        assert_eq!(sync_keeping(&p.a, &theirs).unwrap_err(), "off");
+        let off = state(&p.a);
+        assert_ne!(off.0, before.0, "main had moved");
+        assert_eq!(off.1.iter().find(|(n, _)| n.ends_with("drafts/sam")) != before.1.iter().find(|(n, _)| n.ends_with("drafts/sam")), moment == "the drafts moved", "{:?}", off.1);
+        if saved_since {
+            draft_save(&p.a, &p.a, "Sam", "types/project.yaml", &SAMS_PROJECT.replace("words", "later words"));
+            let now = state(&p.a);
+            let err = sync_keeping(&p.a, &theirs).unwrap_err();
+            assert!(err.contains("stopped part way") && err.contains("changes nothing") && err.contains(BACKUP_REFS), "{}", err);
+            assert_eq!(state(&p.a), now, "nothing changes");
+            assert!(backups(&p.a).iter().any(|r| before.1.iter().any(|(n, id)| n.ends_with("drafts/sam") && *id == r.id)), "the draft as it was is there");
+            continue;
+        }
+        // what the next sync does first: everything is back, the draft too
+        put_back_stopped(&p.a, &spaces_in(&p.a, &p.a)).unwrap();
+        assert_eq!(state(&p.a), before);
+        assert!(working(&p.a).is_empty() && changed_here(&p.a).unwrap().is_empty());
+        // off once more at the same moment, and then a sync by itself gets there
+        OFF_AT.with(|o| o.set(Some(moment)));
+        assert_eq!(sync_keeping(&p.a, &theirs).unwrap_err(), "off");
+        let done = sync_keeping(&p.a, &theirs).unwrap();
+        assert!(done.pushed && done.drafts == ["drafts/sam"], "{:?}", done);
+        assert_eq!(draft_files(&p.a, &p.a, "Sam"), ["types/project.yaml"]);
+        assert!(publish(&p.a, "Sam").written);
+    }
+}
+
+/// Off after all of it was made and only the push was left: the sync is finished here, drafts too, so
+/// the next one has nothing to put back and sends it.
+#[test]
+fn a_computer_that_goes_off_right_before_the_push_only_has_the_push_left() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("draft-push-{:?}", backend)) else { return };
+        accepted(&p.a, json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "A project billed monthly." }), "Sam");
+        draft_save(&p.a, &p.a, "Sam", "types/project.yaml", SAMS_PROJECT);
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        OFF_AT.with(|o| o.set(Some("before the push")));
+        assert_eq!(run(&p.a, &p.a, &Ask::default()).unwrap_err(), "off");
+        let made = state(&p.a);
+        let done = sync(&p.a);
+        assert!(done.pushed && done.said.starts_with("Sent 1 change"), "{:?}", done);
+        assert_eq!(state(&p.a), made);
+        assert_eq!(head(&p.a), history::current().resolve(&p.far, "main", How::Plain).unwrap());
+        assert!(publish(&p.a, "Sam").written);
+    }
+}
+
+/// A proposal that waited through a sync, its branch begun on a replaced change, is still accepted,
+/// and brings no text back that was left out (its merge does name the old commits as a parent, as the
+/// branch began there).
+#[test]
+fn a_proposal_that_waited_through_a_sync_is_still_accepted() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("waited-{:?}", backend)) else { return };
+        accepted(&p.a, describe("Invoice", "A bill sent once per project per month."), "Sam");
+        proposed(&p.a, describe("Project", "Work an agent described."));
+        accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+        push(&p.b);
+        assert!(sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap().pushed);
+        let space = Space::load(&p.a).unwrap();
+        let w = space.proposals().unwrap().remove(0);
+        assert!(space.accept(&w, &Decider::person("Sam")).unwrap().written);
+        assert!(read(&p.a, "types/project.yaml").contains("an agent described") && read(&p.a, "types/invoice.yaml").contains("after each milestone"));
+        assert!(sync(&p.a).pushed && sync(&p.b).written);
+        assert_eq!(read(&p.a, "types/invoice.yaml"), read(&p.b, "types/invoice.yaml"));
+    }
+}
+
+/// A draft made with git whose one commit is a merge keeps its edit too.
+#[test]
+fn a_draft_of_one_merge_keeps_its_edit() {
+    let Some(p) = pair("draft-merge") else { return };
+    let first = head(&p.a);
+    accepted(&p.a, describe("Invoice", "A bill sent once per project per month."), "Sam");
+    let repo = crate::branch::Repo::of(&p.a, &p.a).unwrap().unwrap();
+    let at = head(&p.a);
+    let merge = repo.commit(&at, &[&at, &first], &[("types/project.yaml".into(), Some(SAMS_PROJECT.into()))], "Sam via page", None, "By hand").unwrap();
+    repo.set("refs/heads/drafts/sam", &merge, None).unwrap();
+    accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
+    push(&p.b);
+    assert_eq!(sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap().drafts, ["drafts/sam"]);
+    assert_eq!(draft_files(&p.a, &p.a, "Sam"), ["types/project.yaml"]);
+    assert!(publish(&p.a, "Sam").written);
 }

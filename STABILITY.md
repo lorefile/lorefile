@@ -162,7 +162,10 @@ Three levels:
    never force-pushes, never sends `.lorefile/`, keeps the state before at
    `refs/lorefile/sync-backup/`, and on any refusal part way puts the
    folder and the branch back (a sync the computer stopped is put back by
-   the next one, unless something was saved since). Private definitions stay
+   the next one, unless something was saved since). It also moves a
+   person's open draft that began on one of the replaced commits: the
+   draft's branch, with only its own edits, never `main`'s files; a draft
+   that clashes stops the sync with nothing changed. Private definitions stay
    out of its answer unless the space was opened with
    `Space::include_private`. Where both copies changed the same item it
    writes nothing until a person names the side to keep.
