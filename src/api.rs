@@ -2654,6 +2654,41 @@ impl Space {
         })
     }
 
+    /// \[experimental\] Sync (#66): Pull and Push in one, for two copies of the space (a laptop and
+    /// a small server, say) that may both have changed. When one is simply ahead it does what Pull or
+    /// Push does. When both changed, the proposals a person accepted here are made again on top of
+    /// the other copy's changes, each through the save gate (compiled on today's files, refused on an
+    /// error) with its original author, date and reason, and the result is pushed, fast-forward; any
+    /// other change here (a page save, a text editor's edit) is merged in as it was. Where both copies
+    /// changed the same item (an entity's own settings, a field, a link, a word, a rule, a metric, a
+    /// source, an action, a decided fact) nothing is written: [`Synced::conflicts`] names each one,
+    /// and the next call says which side to keep ([`SyncOptions::keep`]).
+    ///
+    /// The other copy's files are written into the folder as its history holds them, with no
+    /// compile, because that copy's own save gate passed them; the state before is kept for 30 days
+    /// under `refs/lorefile/sync-backup/`. Any refusal part way puts the folder and the branch
+    /// back as they were. Private definitions are named in the answer only after
+    /// [`Space::include_private`]. It never force-pushes, and `.lorefile/` (the proposals' records) never
+    /// travels. Refused in words with no history, no address, files not in history yet, or a push
+    /// the address refuses (then this copy is lined up and only the push waits). After a sync that
+    /// wrote files ([`Synced::written`]), load the space again.
+    pub fn sync(&self, options: &SyncOptions) -> Result<Synced, Error> {
+        let dir = &self.loaded.dir;
+        crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
+        self.scoped(|| {
+            let keep: Vec<(String, crate::sync::Keep)> = options.keep.iter().map(|(i, k)| (i.clone(), k.inner())).collect();
+            let done = crate::sync::run(dir, dir, &crate::sync::Ask { token: options.token.as_deref(), status: options.status, keep: &keep, include_private: self.private }).map_err(|message| Error::Refused { message })?;
+            if !done.line.is_empty() {
+                // event: a sync that wrote files emits its `space_changed` below; one that only pushed changes no file
+                crate::proposals::log(dir, SHARE_VIA, &done.line, "");
+                if done.written {
+                    crate::events::emit(dir, crate::events::saved(SHARE_VIA, &[], &done.line, None, &[]));
+                }
+            }
+            Ok(synced(done))
+        })
+    }
+
     /// \[experimental\] The address a Push with no token sends to, when the space's history is its
     /// own repository and has one: with a git program on the computer, after the folder's and the
     /// computer's git settings (`insteadOf`, `pushInsteadOf`, `pushurl`) have had their say, since
@@ -2735,6 +2770,160 @@ impl PullOptions {
     pub fn token(mut self, token: &str) -> PullOptions {
         self.token = Some(token.to_string());
         self
+    }
+}
+
+/// \[experimental\] What one [`Space::sync`] is told: needs the `git-builtin` feature.
+#[cfg(feature = "git-builtin")]
+#[derive(Clone, Default)]
+pub struct SyncOptions {
+    token: Option<String>,
+    status: bool,
+    keep: Vec<(String, SyncKeep)>,
+}
+
+/// It never prints the token.
+#[cfg(feature = "git-builtin")]
+impl std::fmt::Debug for SyncOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncOptions").field("token", &self.token.as_ref().map(|_| "(given)")).field("status", &self.status).field("keep", &self.keep).finish()
+    }
+}
+
+#[cfg(feature = "git-builtin")]
+impl SyncOptions {
+    /// \[experimental\] No token, no answers: the person's own git sign-in, when this computer has git.
+    pub fn new() -> SyncOptions {
+        SyncOptions::default()
+    }
+
+    /// \[experimental\] A token for an https address, for this sync only.
+    pub fn token(mut self, token: &str) -> SyncOptions {
+        self.token = Some(token.to_string());
+        self
+    }
+
+    /// \[experimental\] Only say what a sync would do: fetch, count, and name each conflict.
+    /// Nothing else is written.
+    pub fn status(mut self) -> SyncOptions {
+        self.status = true;
+        self
+    }
+
+    /// \[experimental\] For an item both copies changed, as [`SyncConflict::item`] names it, the
+    /// side to keep. Call once per item.
+    pub fn keep(mut self, item: &str, side: SyncKeep) -> SyncOptions {
+        self.keep.push((item.trim().to_string(), side));
+        self
+    }
+}
+
+/// \[experimental\] Which side a person keeps for an item both copies changed ([`SyncOptions::keep`]).
+#[cfg(feature = "git-builtin")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum SyncKeep {
+    /// \[experimental\] This copy's change wins; the other copy's stays in history.
+    Ours,
+    /// \[experimental\] The other copy's change stays; this copy's change to that item is left out.
+    Theirs,
+    /// \[experimental\] A decided fact only ([`SyncConflict::can_keep_both`]): both decisions stay,
+    /// each with `status: conflict`, for a person to settle.
+    Both,
+}
+
+#[cfg(feature = "git-builtin")]
+impl SyncKeep {
+    fn inner(self) -> crate::sync::Keep {
+        match self {
+            SyncKeep::Ours => crate::sync::Keep::Ours,
+            SyncKeep::Theirs => crate::sync::Keep::Theirs,
+            SyncKeep::Both => crate::sync::Keep::Both,
+        }
+    }
+}
+
+/// \[experimental\] One side of a [`SyncConflict`].
+#[cfg(feature = "git-builtin")]
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[non_exhaustive]
+pub struct SyncSide {
+    /// \[experimental\] The change, as its commit says it.
+    pub change: String,
+    /// \[experimental\] Who made or accepted it: `"Sam (accepted)"`.
+    pub by: String,
+    /// \[experimental\] When: `"2026-12-09 14:03"`.
+    pub at: String,
+    /// \[experimental\] What the item says after it: `"description: A bill sent after each milestone."`.
+    pub says: String,
+}
+
+/// \[experimental\] An item both copies changed: nothing was written; the next [`Space::sync`]
+/// says which side to keep.
+#[cfg(feature = "git-builtin")]
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[non_exhaustive]
+pub struct SyncConflict {
+    /// \[experimental\] The item, as [`SyncOptions::keep`] takes it: `"entity Invoice"`,
+    /// `"field Invoice.rate"`, `"decided entity Invoice D-3"`.
+    pub item: String,
+    /// \[experimental\] This copy's change.
+    pub ours: SyncSide,
+    /// \[experimental\] The other copy's.
+    pub theirs: SyncSide,
+    /// \[experimental\] Whether [`SyncKeep::Both`] is offered: a decided fact with an id.
+    pub can_keep_both: bool,
+}
+
+/// \[experimental\] What [`Space::sync`] did, or with [`SyncOptions::status`], would do.
+#[cfg(feature = "git-builtin")]
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Synced {
+    /// \[experimental\] In words: `"Got 1 change from github.com/sam/lore (…). Replayed 2 of yours on top (…). Pushed: the history is one line again."`.
+    pub summary: String,
+    /// \[experimental\] How many of this copy's changes the other copy didn't have.
+    pub to_send: usize,
+    /// \[experimental\] How many of the other copy's changes this one didn't have.
+    pub to_get: usize,
+    /// \[experimental\] The other copy's changes brought in, by their subjects.
+    pub got: Vec<String>,
+    /// \[experimental\] This copy's accepted proposals made again on top.
+    pub replayed: Vec<String>,
+    /// \[experimental\] This copy's other changes, merged in as they were.
+    pub carried: Vec<String>,
+    /// \[experimental\] This copy's accepted proposals the other copy already had in full.
+    pub already_there: Vec<String>,
+    /// \[experimental\] This copy's changes left out because a person kept the other side.
+    pub left_out: Vec<String>,
+    /// \[experimental\] Items both changed, waiting for a person: nothing was written.
+    pub conflicts: Vec<SyncConflict>,
+    /// \[experimental\] Whether the folder's files changed (load the space again).
+    pub written: bool,
+    /// \[experimental\] Whether the history was pushed.
+    pub pushed: bool,
+    /// \[experimental\] Where the state before this sync is kept, when it moved the branch.
+    pub backup: Option<String>,
+}
+
+/// What the sync answered, as the library says it.
+#[cfg(feature = "git-builtin")]
+fn synced(d: crate::sync::Done) -> Synced {
+    let side = |s: crate::sync::Side| SyncSide { change: s.change, by: s.by, at: s.at, says: s.says };
+    Synced {
+        summary: d.said,
+        to_send: d.to_send,
+        to_get: d.to_get,
+        got: d.got,
+        replayed: d.replayed,
+        carried: d.carried,
+        already_there: d.already_there,
+        left_out: d.left_out,
+        conflicts: d.conflicts.into_iter().map(|c| SyncConflict { item: c.item, ours: side(c.ours), theirs: side(c.theirs), can_keep_both: c.both }).collect(),
+        written: d.written,
+        pushed: d.pushed,
+        backup: d.backup,
     }
 }
 

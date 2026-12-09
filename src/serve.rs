@@ -572,6 +572,18 @@ fn header_value(req: &Request, name: &'static str) -> Option<String> {
     req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
 }
 
+/// Sync's answers from the page (#66): `keep` is a list of `{ item, keep }`, keep being ours, theirs
+/// or both.
+fn sync_answers(body: &Json) -> Result<Vec<(String, crate::sync::Keep)>, String> {
+    let mut out = Vec::new();
+    for a in body.get("keep").and_then(|k| k.as_array()).into_iter().flatten() {
+        let item = a.get("item").and_then(|v| v.as_str()).map(str::trim).filter(|i| !i.is_empty()).ok_or_else(|| "each answer names its item: { \"item\": \"entity Invoice\", \"keep\": \"theirs\" }".to_string())?;
+        let keep = crate::sync::Keep::parse(a.get("keep").and_then(|v| v.as_str()).unwrap_or(""))?;
+        out.push((item.to_string(), keep));
+    }
+    Ok(out)
+}
+
 fn str_field<'a>(body: &'a Json, key: &str) -> &'a str {
     body.get(key).and_then(|v| v.as_str()).unwrap_or("")
 }
@@ -3128,6 +3140,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let decided_by = if anyway { usable_name(&body, &req) } else { None };
             // what a refused Push would have carried, for the Share card's list
             let mut carried: Option<Json> = None;
+            // what Sync did (#66): its counts and lists, and the items it waits on a person for
+            let mut synced: Option<crate::sync::Done> = None;
             let r = match what.as_str() {
                 "init" => match edit::init_space(&space.dir, &spaces_root, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string())).as_str() {
                     "on" => Ok("History is on: every change from now on is saved as a commit".to_string()),
@@ -3143,26 +3157,46 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 }),
                 "remote" => edit::git_set_remote(&space.dir, &spaces_root, str_field(&body, "url")),
                 "pull" => edit::git_pull_with(&space.dir, &spaces_root, edit::NetAsk { token: body.get("token").and_then(|t| t.as_str()), anyway: None }),
+                // `{ "keep": [{ "item": "entity Invoice", "keep": "theirs" }], "status": false }`
+                "sync" => sync_answers(&body).and_then(|keep| {
+                    let ask = crate::sync::Ask { token: body.get("token").and_then(|t| t.as_str()), status: body.get("status").and_then(|v| v.as_bool()).unwrap_or(false), keep: &keep, include_private: true };
+                    crate::sync::run(&space.dir, &spaces_root, &ask).map(|done| {
+                        let said = done.said.clone();
+                        synced = Some(done);
+                        said
+                    })
+                }),
                 _ => Err(format!("unknown git action `{}`", what)),
             };
             match r {
+                // Sync's --status: counts and conflicts only, nothing written or logged
+                Ok(s) if what == "sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false) => json_response_private(200, &json!({ "ok": true, "written": false, "summary": s, "sync": synced })),
+                // Sync stopped at items both copies changed: nothing written, the items for the card
+                Ok(s) if synced.as_ref().is_some_and(|d| !d.conflicts.is_empty() && !d.written) => json_response_private(409, &json!({ "error": s, "conflicts": synced.as_ref().map(|d| json!(d.conflicts)).unwrap_or(Json::Null), "sync": synced })),
                 Ok(s) => {
                     // a Push anyway wrote its own activity line, with the counts only (#60)
-                    if decided_by.is_none() {
+                    // Sync's line has counts only too: a change's own words can name a private definition (#66)
+                    let line = synced.as_ref().map(|d| d.line.clone()).unwrap_or_else(|| s.clone());
+                    if decided_by.is_none() && !line.is_empty() {
                         let who = usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string());
-                        proposals::log(&space.dir, &who, &s, "");
-                        // a Pull brings in what another copy changed; the other git actions change no file
-                        if what == "pull" && !s.starts_with("Already") {
-                            crate::events::emit(&space.dir, crate::events::saved(&who, &[], &s, None, &[]));
+                        proposals::log(&space.dir, &who, &line, "");
+                        // a Pull (or a Sync that wrote) brings in another copy's changes; the rest change no file
+                        if (what == "pull" && !s.starts_with("Already")) || synced.as_ref().is_some_and(|d| d.written) {
+                            crate::events::emit(&space.dir, crate::events::saved(&who, &[], &line, None, &[]));
                         }
                     }
-                    if what == "pull" {
+                    if what == "pull" || synced.as_ref().is_some_and(|d| d.written) {
                         // the files changed under us: read them again now rather than on the next request
                         if let Some(st) = writer.as_mut() {
                             st.reload();
                         }
                     }
-                    json_response_private(200, &json!({ "ok": true, "written": true, "summary": s }))
+                    let mut j = json!({ "ok": true, "written": true, "summary": s });
+                    if let Some(d) = &synced {
+                        j["written"] = json!(d.written);
+                        j["sync"] = json!(d);
+                    }
+                    json_response_private(200, &j)
                 }
                 Err(e) => {
                     let mut j = json!({ "error": e });

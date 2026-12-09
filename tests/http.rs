@@ -326,6 +326,69 @@ fn history_starts_with_the_space_and_undo_and_share_round_trip() {
     assert_eq!(status, 400, "{}", r);
 }
 
+/// Share › Sync (#66) end to end: a page save here and a teammate's change there line up in one
+/// press (the save carried, the teammate's change brought in, pushed); the same item changed on both
+/// copies comes back as a conflict with nothing written, and the person's answer rides along with
+/// the next press.
+#[test]
+fn sync_on_the_share_card_lines_two_copies_up_and_asks_on_a_conflict() {
+    if !has_git() { return; }
+    let srv = start_spaces(7911, &[]);
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    let w = [JSON, PAGE, ("Origin", origin.as_str())];
+    let post = |path: &str, body: serde_json::Value| { let (s, _, b) = http(srv.port, "POST", path, &w, &body.to_string()); (s, j(&b)) };
+    let (status, created) = post("/api/spaces", serde_json::json!({ "name": "Sam", "from": "starter" }));
+    assert_eq!(status, 200, "{}", created);
+    let space = srv.dir.join("sam");
+    let shared = srv.dir.join("shared.git");
+    git(&srv.dir, &["init", "-q", "--bare", "-b", "main", shared.to_str().unwrap()]);
+    assert_eq!(post("/s/sam/api/git/remote", serde_json::json!({ "url": shared.to_str().unwrap() })).0, 200);
+    assert_eq!(post("/s/sam/api/git/push", serde_json::json!({})).0, 200);
+    let teammate = srv.dir.join("teammate");
+    git(&srv.dir, &["clone", "-q", shared.to_str().unwrap(), teammate.to_str().unwrap()]);
+    let commit_there = |msg: &str| {
+        git(&teammate, &["-c", "user.name=Kim", "-c", "user.email=kim@example.com", "commit", "-qam", msg]);
+        git(&teammate, &["push", "-q", "origin", "HEAD"]);
+    };
+    let g = fs::read_to_string(teammate.join("glossary.yaml")).unwrap();
+    fs::write(teammate.join("glossary.yaml"), format!("{}  - term: buyer\n    means: Customer\n", g)).unwrap();
+    commit_there("Add the word buyer");
+    let (status, saved) = post("/s/sam/api/patch", serde_json::json!({ "op": "set_type_description", "type": "Customer", "text": "Someone who buys from us." }));
+    assert_eq!(status, 200, "{}", saved);
+    // what it would do, said first, nothing written
+    let (status, st) = post("/s/sam/api/git/sync", serde_json::json!({ "status": true }));
+    assert_eq!(status, 200, "{}", st);
+    assert_eq!((st["sync"]["to_send"].as_u64(), st["sync"]["to_get"].as_u64()), (Some(1), Some(1)), "{}", st);
+    let (status, r) = post("/s/sam/api/git/sync", serde_json::json!({}));
+    assert_eq!(status, 200, "{}", r);
+    let said = r["summary"].as_str().unwrap();
+    assert!(said.starts_with("Got 1 change") && said.contains("Carried 1 of your other changes") && said.contains("Pushed"), "{}", said);
+    assert!(fs::read_to_string(space.join("glossary.yaml")).unwrap().contains("buyer"));
+    assert_eq!(git(&space, &["rev-list", "--merges", "--count", "HEAD"]), "0", "one line of history, no merge");
+    git(&teammate, &["pull", "-q", "--ff-only"]);
+    assert!(fs::read_to_string(teammate.join("types/customer.yaml")).unwrap().contains("Someone who buys from us."), "the teammate fast-forwards to the page's save");
+
+    // both change Customer's description: a conflict, nothing written
+    let c = fs::read_to_string(teammate.join("types/customer.yaml")).unwrap();
+    fs::write(teammate.join("types/customer.yaml"), c.replace("Someone who buys from us.", "A person or company that pays us.")).unwrap();
+    commit_there("Customer, in the team's words");
+    assert_eq!(post("/s/sam/api/patch", serde_json::json!({ "op": "set_type_description", "type": "Customer", "text": "Anyone with an account." })).0, 200);
+    let before = git(&space, &["rev-parse", "HEAD"]);
+    let (status, st) = post("/s/sam/api/git/sync", serde_json::json!({ "status": true }));
+    assert_eq!((status, st["sync"]["conflicts"][0]["item"].as_str()), (200, Some("entity Customer")), "a look is not a refusal: {}", st);
+    let (status, r) = post("/s/sam/api/git/sync", serde_json::json!({}));
+    assert_eq!(status, 409, "{}", r);
+    assert_eq!(r["conflicts"][0]["item"], "entity Customer", "{}", r);
+    assert!(r["conflicts"][0]["theirs"]["says"].as_str().unwrap().contains("pays us"), "{}", r);
+    assert_eq!(git(&space, &["rev-parse", "HEAD"]), before, "nothing written");
+    let (status, r) = post("/s/sam/api/git/sync", serde_json::json!({ "keep": [{ "item": "entity Customer", "keep": "theirs" }] }));
+    assert_eq!(status, 200, "{}", r);
+    assert!(r["summary"].as_str().unwrap().contains("Left out 1"), "{}", r);
+    assert!(fs::read_to_string(space.join("types/customer.yaml")).unwrap().contains("pays us"));
+    let (status, r) = post("/s/sam/api/git/sync", serde_json::json!({ "keep": [{ "item": "entity Customer", "keep": "sideways" }] }));
+    assert_eq!(status, 400, "{}", r);
+}
+
 /// Push refuses to send a private definition (#60): the refusal's JSON carries the items as the
 /// Share card draws them (`travel`, `carried`), nothing reaches the remote, Push anyway needs a
 /// person's name, and with one it sends everything and records one activity line with the counts.

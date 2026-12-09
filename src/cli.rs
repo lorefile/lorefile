@@ -327,6 +327,27 @@ enum Cmd {
         #[arg(long)]
         token_stdin: bool,
     },
+    /// [experimental] Line this space's history up with the shared copy's (#66): when both changed,
+    /// your accepted proposals are made again on top of the other copy's changes, through the save
+    /// gate, with their own author and reason, and pushed; a person is asked only where both copies
+    /// changed the same item. Never a force push; the old state is kept 30 days.
+    Sync {
+        /// Only say what a sync would do: how many changes to send and to get, and each conflict.
+        /// Nothing is written.
+        #[arg(long)]
+        status: bool,
+        /// For an item both copies changed, keep `ours`, `theirs`, or (a decided fact) `both`:
+        /// `--keep theirs "entity Invoice"`. As often as needed, one per item the last sync named.
+        #[arg(long, num_args = 2, value_names = ["SIDE", "ITEM"], action = clap::ArgAction::Append)]
+        keep: Vec<String>,
+        /// Drop the old states earlier syncs kept (refs/lorefile/sync-backup/…) now, and do nothing else.
+        #[arg(long, conflicts_with_all = ["status", "keep"])]
+        forget: bool,
+        /// Read a token for an https address from the first line of stdin, piped in (a terminal is
+        /// refused), for this sync only.
+        #[arg(long)]
+        token_stdin: bool,
+    },
     /// The examples: built in, added here, and the large ones fetched only when you ask by name.
     Examples {
         #[command(subcommand)]
@@ -1149,6 +1170,51 @@ pub fn main() -> Result<()> {
         return Ok(());
     }
 
+    // `sync` (#66): Push and Pull in one, replaying accepted proposals when both copies changed
+    if let Cmd::Sync { status, keep, forget, token_stdin } = &cli.cmd {
+        let id = reg.resolve(cli.space.as_deref()).unwrap_or_else(|e| written_wrong(format!("{}. Pass --space <id>.", e)));
+        let info = reg.info(&id).ok_or_else(|| anyhow::anyhow!("no space {}", id))?;
+        if info.builtin {
+            bail!("{} ships inside Lorefile and has no history of its own to sync", id);
+        }
+        if *forget {
+            let said = crate::sync::forget(&info.dir, &reg.root).map_err(|e| anyhow::anyhow!(e))?;
+            if cli.json {
+                print_json(&serde_json::json!({ "ok": true, "summary": said }));
+            } else {
+                println!("{}", said);
+            }
+            return Ok(());
+        }
+        let mut answers: Vec<(String, crate::sync::Keep)> = Vec::new();
+        for pair in keep.chunks(2) {
+            let [side, item] = pair else { written_wrong("--keep takes a side and an item: --keep theirs \"entity Invoice\"") };
+            let side = crate::sync::Keep::parse(side).unwrap_or_else(|e| written_wrong(e));
+            answers.push((item.trim().to_string(), side));
+        }
+        let token = if *token_stdin { Some(token_from_stdin()?) } else { None };
+        let done = crate::sync::run(&info.dir, &reg.root, &crate::sync::Ask { token: token.as_deref(), status: *status, keep: &answers, include_private: cli.include_private }).map_err(|e| anyhow::anyhow!(e))?;
+        if !done.line.is_empty() {
+            // event: a sync that wrote files emits its `space_changed` below; one that only pushed changes no file
+            proposals::log(&info.dir, "person via CLI", &done.line, "");
+            if done.written {
+                events::emit(&info.dir, events::saved("person via CLI", &[], &done.line, None, &[]));
+            }
+        }
+        if cli.json {
+            print_json(&done);
+        } else {
+            println!("{}", done.said);
+            for c in &done.conflicts {
+                println!("\n{}", crate::sync::conflict_text(c));
+            }
+        }
+        if !done.conflicts.is_empty() && !status {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     // `migrate`: each space by its own number, a base before the spaces built on it
     if let Cmd::Migrate { to, dry_run, all, leave_waiting, preview, nobody_words } = &cli.cmd {
         let dirs: Vec<(String, PathBuf)> = match (&cli.space, reg.single) {
@@ -1532,7 +1598,7 @@ pub fn main() -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
     }
     Ok(())
 }
