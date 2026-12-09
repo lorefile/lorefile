@@ -6,10 +6,15 @@
 //! Every file is written into a commit as the bytes Lorefile wrote (no crlf or ident filter on the
 //! way in), so a Windows file round-trips unchanged. Errors are libgit2's, in words; none is
 //! `GIT_SILENT`, since nothing here waits on a program.
+//!
+//! A file `.gitattributes` sends through a filter program (git-crypt encrypts, Git LFS swaps in a
+//! pointer) is never committed, nor checked out by a Pull: the filter can't run here, so the file
+//! would go into history in plain text, or onto disk still encrypted. Each commit and Pull refuses
+//! it first, in words (0.4.6 lane F).
 
 use super::{CommitAsk, DiffAsk, Entry, History, How, Ident, LogAsk, RefRow};
 use crate::edit::{canon, Carried, LOREFILE_EMAIL, LOREFILE_NAME};
-use git2::{Commit, Delta, DiffOptions, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort, Status, StatusOptions, Tree};
+use git2::{AttrCheckFlags, AttrValue, Commit, Delta, DiffOptions, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort, Status, StatusOptions, Tree};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +35,53 @@ pub(crate) fn words(e: git2::Error) -> String {
 
 fn open(at: &Path) -> Result<Repository, String> {
     Repository::discover(at).map_err(words)
+}
+
+/// The filter driver git attributes name for `path` (from the top), read as `flags` say: none when
+/// the attribute is unset, `-filter`, or a bare `filter`, none of which names a driver.
+fn filter_of(r: &Repository, path: &str, flags: AttrCheckFlags) -> Result<Option<String>, String> {
+    let v = r.get_attr_bytes(Path::new(path), "filter", flags).map_err(words)?;
+    Ok(match AttrValue::from_bytes(v) {
+        AttrValue::String(s) if !s.is_empty() => Some(s.to_string()),
+        AttrValue::Bytes(b) if !b.is_empty() => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    })
+}
+
+/// The first of `paths` (from the top) a git filter is meant to change, with its filter: as `git
+/// add` reads the attributes (the folder's `.gitattributes`, then the index's, then git's own
+/// attribute files), and, with `tree`, as that tree's own `.gitattributes` say (what a branch
+/// commit is built on, or what a Pull brings). The built-in runs no filter, so such a file would
+/// go into history, or onto disk, as it is (0.4.6 lane F).
+fn first_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String]) -> Result<Option<(String, String)>, String> {
+    for p in paths {
+        if let Some(f) = filter_of(r, p, AttrCheckFlags::FILE_THEN_INDEX)? {
+            return Ok(Some((p.clone(), f)));
+        }
+    }
+    if let Some(t) = tree {
+        // a second handle whose index is the tree, in memory only (never written): its attributes
+        // are read from the tree's own .gitattributes
+        let other = Repository::open(r.path()).map_err(words)?;
+        let mut idx = Index::new().map_err(words)?;
+        idx.read_tree(t).map_err(words)?;
+        other.set_index(&mut idx).map_err(words)?;
+        for p in paths {
+            if let Some(f) = filter_of(&other, p, AttrCheckFlags::INDEX_ONLY)? {
+                return Ok(Some((p.clone(), f)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `Err` in words when one of `paths` is a file a git filter is meant to change; `then` says what
+/// did not happen.
+fn refuse_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String], then: &str) -> Result<(), String> {
+    match first_filtered(r, tree, paths)? {
+        Some((path, filter)) => Err(super::filtered_words(&path, &filter, then)),
+        None => Ok(()),
+    }
 }
 
 /// The repository's working folder, made whole.
@@ -180,11 +232,17 @@ fn changed_paths(repo: &Repository, specs: &[String]) -> Result<Vec<(String, Sta
 
 /// The commit of `specs` (from the top; none: everything): the folder's files there staged as they
 /// are, then committed alone, as `git commit -- <paths>` does (other staged paths stay staged).
+/// A file a git filter is meant to change refuses the whole commit before anything is staged;
+/// `then` says what did not happen (0.4.6 lane F).
 #[allow(clippy::too_many_arguments)]
-fn commit_specs(repo: &Repository, specs: &[String], author: Option<&Ident>, committer: Option<&Ident>, message: &str, skip_same: bool, allow_empty: bool) -> Result<Option<String>, String> {
+fn commit_specs(repo: &Repository, specs: &[String], author: Option<&Ident>, committer: Option<&Ident>, message: &str, skip_same: bool, allow_empty: bool, then: &str) -> Result<Option<String>, String> {
     let work = work(repo)?;
+    let changed = changed_paths(repo, specs)?;
+    // a file that is there carries its bytes into the commit; one that is gone carries none
+    let carried: Vec<String> = changed.iter().filter(|(p, _)| std::fs::symlink_metadata(work.join(p)).is_ok_and(|m| m.is_file())).map(|(p, _)| p.clone()).collect();
+    refuse_filtered(repo, None, &carried, then)?;
     let mut index = repo.index().map_err(words)?;
-    for (path, _) in changed_paths(repo, specs)? {
+    for (path, _) in changed {
         stage(&mut index, &work, &path)?;
     }
     let head = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
@@ -380,13 +438,30 @@ impl History for Builtin {
     }
 
     fn init(&self, dir: &Path, author: &Ident, first: &str) -> Result<String, String> {
+        // never over a `.git` that is there, readable or not (0.4.6 lane F): the caller checks
+        // first, and libgit2 refuses to start again over a repository it finds
+        let git = dir.join(".git");
+        if std::fs::symlink_metadata(&git).is_ok() {
+            return Err(format!("{} is there already, so no new history was started over it", git.display()));
+        }
         let mut o = git2::RepositoryInitOptions::new();
-        o.initial_head("main");
+        o.initial_head("main").no_reinit(true);
         let repo = Repository::init_opts(dir, &o).map_err(words)?;
         let mut cfg = repo.config().and_then(|c| c.open_level(git2::ConfigLevel::Local)).map_err(words)?;
         cfg.set_str("user.name", LOREFILE_NAME).map_err(words)?;
         cfg.set_str("user.email", LOREFILE_EMAIL).map_err(words)?;
-        commit_specs(&repo, &[], Some(author), None, first, false, true)?.ok_or_else(|| "the first commit was not made".to_string())
+        match commit_specs(&repo, &[], Some(author), None, first, false, true, "history was not started") {
+            Ok(made) => made.ok_or_else(|| "the first commit was not made".to_string()),
+            // a filtered file in the folder: the `.git` this call made a moment ago (none was there)
+            // goes again, so the folder is left with no history, as it was
+            Err(e) if super::is_filtered(&e) => {
+                drop(cfg);
+                drop(repo);
+                let _ = std::fs::remove_dir_all(&git);
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String> {
@@ -414,7 +489,14 @@ impl History for Builtin {
         if !ignored.is_empty() {
             return Err(format!("The following paths are ignored by one of your .gitignore files:\n{}\nhint: Use -f if you really want to add them.", ignored.join("\n")));
         }
-        commit_specs(&r, &specs, ask.author.as_ref(), ask.committer.as_ref(), ask.message, ask.skip_same, false)
+        commit_specs(&r, &specs, ask.author.as_ref(), ask.committer.as_ref(), ask.message, ask.skip_same, false, "nothing was committed")
+    }
+
+    fn can_commit(&self, repo: &Path, paths: &[String]) -> Result<(), String> {
+        let r = open(repo)?;
+        let w = work(&r)?;
+        let tops: Vec<String> = paths.iter().filter_map(|p| from_top(&w, &w, p)).filter(|t| !t.is_empty()).collect();
+        refuse_filtered(&r, None, &tops, "it was not saved")
     }
 
     fn head_name(&self, repo: &Path, _how: How) -> Result<String, String> {
@@ -716,9 +798,14 @@ impl History for Builtin {
 
     fn commit_tree(&self, repo: &Path, base: &str, parents: &[&str], files: &[(String, Option<String>)], author: &Ident, committer: Option<&Ident>, message: &str) -> Result<String, String> {
         let r = open(repo)?;
+        let base_tree = tree_at(&r, base).map_err(words)?;
+        // a file a git filter is meant to change, by the folder's attributes or the base's: refused
+        // before any of the texts is written into the repository (0.4.6 lane F)
+        let written: Vec<String> = files.iter().filter(|(_, t)| t.is_some()).map(|(p, _)| p.clone()).collect();
+        refuse_filtered(&r, base_tree.as_ref(), &written, "it was not saved")?;
         let mut idx = Index::new().map_err(words)?;
-        if let Some(t) = tree_at(&r, base).map_err(words)? {
-            idx.read_tree(&t).map_err(words)?;
+        if let Some(t) = &base_tree {
+            idx.read_tree(t).map_err(words)?;
         }
         for (path, text) in files {
             match text {
@@ -1026,6 +1113,13 @@ impl History for Builtin {
             }
             .into());
         }
+        // a file a git filter is meant to change, by this folder's attributes or the shared copy's:
+        // libgit2 would write it as the history holds it (still encrypted, or an LFS pointer), so the
+        // Pull stops before any file changes (0.4.6 lane F)
+        let theirs_tree = theirs.tree().map_err(words)?;
+        let diff = r.diff_tree_to_tree(head.tree().ok().as_ref(), Some(&theirs_tree), None).map_err(words)?;
+        let brought: Vec<String> = diff.deltas().filter(|d| d.status() != Delta::Deleted).filter_map(|d| d.new_file().path().map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
+        refuse_filtered(&r, Some(&theirs_tree), &brought, "nothing was pulled into this folder")?;
         // a fast-forward: the files first, never over a file changed here or one the history
         // ignores (a person's own rows in data/), then the branch, only if it has not moved
         let mut co = git2::build::CheckoutBuilder::new();
@@ -1661,5 +1755,32 @@ mod tests {
         // tracked and matching an ignore line: committed
         write(&d, "tracked.yaml", "a: 2\n");
         assert!(commit(&d, &["tracked.yaml"], "Change the tracked file").is_some());
+    }
+
+    /// 0.4.6 lane F: only a filter that names a driver counts (`-filter` and a bare `filter` name
+    /// none), read from `.gitattributes` with its patterns and macros as git reads it; the refusal
+    /// names the file by its path from the top, and its filter.
+    #[test]
+    fn only_a_filter_that_names_a_driver_is_refused() {
+        let d = scratch("attrs");
+        Builtin.init(&d, &sam(), "Start the space").unwrap();
+        write(&d, ".gitattributes", "a.yaml filter=lfs\nb.yaml -filter\nc.yaml filter\nd.yaml text eol=lf\n*.secret filter=git-crypt diff=git-crypt\n");
+        let r = Repository::open(&d).unwrap();
+        let f = |p: &str| filter_of(&r, p, AttrCheckFlags::FILE_THEN_INDEX).unwrap();
+        assert_eq!(f("a.yaml").as_deref(), Some("lfs"));
+        assert_eq!((f("b.yaml"), f("c.yaml"), f("d.yaml"), f("e.yaml")), (None, None, None, None));
+        assert_eq!(f("keys/api.secret").as_deref(), Some("git-crypt"));
+        let full = |p: &str| d.join(p).to_string_lossy().to_string();
+        assert!(Builtin.can_commit(&d, &[full("b.yaml"), full("d.yaml")]).is_ok());
+        assert_eq!(
+            Builtin.can_commit(&d, &[full("d.yaml"), full("keys/api.secret")]).unwrap_err(),
+            "keys/api.secret is set to go through a git filter (`filter=git-crypt` in .gitattributes), which Lorefile's built-in git can't run, so it was not saved. Use the slim release (it uses your git program), or remove the filter for this file."
+        );
+        // and a commit of it is refused before anything is staged
+        write(&d, "keys/api.secret", "token: x\n");
+        let index_was = std::fs::read(d.join(".git/index")).unwrap();
+        let e = Builtin.commit(&d, &CommitAsk { paths: &[full("keys/api.secret")], author: Some(sam()), committer: None, message: "Add a key", skip_same: true }).unwrap_err();
+        assert!(e.starts_with("keys/api.secret is set to go through a git filter") && e.contains("so nothing was committed"), "{}", e);
+        assert_eq!(std::fs::read(d.join(".git/index")).unwrap(), index_was, "nothing staged");
     }
 }

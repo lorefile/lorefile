@@ -31,6 +31,23 @@ pub(crate) fn net_stopped(host: &str, limit: std::time::Duration) -> String {
     format!("git took longer than {} to reach {}, so it was stopped. Check the address and the network.", shell::secs_words(limit), host)
 }
 
+/// The part every refusal of a file a git filter is meant to change has (git-crypt, Git LFS: the
+/// built-in runs no filter program, 0.4.6 lane F), so a caller that words other errors its own way
+/// passes this one on as it is.
+pub(crate) const FILTERED: &str = "is set to go through a git filter";
+
+/// Whether `e` is the built-in's refusal of a filtered file.
+pub(crate) fn is_filtered(e: &str) -> bool {
+    e.contains(FILTERED)
+}
+
+/// What the built-in says of `path` (from the top of the repository), which `.gitattributes` sends
+/// through the git filter `filter`. `then` says what did not happen.
+#[cfg_attr(not(feature = "git-builtin"), allow(dead_code))] // only the built-in refuses
+pub(crate) fn filtered_words(path: &str, filter: &str, then: &str) -> String {
+    format!("{} {} (`filter={}` in .gitattributes), which Lorefile's built-in git can't run, so {}. Use the slim release (it uses your git program), or remove the filter for this file.", path, FILTERED, filter, then)
+}
+
 /// How the shell backend asks git for a read, as each caller always has: a question with the time
 /// limit and the back-off (`Asked`), a plain command as a write step runs it (`Plain`), or a branch
 /// plumbing step (`Plumb`). A backend that runs no program reads the same either way.
@@ -146,6 +163,13 @@ pub(crate) trait History: Send + Sync {
     fn init(&self, dir: &Path, author: &Ident, first: &str) -> Result<String, String>;
     /// Commit `ask.paths`; returns the short id, `Ok(None)` with `skip_same` when nothing changed.
     fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String>;
+    /// Whether these files (absolute) can be committed with the text a save is about to write:
+    /// asked before a save that will be committed writes anything. The built-in refuses a file a git
+    /// filter is meant to change (`filter=` in `.gitattributes`), whose filter it can't run (0.4.6
+    /// lane F); the git program runs it in `git add`, so it can.
+    fn can_commit(&self, _repo: &Path, _paths: &[String]) -> Result<(), String> {
+        Ok(())
+    }
     /// The branch the folder has checked out, as a short name (`HEAD` when on none).
     fn head_name(&self, repo: &Path, how: How) -> Result<String, String>;
     /// `HEAD`'s full ref when it names a branch (`refs/heads/main`).

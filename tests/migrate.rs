@@ -196,6 +196,31 @@ fn a_dry_run_writes_nothing() {
     assert_eq!(d.read("actions/refund.yaml"), "action: refund_order\ndescription: Give money back.\ninputs: { order: Order }\n# who says yes\napprovals:\n  - by: Nobody under $50; Store manager up to $500; Owner above\n");
 }
 
+/// 0.4.6 lane F: the built-in runs no git filter program, so a move that would commit a file
+/// `.gitattributes` sends through one (git-crypt, Git LFS) stops before it writes anything, in
+/// words that name the file and the filter. The git program (a build without `git-builtin`) runs
+/// the filter, so there the move is committed as before.
+#[cfg(feature = "git-builtin")]
+#[test]
+fn a_move_that_would_commit_a_filtered_file_writes_nothing() {
+    if !has_git() {
+        return;
+    }
+    let d = Dir::new("filtered");
+    copy_dir(&root().join("tests/fixtures/format3"), &d.0);
+    d.write(".gitattributes", "ontology.yaml filter=sealed\n");
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "add", "-A"]);
+    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "start"]);
+    let before = snapshot(&d.0);
+    let (code, out, err) = migrate(&d.0, &[]);
+    assert_ne!(code, 0, "{}{}", out, err);
+    let said = format!("{}{}", out, err);
+    assert!(said.contains("ontology.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile's built-in git can't run, so it was not saved. Use the slim release (it uses your git program), or remove the filter for this file. Nothing was moved."), "{}", said);
+    assert_eq!(snapshot(&d.0), before, "nothing written, inside .git or out");
+    assert_eq!(git(&d.0, &["rev-list", "--count", "HEAD"]), "1");
+}
+
 #[test]
 fn a_move_is_one_commit_and_undo_brings_format_4_back() {
     if !has_git() {

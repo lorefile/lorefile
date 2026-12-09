@@ -1566,6 +1566,14 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
             if n == 1 { "has" } else { "have" }
         ));
     }
+    // a move that will be committed asks the history first, so a file it can't commit (a filtered
+    // one, with the built-in) stops the move before anything is written (0.4.6 lane F)
+    if commits {
+        let files: Vec<std::path::PathBuf> = plan.files.iter().map(|(rel, _, _)| root.join(rel)).chain(plan.trust.as_ref().map(|_| root.join(crate::trust::FILE))).collect();
+        if let Some(e) = crate::edit::commit_refused(root, &files) {
+            return Err(format!("{} Nothing was moved.", e));
+        }
+    }
     // the backup folder is named by the day where the person is (0.4.0 review, N4)
     let backup = format!(".lorefile/migrate-backup/format-{}-{}", plan.from, chrono::Local::now().format("%Y-%m-%d"));
     if plan.no_history {

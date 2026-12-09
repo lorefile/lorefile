@@ -783,6 +783,19 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     }
     let all_existed = fulls.iter().all(|f| f.is_file());
     let trust_was_there = stamp.is_some() && trust_is_there(root);
+    // a save that will be committed asks the history first, so a file it can't commit (a filtered
+    // one, with the built-in) is refused before anything is written (0.4.6 lane F)
+    if cfg.commit {
+        let mut will: Vec<PathBuf> = fulls.iter().zip(files.iter()).filter(|(_, (_, t))| t.is_some()).map(|(f, _)| f.clone()).collect();
+        if stamp.is_some() {
+            will.push(root.join(trust::FILE));
+        }
+        if let Some(e) = commit_refused(root, &will) {
+            out.ok = false;
+            out.refused = Some(e);
+            return out;
+        }
+    }
     // another process reading the space waits until every file is written (`being_written`)
     let writing = Writing::start(root);
     // trust.yaml first: a crash between the two leaves a harmless orphan grade (W114), never an unflagged fact
@@ -991,7 +1004,7 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
     let saved = made.and_then(|(_, c)| repo.set(&refname, &c, draft.map(|d| d.tip.as_str())));
     if let Err(e) = saved {
         out.ok = false;
-        out.refused = Some(if is_silent(&e) { git_silent_save() } else if draft.is_some() || e.contains("reference already exists") || e.contains("but expected") { "your draft changed while this was saved (another tab?); look again and save once more".to_string() } else { format!("could not save to your draft: {}", e) });
+        out.refused = Some(if is_silent(&e) { git_silent_save() } else if history::is_filtered(&e) { e } else if draft.is_some() || e.contains("reference already exists") || e.contains("but expected") { "your draft changed while this was saved (another tab?); look again and save once more".to_string() } else { format!("could not save to your draft: {}", e) });
         return out;
     }
     out.written = true;
@@ -1195,6 +1208,18 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
     }
 
     let trust_was_there = stamp.is_some() && trust_is_there(root);
+    // a save that will be committed asks the history first (0.4.6 lane F): nothing is written yet
+    if cfg.commit {
+        let mut will: Vec<PathBuf> = if matches!(change, Change::Write(_)) { vec![full.clone()] } else { vec![] };
+        if stamp.is_some() {
+            will.push(root.join(trust::FILE));
+        }
+        if let Some(e) = commit_refused(root, &will) {
+            out.ok = false;
+            out.refused = Some(e);
+            return out;
+        }
+    }
     let trust_full = match write_stamp(root, &stamp) {
         Ok(p) => p,
         Err(e) => {
@@ -1922,6 +1947,16 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
         Ok(p) => p,
         Err(e) => return Outcome::refuse(trust::FILE, e),
     };
+    // a grade that will be committed asks the history first (0.4.6 lane F): nothing is written yet
+    if cfg.commit {
+        let mut will = vec![full.clone()];
+        if manifest_text.is_some() {
+            will.push(root.join("ontology.yaml"));
+        }
+        if let Some(e) = commit_refused(root, &will) {
+            return Outcome::refuse(trust::FILE, e);
+        }
+    }
     if let Some(p) = &private_text {
         let written = resolve_in_root(root, trust::PRIVATE_FILE).and_then(|pf| {
             if let Some(dir) = pf.parent() {
@@ -2273,6 +2308,21 @@ pub fn identity(via: &str) -> (String, String) {
 pub(crate) fn ident(via: &str) -> history::Ident {
     let (name, email) = identity(via);
     history::Ident { name, email, when: None }
+}
+
+/// Whether the history can commit these files (absolute) with the text a save is about to write:
+/// asked by every save that will be committed before it writes anything, so a file a git filter is
+/// meant to change (git-crypt, Git LFS) is refused by the built-in with the space's files and its
+/// history as they were (0.4.6 lane F). Files under `private/` are never committed, so never asked
+/// about. `None`: go on. No repository, or git not answering, is left to the commit, as before.
+pub(crate) fn commit_refused(root: &Path, files: &[PathBuf]) -> Option<String> {
+    let Ok(Some(repo)) = git_root(root) else { return None };
+    let private_dir = canon(root).join(crate::private::FOLDER.trim_end_matches('/'));
+    let paths: Vec<String> = files.iter().filter(|f| !canon_or(f).starts_with(&private_dir)).map(|f| f.to_string_lossy().to_string()).collect();
+    if paths.is_empty() {
+        return None;
+    }
+    history::current().can_commit(&repo, &paths).err()
 }
 
 /// Commit these files: the author is whoever made the change, the committer
@@ -7530,5 +7580,190 @@ mod tests {
         crate::history::wire::trust_for_tests(None);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&bin);
+    }
+
+    // -- 0.4.6 lane F: a filtered file, and a repository the built-in can't open --
+
+    /// Every file under `dir` (recursively) with its size and when it last changed: what a test
+    /// compares to show nothing inside `.git` was written.
+    fn files_under(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let m = std::fs::symlink_metadata(e.path()).unwrap();
+                if m.is_dir() {
+                    todo.push(e.path());
+                } else {
+                    out.push((e.path().strip_prefix(dir).unwrap().to_string_lossy().to_string(), m.len(), m.modified().unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// What the built-in says of the sealed glossary; `then` is what did not happen.
+    fn sealed_words(then: &str) -> String {
+        format!("glossary.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile's built-in git can't run, so {}. Use the slim release (it uses your git program), or remove the filter for this file.", then)
+    }
+
+    /// 0.4.6 lane F, part 1: the built-in runs no filter program, so a file `.gitattributes` sends
+    /// through one (git-crypt encrypts, Git LFS swaps in a pointer) would go into history in plain
+    /// text. Every commit path refuses it, in words that name the file and the filter: a save, a save
+    /// of several files, Undo, a draft, an import's branch and the commit from Settings, each before
+    /// anything is written (the files, trust.yaml, the index, an object, a ref); and Start history,
+    /// which leaves no `.git` behind. `-filter` names no filter, and the save goes through. No git
+    /// program is needed, so this runs in the history job with git gone too.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_filtered_file_is_refused_by_the_built_in_before_anything_is_written() {
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let dir = starter("filtered");
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        let cfg = EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        assert!(cfg.commit, "{:?}", cfg);
+        // a change while nothing is sealed, committed: Undo takes it back below
+        let first = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap();
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(first.replace("term: user", "term: member")), &Note::via(PAGE), None);
+        let undo_me = out.commit.clone().unwrap_or_else(|| panic!("{:?}", out));
+        // then the glossary is sealed, as git-crypt seals a file
+        std::fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed diff=sealed\n").unwrap();
+        git_commit_all(&dir, "Seal the glossary").unwrap();
+        let head = |d: &Path| crate::history::current().resolve(d, "HEAD", How::Plain).unwrap();
+        let was_head = head(&dir);
+        let was = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap();
+        let customer = std::fs::read_to_string(dir.join("types/customer.yaml")).unwrap();
+        let git_was = files_under(&dir.join(".git"));
+        let unchanged = |what: &str| {
+            assert_eq!(std::fs::read_to_string(dir.join("glossary.yaml")).unwrap(), was, "{}: the glossary", what);
+            assert_eq!(std::fs::read_to_string(dir.join("types/customer.yaml")).unwrap(), customer, "{}: the other file", what);
+            assert!(!dir.join(trust::FILE).exists() || std::fs::read_to_string(dir.join(trust::FILE)).is_ok(), "{}", what);
+            assert_eq!(head(&dir), was_head, "{}: history", what);
+            assert_eq!(files_under(&dir.join(".git")), git_was, "{}: nothing written inside .git", what);
+        };
+        let clientele = was.replace("term: client", "term: clientele");
+
+        // a save: refused before the file is written
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(clientele.clone()), &Note::via(PAGE), None);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("it was not saved").as_str()), "{:?}", out);
+        assert!(!out.written && out.commit.is_none(), "{:?}", out);
+        unchanged("a save");
+        // a save of several files, one of them sealed: neither is written
+        let out = apply_many(&dir, cfg, &validate::validate(&load(&dir)), &[("types/customer.yaml".into(), format!("{}# a note\n", customer)), ("glossary.yaml".into(), clientele.clone())], &Note::via(PAGE), None);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("it was not saved").as_str()), "{:?}", out);
+        unchanged("a save of two files");
+        // Undo puts the glossary back through the same gate
+        let out = undo(&dir, cfg, &validate::validate(&load(&dir)), &undo_me, PAGE);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("it was not saved").as_str()), "{:?}", out);
+        unchanged("an Undo");
+        // a person's draft, built without touching the folder: no object, no branch
+        let repo = crate::branch::Repo::of(&dir, &dir).unwrap().unwrap();
+        let out = apply_draft(&dir, cfg, &repo, "sam", None, &validate::validate(&load(&dir)), &[("glossary.yaml".into(), Some(clientele.clone()))], &Note::via("Sam via page"), None);
+        assert_eq!(out.refused.as_deref(), Some(sealed_words("it was not saved").as_str()), "{:?}", out);
+        unchanged("a draft");
+        // an import's branch (a proposal's is made the same way)
+        let e = crate::branch::open(&repo, crate::branch::Kind::Import, "terms", &[("glossary.yaml".into(), Some(clientele.clone()))], PAGE, "Import terms").unwrap_err();
+        assert_eq!(e, sealed_words("it was not saved"));
+        unchanged("an import's branch");
+        // a change made outside the page, committed from Settings: refused before anything is staged
+        std::fs::write(dir.join("glossary.yaml"), &clientele).unwrap();
+        assert_eq!(git_commit_all(&dir, "Clientele").unwrap_err(), sealed_words("nothing was committed"));
+        assert_eq!(head(&dir), was_head);
+        assert_eq!(files_under(&dir.join(".git")), git_was, "Settings › Commit: nothing written inside .git");
+        std::fs::write(dir.join("glossary.yaml"), &was).unwrap();
+
+        // `-filter` names no filter: the save goes through and is committed
+        std::fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed diff=sealed\nglossary.yaml -filter\n").unwrap();
+        git_commit_all(&dir, "Unseal the glossary").unwrap();
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(clientele.clone()), &Note::via(PAGE), None);
+        assert!(out.written && out.commit.is_some() && out.refused.is_none(), "{:?}", out);
+
+        // Start history in a folder whose .gitattributes sends every YAML file through Git LFS:
+        // no history is started, and no .git is left behind
+        let fresh = starter("filtered-start");
+        std::fs::write(fresh.join(".gitattributes"), "*.yaml filter=lfs diff=lfs merge=lfs -text\n").unwrap();
+        let word = init_space(&fresh, &fresh, PAGE);
+        assert!(word.starts_with("off (git could not start a repository: ") && word.contains("is set to go through a git filter (`filter=lfs` in .gitattributes)") && word.contains("so history was not started"), "{}", word);
+        assert!(!fresh.join(".git").exists(), "no .git left behind");
+        assert_eq!(home(&fresh, &fresh), Home::Nowhere);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fresh);
+    }
+
+    /// 0.4.6 lane F, part 1, Pull: libgit2 writes a file as the history holds it (no smudge filter
+    /// runs), so a sealed file would land on disk still sealed, which Lorefile can't read. The
+    /// built-in's Pull reads the attributes of what it brings and stops before any file changes,
+    /// in words. The sealing `.gitattributes` comes with the pull itself: this folder has none.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_pull_that_would_bring_a_filtered_file_stops_before_any_file_changes() {
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let a = starter("filtered-pull-a");
+        let bare = scratch("filtered-pull-shared.git");
+        git2::Repository::init_bare(&bare).unwrap();
+        assert_eq!(init_space(&a, &a, PAGE), "on");
+        git_set_remote(&a, &a, &bare.to_string_lossy()).unwrap();
+        git_push(&a, None).map_err(|e| e.words).unwrap();
+        // a second copy of the space, as a teammate has it
+        let b = scratch("filtered-pull-b");
+        let mut todo = vec![(a.clone(), b.clone())];
+        while let Some((from, to)) = todo.pop() {
+            std::fs::create_dir_all(&to).unwrap();
+            for e in std::fs::read_dir(&from).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    todo.push((e.path(), to.join(e.file_name())));
+                } else {
+                    std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+                }
+            }
+        }
+        // the first copy seals its glossary and changes it, committed and pushed by libgit2 itself
+        // (as a git program with the filter would push it)
+        let r = git2::Repository::open(&a).unwrap();
+        let parent = r.head().unwrap().peel_to_commit().unwrap();
+        let mut tb = r.treebuilder(Some(&parent.tree().unwrap())).unwrap();
+        tb.insert(".gitattributes", r.blob(b"glossary.yaml filter=sealed\n").unwrap(), 0o100644).unwrap();
+        tb.insert("glossary.yaml", r.blob(b"SEALED:terms:\nSEALED:  - term: client\nSEALED:    means: Customer\n").unwrap(), 0o100644).unwrap();
+        let tree = r.find_tree(tb.write().unwrap()).unwrap();
+        let sig = git2::Signature::now("Mate", "mate@localhost").unwrap();
+        r.commit(Some("HEAD"), &sig, &sig, "Seal the glossary", &tree, &[&parent]).unwrap();
+        r.find_remote("origin").unwrap().push(&["refs/heads/main:refs/heads/main"], None).unwrap();
+        // the teammate pulls: refused, the folder as it was
+        let head = |d: &Path| crate::history::current().resolve(d, "HEAD", How::Plain).unwrap();
+        let (was_head, was) = (head(&b), std::fs::read_to_string(b.join("glossary.yaml")).unwrap());
+        assert_eq!(git_pull(&b, &b).unwrap_err(), sealed_words("nothing was pulled into this folder"));
+        assert_eq!(head(&b), was_head);
+        assert_eq!(std::fs::read_to_string(b.join("glossary.yaml")).unwrap(), was);
+        assert!(!b.join(".gitattributes").exists());
+        for d in [&a, &b, &bare] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// 0.4.6 lane F, part 1: the git program runs the filter in `git add`, so the slim build (and a
+    /// build without `git-builtin`) still commits the file as the filter makes it, as 0.4.5 did.
+    #[cfg(unix)]
+    #[test]
+    fn the_git_program_still_runs_the_filter_on_a_save() {
+        crate::history::use_for_tests(crate::history::Backend::Shell);
+        if !git_available() {
+            return;
+        }
+        let dir = starter("filtered-shell");
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        std::fs::write(dir.join(".gitattributes"), "glossary.yaml filter=sealed\n").unwrap();
+        sh(&dir, &["config", "filter.sealed.clean", "sed 's/^/SEALED:/'"]);
+        sh(&dir, &["config", "filter.sealed.smudge", "sed 's/^SEALED://'"]);
+        sh(&dir, &["config", "filter.sealed.required", "true"]);
+        sh(&dir, &["add", ".gitattributes"]);
+        sh(&dir, &["commit", "-q", "-m", "Seal the glossary"]);
+        let cfg = EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        let text = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap().replace("term: client", "term: clientele");
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(text), &Note::via(PAGE), None);
+        assert!(out.written && out.commit.is_some() && out.refused.is_none(), "{:?}", out);
+        let held = sh(&dir, &["cat-file", "-p", "HEAD:glossary.yaml"]);
+        assert!(held.starts_with("SEALED:terms:") && held.contains("SEALED:  - term: clientele"), "{}", held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
