@@ -593,10 +593,16 @@ fn a_served_folder_behind_a_link_git_tracks_keeps_its_login() {
     fs::create_dir_all(app.join("spaces")).unwrap();
     std::os::unix::fs::symlink(&real, app.join("spaces/shop")).unwrap();
     commit(&git2::Repository::init(&app).unwrap(), &["spaces/shop".into()], true);
-    for n in 1..=3 {
-        let run = Run::new(&app.join("spaces/shop"), &[]);
-        assert_eq!((run.login(), run.status("/mcp", &named)), (login.clone(), 200), "start {}", n);
-        assert!(!run.said.iter().any(|l| l.starts_with("Login ")), "{:#?}", run.said);
+    for own in [false, true] {
+        // the same when the folder has a repository of its own, which holds none of the files
+        if own {
+            commit(&git2::Repository::init(&real).unwrap(), &["ontology.yaml".into()], true);
+        }
+        for n in 1..=3 {
+            let run = Run::new(&app.join("spaces/shop"), &[]);
+            assert_eq!((run.login(), run.status("/mcp", &named)), (login.clone(), 200), "its own repository: {}, start {}", own, n);
+            assert!(!run.said.iter().any(|l| l.starts_with("Login ")), "{:#?}", run.said);
+        }
     }
     // a link where Lorefile's own files are is another thing: a clone may have brought it
     let dir = app.join("ontology");
