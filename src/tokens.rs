@@ -198,10 +198,12 @@ fn used_file_of(root: &Path) -> PathBuf {
     file_of(root).with_file_name(USED)
 }
 
-/// What whoever starts the server, or runs `lorefile token`, is told of the file (`signin::Place::said`).
-pub fn said(root: &Path) -> Option<String> {
+/// What `lorefile token` says first, until there is a file of this computer's own: why the one in
+/// `.lorefile/` is not used.
+#[cfg(feature = "cli")]
+pub fn why_new(root: &Path) -> Option<String> {
     let at = crate::signin::place(root, NAME, false);
-    at.said(&format!("No named token in it works: make each again with lorefile token add, which keeps them in {}.", at.path.display()))
+    Some(format!("{} Make each named token again with lorefile token add: they are kept in {}.", at.why_new()?, at.path.display()))
 }
 
 /// A stored hash this Lorefile wrote: `sha256:` and 64 lower-case hex digits. Anything else (an
@@ -213,7 +215,11 @@ fn hash_ok(h: &str) -> bool {
 /// The file's tokens: `Ok(empty)` when there is no file; `Err` with why when it can't be read,
 /// isn't this version, or holds an entry with a name or hash this Lorefile wouldn't write.
 fn read(root: &Path) -> Result<Vec<Stored>, String> {
-    let text = match crate::signin::place(root, NAME, false).read() {
+    read_at(&crate::signin::place(root, NAME, false))
+}
+
+fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
+    let text = match at.read() {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.to_string()),
@@ -361,6 +367,8 @@ struct State {
     used: HashMap<String, i64>,
     /// When each token's last use was last saved.
     saved: HashMap<String, i64>,
+    /// What the start says of the file (`signin`).
+    told: Option<crate::signin::Told>,
     /// The tokens already said on stderr to be off for a set of tools that no longer reads.
     warned: std::collections::HashSet<String>,
 }
@@ -398,7 +406,9 @@ impl Live {
             return;
         }
         st.seen = now;
-        match read(&self.root) {
+        let at = crate::signin::place(&self.root, NAME, false);
+        st.told = at.told.clone();
+        match read_at(&at) {
             Ok(tokens) => {
                 st.tokens = tokens;
                 st.broken = None;
@@ -409,6 +419,12 @@ impl Live {
                 st.broken = Some(why);
             }
         }
+    }
+
+    /// What the server's first lines say of the file.
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))] // the program's lines
+    pub fn told(&self) -> Option<crate::signin::Told> {
+        self.lock().told.clone()
     }
 
     /// How many named tokens the file holds.

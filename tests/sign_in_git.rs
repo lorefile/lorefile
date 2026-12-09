@@ -49,9 +49,12 @@ impl Drop for Run {
 }
 impl Run {
     fn new(dir: &Path, env: &[(&str, &str)]) -> Run {
+        Run::with(dir, &[], env)
+    }
+    fn with(dir: &Path, flags: &[&str], env: &[(&str, &str)]) -> Run {
         let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
         let mut c = lorefile(&["serve", "--port", &port.to_string(), "--no-examples", "--dir", dir.to_str().unwrap()]);
-        let mut child = c.envs(env.iter().copied()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = c.args(flags).envs(env.iter().copied()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
         let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
         let mut said = Vec::new();
         for l in lines.by_ref() {
@@ -74,16 +77,34 @@ impl Run {
     fn login(&self) -> String {
         self.line("Open  ").split("?token=").nth(1).unwrap_or_default().split_whitespace().next().unwrap_or_default().to_string()
     }
-    /// The status the server gives this bearer at `path`.
-    fn status(&self, path: &str, bearer: &str) -> u16 {
+    /// One request: the status, the head and the body.
+    fn ask(&self, verb: &str, path: &str, headers: &str, body: &str) -> (u16, String, String) {
         let addr = self.line("Open  ").split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
         let mut s = std::net::TcpStream::connect(&addr).unwrap();
-        let body = if path == "/mcp" { r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"# } else { "" };
-        let verb = if path == "/mcp" { "POST" } else { "GET" };
-        write!(s, "{} {} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", verb, path, addr, bearer, body.len(), body).unwrap();
+        write!(s, "{} {} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", verb, path, addr, headers.replace("ORIGIN", &format!("http://{}", addr)), body.len(), body).unwrap();
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
-        out.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+        let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
+        (head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), head.to_string(), body.to_string())
+    }
+    /// The status the server gives this bearer at `path`.
+    fn status(&self, path: &str, bearer: &str) -> u16 {
+        let (verb, body) = if path == "/mcp" { ("POST", r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#) } else { ("GET", "") };
+        self.ask(verb, path, &format!("Authorization: Bearer {}\r\n", bearer), body).0
+    }
+    /// As the page asks, signed in with the login in use.
+    fn page(&self, verb: &str, path: &str, body: &str) -> (u16, serde_json::Value) {
+        let (_, head, _) = self.ask("GET", &format!("/?token={}", self.login()), "", "");
+        let cookie = head.lines().find_map(|l| l.to_ascii_lowercase().starts_with("set-cookie:").then(|| l[11..].split(';').next().unwrap().trim().to_string())).expect("a cookie");
+        let (code, head, text) = self.ask(verb, path, &format!("Cookie: {}\r\nOrigin: ORIGIN\r\nX-Lorefile: write\r\nX-Lorefile-Me: Sam\r\n", cookie), body);
+        let json = text.find('{').zip(text.rfind('}')).and_then(|(a, b)| serde_json::from_str(&text[a..=b]).ok());
+        (code, json.unwrap_or_else(|| panic!("{} {}\n{}\n{}", verb, path, head, text)))
+    }
+    fn get(&self, path: &str) -> (u16, serde_json::Value) {
+        self.page("GET", path, "")
+    }
+    fn post(&self, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+        self.page("POST", path, &body.to_string())
     }
 }
 
@@ -141,23 +162,29 @@ fn sign_in_files_git_holds_are_not_used_and_their_successors_are_kept_in_the_git
     let as_committed = || FILES.map(|f| fs::read(dir.join(".lorefile").join(f)).unwrap());
     let before = as_committed();
     let (own, kept) = (dir.join(".lorefile"), dir.join(".git/lorefile"));
-    let not_used = |f: &str| format!("{} is not used: this folder's git history holds it", own.join(f).display());
+    let all_four = "auth.toml, tokens.json, oauth.json and oauth.key";
 
-    // both tokens given: nobody is asked to change anything, and no login is made
+    // both tokens given: nobody looks for a login, and none is made
     {
         let given = Run::new(&dir, &[("LOREFILE_TOKEN", "sams-own-login-token-0123456789abcdef"), ("LOREFILE_AGENT_TOKEN", "sams-own-agent-token-0123456789")]);
-        assert!(!given.said.iter().any(|l| l.starts_with("Login ")), "{:#?}", given.said);
+        assert!(!given.line("Login ").contains("auth.toml"), "{:#?}", given.said);
         assert_eq!((given.status("/api/summary", "sams-own-login-token-0123456789abcdef"), given.status("/api/summary", &login)), (200, 401));
         assert!(!kept.join("auth.toml").exists());
     }
     let _ = fs::remove_dir_all(&kept);
 
     let run = Run::new(&dir, &[]);
-    assert_eq!(run.line("Login "), format!("Login   {}, so other people may have it. This server's own tokens are kept in {}. If your team keeps that file in git on purpose, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN instead.", not_used("auth.toml"), kept.join("auth.toml").display()));
-    assert_eq!(run.line("Tokens  "), format!("Tokens  {}, so other people may have it. No named token in it works: make each again with lorefile token add, which keeps them in {}.", not_used("tokens.json"), kept.join("tokens.json").display()));
+    assert_eq!(
+        run.line("Login "),
+        format!(
+            "Login   This folder's git history holds {} in {}, so other people may have them: they are not used. This server's own are kept in {}. For tokens that stay the same, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN. Make each named token again with lorefile token add. ChatGPT and Claude connect again.",
+            all_four,
+            own.display(),
+            kept.display()
+        )
+    );
     let all = run.said.join("\n");
-    assert!(all.contains(&format!("        {}, so other people may have it. Connect ChatGPT or Claude again: connections are kept in {}.", not_used("oauth.json"), kept.join("oauth.json").display())), "{}", all);
-    assert!(all.contains(&not_used("oauth.key")), "{}", all);
+    assert_eq!(all.matches("not used").count(), 1, "one line for all four: {}", all);
     assert!(![&login, &agent, &named].iter().any(|t| all.contains(t.as_str())), "no old token is printed");
     let new = run.login();
     assert_eq!((key(&kept.join("auth.toml"), "token"), run.line("Open  ").contains(&kept.join("auth.toml").display().to_string())), (new.clone(), true));
@@ -168,10 +195,12 @@ fn sign_in_files_git_holds_are_not_used_and_their_successors_are_kept_in_the_git
     let token = |args: &[&str]| lorefile(&[&["--json", "token"], args, &["--dir", dir.to_str().unwrap()]].concat()).output().unwrap();
     let listed = token(&["list"]);
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&listed.stdout).unwrap()["tokens"], serde_json::json!([]));
-    assert!(String::from_utf8_lossy(&listed.stderr).contains(&not_used("tokens.json")));
+    let why = format!("note  This folder's git history holds tokens.json in {}, so other people may have it: it is not used. Make each named token again with lorefile token add: they are kept in {}.\n", own.display(), kept.join("tokens.json").display());
+    assert_eq!(String::from_utf8_lossy(&listed.stderr), why);
     let again = serde_json::from_slice::<serde_json::Value>(&token(&["add", "nightly", "--level", "read"]).stdout).unwrap()["token"].as_str().unwrap().to_string();
     assert_eq!((run.status("/mcp", &again), run.status("/mcp", &named)), (200, 401));
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&token(&["list"]).stdout).unwrap()["tokens"][0]["name"], "nightly");
+    let listed = token(&["list"]);
+    assert_eq!((serde_json::from_slice::<serde_json::Value>(&listed.stdout).unwrap()["tokens"][0]["name"].as_str(), listed.stderr.len()), (Some("nightly"), 0), "and nothing more is said");
     assert!(kept.join("tokens.json").is_file());
     assert!(token(&["revoke", "nightly"]).status.success());
     assert_eq!(run.status("/mcp", &again), 401);
@@ -185,7 +214,7 @@ fn sign_in_files_git_holds_are_not_used_and_their_successors_are_kept_in_the_git
     // it lasts, git has nothing new to commit, and the files that came with the folder are as they were
     let second = Run::new(&dir, &[]);
     assert_eq!(second.login(), new);
-    assert_eq!(second.line("Login "), format!("Login   {}. {} is used instead. If your team keeps that file in git on purpose, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN instead.", not_used("auth.toml"), kept.join("auth.toml").display()));
+    assert_eq!(second.line("Login "), format!("Login   Not used from {}: {}. This server's own are kept in {}.", own.display(), all_four, kept.display()));
     drop(second);
     assert_eq!(as_committed(), before);
     assert!(!uncommitted(&repo).iter().any(|p| FILES.iter().any(|f| p.ends_with(f))), "{:?}", uncommitted(&repo));
@@ -294,7 +323,8 @@ fn a_git_folder_that_takes_no_file_gives_a_login_for_this_run_only() {
     let check = |why: &str| {
         let runs = [Run::new(&dir, &[]), Run::new(&dir, &[])];
         for run in &runs {
-            assert!(run.line("Login ").contains("auth.toml is not used") && run.line("Login ").contains("This server's own tokens last until it stops, since they could not be saved (below)."), "{:#?}", run.said);
+            let line = run.line("Login ");
+            assert!(line.contains("they are not used. This server's own last until it stops, as ") && line.contains(&format!("{} can't be written (", at.display())) && line.contains("set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN"), "{:#?}", run.said);
             assert!(run.line("Open  ").contains("could not save the login token to") && run.line("Open  ").contains(why) && run.line("Open  ").contains("it lasts until the server stops"), "{:#?}", run.said);
             assert!(run.said.iter().any(|l| l.contains("oauth.json can't be written") && l.contains("a connection lasts until the server stops")), "{:#?}", run.said);
             assert_eq!((run.status("/api/summary", &login), run.status("/mcp", &agent), run.status("/mcp", &named)), (401, 401, 401));
@@ -357,5 +387,82 @@ fn a_repository_lorefile_cant_open_is_said_and_the_login_stays() {
     fs::write(dir.join(".git/config"), "[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\tobjectformat = sha256\n").unwrap();
     let run = Run::new(&dir, &[]);
     assert_eq!(run.login(), login);
-    assert_eq!(run.line("Login "), format!("Login   {} is used, but Lorefile could not check whether it came with this folder's git history (it can't open the repository). If you did not start this space yourself, delete that file and restart.", dir.join(".lorefile/auth.toml").display()));
+    assert_eq!(run.line("Login "), format!("Login   Lorefile could not check whether auth.toml, tokens.json, oauth.json and oauth.key in {} came with this folder's git history (it can't open the repository), and uses them. For tokens that stay the same, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN.", dir.join(".lorefile").display()));
+}
+
+/// A link that git tracks leads to the served folder, which is in no repository itself: its files did not
+/// come through git, so the login stays, start after start, and `lorefile token` works on it.
+#[cfg(unix)]
+#[test]
+fn a_served_folder_behind_a_link_git_tracks_keeps_its_login() {
+    let s = Scratch::new("linked");
+    let (app, real) = (s.0.join("app"), s.0.join("srv/shop"));
+    let [login, _, named] = served_before(&real);
+    fs::create_dir_all(app.join("spaces")).unwrap();
+    std::os::unix::fs::symlink(&real, app.join("spaces/shop")).unwrap();
+    commit(&git2::Repository::init(&app).unwrap(), &["spaces/shop".into()], true);
+    for n in 1..=3 {
+        let run = Run::new(&app.join("spaces/shop"), &[]);
+        assert_eq!((run.login(), run.status("/mcp", &named)), (login.clone(), 200), "start {}", n);
+        assert!(!run.said.iter().any(|l| l.starts_with("Login ")), "{:#?}", run.said);
+    }
+    // a link where Lorefile's own files are is another thing: a clone may have brought it
+    let dir = app.join("ontology");
+    space(&dir);
+    std::os::unix::fs::symlink(real.join(".lorefile"), dir.join(".lorefile")).unwrap();
+    commit(&git2::Repository::open(&app).unwrap(), &["ontology/.lorefile".into()], true);
+    let first = Run::new(&dir, &[]).login();
+    assert_ne!(first, login);
+    assert_eq!((Run::new(&dir, &[]).login(), Run::new(&dir, &[]).login()), (first.clone(), first));
+    assert_eq!(key(&real.join(".lorefile/auth.toml"), "token"), login, "what the link leads to is as it was");
+}
+
+/// A clone may bring its own `.gitignore` for `.lorefile/`, which hides nothing. Then a new login is kept in
+/// the git folder, as is the successor of one that was there, and Lorefile's own commits take nothing from
+/// `.lorefile/` whatever it says: Settings › Commit, Start history and what Sync calls uncommitted.
+#[test]
+fn a_gitignore_that_hides_nothing_never_shows_a_login_to_git() {
+    let s = Scratch::new("shown");
+    for (tag, text, before) in [("comment", "# nothing here\n", false), ("comment-before", "# nothing here\n", true), ("tracked", "*\n", false), ("but", "*\n!auth.toml\n", true)] {
+        let dir = s.0.join(tag);
+        let old = if before { served_before(&dir)[0].clone() } else { String::new() };
+        space(&dir);
+        fs::create_dir_all(dir.join(".lorefile")).unwrap();
+        fs::write(dir.join(".lorefile/.gitignore"), text).unwrap();
+        let repo = git2::Repository::init(&dir).unwrap();
+        commit(&repo, &["ontology.yaml".into(), "customer.yaml".into(), ".lorefile/.gitignore".into()], true);
+        let logins: Vec<String> = (0..3).map(|_| Run::new(&dir, &[]).login()).collect();
+        assert!(logins[0] != old && logins.iter().all(|l| *l == logins[0]), "{}: one new login, then the same", tag);
+        assert_eq!(key(&dir.join(".git/lorefile/auth.toml"), "token"), logins[0], "{}", tag);
+        for f in FILES {
+            assert_eq!(dir.join(".lorefile").join(f).exists(), before, "{}: {}", tag, f);
+        }
+        // the proposals and the activity are still there for git to see: Lorefile commits none of it
+        fs::create_dir_all(dir.join(".lorefile/proposals")).unwrap();
+        fs::write(dir.join(".lorefile/proposals/p-1.json"), "{}").unwrap();
+        fs::write(dir.join("customer.yaml"), fs::read_to_string(dir.join("customer.yaml")).unwrap() + "# a note\n").unwrap();
+        let run = Run::with(&dir, &["--allow-edit"], &[]);
+        let (_, st) = run.get("/api/git");
+        assert_eq!(st["uncommitted"], serde_json::json!(["customer.yaml"]), "{}: {}", tag, st);
+        let (code, said) = run.post("/api/git/commit", serde_json::json!({ "message": "All of it" }));
+        assert_eq!(code, 200, "{}: {}", tag, said);
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        assert!(tree.get_path(Path::new("customer.yaml")).is_ok());
+        assert_eq!(tree.get_path(Path::new(".lorefile")).unwrap().to_object(&repo).unwrap().as_tree().unwrap().len(), 1, "{}: the clone's .gitignore alone", tag);
+        assert_eq!(run.get("/api/git").1["uncommitted"], serde_json::json!([]), "{}", tag);
+    }
+    // the reason, the first time
+    let dir = s.0.join("why");
+    served_before(&dir);
+    fs::write(dir.join(".lorefile/.gitignore"), "").unwrap();
+    git2::Repository::init(&dir).unwrap();
+    let line = Run::new(&dir, &[]).line("Login ").to_string();
+    assert!(line.starts_with(&format!("Login   The .gitignore in {} is not Lorefile's own, so git could commit auth.toml, tokens.json, oauth.json and oauth.key: they are not used. This server's own are kept in", dir.join(".lorefile").display())), "{}", line);
+    // Start history in a folder that has such a .gitignore and no repository yet
+    let dir = s.0.join("start");
+    served_before(&dir);
+    fs::write(dir.join(".lorefile/.gitignore"), "").unwrap();
+    drop(Run::with(&dir, &["--allow-edit"], &[]));
+    let repo = git2::Repository::open(&dir).unwrap();
+    assert!(repo.head().unwrap().peel_to_tree().unwrap().get_name(".lorefile").is_none(), "history starts without it");
 }

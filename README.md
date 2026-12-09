@@ -160,10 +160,10 @@ Why two tokens: so an agent can propose but never accept. Agents send the agent 
 **A login that git holds is not used** (0.4.8). `.lorefile/` hides itself from git, but a repository can still hold an `auth.toml`: it came with your clone, or someone committed it. Then other people may know the tokens in it. Lorefile says so when it starts, makes new ones and keeps them in the repository's own git folder, which git never commits, pushes or clones:
 
 ```
-Login   ./lore/.lorefile/auth.toml is not used: this folder's git history holds it, so other people may have it. This server's own tokens are kept in /home/sam/lore/.git/lorefile/auth.toml. If your team keeps that file in git on purpose, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN instead.
+Login   This folder's git history holds auth.toml in ./lore/.lorefile, so other people may have it: it is not used. This server's own are kept in /home/sam/lore/.git/lorefile. For tokens that stay the same, set LOREFILE_TOKEN and LOREFILE_AGENT_TOKEN.
 ```
 
-Named tokens (`tokens.json`) and OAuth connections go the same way: make the tokens again with `lorefile token add`, and connect ChatGPT or Claude again.
+Named tokens (`tokens.json`) and OAuth connections go the same way, in the same line: make the tokens again with `lorefile token add`, and connect ChatGPT or Claude again. The same holds when the `.gitignore` in `.lorefile/` is not the one Lorefile writes there, since git could then commit the login. You get a new login once, and it stays. Only where `.git` can't be written to does it last until the server stops: set `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN` there.
 
 **If someone else sent you the folder, delete the `.lorefile/` in it before you start it.** It may hold a login, and then the sender knows it too. Deleting it also removes the proposals waiting in that folder.
 

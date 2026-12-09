@@ -775,6 +775,9 @@ pub struct Server {
     pub dropped: usize,
     /// Why `oauth.json` could not be read, if it could not.
     pub load_error: Option<String>,
+    /// What the server's first lines say of the two files (`signin`).
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))] // the program's lines
+    pub told: Vec<crate::signin::Told>,
 }
 
 /// One OAuth request, as `serve` hands it over.
@@ -915,8 +918,8 @@ impl Server {
     pub fn open(root: &Path, cfg: Config, clock: Clock) -> Server {
         // where the two files are (`signin`), and what the start says of them
         let (at, key_at) = (crate::signin::place(root, "oauth.json", true), crate::signin::place(root, "oauth.key", true));
-        let mut said: Vec<String> = at.said(&format!("Connect ChatGPT or Claude again: connections are kept in {}.", at.path.display())).into_iter().collect();
-        said.extend(key_at.said(&format!("Connections made with it have to be made again: the new key is kept in {}.", key_at.path.display())));
+        let told: Vec<crate::signin::Told> = [&at, &key_at].iter().filter_map(|p| p.told.clone()).collect();
+        let mut said: Vec<String> = Vec::new();
         let file = at.path.clone();
         if let Err(e) = at.to_write() {
             said.push(format!("{} can't be written ({}): a connection lasts until the server stops.", file.display(), e));
@@ -952,7 +955,7 @@ impl Server {
         }
         changed |= store.prune(clock.now());
         let load_error = (!said.is_empty()).then(|| said.join("\n        "));
-        let srv = Server { file, cfg, clock, state: Mutex::new(State { store, ..Default::default() }), log: Mutex::new(Log::default()), dropped, load_error };
+        let srv = Server { file, cfg, clock, state: Mutex::new(State { store, ..Default::default() }), log: Mutex::new(Log::default()), dropped, load_error, told };
         if changed {
             let st = srv.lock();
             let _ = srv.save(&st);

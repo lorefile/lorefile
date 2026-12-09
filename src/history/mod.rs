@@ -77,6 +77,13 @@ pub(crate) fn is_own_path(path: &str) -> bool {
     drive || path.split(['/', '\\']).any(|part| part.is_empty() || part == "." || part == ".." || is(part, "git") || is(part, "lorefile"))
 }
 
+/// Whether the file `path` of the folder `top` stays out of Lorefile's own commits, and out of what it
+/// calls uncommitted: one of this computer's own (`is_own_path`) that is there, whatever a `.gitignore`
+/// says (0.4.8). One that is gone carries nothing, so its removal is a change like any other.
+pub(crate) fn stays_here(top: &Path, path: &str) -> bool {
+    is_own_path(path) && std::fs::symlink_metadata(top.join(path)).is_ok()
+}
+
 /// What going from the commit `from` to `to` changes in the folder, each path with `A`, `D` or `M`
 /// (from the top), when all it brings may be written: an error, saying which, for a file in `.git` or
 /// `.lorefile` (`is_own_path`), a link or a submodule. Only what changes is looked at, so a history
@@ -548,32 +555,36 @@ pub(crate) enum Unasked {
     Failed(String),
 }
 
-/// Whether git holds the file `at` (0.4.8): one of Lorefile's own files (`.lorefile/…`) that may not
-/// have begun on this computer, or that others have a copy of. It is tracked, or it reads just like a
-/// version git has (a file a later commit took out of git and left in the folder).
-pub(crate) fn held(at: &Path) -> Result<bool, Unasked> {
-    around(at, |h, top, path, file| Ok(h.tracked(top, path)? || std::fs::read(file).map_or(Ok(false), |b| h.has_text(top, &b))?))
+/// Whether git holds the file `rel` of the folder `root` (0.4.8): one of Lorefile's own files
+/// (`.lorefile/…`) that may not have begun on this computer, or that others have a copy of. It is tracked,
+/// or it reads just like a version git has (a file a later commit took out of git and left in the folder).
+pub(crate) fn held(root: &Path, rel: &str) -> Result<bool, Unasked> {
+    // an empty file is in nearly every repository, and there is nothing in it to know
+    let text = |file: &Path| std::fs::read(file).ok().filter(|b| !b.is_empty());
+    around(root, rel, |h, top, path, file| Ok(h.tracked(top, path)? || text(file).map_or(Ok(false), |b| h.has_text(top, &b))?))
 }
 
-/// Whether git tracks the file `at`, so what is written there next is git's to commit.
-pub(crate) fn is_tracked(at: &Path) -> Result<bool, Unasked> {
-    around(at, |h, top, path, _| h.tracked(top, path))
+/// Whether git tracks the file `rel` of the folder `root`, so what is written there next is git's to commit.
+pub(crate) fn is_tracked(root: &Path, rel: &str) -> Result<bool, Unasked> {
+    around(root, rel, |h, top, path, _| h.tracked(top, path))
 }
 
-/// `ask` (the repository's top, the file from there, the file) of every repository around the file `at`,
-/// until one says yes: about the file under the name the disk has for it (links followed, in its own
-/// capitals), and about each link on the way to it. A repository is a folder above with a `.git`, never
-/// one the files themselves are laid out as.
-fn around(at: &Path, ask: impl Fn(&dyn History, &Path, &str, &Path) -> Result<bool, String>) -> Result<bool, Unasked> {
-    let at = std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf());
-    let links = at.ancestors().filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
-    let names = std::iter::once(canon_or(&at)).chain(links.filter_map(|p| Some(canon_or(p.parent()?).join(p.file_name()?))));
-    for file in names {
-        for top in file.ancestors().skip(1).filter(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()) {
-            let path = file.strip_prefix(top).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+/// `ask` (the repository's top, the file from there, the file) of every repository around the folder
+/// `dir`, until one says yes: about its file `rel` under the name the disk has for it (links followed, in
+/// its own capitals), and about each link between the two, which a clone may have brought. A repository
+/// is `dir`, or a folder above it, with a `.git`: never one the files themselves are laid out as, and
+/// `dir` is where it really is, so a link that leads to it from some other repository says nothing.
+fn around(dir: &Path, rel: &str, ask: impl Fn(&dyn History, &Path, &str, &Path) -> Result<bool, String>) -> Result<bool, Unasked> {
+    let dir = crate::edit::canon(dir);
+    let at = dir.join(rel);
+    let links = at.ancestors().take_while(|p| *p != dir).filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
+    let names: Vec<PathBuf> = std::iter::once(canon_or(&at)).chain(links.filter_map(|p| Some(canon_or(p.parent()?).join(p.file_name()?)))).collect();
+    for top in dir.ancestors().filter(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()) {
+        for file in &names {
+            let Ok(path) = file.strip_prefix(top).map(|p| p.to_string_lossy().replace('\\', "/")) else { continue };
             match root(top) {
                 Ok(Some(r)) if r == top => {
-                    if ask(current(), top, &path, &file).map_err(Unasked::Failed)? {
+                    if ask(current(), top, &path, file).map_err(Unasked::Failed)? {
                         return Ok(true);
                     }
                 }

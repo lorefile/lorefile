@@ -509,6 +509,13 @@ pub fn lorefile_dir(root: &Path) -> std::io::Result<PathBuf> {
     Ok(d)
 }
 
+/// Whether a `.gitignore`'s text hides everything beside it, as the one Lorefile writes into `.lorefile/`
+/// does.
+#[cfg(feature = "serve")]
+pub(crate) fn hides_all(text: &str) -> bool {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).eq(["*"])
+}
+
 /// One of Lorefile's own files or folders, `<root>/.lorefile/<rel>`, about to be written: an error in
 /// words when it, or a folder on the way to it, is a link.
 pub fn own_path(root: &Path, rel: &str) -> std::io::Result<PathBuf> {

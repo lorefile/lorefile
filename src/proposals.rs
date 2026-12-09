@@ -503,7 +503,7 @@ pub fn list(root: &Path) -> Vec<Proposal> {
             .filter_map(|e| e.ok())
             .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
             .filter_map(|e| std::fs::read_to_string(e.path()).ok().map(|t| (e.path(), t)))
-            .filter_map(|(at, t)| serde_json::from_str::<Proposal>(&t).ok().map(|p| approvals_given_here(&at, p.normalize())))
+            .filter_map(|(at, t)| serde_json::from_str::<Proposal>(&t).ok().map(|p| approvals_given_here(root, &at.file_name().unwrap_or_default().to_string_lossy(), p.normalize())))
             .collect(),
         Err(_) => vec![],
         },
@@ -546,20 +546,20 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
     match crate::store::proposal_text(root, id) {
         Some(t) => t.and_then(read),
         None => {
-            let at = proposals_dir(root).join(format!("{}.json", id));
-            std::fs::read_to_string(&at).ok().and_then(read).map(|p| approvals_given_here(&at, p))
+            let file = format!("{}.json", id);
+            std::fs::read_to_string(proposals_dir(root).join(&file)).ok().and_then(read).map(|p| approvals_given_here(root, &file, p))
         }
     }
 }
 
-/// The proposal in the file `at`, less the approvals nobody here is known to have given (0.4.8). A
+/// The proposal in the file `file`, less the approvals nobody here is known to have given (0.4.8). A
 /// space's policy may want several people's Accept (#76), and each is kept in the proposal's file. In a
 /// file git holds they may have come with the repository, so none of them counts; the proposal itself
 /// still waits. One that was accepted keeps its record.
 /// A repository that was asked and gave no answer is not a no, so then none counts either; one that can't
 /// be opened here keeps no history of the file that Lorefile knows of, and they count as before.
-fn approvals_given_here(at: &Path, mut p: Proposal) -> Proposal {
-    if !p.approvals.is_empty() && p.status != "accepted" && !matches!(crate::history::held(at), Ok(false) | Err(Unasked::Closed)) {
+fn approvals_given_here(root: &Path, file: &str, mut p: Proposal) -> Proposal {
+    if !p.approvals.is_empty() && p.status != "accepted" && !matches!(crate::history::held(root, &format!(".lorefile/proposals/{}", file)), Ok(false) | Err(Unasked::Closed)) {
         p.approvals.clear();
     }
     p
@@ -572,8 +572,8 @@ pub fn approval_would_not_count(root: &Path, p: &Proposal) -> Option<String> {
     if crate::store::is_bound(root) {
         return None;
     }
-    let at = proposals_dir(root).join(format!("{}.json", p.id));
-    match crate::history::held(&at).and_then(|held| Ok(held && crate::history::is_tracked(&at)?)) {
+    let rel = format!(".lorefile/proposals/{}.json", p.id);
+    match crate::history::held(root, &rel).and_then(|held| Ok(held && crate::history::is_tracked(root, &rel)?)) {
         Ok(true) => {}
         Ok(false) | Err(Unasked::Closed) => return None,
         Err(Unasked::Failed(_)) => return Some("Lorefile could not ask git whether this proposal's file came with the repository, so it can't tell which approvals count. Nothing was changed: try again in a moment.".into()),

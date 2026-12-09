@@ -2358,7 +2358,7 @@ fn global_space_before_add(args: &[String]) -> bool {
 
 /// `lorefile token add | list | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
-    if let Some(s) = tokens::said(dir) {
+    if let Some(s) = tokens::why_new(dir) {
         eprintln!("note  {}", s);
     }
     match op {

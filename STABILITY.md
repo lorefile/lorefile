@@ -197,7 +197,8 @@ Three levels:
    has into `.lorefile/` or `.git/`, as a link or as a submodule (0.4.8):
    each looks at what it would bring and refuses before any file changes.
    No call writes one of Lorefile's own files (`.lorefile/`) through a link
-   (0.4.8): a save, a proposal or a token is refused in words instead.
+   (0.4.8): a save, a proposal or a token is refused in words instead. No
+   commit a call makes takes a file from there.
 
    No other call writes a YAML file: `propose`, `learn_run` and (since
    0.4.4) `import_markdown` write one proposal under `.lorefile/`; on a
@@ -312,8 +313,8 @@ Three levels:
    changes one of its lines. A server the library starts keeps its sign-in
    (the login token, the agent token, OAuth grants, named tokens) under
    `.lorefile/`, and reads no credential of any other system and nothing from
-   the environment. One of those files that git holds is not used: its
-   successor is kept in the repository's git folder, under `lorefile/` (0.4.8).
+   the environment. One of those files that git holds, or could
+   commit, is not used: its successor is kept in the repository's git folder, under `lorefile/` (0.4.8).
 
 ## Stable
 

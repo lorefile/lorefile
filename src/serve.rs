@@ -22,7 +22,7 @@ use crate::page::metric_json;
 use crate::patch;
 use crate::proposals;
 use crate::review;
-use crate::signin::Place;
+use crate::signin::{Place, Told};
 use crate::spaces::{Loaded, Registry, Slot, Space, Writer};
 use crate::tokens;
 use anyhow::Result;
@@ -70,8 +70,11 @@ pub struct Login {
     /// Names a request may give as `Host` with no login, besides this machine's own and the
     /// address the server is bound to (`--allow-host`, for a proxy or Docker).
     pub hosts: Vec<String>,
-    /// What to say at the start about `auth.toml` (`signin`): never a token.
-    pub said: Option<String>,
+    /// What there is to say of `auth.toml` (`signin`), whether no earlier start kept a file in the git
+    /// folder, and why this one's tokens could not be saved: for the start's one line.
+    pub told: Option<Told>,
+    pub first: bool,
+    pub unsaved: Option<String>,
 }
 
 /// What a token may hold: the characters of base64, base64url, hex and UUIDs,
@@ -164,7 +167,7 @@ pub(crate) const MIN_AGENT_TOKEN: usize = 16;
 /// and saved there when there is none yet. The two must differ. `--no-auth` turns the login off.
 pub fn resolve_login(root: &Path, flag: Option<String>, agent_flag: Option<String>, no_auth: bool) -> Result<Login> {
     if no_auth {
-        return Ok(Login { token: None, from: None, agent: None, agent_from: None, hosts: Vec::new(), said: None });
+        return Ok(Login { token: None, from: None, agent: None, agent_from: None, hosts: Vec::new(), told: None, first: false, unsaved: None });
     }
     login_from(root, flag, agent_flag, true)
 }
@@ -178,6 +181,7 @@ pub fn resolve_login_given(root: &Path, token: Option<String>, agent: Option<Str
 
 fn login_from(root: &Path, flag: Option<String>, agent_flag: Option<String>, read_env: bool) -> Result<Login> {
     // where `auth.toml` is, looked for once and only when a token isn't given
+    let first = !crate::signin::begun(root);
     let found = std::cell::OnceCell::new();
     let at = || found.get_or_init(|| crate::signin::place(root, "auth.toml", true));
     let login = one_token(&at, flag, read_env.then_some(TOKEN_ENV), "--token", "token")?;
@@ -221,18 +225,11 @@ fn login_from(root: &Path, flag: Option<String>, agent_flag: Option<String>, rea
             if made_agent {
                 agent_from = TokenFrom::Unsaved(at().path.clone(), e.to_string());
             }
-            unsaved = Some(e);
+            unsaved = Some(e.to_string());
         }
     }
-    let said = found.get().and_then(|p| {
-        let kept = match unsaved {
-            None => format!("This server's own tokens are kept in {}.", p.path.display()),
-            Some(_) => "This server's own tokens last until it stops, since they could not be saved (below).".to_string(),
-        };
-        let said = p.said(&kept)?;
-        Some(if p.not_used.is_some() { format!("{} If your team keeps that file in git on purpose, set {} and {} instead.", said, TOKEN_ENV, AGENT_TOKEN_ENV) } else { said })
-    });
-    Ok(Login { token: Some(token), from: Some(from), agent: Some(agent), agent_from: Some(agent_from), hosts: Vec::new(), said })
+    let told = found.get().and_then(|p: &Place| p.told.clone());
+    Ok(Login { token: Some(token), from: Some(from), agent: Some(agent), agent_from: Some(agent_from), hosts: Vec::new(), told, first, unsaved })
 }
 
 /// The page's cookie value: a key derived from the login token (HMAC), never the token itself and
@@ -2086,7 +2083,9 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
                 TokenFrom::New(p) => (format!("{}?token={}", page, url_token(t)), format!("(first run: login token saved to {})", p.display())),
                 TokenFrom::Unsaved(p, e) => (format!("{}?token={}", page, url_token(t)), format!("(could not save the login token to {}: {}; it lasts until the server stops)", p.display(), e)),
             };
-            if let Some(s) = &login.said {
+            // one line for all the sign-in's files, when there is something to say of them
+            let told: Vec<Told> = login.told.iter().cloned().chain(running.ctx.tokens.told()).chain(running.ctx.oauth.iter().flat_map(|o| o.told.clone())).collect();
+            if let Some(s) = crate::signin::line(&f.root, &told, login.first, login.unsaved.as_deref()) {
                 eprintln!("Login   {}", s);
             }
             eprintln!("Open    {}   {}", open, note);
@@ -2104,9 +2103,6 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             eprintln!("        claude mcp add --transport http lorefile {} --header \"Authorization: Bearer {}\"", mcp_url, agent);
             if named_count > 0 {
                 eprintln!("Tokens  {} (lorefile token list); the agent token above is the owner's, with full rights", named_words(named_count));
-            }
-            if let Some(s) = crate::tokens::said(&f.root) {
-                eprintln!("Tokens  {}", s);
             }
             if t.chars().count() < MIN_AGENT_TOKEN {
                 eprintln!("Warning: the login token is shorter than {} characters, so it is easy to guess; `openssl rand -base64 32` makes a good one (an agent token that short is refused)", MIN_AGENT_TOKEN);

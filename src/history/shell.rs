@@ -1029,6 +1029,15 @@ fn parse_log(raw: &str) -> Vec<Entry> {
     out
 }
 
+/// The pathspecs that keep this computer's own files (`stays_here`) out of a commit of `paths`.
+fn but_own(repo: &Path, paths: &[String]) -> Result<Vec<String>, String> {
+    let off = filters_off(repo)?;
+    let mut args: Vec<&str> = off.iter().map(String::as_str).collect();
+    args.extend(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all", "--"]);
+    args.extend(paths.iter().map(|p| p.as_str()));
+    Ok(ask_raw(repo, &args)?.split('\0').filter_map(|l| l.get(3..)).filter(|p| super::stays_here(repo, p)).map(|p| format!(":(exclude,top,literal){}", p)).collect())
+}
+
 impl History for Shell {
     fn name(&self) -> &'static str {
         "shell"
@@ -1060,18 +1069,25 @@ impl History for Shell {
         }
         git(dir, &["config", "user.name", LOREFILE_NAME])?;
         git(dir, &["config", "user.email", LOREFILE_EMAIL])?;
-        git(dir, &["add", "-A", "."])?;
+        let mut add: Vec<String> = ["add", "-A", "--", "."].map(String::from).to_vec();
+        add.extend(but_own(dir, &[".".to_string()])?);
+        git(dir, &add.iter().map(|s| s.as_str()).collect::<Vec<_>>())?;
         git(dir, &["commit", "-q", "--allow-empty", &format!("--author={}", author_arg(author)), "-m", first])?;
         git(dir, &["rev-parse", "--short", "HEAD"])
     }
 
     fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String> {
+        // a whole folder (Settings › Commit) goes without this computer's own files
+        let mut paths = ask.paths.to_vec();
+        if paths.iter().any(|p| Path::new(p).is_dir()) {
+            paths.extend(but_own(repo, ask.paths)?);
+        }
         let mut add: Vec<&str> = vec!["add", "-A", "--"];
-        add.extend(ask.paths.iter().map(|p| p.as_str()));
+        add.extend(paths.iter().map(|p| p.as_str()));
         git(repo, &add)?;
         if ask.skip_same {
             let mut same: Vec<&str> = vec!["diff", "--cached", "--quiet", "--"];
-            same.extend(ask.paths.iter().map(|p| p.as_str()));
+            same.extend(paths.iter().map(|p| p.as_str()));
             if git_ok(repo, &same) {
                 return Ok(None);
             }
@@ -1094,7 +1110,7 @@ impl History for Shell {
             }
         }
         com.extend(["-m".to_string(), ask.message.to_string(), "--".to_string()]);
-        com.extend(ask.paths.iter().cloned());
+        com.extend(paths);
         let com_ref: Vec<&str> = com.iter().map(|s| s.as_str()).collect();
         git(repo, &com_ref)?;
         git(repo, &["rev-parse", "--short", "HEAD"]).map(Some)
@@ -1117,7 +1133,7 @@ impl History for Shell {
         if git_silent_about(repo) {
             return None;
         }
-        Some(status_paths(&out, repo, scope))
+        Some(status_paths(&out, repo, scope).into_iter().filter(|p| !super::stays_here(scope, p)).collect())
     }
 
     fn count(&self, repo: &Path, range: &str, first_parent: bool, scope: Option<&Path>, how: How) -> Result<u64, String> {

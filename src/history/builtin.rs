@@ -224,15 +224,16 @@ fn stage(index: &mut Index, work: &Path, path: &str) -> Result<(), String> {
 }
 
 /// The paths (from the top) under `specs` that are new, changed or gone, staged or not, ignored
-/// files left out and submodules never looked into.
+/// files and this computer's own (`stays_here`) left out and submodules never looked into.
 fn changed_paths(repo: &Repository, specs: &[String]) -> Result<Vec<(String, Status)>, String> {
     let mut so = StatusOptions::new();
     so.include_untracked(true).recurse_untracked_dirs(true).exclude_submodules(true).include_ignored(false).disable_pathspec_match(true);
     for s in specs.iter().filter(|s| !s.is_empty()) {
         so.pathspec(s);
     }
+    let work = work(repo)?;
     let st = repo.statuses(Some(&mut so)).map_err(words)?;
-    Ok(st.iter().filter(|e| !e.status().is_ignored() && e.status() != Status::CURRENT).filter_map(|e| e.path().ok().map(|p| (p.to_string(), e.status()))).collect())
+    Ok(st.iter().filter(|e| !e.status().is_ignored() && e.status() != Status::CURRENT).filter_map(|e| e.path().ok().map(|p| (p.to_string(), e.status()))).filter(|(p, _)| !super::stays_here(&work, p)).collect())
 }
 
 /// The commit of `specs` (from the top; none: everything): the folder's files there staged as they
@@ -258,7 +259,7 @@ fn commit_specs(repo: &Repository, specs: &[String], author: Option<&Ident>, com
         opts.pathspec(s);
     }
     let diff = repo.diff_tree_to_index(head_tree.as_ref(), Some(&index), Some(&mut opts)).map_err(words)?;
-    let touched: Vec<String> = diff.deltas().filter_map(|d| d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
+    let touched: Vec<String> = diff.deltas().filter_map(|d| d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().replace('\\', "/"))).filter(|p| !super::stays_here(&work, p)).collect();
     index.write().map_err(words)?;
     if touched.is_empty() && !allow_empty {
         return if skip_same { Ok(None) } else { Err("nothing to commit, working tree clean".into()) };
