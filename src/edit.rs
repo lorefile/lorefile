@@ -8027,6 +8027,10 @@ mod tests {
         let mut todo = vec![dir.to_path_buf()];
         while let Some(d) = todo.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
+                // git's own upkeep after a commit (2.47 and later) runs in the background: its lock comes and goes
+                if e.file_name() == "maintenance.lock" {
+                    continue;
+                }
                 let m = std::fs::symlink_metadata(e.path()).unwrap();
                 if m.is_dir() {
                     todo.push(e.path());

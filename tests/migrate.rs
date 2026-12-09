@@ -211,7 +211,8 @@ fn a_move_that_would_commit_a_filtered_file_writes_nothing() {
     d.write(".gitattributes", "ontology.yaml filter=sealed\n");
     git(&d.0, &["init", "-q", "-b", "main"]);
     git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "add", "-A"]);
-    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "start"]);
+    // (and no upkeep of git's own in the background, whose lock file comes and goes)
+    git(&d.0, &["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "start"]);
     let before = snapshot(&d.0);
     let (code, out, err) = migrate(&d.0, &[]);
     if cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell") {

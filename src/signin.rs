@@ -295,7 +295,7 @@ mod tests {
         shell::FAKE_GIT.with(|g| *g.borrow_mut() = None);
         // a `.git` nobody may look into (a person who may look into everything skips this)
         #[cfg(unix)]
-        {
+        if crate::history::available() == Some(true) {
             use std::os::unix::fs::PermissionsExt;
             let dir = base.join("refused");
             let mode = |m: u32| std::fs::set_permissions(dir.join(".git"), std::fs::Permissions::from_mode(m)).unwrap();
