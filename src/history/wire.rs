@@ -9,9 +9,11 @@
 //! at what the address has, Pull's fetch, Push's push) goes through this transport instead:
 //!
 //! - one time limit for the whole call, the git program's (`super::NET_LIMIT`, 90 seconds): every
-//!   request of the call shares one deadline, its connection, its answer and every byte of its body,
-//!   and ureq keeps it on each read and write;
-//! - a cap on the list of refs a server sends (`REFS_CAP`), far above any real repository's;
+//!   request of the call shares one deadline, its connection, its answer and every byte of its body:
+//!   ureq keeps it on each read, and a watchdog shuts the call's sockets at the deadline, so a
+//!   write a slow server takes a few bytes at a time stops too;
+//! - a cap on the list of refs a server sends (`REFS_CAP`), far above any real repository's, and
+//!   on its answer to a push (`ANSWER_CAP`);
 //! - the same on every platform: neither libgit2's http nor WinHTTP is used for these calls.
 //!
 //! The token rule is unchanged (#54, security review 5). The token is offered when the address
@@ -25,7 +27,8 @@
 
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use git2::transport::{Service, SmartSubtransport, SmartSubtransportStream, Transport};
@@ -38,11 +41,19 @@ use ureq::http::Uri;
 /// without bound.
 pub(crate) const REFS_CAP: u64 = 64 * 1024 * 1024;
 
+/// The most a server's answer to a push may be: 1 MiB. A real answer is a line per branch pushed
+/// (Lorefile pushes one) and the server's few progress lines; libgit2 keeps every line, so one that
+/// never ended filled the process (5.9 GB in 90 seconds, the review of lane L).
+pub(crate) const ANSWER_CAP: u64 = 1024 * 1024;
+
 /// What a call stopped at its time limit says to `builtin::net_said`.
 pub(crate) const TIMED_OUT: &str = "timed out";
 
 /// What a call stopped at `REFS_CAP` says to `builtin::net_said`.
 pub(crate) const TOO_MANY_REFS: &str = "the list of refs went past the cap";
+
+/// What a call stopped at `ANSWER_CAP` says to `builtin::net_said`.
+pub(crate) const ANSWER_TOO_LONG: &str = "the answer to the push went past the cap";
 
 /// What a redirect from https to plain http says to `builtin::net_said`.
 pub(crate) const TO_PLAIN_HTTP: &str = "sent on to a plain http address";
@@ -107,11 +118,12 @@ pub(crate) fn refs_cap_for_tests(c: Option<u64>) {
 pub(crate) struct Within(());
 
 impl Within {
-    pub(crate) fn new(shown: &str, token: Option<&str>) -> Within {
-        register();
+    /// Refused only when the transport could not be registered, in words.
+    pub(crate) fn new(shown: &str, token: Option<&str>) -> Result<Within, String> {
+        registered()?;
         let token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         CALL.with(|c| *c.borrow_mut() = Some(Call { shown: shown.to_string(), token, deadline: Instant::now() + limit() }));
-        Within(())
+        Ok(Within(()))
     }
 }
 
@@ -135,17 +147,23 @@ pub(crate) fn address(url: &str) -> String {
     url.to_string()
 }
 
-/// Registers the transport, once, before Lorefile's first network call reaches libgit2.
-fn register() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        for (_, ours) in SCHEMES {
-            // SAFETY: git2 asks that a transport be registered while no other transport is being
-            // made. This runs once, before any network call of Lorefile's reaches libgit2 (a later
-            // one waits on the `Once`), under a scheme only Lorefile's own calls use.
-            let _ = unsafe { git2::transport::register(ours.trim_end_matches("://"), |remote| Transport::smart(remote, true, Wire::for_this_call()?)) };
-        }
-    });
+/// The transport registered, once, before Lorefile's first network call reaches libgit2; why not,
+/// in words, if it could not be.
+fn registered() -> Result<(), String> {
+    static DONE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    DONE.get_or_init(register_schemes).clone()
+}
+
+fn register_schemes() -> Result<(), String> {
+    for (_, ours) in SCHEMES {
+        // SAFETY: git2 asks that a transport be registered while no other transport is being made.
+        // This runs once, before any network call of Lorefile's reaches libgit2 (a later one waits
+        // on the `OnceLock`), under a scheme only Lorefile's own calls use. An app that makes a
+        // transport of its own on another thread at that very moment is the one case it can't rule
+        // out (the engineer review of lane L, N5).
+        unsafe { git2::transport::register(ours.trim_end_matches("://"), |remote| Transport::smart(remote, true, Wire::for_this_call()?)) }.map_err(|e| format!("Lorefile could not set up its own https for git ({}), so the push or pull did not start. Please report it.", e.message()))?;
+    }
+    Ok(())
 }
 
 /// The subtransport for one call (stateless, as git's smart http is: a request per step).
@@ -168,12 +186,12 @@ impl SmartSubtransport for Wire {
             Service::ReceivePackLs => ("git-receive-pack", true),
             Service::ReceivePack => ("git-receive-pack", false),
         };
-        if !listing {
-            return Ok(Box::new(Exchange { at: self.at.clone(), service, sent: Vec::new(), answer: None }));
-        }
         let mut s = self.at.lock().unwrap_or_else(|e| e.into_inner());
+        if !listing {
+            return Ok(Box::new(Exchange { at: self.at.clone(), stopped: s.stopped.clone(), service, sent: Vec::new(), answer: None }));
+        }
         let body = s.list(service).map_err(|e| git2::Error::from_str(&e))?;
-        Ok(Box::new(Listing { body: body.into_with_config().limit(s.cap).reader() }))
+        Ok(Box::new(Listing { stopped: s.stopped.clone(), body: body.into_with_config().limit(s.cap).reader() }))
     }
 
     fn close(&self) -> Result<(), git2::Error> {
@@ -199,6 +217,10 @@ struct Session {
     tried_own: bool,
     tried_token: bool,
     agent: ureq::Agent,
+    /// Set when the deadline came while a request was still going, and its sockets were shut.
+    stopped: Arc<AtomicBool>,
+    /// Dropped with the session, which tells the watchdog the call ended in time.
+    _watch: mpsc::Sender<()>,
 }
 
 impl Session {
@@ -208,7 +230,25 @@ impl Session {
         // redirects, statuses and sign-ins are this transport's to decide; no proxy; nothing pooled
         // past the call (the agent goes with it)
         let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).proxy(None).user_agent("git/2.0 (lorefile)").tls_config(tls).build().into();
-        Ok(Session { shown: call.shown.clone(), base, token: call.token.clone(), own, deadline: call.deadline, cap: refs_cap(), signed: None, tried_own: false, tried_token: false, agent })
+        // The watchdog: at the deadline it shuts every socket of the call, so a read or a write
+        // blocked on a slow server fails then and there. ureq's own time limit is kept on each read
+        // and between the 128 KB pieces of a body it sends, but a write inside a piece waits afresh
+        // each time a few bytes go: a large push to a server that took it slowly ran 183 to 231
+        // seconds (the reviews of lane L). The call ending in time drops `_watch`, and the watchdog
+        // goes without touching anything.
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (watch, ended) = mpsc::channel::<()>();
+        let (dog, flag, deadline) = (agent.clone(), stopped.clone(), call.deadline);
+        std::thread::Builder::new()
+            .name("lorefile-net-limit".into())
+            .spawn(move || {
+                if let Err(mpsc::RecvTimeoutError::Timeout) = ended.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    flag.store(true, Ordering::SeqCst);
+                    dog.shutdown();
+                }
+            })
+            .map_err(|e| format!("could not start the push or pull's time limit: {}", e))?;
+        Ok(Session { shown: call.shown.clone(), base, token: call.token.clone(), own, deadline: call.deadline, cap: refs_cap(), signed: None, tried_own: false, tried_token: false, agent, stopped, _watch: watch })
     }
 
     /// The first request of a step that lists refs: `info/refs`, redirects followed.
@@ -277,7 +317,7 @@ impl Session {
                 r.config().timeout_global(Some(left)).build().send(sent)
             }
         };
-        answer.map_err(said)
+        answer.map_err(|e| heard(&self.stopped, e, TOO_MANY_REFS))
     }
 
     /// The shown address asked for a sign-in: its own user name and password first, then the
@@ -320,12 +360,13 @@ impl Session {
 
 /// A list of refs, read up to the cap (`REFS_CAP`).
 struct Listing {
+    stopped: Arc<AtomicBool>,
     body: ureq::BodyReader<'static>,
 }
 
 impl Read for Listing {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.body.read(buf).map_err(|e| io::Error::other(said(ureq::Error::from(e))))
+        read_within(&self.stopped, &mut self.body, buf, TOO_MANY_REFS)
     }
 }
 
@@ -343,6 +384,7 @@ impl Write for Listing {
 /// first read.
 struct Exchange {
     at: Arc<Mutex<Session>>,
+    stopped: Arc<AtomicBool>,
     service: &'static str,
     sent: Vec<u8>,
     answer: Option<ureq::BodyReader<'static>>,
@@ -353,10 +395,13 @@ impl Read for Exchange {
         if self.answer.is_none() {
             let sent = std::mem::take(&mut self.sent);
             let body = self.at.lock().unwrap_or_else(|e| e.into_inner()).exchange(self.service, &sent).map_err(io::Error::other)?;
-            self.answer = Some(body.into_with_config().reader());
+            // a push's answer is a few lines, and capped; a fetch's is the pack, bounded by the time
+            // limit only (libgit2 writes it to disk and removes it when the call is stopped)
+            let cap = if self.service == "git-receive-pack" { ANSWER_CAP } else { u64::MAX };
+            self.answer = Some(body.into_with_config().limit(cap).reader());
         }
         let Some(answer) = self.answer.as_mut() else { return Ok(0) };
-        answer.read(buf).map_err(|e| io::Error::other(said(ureq::Error::from(e))))
+        read_within(&self.stopped, answer, buf, ANSWER_TOO_LONG)
     }
 }
 
@@ -374,12 +419,30 @@ impl Write for Exchange {
     }
 }
 
-/// ureq's refusal as words `builtin::net_said` reads.
-fn said(e: ureq::Error) -> String {
+/// A read of an answer's body, as words when it fails. Once the watchdog shut the sockets, every
+/// failure is the time limit, and so is an end that came only from the shutdown.
+fn read_within(stopped: &AtomicBool, body: &mut ureq::BodyReader<'static>, buf: &mut [u8], over: &'static str) -> io::Result<usize> {
+    match body.read(buf) {
+        Ok(0) if stopped.load(Ordering::SeqCst) => Err(io::Error::other(TIMED_OUT)),
+        Ok(n) => Ok(n),
+        Err(e) => Err(io::Error::other(heard(stopped, ureq::Error::from(e), over))),
+    }
+}
+
+/// ureq's refusal as words: the time limit once the watchdog has acted, else `said`.
+fn heard(stopped: &AtomicBool, e: ureq::Error, over: &'static str) -> String {
+    if stopped.load(Ordering::SeqCst) {
+        return TIMED_OUT.into();
+    }
+    said(e, over)
+}
+
+/// ureq's refusal as words `builtin::net_said` reads; `over` is what a body past its cap means.
+fn said(e: ureq::Error, over: &'static str) -> String {
     use ureq::Error as E;
     match e {
         E::Timeout(_) => TIMED_OUT.into(),
-        E::BodyExceedsLimit(_) => TOO_MANY_REFS.into(),
+        E::BodyExceedsLimit(_) => over.into(),
         E::HostNotFound => "failed to resolve the host".into(),
         E::ConnectionFailed => "failed to connect".into(),
         E::Io(io) if matches!(io.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => TIMED_OUT.into(),
@@ -536,6 +599,16 @@ mod tests {
         }
         assert_eq!(address("https://git.example/été.git"), "lorefile-https://git.example/été.git");
         assert_eq!(address("file:///srv/x.git"), "file:///srv/x.git");
+    }
+
+    /// The engineer review of lane L, N6: a registration that fails is said, never dropped (it then
+    /// read "There is no repository at that address"). A second registration of the same schemes
+    /// fails, as one would.
+    #[test]
+    fn a_transport_that_could_not_be_registered_says_so() {
+        registered().unwrap();
+        let e = register_schemes().unwrap_err();
+        assert!(e.starts_with("Lorefile could not set up its own https for git (") && e.ends_with("so the push or pull did not start. Please report it."), "{}", e);
     }
 
     #[test]

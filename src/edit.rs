@@ -7047,6 +7047,13 @@ mod tests {
     /// it likes, or never.
     #[cfg(feature = "git-builtin")]
     fn far_side(port: u16, answer: impl Fn(&str, &mut std::net::TcpStream) + Send + Sync + 'static) -> u16 {
+        far_side_with(port, true, answer)
+    }
+
+    /// `far_side`, reading the request's head only when `take_body` is false: the body is the
+    /// answer's to read, as slowly as it likes.
+    #[cfg(feature = "git-builtin")]
+    fn far_side_with(port: u16, take_body: bool, answer: impl Fn(&str, &mut std::net::TcpStream) + Send + Sync + 'static) -> u16 {
         use std::io::Read;
         let listener = std::net::TcpListener::bind(("127.0.0.1", port)).or_else(|_| std::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -7068,7 +7075,7 @@ mod tests {
                         }
                     };
                     let head = String::from_utf8_lossy(&got[..end]).to_string();
-                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    let len = if take_body { head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0) } else { 0 };
                     while got.len() < end + len {
                         match conn.read(&mut buf) {
                             Ok(0) | Err(_) => break,
@@ -7118,11 +7125,26 @@ mod tests {
     /// `limit`. A page save starts while it waits. What the Push or Pull said and how long it took,
     /// once the save has landed, and how long the save waited.
     #[cfg(feature = "git-builtin")]
-    fn stopped_while_saving(tag: &str, port: u16, limit: std::time::Duration, pull: bool, cap: Option<u64>) -> (String, std::time::Duration, std::time::Duration) {
+    fn stopped_while_saving(tag: &str, port: u16, limit: std::time::Duration, pull: bool, cap: Option<u64>, big: usize) -> (String, std::time::Duration, std::time::Duration) {
         use std::time::{Duration, Instant};
         crate::history::use_for_tests(crate::history::Backend::Builtin);
         let dir = starter(tag);
         assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        if big > 0 {
+            // bytes no compression shrinks, so the pack is as big as the file
+            let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+            let bytes: Vec<u8> = (0..big)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect();
+            std::fs::create_dir_all(dir.join("assets")).unwrap();
+            std::fs::write(dir.join("assets/blob.bin"), bytes).unwrap();
+            assert!(commit_files(&dir, &["assets/blob.bin".to_string()], "A big file", PAGE).unwrap().is_some());
+        }
         git_set_remote(&dir, &dir, &format!("http://127.0.0.1:{}/sam/lore.git", port)).unwrap();
         let d = dir.clone();
         let began = Instant::now();
@@ -7166,7 +7188,7 @@ mod tests {
         // the kernel takes the connection; nobody reads it or answers
         let listener = std::net::TcpListener::bind("127.0.0.1:7931").or_else(|_| std::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (said, took, waited) = stopped_while_saving("lane-l-silent", port, limit, false, None);
+        let (said, took, waited) = stopped_while_saving("lane-l-silent", port, limit, false, None, 0);
         stopped_at_the_limit(&said, took, waited, limit);
         assert!(said.ends_with("Push couldn't reach the remote to check what it has, so nothing was sent."), "{}", said);
         drop(listener);
@@ -7192,9 +7214,9 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
         });
-        let (said, took, waited) = stopped_while_saving("lane-l-drip-push", port, limit, false, None);
+        let (said, took, waited) = stopped_while_saving("lane-l-drip-push", port, limit, false, None, 0);
         stopped_at_the_limit(&said, took, waited, limit);
-        let (said, took, waited) = stopped_while_saving("lane-l-drip-pull", port, limit, true, None);
+        let (said, took, waited) = stopped_while_saving("lane-l-drip-pull", port, limit, true, None, 0);
         stopped_at_the_limit(&said, took, waited, limit);
     }
 
@@ -7221,7 +7243,7 @@ mod tests {
             }
         });
         let limit = std::time::Duration::from_secs(60);
-        let (said, took, waited) = stopped_while_saving("lane-l-endless", port, limit, false, Some(1024 * 1024));
+        let (said, took, waited) = stopped_while_saving("lane-l-endless", port, limit, false, Some(1024 * 1024), 0);
         assert!(said.starts_with("127.0.0.1 listed more branches and tags than any real repository has (over 64 MB), so the push or pull was stopped."), "{}", said);
         assert!(took < std::time::Duration::from_secs(30), "stopped at the cap, not the limit: {:?}", took);
         assert!(waited < std::time::Duration::from_secs(30), "the save waited {:?}", waited);
@@ -7253,8 +7275,68 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         });
-        let (said, took, waited) = stopped_while_saving("lane-l-slow-push", port, limit, false, None);
+        let (said, took, waited) = stopped_while_saving("lane-l-slow-push", port, limit, false, None, 0);
         assert_eq!(said, crate::history::net_stopped("127.0.0.1", limit), "the push itself stopped, after the look passed");
         stopped_at_the_limit(&said, took, waited, limit);
+    }
+
+    /// The reviews of lane L (security 2, engineer 1): a large push to a server that takes it a few
+    /// KB at a time. ureq waits afresh on each write that moves a few bytes, so before the watchdog a
+    /// 30 MB push ran 183 to 231 seconds past a 90-second limit. Now the call's sockets are shut at
+    /// the deadline: the push stops within the limit, and the save lands.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_large_push_to_a_server_that_reads_slowly_stops_at_the_limit_and_the_save_lands() {
+        use std::io::{Read, Write};
+        let limit = std::time::Duration::from_secs(8);
+        let port = far_side_with(7935, false, |line, conn| {
+            if line.starts_with("GET") {
+                let service = if line.contains("git-receive-pack") { "git-receive-pack" } else { "git-upload-pack" };
+                let body = empty_list(service);
+                let _ = conn.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-{}-advertisement\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", service, body.len(), body).as_bytes());
+                return;
+            }
+            // the push: 4 KB every half second, and never an answer
+            let mut buf = [0u8; 4096];
+            loop {
+                match conn.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
+                }
+            }
+        });
+        let (said, took, waited) = stopped_while_saving("lane-l-slow-reader", port, limit, false, None, 6 * 1024 * 1024);
+        assert_eq!(said, crate::history::net_stopped("127.0.0.1", limit), "the push itself stopped, after the look passed");
+        stopped_at_the_limit(&said, took, waited, limit);
+    }
+
+    /// The security review of lane L, finding 3: a server that answers a push with "ok" lines
+    /// without end filled the process (5.9 GB in 90 seconds; libgit2 keeps every line). The answer is
+    /// capped at 1 MiB, as the ref list is at 64 MiB: the push stops long before the limit, in words,
+    /// and the save lands.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn an_endless_answer_to_a_push_stops_at_its_cap_and_the_save_lands() {
+        use std::io::Write;
+        assert_eq!(crate::history::wire::ANSWER_CAP, 1024 * 1024);
+        let port = far_side(7936, |line, conn| {
+            if line.starts_with("GET") {
+                // no side-band: the answer's lines come as they are
+                let service = if line.contains("git-receive-pack") { "git-receive-pack" } else { "git-upload-pack" };
+                let body = format!("{}{}0000", list_head(service), pkt(&format!("{} capabilities^{{}}\0report-status delete-refs ofs-delta\n", "0".repeat(40))));
+                let _ = conn.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-{}-advertisement\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", service, body.len(), body).as_bytes());
+                return;
+            }
+            if open_answer(conn, "git-receive-pack-result").and_then(|_| conn.write_all(pkt("unpack ok\n").as_bytes())).is_err() {
+                return;
+            }
+            let lines = pkt("ok refs/heads/main\n").repeat(2000);
+            while conn.write_all(lines.as_bytes()).is_ok() {}
+        });
+        let limit = std::time::Duration::from_secs(60);
+        let (said, took, waited) = stopped_while_saving("lane-l-endless-answer", port, limit, false, None, 0);
+        assert!(said.starts_with("127.0.0.1 sent more back after the push than any real server does (over 1 MB), so it was stopped."), "{}", said);
+        assert!(took < std::time::Duration::from_secs(30), "stopped at the cap, not the limit: {:?}", took);
+        assert!(waited < std::time::Duration::from_secs(30), "the save waited {:?}", waited);
     }
 }

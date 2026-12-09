@@ -820,7 +820,7 @@ impl History for Builtin {
         let plain = no_settings(repo)?;
         // one call, through the built-in's own transport: the token for the shown address only,
         // one time limit for the whole push (lane L); the remote, and the token, go before it ends
-        let _call = super::wire::Within::new(url, token);
+        let _call = super::wire::Within::new(url, token)?;
         let mut remote = plain.remote_anonymous(&super::wire::address(url)).map_err(words)?;
         let rejected = std::cell::RefCell::new(None::<String>);
         let mut cb = git2::RemoteCallbacks::new();
@@ -847,10 +847,21 @@ impl History for Builtin {
         let url = &far(repo, url);
         reachable(repo, url, None, token.is_some())?;
         let plain = no_settings(repo)?;
-        let _call = super::wire::Within::new(url, token);
+        let _call = super::wire::Within::new(url, token)?;
         let mut remote = plain.remote_anonymous(&super::wire::address(url)).map_err(words)?;
         let spec = format!("+refs/heads/{0}:refs/remotes/origin/{0}", branch);
-        remote.fetch(&[spec.as_str()], Some(&mut git2::FetchOptions::new()), Some("lorefile: fetch")).map_err(|e| net_words(&e, host, token.is_some()))
+        remote.fetch(&[spec.as_str()], Some(&mut git2::FetchOptions::new()), Some("lorefile: fetch")).map_err(|e| net_words(&e, host, token.is_some()))?;
+        // `.git/FETCH_HEAD` names where it came from as libgit2 was told it (`lorefile-https://…`,
+        // the transport's own scheme): the address as the person wrote it, for a git tool that shows
+        // it (the engineer review of lane L, N1)
+        let fetch_head = plain.path().join("FETCH_HEAD");
+        if let Ok(text) = std::fs::read_to_string(&fetch_head) {
+            let ours = super::wire::address(url);
+            if ours != *url && text.contains(&ours) {
+                let _ = std::fs::write(&fetch_head, text.replace(&ours, url));
+            }
+        }
+        Ok(())
     }
 
     // Push's look (#60): lane P's questions, answered in this process. The remote is asked as
@@ -872,7 +883,7 @@ impl History for Builtin {
         let url = &far(repo, url);
         reachable(repo, url, None, token.is_some())?;
         let plain = no_settings(repo)?;
-        let _call = super::wire::Within::new(url, token);
+        let _call = super::wire::Within::new(url, token)?;
         let mut remote = plain.remote_anonymous(&super::wire::address(url)).map_err(words)?;
         let conn = remote.connect_auth(git2::Direction::Fetch, None, None).map_err(|e| net_words(&e, host, token.is_some()))?;
         let heads = conn.list().map_err(|e| net_words(&e, host, token.is_some()))?;
@@ -1171,6 +1182,8 @@ fn net_said(said: &str, host: &str, had_token: bool) -> String {
         format!("{} asks for a sign-in. Give a token for this push or pull (Share), or install git to use your own sign-in.", host)
     } else if has(&[super::wire::TO_PLAIN_HTTP]) {
         format!("{} sent this push or pull on to a plain http address, which would be unencrypted, so it was stopped. If the repository moved, put its new https address under Share.", host)
+    } else if has(&[super::wire::ANSWER_TOO_LONG]) {
+        format!("{} sent more back after the push than any real server does (over {} MB), so it was stopped. The shared copy may have the push already. Check the address under Share.", host, super::wire::ANSWER_CAP / (1024 * 1024))
     } else if has(&[super::wire::TOO_MANY_REFS]) {
         format!("{} listed more branches and tags than any real repository has (over {} MB), so the push or pull was stopped. Check the address under Share.", host, super::wire::REFS_CAP / (1024 * 1024))
     } else if has(&["timed out", "timeout"]) {
