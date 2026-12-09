@@ -31,21 +31,28 @@ pub(crate) fn net_stopped(host: &str, limit: std::time::Duration) -> String {
     format!("git took longer than {} to reach {}, so it was stopped. Check the address and the network.", shell::secs_words(limit), host)
 }
 
-/// The part every refusal of a file a git filter is meant to change has (git-crypt, Git LFS: the
-/// built-in runs no filter program, 0.4.6 lane F), so a caller that words other errors its own way
-/// passes this one on as it is.
+/// The part every refusal of a file a git filter is meant to change has (git-crypt, Git LFS; 0.4.6
+/// lane F), so a caller that words other errors its own way passes this one on as it is.
 pub(crate) const FILTERED: &str = "is set to go through a git filter";
 
-/// Whether `e` is the built-in's refusal of a filtered file.
+/// Whether `e` is the refusal of a filtered file.
 pub(crate) fn is_filtered(e: &str) -> bool {
     e.contains(FILTERED)
 }
 
-/// What the built-in says of `path` (from the top of the repository), which `.gitattributes` sends
-/// through the git filter `filter`. `then` says what did not happen, `instead` what to do.
-#[cfg_attr(not(feature = "git-builtin"), allow(dead_code))] // only the built-in refuses
-pub(crate) fn filtered_words(path: &str, filter: &str, then: &str, instead: &str) -> String {
-    format!("{} {} (`filter={}` in .gitattributes), which Lorefile's built-in git can't run, so {}. {}, or remove the filter for this file.", path, FILTERED, filter, then, instead)
+/// Why a file a git filter is meant to change is refused: the built-in runs no filter program.
+#[cfg_attr(not(feature = "git-builtin"), allow(dead_code))] // the built-in's words
+pub(crate) const CANT_RUN: &str = "can't run";
+/// The same for the git program, whose `git add` runs the filter on a direct save but whose branch
+/// commits are made of texts (`commit_tree`) and read back as they are.
+pub(crate) const NOT_ON_A_BRANCH: &str = "doesn't run on a draft, an Accept or a Publish";
+/// What did not happen to the file, and what to do instead.
+pub(crate) const NOT_SAVED: (&str, &str) = ("it was not saved", "Edit it outside Lorefile and commit it with git");
+
+/// The refusal of `path` (from the top of the repository), which `.gitattributes` sends through the
+/// git filter `filter`: why Lorefile doesn't run it, then what did not happen and what to do.
+pub(crate) fn filtered_words(path: &str, filter: &str, why: &str, (then, instead): (&str, &str)) -> String {
+    format!("{} {} (`filter={}` in .gitattributes), which Lorefile {}, so {}. {}, or remove the filter for this file.", path, FILTERED, filter, why, then, instead)
 }
 
 /// How the shell backend asks git for a read, as each caller always has: a question with the time
@@ -165,13 +172,13 @@ pub(crate) trait History: Send + Sync {
     fn init(&self, dir: &Path, author: &Ident, first: &str) -> Result<String, String>;
     /// Commit `ask.paths`; returns the short id, `Ok(None)` with `skip_same` when nothing changed.
     fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String>;
-    /// Whether these files (absolute) can be committed with the text a save is about to write:
-    /// asked before a save that will be committed writes anything. The built-in refuses a file a git
-    /// filter is meant to change (`filter=` in `.gitattributes`), whose filter it can't run (0.4.6
-    /// lane F); the git program runs it in `git add`, so it can.
-    fn can_commit(&self, _repo: &Path, _paths: &[String]) -> Result<(), String> {
-        Ok(())
-    }
+    /// Whether these files (from the top) can be committed with the text a save is about to write:
+    /// asked before a save that will be committed writes anything. `merge`: the save ends in a merge
+    /// commit made of the texts (Accept, Publish), so `HEAD`'s own `.gitattributes` count too. The
+    /// built-in refuses a file a git filter is meant to change (`filter=` in `.gitattributes`), whose
+    /// filter it can't run; the git program refuses it on a merge only, as `git add` runs the filter
+    /// on a direct save (0.4.6 lane F).
+    fn can_commit(&self, repo: &Path, paths: &[String], merge: bool) -> Result<(), String>;
     /// The branch the folder has checked out, as a short name (`HEAD` when on none).
     fn head_name(&self, repo: &Path, how: How) -> Result<String, String>;
     /// `HEAD`'s full ref when it names a branch (`refs/heads/main`).
@@ -216,7 +223,8 @@ pub(crate) trait History: Send + Sync {
     /// fails a check: empty when there is no answer.
     fn carried(&self, root: &Path) -> crate::edit::Carried;
     /// A commit of `base`'s tree with these files (from the top) written or removed, with these
-    /// parents, built without touching the folder or its index. No ref moves.
+    /// parents, built without touching the folder or its index. No ref moves. Refused before anything
+    /// is written when a git filter is meant to change one of them: the texts go in as they are.
     #[allow(clippy::too_many_arguments)]
     fn commit_tree(&self, repo: &Path, base: &str, parents: &[&str], files: &[(String, Option<String>)], author: &Ident, committer: Option<&Ident>, message: &str) -> Result<String, String>;
     /// The tree a commit holds.

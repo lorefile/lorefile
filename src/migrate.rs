@@ -1570,7 +1570,7 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
     // one, with the built-in) stops the move before anything is written (0.4.6 lane F)
     if commits {
         let files: Vec<std::path::PathBuf> = plan.files.iter().map(|(rel, _, _)| root.join(rel)).chain(plan.trust.as_ref().map(|_| root.join(crate::trust::FILE))).collect();
-        if let Some(e) = crate::edit::commit_refused(root, &files) {
+        if let Some(e) = crate::edit::commit_refused(root, &files, false) {
             return Err(format!("{} Nothing was moved.", e));
         }
     }

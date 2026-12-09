@@ -216,7 +216,7 @@ fn a_move_that_would_commit_a_filtered_file_writes_nothing() {
     let (code, out, err) = migrate(&d.0, &[]);
     assert_ne!(code, 0, "{}{}", out, err);
     let said = format!("{}{}", out, err);
-    assert!(said.contains("ontology.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile's built-in git can't run, so it was not saved. Use the slim release (it uses your git program), or remove the filter for this file. Nothing was moved."), "{}", said);
+    assert!(said.contains("ontology.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile can't run, so it was not saved. Edit it outside Lorefile and commit it with git, or remove the filter for this file. Nothing was moved."), "{}", said);
     assert_eq!(snapshot(&d.0), before, "nothing written, inside .git or out");
     assert_eq!(git(&d.0, &["rev-list", "--count", "HEAD"]), "1");
 }

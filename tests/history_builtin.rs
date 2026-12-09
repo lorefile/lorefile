@@ -127,11 +127,10 @@ fn history_proposals_accept_undo_and_push_work_with_no_git_program() {
     }
 }
 
-/// 0.4.6 lane F: the built-in runs no git filter program (git-crypt, Git LFS), so Accept of a
-/// proposal whose file `.gitattributes` sends through one is refused before anything is written,
-/// in the library as its other refusals are: the file, main and the proposal stay as they were.
-/// Under the git program the file is committed through `git add` as before (no filter is set up
-/// for it here, so as it is).
+/// 0.4.6 lane F: an Accept's merge commit is made of the texts themselves, so a file
+/// `.gitattributes` sends through a git filter (git-crypt, Git LFS) would go into history in plain
+/// text. It is refused before anything is written, whichever history answers, in the library as its
+/// other refusals are: the file, main and the proposal stay as they were.
 #[test]
 fn accepting_a_filtered_file_is_refused_with_nothing_written() {
     let s = Scratch::new("filtered");
@@ -144,13 +143,9 @@ fn accepting_a_filtered_file_is_refused_with_nothing_written() {
     let glossary = fs::read_to_string(dir.join("glossary.yaml")).unwrap();
     let space = Space::load(&dir).unwrap();
     let waiting = space.proposals().unwrap().remove(0);
-    let accepted = space.accept(&waiting, &Decider::person("Sam"));
-    if !builtin() {
-        assert!(accepted.unwrap().commit.is_some());
-        return;
-    }
-    match accepted {
-        Err(lorefile::Error::Refused { message }) => assert_eq!(message, "glossary.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile's built-in git can't run, so it was not saved. Use the slim release (it uses your git program), or remove the filter for this file."),
+    let why = if builtin() { "can't run" } else { "doesn't run on a draft, an Accept or a Publish" };
+    match space.accept(&waiting, &Decider::person("Sam")) {
+        Err(lorefile::Error::Refused { message }) => assert_eq!(message, format!("glossary.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile {}, so it was not saved. Edit it outside Lorefile and commit it with git, or remove the filter for this file.", why)),
         other => panic!("{:?}", other),
     }
     assert_eq!(fs::read_to_string(dir.join("glossary.yaml")).unwrap(), glossary, "the file as it was");

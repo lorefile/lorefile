@@ -757,7 +757,7 @@ fn parse_inputs(pairs: &[String]) -> Result<IndexMap<String, Json>> {
 
 /// What `lorefile --version` prints after the program's name: the release and the file format it
 /// reads and writes (STABILITY.md), then how this build keeps history: `history: built-in` (no git
-/// program needed, #54) or `history: git program` (the slim build).
+/// program needed, #54) or `history: git program` (a build without `git-builtin`, which is no release).
 fn version_line() -> &'static str {
     let history = if history_builtin() { "built-in" } else { "git program" };
     // and the previews this copy has, when it has any (format freeze spec, 1d): `previews: approvals@1`
@@ -1802,7 +1802,7 @@ fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, o
 
 #[cfg(not(feature = "rdf"))]
 fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<PathBuf>, _: bool) -> Result<()> {
-    bail!("this lorefile was built without RDF support (the `rdf` feature); use a full or slim release build, or `cargo build --features rdf`")
+    bail!("this lorefile was built without RDF support (the `rdf` feature); use a release build, or `cargo build --features rdf`")
 }
 
 /// `lorefile export --markdown --out <folder>`: one note per entity, action, word and website
@@ -1906,7 +1906,7 @@ fn import_rdf(file: &Path, into: Option<&Path>, only: &[String], depth: usize, r
 #[cfg(not(feature = "rdf"))]
 #[allow(clippy::too_many_arguments)]
 fn import_rdf(_: &Path, _: Option<&Path>, _: &[String], _: usize, _: bool, _: bool, _: bool, _: bool) -> Result<()> {
-    bail!("this lorefile was built without RDF support (the `rdf` feature); use a full or slim release build, or `cargo build --features rdf`")
+    bail!("this lorefile was built without RDF support (the `rdf` feature); use a release build, or `cargo build --features rdf`")
 }
 
 /// What a sheets import reads.
