@@ -181,6 +181,10 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
             if s.contains("..") || Path::new(s).is_absolute() {
                 return Err(format!("`uses: {{space: {}}}` names a space beside this one by its folder name", s));
             }
+            // a space kept in a store (#72) has no folder beside it: it uses packs only
+            if crate::store::is_bound(root) {
+                return Err(format!("`uses: {{space: {}}}` reads a space folder beside this one, and this space is kept in a store, which has none: a space in a store uses packs only", s));
+            }
             let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists()).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
             let mut files = Vec::new();
             for e in walkdir::WalkDir::new(&dir).sort_by_file_name().into_iter().filter_entry(|e| {

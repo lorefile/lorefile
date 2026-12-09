@@ -53,7 +53,7 @@ pub fn merge(book: &mut TrustBook, other: TrustBook, other_wins: bool) {
 /// The grades in `private/trust.yaml`, laid into `book` (they win for a name both hold): what a
 /// grade change reads before it writes. Nothing when the file is not there.
 pub fn merge_private(root: &std::path::Path, book: &mut TrustBook) -> Result<(), String> {
-    let text = std::fs::read_to_string(root.join(PRIVATE_FILE)).unwrap_or_default();
+    let text = crate::store::read(root, PRIVATE_FILE).unwrap_or_default();
     let p = parse(&text).map_err(|e| e.replace("trust.yaml", PRIVATE_FILE))?;
     merge(book, p, true);
     Ok(())

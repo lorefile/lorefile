@@ -110,8 +110,8 @@ Three levels:
    nowhere and never printed; `Tokens` reads and writes that same sign-in
    file, `.lorefile/tokens.json`, for a server an app will start, and nothing
    else. Since
-   0.4.2 it writes a space's YAML files in these ways only. The first three
-   go through the page's save gate (the change compiled again on today's
+   0.4.2 it writes a space's YAML files in these ways only. The first three,
+   and `Space::copy_to` at the end of the list, go through the page's save gate (the change compiled again on today's
    files, refused if the space would have an error, written, committed as one
    commit when the space's folder has its own history, and recorded); the
    fourth, `Space::pull` (0.4.6), brings in changes accepted elsewhere:
@@ -131,6 +131,26 @@ Three levels:
    - That server's agents, with `allow_edit(true)`: an agent's clean change
      is written straight in, marked unverified, as `lorefile serve
      --allow-edit` writes it.
+   - `Space::copy_to` (0.4.8, #72, experimental) copies a space into an empty
+     store (an app's own, a `MemoryStore`, or an empty folder): every YAML file
+     it is read from, compiled together, refused if that space would have an
+     error, written as one change by a named person, its grades as they are.
+     A space with private definitions, or a waiting proposal that would add
+     one, is copied only through `include_private`, since the copy carries
+     every file and every waiting proposal.
+
+   **A space kept in a store (0.4.8, #72, experimental).** `Space::open` reads
+   a space through an app's `Store`. For such a space, "written" above means
+   handed to the store as one `Commit`, which only the save gate makes, made
+   against the store's version the change was compiled on: `Store::commit`
+   refuses when the store moved, and nothing is written. A proposal, an
+   activity line and a lock are the store's `StateStore`'s, never a file.
+   The library writes nothing else into a store, starts no process for it,
+   and writes no file on disk for it: such a space's `dir` is a path no
+   folder can have. What an app writes into its own store itself is the
+   app's, as a file a person edits in a folder is theirs. A `FolderStore` is
+   read and written as its folder is, the same code, with everything this
+   rule says of a folder.
 
    With edits off (the default) a server the library starts writes no YAML
    file: its page reads, and every change an agent sends waits for a person.

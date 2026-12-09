@@ -890,27 +890,21 @@ impl<'a> Server<'a> {
         if out.refused.is_some() || !out.ok {
             return (out, None);
         }
-        match proposals::store(root, file, content, reason, via, &out, summary) {
-            Ok(mut p) => {
-                // the manifest the save raised goes with it: Accept writes exactly what was checked
-                let changed = out.raised.is_some() || replay.is_some();
-                if let Some(r) = out.raised.as_ref().filter(|r| r.file != file) {
-                    p.files = vec![
-                        ProposedFile { file: file.to_string(), content: content.to_string(), before: p.before.clone(), summary: summary.to_string() },
-                        ProposedFile { file: r.file.clone(), content: r.text.clone(), before: std::fs::read_to_string(root.join(&r.file)).unwrap_or_default(), summary: r.words.clone() },
-                    ];
-                } else if let Some(r) = out.raised.as_ref() {
-                    p.content = r.text.clone();
-                }
-                if replay.is_some() {
-                    p.replay = replay;
-                }
-                if let Some(n) = crate::policy::note(&judged) {
-                    p.policy = Some(n);
-                    let _ = proposals::save(root, &p);
-                } else if changed {
-                    let _ = proposals::save(root, &p);
-                }
+        let kept = proposals::store(root, file, content, reason, via, &out, summary, |p| {
+            // the manifest the save raised goes with it: Accept writes exactly what was checked
+            if let Some(r) = out.raised.as_ref().filter(|r| r.file != file) {
+                p.files = vec![
+                    ProposedFile { file: file.to_string(), content: content.to_string(), before: p.before.clone(), summary: summary.to_string() },
+                    ProposedFile { file: r.file.clone(), content: r.text.clone(), before: crate::store::read(root, &r.file).unwrap_or_default(), summary: r.words.clone() },
+                ];
+            } else if let Some(r) = out.raised.as_ref() {
+                p.content = r.text.clone();
+            }
+            p.replay = replay;
+            p.policy = crate::policy::note(&judged);
+        });
+        match kept {
+            Ok(p) => {
                 let said = format!("proposed {} (waiting for review){}", if summary.is_empty() { format!("a change to {}", file) } else { summary.to_string() }, why);
                 proposals::log(root, via, &said, file);
                 crate::events::emit(root, crate::events::created(&p, if summary.is_empty() { said.as_str() } else { summary }, ont));
@@ -922,13 +916,14 @@ impl<'a> Server<'a> {
 
     /// A batch of files as one change: written when allowed and clean, else queued as one proposal.
     pub fn propose_many(ont: &Ontology, edit: EditConfig, before: &Report, plan: &patch::BatchPlan, reason: &str, via: &str, replay: Option<proposals::Replay>) -> (Outcome, Option<Proposal>) {
-        Self::propose_many_titled(ont, edit, before, plan, reason, via, None, replay)
+        Self::propose_many_titled(ont, edit, before, plan, reason, via, None, replay, |_| {})
     }
 
     /// `propose_many` with one sentence for the whole change (`learn_file`'s "learned …" line)
-    /// instead of the ops' sentences joined.
+    /// instead of the ops' sentences joined. `fill` adds the tool's own record to the proposal before
+    /// it is kept.
     #[allow(clippy::too_many_arguments)] // one call site per tool; a struct would only rename the arguments
-    pub fn propose_many_titled(ont: &Ontology, edit: EditConfig, before: &Report, plan: &patch::BatchPlan, reason: &str, via: &str, title: Option<&str>, replay: Option<proposals::Replay>) -> (Outcome, Option<Proposal>) {
+    pub fn propose_many_titled(ont: &Ontology, edit: EditConfig, before: &Report, plan: &patch::BatchPlan, reason: &str, via: &str, title: Option<&str>, replay: Option<proposals::Replay>, fill: impl FnOnce(&mut Proposal)) -> (Outcome, Option<Proposal>) {
         let root = ont.root.as_path();
         let summary = match title {
             Some(t) => t.to_string(),
@@ -958,32 +953,27 @@ impl<'a> Server<'a> {
         let mut files: Vec<ProposedFile> = plan
             .files
             .iter()
-            .map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: std::fs::read_to_string(root.join(f)).unwrap_or_default(), summary: plan.summary_for(f) })
+            .map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: crate::store::read(root, f).unwrap_or_default(), summary: plan.summary_for(f) })
             .collect();
         // the manifest the save raised goes with it: Accept writes exactly what was checked
         if let Some(r) = &out.raised {
             match files.iter_mut().find(|f| f.file == r.file) {
                 Some(f) => f.content = r.text.clone(),
-                None => files.push(ProposedFile { file: r.file.clone(), content: r.text.clone(), before: std::fs::read_to_string(root.join(&r.file)).unwrap_or_default(), summary: r.words.clone() }),
+                None => files.push(ProposedFile { file: r.file.clone(), content: r.text.clone(), before: crate::store::read(root, &r.file).unwrap_or_default(), summary: r.words.clone() }),
             }
         }
-        match proposals::store_many(root, &files, reason, via, &out, &summary) {
-            Ok(mut p) => {
-                // one change with its manifest riding along is still that change, not a batch
-                let changed = out.raised.is_some() || replay.is_some();
-                if out.raised.is_some() && plan.files.len() == 1 {
-                    p.kind = out.kind.clone();
-                    p.name = out.name.clone();
-                }
-                if replay.is_some() {
-                    p.replay = replay;
-                }
-                if let Some(n) = crate::policy::note(&judged) {
-                    p.policy = Some(n);
-                    let _ = proposals::save(root, &p);
-                } else if changed {
-                    let _ = proposals::save(root, &p);
-                }
+        let kept = proposals::store_many(root, &files, reason, via, &out, &summary, |p| {
+            // one change with its manifest riding along is still that change, not a batch
+            if out.raised.is_some() && plan.files.len() == 1 {
+                p.kind = out.kind.clone();
+                p.name = out.name.clone();
+            }
+            p.replay = replay;
+            p.policy = crate::policy::note(&judged);
+            fill(p)
+        });
+        match kept {
+            Ok(p) => {
                 proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &out.file);
                 crate::events::emit(root, crate::events::created(&p, &summary, ont));
                 (out, Some(p))
@@ -1013,7 +1003,7 @@ impl<'a> Server<'a> {
         }
         // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
         for (path, content) in &files {
-            let was = crate::edit::safe_rel_path(path).ok().and_then(|rel| std::fs::read_to_string(ont.root.join(rel)).ok()).unwrap_or_default();
+            let was = crate::edit::safe_rel_path(path).ok().and_then(|rel| crate::store::read(&ont.root, &rel).ok()).unwrap_or_default();
             if let Some(why) = crate::decisions::agent_file_problem(&was, content) {
                 return Self::text(format!("{}: {} (nothing was queued)", path, why), true);
             }
@@ -2248,7 +2238,7 @@ impl<'a> Server<'a> {
                 let content = Self::arg_str(args, &["content", "text"]).unwrap_or_default();
                 let mut reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
                 // decisions are kept through every rewrite: what the new text left out is put back
-                let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| std::fs::read_to_string(ont.root.join(rel)).ok());
+                let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| crate::store::read(&ont.root, &rel).ok());
                 let was = old.clone().unwrap_or_default();
                 let content = match old.map(|o| crate::decisions::keep(&o, &content, &file)) {
                     Some((kept, n)) if n > 0 => {
@@ -2501,7 +2491,7 @@ impl<'a> Server<'a> {
         }
         let before = validate::validate(self.ont);
         let replay = proposals::Replay::Learn { input: learn::replay_input(self.ont, &input, args) };
-        let (mut out, queued) = Self::propose_many_titled(self.ont, self.edit, &before, &plan, &reason, &self.via, Some(&planned.line), Some(replay));
+        let (mut out, queued) = Self::propose_many_titled(self.ont, self.edit, &before, &plan, &reason, &self.via, Some(&planned.line), Some(replay), |p| p.learned = Some(planned.learned.clone()));
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
@@ -2510,9 +2500,6 @@ impl<'a> Server<'a> {
             self.saved.replace(out.state.take());
         }
         let mut queued = queued;
-        if let Some(p) = &queued {
-            let _ = proposals::set_learned(&self.ont.root, &p.id, &planned.learned);
-        }
         self.branch_for(queued.as_mut());
         let mut replaced = None;
         if let Some(old) = earlier {
@@ -2649,43 +2636,43 @@ impl<'a> Server<'a> {
         // what a run teaches always waits for a person (decision 19), whatever the edit mode
         let edit = EditConfig { allow: false, commit: false, ..self.edit };
         let replay = proposals::Replay::Ops { ops: ops.clone() };
-        let (out, queued) = Self::propose_many_titled(self.ont, edit, &before, &plan, &reason, &self.via, Some(&title), Some(replay));
+        // the run's record: the cited steps of the kept claims only, never in a YAML file
+        let steps = crate::run::cited_steps(&input, &kept);
+        let confirmed = input.answers.as_ref().map(|a| a.confirmed.clone()).unwrap_or_default();
+        let record = proposals::RunRecord {
+            name: input.run_name.clone(),
+            at: input.run_at.clone(),
+            by: by.clone(),
+            claims: kept
+                .iter()
+                .map(|k| proposals::RunClaim {
+                    n: k.n,
+                    saves: k.saves.clone(),
+                    op: k.op.clone(),
+                    steps: steps.iter().filter(|s| k.steps.contains(&s.n)).map(|s| proposals::RunStep { n: s.n, action: s.action.clone(), result: s.result.clone() }).collect(),
+                    confirmed: k.needs_yes && confirmed.contains(&k.n),
+                    note: k.note.clone(),
+                })
+                .collect(),
+            left_out: vec![],
+            known: vec![],
+        };
+        let (out, mut queued) = Self::propose_many_titled(self.ont, edit, &before, &plan, &reason, &self.via, Some(&title), Some(replay), |p| p.run = Some(record));
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
-        let mut queued = queued;
-        if let Some(p) = &queued {
-            // the run's record: the cited steps of the kept claims only, never in a YAML file
-            let steps = crate::run::cited_steps(&input, &kept);
-            let confirmed = input.answers.as_ref().map(|a| a.confirmed.clone()).unwrap_or_default();
-            let record = proposals::RunRecord {
-                name: input.run_name.clone(),
-                at: input.run_at.clone(),
-                by: by.clone(),
-                claims: kept
-                    .iter()
-                    .map(|k| proposals::RunClaim {
-                        n: k.n,
-                        saves: k.saves.clone(),
-                        op: k.op.clone(),
-                        steps: steps.iter().filter(|s| k.steps.contains(&s.n)).map(|s| proposals::RunStep { n: s.n, action: s.action.clone(), result: s.result.clone() }).collect(),
-                        confirmed: k.needs_yes && confirmed.contains(&k.n),
-                        note: k.note.clone(),
-                    })
-                    .collect(),
-                left_out: vec![],
-                known: vec![],
-            };
-            let _ = proposals::set_run(&self.ont.root, &p.id, &record);
-        }
         self.branch_for(queued.as_mut());
         let mut replaced = None;
+        let mut both_wait = None;
         if let (Some(old), Some(p)) = (&earlier, &queued) {
             if proposals::dismiss_replaced(&self.ont.root, &old.id, &p.id).is_ok() {
                 replaced = Some(old.id.clone());
                 if let Some(root) = &self.history_root {
                     let _ = proposals::close_branch(&self.ont.root, root, old);
                 }
+            } else if crate::store::is_bound(&self.ont.root) {
+                // a store (#72) that kept the new one and failed on the old: said, since both wait
+                both_wait = Some(format!("The earlier version of this run, {}, could not be set aside, so both wait: set it aside when you accept this one.", old.id));
             }
         }
         let Some(p) = &queued else {
@@ -2704,7 +2691,7 @@ impl<'a> Server<'a> {
         if let Some(r) = replaced {
             j["replaced"] = json!(r);
         }
-        let notes: Vec<String> = kept.iter().filter_map(|k| k.note.as_ref().map(|n| format!("Claim {}: {}", k.n, n))).collect();
+        let notes: Vec<String> = kept.iter().filter_map(|k| k.note.as_ref().map(|n| format!("Claim {}: {}", k.n, n))).chain(both_wait).collect();
         if !notes.is_empty() {
             j["notes"] = json!(notes);
         }

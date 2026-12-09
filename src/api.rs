@@ -84,6 +84,212 @@ impl Space {
         Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
     }
 
+    /// \[experimental\] Read and compile a space kept in a [`Store`] (#72): your app's database, an
+    /// object store, memory. The answers are [`Space::load`]'s for a folder holding the same files,
+    /// byte for byte; every file is read at one [`Store::version`]. A [`FolderStore`] is read as
+    /// [`Space::load`] reads its folder, the same code.
+    ///
+    /// The space then works as one loaded from a folder: [`Space::check`], [`Space::summary`],
+    /// [`Space::plan`] and the rest answer the same; [`Space::propose`] keeps a proposal in the
+    /// store's [`StateStore`]; [`Space::accept`] passes the change through the save gate and hands
+    /// the store one [`Commit`], refused with nothing written if the store moved since the space was
+    /// read for the accept. [`Space::is_stale`] compares the store's version. What only a folder
+    /// has is refused in a sentence: `uses: {space: ..}` (a space in a store uses packs only), Push
+    /// and Pull. A proposal never waits on a branch, and an accept never merges one.
+    /// [`Space::dir`] is a name Lorefile gives the space, never a folder: nothing is read or written
+    /// there.
+    ///
+    /// ```
+    /// use lorefile::{MemoryStore, Space};
+    /// use std::sync::Arc;
+    /// let store = MemoryStore::new()
+    ///     .with_file("ontology.yaml", "name: shop\nformat: 5\n")
+    ///     .with_file("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n");
+    /// let space = Space::open(Arc::new(store))?;
+    /// assert!(space.validate().ok());
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Space::load`]: [`Error::NotFound`] when the store holds no `ontology.yaml` (its `dir` is
+    /// the name Lorefile gave the space), [`Error::NewerFormat`], [`Error::Refused`] for a pack
+    /// this build left out; the store's own error when it could not be read.
+    pub fn open(store: Arc<dyn Store>) -> Result<Space, Error> {
+        let any: &dyn std::any::Any = store.as_ref();
+        if let Some(folder) = any.downcast_ref::<FolderStore>() {
+            return Space::load(&folder.dir);
+        }
+        // a store that can't be read says so in its own words; one with no manifest holds no space
+        let manifest = match store.read("ontology.yaml")? {
+            Some(t) => Some(t),
+            None => store.read("ontology.yml")?,
+        };
+        let bound = crate::store::bind(store, manifest.as_deref());
+        if manifest.is_none() {
+            return Err(Error::NotFound { dir: bound.root.clone() });
+        }
+        let loaded = crate::store::call(|| crate::spaces::Loaded::open(&bound.root, false).map_err(|e| Error::Io { message: format!("{:#}", e) }))?;
+        if let Some(e) = refusal_of(&loaded) {
+            return Err(e);
+        }
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
+    }
+
+    /// \[experimental\] The space's past changes, newest first, at most `limit` (#72): a folder's
+    /// own git history as the page's History lists it (none for a folder with no history of its
+    /// own), or what its store's [`Store::history`] gives. Without [`Space::include_private`], a
+    /// private name in a summary or a file reads `(private)`, as in every other answer.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when git or the store could not be read.
+    pub fn history(&self, limit: usize) -> Result<Vec<HistoryEntry>, Error> {
+        let entries = match &self.loaded.store {
+            Some((b, _)) => b.store.history(None, limit)?,
+            None => crate::store::folder::history(&self.loaded.dir, None, limit)?,
+        };
+        if self.private {
+            return Ok(entries);
+        }
+        let l = &*self.loaded;
+        Ok(entries.into_iter().map(|e| HistoryEntry { summary: l.scrub().generated(&e.summary), files: e.files.iter().map(|f| l.scrub().text(f)).collect(), ..e }).collect())
+    }
+
+    /// \[experimental\] Copy this space into an empty store (#72): your app's own, a
+    /// [`MemoryStore`], or a [`FolderStore`] on an empty folder. Every YAML file this space is read
+    /// from, as it is now, goes through the save gate as one change: compiled together as the
+    /// space they make, refused if that space would have an error, then handed to the store as one
+    /// [`Commit`] by the person who decides (a folder that is its own git repository gets one
+    /// commit). The grades go as they are. Then each proposal still waiting is kept in the new
+    /// store's [`StateStore`] under its id (one that waited on a branch waits without one). The
+    /// history and the activity log stay where they are. Returns the space read from the new store.
+    ///
+    /// A space with private definitions, or with a waiting proposal that would add one, is copied only
+    /// through [`Space::include_private`]: a copy carries every file and every waiting proposal,
+    /// private ones too, so it is asked for by name.
+    ///
+    /// ```
+    /// use lorefile::{Decider, MemoryStore, Space};
+    /// use std::sync::Arc;
+    /// let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce");
+    /// let folder = Space::load(dir)?;
+    /// // its rows stay in the folder: the store reads them there
+    /// let store = Arc::new(MemoryStore::new().with_rows(dir));
+    /// let copy = folder.copy_to(store.clone(), &Decider::person("Sam"))?;
+    /// assert!(store.files().contains_key("ontology.yaml"));
+    /// assert_eq!(copy.validate().diagnostics().len(), folder.validate().diagnostics().len());
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name that is not a person's, a store that holds a file already, a
+    /// space in an older format (W157: migrate it first), a space with private definitions asked
+    /// (or with a waiting proposal that would add one) without [`Space::include_private`], or a store
+    /// that did not take the change. [`Error::Invalid`] when the space has an error (nothing is
+    /// written). [`Error::Io`] when this space or the store can't be read: nothing is written, unless
+    /// the message says the files were copied. Then the store took the files and failed on a
+    /// proposal, and the message names each one that did not come along; a second copy into that
+    /// store is refused, since it holds files.
+    pub fn copy_to(&self, to: Arc<dyn Store>, decider: &Decider) -> Result<Space, Error> {
+        let (by, _) = decider.by()?;
+        // always watched: the store is this space's, or the one it is copied to
+        self.scoped(|| crate::store::call(|| self.copy_now(to, &by)))
+    }
+
+    fn copy_now(&self, to: Arc<dyn Store>, by: &str) -> Result<Space, Error> {
+        let now = self.read_again()?;
+        if let Some(message) = now.ont.older_refusal() {
+            return Err(Error::Refused { message });
+        }
+        if !self.private && !now.private_set().is_empty() {
+            return Err(Error::Refused { message: "This space has private definitions, and a copy carries every file, private ones too: copy it through include_private(). Nothing was written.".into() });
+        }
+        if to.list()?.iter().any(|f| f.ends_with(".yaml") || f.ends_with(".yml")) {
+            return Err(Error::Refused { message: "That store holds files already: a space is copied into an empty store only, so nothing is written over. Nothing was written.".into() });
+        }
+        // every YAML file this space is read from, as it is now, through its own store or folder
+        let names = match &now.store {
+            Some((b, _)) => crate::store::listed(b).map_err(|message| Error::Io { message })?,
+            None => crate::store::folder::list(&now.dir)?,
+        };
+        let mut files: Vec<(String, Option<String>)> = Vec::new();
+        for rel in names {
+            let text = crate::store::read(&now.dir, &rel).map_err(|e| Error::Io { message: format!("reading {}: {}", rel, e) })?;
+            if !text.trim().is_empty() {
+                files.push((rel, Some(text)));
+            }
+        }
+        if files.is_empty() {
+            return Err(Error::Refused { message: "This space has no file to copy. Nothing was written.".into() });
+        }
+        // what still waits, oldest first, without a branch the new store doesn't hold. Read before
+        // anything is written: a read that fails after it would leave them behind without a word
+        let waiting: Vec<crate::proposals::Proposal> = crate::proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
+        if !self.private {
+            for p in &waiting {
+                let parts = match crate::review::prepare(&now.ont, p) {
+                    crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => files,
+                    crate::review::Prepared::Stale { .. } => p.parts().into_iter().map(|(f, t, _)| (f, t)).collect(),
+                };
+                if touches_private(&now, p, &parts) || (p.check.is_none() && crate::private::would_add(&now.dir, now.private_set(), &parts)) {
+                    return Err(Error::Refused { message: format!("The waiting proposal {} would add a private definition, and a copy carries every proposal that waits: copy the space through include_private(), or decide on that one first. Nothing was written.", p.id) });
+                }
+            }
+        }
+        // a folder is not written through a store's commit, which would ask this itself
+        if let Some(message) = crate::store::failure() {
+            return Err(Error::Io { message });
+        }
+        // the target, as the save gate writes it: a folder by its path, any other store by its anchor
+        let any: &dyn std::any::Any = to.as_ref();
+        let folder = any.downcast_ref::<FolderStore>().map(|f| f.dir.clone());
+        if let Some(dir) = &folder {
+            if dir.canonicalize().ok() == now.dir.canonicalize().ok() {
+                return Err(Error::Refused { message: "That is this space's own folder. Nothing was written.".into() });
+            }
+        }
+        let bound = match &folder {
+            Some(_) => None,
+            None => Some(crate::store::bind(to.clone(), files.iter().find(|(f, _)| f == "ontology.yaml" || f == "ontology.yml").and_then(|(_, t)| t.as_deref()))),
+        };
+        let root = match (&folder, &bound) {
+            (Some(dir), _) => dir.clone(),
+            (None, Some(b)) => b.root.clone(),
+            _ => unreachable!("a folder or a store"),
+        };
+        let edit = accept_edit(&root);
+        let summary = format!("Copy the space {} ({} files)", crate::events::folder_name(&now.dir), files.len());
+        let note = crate::edit::Note { via: by, summary: &summary, reason: "", keep_grades: true, ..Default::default() };
+        let n = files.len().to_string();
+        let out = crate::edit::apply_files(&root, edit, &crate::validate::Report::default(), &files, &note, Some(("copy", &format!("{} files", n))));
+        if let Some(why) = &out.refused {
+            return Err(Error::Refused { message: why.clone() });
+        }
+        if !out.written {
+            return Err(Error::Invalid { diagnostics: diagnostics(&json!(out.diagnostics)) });
+        }
+        // the files are in: from here an error says what came along and what did not
+        let (mut left, mut why): (Vec<&str>, Option<String>) = (Vec::new(), None);
+        for p in &waiting {
+            let kept = serde_json::to_string_pretty(p).map_err(|e| e.to_string()).and_then(|t| to.state().put_proposal(&p.id, &t, true).map_err(|e| e.to_string()));
+            if let Err(e) = kept {
+                left.push(&p.id);
+                why.get_or_insert(e);
+            }
+        }
+        // event: space_changed, from the save (edit::apply_files)
+        crate::proposals::log(&root, by, &format!("copied the space here from {} ({} files)", crate::events::folder_name(&now.dir), n), "ontology.yaml");
+        drop(bound);
+        let moved = format!("The space's files ({}) were copied, and {} of its {} waiting proposals", n, waiting.len() - left.len(), waiting.len());
+        if let Some(why) = why {
+            return Err(Error::Io { message: format!("{}. Not copied: {} ({}). The new store holds the files now, so a second copy into it is refused: open it with Space::open and propose these again, or empty it and copy once more.", moved, left.join(", "), why) });
+        }
+        let copy = Space::open(to).map_err(|e| Error::Io { message: format!("{}, all of it, but the new store could not be read back ({}): open it with Space::open.", moved, e) })?;
+        Ok(Space { private: self.private, events: self.events.clone(), events_private: self.events_private, ..copy })
+    }
+
     /// The same space, answering with its private definitions shown and tagged, as MCP answers a
     /// caller who asks with `include_private: true`. Nothing is read again.
     pub fn include_private(&self) -> Space {
@@ -141,7 +347,8 @@ impl Space {
         self.private
     }
 
-    /// The folder it was read from.
+    /// The folder it was read from. For a space kept in a store ([`Space::open`]), a name Lorefile
+    /// gives it, never a folder: nothing is read or written there.
     pub fn dir(&self) -> &std::path::Path {
         &self.loaded.dir
     }
@@ -152,8 +359,21 @@ impl Space {
     /// `.lorefile/` don't count: rows are read at each check, and a proposal changes no
     /// definition. It can say `true` when no answer would change (a file saved again as it was),
     /// and it does not see a file rewritten with the same name, size and modified time.
+    ///
+    /// For a space kept in a store, whether [`Store::version`] says another version now (true too
+    /// when the store can't say).
     pub fn is_stale(&self) -> bool {
-        self.loaded.fp != crate::spaces::fingerprint_all(&self.loaded.watch)
+        self.loaded.fp != self.print_now()
+    }
+
+    /// The fingerprint of the files as they are now: the folders' (`watch`), or the store's version.
+    fn print_now(&self) -> crate::spaces::Fingerprint {
+        match self.loaded.store_version() {
+            None => crate::spaces::fingerprint_all(&self.loaded.watch),
+            Some(Ok(rev)) => crate::spaces::rev_print(&rev),
+            // the store can't say: never the version this space holds
+            Some(Err(_)) => (0, 0, 0),
+        }
     }
 
     /// This space as its files are now. When nothing changed ([`Space::is_stale`] is false) it
@@ -179,9 +399,9 @@ impl Space {
         if !self.is_stale() {
             return Ok(self.clone());
         }
-        let now = crate::spaces::fingerprint_all(&self.loaded.watch);
-        self.scoped(|| {
-            let fresh = Space::load(&self.loaded.dir)?;
+        let now = self.print_now();
+        self.scoped(|| self.watched(|| {
+            let fresh = self.reload()?;
             // a change this space's own accept made was told when it was saved; compared, never
             // taken, so a second handle on the space (a clone, `include_private()`) agrees
             let own = *self.own.lock().unwrap_or_else(|e| e.into_inner());
@@ -189,13 +409,40 @@ impl Space {
                 crate::events::emit(&self.loaded.dir, crate::events::outside()); // event: no activity line (an edit outside Lorefile)
             }
             Ok(Space { loaded: fresh.loaded, ..self.clone() })
-        })
+        }))
+    }
+
+    /// This space read again, as it was first read: its folder as [`Space::load`] reads it, or its
+    /// store through the binding this space holds.
+    fn reload(&self) -> Result<Space, Error> {
+        if self.loaded.store.is_none() {
+            return Space::load(&self.loaded.dir);
+        }
+        let dir = &self.loaded.dir;
+        if !crate::store::is_file(dir, "ontology.yaml") && !crate::store::is_file(dir, "ontology.yml") {
+            return Err(Error::NotFound { dir: dir.clone() });
+        }
+        let loaded = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        if let Some(e) = refusal_of(&loaded) {
+            return Err(e);
+        }
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
     }
 
     /// Run `f` with this space's callback collecting what it emits, told once `f` is done.
     fn scoped<T>(&self, f: impl FnOnce() -> T) -> T {
         let hook = self.events.as_ref().map(|sink| crate::events::Hook { sink: sink.clone(), private: self.events_private });
         crate::events::scoped(hook.as_ref(), None, f)
+    }
+
+    /// Run one call that reads this space again: for a space kept in a store (#72), a store call that
+    /// fails inside it fails the call in the store's words, with nothing written after it
+    /// (`store::call`). A folder's call runs as it is.
+    fn watched<T>(&self, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        match &self.loaded.store {
+            Some(_) => crate::store::call(f),
+            None => f(),
+        }
     }
 
     /// Every E and W code, as `lorefile validate` gives them. Without
@@ -297,6 +544,10 @@ impl Space {
     /// [`Error::Refused`] for an op that doesn't plan, a space in an older format (W157), or
     /// (without [`Space::include_private`]) an op that touches a private definition.
     pub fn plan(&self, change: &Change) -> Result<Plan, Error> {
+        self.watched(|| self.plan_now(change))
+    }
+
+    fn plan_now(&self, change: &Change) -> Result<Plan, Error> {
         let l = &*self.loaded;
         let ont = &l.ont;
         // what MCP's last guard does to every answer (`Server::scrubbed`): a private name in Lorefile's
@@ -469,6 +720,10 @@ impl Space {
     /// [`Error::NewerFormat`] when the space now needs a newer Lorefile, [`Error::Io`] when it
     /// can't be read.
     pub fn proposals(&self) -> Result<Vec<Waiting>, Error> {
+        self.watched(|| self.proposals_now())
+    }
+
+    fn proposals_now(&self) -> Result<Vec<Waiting>, Error> {
         let dir = &self.loaded.dir;
         let now = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         if let Some(message) = now.ont.newer_refusal() {
@@ -549,9 +804,9 @@ impl Space {
     /// space would have an error with it. [`Error::NewerFormat`] when the space now needs a newer
     /// Lorefile.
     pub fn accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error> {
-        let done = self.scoped(|| self.accept_now(waiting, decider));
+        let done = self.scoped(|| self.watched(|| self.accept_now(waiting, decider)));
         if done.as_ref().is_ok_and(|a| a.written) {
-            let now = crate::spaces::fingerprint_all(&self.loaded.watch);
+            let now = self.print_now();
             *self.own.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
         }
         done
@@ -576,6 +831,9 @@ impl Space {
             return Err(Error::Refused { message: format!("{} waits on its own branch ({}) in a history this space's folder doesn't hold, so the library can't merge it. Accept it on the page (lorefile serve, Agents › To review).", p.id, b) });
         }
         let ask = crate::decide::AcceptAsk { seen: &waiting.seen, verified_by: decider.verified_by.as_deref(), ..Default::default() };
+        // a space kept in a store (#72): the save commits only against the version read for this
+        // decision, under its lock
+        let _expect = crate::store::expecting(dir, now.store.as_ref().map(|(_, rev)| rev));
         let d = crate::decide::accept(&now, edit, dir, &p, &ask, &by, &name);
         let j = &d.body;
         if d.written {
@@ -588,6 +846,10 @@ impl Space {
             let mut notes = d.notes;
             if let Some(e) = &commit_error {
                 notes.push(format!("saved, but git did not commit it: {}", e));
+            }
+            // a store (#72) that took the change and then failed to keep the decision's record
+            if now.store.is_some() && crate::proposals::get(dir, &p.id).is_none_or(|q| q.status == "pending") {
+                notes.push(format!("the change is written, but the store did not keep the record of this decision: {} may still show as waiting", p.id));
             }
             return Ok(Accepted { id: p.id.clone(), summary: text_of(j, "summary"), files, commit: opt_text(j, "commit"), commit_error, by, notes, written: true, approvers: approvers_of(j) });
         }
@@ -612,7 +874,7 @@ impl Space {
     /// gone or already decided, or a space in an older format (W157); [`Error::NewerFormat`] as
     /// [`Space::accept`].
     pub fn dismiss(&self, waiting: &Waiting, decider: &Decider) -> Result<(), Error> {
-        self.scoped(|| {
+        self.scoped(|| self.watched(|| {
             let (by, name) = decider.by()?;
             let (_lock, now, p) = self.decision(&waiting.id)?;
             let d = crate::decide::set_aside(&now, &p, &by, &name, decider.reason.as_deref().unwrap_or(""), decider.verified_by.as_deref());
@@ -620,7 +882,7 @@ impl Space {
                 return Ok(());
             }
             Err(Error::Refused { message: opt_text(&d.body, "error").map(|e| format!("{}.", e)).unwrap_or_else(|| format!("{} was not set aside.", p.id)) })
-        })
+        }))
     }
 
     /// \[experimental\] Write this space as Markdown notes, one per entity, action, word and website,
@@ -671,7 +933,10 @@ impl Space {
     /// written is no error: it is in [`Exported::skipped`].
     pub fn export_markdown(&self, dir: impl AsRef<std::path::Path>, options: &MarkdownOptions) -> Result<Exported, Error> {
         let MarkdownOptions {} = options;
-        let out = dir.as_ref();
+        self.watched(|| self.export_now(dir.as_ref()))
+    }
+
+    fn export_now(&self, out: &std::path::Path) -> Result<Exported, Error> {
         if out.is_file() {
             return Err(Error::Refused { message: format!("{} is a file; the notes go in a folder", out.display()) });
         }
@@ -718,7 +983,7 @@ impl Space {
     /// Lorefile.
     pub fn markdown_notes(&self, options: &MarkdownOptions) -> Result<Vec<MarkdownNote>, Error> {
         let MarkdownOptions {} = options;
-        let now = self.read_again()?;
+        let now = self.watched(|| self.read_again())?;
         let ont = &now.ont;
         let shown = crate::private::for_export(ont, self.private);
         let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
@@ -784,7 +1049,7 @@ impl Space {
     /// can't be read, [`Error::NewerFormat`] when it now needs a newer Lorefile.
     pub fn import_markdown(&self, dir: impl AsRef<std::path::Path>, who: &Import) -> Result<Queued, Error> {
         let folder = dir.as_ref();
-        self.scoped(|| self.import_now(folder, who))
+        self.scoped(|| self.watched(|| self.import_now(folder, who)))
     }
 
     fn import_now(&self, folder: &std::path::Path, who: &Import) -> Result<Queued, Error> {
@@ -995,7 +1260,7 @@ impl Space {
             Some(v) => server.with_connection(Some(v.name.clone())).with_verified(Some(v.fact())),
             None => server,
         };
-        let out = self.scoped(|| server.call_tool(tool, &args));
+        let out = self.scoped(|| self.watched(|| Ok(server.call_tool(tool, &args))))?;
         let text = out["content"][0]["text"].as_str().unwrap_or("").to_string();
         if out["isError"].as_bool() == Some(true) {
             return Err(Error::Refused { message: text });
@@ -1007,6 +1272,10 @@ impl Space {
 /// The edit settings an accept saves with: edits on, committed when the space's folder is its own
 /// git repository (its top is this folder), never into a repository around it. Built here only.
 fn accept_edit(dir: &std::path::Path) -> crate::edit::EditConfig {
+    // a space kept in a store (#72): written through its commit, never into a git history
+    if crate::store::is_bound(dir) {
+        return crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Never, git_silent: false, own: false };
+    }
     crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, dir)
 }
 
@@ -1039,7 +1308,7 @@ fn touches_private(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal, 
 /// Whether one file of a change holds or names a private definition, today or after it.
 fn file_touches_private(now: &crate::spaces::Loaded, path: &str, after: &str) -> bool {
     let names = |t: &str| now.scrub().generated(t) != t;
-    let before = std::fs::read_to_string(now.dir.join(path)).unwrap_or_default();
+    let before = crate::store::read(&now.dir, path).unwrap_or_default();
     crate::private::under_private(path) || !crate::private::in_file(now.private_set(), path).is_empty() || names(path) || names(&before) || names(after)
 }
 
@@ -1067,7 +1336,7 @@ fn planned_file(l: &crate::spaces::Loaded, private: bool, path: &str, after: &st
     // a path outside the folder (`..`, absolute, hidden, a link that leads out) is never read, and
     // shows no text: the accept refuses it too
     let safe = crate::edit::safe_rel_path(path).is_ok_and(|rel| crate::edit::resolve_in_root(&l.ont.root, &rel).is_ok());
-    let before = if safe { std::fs::read_to_string(l.ont.root.join(path)).unwrap_or_default() } else { String::new() };
+    let before = if safe { crate::store::read(&l.ont.root, path).unwrap_or_default() } else { String::new() };
     let names_private = |t: &str| l.scrub().generated(t) != t;
     let held = !safe || (!private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after)));
     let secrets = crate::sources::secret_values(&before).zip(crate::sources::secret_values(after)).map(|(mut b, a)| {
@@ -2043,7 +2312,9 @@ pub struct Queued {
     pub files: Vec<String>,
     /// What happened, in MCP's words.
     pub note: String,
-    /// Where it is: `.lorefile/proposals/<id>.json` in the space.
+    /// Where it is: `.lorefile/proposals/<id>.json` in the space. For a space kept in a store
+    /// ([`Space::open`]), the proposal is in the store's [`StateStore`] under [`Queued::id`], and this
+    /// path, under the name Lorefile gave the space, is no file.
     pub path: std::path::PathBuf,
     /// For an import from notes (the experimental [`Space::import_markdown`]): each edit it
     /// carries, one line per edit, worded as the program words them (`"described Project"`,
@@ -2127,7 +2398,7 @@ pub struct Learned {
     /// \[experimental\] The proposal's id: the new one, or the same run already waiting.
     pub queued: Option<String>,
     /// \[experimental\] Where it is: `.lorefile/proposals/<id>.json`, when [`Learned::queued`] is
-    /// set.
+    /// set (for a space kept in a store, no file: the proposal is in its [`StateStore`]).
     pub path: Option<std::path::PathBuf>,
     /// \[experimental\] The earlier waiting proposal of the same run this one replaced.
     pub replaced: Option<String>,
@@ -2566,13 +2837,21 @@ pub enum Error {
         /// What the change adds or leaves.
         diagnostics: Vec<Diagnostic>,
     },
+    /// \[experimental\] A [`Store`] moved since the change was compiled on it, so nothing was
+    /// written ([`Store::commit`], compare and swap), or a proposal's id is taken
+    /// ([`StateStore::put_proposal`]). A store returns it; Lorefile turns it into a refusal in the
+    /// page's words.
+    Conflict {
+        /// What moved, in the store's words.
+        message: String,
+    },
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::NotFound { dir } => write!(f, "no space at {}: it holds no ontology.yaml", dir.display()),
-            Error::Io { message } | Error::NewerFormat { message } | Error::Refused { message } => f.write_str(message),
+            Error::Io { message } | Error::NewerFormat { message } | Error::Refused { message } | Error::Conflict { message } => f.write_str(message),
             Error::Invalid { diagnostics } => {
                 let errors: Vec<String> = diagnostics.iter().filter(|d| d.level == Level::Error).map(|d| format!("{}: {}", d.code, d.message)).collect();
                 write!(f, "the change leaves {} error(s), so nothing was queued: {}", errors.len(), errors.join("; "))
@@ -2626,6 +2905,7 @@ impl Space {
     /// pushed from here.
     pub fn push(&self, options: &PushOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
+        self.not_in_a_store("pushed")?;
         crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
         // in this space's event scope, as Pull is: anything a Push emitted would reach `on_event`
         self.scoped(|| {
@@ -2642,6 +2922,7 @@ impl Space {
     /// among an app's files is refused, so the app's own files are never pulled over.
     pub fn pull(&self, options: &PullOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
+        self.not_in_a_store("pulled")?;
         // in this space's event scope, so its `on_event` hears the Pull as the page's hooks do
         self.scoped(|| {
             let said = crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|message| Error::Refused { message })?;
@@ -2662,6 +2943,7 @@ impl Space {
     /// name or password: `https://sam:PAT@host/x.git` reads `https://host/x.git`.
     pub fn share_address(&self) -> Option<String> {
         let dir = &self.loaded.dir;
+        self.not_in_a_store("shared").ok()?;
         crate::edit::own_repo(dir, dir).ok()?;
         crate::edit::share_address(dir)
     }
@@ -2671,7 +2953,19 @@ impl Space {
     /// Refused for a space kept among an app's files: the app's own repository keeps its address.
     pub fn set_share_address(&self, address: &str) -> Result<String, Error> {
         let dir = &self.loaded.dir;
+        self.not_in_a_store("shared")?;
         crate::edit::git_set_remote(dir, dir, address).map_err(|message| Error::Refused { message })
+    }
+}
+
+#[cfg(feature = "git-builtin")]
+impl Space {
+    /// Share is a folder's git history: a space kept in a store (#72) has none, and says so.
+    fn not_in_a_store(&self, done: &str) -> Result<(), Error> {
+        match &self.loaded.store {
+            Some(_) => Err(Error::Refused { message: format!("This space is kept in a store, which has no git history to be {}: Push, Pull and the Share address are a folder's. Nothing was sent.", done) }),
+            None => Ok(()),
+        }
     }
 }
 
@@ -3695,4 +3989,426 @@ fn pack_left_out(loaded: &crate::spaces::Loaded) -> Option<Error> {
     let p = loaded.ont.load_problems.iter().find(|p| p.contains(crate::compose::PACK_LEFT_OUT))?;
     let message = p.find("`uses: ").map(|i| p[i..].to_string()).unwrap_or_else(|| p.clone());
     Some(Error::Refused { message })
+}
+
+// ---------------------------------------------------------------------------------------------
+// A space kept in a store other than a folder (#72, experimental)
+// ---------------------------------------------------------------------------------------------
+
+/// \[experimental\] Where a space's files are kept when they are not a folder on this computer
+/// (#72): your app's database, an object store, memory. [`Space::open`] reads a space through it
+/// and answers as [`Space::load`] answers for a folder holding the same files.
+///
+/// A store holds the space's YAML files as a folder would: the format stays YAML, file by file,
+/// under their paths inside the space (`types/order.yaml`). It also says a change token for the
+/// whole space ([`Store::version`]) and keeps what Lorefile keeps beside the files: proposals, the
+/// activity log and its locks ([`Store::state`]).
+///
+/// Lorefile reads through it, and writes a space file only through [`Store::commit`], with a
+/// [`Commit`] the save gate made: the change compiled again on today's files, refused if the space
+/// would have an error, handed over as one change, and recorded. Nothing else writes a file of the
+/// store. An agent's proposal goes to [`StateStore::put_proposal`], never into a file.
+///
+/// What a folder does that a store doesn't: branches and drafts (a proposal waits without a branch,
+/// and an accept writes without a merge); `uses: {space: ..}`, which reads a folder beside the space
+/// (a space in a store uses packs only), and a rule's reference to another space (`defined("acme:..")`
+/// finds only the space itself); Push, Pull and the Share address. Rows in files (csv,
+/// parquet, duckdb) are read from [`Store::rows`] when the store names a folder for them.
+///
+/// Each method is called on the thread of the [`Space`] call that needs it. A method that fails
+/// fails that call, in its own words, and nothing is written after it: a read that failed is never
+/// taken for a file that isn't there, so return `Ok(None)` only when there is none. Two failures
+/// don't fail the call: an activity line that could not be added is let go, and once a commit is
+/// in, a failure to keep the accepted proposal's record is said in [`Accepted::notes`].
+///
+/// The words of an error your store returns are passed on as written, in the [`Error`] the call
+/// gives your app: leave a connection string or a password out of them.
+///
+/// ```
+/// use lorefile::{Inputs, MemoryStore, Space, Verdict};
+/// use std::sync::Arc;
+/// // the files of examples/ecommerce, held in memory: your app's store reads them from its own place
+/// let store = MemoryStore::from_folder(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
+/// let space = Space::open(Arc::new(store))?;
+/// let order = serde_json::json!({ "order_id": "O-9", "status": "delivered", "total_usd": 50.0, "is_first_order": true });
+/// assert_eq!(space.check("cancel_order", &Inputs::new().set("order", order))?.verdict, Verdict::Fail);
+/// # Ok::<(), lorefile::Error>(())
+/// ```
+pub trait Store: std::any::Any + Send + Sync {
+    /// The text of one file of the space, by its path inside the space (`types/order.yaml`, `/`
+    /// between folders); `Ok(None)` when there is none. Lorefile asks only for paths it was given
+    /// by [`Store::list`] or that a save writes: never one with `..`, a hidden part, or a start at
+    /// the top of a disk.
+    fn read(&self, path: &str) -> Result<Option<String>, Error>;
+    /// Every file of the space, `ontology.yaml` too, by its path inside it (`types/order.yaml`).
+    /// Lorefile reads the YAML ones (`.yaml`, `.yml`) as it walks a folder: none under a folder named
+    /// `data` or `target` or a hidden one. A YAML file listed any other way (`/types/order.yaml`, with
+    /// a backslash or `..`), or a manifest [`Store::read`] gives and the list leaves out, fails the
+    /// load with a sentence that names it: a space is never read without one of its files.
+    fn list(&self) -> Result<Vec<String>, Error>;
+    /// A change token for the whole space, in your store's own words (a row version, a counter, a
+    /// hash): it differs as soon as any file does. Lorefile compares it and never reads it.
+    fn version(&self) -> Result<Rev, Error>;
+    /// Write one change made by the save gate, whole or not at all, and say the space's new
+    /// version. Only when the space is still at [`Commit::expect`]: if it moved since, write
+    /// nothing and return [`Error::Conflict`] (compare and swap). How the store keeps two writers
+    /// apart is its own; Lorefile turns the conflict into the page's "the space changed while you
+    /// were looking" refusal, with nothing written.
+    fn commit(&self, change: &Commit) -> Result<Rev, Error>;
+    /// The space's past changes, newest first, at most `limit`; with `path`, only those that
+    /// changed that file. None by default: a store need keep no history.
+    fn history(&self, path: Option<&str>, limit: usize) -> Result<Vec<HistoryEntry>, Error> {
+        let _ = (path, limit);
+        Ok(Vec::new())
+    }
+    /// What Lorefile keeps beside the files: proposals, the activity log, locks.
+    fn state(&self) -> &dyn StateStore;
+    /// A folder on this computer that holds the space's row files (its `data/` folder, and the
+    /// paths its sources name), when your app keeps them in one. None by default: a check reads
+    /// the rows its inputs and the YAML carry, and a source's files read as missing, as on a
+    /// computer that doesn't have them.
+    ///
+    /// Give each space a folder of its own. A space's sources may name any file inside this folder,
+    /// so one folder for several customers lets one customer's source read another's rows.
+    fn rows(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// \[experimental\] What Lorefile keeps beside a store's files ([`Store::state`]), as it keeps a
+/// folder's `.lorefile/`: proposals, each a JSON text under its id; the activity log, one JSON line
+/// per entry; and named locks. Lorefile writes a proposal here when an agent proposes, and a line
+/// when something happens; never a space file.
+pub trait StateStore: Send + Sync {
+    /// Every proposal's JSON text, in any order.
+    fn proposals(&self) -> Result<Vec<String>, Error>;
+    /// One proposal's JSON text; `Ok(None)` when there is none of that id.
+    fn proposal(&self, id: &str) -> Result<Option<String>, Error>;
+    /// Keep a proposal's JSON text under its id, replacing what was there. With `new`, only when
+    /// there is none of that id yet: else [`Error::Conflict`], and Lorefile tries the next id (two
+    /// agents proposing in the same second each keep their own).
+    fn put_proposal(&self, id: &str, json: &str, new: bool) -> Result<(), Error>;
+    /// Add one line to the activity log.
+    fn append_activity(&self, line: &str) -> Result<(), Error>;
+    /// The last `limit` lines of the activity log, oldest first.
+    fn activity(&self, limit: usize) -> Result<Vec<String>, Error>;
+    /// Take the lock of this name (`decide`, around a person's decision on a proposal; `trust`,
+    /// around a save), waiting while another holder has it, and release it when the guard drops.
+    /// An error when it can't be had in fair time (Lorefile's own wait is 15 seconds): the call is
+    /// refused with it.
+    fn lock(&self, name: &str) -> Result<LockGuard, Error>;
+}
+
+/// \[experimental\] A store's change token for the whole space ([`Store::version`]): compared,
+/// never read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Rev(String);
+
+impl Rev {
+    /// \[experimental\] A token in your store's own words: a row version, a counter, a hash.
+    pub fn new(token: impl Into<String>) -> Rev {
+        Rev(token.into())
+    }
+
+    /// \[experimental\] The token, as given.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// \[experimental\] One change for [`Store::commit`], made by the save gate: the files it writes
+/// (`None` removes one), who made it and why, and the version of the space it was compiled on.
+/// Only Lorefile makes one, once the change compiled on today's files with no error: a `Commit` in
+/// hand is a change that passed the gate.
+#[derive(Debug, Clone)]
+pub struct Commit {
+    files: Vec<(String, Option<String>)>,
+    author: String,
+    accepted_by: Option<String>,
+    summary: String,
+    message: String,
+    at: String,
+    expect: Rev,
+}
+
+impl Commit {
+    /// One made by the save gate (`edit::apply_files`), and only there.
+    pub(crate) fn made(files: Vec<(String, Option<String>)>, author: &str, accepted_by: Option<&str>, summary: String, message: String, expect: Rev) -> Commit {
+        Commit { files, author: author.to_string(), accepted_by: accepted_by.map(str::to_string), summary, message, at: crate::proposals::now(), expect }
+    }
+
+    /// \[experimental\] The files, by their paths inside the space, each with its new text, or
+    /// `None` to remove it. Write them all or none.
+    pub fn files(&self) -> &[(String, Option<String>)] {
+        &self.files
+    }
+
+    /// \[experimental\] Who made the change, as a folder's commit names its author: the agent that
+    /// proposed it (`agent via library (shop-assistant)`), or the person who saved it.
+    pub fn author(&self) -> &str {
+        &self.author
+    }
+
+    /// \[experimental\] The person who accepted an agent's proposal (`Sam via library`), as a
+    /// folder's commit names its committer; `None` for a change nobody had to accept.
+    pub fn accepted_by(&self) -> Option<&str> {
+        self.accepted_by.as_deref()
+    }
+
+    /// \[experimental\] The change in one sentence: a folder's commit subject.
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// \[experimental\] The whole message a folder's commit would carry: the summary, then the
+    /// reason after a blank line.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// \[experimental\] When it was made, in RFC 3339 (UTC).
+    pub fn at(&self) -> &str {
+        &self.at
+    }
+
+    /// \[experimental\] The version of the space the change was compiled on: write only if the
+    /// store is still at it.
+    pub fn expect(&self) -> &Rev {
+        &self.expect
+    }
+}
+
+/// \[experimental\] One past change of a space ([`Space::history`], [`Store::history`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct HistoryEntry {
+    /// \[experimental\] The change's id in the store (a folder's: the commit's short id).
+    pub id: String,
+    /// \[experimental\] When, in RFC 3339.
+    pub at: String,
+    /// \[experimental\] Who made it.
+    pub author: String,
+    /// \[experimental\] The change in one sentence.
+    pub summary: String,
+    /// \[experimental\] The files it changed, by their paths inside the space.
+    pub files: Vec<String>,
+}
+
+impl HistoryEntry {
+    /// \[experimental\] One entry, for a [`Store::history`] of your own.
+    pub fn new(id: &str, at: &str, author: &str, summary: &str, files: Vec<String>) -> HistoryEntry {
+        HistoryEntry { id: id.to_string(), at: at.to_string(), author: author.to_string(), summary: summary.to_string(), files }
+    }
+}
+
+/// \[experimental\] A lock a [`StateStore`] gave ([`StateStore::lock`]): released when it drops.
+pub struct LockGuard {
+    release: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl LockGuard {
+    /// \[experimental\] A guard that runs `release` once, when it drops.
+    pub fn new(release: impl FnOnce() + Send + 'static) -> LockGuard {
+        LockGuard { release: Some(Box::new(release)) }
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        if let Some(r) = self.release.take() {
+            r();
+        }
+    }
+}
+
+impl std::fmt::Debug for LockGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LockGuard").finish_non_exhaustive()
+    }
+}
+
+/// \[experimental\] A space folder as a [`Store`] (#72): its YAML files, its git history when the
+/// folder is its own repository, and its `.lorefile/` (proposals, the activity log, lock files).
+///
+/// [`Space::open`] on a `FolderStore` is [`Space::load`] on its folder, the same code: nothing
+/// changes for a folder. Its methods are there for an app that moves a space between stores
+/// ([`Space::copy_to`]) or wraps a folder in a store of its own.
+#[derive(Debug, Clone)]
+pub struct FolderStore {
+    dir: std::path::PathBuf,
+}
+
+impl FolderStore {
+    /// \[experimental\] The store of the space folder `dir` (the one that holds, or will hold,
+    /// `ontology.yaml`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when `dir` is not a folder.
+    pub fn new(dir: impl AsRef<std::path::Path>) -> Result<FolderStore, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::Io { message: format!("{} is not a folder", dir.display()) });
+        }
+        Ok(FolderStore { dir: dir.to_path_buf() })
+    }
+
+    /// \[experimental\] The folder.
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+}
+
+impl Store for FolderStore {
+    fn read(&self, path: &str) -> Result<Option<String>, Error> {
+        crate::store::folder::read(&self.dir, path)
+    }
+    fn list(&self) -> Result<Vec<String>, Error> {
+        crate::store::folder::list(&self.dir)
+    }
+    fn version(&self) -> Result<Rev, Error> {
+        crate::store::folder::version(&self.dir)
+    }
+    fn commit(&self, change: &Commit) -> Result<Rev, Error> {
+        crate::store::folder::commit(&self.dir, change)
+    }
+    fn history(&self, path: Option<&str>, limit: usize) -> Result<Vec<HistoryEntry>, Error> {
+        crate::store::folder::history(&self.dir, path, limit)
+    }
+    fn state(&self) -> &dyn StateStore {
+        self
+    }
+    fn rows(&self) -> Option<std::path::PathBuf> {
+        Some(self.dir.clone())
+    }
+}
+
+impl StateStore for FolderStore {
+    fn proposals(&self) -> Result<Vec<String>, Error> {
+        crate::store::folder::proposals(&self.dir)
+    }
+    fn proposal(&self, id: &str) -> Result<Option<String>, Error> {
+        crate::store::folder::proposal(&self.dir, id)
+    }
+    fn put_proposal(&self, id: &str, json: &str, new: bool) -> Result<(), Error> {
+        crate::store::folder::put_proposal(&self.dir, id, json, new)
+    }
+    fn append_activity(&self, line: &str) -> Result<(), Error> {
+        crate::store::folder::append_activity(&self.dir, line)
+    }
+    fn activity(&self, limit: usize) -> Result<Vec<String>, Error> {
+        crate::store::folder::activity(&self.dir, limit)
+    }
+    fn lock(&self, name: &str) -> Result<LockGuard, Error> {
+        crate::store::folder::lock(&self.dir, name)
+    }
+}
+
+/// \[experimental\] A space kept in memory (#72): for tests, and as the smallest [`Store`] to read
+/// before writing your own. Its files are the ones given to it ([`MemoryStore::with_file`],
+/// [`MemoryStore::from_folder`]); after that, only Lorefile's save gate changes them, one commit at
+/// a time, each kept in its history. Its proposals, activity and locks are in memory too.
+#[derive(Debug, Default)]
+pub struct MemoryStore {
+    inner: std::sync::Mutex<crate::store::memory::Mem>,
+    locks: crate::store::memory::Locks,
+    rows: Option<std::path::PathBuf>,
+}
+
+impl MemoryStore {
+    /// \[experimental\] An empty store: no files, no proposals.
+    pub fn new() -> MemoryStore {
+        MemoryStore::default()
+    }
+
+    /// \[experimental\] The same store with this file in it (`path` inside the space, `/` between
+    /// folders).
+    pub fn with_file(self, path: &str, text: &str) -> MemoryStore {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).files.insert(path.to_string(), text.to_string());
+        self
+    }
+
+    /// \[experimental\] The same store, reading rows from the files in `dir` ([`Store::rows`]).
+    pub fn with_rows(mut self, dir: impl AsRef<std::path::Path>) -> MemoryStore {
+        self.rows = Some(dir.as_ref().to_path_buf());
+        self
+    }
+
+    /// \[experimental\] A store holding the YAML files of the space folder `dir`, read once: the
+    /// files Lorefile reads there, none of its `.lorefile/`. Rows stay in the folder and are read
+    /// from it ([`MemoryStore::with_rows`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] when the folder holds no `ontology.yaml`, [`Error::Io`] when a file
+    /// can't be read.
+    pub fn from_folder(dir: impl AsRef<std::path::Path>) -> Result<MemoryStore, Error> {
+        let dir = dir.as_ref();
+        if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        let mut store = MemoryStore::new().with_rows(dir);
+        for rel in crate::store::folder::list(dir)? {
+            let text = crate::store::folder::read(dir, &rel)?.unwrap_or_default();
+            store = store.with_file(&rel, &text);
+        }
+        Ok(store)
+    }
+
+    /// \[experimental\] Every file it holds now, by path.
+    pub fn files(&self) -> std::collections::BTreeMap<String, String> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).files.clone()
+    }
+}
+
+impl Store for MemoryStore {
+    fn read(&self, path: &str) -> Result<Option<String>, Error> {
+        Ok(self.inner.lock().unwrap_or_else(|e| e.into_inner()).files.get(path).cloned())
+    }
+    fn list(&self) -> Result<Vec<String>, Error> {
+        Ok(self.inner.lock().unwrap_or_else(|e| e.into_inner()).files.keys().cloned().collect())
+    }
+    fn version(&self) -> Result<Rev, Error> {
+        Ok(Rev(self.inner.lock().unwrap_or_else(|e| e.into_inner()).version.to_string()))
+    }
+    fn commit(&self, change: &Commit) -> Result<Rev, Error> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).commit(change)
+    }
+    fn history(&self, path: Option<&str>, limit: usize) -> Result<Vec<HistoryEntry>, Error> {
+        Ok(self.inner.lock().unwrap_or_else(|e| e.into_inner()).history(path, limit))
+    }
+    fn state(&self) -> &dyn StateStore {
+        self
+    }
+    fn rows(&self) -> Option<std::path::PathBuf> {
+        self.rows.clone()
+    }
+}
+
+impl StateStore for MemoryStore {
+    fn proposals(&self) -> Result<Vec<String>, Error> {
+        Ok(self.inner.lock().unwrap_or_else(|e| e.into_inner()).proposals.values().cloned().collect())
+    }
+    fn proposal(&self, id: &str) -> Result<Option<String>, Error> {
+        Ok(self.inner.lock().unwrap_or_else(|e| e.into_inner()).proposals.get(id).cloned())
+    }
+    fn put_proposal(&self, id: &str, json: &str, new: bool) -> Result<(), Error> {
+        let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if new && m.proposals.contains_key(id) {
+            return Err(Error::Conflict { message: format!("there is a proposal {} already", id) });
+        }
+        m.proposals.insert(id.to_string(), json.to_string());
+        Ok(())
+    }
+    fn append_activity(&self, line: &str) -> Result<(), Error> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).activity.push(line.to_string());
+        Ok(())
+    }
+    fn activity(&self, limit: usize) -> Result<Vec<String>, Error> {
+        let m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(m.activity[m.activity.len().saturating_sub(limit)..].to_vec())
+    }
+    fn lock(&self, name: &str) -> Result<LockGuard, Error> {
+        self.locks.take(name)
+    }
 }

@@ -266,7 +266,10 @@ impl PrivateSet {
         let mut s = PrivateSet::default();
 
         // 1. what is marked: the key, the folder, a private base
-        let manifest_file = loader::manifest_rel(&ont.root, &Overrides::new()).to_string();
+        let manifest_file = match &ont.own_manifest {
+            Some((name, _)) => name.clone(),
+            None => loader::manifest_rel(&ont.root, &Overrides::new()).to_string(),
+        };
         let own_areas = if bases.is_empty() { None } else { own_area_names(ont) };
         for d in &ont.manifest.domains {
             let from: Vec<&Base> = if own_areas.as_ref().is_some_and(|o| o.contains(&d.name)) { Vec::new() } else { bases.iter().filter(|b| b.areas.contains(&d.name)).collect() };
@@ -774,9 +777,13 @@ fn base_manifest(origin: &Origin) -> Option<Yaml> {
 }
 
 /// The areas this space's own `ontology.yaml` names (on disk): a base's area of the same name is
-/// this space's.
+/// this space's. For a space kept in a store (#72), as it was loaded: the set made from this is kept
+/// for as long as the space is, so it is never made from a read that failed.
 fn own_area_names(ont: &Ontology) -> Option<HashSet<String>> {
-    let text = std::fs::read_to_string(ont.root.join(loader::manifest_rel(&ont.root, &Overrides::new()))).ok()?;
+    let text = match &ont.own_manifest {
+        Some((_, text)) => text.clone(),
+        None => std::fs::read_to_string(ont.root.join(loader::manifest_rel(&ont.root, &Overrides::new()))).ok()?,
+    };
     let v: Yaml = serde_yaml::from_str(&text).ok()?;
     Some(v.get("areas").or_else(|| v.get("domains")).and_then(|l| l.as_sequence()).into_iter().flatten().filter_map(|d| d.get("name").and_then(|n| n.as_str())).map(str::to_string).collect())
 }
@@ -1936,6 +1943,25 @@ impl OpWalk<'_> {
             J::Object(o) => o.iter().find_map(|(k, x)| reads_private(self.ont, self.set, &self.scrub, heads, k).or_else(|| self.reads(x, heads, depth + 1))),
             _ => None,
         }
+    }
+}
+
+/// Whether these files, laid over the space at `root`, would make something private that
+/// is not now: a file under `private/`, or a definition marked so. Files that don't load can't be
+/// asked, so one that says `private` anywhere counts.
+pub fn would_add(root: &std::path::Path, set: &PrivateSet, files: &[(String, String)]) -> bool {
+    if files.iter().any(|(f, _)| under_private(f)) {
+        return true;
+    }
+    let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+    match crate::review::overlay(root, &ov) {
+        Some((after, _)) => {
+            let had: HashSet<&Item> = set.iter().map(|(i, _)| i).collect();
+            let then = PrivateSet::of(&after);
+            let more = then.iter().any(|(i, _)| !had.contains(i));
+            more
+        }
+        None => files.iter().any(|(_, t)| t.contains("private")),
     }
 }
 

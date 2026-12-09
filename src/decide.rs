@@ -262,9 +262,9 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
         message_body = format!("{}{}{}.", message_body, if message_body.is_empty() { "" } else { "\n\n" }, w);
     }
     let via = if p.via.trim().is_empty() { "agent" } else { p.via.as_str() };
-    let trust_before = std::fs::read_to_string(now.dir.join(crate::trust::FILE)).ok();
+    let trust_before = crate::store::read(&now.dir, crate::trust::FILE).ok();
     let errors_before: Vec<proposals::KnownError> = now.report.diags.iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| proposals::KnownError { code: d.code.to_string(), file: d.file.clone(), message: d.message.clone() }).collect();
-    let befores: Vec<Option<String>> = files.iter().map(|(f, _)| std::fs::read_to_string(now.dir.join(f)).ok()).collect();
+    let befores: Vec<Option<String>> = files.iter().map(|(f, _)| crate::store::read(&now.dir, f).ok()).collect();
     // a proposal on its own branch: Accept merges it into main, as a merge commit by the person. A run's
     // claims are planned again (and may be left out), so they are committed on main and the branch goes:
     // a left-out claim never reaches main's history (0.3.6 review, S8)
@@ -307,7 +307,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             Some(proposals::Snapshot {
                 files: files.iter().zip(befores).map(|((f, t), b)| proposals::SnapFile { file: f.clone(), before: b, after: Some(t.clone()) }).collect(),
                 trust_before,
-                trust_after: std::fs::read_to_string(now.dir.join(crate::trust::FILE)).ok(),
+                trust_after: crate::store::read(&now.dir, crate::trust::FILE).ok(),
             })
         } else {
             None
