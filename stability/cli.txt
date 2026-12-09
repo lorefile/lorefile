@@ -96,6 +96,10 @@ lorefile propose promote --metric            a value
 lorefile propose promote --reason            a value
 lorefile propose promote --term              a value
 lorefile propose promote --to                a value, required
+lorefile pull                                command
+lorefile pull --token-stdin                  flag
+lorefile push                                command
+lorefile push --token-stdin                  flag
 lorefile query                               command
 lorefile query --limit                       a value
 lorefile query <sql>                         a value, required

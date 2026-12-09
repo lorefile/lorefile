@@ -659,6 +659,11 @@ fn learn_run_on_a_format_4_space_asks_but_does_not_save() {
 
 // ---------------- accept and dismiss (#31) ----------------
 
+/// A git program on this machine (CI's `history` job takes it away to prove the built-in needs none).
+fn git_here() -> bool {
+    Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]).args(args).output().unwrap();
     assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
@@ -704,6 +709,10 @@ fn yaml_files(dir: &Path) -> BTreeMap<PathBuf, String> {
 
 #[test]
 fn the_library_and_the_page_accept_alike() {
+    // it sets its histories up, and compares their logs, with the git program
+    if !git_here() {
+        return;
+    }
     let (_a, page_dir) = newsletter("alike-page");
     let (_b, lib_dir) = newsletter("alike-lib");
     for dir in [&page_dir, &lib_dir] {
@@ -771,6 +780,10 @@ fn the_library_and_the_page_accept_alike() {
 /// same merge of `imports/<id>` on `main`.
 #[test]
 fn the_library_and_the_page_accept_a_notes_import_alike() {
+    // it sets its histories up, and compares their logs, with the git program
+    if !git_here() {
+        return;
+    }
     let (a, page_dir) = newsletter("import-alike-page");
     let (_b, lib_dir) = newsletter("import-alike-lib");
     for dir in [&page_dir, &lib_dir] {

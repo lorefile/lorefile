@@ -10,7 +10,8 @@
 #
 #   LOREFILE_VERSION=0.3.0            that version instead of the latest
 #   LOREFILE_INSTALL_DIR=/opt/bin     install there (asks sudo if the folder needs it)
-#   LOREFILE_SLIM=1                   the slim build: no DuckDB, about 10 MB instead of 70
+#   LOREFILE_SLIM=1                   the slim build: no DuckDB, about 10 MB instead of 70, and no
+#                                     built-in git (its history needs the git program)
 #   LOREFILE_REPO=someone/lorefile    download from another GitHub repository (a fork)
 #   LOREFILE_DOWNLOAD_URL=https://... a folder holding the release archives (a mirror);
 #                                     needs LOREFILE_VERSION

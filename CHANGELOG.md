@@ -1,5 +1,59 @@
 # Changelog
 
+## Unreleased
+
+History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. For a person who has git nothing looks different: the same commits, authors, messages and History page. The file format is still 5.
+
+### Added
+
+- The `git-builtin` feature (in `default`): libgit2 1.9 through the `git2` crate, https through the system's TLS on macOS and Windows and OpenSSL on Linux, no ssh. It starts no process. OpenSSL is compiled in on macOS and Linux, so the binary needs no library the computer lacks; the release workflow checks each binary links only the system's own libraries.
+- The release archives' `THIRD-PARTY-LICENSES.txt` carries libgit2's licence (the GNU GPL version 2 with a linking exception) and OpenSSL's (Apache-2.0); `NOTICE` names both.
+- \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, `PushOptions` and `PullOptions` (feature `git-builtin`): Share's buttons from an app, with a token for one call that is held in memory, written nowhere and never printed.
+- `lorefile push` and `lorefile pull`, with `--token-stdin` (the first line of stdin is the token, for that call only).
+- The Share card asks for a token for one press when the address is https and there is no git program; it says "History on (built in; no git program needed)".
+
+### Changed
+
+- Every git question and write goes through one module, `src/history/`, with two backends: the git program (0.4.5's code, moved unchanged: the same commands, the same settings turned off, the 5 s limit and the 30 s back-off, the Push and Pull guard) and the built-in.
+- Which repository holds a space is asked once per folder and kept while no `.git` appears or disappears on its path: a propose, list, accept sequence asked `git rev-parse` 15 times, and now asks once. "No repository" is not kept while a `.git` is on the path, so one failed answer never turns history off until a restart.
+- The built-in's Push and Pull go to the address Share shows and nowhere else: a `pushurl`, `insteadOf` or `pushInsteadOf` line in the folder's settings or the computer's is not read, a token is offered only to that address's host (never to one a redirect names), and a server that sends nothing for 90 seconds is stopped (not yet one that sends a little at a time or lists refs without end, and on Windows the built-in has no network time limit: see Known issues). **Change address** drops a `pushurl` the folder came with, on both backends.
+- `Space::pull`, `Space::push`, `Space::share_address` and `Space::set_share_address` act only on a space whose history is its own repository, as `Space::accept` commits there: a space kept among an app's files is refused, and the app's repository is left alone.
+- A save that writes a new file `.gitignore` ignores is refused in the git program's words by the built-in too, instead of a commit without that file.
+- With no git program, the Share card shows an https example, says what a token is and where to get one, and libgit2's own refusals read as the git program's do ("Pull first, then push", "There is no repository at that address"). The slim build's "History is off" card points at the full build, which needs no git program.
+- **Every Push looks first, the built-in's too** (#54 with #60): the page's Push, `lorefile push` and `Space::push` all ask what they would send that is meant to stay here before they send, with a token or without, with the git program or the built-in. The built-in asks the same questions in this process (what the address has, the commits it lacks, the tree, what those commits add, the files' texts) and asks the address it pushes to, the one Share shows, with the token for that host only, under the same lock as the push. `lorefile push` and `Space::push` refuse in the same words; Push anyway stays on the page, where a person names themself.
+- With a git program on the computer, a Push with no token goes through it, and it follows the `insteadOf`, `pushInsteadOf` and `pushurl` of the folder's settings and the computer's: the Share card now says where the history really goes ("Push sends this space's history to …, not to the address above"), Push's sentence and activity line name that address, and `Space::share_address` gives it. Each shows it with no user name or password, which those settings can carry (an address that differs only in them is the same place, and the card says nothing more). The card asks the git program with the 5 s read limit, as its other questions, and shows the address as written when it doesn't answer. With no git program the card shows the address as written, which is where the built-in pushes.
+- Every git program Lorefile starts runs without git's location variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`): a `lorefile push` run from a git hook or a CI step that exported one pushes the space's own history, the one Push's look read.
+- A relative folder address under Share (`../shared.git`) is read from the repository's top by the built-in too, as the git program reads it.
+- `lorefile push` acts only on the space's own history, or the folder of spaces', as `lorefile pull` and `Space::push` do: a space inside another project's repository is refused with the same sentence. `lorefile push`, `lorefile pull`, `Space::push` and `Space::pull` write the space's activity line when they succeed, as the page's Push and Pull do (`person via CLI`, `person via library`).
+- `Space::pull` tells the space's `on_event`, as the page's Pull tells a server's: one `space_changed` when it brought changes, none when already up to date. `Space::push` tells none, as the page's Push (a push changes no file).
+- `--token-stdin` reads the token from a pipe only: a terminal is refused, since it would show the token as it is typed.
+- A refused push from the command line or the library says Push anyway is on the page (Settings › Share); the empty-address hint gives an https example.
+- `GET /api/git/branches` on a history with no commit yet answers "this history has no change yet", the same with the git program and the built-in (it gave git's own words, different on each).
+
+### Upgrading from 0.4.5
+
+- **Hooks.** The built-in runs no git hook: not `pre-commit`, `post-commit`, `commit-msg`, `reference-transaction` or `post-index-change` on a save, an Accept or a proposal's branch, and none on a Push or Pull over its own transport (#54, decision 4). A hook you relied on stops running on Lorefile's commits. Run it from your own tooling, or build without the feature: `cargo install lorefile --no-default-features --features cli,duckdb,rdf,xlsx`. Push and Pull through the git program (no token given, a git program present) run the hooks they ran before 0.4.6.
+- **Local history ignores the machine's git.** With the feature, every local history operation is the built-in, always, whatever git the computer has; a folder's `.git/config` (filters, fsmonitor, signing) plays no part. Commits carry the bytes Lorefile wrote: no crlf or ident filter on the way in, so a file round-trips unchanged on Windows.
+- **The check for a git program on macOS** no longer runs `/usr/bin/git`: a git counts as there when `xcode-select -p` succeeds, or a git other than `/usr/bin/git` (Homebrew's) is first on `PATH`. Elsewhere it is `git --version`, as before. This holds with or without the feature.
+- **The slim release** (`lorefile-slim`, `--no-default-features --features rdf`) has no built-in git and uses the git program as before. An app embedding the library turns it on with `features = ["git-builtin"]`.
+- **Push over ssh** needs the git program; with none, it is refused in one sentence, and Connect says so when the address is saved. The Docker image keeps `git` for that. So does lining up a space and its shared copy when both have changed: with no git program, Pull says that this step needs one (or a tool such as GitHub Desktop).
+- **A token works for GitHub, GitLab and Gitea.** It is sent as a sign-in with the user name `x-access-token`; Bitbucket wants another name, so with no git program Bitbucket needs one for now.
+- **`lorefile --version` says how the build keeps history**: `lorefile 0.4.6 (file format 5; history: built-in; previews: extend@1, review-by@1, origin-policy@1)`, or `history: git program` for the slim build. A script that reads the version takes the second word, as before.
+- **`cargo install lorefile` needs `perl` and `make`**: it compiles libgit2 and, on macOS and Linux, OpenSSL in.
+- **Size.** The built-in adds about 4.5 MB to the program: `lorefile` built `--release --no-default-features --features cli` is 19,480,288 bytes on macOS arm64, and 23,981,024 with `git-builtin` (measured 2026-12-09). About 1.2 MB of that is libgit2; the rest is OpenSSL, compiled in so the program needs no OpenSSL on the computer. Linux compiles it in the same way (not measured there).
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds; history has no part in a check's answer.
+
+The file format is still 5. `stability/api.txt` gains 12 lines and `cli.txt` 4; nothing is removed or changed. In `api.txt`: `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, `PushOptions` and `PullOptions`, all experimental and behind `git-builtin`; in `cli.txt`: `lorefile push` and `lorefile pull`, each with `--token-stdin`.
+
+### Known issues
+
+- **No proxy in the built-in.** It reads neither git's `http.proxy` nor `https_proxy`. Behind a proxy you must go through, Push and Pull need the git program, with no token.
+- **Windows is untested.** The built-in ships in the Windows full build, and no CI job runs it there.
+- **The built-in's network time limit is narrower than the git program's.** A server that sends nothing for 90 seconds is stopped. One that sends a little at a time, or lists refs without end, is not stopped yet, and a Push holds the space's saves while it waits; on Windows the built-in has no network time limit at all. The git program stops a whole Push or Pull at 90 seconds.
+
 ## 0.4.5 (2026-12-08)
 
 An app that embeds Lorefile can now say who is asking: a name the app's own sign-in has checked is trusted in a check, and on Accept, the same way as a name a person bound to a connection, and a `lorefile::Server` asks the app's sign-in about each request to `/mcp` before Lorefile's own tokens (#73). A named token, or an OAuth connection, can reach only some of a server's spaces, and every other space is not there for it (#78). Each thing that happens (a proposal made, accepted, set aside or taken back, a check that passed or was blocked, a save, a token's use) is also a typed event an app takes by callback, as one JSON line in a file, or, in a build with the new `webhook` Cargo feature, as a POST to a URL, signed when you give it a secret; an event leaves private definitions out unless you turn them on (#74). The file format is still 5. Built-in git (#54) is not in this release: it follows in 0.4.6.

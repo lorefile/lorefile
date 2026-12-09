@@ -41,7 +41,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # DuckDB is compiled from source the first time (several minutes); the cache keeps later runs short.
       - run: cargo build --locked
-      - run: cargo test --locked
+      # --no-fail-fast: one failing test file doesn't hide the others' results
+      - run: cargo test --locked --no-fail-fast
       - name: the CSV-only build still compiles
         run: cargo build --locked --no-default-features --features cli
       # The library alone (`lorefile = { version = "0.4", default-features = false }`): it compiles
@@ -100,6 +101,53 @@ jobs:
           OSSIE_DIR="$RUNNER_TEMP/ossie" cargo test --locked --test ossie ossies_own_validator -- --nocapture
       - run: cargo clippy --locked -- -D warnings
         if: matrix.toolchain == 'stable'
+
+  # History under both backends (#54). With `git-builtin` (in `default`) every local history
+  # operation runs in libgit2, so the test job above already runs the whole suite on the built-in.
+  # Here the history tests run under the git program as a build without the feature does, then
+  # under the built-in with git gone from the machine: an empty folder first on PATH, and every git
+  # on PATH replaced by a stub that writes a line and exits 127. A test that sets a repository up
+  # with git itself sees no git and skips; Lorefile's own history must work without one. Last, the
+  # stub's log shows git was never run for anything but a `--version` probe.
+  history:
+    runs-on: ubuntu-latest
+    env:
+      HISTORY_TESTS: --lib --test branches --test accept_area --test areas_review --test private --test markdown --test library --test library_alone --test history_builtin --test freeze
+    steps:
+      - name: make room on the disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: the history tests under the git program (the shell backend)
+        run: |
+          # tests/library.rs runs the demo program, which a run of chosen targets doesn't build
+          cargo build --locked --features test-history --example check_refund
+          LOREFILE_HISTORY=shell cargo test --locked --no-fail-fast --features test-history $HISTORY_TESTS
+      - name: build the history tests, before git goes
+        run: |
+          cargo test --locked --features test-history --no-run $HISTORY_TESTS
+          # tests/library.rs runs the demo program, which a run of chosen targets doesn't build
+          cargo build --locked --features test-history --example check_refund
+      - name: take git away
+        run: |
+          mkdir -p "$RUNNER_TEMP/empty"
+          echo "$RUNNER_TEMP/empty" >> "$GITHUB_PATH"
+          for g in $(which -a git | sort -u); do
+            sudo mv "$g" "$g.real"
+            printf '#!/bin/sh\necho "git $*" >> %s/git-ran\nexit 127\n' "$RUNNER_TEMP" | sudo tee "$g" > /dev/null
+            sudo chmod 755 "$g"
+          done
+          if git --version; then echo "::error::git still answers"; exit 1; fi
+          rm -f "$RUNNER_TEMP/git-ran"
+      - name: the history tests under the built-in, with no git program
+        run: LOREFILE_HISTORY=builtin cargo test --locked --offline --no-fail-fast --features test-history $HISTORY_TESTS
+      - name: git was never run but to ask whether it is there
+        run: |
+          if [ -f "$RUNNER_TEMP/git-ran" ] && grep -v -- '^git --version$' "$RUNNER_TEMP/git-ran"; then
+            echo "::error::a test or Lorefile ran git with no git program on the machine"; exit 1
+          fi
+          echo "probes: $(cat "$RUNNER_TEMP/git-ran" 2>/dev/null | wc -l)"
 
   # The format guard's second part (specs/2026-12-02-format-freeze.md, step 4b): `cargo test`
   # checks that stability/format-N.txt equals what the code generates, which regenerating the file

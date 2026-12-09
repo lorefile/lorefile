@@ -512,7 +512,8 @@ impl Space {
     /// --from-markdown`) or from sheets, a bundle (MCP `propose_bundle`), or a proposal of many
     /// files. On a folder with its own history, an import or a bundle waits on its own branch
     /// (`imports/<id>`): the accept merges it into `main` as one merge commit and closes the
-    /// branch, so the folder's git hooks run for the merge too. With no history, the files are
+    /// branch, so the folder's git hooks run for the merge too under the git program (the built-in,
+    /// `git-builtin`, runs none). With no history, the files are
     /// written, no commit is made, and the record keeps what the page's "Take it back" needs. One
     /// record and one activity line either way. The page can also accept such a proposal area by
     /// area; the library takes it whole, and [`Waiting::areas`] and [`Waiting::definitions`] say how
@@ -740,8 +741,8 @@ impl Space {
     ///
     /// **On a folder with its own history** (the space's folder is its own git repository) the
     /// proposal waits on its own branch, `imports/<id>`, as `lorefile import` makes it: opening it
-    /// runs the folder's `reference-transaction` and `post-index-change` hooks, inside your app.
-    /// Import only into folders you trust. The space's folder is read again for it, whatever this
+    /// runs the folder's `reference-transaction` and `post-index-change` hooks, inside your app,
+    /// under the git program (with `git-builtin` no hook runs). Import only into folders you trust. The space's folder is read again for it, whatever this
     /// `Space` holds. Without [`Space::include_private`] the notes are read as the export without
     /// it writes them: a private definition has no note, and an edited text that still shows
     /// `(private)` where the space names a private definition is not read.
@@ -2598,6 +2599,144 @@ impl Error {
 // The server inside an app (#38, experimental): `Server` needs the `serve` feature; `McpSession`
 // needs none.
 // ---------------------------------------------------------------------------------------------
+
+/// \[experimental\] Share's Push and Pull from your app (#54): needs the `git-builtin` feature.
+///
+/// They move the branch the space's folder has checked out to and from the address Share names
+/// ([`Space::share_address`]), as the page's Push and Pull do: Push sends it and makes it the
+/// upstream, Pull brings in what the shared copy has, fast-forward only, never over a file changed
+/// here or one the history ignores. With no token, the git program on this computer does it with
+/// the person's own sign-in when there is one (an ssh key, a password helper); with a token, or no
+/// git program, the built-in does it over https or to a folder, starting no program and running no
+/// hook. A token is used for that one call: held in memory, written nowhere, never printed.
+/// Lorefile keeps no credential of another system. After a Pull that brought changes in, load the
+/// space again ([`Space::is_stale`] says so).
+#[cfg(feature = "git-builtin")]
+impl Space {
+    /// \[experimental\] Push the space's history; answers what it did, in words (`"Pushed to
+    /// github.com/sam/lore"`). Refused in words with no history, no address, a sign-in the address
+    /// didn't accept, or a shared copy that has changes this one doesn't; and, as the page's Push is
+    /// (#60), when it would send a `private: true` definition or a file under a space's `private/`:
+    /// the words name each one and its fix. It asks the address what it has first, the same way it
+    /// then pushes, and sends nothing it could not check. The page's Push anyway, where a person
+    /// names themself, is the one way past that.
+    ///
+    /// Only a space whose history is its own repository is pushed, as [`Space::accept`] commits
+    /// there: a space kept among an app's files is refused, so the app's own repository is never
+    /// pushed from here.
+    pub fn push(&self, options: &PushOptions) -> Result<String, Error> {
+        let dir = &self.loaded.dir;
+        crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
+        // in this space's event scope, as Pull is: anything a Push emitted would reach `on_event`
+        self.scoped(|| {
+            let said = crate::edit::git_push_with(dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|e| Error::Refused { message: e.words })?;
+            // the space's activity line, as the page's Push writes one (#54, the second review's item 5)
+            // event: none — a push changes no file (as the page's Push)
+            crate::proposals::log(dir, SHARE_VIA, &said, "");
+            Ok(said)
+        })
+    }
+
+    /// \[experimental\] Pull, fast-forward only; answers what it did, in words (`"Pulled 2 changes
+    /// from github.com/sam/lore"`). The space's history must be its own repository: a space kept
+    /// among an app's files is refused, so the app's own files are never pulled over.
+    pub fn pull(&self, options: &PullOptions) -> Result<String, Error> {
+        let dir = &self.loaded.dir;
+        // in this space's event scope, so its `on_event` hears the Pull as the page's hooks do
+        self.scoped(|| {
+            let said = crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|message| Error::Refused { message })?;
+            crate::proposals::log(dir, SHARE_VIA, &said, "");
+            // a Pull brings in what another copy changed: its `space_changed`, as the page's Pull emits
+            if !said.starts_with("Already") {
+                crate::events::emit(dir, crate::events::saved(SHARE_VIA, &[], &said, None, &[]));
+            }
+            Ok(said)
+        })
+    }
+
+    /// \[experimental\] The address a Push with no token sends to, when the space's history is its
+    /// own repository and has one: with a git program on the computer, after the folder's and the
+    /// computer's git settings (`insteadOf`, `pushInsteadOf`, `pushurl`) have had their say, since
+    /// that program pushes (asked with the 5 s read limit; the address as written when it doesn't
+    /// answer); with none, the address as [`Space::set_share_address`] wrote it. Always with no user
+    /// name or password: `https://sam:PAT@host/x.git` reads `https://host/x.git`.
+    pub fn share_address(&self) -> Option<String> {
+        let dir = &self.loaded.dir;
+        crate::edit::own_repo(dir, dir).ok()?;
+        crate::edit::share_address(dir)
+    }
+
+    /// \[experimental\] Point Share at `address`: any address git takes (`https://github.com/sam/lore.git`,
+    /// a folder holding a bare repository). Nothing is sent and nothing but the address is kept.
+    /// Refused for a space kept among an app's files: the app's own repository keeps its address.
+    pub fn set_share_address(&self, address: &str) -> Result<String, Error> {
+        let dir = &self.loaded.dir;
+        crate::edit::git_set_remote(dir, dir, address).map_err(|message| Error::Refused { message })
+    }
+}
+
+/// Who the activity log says pushed or pulled from an app (#54): the app gives no person's name.
+#[cfg(feature = "git-builtin")]
+const SHARE_VIA: &str = "person via library";
+
+/// \[experimental\] What one [`Space::push`] is told: needs the `git-builtin` feature.
+#[cfg(feature = "git-builtin")]
+#[derive(Clone, Default)]
+pub struct PushOptions {
+    token: Option<String>,
+}
+
+/// It never prints the token.
+#[cfg(feature = "git-builtin")]
+impl std::fmt::Debug for PushOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushOptions").field("token", &self.token.as_ref().map(|_| "(given)")).finish()
+    }
+}
+
+#[cfg(feature = "git-builtin")]
+impl PushOptions {
+    /// \[experimental\] No token: the person's own git sign-in, when this computer has git.
+    pub fn new() -> PushOptions {
+        PushOptions::default()
+    }
+
+    /// \[experimental\] A token for an https address (a personal access token that may write to
+    /// the repository), for this push only.
+    pub fn token(mut self, token: &str) -> PushOptions {
+        self.token = Some(token.to_string());
+        self
+    }
+}
+
+/// \[experimental\] What one [`Space::pull`] is told: needs the `git-builtin` feature.
+#[cfg(feature = "git-builtin")]
+#[derive(Clone, Default)]
+pub struct PullOptions {
+    token: Option<String>,
+}
+
+/// It never prints the token.
+#[cfg(feature = "git-builtin")]
+impl std::fmt::Debug for PullOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PullOptions").field("token", &self.token.as_ref().map(|_| "(given)")).finish()
+    }
+}
+
+#[cfg(feature = "git-builtin")]
+impl PullOptions {
+    /// \[experimental\] No token: the person's own git sign-in, when this computer has git.
+    pub fn new() -> PullOptions {
+        PullOptions::default()
+    }
+
+    /// \[experimental\] A token for an https address, for this pull only.
+    pub fn token(mut self, token: &str) -> PullOptions {
+        self.token = Some(token.to_string());
+        self
+    }
+}
 
 /// \[experimental\] Which tools an MCP caller is offered (#55): every one (the default), the
 /// stable ones, the five `core` ones with short descriptions for a small local model, or the ones

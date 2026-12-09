@@ -58,10 +58,14 @@
 //! change is written straight in. No other call writes a YAML file, and `Space::accept` takes none
 //! without a person's name; [`Space::propose`], [`Space::learn_run`] and
 //! [`Space::import_markdown`] write one proposal under `.lorefile/` (an import from notes, on its
-//! own branch in a folder with its own history, which runs the folder's `reference-transaction`
-//! and `post-index-change` hooks), [`Space::export_markdown`] writes Markdown notes outside the
-//! space and never a YAML file, and an [`McpSession`] only queues. It reads rows inside the space's folder only,
-//! and besides a save's own `git` commands (the ones the page's save runs, and so the folder's git
+//! own branch in a folder with its own history), [`Space::export_markdown`] writes Markdown notes
+//! outside the space and never a YAML file, and an [`McpSession`] only queues; with the
+//! `git-builtin` feature, `Space::pull` writes what the shared copy brings in, as the page's Pull
+//! does. It reads rows inside the space's folder only. With `git-builtin` it starts no process for
+//! history: a save's commit, a proposal's or an import's branch and the W161 reads below run in
+//! libgit2, compiled in, and run no git hook; `Space::push` and `Space::pull` use the git program
+//! only when given no token and one is on the computer. Without it, an import's branch runs the
+//! folder's `reference-transaction` and `post-index-change` hooks, and besides a save's own `git` commands (the ones the page's save runs, and so the folder's git
 //! hooks: accept only in folders you trust) starts no process but three read-only `git` commands,
 //! as `lorefile validate` does to say W161: when a private definition sits in a file Share pushes
 //! or the space has a `private/` folder, loading, planning and proposing ask git for the space's
@@ -106,6 +110,7 @@
 //! | `serve` | through `cli` | \[experimental\] [`Server`]: the web server, its page, OAuth and named tokens, started and stopped inside your app. Adds `tiny_http` and `getrandom` |
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
+//! | `git-builtin` | yes | history with no git program: libgit2 compiled in does a save's commit, branches, Accept and Undo, starting no process and running no hook; \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, with a token for one call. About 4.5 MB, most of it OpenSSL compiled in (macOS and Linux) |
 //! | `webhook` | no | \[experimental\] the program's `serve --events-webhook`: each [`Event`] POSTed to a URL. It turns `cli` on and adds an HTTPS client (`ureq`, rustls); without it nothing in Lorefile calls the network |
 //! | `choose-packs` | no | compile in only the packs named by a `pack-<name>` feature; for an application's own `Cargo.toml` |
 //! | `pack-<name>` | no | with `choose-packs`, keeps that pack in (`pack-personal`, `pack-stripe`, …) |
@@ -138,6 +143,7 @@ mod events;
 #[cfg(feature = "cli")]
 mod examples;
 mod format4;
+mod history;
 mod iri;
 mod learn;
 mod review;

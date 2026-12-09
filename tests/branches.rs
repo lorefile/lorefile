@@ -491,6 +491,15 @@ fn fake_git(dir: &Path, rule: &str) -> String {
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
 }
 
+/// Which history backend the library runs in this test build (#54): the built-in with the
+/// `git-builtin` feature, unless the test-only `test-history` build was told `LOREFILE_HISTORY=shell`.
+fn history_backend() -> &'static str {
+    let shell = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell");
+    if cfg!(feature = "git-builtin") && !shell { "builtin" } else { "shell" }
+}
+
+/// The git program's time limit (the built-in waits on no program: there, a git that hangs on
+/// PATH plays no part and the save is made at once).
 #[test]
 fn a_git_that_stops_answering_leaves_no_branch_half_made_and_nobody_waits() {
     if !has_git() {
@@ -514,6 +523,10 @@ fn a_git_that_stops_answering_leaves_no_branch_half_made_and_nobody_waits() {
     let (status, r) = page(srv.port, "POST", "/api/patch", "Vinay", json!({ "op": "set_type_description", "type": "Customer", "text": "Never saved." }));
     let took = t.elapsed().as_secs_f64();
     assert!(took < 5.0, "the save waited {:.1} s", took);
+    if history_backend() == "builtin" {
+        assert_eq!(status, 200, "the built-in runs no git, hanging or not: {}", r);
+        return;
+    }
     assert!(status >= 400 && r["error"].as_str().unwrap_or("").contains("git did not answer"), "{} {}", status, r);
     // meanwhile and after, a read answers
     let t = Instant::now();

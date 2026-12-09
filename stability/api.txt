@@ -80,6 +80,10 @@ fn McpSession::open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> R
 fn McpSession::run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error>   [experimental]
 fn Note::from_agent(self, name: &str) -> Note
 fn Note::new(reason: &str) -> Note
+fn PullOptions::new() -> PullOptions cfg(feature = "git-builtin")   [experimental]
+fn PullOptions::token(self, token: &str) -> PullOptions cfg(feature = "git-builtin")   [experimental]
+fn PushOptions::new() -> PushOptions cfg(feature = "git-builtin")   [experimental]
+fn PushOptions::token(self, token: &str) -> PushOptions cfg(feature = "git-builtin")   [experimental]
 fn Report::diagnostics(&self) -> &[Diagnostic]
 fn Report::errors(&self) -> impl Iterator<Item = &Diagnostic>
 fn Report::ok(&self) -> bool
@@ -127,7 +131,11 @@ fn Space::on_event(&self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> Space   [exp
 fn Space::plan(&self, change: &Change) -> Result<Plan, Error>
 fn Space::proposals(&self) -> Result<Vec<Waiting>, Error>   [experimental]
 fn Space::propose(&self, change: &Change, note: &Note) -> Result<Queued, Error>
+fn Space::pull(&self, options: &PullOptions) -> Result<String, Error> cfg(feature = "git-builtin")   [experimental]
+fn Space::push(&self, options: &PushOptions) -> Result<String, Error> cfg(feature = "git-builtin")   [experimental]
 fn Space::refresh(&self) -> Result<Space, Error>
+fn Space::set_share_address(&self, address: &str) -> Result<String, Error> cfg(feature = "git-builtin")   [experimental]
+fn Space::share_address(&self) -> Option<String> cfg(feature = "git-builtin")   [experimental]
 fn Space::summary(&self, ask: &SummaryAsk) -> Result<String, Error>
 fn Space::validate(&self) -> Report
 fn Space::where_is(&self, entity: &str) -> Result<WhereIs, Error>
@@ -156,6 +164,8 @@ impl From<ToolSet> for String
 impl std::error::Error for Error
 impl std::fmt::Debug for HostRequest<'_> cfg(feature = "serve")
 impl std::fmt::Debug for McpSession
+impl std::fmt::Debug for PullOptions cfg(feature = "git-builtin")
+impl std::fmt::Debug for PushOptions cfg(feature = "git-builtin")
 impl std::fmt::Debug for ServeOptions cfg(feature = "serve")
 impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
@@ -271,6 +281,8 @@ struct PlannedFile.after: String
 struct PlannedFile.before: String
 struct PlannedFile.held_back: bool; serde(skip_serializing_if = "std::ops::Not::not")
 struct PlannedFile.path: String
+struct PullOptions Clone, Default cfg(feature = "git-builtin")   [experimental]
+struct PushOptions Clone, Default cfg(feature = "git-builtin")   [experimental]
 struct Queued [non_exhaustive] Clone, Debug, Serialize
 struct Queued.changes: Vec<String>; serde(skip_serializing_if = "Vec::is_empty")
 struct Queued.files: Vec<String>

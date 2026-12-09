@@ -1297,13 +1297,28 @@ fn a_private_proposal_is_listed_with_none_of_its_words() {
     space.dismiss(&listed[0], &Decider::person("Sam")).unwrap();
 }
 
+/// Which history backend this build runs: the git program runs a folder's hooks, the built-in
+/// (`git-builtin`, #54) none.
+fn shell_history() -> bool {
+    history_backend() == "shell"
+}
+
+/// Which history backend the library runs in this test build (#54): the built-in with the
+/// `git-builtin` feature, unless the test-only `test-history` build was told `LOREFILE_HISTORY=shell`.
+fn history_backend() -> &'static str {
+    let shell = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell");
+    if cfg!(feature = "git-builtin") && !shell { "builtin" } else { "shell" }
+}
+
+
 /// What the docs of `Space::accept` say (review of #45, sec S4): an accept that commits runs the
-/// folder's git hooks; listing, and the rest of the library's reads, run none.
+/// folder's git hooks; listing, and the rest of the library's reads, run none. The git program's
+/// history only: the built-in runs no hook (its twin below).
 #[cfg(unix)]
 #[test]
 fn an_accept_runs_the_folders_git_hooks_and_listing_runs_none() {
     use std::os::unix::fs::PermissionsExt;
-    if !git_here() {
+    if !git_here() || !shell_history() {
         return;
     }
     let (s, dir) = shop_with_a_proposal("accept-hooks");
@@ -1324,13 +1339,47 @@ fn an_accept_runs_the_folders_git_hooks_and_listing_runs_none() {
     assert!(marker.exists(), "an accept that commits runs the folder's hooks, as the docs say");
 }
 
+/// The built-in's twin (#54, decision 4): an accept that commits runs none of the folder's hooks,
+/// and a hook that would refuse the commit refuses nothing.
+#[cfg(all(unix, feature = "git-builtin"))]
+#[test]
+fn with_the_built_in_an_accept_runs_no_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    if shell_history() {
+        return;
+    }
+    let (s, dir) = shop_with_a_proposal("accept-no-hooks");
+    // the folder's own history, started with no git program
+    fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+    let repo = git2::Repository::init(&dir).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let me = git2::Signature::now("Test", "test@example.invalid").unwrap();
+    repo.commit(Some("HEAD"), &me, &me, "first", &tree, &[]).unwrap();
+    let marker = s.0.join("hook-ran");
+    for name in ["pre-commit", "post-commit", "commit-msg", "reference-transaction", "post-index-change"] {
+        let hook = dir.join(".git/hooks").join(name);
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, format!("#!/bin/sh\necho {} >> '{}'\nexit 1\n", name, marker.display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert!(accepted.commit.is_some() && accepted.commit_error.is_none(), "{:?}", accepted);
+    assert!(!marker.exists(), "the built-in ran a hook: {}", fs::read_to_string(&marker).unwrap_or_default());
+}
+
 /// The re-check of 0.4.2 (R5): when git refuses the commit (a `pre-commit` hook says no), the
 /// accept is written and staged, and its answer says git didn't commit it, as the page's does.
+/// The git program's history only: the built-in runs no hook (its twin above).
 #[cfg(unix)]
 #[test]
 fn an_accept_says_when_git_refused_the_commit() {
     use std::os::unix::fs::PermissionsExt;
-    if !git_here() {
+    if !git_here() || !shell_history() {
         return;
     }
     let (s, dir) = shop_with_a_proposal("accept-refused");
@@ -1850,8 +1899,9 @@ fn an_import_that_touches_a_private_definition_is_accepted_only_through_include_
 }
 
 /// #58 with #59, on a folder with its own history: the import waits on `imports/<id>` (opening it
-/// runs the folder's `reference-transaction` hook, as `lorefile import` does), the listing names
-/// its two areas, and the accept merges it into `main` as one merge commit, closing the branch.
+/// runs the folder's `reference-transaction` hook, as `lorefile import` does, under the git program;
+/// the built-in, #54, runs none), the listing names its two areas, and the accept merges it into
+/// `main` as one merge commit, closing the branch.
 #[cfg(unix)]
 #[test]
 fn an_import_waits_on_its_branch_and_the_accept_merges_it_with_the_folders_hooks() {
@@ -1876,15 +1926,15 @@ fn an_import_waits_on_its_branch_and_the_accept_merges_it_with_the_folders_hooks
     let queued = space.import_markdown(&vault, &Import::by("Sam")).unwrap();
     let r = record(&dir, &queued.id);
     assert_eq!(text(&r, "branch"), format!("imports/{}", queued.id), "{}", r);
-    assert!(marker.exists(), "opening the import's branch ran the folder's reference-transaction hook");
+    assert_eq!(marker.exists(), shell_history(), "opening the import's branch ran the folder's reference-transaction hook under the git program, and none under the built-in");
     assert_eq!(git(&dir, &["rev-list", "--count", "main"]), "1", "main did not move");
     let w = space.proposals().unwrap().remove(0);
     let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.definitions)).collect();
     assert_eq!(areas, [("Delivery".to_string(), 1), ("Sales".to_string(), 1)]);
     assert_eq!(w.definitions, Some(2));
-    fs::remove_file(&marker).unwrap();
+    let _ = fs::remove_file(&marker);
     let done = space.accept(&w, &Decider::person("Sam")).unwrap();
-    assert!(marker.exists(), "the merge ran the folder's hooks");
+    assert_eq!(marker.exists(), shell_history(), "the merge ran the folder's hooks under the git program, and none under the built-in");
     assert_eq!(git(&dir, &["rev-list", "--count", "--first-parent", "main"]), "2", "one commit on main");
     assert_eq!(git(&dir, &["log", "-1", "--format=%P", "main"]).split_whitespace().count(), 2, "a merge commit");
     assert_eq!(done.commit.as_deref(), Some(git(&dir, &["rev-parse", "--short", "main"]).as_str()));

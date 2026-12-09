@@ -1,0 +1,532 @@
+//! One door to a space's history (#54): every git question and every git write the code asks goes
+//! through the [`History`] trait, never to a git program or a git library directly.
+//!
+//! `Shell` is the git program on the machine, as every release before 0.4.6 ran it: the same
+//! commands, flags and environment, the 5 s limit and the 30 s back-off on a question, the guard
+//! Push and Pull run under. `current()` names the backend this process uses.
+//!
+//! Errors are sentences, as they always were; `crate::edit::GIT_SILENT` is the one that means
+//! "git did not answer in time", which is never taken for "no repository". Only the shell backend
+//! can give it: nothing else waits on a program.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub(crate) mod shell;
+#[cfg(feature = "git-builtin")]
+pub(crate) mod builtin;
+
+pub(crate) use shell::{Shell, Unanswered};
+
+/// How the shell backend asks git for a read, as each caller always has: a question with the time
+/// limit and the back-off (`Asked`), a plain command as a write step runs it (`Plain`), or a branch
+/// plumbing step (`Plumb`). A backend that runs no program reads the same either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum How {
+    Asked,
+    Plain,
+    Plumb,
+}
+
+/// A name and an email, as a commit records them, and when: `None` is now; `Some((seconds,
+/// offset in minutes))` an explicit date (what a replayed commit keeps, #66).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ident {
+    pub name: String,
+    pub email: String,
+    pub when: Option<(i64, i32)>,
+}
+
+impl Ident {
+    pub fn new(name: &str, email: &str) -> Ident {
+        Ident { name: name.to_string(), email: email.to_string(), when: None }
+    }
+}
+
+/// One commit as a log reads it. Times are as git writes them: `at` ISO 8601 (`%aI`), `ago` and
+/// `committed_ago` in words (`%ar`, `%cr`), `time` the committer's in seconds (`%ct`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Entry {
+    pub id: String,
+    pub short: String,
+    pub author: String,
+    pub email: String,
+    pub at: String,
+    pub ago: String,
+    pub committed_ago: String,
+    pub time: i64,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    /// The files it changed (with `LogAsk::names`), relative to the repository's top, or to the
+    /// folder asked about with `LogAsk::relative`.
+    pub files: Vec<String>,
+}
+
+/// What a log asks for, as `git log`'s options would say it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LogAsk<'a> {
+    /// `HEAD`, a commit, or `a..b`; empty: `HEAD`.
+    pub rev: &'a str,
+    pub first_parent: bool,
+    /// A merge's files are its diff against its first parent (`-m` with `--first-parent`).
+    pub merge_files: bool,
+    pub no_merges: bool,
+    pub limit: Option<usize>,
+    /// Only commits that change this path (a folder or a file, absolute).
+    pub scope: Option<&'a Path>,
+    /// Only commits made this many days ago or later (`--since=N.days`).
+    pub since_days: Option<u32>,
+    /// List each commit's files.
+    pub names: bool,
+    /// Files relative to the folder asked about, and only those inside it (`--relative`).
+    pub relative: bool,
+}
+
+/// One branch `refs` lists.
+#[derive(Debug, Clone)]
+pub(crate) struct RefRow {
+    pub name: String,
+    pub id: String,
+    pub author: String,
+    pub at: String,
+    pub subject: String,
+}
+
+/// What a commit of files asks: these paths (absolute, files or folders) as the folder has them
+/// now, committed alone; the author (`None`: the committer); the committer (`None`: the
+/// repository's own identity, or Lorefile's when it has none). `skip_same`: `Ok(None)` when the
+/// paths are already committed as they are, instead of git's refusal.
+#[derive(Debug, Clone)]
+pub(crate) struct CommitAsk<'a> {
+    pub paths: &'a [String],
+    pub author: Option<Ident>,
+    pub committer: Option<Ident>,
+    pub message: &'a str,
+    pub skip_same: bool,
+}
+
+/// A diff a person reads: `git show` of `to` (no `from`), or `git diff from to`; `relative` is
+/// `Some("")` for paths relative to the folder asked in, `Some(prefix)` for relative to that
+/// prefix of the repository; `spec` the paths it is limited to.
+#[derive(Debug, Clone)]
+pub(crate) struct DiffAsk<'a> {
+    pub from: Option<&'a str>,
+    pub to: &'a str,
+    pub relative: Option<&'a str>,
+    pub spec: &'a [String],
+}
+
+/// Every git question and write Lorefile makes, whichever backend answers it. Paths named `repo`
+/// are where git runs (`-C`): the repository's top unless a method says it asks about a folder.
+pub(crate) trait History: Send + Sync {
+    /// `shell` or `builtin`.
+    fn name(&self) -> &'static str;
+    /// Whether history can work on this machine: `None` when the git program did not answer.
+    fn available(&self) -> Option<bool>;
+    /// The top of the repository holding `dir` (made whole), `Ok(None)` when there is none.
+    fn root(&self, dir: &Path) -> Result<Option<PathBuf>, String>;
+    /// Whether the repository at `repo` ignores `path`; `None` when git did not answer.
+    fn ignored(&self, repo: &Path, path: &Path) -> Option<bool>;
+    /// A new repository in `dir` on `main`, Lorefile's identity kept in it, everything there in a
+    /// first commit by `author`. Returns its short id.
+    fn init(&self, dir: &Path, author: &Ident, first: &str) -> Result<String, String>;
+    /// Commit `ask.paths`; returns the short id, `Ok(None)` with `skip_same` when nothing changed.
+    fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String>;
+    /// The branch the folder has checked out, as a short name (`HEAD` when on none).
+    fn head_name(&self, repo: &Path, how: How) -> Result<String, String>;
+    /// `HEAD`'s full ref when it names a branch (`refs/heads/main`).
+    fn symbolic_head(&self, repo: &Path) -> Result<String, String>;
+    /// The files under `scope` (made whole) that differ from what is committed or are new,
+    /// relative to `scope`; `None` when there is no answer.
+    fn status(&self, repo: &Path, scope: &Path) -> Option<Vec<String>>;
+    /// How many commits `range` (`HEAD`, `a..b`, `@{u}..HEAD`) holds, on the first-parent line
+    /// only and touching `scope` only when asked.
+    fn count(&self, repo: &Path, range: &str, first_parent: bool, scope: Option<&Path>, how: How) -> Result<u64, String>;
+    /// `origin`'s address.
+    fn remote_url(&self, repo: &Path, how: How) -> Result<String, String>;
+    /// Point `origin` at `url`, adding it when there is none.
+    fn set_remote(&self, repo: &Path, url: &str) -> Result<(), String>;
+    /// Make `origin/<branch>` the branch's upstream.
+    fn set_upstream(&self, repo: &Path, branch: &str) -> Result<(), String>;
+    /// Whether `rev` names something (`@{u}`, `abc^`); `None` when git did not answer.
+    fn verify(&self, repo: &Path, rev: &str, how: How) -> Option<bool>;
+    /// The full id of the commit `rev` names; an error when there is none.
+    fn resolve(&self, repo: &Path, rev: &str, how: How) -> Result<String, String>;
+    /// Where a branch points; `Ok(None)` when there is no such branch.
+    fn tip(&self, repo: &Path, refname: &str) -> Result<Option<String>, String>;
+    /// The commit's short id.
+    fn short(&self, repo: &Path, id: &str, how: How) -> Result<String, String>;
+    /// Commits, newest first.
+    fn log(&self, repo: &Path, ask: &LogAsk, how: How) -> Result<Vec<Entry>, String>;
+    /// The files that differ between two commits (`from` may be git's empty tree): (`A`, `D` or
+    /// `M`, path), limited to `spec` (a path relative to where git runs), relative to where git
+    /// runs and inside it only when `relative`.
+    fn changed(&self, repo: &Path, from: &str, to: &str, spec: &str, relative: bool, how: How) -> Result<Vec<(char, String)>, String>;
+    /// Lines added and removed per file (`None` for a binary file), as `changed` with `relative`.
+    fn numstat(&self, here: &Path, from: &str, to: &str, paths: &[String]) -> std::collections::HashMap<String, (Option<u64>, Option<u64>)>;
+    /// A unified diff a person reads; no program the folder's settings name runs.
+    fn diff(&self, here: &Path, ask: &DiffAsk, how: How) -> Result<String, String>;
+    /// A file's bytes at a commit (`path` from the repository's top); `Ok(None)` when it has none.
+    fn blob(&self, repo: &Path, rev: &str, path: &str, how: How) -> Result<Option<Vec<u8>>, String>;
+    /// Several files' bytes at one commit, in one go, in order.
+    fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String>;
+    /// `ours` with the change from `base` to `theirs` laid on top; `None` when the two clash.
+    fn merge3(&self, ours: &str, base: &str, theirs: &str) -> Option<String>;
+    /// What git holds or would add under the space's `private/` folder, relative to `root`. Never
+    /// fails a check: empty when there is no answer.
+    fn carried(&self, root: &Path) -> crate::edit::Carried;
+    /// A commit of `base`'s tree with these files (from the top) written or removed, with these
+    /// parents, built without touching the folder or its index. No ref moves.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_tree(&self, repo: &Path, base: &str, parents: &[&str], files: &[(String, Option<String>)], author: &Ident, committer: Option<&Ident>, message: &str) -> Result<String, String>;
+    /// The tree a commit holds.
+    fn tree_of(&self, repo: &Path, commit: &str) -> Result<String, String>;
+    /// Point `refname` (or the branch `HEAD` names) at `new`, only if it points at `old` now
+    /// (`None`: it must not exist yet).
+    fn update_ref(&self, repo: &Path, refname: &str, new: &str, old: Option<&str>, message: &str) -> Result<(), String>;
+    /// Remove a ref that still points at `old`.
+    fn delete_ref(&self, repo: &Path, refname: &str, old: &str) -> Result<(), String>;
+    /// The branches under these full ref names (each a name or a folder of names).
+    fn refs(&self, repo: &Path, patterns: &[String]) -> Result<Vec<RefRow>, String>;
+    /// Where two commits meet.
+    fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Result<String, String>;
+    /// The folder's own index takes these paths (from the top) as `HEAD` has them.
+    fn reset_paths(&self, repo: &Path, paths: &[String]);
+    /// Send the folder's branch to `url` (`origin`) and make it the upstream. `token` signs in to an
+    /// https address for this call only and is kept nowhere (the git program never gets one: it
+    /// uses the person's own sign-in). The error is in words.
+    fn push(&self, repo: &Path, url: &str, host: &str, token: Option<&str>) -> Result<(), String>;
+    /// Fetch `branch` from `url` (`origin`) into `refs/remotes/origin/<branch>`, touching neither
+    /// the folder nor any branch of its own (what #66's sync replays from).
+    #[cfg_attr(not(feature = "git-builtin"), allow(dead_code))]
+    fn fetch(&self, repo: &Path, url: &str, host: &str, branch: &str, token: Option<&str>) -> Result<(), String>;
+    /// Whether commit `a` is `b` or one of its ancestors.
+    #[cfg_attr(not(feature = "git-builtin"), allow(dead_code))]
+    fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String>;
+    /// Bring in `branch` from `url` (`origin`), fast-forward only, never over an ignored file.
+    fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str, token: Option<&str>) -> Result<(), String>;
+
+    // Push's look at what it would send (#60, lane P): the questions `edit::private_in_push` asks,
+    // answered alike by both backends. Each local read stops at `until` (the git program is stopped
+    // there; the built-in, which runs no program, checks it before it starts).
+
+    /// The addresses a push to `url` (`origin`) sends to: the git program's `remote.origin.pushurl`s,
+    /// else `url`; the built-in's `url` only, as it pushes there and nowhere else (#54). Asked the way
+    /// `how` says: the Share card asks with the read limit (`How::Asked`, fix list 3, item 2), and
+    /// when the git program doesn't answer in time, or fails, the answer is `url`, as written. What
+    /// the git program gives can carry a user name and password from its settings: shown nowhere
+    /// as it is (`edit::without_sign_in`).
+    fn push_urls(&self, repo: &Path, url: &str, how: How) -> Vec<String>;
+    /// What a push refuses before it asks the remote anything, as 0.4.3 did: the git program's guard
+    /// and a far folder's settings, the built-in's address rules. In words.
+    fn push_ready(&self, repo: &Path, url: &str, token: Option<&str>) -> Result<(), String>;
+    /// Each ref `url` names and its id (`git ls-remote`), asked through the push's own transport (the
+    /// git program under its guard; the built-in with the token for that host only and its 90 s
+    /// limit). Empty for an empty repository. The error, in words, is that it could not be asked.
+    fn remote_refs(&self, repo: &Path, url: &str, host: &str, token: Option<&str>) -> Result<Vec<(String, String)>, String>;
+    /// `said`, about a remote Push could not ask, with what the git program's guard left out.
+    fn with_left_out(&self, _repo: &Path, said: String) -> String {
+        said
+    }
+    /// Which of `ids` this repository holds, each as the commit it names (a tag peeled to its commit).
+    fn commits_held(&self, repo: &Path, ids: &[String], until: Instant) -> Result<HashMap<String, String>, Unanswered>;
+    /// Every file in `rev`'s tree, from the top, with its blob id; links and submodules left out
+    /// (`ls-tree -r`).
+    fn tree_blobs(&self, repo: &Path, rev: &str, until: Instant) -> Result<Vec<(String, String)>, Unanswered>;
+    /// The commits `tip` has that none of `not` has (`rev-list tip ^not…`), newest first.
+    fn walk_minus(&self, repo: &Path, tip: &str, not: &[String], until: Instant) -> Result<Vec<String>, Unanswered>;
+    /// Each file these commits add or change under `scopes` (folders from the top; `.` is all), with
+    /// its new blob id, commit by commit as given: against the parent, the first commit against
+    /// nothing, a merge commit nothing (as `git log --raw` without `-m`); no renames, deletions left
+    /// out, links and submodules left out.
+    fn added_blobs(&self, repo: &Path, commits: &[String], scopes: &[String], until: Instant) -> Result<Vec<(String, String)>, Unanswered>;
+    /// The texts of these blobs, by id, as git holds them (no filter).
+    fn blob_texts(&self, repo: &Path, ids: &[String], until: Instant) -> Result<HashMap<String, String>, Unanswered>;
+    /// The newest commit `a` shares with any of `others` (`git merge-base a others…`).
+    fn merge_base_any(&self, repo: &Path, a: &str, others: &[String], until: Instant) -> Option<String>;
+}
+
+/// Whether `until` has passed: the built-in's one time check before a read of Push's look.
+#[cfg_attr(not(feature = "git-builtin"), allow(dead_code))]
+pub(crate) fn past(until: Instant) -> Result<(), Unanswered> {
+    if Instant::now() >= until {
+        return Err(Unanswered::TimedOut);
+    }
+    Ok(())
+}
+
+/// The backend this process uses (decision 3): with the `git-builtin` feature, the built-in for
+/// every local history operation, always, whatever git the machine has; without it, the git
+/// program. A test thread that fakes the git program (`FAKE_GIT`) gets the git program, and the
+/// test-only `test-history` feature lets a test pick (`use_for_tests`).
+pub(crate) fn current() -> &'static dyn History {
+    #[cfg(test)]
+    if shell::faked() {
+        return &Shell;
+    }
+    #[cfg(any(test, feature = "test-history"))]
+    if let Some(b) = chosen() {
+        return b.backend();
+    }
+    #[cfg(feature = "git-builtin")]
+    {
+        &builtin::Builtin
+    }
+    #[cfg(not(feature = "git-builtin"))]
+    {
+        &Shell
+    }
+}
+
+/// Which backend pushes and pulls (decisions 3 and 6). With the feature: the git program only when
+/// the caller gave no token and a real git program is here (decided without opening the macOS
+/// dialog), so the person's own ssh key and password helper keep working; else the built-in's own
+/// https and folder transports, which start no program. Without it: the git program.
+pub(crate) fn net(token: Option<&str>) -> &'static dyn History {
+    #[cfg(test)]
+    if shell::faked() {
+        return &Shell;
+    }
+    // a token is the built-in's to use: the git program never gets one
+    #[cfg(feature = "git-builtin")]
+    if token.is_some() {
+        return &builtin::Builtin;
+    }
+    #[cfg(any(test, feature = "test-history"))]
+    if let Some(b) = chosen() {
+        return b.backend();
+    }
+    #[cfg(feature = "git-builtin")]
+    {
+        if shell::git_present() == Some(true) {
+            return &Shell;
+        }
+        &builtin::Builtin
+    }
+    #[cfg(not(feature = "git-builtin"))]
+    {
+        let _ = token;
+        &Shell
+    }
+}
+
+/// Whether Push and Pull can take a token: the build has the built-in.
+pub(crate) const TAKES_TOKEN: bool = cfg!(feature = "git-builtin");
+
+/// The backends a test can run history under (feature `test-history`, or the crate's own tests).
+#[cfg(any(test, feature = "test-history"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// The git program.
+    Shell,
+    /// libgit2, in the process.
+    #[cfg(feature = "git-builtin")]
+    Builtin,
+}
+
+#[cfg(any(test, feature = "test-history"))]
+impl Backend {
+    fn backend(self) -> &'static dyn History {
+        match self {
+            Backend::Shell => &Shell,
+            #[cfg(feature = "git-builtin")]
+            Backend::Builtin => &builtin::Builtin,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-history"))]
+thread_local! {
+    static CHOSEN: std::cell::Cell<Option<Backend>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run this thread's history under `b` (Lorefile's own tests).
+#[cfg(test)]
+pub fn use_for_tests(b: Backend) {
+    CHOSEN.with(|c| c.set(Some(b)));
+}
+
+/// This thread's choice, else the process's: `LOREFILE_HISTORY=shell|builtin`, read only by a
+/// build with the test-only feature (a release build reads nothing from the environment, rule 11).
+#[cfg(any(test, feature = "test-history"))]
+fn chosen() -> Option<Backend> {
+    if let Some(b) = CHOSEN.with(|c| c.get()) {
+        return Some(b);
+    }
+    static PROCESS: std::sync::OnceLock<Option<Backend>> = std::sync::OnceLock::new();
+    *PROCESS.get_or_init(|| match std::env::var("LOREFILE_HISTORY").ok().as_deref().map(str::trim) {
+        Some("shell") => Some(Backend::Shell),
+        #[cfg(feature = "git-builtin")]
+        Some("builtin") => Some(Backend::Builtin),
+        _ => None,
+    })
+}
+
+/// `shell` or `builtin`: the backend this thread's history runs under.
+pub(crate) fn backend_name() -> &'static str {
+    current().name()
+}
+
+// --- The root cache (#54, build step 4) ---
+//
+// Which repository holds a folder used to be asked of git every time: `Space::proposals`, `accept`
+// and `dismiss` each asked it, and a short propose, list, accept ran `rev-parse` 15 times. Now each
+// folder's answer is kept, with what made it true: whether each folder from it up to the
+// filesystem's root has a `.git`. The answer is dropped as soon as that changes (Start history, a
+// person running `git init` or deleting `.git`), so it is never stale, and nothing else is cached:
+// "git did not answer" is never kept, and neither is "no repository" while a `.git` is on the
+// folder's path: that is a failed answer (git failed once, too many open files), and 0.4.3 asked
+// again on the next request instead of turning history off until a restart (engineer review 5).
+
+/// A folder's answer and the `.git` folders on its path when it was given.
+struct Kept {
+    backend: &'static str,
+    marks: Vec<bool>,
+    root: Option<PathBuf>,
+}
+
+static ROOTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Kept>>> = std::sync::LazyLock::new(Default::default);
+
+/// Whether each folder from `dir` up has a `.git` (a folder, or a file naming one elsewhere).
+fn marks(dir: &Path) -> Vec<bool> {
+    dir.ancestors().map(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()).collect()
+}
+
+/// The top of the repository holding `dir` (made whole), `Ok(None)` when there is none, and
+/// `Err(GIT_SILENT)` when git did not answer: asked of the backend once per folder while nothing
+/// on its path changes.
+pub(crate) fn root(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let h = current();
+    #[cfg(test)]
+    if shell::faked() {
+        return h.root(dir);
+    }
+    let key = crate::edit::canon(dir);
+    let now = marks(&key);
+    if let Some(k) = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        if k.backend == h.name() && k.marks == now {
+            return Ok(k.root.clone());
+        }
+    }
+    let answer = h.root(dir)?;
+    #[cfg(test)]
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).and_modify(|n| *n += 1).or_insert(1);
+    if answer.is_some() || !now.contains(&true) {
+        ROOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Kept { backend: h.name(), marks: now, root: answer.clone() });
+    }
+    Ok(answer)
+}
+
+/// How many times the backend was asked for `dir`'s root (tests).
+#[cfg(test)]
+static ASKED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn root_asks(dir: &Path) -> usize {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).get(&crate::edit::canon(dir)).copied().unwrap_or(0)
+}
+
+
+/// Whether the git program did not answer about `dir` lately (its back-off): never for the
+/// built-in, which waits on no program.
+pub(crate) fn silent_about(dir: &Path) -> bool {
+    current().name() == "shell" && shell::git_silent_about(dir)
+}
+
+/// Is there history on this machine? `None` while the git program does not answer.
+pub(crate) fn available() -> Option<bool> {
+    current().available()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Change, Decider, Note, Space};
+    use serde_json::json;
+
+    fn shop(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lorefile-history-{}-{}", tag, std::process::id())).join("shop");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+        crate::edit::canon(&dir)
+    }
+
+    /// The root cache (#54, build step 4): a propose, list, accept sequence asks which repository
+    /// holds the space once, where 0.4.3 ran `git rev-parse` 15 times.
+    #[test]
+    fn a_propose_list_accept_sequence_asks_for_the_root_once() {
+        if available() != Some(true) {
+            return;
+        }
+        let dir = shop("root-once");
+        assert_eq!(crate::edit::init_space(&dir, &dir, "person via CLI"), "on");
+        let before = root_asks(&dir);
+        let space = Space::load(&dir).unwrap();
+        let op = json!({ "op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order." });
+        space.propose(&Change::ops([op]), &Note::new("Support says purchase").from_agent("shop-assistant")).unwrap();
+        let w = space.proposals().unwrap().remove(0);
+        let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+        assert!(accepted.commit.is_some(), "{:?}", accepted);
+        let _ = space.proposals().unwrap();
+        assert_eq!(root_asks(&dir) - before, 1, "the root was asked once, then kept");
+    }
+
+    /// A test thread picks its backend; the others keep theirs.
+    #[test]
+    fn a_test_thread_picks_its_history_backend() {
+        use_for_tests(Backend::Shell);
+        assert_eq!(backend_name(), "shell");
+        #[cfg(feature = "git-builtin")]
+        {
+            use_for_tests(Backend::Builtin);
+            assert_eq!(backend_name(), "builtin");
+        }
+    }
+
+    /// A kept answer goes when a `.git` appears or disappears on the folder's path.
+    #[test]
+    fn the_kept_root_goes_when_a_repository_appears_or_disappears() {
+        if available() != Some(true) {
+            return;
+        }
+        let dir = shop("root-moves");
+        // a folder in no repository (the temporary folder may itself be in none)
+        let none = root(&dir).unwrap();
+        assert_eq!(root(&dir).unwrap(), none);
+        assert_eq!(crate::edit::init_space(&dir, &dir, "person via CLI"), "on");
+        assert_eq!(root(&dir).unwrap(), Some(dir.clone()), "Start history is seen at once");
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
+        assert_eq!(root(&dir).unwrap(), none, "a deleted .git is seen at once");
+    }
+
+    /// Engineer review 5, finding 4: "no repository" while a `.git` is on the folder's path is a
+    /// failed answer, and it is not kept: the next request asks again, as 0.4.3 did, instead of
+    /// history reading "off" (and saves going uncommitted) until a restart.
+    #[test]
+    fn a_failed_answer_is_never_kept_as_no_repository() {
+        if available() != Some(true) {
+            return;
+        }
+        let dir = shop("root-failed");
+        if root(&dir).unwrap().is_some() {
+            return; // the temporary folder is inside a repository here
+        }
+        // a `.git` that can't be read yet: no repository, for now
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        assert_eq!(root(&dir).unwrap(), None);
+        let asked = root_asks(&dir);
+        // it becomes readable, the `.git` on the path unchanged: seen at the next request
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
+        assert_eq!(crate::edit::init_space(&dir, &dir, "person via CLI"), "on");
+        assert_eq!(root(&dir).unwrap(), Some(dir.clone()), "a failed answer was kept");
+        assert!(root_asks(&dir) > asked, "asked again");
+        // and a real answer is kept as before
+        let asked = root_asks(&dir);
+        assert_eq!(root(&dir).unwrap(), Some(dir.clone()));
+        assert_eq!(root_asks(&dir), asked);
+    }
+}

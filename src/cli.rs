@@ -309,6 +309,24 @@ enum Cmd {
         #[arg(long = "param")]
         params: Vec<String>,
     },
+    /// Send this space's history to the address Share names (`origin`), as the page's Push does:
+    /// with your own git sign-in, or for an https address a token from `--token-stdin`.
+    Push {
+        /// Read a token for an https address from the first line of stdin (a personal access
+        /// token that may write to the repository), piped in: a terminal is refused, since it
+        /// would show the token as you type. It is used for this push only, never kept or printed
+        /// by Lorefile; it needs a Lorefile built with the built-in git (the default).
+        #[arg(long)]
+        token_stdin: bool,
+    },
+    /// Bring in what the shared copy has and this one doesn't (fast-forward only), as the page's
+    /// Pull does.
+    Pull {
+        /// Read a token for an https address from the first line of stdin, piped in (a terminal is
+        /// refused), for this pull only.
+        #[arg(long)]
+        token_stdin: bool,
+    },
     /// The examples: built in, added here, and the large ones fetched only when you ask by name.
     Examples {
         #[command(subcommand)]
@@ -738,12 +756,19 @@ fn parse_inputs(pairs: &[String]) -> Result<IndexMap<String, Json>> {
 }
 
 /// What `lorefile --version` prints after the program's name: the release and the file format it
-/// reads and writes (STABILITY.md).
+/// reads and writes (STABILITY.md), then how this build keeps history: `history: built-in` (no git
+/// program needed, #54) or `history: git program` (the slim build).
 fn version_line() -> &'static str {
+    let history = if history_builtin() { "built-in" } else { "git program" };
     // and the previews this copy has, when it has any (format freeze spec, 1d): `previews: approvals@1`
     let current: Vec<String> = preview::table().iter().filter(|p| p.state == preview::State::Current).map(|p| format!("{}@{}", p.name, p.revision)).collect();
     let previews = if current.is_empty() { String::new() } else { format!("; previews: {}", current.join(", ")) };
-    Box::leak(format!("{} (file format {}{})", env!("CARGO_PKG_VERSION"), schema::FORMAT, previews).into_boxed_str())
+    Box::leak(format!("{} (file format {}; history: {}{})", env!("CARGO_PKG_VERSION"), schema::FORMAT, history, previews).into_boxed_str())
+}
+
+/// Whether this build has the built-in git (`git-builtin`).
+fn history_builtin() -> bool {
+    cfg!(feature = "git-builtin")
 }
 
 /// `lorefile preview list|on|off`: what this copy has, and a person turning one on or off for a
@@ -880,6 +905,29 @@ struct MigrateAsk<'a> {
 }
 
 /// A command written wrong: its sentence, and exit 2, as a flag clap doesn't know exits (spec E1).
+/// The first line of stdin, for a token: never echoed, never written anywhere.
+fn token_from_stdin() -> Result<String> {
+    use std::io::IsTerminal as _;
+    let stdin = std::io::stdin();
+    let terminal = stdin.is_terminal();
+    read_token(stdin.lock(), terminal)
+}
+
+/// The token from the first line of `input`. A terminal is refused before anything is read: it
+/// would show the token on the screen as it is typed (#54, the second review's item 6).
+fn read_token(mut input: impl std::io::BufRead, terminal: bool) -> Result<String> {
+    if terminal {
+        bail!("--token-stdin reads the token from a pipe, never from what you type (a terminal shows it as you type it): pipe it in, e.g. `lorefile push --token-stdin < token.txt`");
+    }
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    let t = line.trim().to_string();
+    if t.is_empty() {
+        bail!("--token-stdin: the first line of stdin was empty; pipe the token in, e.g. `lorefile push --token-stdin < token.txt`");
+    }
+    Ok(t)
+}
+
 fn written_wrong(sentence: impl std::fmt::Display) -> ! {
     eprintln!("Error: {}", sentence);
     std::process::exit(2)
@@ -1066,6 +1114,39 @@ pub fn main() -> Result<()> {
             return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events);
         }
         _ => {}
+    }
+
+    // `push` and `pull`: Share's Push and Pull, a token read from stdin for this one call (#54)
+    if let Cmd::Push { token_stdin } | Cmd::Pull { token_stdin } = &cli.cmd {
+        let id = reg.resolve(cli.space.as_deref()).unwrap_or_else(|e| written_wrong(format!("{}. Pass --space <id>.", e)));
+        let info = reg.info(&id).ok_or_else(|| anyhow::anyhow!("no space {}", id))?;
+        if info.builtin {
+            bail!("{} ships inside Lorefile and has no history of its own to share", id);
+        }
+        let token = if *token_stdin { Some(token_from_stdin()?) } else { None };
+        let ask = edit::NetAsk { token: token.as_deref(), anyway: None };
+        // Push looks first at what it would send (#60): a private definition refuses it, in words
+        // that name each item and its fix; Push anyway is the page's, where a person names themself.
+        // Like Pull, it acts on the space's own history (or the folder of spaces'), never on a
+        // repository the space merely sits in (#54, the second review's item 5).
+        let done = if matches!(cli.cmd, Cmd::Push { .. }) {
+            edit::own_repo(&info.dir, &reg.root).and_then(|_| edit::git_push_with(&info.dir, ask).map_err(|e| e.words))
+        } else {
+            edit::git_pull_with(&info.dir, &reg.root, ask)
+        };
+        let said = done.map_err(|e| anyhow::anyhow!(e))?;
+        // the space's activity line, as the page's Push and Pull write one
+        // event: a Pull that brought changes emits its `space_changed` below; a Push changes no file
+        proposals::log(&info.dir, "person via CLI", &said, "");
+        if matches!(cli.cmd, Cmd::Pull { .. }) && !said.starts_with("Already") {
+            events::emit(&info.dir, events::saved("person via CLI", &[], &said, None, &[]));
+        }
+        if cli.json {
+            print_json(&serde_json::json!({ "ok": true, "summary": said }));
+        } else {
+            println!("{}", said);
+        }
+        return Ok(());
     }
 
     // `migrate`: each space by its own number, a base before the spaces built on it
@@ -1451,7 +1532,7 @@ pub fn main() -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -2554,4 +2635,20 @@ fn own_copy(target: &Path, from: &str) -> Result<()> {
     eprintln!("Copied {} into {} (a space of your own; history {})", from, target.display(), history);
     eprintln!("Next: lorefile serve --dir {} --allow-edit", target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #54, the second review's item 6: `--token-stdin` reads a token from a pipe only. A terminal
+    /// is refused before anything is read (it would show the token as it is typed), and the refusal
+    /// never holds what was typed.
+    #[test]
+    fn a_token_is_read_from_a_pipe_never_from_a_terminal() {
+        let e = read_token(&b"tok-typed-1234\n"[..], true).unwrap_err().to_string();
+        assert!(e.contains("pipe it in") && !e.contains("tok-typed-1234"), "{}", e);
+        assert_eq!(read_token(&b"  tok-piped-5678 \n"[..], false).unwrap(), "tok-piped-5678");
+        assert!(read_token(&b"\n"[..], false).unwrap_err().to_string().contains("was empty"));
+    }
 }

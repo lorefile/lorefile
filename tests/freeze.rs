@@ -15,6 +15,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Which history backend the library runs in this test build (#54). These tests make the git
+/// program hang on purpose; the built-in (`git-builtin`) starts no program, so they are the git
+/// program's, and CI's `history` job runs them with `LOREFILE_HISTORY=shell`.
+fn shell_history() -> bool {
+    let shell = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell");
+    !cfg!(feature = "git-builtin") || shell
+}
+
 fn copy_dir(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
     for e in fs::read_dir(src).unwrap() {
@@ -27,11 +35,14 @@ fn copy_dir(src: &Path, dst: &Path) {
     }
 }
 
-/// The git on this machine, by its full path, so the fake can hand everything else to it.
+/// The git on this machine, by its full path, so the fake can hand everything else to it. `None`
+/// when the program of that name doesn't answer `--version`: CI's history job puts one there that
+/// answers nothing, and checks it was asked nothing else.
 fn real_git() -> Option<String> {
     let out = Command::new("sh").args(["-c", "command -v git"]).output().ok()?;
     let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && p.starts_with('/')).then_some(p)
+    let answers = || Command::new(&p).arg("--version").output().is_ok_and(|o| o.status.success());
+    (out.status.success() && p.starts_with('/') && answers()).then_some(p)
 }
 
 fn git(real: &str, dir: &Path, args: &[&str]) {
@@ -154,6 +165,9 @@ fn add_term(term: &str) -> Json {
 /// after the back-off (4 s here, 30 s in use), everything is back by itself.
 #[test]
 fn a_git_that_does_not_answer_freezes_nothing_and_history_reads_unknown() {
+    if !shell_history() {
+        return;
+    }
     let Some(real) = real_git() else { return };
     let dir = scratch("silent");
     // a project repository holding the folder of spaces: `brand` has its own repository,
@@ -234,6 +248,9 @@ fn a_git_that_does_not_answer_freezes_nothing_and_history_reads_unknown() {
 /// With `--no-commit-edits` a save needs no git, so it goes through while git is silent.
 #[test]
 fn with_no_commit_edits_saves_go_through_while_git_does_not_answer() {
+    if !shell_history() {
+        return;
+    }
     let Some(real) = real_git() else { return };
     let dir = scratch("nocommit");
     let space = dir.join("brand");
@@ -252,6 +269,9 @@ fn with_no_commit_edits_saves_go_through_while_git_does_not_answer() {
 /// for the first, one writer per space, and lands after it. Every reader then sees both.
 #[test]
 fn a_request_held_for_five_seconds_holds_up_nobody_but_the_next_writer() {
+    if !shell_history() {
+        return;
+    }
     let Some(real) = real_git() else { return };
     let dir = scratch("held");
     let space = dir.join("brand");
@@ -309,6 +329,9 @@ fn a_request_held_for_five_seconds_holds_up_nobody_but_the_next_writer() {
 /// for the whole of it, so every space waited for the new one's first commit.
 #[test]
 fn creating_a_space_holds_up_no_other_space() {
+    if !shell_history() {
+        return;
+    }
     let Some(real) = real_git() else { return };
     let dir = scratch("create");
     let root = dir.join("spaces");
@@ -344,5 +367,41 @@ fn creating_a_space_holds_up_no_other_space() {
     assert!(root.join("fresh/.git").exists() && root.join("fresh/ontology.yaml").exists());
     let (status, list, _) = http(port, "GET", "/api/spaces", None);
     assert!(status == 200 && list.to_string().contains("\"fresh\""), "{}", list);
+    drop(srv);
+}
+
+/// Fix list 3, item 2 (#54): the Share card asks the git program where a Push really goes (`git
+/// remote get-url --push`), and asks it with the read limit, as its other questions: a git that
+/// stops answering that one question holds `GET /api/git` 5 seconds at most. On the built-in, whose
+/// other questions start no program, the card shows the address as written, with no "sends to"
+/// line. On the git program's history every question is that program's, and one it stopped
+/// answering half way makes the card "unknown", as for any other (the test above).
+#[test]
+fn the_share_card_waits_the_read_limit_at_most_for_where_push_goes() {
+    let Some(real) = real_git() else { return };
+    let dir = scratch("pushurl");
+    let space = dir.join("brand");
+    repo_space(&real, &space);
+    git(&real, &space, &["remote", "add", "origin", "https://example.invalid/sam/alpha.git"]);
+    let asked = dir.join("asked");
+    let fake = fake_git(&dir, &real, &format!("case \" $* \" in *\" get-url --push \"*) : > '{}'; exec sleep 60;; esac", asked.display()));
+    let srv = serve(&dir, &space, 7607, &fake, &[], &[]);
+    let (status, info, secs) = http(srv.port, "GET", "/api/git", None);
+    assert_eq!(status, 200, "{}", info);
+    assert!(info["sends_to"].is_null() && info["push_label"].is_null(), "nothing said about where git did not say: {}", info);
+    if shell_history() {
+        assert_eq!(info["history"], "unknown (git did not answer)", "{}", info);
+    } else {
+        assert_eq!(info["remote"], "https://example.invalid/sam/alpha.git", "the address as written: {}", info);
+        assert_eq!(info["history"], "on", "{}", info);
+    }
+    // the built-in pushes when the test picks it (`LOREFILE_HISTORY=builtin`): then git is not asked
+    let built_in_pushes = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "builtin");
+    if built_in_pushes {
+        assert!(!asked.exists() && secs < 2.0, "{:.3} s", secs);
+    } else {
+        assert!(asked.exists(), "the card asked the git program where Push goes");
+        assert!((4.5..9.0).contains(&secs), "the card waited the 5 s limit, no more: {:.3} s", secs);
+    }
     drop(srv);
 }
