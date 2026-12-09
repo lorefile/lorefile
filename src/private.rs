@@ -1946,6 +1946,38 @@ impl OpWalk<'_> {
     }
 }
 
+/// Whether a YAML text marks a definition private, which no set read from the space before the
+/// change knows yet: a `private` key that is true, at any depth, however it is spelled (`"private":
+/// true`, `private:  true # note`, a flow map). Read as YAML, never matched as text (re-check of
+/// the 0.4.5 review, 1). A text that isn't YAML and says "private" anywhere counts as one: an event
+/// stays quiet when in doubt.
+pub fn marks_private(text: &str) -> bool {
+    fn walk(v: &serde_yaml::Value) -> bool {
+        match v {
+            serde_yaml::Value::Mapping(m) => m.iter().any(|(k, v)| {
+                let private = k.as_str().is_some_and(|k| k.trim().eq_ignore_ascii_case("private"));
+                // `private: {{hide}}`, before the param is filled in, reads as a map of a map
+                let param = v.as_mapping().is_some_and(|m| m.keys().any(|k| k.is_mapping()));
+                let yes = param || v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
+                (private && yes) || walk(v)
+            }),
+            serde_yaml::Value::Sequence(s) => s.iter().any(walk),
+            serde_yaml::Value::Tagged(t) => walk(&t.value),
+            _ => false,
+        }
+    }
+    match serde_yaml::from_str::<serde_yaml::Value>(text) {
+        Ok(v) => walk(&v),
+        Err(_) => text.to_ascii_lowercase().contains("private"),
+    }
+}
+
+/// Whether a proposal would add a private definition, read from its texts alone: what `describe` and
+/// a hint ask of each one that waits, without compiling the space for it (`would_add` does).
+pub fn waits_private(p: &crate::proposals::Proposal) -> bool {
+    p.parts().iter().any(|(f, text, _)| under_private(f) || marks_private(text))
+}
+
 /// Whether these files, laid over the space at `root`, would make something private that
 /// is not now: a file under `private/`, or a definition marked so. Files that don't load can't be
 /// asked, so one that says `private` anywhere counts.
@@ -3171,5 +3203,12 @@ mod tests {
         assert_eq!(j, serde_json::json!({ "message": "(private) and (private)", "rows": [["the whale song"]], "record": { "engagement_id": "whale" }, "caller": { "name": "whale" } }));
         assert_eq!(scrub.text_keeping("for: \"what is a whale\" and whale", &["what is a whale".to_string()]), "for: \"what is a whale\" and (private)");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_param_after_private_reads_as_private() {
+        assert!(marks_private("action: a\nprivate: {{hide}}\n"));
+        // a field that is called `private` marks nothing
+        assert!(!marks_private("entity: A\nproperties:\n  private: { type: boolean, description: Is it. }\n"));
     }
 }

@@ -229,11 +229,7 @@ impl Space {
         let waiting: Vec<crate::proposals::Proposal> = crate::proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
         if !self.private {
             for p in &waiting {
-                let parts = match crate::review::prepare(&now.ont, p) {
-                    crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => files,
-                    crate::review::Prepared::Stale { .. } => p.parts().into_iter().map(|(f, t, _)| (f, t)).collect(),
-                };
-                if touches_private(&now, p, &parts) || (p.check.is_none() && crate::private::would_add(&now.dir, now.private_set(), &parts)) {
+                if private_proposal(&now, p) {
                     return Err(Error::Refused { message: format!("The waiting proposal {} would add a private definition, and a copy carries every proposal that waits: copy the space through include_private(), or decide on that one first. Nothing was written.", p.id) });
                 }
             }
@@ -712,7 +708,8 @@ impl Space {
     /// what it would write today, who proposed it and why, and whether [`Space::accept`] can take
     /// it. The folder is read again for it, whatever this `Space` holds. Without
     /// [`Space::include_private`], a file that holds or names a private definition shows no text,
-    /// as [`Space::plan`] holds it back, and such a proposal can't be accepted here. A value
+    /// as [`Space::plan`] holds it back, and such a proposal can't be accepted here; nor can one
+    /// that would add a private definition, which is held back whole. A value
     /// `validate` flags as a possible secret (W130) never shows.
     ///
     /// # Errors
@@ -816,8 +813,7 @@ impl Space {
         let (by, name) = decider.by()?;
         let dir = &self.loaded.dir;
         let (_lock, now, p) = self.decision(&waiting.id)?;
-        let parts: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
-        if touches_private(&now, &p, &parts) {
+        if private_proposal(&now, &p) {
             if !self.private {
                 return Err(Error::Refused { message: private_sentence(&p.id) });
             }
@@ -1162,14 +1158,8 @@ impl Space {
     fn waiting(&self, now: &crate::spaces::Loaded, p: &crate::proposals::Proposal, ctx: &crate::review::Ctx) -> Waiting {
         // a proposal that touches a private definition, for a caller who may not see one: held back
         // whole, before anything is reviewed (a review or a stale sentence quotes the private text)
-        if !self.private {
-            let mut parts: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
-            if let crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } = crate::review::prepare(&now.ont, p) {
-                parts.extend(files);
-            }
-            if touches_private(now, p, &parts) {
-                return held_back(now, p);
-            }
+        if !self.private && private_proposal(now, p) {
+            return held_back(now, p);
         }
         let mut blocked = now.ont.older_refusal();
         let (prepared, seen) = match &p.check {
@@ -1290,9 +1280,20 @@ fn private_sentence(id: &str) -> String {
 fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Waiting {
     let why = private_sentence(&p.id);
     // a file that holds or names a private definition goes unnamed too: its path may be one
-    let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
+    let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) || crate::private::marks_private(t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
     let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
     Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, areas: None, definitions: None, seen: String::new(), shown_private: false }
+}
+
+/// Whether a proposal is private to a caller who may not see private definitions: it touches or names
+/// one (`touches_private`), or would add one. Its files as they would be written today, and as sent.
+fn private_proposal(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> bool {
+    let sent: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
+    let today = match crate::review::prepare(&now.ont, p) {
+        crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => files,
+        crate::review::Prepared::Stale { .. } => sent.clone(),
+    };
+    touches_private(now, p, &sent) || touches_private(now, p, &today) || (p.check.is_none() && crate::private::would_add(&now.dir, now.private_set(), &today))
 }
 
 /// Whether a proposal holds or names a private definition: a file under `private/`, a file that
