@@ -214,6 +214,10 @@ fn a_move_that_would_commit_a_filtered_file_writes_nothing() {
     git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "start"]);
     let before = snapshot(&d.0);
     let (code, out, err) = migrate(&d.0, &[]);
+    if cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell") {
+        assert_eq!((code, git(&d.0, &["rev-list", "--count", "HEAD"]).as_str()), (0, "2"), "the git program commits the move: {}{}", out, err);
+        return;
+    }
     assert_ne!(code, 0, "{}{}", out, err);
     let said = format!("{}{}", out, err);
     assert!(said.contains("ontology.yaml is set to go through a git filter (`filter=sealed` in .gitattributes), which Lorefile can't run, so it was not saved. Edit it outside Lorefile and commit it with git, or remove the filter for this file. Nothing was moved."), "{}", said);

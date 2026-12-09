@@ -5280,6 +5280,7 @@ mod tests {
         assert_eq!(save().refused.as_deref(), Some(said.as_str()));
         assert_eq!(std::fs::read_to_string(dir.join("glossary.yaml")).unwrap(), glossary);
         assert_eq!(propose(&dir).unwrap_err(), said);
+        // event: none; a test's own line, which must go nowhere
         crate::proposals::log(&dir, PAGE, "a line", "glossary.yaml");
         if git_available() {
             assert_eq!(init_space(&dir, &dir, PAGE), format!("off (git could not start a repository: {})", said));
@@ -5297,9 +5298,11 @@ mod tests {
             symlink(away.join("mine.txt"), dir.join(".lorefile").join(own)).unwrap();
         }
         symlink(&away, dir.join(".lorefile/proposals")).unwrap();
-        symlink(&away, dir.join(".lorefile/examples/ecommerce")).unwrap();
+        // a pack: every build ships those, and the library on its own ships nothing else
+        symlink(&away, dir.join(".lorefile/examples").join(&crate::spaces::pack_names()[0])).unwrap();
         let out = save();
         assert!(out.written, "{:?}", out);
+        // event: none; a test's own line, which must go nowhere
         crate::proposals::log(&dir, PAGE, "a line", "glossary.yaml");
         assert_eq!(propose(&dir).unwrap_err(), is_link(&dir.join(".lorefile/proposals")));
         assert!(crate::spaces::Registry::discover(&dir, true, false).unwrap().examples_dir.is_some_and(|d| !d.starts_with(&dir)));
