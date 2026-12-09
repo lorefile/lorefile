@@ -7,6 +7,7 @@
 //! as long as the clone does. A worktree or a submodule has a git folder of its own, so each served
 //! folder has files of its own. The server, `lorefile token` and the library all ask here.
 
+use crate::history::Unasked;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -57,10 +58,11 @@ pub(crate) fn place(root: &Path, name: &str, making: bool) -> Place {
         (_, _, true) => crate::history::is_tracked(&own),
         _ => Ok(false),
     };
-    let unchecked = held.as_ref().err().map(|e| match crate::history::available() {
-        _ if crate::edit::is_silent(e) => "git did not answer",
-        Some(false) => "git was not found on this computer",
-        _ => "it can't open the repository",
+    let unchecked = held.as_ref().err().map(|e| match e {
+        Unasked::Failed(e) if crate::edit::is_silent(e) => "git did not answer",
+        Unasked::Failed(_) => "a read of the repository failed",
+        Unasked::Closed if crate::history::available() == Some(false) => "git was not found on this computer",
+        Unasked::Closed => "it can't open the repository",
     });
     let held = held.unwrap_or(false);
     let kept = kept.filter(|_| held);
@@ -154,10 +156,71 @@ mod tests {
             assert!(there.said("").unwrap().contains(&format!("is used, but Lorefile could not check whether it came with this folder's git history ({}).", why)));
         }
         shell::FAKE_GIT.with(|g| *g.borrow_mut() = None);
+        // a `.git` nobody may look into (a person who may look into everything skips this)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = base.join("refused");
+            let mode = |m: u32| std::fs::set_permissions(dir.join(".git"), std::fs::Permissions::from_mode(m)).unwrap();
+            mode(0o000);
+            if std::fs::symlink_metadata(dir.join(".git/HEAD")).is_err() {
+                assert!(place(&dir, "auth.toml", true).unchecked.is_some());
+            }
+            mode(0o755);
+        }
         // no repository around it: nothing to ask, nothing to say
         let plain = base.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         assert!(place(&plain, "auth.toml", true).said("").is_none());
         let _ = std::fs::remove_dir_all(&base);
+    }
+    /// A repository that opens and can't be read through is not a no either: the sign-in says so, and of a
+    /// waiting proposal's approvals none counts and none is added until git answers.
+    #[test]
+    fn a_read_that_fails_is_said_and_never_taken_for_a_no() {
+        for backend in [
+            Backend::Shell,
+            #[cfg(feature = "git-builtin")]
+            Backend::Builtin,
+        ] {
+            use_for_tests(backend);
+            if crate::history::available() != Some(true) {
+                continue;
+            }
+            let tag = format!("{:?}", backend);
+            let dir = std::env::temp_dir().join(format!("lorefile-sign-in-unread-{}-{}", tag, std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join(".lorefile/proposals")).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let own = |name: &str| dir.join(".lorefile").join(name);
+            std::fs::write(own("auth.toml"), "token = \"x\"\n").unwrap();
+            let who = crate::history::Ident::new("Sam", "sam@example.invalid");
+            crate::history::current().init(&dir, &who, "Start").unwrap();
+            assert_eq!(crate::history::held(&own("auth.toml")), Ok(true), "{}: committed with the rest", tag);
+            // a proposal made here since, with one approval
+            let kept = crate::proposals::Proposal { id: "p-1".into(), status: "pending".into(), approvals: vec![crate::proposals::PolicyApproval { by: "Priya".into(), at: "2026-12-01T09:00:00Z".into() }], ..Default::default() };
+            crate::proposals::save(&dir, &kept).unwrap();
+            let counted = || crate::proposals::get(&dir, "p-1").unwrap().approvals.len();
+            assert_eq!((counted(), crate::proposals::approval_would_not_count(&dir, &kept)), (1, None), "{}", tag);
+            // the index is gone, and so is every object but HEAD's commit
+            let head = crate::history::current().resolve(&dir, "HEAD", crate::history::How::Plumb).unwrap();
+            std::fs::remove_file(dir.join(".git/index")).unwrap();
+            for d in std::fs::read_dir(dir.join(".git/objects")).unwrap().flatten().filter(|d| d.file_name().len() == 2) {
+                for f in std::fs::read_dir(d.path()).unwrap().flatten() {
+                    if format!("{}{}", d.file_name().to_string_lossy(), f.file_name().to_string_lossy()) != head {
+                        std::fs::remove_file(f.path()).unwrap();
+                    }
+                }
+            }
+            for asked in [crate::history::held(&own("auth.toml")), crate::history::is_tracked(&own("auth.toml"))] {
+                assert!(matches!(asked, Err(Unasked::Failed(_))), "{}: {:?}", tag, asked);
+            }
+            assert_eq!(place(&dir, "auth.toml", true).unchecked, Some("a read of the repository failed"), "{}", tag);
+            let text = std::fs::read_to_string(own("proposals/p-1.json")).unwrap();
+            assert_eq!(counted(), 0, "{}", tag);
+            assert!(crate::proposals::approval_would_not_count(&dir, &kept).unwrap().ends_with("Nothing was changed: try again in a moment."));
+            assert_eq!(std::fs::read_to_string(own("proposals/p-1.json")).unwrap(), text, "{}: the file is as it was", tag);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

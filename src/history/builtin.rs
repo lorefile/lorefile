@@ -129,6 +129,16 @@ fn commit_of<'r>(repo: &'r Repository, spec: &str) -> Result<Commit<'r>, git2::E
     object(repo, spec)?.peel_to_commit()
 }
 
+/// The tree of the commit `rev` names; `None` when it names none (a history with no commit yet). A commit
+/// or a tree that is there and can't be read is an error.
+fn tree_if_any<'r>(repo: &'r Repository, rev: &str) -> Result<Option<Tree<'r>>, String> {
+    match commit_of(repo, rev) {
+        Ok(c) => c.tree().map(Some).map_err(words),
+        Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::UnbornBranch | ErrorCode::InvalidSpec | ErrorCode::Ambiguous) => Ok(None),
+        Err(e) => Err(words(e)),
+    }
+}
+
 fn tree_at<'r>(repo: &'r Repository, spec: &str) -> Result<Option<Tree<'r>>, git2::Error> {
     if spec == EMPTY_TREE {
         return Ok(None);
@@ -755,23 +765,41 @@ impl History for Builtin {
 
     fn tracked(&self, repo: &Path, path: &str) -> Result<bool, String> {
         let r = open(repo)?;
-        let p = Path::new(path);
-        Ok(r.index().map_err(words)?.get_path(p, 0).is_some() || tree_at(&r, "HEAD").ok().flatten().is_some_and(|t| t.get_path(p).is_ok()))
+        // any stage: a file two sides of a merge changed has no stage 0
+        let index = r.index().map_err(words)?;
+        if (0..=3).any(|stage| index.get_path(Path::new(path), stage).is_some()) {
+            return Ok(true);
+        }
+        let Some(mut tree) = tree_if_any(&r, "HEAD")? else { return Ok(false) };
+        // a folder at a time: `get_path` says the same of no such path and of a folder it can't read
+        let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
+        for part in folders.split('/').filter(|p| !p.is_empty()) {
+            let next = match tree.get_name(part) {
+                Some(e) if e.kind() == Some(git2::ObjectType::Tree) => r.find_tree(e.id()).map_err(words)?,
+                _ => return Ok(false),
+            };
+            tree = next;
+        }
+        let there = tree.get_name(name).is_some();
+        Ok(there)
     }
 
     fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String> {
         let r = open(repo)?;
         let odb = r.odb().map_err(words)?;
-        Ok(super::as_git_has_it(bytes).iter().any(|b| git2::Oid::hash_object(git2::ObjectType::Blob, b).is_ok_and(|id| odb.exists(id))))
+        for b in super::as_git_has_it(bytes) {
+            match odb.read_header(git2::Oid::hash_object(git2::ObjectType::Blob, &b).map_err(words)?) {
+                Ok(_) => return Ok(true),
+                Err(e) if e.code() == ErrorCode::NotFound => {}
+                Err(e) => return Err(words(e)),
+            }
+        }
+        Ok(false)
     }
 
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {
         let r = open(repo)?;
-        let tree = match commit_of(&r, rev) {
-            Ok(c) => Some(c.tree().map_err(words)?),
-            Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::UnbornBranch | ErrorCode::InvalidSpec | ErrorCode::Ambiguous) => None,
-            Err(e) => return Err(words(e)),
-        };
+        let tree = tree_if_any(&r, rev)?;
         // no such path is `None`; a path that is there and can't be read is an error
         let held = |p: &String| -> Result<Option<Vec<u8>>, String> {
             let Some(t) = &tree else { return Ok(None) };

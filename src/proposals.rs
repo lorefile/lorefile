@@ -3,6 +3,7 @@
 //! log. Both live under `<ontology>/.lorefile/`, which the loader ignores.
 
 use crate::edit::Outcome;
+use crate::history::Unasked;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::io::Write;
@@ -555,19 +556,27 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
 /// space's policy may want several people's Accept (#76), and each is kept in the proposal's file. In a
 /// file git holds they may have come with the repository, so none of them counts; the proposal itself
 /// still waits. One that was accepted keeps its record.
+/// A repository that was asked and gave no answer is not a no, so then none counts either; one that can't
+/// be opened here keeps no history of the file that Lorefile knows of, and they count as before.
 fn approvals_given_here(at: &Path, mut p: Proposal) -> Proposal {
-    if !p.approvals.is_empty() && p.status != "accepted" && crate::history::held(at).unwrap_or(false) {
+    if !p.approvals.is_empty() && p.status != "accepted" && !matches!(crate::history::held(at), Ok(false) | Err(Unasked::Closed)) {
         p.approvals.clear();
     }
     p
 }
 
-/// Why one more approval can't be kept in this proposal: git tracks its file, so it would not count.
-/// The approvals in the file are taken out of it now, while it is known where they came from.
+/// Why one more approval can't be kept in this proposal: git tracks its file, so it would not count, or
+/// git gave no answer, so nobody knows which do (nothing is changed then). The approvals in a tracked file
+/// are taken out of it now, while it is known where they came from.
 pub fn approval_would_not_count(root: &Path, p: &Proposal) -> Option<String> {
-    let at = proposals_dir(root).join(format!("{}.json", p.id));
-    if crate::store::is_bound(root) || !crate::history::is_tracked(&at).unwrap_or(false) {
+    if crate::store::is_bound(root) {
         return None;
+    }
+    let at = proposals_dir(root).join(format!("{}.json", p.id));
+    match crate::history::held(&at).and_then(|held| Ok(held && crate::history::is_tracked(&at)?)) {
+        Ok(true) => {}
+        Ok(false) | Err(Unasked::Closed) => return None,
+        Err(Unasked::Failed(_)) => return Some("Lorefile could not ask git whether this proposal's file came with the repository, so it can't tell which approvals count. Nothing was changed: try again in a moment.".into()),
     }
     if let Err(e) = write(root, &Proposal { approvals: vec![], ..p.clone() }) {
         return Some(e);

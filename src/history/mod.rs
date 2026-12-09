@@ -285,9 +285,10 @@ pub(crate) trait History: Send + Sync {
     fn blob(&self, repo: &Path, rev: &str, path: &str, how: How) -> Result<Option<Vec<u8>>, String>;
     /// Several files' bytes at one commit, in one go, in order.
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String>;
-    /// Whether the index or `HEAD` has this path (from the top).
+    /// Whether the index or `HEAD` has this path (from the top). A read that failed is an error.
     fn tracked(&self, repo: &Path, path: &str) -> Result<bool, String>;
-    /// Whether the repository has a file that reads just like this, under any name, in any commit.
+    /// Whether the repository has a file that reads just like this, under any name, in any commit. A
+    /// read that failed is an error.
     fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String>;
     /// `ours` with the change from `base` to `theirs` laid on top; `None` when the two clash.
     fn merge3(&self, ours: &str, base: &str, theirs: &str) -> Option<String>;
@@ -538,38 +539,48 @@ pub(crate) fn root(dir: &Path) -> Result<Option<PathBuf>, String> {
     Ok(answer)
 }
 
+/// Why a repository around a file gave no answer about it. Neither is a no.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Unasked {
+    /// It can't be opened here: its format, another user's folder, no git program.
+    Closed,
+    /// It was asked, and git did not answer or a read failed.
+    Failed(String),
+}
+
 /// Whether git holds the file `at` (0.4.8): one of Lorefile's own files (`.lorefile/…`) that may not
 /// have begun on this computer, or that others have a copy of. It is tracked, or it reads just like a
 /// version git has (a file a later commit took out of git and left in the folder).
-pub(crate) fn held(at: &Path) -> Result<bool, String> {
+pub(crate) fn held(at: &Path) -> Result<bool, Unasked> {
     around(at, |h, top, path, file| Ok(h.tracked(top, path)? || std::fs::read(file).map_or(Ok(false), |b| h.has_text(top, &b))?))
 }
 
 /// Whether git tracks the file `at`, so what is written there next is git's to commit.
-pub(crate) fn is_tracked(at: &Path) -> Result<bool, String> {
+pub(crate) fn is_tracked(at: &Path) -> Result<bool, Unasked> {
     around(at, |h, top, path, _| h.tracked(top, path))
 }
 
 /// `ask` (the repository's top, the file from there, the file) of every repository around the file `at`,
 /// until one says yes: about the file under the name the disk has for it (links followed, in its own
 /// capitals), and about each link on the way to it. A repository is a folder above with a `.git`, never
-/// one the files themselves are laid out as. One that is there and can't be asked (no git program, or one
-/// that refuses the folder) is an error, never a no.
-fn around(at: &Path, ask: impl Fn(&dyn History, &Path, &str, &Path) -> Result<bool, String>) -> Result<bool, String> {
+/// one the files themselves are laid out as.
+fn around(at: &Path, ask: impl Fn(&dyn History, &Path, &str, &Path) -> Result<bool, String>) -> Result<bool, Unasked> {
     let at = std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf());
     let links = at.ancestors().filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
     let names = std::iter::once(canon_or(&at)).chain(links.filter_map(|p| Some(canon_or(p.parent()?).join(p.file_name()?))));
     for file in names {
         for top in file.ancestors().skip(1).filter(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()) {
             let path = file.strip_prefix(top).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-            match root(top)? {
-                Some(r) if r == top => {
-                    if ask(current(), top, &path, &file)? {
+            match root(top) {
+                Ok(Some(r)) if r == top => {
+                    if ask(current(), top, &path, &file).map_err(Unasked::Failed)? {
                         return Ok(true);
                     }
                 }
-                _ if git_dir(top).is_some() => return Err(format!("the repository in {} can't be asked", top.display())),
-                _ => {}
+                Err(e) if crate::edit::is_silent(&e) => return Err(Unasked::Failed(e)),
+                Err(_) => return Err(Unasked::Closed),
+                Ok(_) if may_be_one(top) => return Err(Unasked::Closed),
+                Ok(_) => {}
             }
         }
     }
@@ -582,6 +593,22 @@ pub(crate) fn git_dir(top: &Path) -> Option<PathBuf> {
     let at = top.join(".git");
     let dir = if at.is_dir() { at } else { top.join(std::fs::read_to_string(&at).ok()?.strip_prefix("gitdir:")?.trim()) };
     std::fs::symlink_metadata(dir.join("HEAD")).is_ok().then(|| crate::edit::canon(&dir))
+}
+
+/// Whether the `.git` in `top` may be a repository's, when nothing here can open it: it has a `HEAD`, or
+/// can't be looked into. An empty `.git`, or a `.git` file naming a folder that is gone, is none.
+fn may_be_one(top: &Path) -> bool {
+    let is_gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let at = top.join(".git");
+    let dir = match std::fs::read_to_string(&at) {
+        _ if at.is_dir() => at,
+        Ok(t) => match t.strip_prefix("gitdir:") {
+            Some(d) => top.join(d.trim()),
+            None => return false,
+        },
+        Err(e) => return !is_gone(e),
+    };
+    !std::fs::symlink_metadata(dir.join("HEAD")).is_err_and(is_gone)
 }
 
 /// A path made whole as far as it exists: a removed file (or a removed folder of files) keeps
