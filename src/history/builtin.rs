@@ -1541,6 +1541,20 @@ mod tests {
         drop(listener);
     }
 
+    /// The security review of lane L, finding 1: a folder address whose 7th or 8th byte is inside
+    /// a letter of two or three bytes crashed Push and Pull (the CLI exited 101, the page answered an
+    /// empty 500). Now each is an address like any other: here, one with no repository there.
+    #[test]
+    fn a_folder_address_with_letters_beyond_ascii_is_pushed_and_pulled_without_a_crash() {
+        let d = space("letters");
+        for url in ["/Users/émile/lore-shared.git", "/home/émile/shared.git", "/data/日本/shared.git"] {
+            let push = Builtin.push(&d, url, "", None).unwrap_err();
+            assert!(push.starts_with("There is no repository at that address"), "{}: {}", url, push);
+            let pull = Builtin.pull(&d, url, "", "main", None).unwrap_err();
+            assert!(pull.starts_with("There is no repository at that address"), "{}: {}", url, pull);
+        }
+    }
+
     /// Push and Pull to a folder by the built-in: the remote-tracking branch and the upstream as
     /// `git push -u` leaves them, a fast-forward Pull, and both sides changed said in words, with
     /// and without a git program (ontology review 5, finding 4).

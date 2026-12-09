@@ -124,8 +124,11 @@ impl Drop for Within {
 /// The address libgit2 is given for `url`: an https or http address under this transport's own
 /// scheme, any other (a folder) as it is.
 pub(crate) fn address(url: &str) -> String {
+    // bytes, never a cut of the text: a folder address's 7th or 8th byte can be inside a letter
+    // (`/Users/émile/…`), and a cut there panics (the security review of lane L, finding 1)
     for (theirs, ours) in SCHEMES {
-        if url.len() >= theirs.len() && url[..theirs.len()].eq_ignore_ascii_case(theirs) {
+        if url.as_bytes().get(..theirs.len()).is_some_and(|p| p.eq_ignore_ascii_case(theirs.as_bytes())) {
+            // the scheme is ASCII, so the rest starts on a letter's first byte
             return format!("{}{}", ours, &url[theirs.len()..]);
         }
     }
@@ -527,6 +530,11 @@ mod tests {
         assert_eq!(address("HTTPS://git.example/x.git"), "lorefile-https://git.example/x.git");
         assert_eq!(address("http://127.0.0.1:7931/x.git"), "lorefile-http://127.0.0.1:7931/x.git");
         assert_eq!(address("/srv/x.git"), "/srv/x.git");
+        // a letter of two or three bytes where a scheme would end: compared as bytes, no panic
+        for folder in ["/Users/émile/lore-shared.git", "/home/émile/shared.git", "/data/日本/shared.git", "/tmp/aé/shared.git", "ééééé://x/y.git", "D:\\Données\\x.git"] {
+            assert_eq!(address(folder), folder);
+        }
+        assert_eq!(address("https://git.example/été.git"), "lorefile-https://git.example/été.git");
         assert_eq!(address("file:///srv/x.git"), "file:///srv/x.git");
     }
 
