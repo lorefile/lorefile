@@ -154,7 +154,9 @@ pub(crate) trait History: Send + Sync {
     fn name(&self) -> &'static str;
     /// Whether history can work on this machine: `None` when the git program did not answer.
     fn available(&self) -> Option<bool>;
-    /// The top of the repository holding `dir` (made whole), `Ok(None)` when there is none.
+    /// The top of the repository holding `dir` (made whole), `Ok(None)` when there is none,
+    /// `Err(GIT_SILENT)` when the git program did not answer, and `Err` with a sentence ("History is
+    /// off: …") when a `.git` on the folder's path holds a repository the built-in can't open.
     fn root(&self, dir: &Path) -> Result<Option<PathBuf>, String>;
     /// Whether the repository at `repo` ignores `path`; `None` when git did not answer.
     fn ignored(&self, repo: &Path, path: &Path) -> Option<bool>;

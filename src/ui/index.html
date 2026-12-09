@@ -5126,6 +5126,8 @@ function historyCard(g){
   if (g.builtin) return `<div class="card"><b>History</b><div class="muted">A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group === 'pack' ? 'pack' : 'example'} has no history of its own. Copy it into a space of your own and that space starts one.</div></div>`;
   const h = g.history || '';
   if (historyUnknown(h)) return `<div class="card need" id="vc"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
+  // a .git here that Lorefile's built-in git can't open (a SHA-256 repository): why, and what to do
+  if (g.unreadable) { const why = String(g.unreadable).replace(/^History is off: /, ''); return `<div class="card need" id="vc"><b>History is off</b><div>${esc(why.charAt(0).toUpperCase() + why.slice(1))}</div></div>`; }
   if (h === 'off (git not found)') return `<div class="card need" id="vc"><b>History is off</b><div>git was not found on this computer, so changes are saved as files but nothing records who changed what. Install git (most developer machines have it already) and restart the server, or use Lorefile's full build, which needs no git program; a new space then starts its history by itself.</div></div>`;
   if (h === 'off (no repository yet)') return `<div class="card need" id="vc"><b>History is off for this space</b><div>This space was made before history started by itself, or by hand. Start it and every change from now on is saved as a commit you can read and undo on the History page. It stays on this computer until you share it.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   if (g.nested) {

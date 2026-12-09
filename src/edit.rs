@@ -2234,6 +2234,10 @@ pub enum Home {
     Other(PathBuf),
     /// git did not answer in time (now, or less than 30 s ago): there may be a repository or not.
     Unknown,
+    /// A `.git` on the folder's path holds a repository the built-in can't open (a SHA-256 one),
+    /// with the sentence that says so ("History is off: …"). Never started over, never committed
+    /// to (0.4.6 lane F).
+    Unreadable(String),
 }
 
 /// The `history` word while git does not answer. The page says "History: unknown right now".
@@ -2248,7 +2252,21 @@ impl Home {
             Home::Own(_) => "on",
             Home::Other(_) => "off (inside another repository)",
             Home::Unknown => HISTORY_UNKNOWN,
+            Home::Unreadable(_) => HISTORY_UNREADABLE,
         }
+    }
+}
+
+/// The `history` word for a repository the built-in can't open; `/api/git` says why in `unreadable`.
+pub const HISTORY_UNREADABLE: &str = "off (the repository can't be read)";
+
+/// `git_root`'s error in words: git not answering as `silent` says it, and a repository the built-in
+/// can't open in its own sentence (0.4.6 lane F).
+fn root_error(e: String, silent: impl FnOnce() -> String) -> String {
+    if is_silent(&e) {
+        silent()
+    } else {
+        e
     }
 }
 
@@ -2259,7 +2277,8 @@ pub fn home(dir: &Path, spaces_root: &Path) -> Home {
         Some(true) => {}
     }
     match git_root(dir) {
-        Err(_) => Home::Unknown,
+        Err(e) if is_silent(&e) => Home::Unknown,
+        Err(e) => Home::Unreadable(e),
         Ok(None) => Home::Nowhere,
         Ok(Some(r)) if r == canon(dir) || r == canon(spaces_root) => Home::Own(r),
         Ok(Some(r)) => match ignored_by(&r, dir) {
@@ -2281,7 +2300,9 @@ fn ignored_by(repo: &Path, dir: &Path) -> Option<bool> {
 pub fn owns_history(dir: &Path, spaces_root: &Path) -> Option<bool> {
     match git_root(dir) {
         Ok(Some(r)) => Some(r == canon(dir) || r == canon(spaces_root)),
+        // a repository the built-in can't open is not committed to: its saves stay files
         Ok(None) => Some(false),
+        Err(e) if !is_silent(&e) => Some(false),
         Err(_) => None,
     }
 }
@@ -2332,7 +2353,7 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
         Ok(None) => return Err("the ontology folder is not inside a git repository, so nothing was committed".to_string()),
-        Err(_) => return Err(silent_commit()),
+        Err(e) => return Err(root_error(e, silent_commit)),
     };
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2377,6 +2398,8 @@ pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -
         Home::NoGit => return Home::NoGit.word().into(),
         // never a second repository on a folder that may already lie inside one
         Home::Unknown => return Home::Unknown.word().into(),
+        // never a new repository over a `.git` that is there but can't be read (0.4.6 lane F)
+        Home::Unreadable(_) => return HISTORY_UNREADABLE.into(),
         Home::Other(_) => return Home::Other(PathBuf::new()).word().into(),
         Home::Own(repo) => {
             if repo != canon(dir) {
@@ -2398,6 +2421,11 @@ pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -
 fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
     let lock = repo_lock(dir);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // never over a `.git` that is there, readable or not: one git can't open as a repository (an
+    // empty folder, a `.git` file naming a folder that is gone) reads as no repository (0.4.6 lane F)
+    if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+        return Err("this folder has a .git already that can't be opened as a repository, so no new history was started over it".into());
+    }
     // the state folder hides itself before the first `git add`, and so do the rows in data/
     crate::spaces::lorefile_dir(dir);
     ignore_data(dir);
@@ -2512,7 +2540,7 @@ fn commit_all_as(root: &Path, message: &str, via: &str) -> Result<Option<String>
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
         Ok(None) => return Err("not inside a git repository".to_string()),
-        Err(_) => return Err(silent_commit()),
+        Err(e) => return Err(root_error(e, silent_commit)),
     };
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2610,6 +2638,13 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
     let repo = match &h {
         Home::Own(r) | Home::Other(r) => r.clone(),
         Home::Unknown => return unknown(),
+        // why history is off, for the Share card (0.4.6 lane F)
+        Home::Unreadable(why) => {
+            j["unreadable"] = json!(why);
+            j["repo"] = json!(false);
+            j["commits"] = json!(0);
+            return j;
+        }
         _ => {
             j["repo"] = json!(false);
             j["commits"] = json!(0);
@@ -2709,6 +2744,7 @@ pub fn history_line(root: &Path, spaces_root: &Path) -> String {
         Home::Nowhere => "History: off, no repository yet (a person can start it in the web page, Settings).".into(),
         Home::NoGit => "History: off (git not found on this machine).".into(),
         Home::Unknown => unknown(),
+        Home::Unreadable(why) => why,
     }
 }
 
@@ -2756,7 +2792,7 @@ pub fn git_authors(root: &Path, limit: usize) -> Vec<(String, String)> {
 /// The space's changes, newest first: id, author (agent or person), when,
 /// the message and the files, relative to the space. `file` narrows it to one file.
 pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, String> {
-    let repo = git_root(root).map_err(|_| silent_read())?.ok_or_else(|| "this space has no history yet".to_string())?;
+    let repo = git_root(root).map_err(|e| root_error(e, silent_read))?.ok_or_else(|| "this space has no history yet".to_string())?;
     let root_c = canon(root);
     let scope = match file.map(str::trim).filter(|f| !f.is_empty()) {
         Some(f) => root_c.join(safe_rel_path(f)?),
@@ -2842,7 +2878,7 @@ fn capped(mut diff: String) -> String {
 /// asks for one file's diff. A merge is shown as what it brought into the branch it is on (its
 /// diff against its first parent). Never one `git show` of thousands of files.
 pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>) -> Result<Json, String> {
-    let repo = git_root(root).map_err(|_| silent_read())?.ok_or_else(|| "this space has no history yet".to_string())?;
+    let repo = git_root(root).map_err(|e| root_error(e, silent_read))?.ok_or_else(|| "this space has no history yet".to_string())?;
     let h = history::current();
     let full = resolve_commit(&repo, hash, How::Asked)?;
     let quiet = |e: String| if is_silent(&e) { silent_read() } else { e };
@@ -2970,7 +3006,7 @@ pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
         Ok(None) => return Outcome::refuse("", "this space has no history to undo from"),
-        Err(_) => return Outcome::refuse("", git_silent_save()),
+        Err(e) => return Outcome::refuse("", root_error(e, git_silent_save)),
     };
     let h = history::current();
     let full = match resolve_commit(&repo, hash, How::Plain) {
@@ -3038,7 +3074,7 @@ pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str
 
 /// Commit every change under `root` (one space, or the whole spaces folder).
 pub fn git_commit_all(root: &Path, message: &str) -> Result<String, String> {
-    let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| "not inside a git repository".to_string())?;
+    let repo = git_root(root).map_err(|e| root_error(e, git_silent_save))?.ok_or_else(|| "not inside a git repository".to_string())?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let scope = root.canonicalize().map_err(|e| e.to_string())?.to_string_lossy().to_string();
@@ -3058,6 +3094,7 @@ pub(crate) fn own_repo(root: &Path, spaces_root: &Path) -> Result<PathBuf, Strin
         Home::Nowhere => Err("this space has no history yet: start it first (Settings, Start history)".into()),
         Home::NoGit => Err(NO_GIT_TO_SHARE.into()),
         Home::Unknown => Err(git_silent_save()),
+        Home::Unreadable(why) => Err(why),
     }
 }
 
@@ -3963,7 +4000,7 @@ pub fn git_push_with(root: &Path, ask: NetAsk) -> Result<String, PushRefused> {
         decider_ok(&crate::trust::who_said(name))?;
     }
     let token = ask.token()?;
-    let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| if history::available() == Some(false) { NO_GIT_TO_SHARE.to_string() } else { "not inside a git repository".to_string() })?;
+    let repo = git_root(root).map_err(|e| root_error(e, git_silent_save))?.ok_or_else(|| if history::available() == Some(false) { NO_GIT_TO_SHARE.to_string() } else { "not inside a git repository".to_string() })?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     // which history pushes, and where, decided once: the look asks that address that way
@@ -7765,5 +7802,95 @@ mod tests {
         let held = sh(&dir, &["cat-file", "-p", "HEAD:glossary.yaml"]);
         assert!(held.starts_with("SEALED:terms:") && held.contains("SEALED:  - term: clientele"), "{}", held);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.4.6 lane F, part 2: a `.git` the built-in can't open (a SHA-256 repository; libgit2 1.9
+    /// reads only SHA-1) is said, never taken for no repository: `/api/git` and the Share card get
+    /// the sentence, an agent's history line says it, Share refuses with it, Start history never
+    /// runs over it, and a save is written as a file with nothing written inside `.git` (and, with
+    /// `--commit-edits`, a commit refused in the same words). The repository is a real one when this
+    /// computer's git makes it (2.29 or newer): `git log` is then unchanged, and the git program
+    /// (the slim release) keeps its history. Elsewhere (the history job with git gone, an older git)
+    /// it is the same `.git` written by hand, which libgit2 refuses the same way.
+    #[cfg(feature = "git-builtin")]
+    #[test]
+    fn a_repository_the_built_in_cant_open_is_said_and_never_written() {
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let dir = starter("sha256");
+        let real = git_available() && Command::new("git").args(["init", "-q", "--object-format=sha256"]).current_dir(&dir).status().is_ok_and(|s| s.success());
+        if real {
+            sh(&dir, &["config", "user.name", "Dev"]);
+            sh(&dir, &["config", "user.email", "dev@example.com"]);
+            sh(&dir, &["add", "-A"]);
+            sh(&dir, &["commit", "-q", "-m", "start"]);
+        } else {
+            for d in [".git/objects/info", ".git/objects/pack", ".git/refs/heads", ".git/refs/tags"] {
+                std::fs::create_dir_all(dir.join(d)).unwrap();
+            }
+            std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(dir.join(".git/config"), "[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n[extensions]\n\tobjectformat = sha256\n").unwrap();
+        }
+        let said = "History is off: this space's repository uses git's SHA-256 format, which Lorefile's built-in git can't read yet. Use the slim release for this space.";
+        let git_was = files_under(&dir.join(".git"));
+        let log_was = if real { sh(&dir, &["log", "--format=%H %s"]) } else { String::new() };
+        assert_eq!(home(&dir, &dir), Home::Unreadable(said.to_string()));
+        let info = git_info(&dir, &dir);
+        assert_eq!(info["history"], HISTORY_UNREADABLE);
+        assert_eq!(info["unreadable"], said);
+        assert_eq!(info["repo"], false);
+        assert_eq!(history_line(&dir, &dir), said);
+        assert_eq!(own_repo(&dir, &dir).unwrap_err(), said);
+        assert_eq!(git_log(&dir, 5, None).unwrap_err(), said);
+        assert_eq!(init_space(&dir, &dir, PAGE), HISTORY_UNREADABLE, "never started over it");
+        // a save: written as a file, not committed
+        let cfg = EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        assert!(!cfg.commit && !cfg.git_silent && !cfg.own, "{:?}", cfg);
+        let text = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap().replace("term: client", "term: clientele");
+        let out = apply(&dir, cfg, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(text.clone()), &Note::via(PAGE), None);
+        assert!(out.written && out.commit.is_none() && out.git_error.is_none() && out.refused.is_none(), "{:?}", out);
+        // with --commit-edits: written, and the commit refused in the same words
+        let always = EditConfig { allow: true, policy: CommitPolicy::Always, ..Default::default() }.for_space(&dir, &dir);
+        let out = apply(&dir, always, &validate::validate(&load(&dir)), "glossary.yaml", Change::Write(text.replace("term: user", "term: member")), &Note::via(PAGE), None);
+        assert!(out.written && out.commit.is_none(), "{:?}", out);
+        assert_eq!(out.git_error.as_deref(), Some(said));
+        assert_eq!(git_commit_all(&dir, "x").unwrap_err(), said);
+        assert_eq!(files_under(&dir.join(".git")), git_was, "nothing written inside .git");
+        if real {
+            assert_eq!(sh(&dir, &["log", "--format=%H %s"]), log_was, "git log unchanged");
+            // the git program reads it: the slim release keeps this space's history
+            crate::history::use_for_tests(crate::history::Backend::Shell);
+            assert_eq!(home(&dir, &dir), Home::Own(canon(&dir)));
+            assert!(git_commit_all(&dir, "Clientele and member").is_ok());
+            assert_eq!(sh(&dir, &["rev-list", "--count", "HEAD"]), "2");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.4.6 lane F, part 2: history never starts over a `.git` that is there, readable or not. An
+    /// empty `.git` folder, or a `.git` file naming a folder that is gone, is no repository to git
+    /// either, so the space reads as having none; Start history says why it can't, and the `.git`
+    /// is left exactly as it was. No git program is needed.
+    #[test]
+    fn history_never_starts_over_a_git_that_is_there() {
+        #[cfg(feature = "git-builtin")]
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        if !cfg!(feature = "git-builtin") && !git_available() {
+            return;
+        }
+        let empty = starter("empty-git");
+        std::fs::create_dir_all(empty.join(".git")).unwrap();
+        let gone = starter("gone-git");
+        std::fs::write(gone.join(".git"), "gitdir: /nowhere/at/all/.git\n").unwrap();
+        for (dir, is_file) in [(&empty, false), (&gone, true)] {
+            assert_eq!(home(dir, dir), Home::Nowhere, "{}", dir.display());
+            let word = init_space(dir, dir, PAGE);
+            assert_eq!(word, "off (git could not start a repository: this folder has a .git already that can't be opened as a repository, so no new history was started over it)");
+            if is_file {
+                assert_eq!(std::fs::read_to_string(dir.join(".git")).unwrap(), "gitdir: /nowhere/at/all/.git\n");
+            } else {
+                assert_eq!(std::fs::read_dir(dir.join(".git")).unwrap().count(), 0, "the empty .git stays empty");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

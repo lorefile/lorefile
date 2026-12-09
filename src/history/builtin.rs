@@ -10,7 +10,8 @@
 //! A file `.gitattributes` sends through a filter program (git-crypt encrypts, Git LFS swaps in a
 //! pointer) is never committed, nor checked out by a Pull: the filter can't run here, so the file
 //! would go into history in plain text, or onto disk still encrypted. Each commit and Pull refuses
-//! it first, in words (0.4.6 lane F).
+//! it first, in words (0.4.6 lane F). A `.git` libgit2 can't open (a SHA-256 repository) is said
+//! too, never taken for no repository.
 
 use super::{CommitAsk, DiffAsk, Entry, History, How, Ident, LogAsk, RefRow};
 use crate::edit::{canon, Carried, LOREFILE_EMAIL, LOREFILE_NAME};
@@ -35,6 +36,20 @@ pub(crate) fn words(e: git2::Error) -> String {
 
 fn open(at: &Path) -> Result<Repository, String> {
     Repository::discover(at).map_err(words)
+}
+
+/// Why history is off for a folder whose path has a `.git` libgit2 can't open, in plain words: a
+/// SHA-256 or reftable repository by name (libgit2 1.9 reads neither), anything else in libgit2's.
+fn unreadable(e: &git2::Error) -> String {
+    let m = e.message().trim();
+    let why = if m.contains("object format") && m.contains("sha256") {
+        "this space's repository uses git's SHA-256 format, which Lorefile's built-in git can't read yet".to_string()
+    } else if m.contains("extensions.refstorage") {
+        "this space's repository keeps its branches in git's reftable format, which Lorefile's built-in git can't read yet".to_string()
+    } else {
+        format!("Lorefile's built-in git can't open this space's repository ({})", m)
+    };
+    format!("History is off: {}. Use the slim release for this space.", why)
 }
 
 /// The filter driver git attributes name for `path` (from the top), read as `flags` say: none when
@@ -423,7 +438,14 @@ impl History for Builtin {
     }
 
     fn root(&self, dir: &Path) -> Result<Option<PathBuf>, String> {
-        Ok(Repository::discover(dir).ok().and_then(|r| r.workdir().map(canon)))
+        match Repository::discover(dir) {
+            Ok(r) => Ok(r.workdir().map(canon)),
+            // a `.git` on the path that libgit2 can't open (a SHA-256 repository) is said, never
+            // taken for no repository: history would start over it, or saves go uncommitted with no
+            // reason given (0.4.6 lane F)
+            Err(e) if e.code() != ErrorCode::NotFound && canon(dir).ancestors().any(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()) => Err(unreadable(&e)),
+            Err(_) => Ok(None),
+        }
     }
 
     fn ignored(&self, repo: &Path, path: &Path) -> Option<bool> {
@@ -1782,5 +1804,25 @@ mod tests {
         let e = Builtin.commit(&d, &CommitAsk { paths: &[full("keys/api.secret")], author: Some(sam()), committer: None, message: "Add a key", skip_same: true }).unwrap_err();
         assert!(e.starts_with("keys/api.secret is set to go through a git filter") && e.contains("so nothing was committed"), "{}", e);
         assert_eq!(std::fs::read(d.join(".git/index")).unwrap(), index_was, "nothing staged");
+    }
+
+    /// 0.4.6 lane F: a repository libgit2 can't open says why, in plain words, and `root` gives that
+    /// sentence instead of "no repository": a SHA-256 or reftable repository by name, anything else
+    /// in libgit2's own words. The reftable `.git` is written by hand, as git 2.45 writes its config.
+    #[test]
+    fn a_repository_libgit2_cant_open_says_why() {
+        let words = |m: &str| unreadable(&git2::Error::new(ErrorCode::GenericError, git2::ErrorClass::Repository, m));
+        assert_eq!(words("unknown object format 'sha256'"), "History is off: this space's repository uses git's SHA-256 format, which Lorefile's built-in git can't read yet. Use the slim release for this space.");
+        assert_eq!(words("unsupported extension name extensions.refstorage"), "History is off: this space's repository keeps its branches in git's reftable format, which Lorefile's built-in git can't read yet. Use the slim release for this space.");
+        assert_eq!(words("unsupported repository version 2; only versions up to 1 are supported"), "History is off: Lorefile's built-in git can't open this space's repository (unsupported repository version 2; only versions up to 1 are supported). Use the slim release for this space.");
+        let d = scratch("reftable");
+        for sub in [".git/objects", ".git/refs/heads", "types"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        write(&d, ".git/HEAD", "ref: refs/heads/.invalid\n");
+        write(&d, ".git/config", "[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\trefstorage = reftable\n");
+        let said = Builtin.root(&d.join("types")).unwrap_err();
+        assert!(said.contains("git's reftable format"), "{}", said);
+        assert!(Builtin.init(&d, &sam(), "Start the space").unwrap_err().ends_with("is there already, so no new history was started over it"));
     }
 }
