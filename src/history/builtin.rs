@@ -13,7 +13,7 @@
 //! it first, in words (0.4.6 lane F). A `.git` libgit2 can't open (a SHA-256 repository) is said
 //! too, never taken for no repository.
 
-use super::{CommitAsk, DiffAsk, Entry, History, How, Ident, LogAsk, RefRow};
+use super::{canon_or, CommitAsk, DiffAsk, Entry, History, How, Ident, LogAsk, RefRow};
 use crate::edit::{canon, Carried, LOREFILE_EMAIL, LOREFILE_NAME};
 use git2::{AttrCheckFlags, AttrValue, Commit, Delta, DiffOptions, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort, Status, StatusOptions, Tree};
 use std::collections::HashMap;
@@ -112,28 +112,6 @@ fn from_top(work: &Path, here: &Path, path: &str) -> Option<String> {
     let p = Path::new(path);
     let full = if p.is_absolute() { canon_or(p) } else if path == "." || path.is_empty() { here.to_path_buf() } else { canon_or(&here.join(p)) };
     full.strip_prefix(work).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
-}
-
-/// A path made whole as far as it exists: a removed file (or a removed folder of files) keeps
-/// the part that is gone as written, after its nearest folder that is still there.
-fn canon_or(p: &Path) -> PathBuf {
-    let mut gone: Vec<std::ffi::OsString> = Vec::new();
-    let mut at = p.to_path_buf();
-    loop {
-        if let Ok(mut c) = at.canonicalize() {
-            for g in gone.iter().rev() {
-                c.push(g);
-            }
-            return c;
-        }
-        match (at.file_name().map(|f| f.to_os_string()), at.parent()) {
-            (Some(f), Some(up)) => {
-                gone.push(f);
-                at = up.to_path_buf();
-            }
-            _ => return p.to_path_buf(),
-        }
-    }
 }
 
 /// What a commit (or ref) `spec` names. `@{u}` is the upstream of the branch `HEAD` names.
@@ -771,6 +749,18 @@ impl History for Builtin {
         let Ok(c) = commit_of(&r, rev) else { return Ok(None) };
         let tree = c.tree().map_err(words)?;
         Ok(tree.get_path(Path::new(path)).ok().and_then(|e| e.to_object(&r).ok()).and_then(|o| o.into_blob().ok()).map(|b| b.content().to_vec()))
+    }
+
+    fn tracked(&self, repo: &Path, path: &str) -> Result<bool, String> {
+        let r = open(repo)?;
+        let p = Path::new(path);
+        Ok(r.index().map_err(words)?.get_path(p, 0).is_some() || tree_at(&r, "HEAD").ok().flatten().is_some_and(|t| t.get_path(p).is_ok()))
+    }
+
+    fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String> {
+        let r = open(repo)?;
+        let odb = r.odb().map_err(words)?;
+        Ok(super::as_git_has_it(bytes).iter().any(|b| git2::Oid::hash_object(git2::ObjectType::Blob, b).is_ok_and(|id| odb.exists(id))))
     }
 
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {

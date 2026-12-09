@@ -22,6 +22,7 @@ use crate::page::metric_json;
 use crate::patch;
 use crate::proposals;
 use crate::review;
+use crate::signin::Place;
 use crate::spaces::{Loaded, Registry, Slot, Space, Writer};
 use crate::tokens;
 use anyhow::Result;
@@ -69,11 +70,8 @@ pub struct Login {
     /// Names a request may give as `Host` with no login, besides this machine's own and the
     /// address the server is bound to (`--allow-host`, for a proxy or Docker).
     pub hosts: Vec<String>,
-}
-
-/// `<root>/.lorefile/auth.toml`, where a generated token is kept between starts.
-pub fn auth_file(root: &Path) -> PathBuf {
-    root.join(".lorefile").join("auth.toml")
+    /// What to say at the start about `auth.toml` (`signin`): never a token.
+    pub said: Option<String>,
 }
 
 /// What a token may hold: the characters of base64, base64url, hex and UUIDs,
@@ -89,8 +87,8 @@ fn token_ok(t: &str) -> Result<(), String> {
 }
 
 /// One `key = "value"` of `auth.toml`: `token` (the login token) or `agent_token`.
-fn read_auth_key(path: &Path, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+fn read_auth_key(at: &Place, key: &str) -> Option<String> {
+    let text = at.read().ok()?;
     text.lines().find_map(|line| {
         let rest = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
         let v = rest.trim().trim_matches('"').trim_matches('\'').trim();
@@ -100,9 +98,8 @@ fn read_auth_key(path: &Path, key: &str) -> Option<String> {
 
 /// Save the tokens where only this user can read them (mode 0600 on Unix): the login token when it
 /// is the folder's own (not a flag's or the environment's), and the agent token likewise.
-fn write_auth_file(root: &Path, token: Option<&str>, agent: Option<&str>) -> std::io::Result<PathBuf> {
-    use std::io::Write;
-    let path = crate::spaces::lorefile_dir(root).join("auth.toml");
+fn write_auth_file(at: &Place, token: Option<&str>, agent: Option<&str>) -> std::io::Result<()> {
+    let path = at.to_write()?;
     let mut body = String::from("# Lorefile's tokens for this folder. Delete this file and restart to get new ones.\n");
     if let Some(t) = token {
         body.push_str(&format!("# The login token: the person's password for the page, where Accept is. Never give it to an agent.\n# LOREFILE_TOKEN or --token take precedence.\ntoken = \"{}\"\n", t));
@@ -110,21 +107,7 @@ fn write_auth_file(root: &Path, token: Option<&str>, agent: Option<&str>) -> std
     if let Some(a) = agent {
         body.push_str(&format!("# The agent token: what agents send to /mcp (Authorization: Bearer …). It can't sign in to the page.\n# LOREFILE_AGENT_TOKEN or --agent-token take precedence.\nagent_token = \"{}\"\n", a));
     }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(&path)?;
-    f.write_all(body.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(path)
+    crate::oauth::write_private(&path, &body)
 }
 
 /// Unpadded base64url, the alphabet that is safe in URLs, headers and cookies.
@@ -148,9 +131,9 @@ pub fn new_token() -> Result<String> {
 }
 
 /// One token, in this order: the flag, the environment variable (`None`: an app's server, which
-/// reads no environment), `<root>/.lorefile/auth.toml`'s `key`, else none yet (`Ok(None)`: the
-/// caller makes one).
-fn one_token(root: &Path, flag: Option<String>, env: Option<&str>, flag_name: &str, key: &str) -> Result<Option<(String, TokenFrom)>> {
+/// reads no environment), `auth.toml`'s `key` (`at` finds the file, asked only now), else none yet
+/// (`Ok(None)`: the caller makes one).
+fn one_token<'a>(at: &dyn Fn() -> &'a Place, flag: Option<String>, env: Option<&str>, flag_name: &str, key: &str) -> Result<Option<(String, TokenFrom)>> {
     let checked = |t: &str, what: &str| -> Result<String> {
         token_ok(t).map_err(|e| anyhow::anyhow!("{}: {}", what, e))?;
         Ok(t.to_string())
@@ -165,10 +148,10 @@ fn one_token(root: &Path, flag: Option<String>, env: Option<&str>, flag_name: &s
             }
         }
     }
-    let path = auth_file(root);
-    if let Some(t) = read_auth_key(&path, key) {
+    if let Some(t) = read_auth_key(at(), key) {
+        let path = &at().path;
         let what = format!("{} (fix it, or delete it to get new tokens)", path.display());
-        return Ok(Some((checked(&t, &what)?, TokenFrom::File(path))));
+        return Ok(Some((checked(&t, &what)?, TokenFrom::File(path.clone()))));
     }
     Ok(None)
 }
@@ -181,7 +164,7 @@ pub(crate) const MIN_AGENT_TOKEN: usize = 16;
 /// and saved there when there is none yet. The two must differ. `--no-auth` turns the login off.
 pub fn resolve_login(root: &Path, flag: Option<String>, agent_flag: Option<String>, no_auth: bool) -> Result<Login> {
     if no_auth {
-        return Ok(Login { token: None, from: None, agent: None, agent_from: None, hosts: Vec::new() });
+        return Ok(Login { token: None, from: None, agent: None, agent_from: None, hosts: Vec::new(), said: None });
     }
     login_from(root, flag, agent_flag, true)
 }
@@ -194,9 +177,11 @@ pub fn resolve_login_given(root: &Path, token: Option<String>, agent: Option<Str
 }
 
 fn login_from(root: &Path, flag: Option<String>, agent_flag: Option<String>, read_env: bool) -> Result<Login> {
-    let login = one_token(root, flag, read_env.then_some(TOKEN_ENV), "--token", "token")?;
-    let agent = one_token(root, agent_flag, read_env.then_some(AGENT_TOKEN_ENV), "--agent-token", "agent_token")?;
-    let path = auth_file(root);
+    // where `auth.toml` is, looked for once and only when a token isn't given
+    let found = std::cell::OnceCell::new();
+    let at = || found.get_or_init(|| crate::signin::place(root, "auth.toml", true));
+    let login = one_token(&at, flag, read_env.then_some(TOKEN_ENV), "--token", "token")?;
+    let agent = one_token(&at, agent_flag, read_env.then_some(AGENT_TOKEN_ENV), "--agent-token", "agent_token")?;
     // an agent token is new in 0.3.6, so no setup has a short one: refused, never repeated (polish after
     // the 0.3.6 re-check). A short login token only warns at start: setups made before may use one
     if let Some((t, from)) = &agent {
@@ -204,18 +189,18 @@ fn login_from(root: &Path, flag: Option<String>, agent_flag: Option<String>, rea
             let what = match from {
                 TokenFrom::Flag => "--agent-token".to_string(),
                 TokenFrom::Env => AGENT_TOKEN_ENV.to_string(),
-                _ => format!("agent_token in {}", path.display()),
+                _ => format!("agent_token in {}", at().path.display()),
             };
             anyhow::bail!("{}: the agent token is {} characters, and it must be at least {} so nobody can guess it (`openssl rand -base64 32` makes a good one)", what, t.chars().count(), MIN_AGENT_TOKEN);
         }
     }
     let (token, from, made_login) = match login {
         Some((t, f)) => (t, f, false),
-        None => (new_token()?, TokenFrom::New(path.clone()), true),
+        None => (new_token()?, TokenFrom::New(at().path.clone()), true),
     };
     let (agent, agent_from, made_agent) = match agent {
         Some((t, f)) => (t, f, false),
-        None => (new_token()?, TokenFrom::New(path.clone()), true),
+        None => (new_token()?, TokenFrom::New(at().path.clone()), true),
     };
     if same_token(&token, &agent) {
         anyhow::bail!("the agent token must differ from the login token: the login token opens the page, where Accept is, and an agent must never hold it");
@@ -223,21 +208,31 @@ fn login_from(root: &Path, flag: Option<String>, agent_flag: Option<String>, rea
     // what is the folder's own is kept in the file: a new one, and one already there
     let mut from = from;
     let mut agent_from = agent_from;
+    let mut unsaved = None;
     if made_login || made_agent {
         // a token the file holds stays in it, even while a flag or the environment gives another
-        let keep = |own: bool, t: &str, key: &str| -> Option<String> { if own { Some(t.to_string()) } else { read_auth_key(&path, key) } };
+        let keep = |own: bool, t: &str, key: &str| -> Option<String> { if own { Some(t.to_string()) } else { read_auth_key(at(), key) } };
         let keep_login = keep(matches!(from, TokenFrom::New(_) | TokenFrom::File(_)), &token, "token");
         let keep_agent = keep(matches!(agent_from, TokenFrom::New(_) | TokenFrom::File(_)), &agent, "agent_token");
-        if let Err(e) = write_auth_file(root, keep_login.as_deref(), keep_agent.as_deref()) {
+        if let Err(e) = write_auth_file(at(), keep_login.as_deref(), keep_agent.as_deref()) {
             if made_login {
-                from = TokenFrom::Unsaved(path.clone(), e.to_string());
+                from = TokenFrom::Unsaved(at().path.clone(), e.to_string());
             }
             if made_agent {
-                agent_from = TokenFrom::Unsaved(path.clone(), e.to_string());
+                agent_from = TokenFrom::Unsaved(at().path.clone(), e.to_string());
             }
+            unsaved = Some(e);
         }
     }
-    Ok(Login { token: Some(token), from: Some(from), agent: Some(agent), agent_from: Some(agent_from), hosts: Vec::new() })
+    let said = found.get().and_then(|p| {
+        let kept = match unsaved {
+            None => format!("This server's own tokens are kept in {}.", p.path.display()),
+            Some(_) => "This server's own tokens last until it stops, since they could not be saved (below).".to_string(),
+        };
+        let said = p.said(&kept)?;
+        Some(if p.not_used.is_some() { format!("{} If your team keeps that file in git on purpose, set {} and {} instead.", said, TOKEN_ENV, AGENT_TOKEN_ENV) } else { said })
+    });
+    Ok(Login { token: Some(token), from: Some(from), agent: Some(agent), agent_from: Some(agent_from), hosts: Vec::new(), said })
 }
 
 /// The page's cookie value: a key derived from the login token (HMAC), never the token itself and
@@ -284,8 +279,7 @@ fn read_sign_out(root: &Path) -> String {
 
 /// Sign out: a new value for the page's cookie, saved for the next start.
 fn write_sign_out(root: &Path, value: &str) -> std::io::Result<()> {
-    let dir = crate::spaces::lorefile_dir(root);
-    std::fs::write(dir.join("sign-out"), format!("# Lorefile: what the last Sign out changed the page's cookie to. Not a token; delete this file and\n# cookies from before the first Sign out work again.\n{}\n", value))
+    std::fs::write(crate::spaces::own_path(root, "sign-out")?, format!("# Lorefile: what the last Sign out changed the page's cookie to. Not a token; delete this file and\n# cookies from before the first Sign out work again.\n{}\n", value))
 }
 
 /// `--allow-host`'s value as a `Host` is compared: the name alone, lower case (`Lore.Example:8080`
@@ -408,9 +402,9 @@ pub(crate) fn html_escape(s: &str) -> String {
 const SIGN_IN_FIRST: &str = "sign in first: open the link the server printed (it ends in ?token=…), or send Authorization: Bearer <agent token> to read";
 pub(crate) const WRONG_TOKEN: &str = "That is not this server's token. Check for a missing character, or for a newer token if the server was started again with another one.";
 /// The login token sent to `/mcp` (0.3.6): it is the page's password, and agents have their own.
-const LOGIN_TOKEN_ON_MCP: &str = "That is the login token: the page's password, which agents never use since Lorefile 0.3.6. Agents connect with the agent token: the server prints it when it starts (\"Agents …\"), and saves it as agent_token in .lorefile/auth.toml in the folder it serves (or it is in LOREFILE_AGENT_TOKEN, or given with --agent-token). Send Authorization: Bearer <agent token> instead.";
+const LOGIN_TOKEN_ON_MCP: &str = "That is the login token: the page's password, which agents never use since Lorefile 0.3.6. Agents connect with the agent token: the server prints it when it starts (\"Agents …\"), and saves it as agent_token in .lorefile/auth.toml in the folder it serves, or where its first lines say (or it is in LOREFILE_AGENT_TOKEN, or given with --agent-token). Send Authorization: Bearer <agent token> instead.";
 /// The agent token typed into the page's sign-in (0.3.6).
-const AGENT_TOKEN_ON_PAGE: &str = "That is the agent token, which agents send to /mcp. The page signs in with the login token: the server prints it when it starts (the link ending in ?token=…), and saves it as token in .lorefile/auth.toml.";
+const AGENT_TOKEN_ON_PAGE: &str = "That is the agent token, which agents send to /mcp. The page signs in with the login token: the server prints it when it starts (the link ending in ?token=…), and saves it as token in .lorefile/auth.toml, or where its first lines say.";
 
 /// The login screen: one card, in the page's design system.
 fn login_page(next: &str, error: Option<&str>) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -443,7 +437,7 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 <input type="hidden" name="next" value="{{next}}">
 </form>
 <p>Running in Docker? It is in <code>LOREFILE_TOKEN</code>.</p>
-<p>Started it yourself? It is also saved as <code>token</code> in <code>.lorefile/auth.toml</code> in the folder the server was started on. (The <code>agent_token</code> there is for agents, and can't sign in here.)</p>
+<p>Started it yourself? It is also saved as <code>token</code> in <code>.lorefile/auth.toml</code> in the folder the server was started on, or where its first lines say. (The <code>agent_token</code> there is for agents, and can't sign in here.)</p>
 </main>
 <script>
 // The name stays in this browser (the page reads it from the same place) and never goes to the
@@ -1750,7 +1744,9 @@ fn examples_api(req: &Request, reg: &Mutex<Registry>, edit: EditConfig, method: 
                     return json_response_private(status, &json!({ "error": e.reason, "offline": e.offline, "command": by_hand, "file": entry.file() }));
                 }
             };
-            crate::spaces::lorefile_dir(&root);
+            if let Err(e) = crate::spaces::own_path(&root, "examples") {
+                return json_response_private(409, &json!({ "error": e.to_string() }));
+            }
             let sha = entry.sha256.clone().unwrap_or_default();
             match crate::examples::install(entry, &sha, &archive, &crate::examples::examples_dir(&root)) {
                 Ok(added) => {
@@ -2090,6 +2086,9 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
                 TokenFrom::New(p) => (format!("{}?token={}", page, url_token(t)), format!("(first run: login token saved to {})", p.display())),
                 TokenFrom::Unsaved(p, e) => (format!("{}?token={}", page, url_token(t)), format!("(could not save the login token to {}: {}; it lasts until the server stops)", p.display(), e)),
             };
+            if let Some(s) = &login.said {
+                eprintln!("Login   {}", s);
+            }
             eprintln!("Open    {}   {}", open, note);
             eprintln!("        the login token is the page's password, where Accept is: never give it to an agent");
             // agents connect with their own token (0.3.6), which can't sign in to the page
@@ -2105,6 +2104,9 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             eprintln!("        claude mcp add --transport http lorefile {} --header \"Authorization: Bearer {}\"", mcp_url, agent);
             if named_count > 0 {
                 eprintln!("Tokens  {} (lorefile token list); the agent token above is the owner's, with full rights", named_words(named_count));
+            }
+            if let Some(s) = crate::tokens::said(&f.root) {
+                eprintln!("Tokens  {}", s);
             }
             if t.chars().count() < MIN_AGENT_TOKEN {
                 eprintln!("Warning: the login token is shorter than {} characters, so it is easy to guess; `openssl rand -base64 32` makes a good one (an agent token that short is refused)", MIN_AGENT_TOKEN);
@@ -4352,6 +4354,41 @@ mod tests {
         assert_eq!(local_path("/s/acme/"), "/s/acme/");
         assert_eq!(local_path("//evil.example"), "/");
         assert_eq!(local_path("https://evil.example"), "/");
+    }
+
+    /// 0.4.8: the sign-in's files are written through no link, neither `.lorefile` itself nor one at a
+    /// file's own name: the login lasts until the server stops and the start says why, and a named token,
+    /// Sign out and a connection say it too.
+    #[cfg(unix)]
+    #[test]
+    fn no_sign_in_is_saved_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("lorefile-sign-in-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, away) = (base.join("space"), base.join("away"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&away).unwrap();
+        symlink(&away, dir.join(".lorefile")).unwrap();
+        let unsaved = || {
+            let l = super::resolve_login_given(&dir, None, None).unwrap();
+            matches!(&l.from, Some(super::TokenFrom::Unsaved(_, why)) if why.contains("is a link")) && matches!(&l.agent_from, Some(super::TokenFrom::Unsaved(..)))
+        };
+        assert!(unsaved());
+        assert!(super::write_sign_out(&dir, "abc").unwrap_err().to_string().contains("is a link"));
+        assert!(crate::tokens::add(&dir, "open-webui", crate::tokens::Level::Read, false, None, None).is_err());
+        let cfg = crate::oauth::Config { login: "a-login-token-of-some-length".into(), pinned: None, extra_redirects: vec![], edit_allowed: false, link_note: None };
+        assert!(crate::oauth::Server::open(&dir, cfg, crate::oauth::Clock::system()).load_error.is_some_and(|e| e.contains("is a link")));
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 0, "nothing where the link points");
+        // a folder of its own, with a link at the file's name
+        std::fs::remove_file(dir.join(".lorefile")).unwrap();
+        std::fs::create_dir_all(dir.join(".lorefile")).unwrap();
+        std::fs::write(away.join("mine.txt"), "mine").unwrap();
+        for own in ["auth.toml", "sign-out"] {
+            symlink(away.join("mine.txt"), dir.join(".lorefile").join(own)).unwrap();
+        }
+        assert!(unsaved() && super::write_sign_out(&dir, "abc").is_err());
+        assert_eq!(std::fs::read_to_string(away.join("mine.txt")).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

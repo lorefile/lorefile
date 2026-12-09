@@ -188,12 +188,20 @@ struct File {
     tokens: Vec<Stored>,
 }
 
-fn file_of(root: &Path) -> PathBuf {
-    root.join(".lorefile").join("tokens.json")
+/// Where the tokens are now (`signin`): `.lorefile/tokens.json`, or its successor in the git folder.
+pub fn file_of(root: &Path) -> PathBuf {
+    crate::signin::now(root, NAME)
 }
 
+/// Beside the tokens.
 fn used_file_of(root: &Path) -> PathBuf {
-    root.join(".lorefile").join("tokens-used.json")
+    file_of(root).with_file_name(USED)
+}
+
+/// What whoever starts the server, or runs `lorefile token`, is told of the file (`signin::Place::said`).
+pub fn said(root: &Path) -> Option<String> {
+    let at = crate::signin::place(root, NAME, false);
+    at.said(&format!("No named token in it works: make each again with lorefile token add, which keeps them in {}.", at.path.display()))
 }
 
 /// A stored hash this Lorefile wrote: `sha256:` and 64 lower-case hex digits. Anything else (an
@@ -205,8 +213,7 @@ fn hash_ok(h: &str) -> bool {
 /// The file's tokens: `Ok(empty)` when there is no file; `Err` with why when it can't be read,
 /// isn't this version, or holds an entry with a name or hash this Lorefile wouldn't write.
 fn read(root: &Path) -> Result<Vec<Stored>, String> {
-    let path = file_of(root);
-    let text = match std::fs::read_to_string(&path) {
+    let text = match crate::signin::place(root, NAME, false).read() {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.to_string()),
@@ -222,7 +229,8 @@ fn read(root: &Path) -> Result<Vec<Stored>, String> {
 }
 
 fn write(root: &Path, tokens: &[Stored]) -> Result<(), String> {
-    let path = crate::spaces::lorefile_dir(root).join("tokens.json");
+    let at = crate::signin::place(root, NAME, true);
+    let path = at.to_write().map_err(|e| format!("could not save {}: {}", at.path.display(), e))?;
     // version 2 once a token names its spaces, so an older Lorefile turns them all off (#78)
     let version = if tokens.iter().any(|t| t.spaces.is_some()) { VERSION_SPACES } else { VERSION };
     let body = File { version, tokens: tokens.to_vec() };
@@ -250,6 +258,10 @@ pub fn name_ok(name: &str) -> Result<(), String> {
 /// The lock file around a change to `tokens.json` (`lorefile token add` and `revoke`, the page's
 /// revoke): two at once would each read the file and the second write would lose the first's token.
 const LOCK: &str = "tokens.lock";
+
+/// The tokens' file, and each one's last use.
+const NAME: &str = "tokens.json";
+const USED: &str = "tokens-used.json";
 
 /// Read `tokens.json`, change it and write it back, under `tokens.lock`.
 fn change<T>(root: &Path, how: impl FnOnce(&mut Vec<Stored>) -> Result<T, Fail>) -> Result<T, Fail> {
@@ -444,7 +456,7 @@ impl Live {
         }
         used.retain(|name, _| st.tokens.iter().any(|t| &t.name == name));
         if let Ok(text) = serde_json::to_string_pretty(&used) {
-            let _ = write_private(&crate::spaces::lorefile_dir(&self.root).join("tokens-used.json"), &(text + "\n"));
+            let _ = write_private(&used_file_of(&self.root), &(text + "\n"));
         }
     }
 

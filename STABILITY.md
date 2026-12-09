@@ -108,7 +108,7 @@ Three levels:
    token an app passes to one `Space::push` or `Space::pull` (0.4.6, the
    `git-builtin` feature) or `Space::sync` (0.4.8), used for that call, held in memory, written
    nowhere and never printed; `Tokens` reads and writes that same sign-in
-   file, `.lorefile/tokens.json`, for a server an app will start, and nothing
+   file, `.lorefile/tokens.json` (or its successor in the git folder, below), for a server an app will start, and nothing
    else. Since
    0.4.2 it writes a space's YAML files in these ways only. The first three,
    and `Space::copy_to` at the end of the list, go through the page's save gate (the change compiled again on today's
@@ -196,6 +196,8 @@ Three levels:
    Neither `Space::pull` nor `Space::sync` writes anything the shared copy
    has into `.lorefile/` or `.git/`, as a link or as a submodule (0.4.8):
    each looks at what it would bring and refuses before any file changes.
+   No call writes one of Lorefile's own files (`.lorefile/`) through a link
+   (0.4.8): a save, a proposal or a token is refused in words instead.
 
    No other call writes a YAML file: `propose`, `learn_run` and (since
    0.4.4) `import_markdown` write one proposal under `.lorefile/`; on a
@@ -310,7 +312,8 @@ Three levels:
    changes one of its lines. A server the library starts keeps its sign-in
    (the login token, the agent token, OAuth grants, named tokens) under
    `.lorefile/`, and reads no credential of any other system and nothing from
-   the environment.
+   the environment. One of those files that git holds is not used: its
+   successor is kept in the repository's git folder, under `lorefile/` (0.4.8).
 
 ## Stable
 

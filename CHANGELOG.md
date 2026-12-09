@@ -97,6 +97,19 @@ Changed:
 ### Two older fixes
 
 - **Undo keeps what you said is different on purpose.** Say Sam accepts a metric on Monday and on Tuesday marks `success` and `blended_roas` as different on purpose. Undoing Monday's change also dropped Tuesday's mark, so the "said twice" warning came back. Undo now treats those marks as it treats grades: what was said since stays, and what the undone change itself added or removed goes back. A draft or a sync that marks the same pair again, after its meaning changed, now keeps the new mark too. When an older `trust.yaml` can't be read, Undo leaves today's file as it is instead of removing it.
+- **A space's `.lorefile/` is this computer's own.** It holds the page's login, the agents' tokens and the waiting proposals, and it hides itself from git. A repository can still hold one of its files.
+  - A sign-in file that git holds (`auth.toml`, `tokens.json`, `oauth.json`, `oauth.key`) is not used. `lorefile serve` names the file and says why, makes a new one and says where it is: in the repository's own git folder, `.git/lorefile/`, which git never commits, pushes or clones. Each served folder, worktree and submodule has its own. If the new one can't be saved, the login lasts until the server stops, and the start says that. `lorefile token` and the library read and write the same place.
+  - A space whose repository holds none of these files starts as before, with the same login. If Lorefile can't open the repository to check, it goes on with the file and says so.
+  - When a space's policy wants several people's Accept, an approval in a proposal file that git holds no longer counts. The proposal still waits, and Accept says how to go on.
+  - Lorefile writes none of its own files through a link, whether `.lorefile` itself is the link or something inside it. A save, a proposal, a named token or Start history is refused with a sentence that names the link.
+  - The first proposal in a space now also writes the `.gitignore` that hides `.lorefile/` from git. Before, a commit of everything could take proposals along until a server or a save had run there.
+  - README and DEPLOY say to delete `.lorefile/` from a folder someone else sent you.
+
+Upgrading:
+
+- **If your team keeps `.lorefile/auth.toml` in git on purpose**, its login and agent token stop working. Set `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN` for the server instead; a server that clones its spaces at every boot needs both, or it has a new login at every boot.
+- **If your team keeps `.lorefile/tokens.json` in git**, its named tokens stop working. Make them again with `lorefile token add` on the server, and keep its clone on a disk that lasts. ChatGPT and Claude connect again if the OAuth files were in git.
+- **If you made `.lorefile` a link yourself**, say to a disk that lasts, mount that disk there instead.
 
 ## 0.4.5 (2026-12-08)
 

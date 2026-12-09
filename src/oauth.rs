@@ -647,6 +647,9 @@ fn write_store(file: &Path, store: &Store) -> std::io::Result<()> {
 }
 
 pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        crate::spaces::no_link(dir)?;
+    }
     crate::edit::write_beside(file, text.as_bytes(), crate::edit::Perms::OwnerOnly)
 }
 
@@ -910,22 +913,26 @@ impl Server {
     /// Load `<root>/.lorefile/oauth.json` (or start empty), drop grants made under another
     /// login token, prune, and save.
     pub fn open(root: &Path, cfg: Config, clock: Clock) -> Server {
-        let dir = crate::spaces::lorefile_dir(root);
-        let file = dir.join("oauth.json");
+        // where the two files are (`signin`), and what the start says of them
+        let (at, key_at) = (crate::signin::place(root, "oauth.json", true), crate::signin::place(root, "oauth.key", true));
+        let mut said: Vec<String> = at.said(&format!("Connect ChatGPT or Claude again: connections are kept in {}.", at.path.display())).into_iter().collect();
+        said.extend(key_at.said(&format!("Connections made with it have to be made again: the new key is kept in {}.", key_at.path.display())));
+        let file = at.path.clone();
+        if let Err(e) = at.to_write() {
+            said.push(format!("{} can't be written ({}): a connection lasts until the server stops.", file.display(), e));
+        }
         // the fingerprint's key lives in its own file: without it, a stored fingerprint cannot be trusted
-        let key_file = dir.join("oauth.key");
-        let kept = std::fs::read_to_string(&key_file).ok().and_then(|t| hex_decode(&t)).filter(|k| k.len() == 32);
+        let kept = key_at.read().ok().and_then(|t| hex_decode(&t)).filter(|k| k.len() == 32);
         let had_key = kept.is_some();
         let key = kept.unwrap_or_else(|| random_bytes(32).unwrap_or_default());
         if !had_key {
-            let _ = write_private(&key_file, &format!("{}\n", hex(&key)));
+            let _ = key_at.to_write().and_then(|p| write_private(&p, &format!("{}\n", hex(&key))));
         }
-        let mut load_error = None;
-        let mut store = match std::fs::read_to_string(&file) {
+        let mut store = match at.read() {
             Ok(text) => match serde_json::from_str::<Store>(&text) {
                 Ok(s) => s,
                 Err(e) => {
-                    load_error = Some(format!("{} could not be read ({}); starting with no connections", file.display(), e));
+                    said.push(format!("{} could not be read ({}); starting with no connections", file.display(), e));
                     Store::default()
                 }
             },
@@ -944,6 +951,7 @@ impl Server {
             changed = true;
         }
         changed |= store.prune(clock.now());
+        let load_error = (!said.is_empty()).then(|| said.join("\n        "));
         let srv = Server { file, cfg, clock, state: Mutex::new(State { store, ..Default::default() }), log: Mutex::new(Log::default()), dropped, load_error };
         if changed {
             let st = srv.lock();

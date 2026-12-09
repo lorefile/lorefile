@@ -1267,6 +1267,22 @@ impl History for Shell {
         }
     }
 
+    fn tracked(&self, repo: &Path, path: &str) -> Result<bool, String> {
+        Ok(!plumb_bytes(repo, &["ls-files", "-z", "--", &format!(":(top,literal){}", path)], None)?.is_empty() || self.blob(repo, "HEAD", path, How::Plumb)?.is_some())
+    }
+
+    fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String> {
+        for b in super::as_git_has_it(bytes) {
+            let id = plumb(repo, &["hash-object", "--no-filters", "--stdin"], Some(b), &[])?;
+            match plumb(repo, &["cat-file", "-e", id.trim()], None, &[]) {
+                Ok(_) => return Ok(true),
+                Err(e) if is_silent(&e) => return Err(e),
+                Err(_) => {}
+            }
+        }
+        Ok(false)
+    }
+
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {
         let mut out = Vec::new();
         if paths.is_empty() {
