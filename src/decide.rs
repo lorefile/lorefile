@@ -212,6 +212,9 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
                     return answer(409, json!({ "error": format!("{} has already approved this. {} {} of {} so far: {}. It waits for another person.", name, says, have.len(), need, have.join(", ")), "policy": crate::policy::card(&judged, &p.approvals) }));
                 }
                 if have.len() + 1 < *need {
+                    if let Some(why) = proposals::approval_would_not_count(&now.dir, p) {
+                        return answer(409, json!({ "error": why, "policy": crate::policy::card(&judged, &[]) }));
+                    }
                     let q = match proposals::add_approval(&now.dir, &p.id, name) {
                         Ok(q) => q,
                         Err(e) => return answer(500, json!({ "error": e })),

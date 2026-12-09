@@ -112,10 +112,34 @@ fn secs_env(name: &str, default: f64) -> std::time::Duration {
     std::time::Duration::from_secs_f64(s)
 }
 
-/// How long a read-only git question may take: 5 s (`LOREFILE_GIT_WAIT`, in seconds, for tests).
+/// How long a read-only git question may take: 5 s (`LOREFILE_GIT_WAIT`, in seconds, for tests), and
+/// twelve times that while this thread asks `patiently`.
 pub(crate) fn git_wait() -> std::time::Duration {
     static W: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *W.get_or_init(|| secs_env("LOREFILE_GIT_WAIT", 5.0))
+    *W.get_or_init(|| secs_env("LOREFILE_GIT_WAIT", 5.0)) * if PATIENT.get() { 12 } else { 1 }
+}
+
+thread_local! {
+    static PATIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Ask git about `dir` once more after it did not answer, without the back-off and with a minute for each
+/// question: for what a start-up must not get wrong because a computer is busy (0.4.8). `None` when that
+/// was tried here before and git did not answer then either, so a git that hangs holds a start up once.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))] // the sign-in's questions
+pub(crate) fn patiently<T>(dir: &Path, ask: impl Fn() -> Result<T, super::Unasked>) -> Option<Result<T, super::Unasked>> {
+    static GAVE_UP: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let dir = canon(dir);
+    if GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).contains(&dir) {
+        return None;
+    }
+    PATIENT.set(true);
+    let said = ask();
+    PATIENT.set(false);
+    if matches!(&said, Err(super::Unasked::Failed(e)) if is_silent(e)) {
+        GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).push(dir);
+    }
+    Some(said)
 }
 
 /// How long Lorefile stops asking about a folder git did not answer about: 30 s (`LOREFILE_GIT_RETRY`).
@@ -142,6 +166,9 @@ static SILENT: std::sync::Mutex<Vec<(PathBuf, std::time::Instant)>> = std::sync:
 /// git did not answer about this folder, one it lies in or one inside it, less than
 /// `git_retry()` ago: Lorefile does not ask again yet.
 pub fn git_silent_about(dir: &Path) -> bool {
+    if PATIENT.get() {
+        return false;
+    }
     // the empty path asks about git itself: only git itself not answering counts for it
     let d = if dir.as_os_str().is_empty() { PathBuf::new() } else { canon(dir) };
     let mut list = SILENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -155,6 +182,13 @@ pub(crate) fn mark_silent(dir: &Path) {
     let mut list = SILENT.lock().unwrap_or_else(|e| e.into_inner());
     list.retain(|(p, _)| *p != d);
     list.push((d, std::time::Instant::now()));
+}
+
+/// git answers about this folder again (tests).
+#[cfg(test)]
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub(crate) fn forget_silence(dir: &Path) {
+    SILENT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _)| *p != canon(dir));
 }
 
 /// How a command run with a time limit ended without an answer.
@@ -1029,6 +1063,15 @@ fn parse_log(raw: &str) -> Vec<Entry> {
     out
 }
 
+/// The pathspecs that keep this computer's own files (`stays_here`) out of a commit of `paths`.
+fn but_own(repo: &Path, paths: &[String]) -> Result<Vec<String>, String> {
+    let off = filters_off(repo)?;
+    let mut args: Vec<&str> = off.iter().map(String::as_str).collect();
+    args.extend(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all", "--"]);
+    args.extend(paths.iter().map(|p| p.as_str()));
+    Ok(ask_raw(repo, &args)?.split('\0').filter_map(|l| l.get(3..)).filter(|p| super::stays_here(repo, p)).map(|p| format!(":(exclude,top,literal){}", p)).collect())
+}
+
 impl History for Shell {
     fn name(&self) -> &'static str {
         "shell"
@@ -1060,18 +1103,25 @@ impl History for Shell {
         }
         git(dir, &["config", "user.name", LOREFILE_NAME])?;
         git(dir, &["config", "user.email", LOREFILE_EMAIL])?;
-        git(dir, &["add", "-A", "."])?;
+        let mut add: Vec<String> = ["add", "-A", "--", "."].map(String::from).to_vec();
+        add.extend(but_own(dir, &[".".to_string()])?);
+        git(dir, &add.iter().map(|s| s.as_str()).collect::<Vec<_>>())?;
         git(dir, &["commit", "-q", "--allow-empty", &format!("--author={}", author_arg(author)), "-m", first])?;
         git(dir, &["rev-parse", "--short", "HEAD"])
     }
 
     fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String> {
+        // a whole folder (Settings › Commit) goes without this computer's own files
+        let mut paths = ask.paths.to_vec();
+        if paths.iter().any(|p| Path::new(p).is_dir()) {
+            paths.extend(but_own(repo, ask.paths)?);
+        }
         let mut add: Vec<&str> = vec!["add", "-A", "--"];
-        add.extend(ask.paths.iter().map(|p| p.as_str()));
+        add.extend(paths.iter().map(|p| p.as_str()));
         git(repo, &add)?;
         if ask.skip_same {
             let mut same: Vec<&str> = vec!["diff", "--cached", "--quiet", "--"];
-            same.extend(ask.paths.iter().map(|p| p.as_str()));
+            same.extend(paths.iter().map(|p| p.as_str()));
             if git_ok(repo, &same) {
                 return Ok(None);
             }
@@ -1094,7 +1144,7 @@ impl History for Shell {
             }
         }
         com.extend(["-m".to_string(), ask.message.to_string(), "--".to_string()]);
-        com.extend(ask.paths.iter().cloned());
+        com.extend(paths);
         let com_ref: Vec<&str> = com.iter().map(|s| s.as_str()).collect();
         git(repo, &com_ref)?;
         git(repo, &["rev-parse", "--short", "HEAD"]).map(Some)
@@ -1117,7 +1167,7 @@ impl History for Shell {
         if git_silent_about(repo) {
             return None;
         }
-        Some(status_paths(&out, repo, scope))
+        Some(status_paths(&out, repo, scope).into_iter().filter(|p| !super::stays_here(scope, p)).collect())
     }
 
     fn count(&self, repo: &Path, range: &str, first_parent: bool, scope: Option<&Path>, how: How) -> Result<u64, String> {
@@ -1278,6 +1328,38 @@ impl History for Shell {
                 Err(_) => Ok(None),
             },
         }
+    }
+
+    fn tracked(&self, repo: &Path, way: &[String]) -> Result<bool, String> {
+        // the first part of the way, and with it all that is below: the index has no folders, so a name of
+        // the way's in this list is a file, a link or a submodule
+        let Some(first) = way.iter().min_by_key(|p| p.len()) else { return Ok(false) };
+        let listed = plumb_bytes(repo, &["ls-files", "-z", "--", &format!(":(top,literal){}", first)], None)?;
+        if listed.split(|b| *b == 0).any(|p| way.iter().any(|w| w.as_bytes() == p)) {
+            return Ok(true);
+        }
+        // `ls-tree` lists nothing for no such path, and fails for a folder it can't read
+        let Some(head) = self.tip(repo, "HEAD")? else { return Ok(false) };
+        let mut args = vec!["ls-tree", "-z", "--full-tree", &head, "--"];
+        args.extend(way.iter().map(|p| p.as_str()));
+        // <mode> <kind> <id> TAB <path>. Asked about a folder and a file below it, git lists the folder's
+        // other files too, so the names count
+        let listed = plumb_bytes(repo, &args, None)?;
+        let on_the_way = |l: &[u8]| -> bool {
+            let Some(tab) = l.iter().position(|b| *b == b'\t') else { return false };
+            l[..tab].split(|b| *b == b' ').nth(1) != Some(b"tree") && way.iter().any(|w| w.as_bytes() == &l[tab + 1..])
+        };
+        Ok(listed.split(|b| *b == 0).any(on_the_way))
+    }
+
+    fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String> {
+        for b in super::as_git_has_it(bytes) {
+            let id = plumb(repo, &["hash-object", "--no-filters", "--stdin"], Some(b), &[])?;
+            if yes_or_no(&ask_output(repo, &["cat-file", "-e", id.trim()])?, "cat-file")? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {

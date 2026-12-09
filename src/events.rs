@@ -468,6 +468,9 @@ pub fn log_path_refusal(served: &Path, log: &Path) -> Option<String> {
     if std::fs::symlink_metadata(log).is_ok_and(|m| m.file_type().is_symlink()) {
         return Some(format!("--events-log {} is a link: give the file itself, outside the served folder or as .lorefile/events.jsonl", log.display()));
     }
+    if let Some(dir) = log.parent().filter(|d| d.file_name().is_some_and(|n| n == ".lorefile") && std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink())) {
+        return Some(format!("--events-log {}: {} is a link, and Lorefile writes none of its own files through a link. Remove the link, or put the log outside the folder", log.display(), dir.display()));
+    }
     let served = resolved(served);
     let log = resolved(log);
     if log.is_dir() {
@@ -808,6 +811,10 @@ mod tests {
             assert!(log_path_refusal(&shop, &shop.join(".lorefile/events.jsonl")).unwrap().contains("is a link"));
             assert!(jsonl(shop.join(".lorefile/events.jsonl")).is_err());
             assert!(!dir.join("marker.txt").exists(), "nothing written through the link");
+            // `.lorefile` itself a link (0.4.8)
+            std::fs::create_dir_all(dir.join("other")).unwrap();
+            std::os::unix::fs::symlink(&dir, dir.join("other/.lorefile")).unwrap();
+            assert!(log_path_refusal(&dir.join("other"), &dir.join("other/.lorefile/events.jsonl")).unwrap().contains(".lorefile is a link"));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

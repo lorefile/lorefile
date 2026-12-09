@@ -69,6 +69,23 @@ The file format is still 5. `stability/api.txt` gains 12 lines and `cli.txt` 4; 
 - **Windows is untested.** The built-in ships in the Windows full build, and no CI job runs it there.
 - 0.4.5's known issues stand, and 0.4.4's with them, except half of 0.4.4's line on Push: a merge commit's own changes are now looked at. A definition made shared since, whose older private text an unpushed commit still carries, is still not listed.
 
+### A space in one file (#99)
+
+To hand a space to someone you zipped its folder, with the sign-in files, the git data and the private definitions in it. Now `lorefile export --dir acme-shop --to acme.tar` writes the space alone, and `lorefile import --from acme.tar --into spaces/acme` loads it into a new folder ([README](README.md#a-space-in-one-file)). The file format is still 5, and no verdict changes.
+
+Added:
+
+- \[experimental\] `lorefile export --to <file>`: the YAML files as written, the proposals still waiting, and the past changes as a list (when, who, one sentence, file names). Never rows, sign-in files, tokens or git data. Private definitions stay out unless `--include-private` asks for them; one marked `private: true` inside a shared file stops the export and is named.
+- \[experimental\] `lorefile import --from <file> --into <folder>`, into a new or empty folder, through the save gate as one change. The file may be a stranger's: nothing is unpacked, anything Lorefile doesn't write there refuses the whole file, so does a file cut short, and a refused file leaves nothing behind. Nothing in it counts as approved here: grades, `people.yaml` and what a decision says about who accepted it load only with `--keep-grades`, and each proposal waits again as an agent's.
+- History on the page lists what a space came with under **Before this copy**: to read, with no Undo.
+- \[experimental\] `StateStore::earlier` and `StateStore::put_earlier`, both with a default that keeps nothing, so no store has to change. `Space::copy_to` carries that list into a store that keeps it.
+
+Fixed:
+
+- **A waiting proposal that would add a private definition is private while it waits.** `Space::proposals` gave its whole text, and `describe` (MCP and the command line) and the hint "… is waiting in p-…" gave its names, to a caller who may not see private definitions, most of all in a space that had nothing private yet. It is now held back like a proposal that touches a private definition: `Space::accept` takes it only from a listing made through `include_private`. Earlier releases do this too.
+- **A folder of the space's own called `uses/` is like any other.** `uses/<name>/…` is how Lorefile shows a file that comes from a pack or another space, and a folder of that name is now told apart from it by the space's own list of files. So a private definition in it stops Push, Sync and a one-file export, as it does in any folder that is shared; its definitions are edited where they are, and nothing says they come from a base.
+- **Push's look at a long history no longer holds every older version of every file in memory.** Looking through 3,000 changes to a 440 KB word list took 1.4 GB (measured through the export, which looks the same way). It reads them a few at a time now and keeps those that may hold something private; what it finds is the same.
+
 ### Sync: two copies that both changed (#66)
 
 Pull is fast-forward only, so when the copy on a laptop and the one on a small server both changed, it stopped and said to merge the YAML with git. **Sync** lines them up: it makes each proposal a person accepted here again on top of the other copy's changes, through the save gate, with its original author, date and reason, then pushes. It asks a person only where both copies changed the same item. The file format is still 5, and no verdict changes.
@@ -95,22 +112,28 @@ Changed:
 - With the git program, a commit given an explicit author date keeps it (the built-in already did).
 - History entries carry the committer's name, so Sync's conflicts say who accepted an agent's change on the other copy.
 
-### A space in one file (#99)
+### Two older fixes
 
-To hand a space to someone you zipped its folder, with the sign-in files, the git data and the private definitions in it. Now `lorefile export --dir acme-shop --to acme.tar` writes the space alone, and `lorefile import --from acme.tar --into spaces/acme` loads it into a new folder ([README](README.md#a-space-in-one-file)). The file format is still 5, and no verdict changes.
+- **Undo keeps what you said is different on purpose.** Say Sam accepts a metric on Monday and on Tuesday marks `success` and `blended_roas` as different on purpose. Undoing Monday's change also dropped Tuesday's mark, so the "said twice" warning came back. Undo now treats those marks as it treats grades: what was said since stays, and what the undone change itself added or removed goes back. A draft or a sync that marks the same pair again, after its meaning changed, now keeps the new mark too. When an older `trust.yaml` can't be read, Undo leaves today's file as it is instead of removing it.
+- **A space's `.lorefile/` is this computer's own.** It holds the page's login, the agents' tokens and the waiting proposals, and it hides itself from git. A repository can still hold one of its files.
+  - A sign-in file that git holds (`auth.toml`, `tokens.json`, `oauth.json`, `oauth.key`) is not used. `lorefile serve` says in one line which, why, and where the new ones are: in the repository's own git folder, `.git/lorefile/`, which git never commits, pushes or clones. Each served folder, worktree and submodule has its own. If they can't be saved there, the login lasts until the server stops, and the start says that. `lorefile token` and the library read and write the same place.
+  - The same goes for a `.lorefile` that is a submodule, or a repository of its own: its files came with it. A submodule elsewhere in the space changes nothing.
+  - And for a `.lorefile/` whose `.gitignore` is not the one Lorefile writes, or is one git tracks: git could commit the login. Comments, blank lines and `!.gitignore` beside its `*` are fine.
+  - So it is when Lorefile can't check, because it can't open the repository (SHA-256, a partial clone, a folder another user owns) or a read of it fails: there is a new login once, and the next start finds it. A git program that is only slow is asked again and given a minute for each question, and a running server keeps what it knows meanwhile.
+  - A space in no repository, or in one Lorefile can open that holds none of these files, starts as before, with the same login.
+  - Lorefile's own commits (Settings › Commit, Start history) take no file from `.lorefile/`, whatever a `.gitignore` says, and neither the page nor Sync calls one uncommitted. If your team commits something there on purpose, do it with git.
+  - When a space's policy wants several people's Accept, an approval in a proposal file that git holds no longer counts. The proposal still waits, and Accept says how to go on. While that can't be told, none counts and none is added, and Accept says so.
+  - Lorefile writes none of its own files through a link, whether `.lorefile` itself is the link or something inside it. A save, a proposal, a named token or Start history is refused with a sentence that names the link.
+  - The first proposal in a space now also writes the `.gitignore` that hides `.lorefile/` from git. Before, a commit of everything could take proposals along until a server or a save had run there.
+  - README and DEPLOY say to delete `.lorefile/` from a folder someone else sent you.
 
-Added:
+Upgrading:
 
-- \[experimental\] `lorefile export --to <file>`: the YAML files as written, the proposals still waiting, and the past changes as a list (when, who, one sentence, file names). Never rows, sign-in files, tokens or git data. Private definitions stay out unless `--include-private` asks for them; one marked `private: true` inside a shared file stops the export and is named.
-- \[experimental\] `lorefile import --from <file> --into <folder>`, into a new or empty folder, through the save gate as one change. The file may be a stranger's: nothing is unpacked, anything Lorefile doesn't write there refuses the whole file, so does a file cut short, and a refused file leaves nothing behind. Nothing in it counts as approved here: grades, `people.yaml` and what a decision says about who accepted it load only with `--keep-grades`, and each proposal waits again as an agent's.
-- History on the page lists what a space came with under **Before this copy**: to read, with no Undo.
-- \[experimental\] `StateStore::earlier` and `StateStore::put_earlier`, both with a default that keeps nothing, so no store has to change. `Space::copy_to` carries that list into a store that keeps it.
-
-Fixed:
-
-- **A waiting proposal that would add a private definition is private while it waits.** `Space::proposals` gave its whole text, and `describe` (MCP and the command line) and the hint "… is waiting in p-…" gave its names, to a caller who may not see private definitions, most of all in a space that had nothing private yet. It is now held back like a proposal that touches a private definition: `Space::accept` takes it only from a listing made through `include_private`. Earlier releases do this too.
-- **A folder of the space's own called `uses/` is like any other.** `uses/<name>/…` is how Lorefile shows a file that comes from a pack or another space, and a folder of that name is now told apart from it by the space's own list of files. So a private definition in it stops Push, Sync and a one-file export, as it does in any folder that is shared; its definitions are edited where they are, and nothing says they come from a base.
-- **Push's look at a long history no longer holds every older version of every file in memory.** Looking through 3,000 changes to a 440 KB word list took 1.4 GB (measured through the export, which looks the same way). It reads them a few at a time now and keeps those that may hold something private; what it finds is the same.
+- **If your team keeps `.lorefile/auth.toml` in git on purpose**, its login and agent token stop working. Set `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN` for the server instead; a server that clones its spaces at every boot needs both, or it has a new login at every boot.
+- **If your team keeps `.lorefile/tokens.json` in git**, its named tokens stop working. Make them again with `lorefile token add` on the server, and keep its clone on a disk that lasts. ChatGPT and Claude connect again if the OAuth files were in git.
+- **If you changed the `.gitignore` in `.lorefile/`**, or git tracks it, there is a new login once: the first line of `lorefile serve` says where it is.
+- **If Lorefile can't open the repository the served folder is in**, there is a new login once. Make named tokens again, and connect ChatGPT and Claude again. Where `.git` can't be written to either, say a folder mounted into a container that another user owns, the login lasts until the server stops and named tokens can't be kept. Set `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN`, or let git trust the folder for the server's user (`git config --global --add safe.directory <folder>`). A folder of spaces that is in no repository itself, as in the Docker image, is not affected.
+- **If you made `.lorefile` a link yourself**, say to a disk that lasts, mount that disk there instead.
 
 ## 0.4.5 (2026-12-08)
 

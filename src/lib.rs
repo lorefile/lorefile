@@ -183,6 +183,8 @@ mod run;
 mod schema;
 #[cfg(feature = "serve")]
 mod serve;
+#[cfg(feature = "serve")]
+mod signin;
 mod sheets;
 mod site;
 mod sources;

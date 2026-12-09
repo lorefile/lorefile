@@ -77,6 +77,13 @@ pub(crate) fn is_own_path(path: &str) -> bool {
     drive || path.split(['/', '\\']).any(|part| part.is_empty() || part == "." || part == ".." || is(part, "git") || is(part, "lorefile"))
 }
 
+/// Whether the file `path` of the folder `top` stays out of Lorefile's own commits, and out of what it
+/// calls uncommitted: one of this computer's own (`is_own_path`) that is there, whatever a `.gitignore`
+/// says (0.4.8). One that is gone carries nothing, so its removal is a change like any other.
+pub(crate) fn stays_here(top: &Path, path: &str) -> bool {
+    is_own_path(path) && std::fs::symlink_metadata(top.join(path)).is_ok()
+}
+
 /// What going from the commit `from` to `to` changes in the folder, each path with `A`, `D` or `M`
 /// (from the top), when all it brings may be written: an error, saying which, for a file in `.git` or
 /// `.lorefile` (`is_own_path`), a link or a submodule. Only what changes is looked at, so a history
@@ -285,6 +292,13 @@ pub(crate) trait History: Send + Sync {
     fn blob(&self, repo: &Path, rev: &str, path: &str, how: How) -> Result<Option<Vec<u8>>, String>;
     /// Several files' bytes at one commit, in one go, in order.
     fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String>;
+    /// Whether the index or `HEAD` has one of these paths (from the top) as anything but a folder: a file,
+    /// and the parts of the way to it, of which one may be a submodule or a link. A read that failed is an
+    /// error.
+    fn tracked(&self, repo: &Path, way: &[String]) -> Result<bool, String>;
+    /// Whether the repository has a file that reads just like this, under any name, in any commit. A
+    /// read that failed is an error.
+    fn has_text(&self, repo: &Path, bytes: &[u8]) -> Result<bool, String>;
     /// `ours` with the change from `base` to `theirs` laid on top; `None` when the two clash.
     fn merge3(&self, ours: &str, base: &str, theirs: &str) -> Option<String>;
     /// What git holds or would add under the space's `private/` folder, relative to `root`. Never
@@ -532,6 +546,119 @@ pub(crate) fn root(dir: &Path) -> Result<Option<PathBuf>, String> {
         ROOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Kept { backend: h.name(), marks: now, root: answer.clone() });
     }
     Ok(answer)
+}
+
+/// Why a repository around a file gave no answer about it. Neither is a no.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Unasked {
+    /// It can't be opened here: its format, another user's folder, no git program.
+    Closed,
+    /// It was asked, and git did not answer or a read failed.
+    Failed(String),
+}
+
+/// Whether git holds the file `rel` of the folder `root` (0.4.8): one of Lorefile's own files
+/// (`.lorefile/…`) that may not have begun on this computer, or that others have a copy of. It is tracked,
+/// or it reads just like a version git has (a file a later commit took out of git and left in the folder).
+pub(crate) fn held(root: &Path, rel: &str) -> Result<bool, Unasked> {
+    // an empty file is in nearly every repository, and there is nothing in it to know
+    let text = |file: &Path| std::fs::read(file).ok().filter(|b| !b.is_empty());
+    around(root, rel, |h, top, way, file| Ok(h.tracked(top, way)? || text(file).map_or(Ok(false), |b| h.has_text(top, &b))?))
+}
+
+/// Whether git tracks the file `rel` of the folder `root`, so what is written there next is git's to commit.
+pub(crate) fn is_tracked(root: &Path, rel: &str) -> Result<bool, Unasked> {
+    around(root, rel, |h, top, way, _| h.tracked(top, way))
+}
+
+/// `ask` (the repository's top, the file from there with each part of the way to it, the file) of every
+/// repository around the folder `dir`, until one says yes: about its file `rel` under the name the disk has
+/// for it (links followed, in its own capitals), and about each link between the two, which a clone may
+/// have brought. The way is what lies between `dir` and the file: a submodule there is one entry of the
+/// repository around it, which knows none of its files. So a repository on the way, whoever tracks it,
+/// is a yes without a question: its files came with it, or are its to commit. A repository asked
+/// is `dir`, or a folder above it, with a `.git`: never one the files themselves are laid out as, and
+/// `dir` is where it really is, so a link that leads to it from some other repository says nothing.
+fn around(dir: &Path, rel: &str, ask: impl Fn(&dyn History, &Path, &[String], &Path) -> Result<bool, String>) -> Result<bool, Unasked> {
+    let dir = crate::edit::canon(dir);
+    let at = dir.join(rel);
+    if at.ancestors().skip(1).take_while(|p| *p != dir).any(|p| std::fs::symlink_metadata(p.join(".git")).is_ok()) {
+        return Ok(true);
+    }
+    let links = at.ancestors().take_while(|p| *p != dir).filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
+    let names: Vec<PathBuf> = std::iter::once(canon_or(&at)).chain(links.filter_map(|p| Some(canon_or(p.parent()?).join(p.file_name()?)))).collect();
+    for top in dir.ancestors().filter(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()) {
+        for file in &names {
+            let way: Vec<String> = file.ancestors().take_while(|p| !dir.starts_with(p)).filter_map(|p| p.strip_prefix(top).ok()).map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+            if way.is_empty() {
+                continue;
+            }
+            match root(top) {
+                Ok(Some(r)) if r == top => {
+                    if ask(current(), top, &way, file).map_err(Unasked::Failed)? {
+                        return Ok(true);
+                    }
+                }
+                Err(e) if crate::edit::is_silent(&e) => return Err(Unasked::Failed(e)),
+                Err(_) => return Err(Unasked::Closed),
+                Ok(_) if may_be_one(top) => return Err(Unasked::Closed),
+                Ok(_) => {}
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The git folder of the repository whose top is `top`, found by its name alone (no git is asked): `.git`,
+/// or the folder a worktree's or a submodule's `.git` file names. `None` when nothing there looks like one.
+pub(crate) fn git_dir(top: &Path) -> Option<PathBuf> {
+    let at = top.join(".git");
+    let dir = if at.is_dir() { at } else { top.join(std::fs::read_to_string(&at).ok()?.strip_prefix("gitdir:")?.trim()) };
+    std::fs::symlink_metadata(dir.join("HEAD")).is_ok().then(|| crate::edit::canon(&dir))
+}
+
+/// Whether the `.git` in `top` may be a repository's, when nothing here can open it: it has a `HEAD`, or
+/// can't be looked into. An empty `.git`, or a `.git` file naming a folder that is gone, is none.
+pub(crate) fn may_be_one(top: &Path) -> bool {
+    let is_gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let at = top.join(".git");
+    let dir = match std::fs::read_to_string(&at) {
+        _ if at.is_dir() => at,
+        Ok(t) => match t.strip_prefix("gitdir:") {
+            Some(d) => top.join(d.trim()),
+            None => return false,
+        },
+        Err(e) => return !is_gone(e),
+    };
+    !std::fs::symlink_metadata(dir.join("HEAD")).is_err_and(is_gone)
+}
+
+/// A path made whole as far as it exists: a removed file (or a removed folder of files) keeps
+/// the part that is gone as written, after its nearest folder that is still there.
+pub(crate) fn canon_or(p: &Path) -> PathBuf {
+    let mut gone: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = p.to_path_buf();
+    loop {
+        if let Ok(mut c) = at.canonicalize() {
+            for g in gone.iter().rev() {
+                c.push(g);
+            }
+            return c;
+        }
+        match (at.file_name().map(|f| f.to_os_string()), at.parent()) {
+            (Some(f), Some(up)) => {
+                gone.push(f);
+                at = up.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// The file's bytes, and as git keeps a text file that a checkout gave CRLF line ends.
+fn as_git_has_it(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let lf: Vec<u8> = bytes.iter().enumerate().filter(|(i, b)| **b != b'\r' || bytes.get(i + 1) != Some(&b'\n')).map(|(_, b)| *b).collect();
+    if lf.len() == bytes.len() { vec![lf] } else { vec![bytes.to_vec(), lf] }
 }
 
 /// How many times the backend was asked for `dir`'s root (tests).

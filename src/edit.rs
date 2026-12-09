@@ -1501,7 +1501,7 @@ impl SpaceLock {
         if let Some(held) = crate::store::lock(root, name.trim_end_matches(".lock")) {
             return held.map(|g| SpaceLock(PathBuf::new(), Some(g)));
         }
-        let dir = crate::spaces::lorefile_dir(root);
+        let dir = crate::spaces::lorefile_dir(root).map_err(|e| e.to_string())?;
         let path = dir.join(name);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
@@ -1569,11 +1569,8 @@ pub(crate) struct Writing(PathBuf);
 
 impl Writing {
     pub(crate) fn start(root: &Path) -> Writing {
-        let p = crate::spaces::lorefile_dir(root).join(WRITING);
-        match std::fs::write(&p, std::process::id().to_string()) {
-            Ok(()) => Writing(p),
-            Err(_) => Writing(PathBuf::new()),
-        }
+        let marked = crate::spaces::own_path(root, WRITING).and_then(|p| std::fs::write(&p, std::process::id().to_string()).map(|_| p));
+        Writing(marked.unwrap_or_default())
     }
 }
 
@@ -1588,7 +1585,7 @@ impl Drop for Writing {
 /// A save is writing this space's files right now (one that stopped half way, over 30 seconds
 /// ago, counts as done).
 pub fn being_written(root: &Path) -> bool {
-    std::fs::metadata(root.join(".lorefile").join(WRITING)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|age| age.as_secs() < 30).unwrap_or(false)
+    std::fs::symlink_metadata(root.join(".lorefile").join(WRITING)).ok().filter(|m| m.is_file()).ok_or(()).and_then(|m| m.modified().map_err(|_| ())).ok().and_then(|t| t.elapsed().ok()).map(|age| age.as_secs() < 30).unwrap_or(false)
 }
 
 /// Wait, up to 10 seconds, until no save is writing this space's files.
@@ -2722,7 +2719,7 @@ fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
         return Err("this folder has a .git already that can't be opened as a repository, so no new history was started over it".into());
     }
     // the state folder hides itself before the first `git add`, and so do the rows in data/
-    crate::spaces::lorefile_dir(dir);
+    crate::spaces::lorefile_dir(dir).map_err(|e| e.to_string())?;
     ignore_data(dir);
     history::current().init(dir, &ident(via), first)
 }
@@ -5409,6 +5406,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 0.4.8: a folder that came from somewhere else may hold a link where Lorefile keeps its own files.
+    /// Nothing is written through it: a save, a proposal, Start history and the shipped examples leave
+    /// what it points at alone, and those a person asked for say why.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_through_a_link_where_lorefile_keeps_its_own_files() {
+        use std::os::unix::fs::symlink;
+        let (dir, away) = (starter("own-link"), scratch("own-link-away"));
+        std::fs::create_dir_all(&away).unwrap();
+        let is_link = |p: &Path| format!("{} is a link, and Lorefile writes none of its own files through a link. Remove the link and try again.", p.display());
+        let cfg = EditConfig { allow: true, ..Default::default() };
+        let glossary = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap();
+        let save = || apply_many(&dir, cfg, &validate::validate(&load(&dir)), &[("glossary.yaml".into(), glossary.replace("term: client", "term: clientele"))], &Note::via(PAGE), None);
+        let propose = |d: &Path| crate::proposals::store(d, "glossary.yaml", "terms: []\n", "why", "agent via MCP", &Outcome::default(), "a word", |_| {});
+        let names = |d: &Path| files_under(d).into_iter().map(|(f, _, _)| f).collect::<Vec<_>>();
+
+        symlink(&away, dir.join(".lorefile")).unwrap();
+        let said = is_link(&dir.join(".lorefile"));
+        assert_eq!(save().refused.as_deref(), Some(said.as_str()));
+        assert_eq!(std::fs::read_to_string(dir.join("glossary.yaml")).unwrap(), glossary);
+        assert_eq!(propose(&dir).unwrap_err(), said);
+        // event: none; a test's own line, which must go nowhere
+        crate::proposals::log(&dir, PAGE, "a line", "glossary.yaml");
+        if git_available() {
+            assert_eq!(init_space(&dir, &dir, PAGE), format!("off (git could not start a repository: {})", said));
+            assert!(!dir.join(".git").exists());
+        }
+        let reg = crate::spaces::Registry::discover(&dir, true, false).unwrap();
+        assert!(reg.examples_dir.is_some_and(|d| !d.starts_with(&dir)), "the shipped examples go to the temporary folder");
+        assert_eq!(names(&away), Vec::<String>::new(), "nothing where the link points");
+
+        // a folder of its own with links inside it: a save goes on, and each file they name stays as it was
+        std::fs::remove_file(dir.join(".lorefile")).unwrap();
+        std::fs::create_dir_all(dir.join(".lorefile/examples")).unwrap();
+        std::fs::write(away.join("mine.txt"), "mine").unwrap();
+        for own in ["activity.jsonl", "writing"] {
+            symlink(away.join("mine.txt"), dir.join(".lorefile").join(own)).unwrap();
+        }
+        symlink(&away, dir.join(".lorefile/proposals")).unwrap();
+        // a pack: every build ships those, and the library on its own ships nothing else
+        symlink(&away, dir.join(".lorefile/examples").join(&crate::spaces::pack_names()[0])).unwrap();
+        let out = save();
+        assert!(out.written, "{:?}", out);
+        // event: none; a test's own line, which must go nowhere
+        crate::proposals::log(&dir, PAGE, "a line", "glossary.yaml");
+        assert_eq!(propose(&dir).unwrap_err(), is_link(&dir.join(".lorefile/proposals")));
+        assert!(crate::spaces::Registry::discover(&dir, true, false).unwrap().examples_dir.is_some_and(|d| !d.starts_with(&dir)));
+        assert_eq!((names(&away), std::fs::read_to_string(away.join("mine.txt")).unwrap()), (vec!["mine.txt".to_string()], "mine".to_string()));
+
+        // with no link: the first proposal makes the folder, hidden from git
+        let fresh = starter("own-fresh");
+        assert!(propose(&fresh).is_ok());
+        assert_eq!(std::fs::read_to_string(fresh.join(".lorefile/.gitignore")).unwrap(), "*\n");
+        for d in [dir, away, fresh] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// 0.4.8: Undo of an older change keeps what a person said is different on purpose since, and
+    /// Undo of that word itself takes only it back.
+    #[test]
+    fn undo_keeps_the_pairs_said_to_be_different_since() {
+        if !git_available() {
+            return;
+        }
+        let (dir, cfg) = shop("undo-distinct");
+        let report = |d: &Path| validate::validate(&load(d));
+        let p = crate::patch::plan(&load(&dir), &metric_op("blended_roas")).unwrap();
+        assert!(apply(&dir, cfg, &report(&dir), &p.file, Change::Write(p.text), &Note::via("agent via MCP"), None).written);
+        let accepted = grade(&dir, cfg, &report(&dir), &GradeOp::Accept { kind: TKind::Metric, name: "success".into() }, PAGE);
+        let said = grade(&dir, cfg, &report(&dir), &GradeOp::Distinct { a: "metric:success".into(), b: "metric:blended_roas".into(), why: "One is a rate.".into() }, PAGE);
+        assert!(accepted.written && said.written, "{:?} {:?}", accepted, said);
+        let pairs = book(&dir).distinct;
+        assert_eq!(pairs.len(), 1);
+        let out = undo(&dir, cfg, &report(&dir), accepted.commit.as_deref().unwrap(), PAGE);
+        assert!(out.written, "{:?}", out);
+        let b = book(&dir);
+        assert_ne!(b.metrics.get("success").map(|r| r.grade), Some(Grade::Accepted), "the undone grade went back");
+        assert_eq!(b.distinct, pairs, "the pair said since stays");
+        assert!(grade(&dir, cfg, &report(&dir), &GradeOp::Accept { kind: TKind::Metric, name: "blended_roas".into() }, PAGE).written);
+        let out = undo(&dir, cfg, &report(&dir), said.commit.as_deref().unwrap(), PAGE);
+        assert!(out.written, "{:?}", out);
+        let b = book(&dir);
+        assert!(b.distinct.is_empty(), "undoing the word itself takes it back");
+        assert_eq!(b.metrics["blended_roas"].grade, Grade::Accepted, "and only it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn two_saves_at_once_both_land_their_grades() {
         let (dir, cfg) = shop("lock");
@@ -8089,6 +8174,10 @@ mod tests {
         let mut todo = vec![dir.to_path_buf()];
         while let Some(d) = todo.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
+                // git's own upkeep after a commit (2.47 and later) runs in the background: its lock comes and goes
+                if e.file_name() == "maintenance.lock" {
+                    continue;
+                }
                 let m = std::fs::symlink_metadata(e.path()).unwrap();
                 if m.is_dir() {
                     todo.push(e.path());

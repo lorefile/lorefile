@@ -3909,6 +3909,11 @@ impl Server {
     /// \[experimental\] Start the server on `dir`: a space folder, or a folder of spaces, as
     /// `lorefile serve --dir`. It returns once the port is bound. Needs the `serve` feature.
     ///
+    /// A sign-in file in `.lorefile/` that git holds (`auth.toml`, `tokens.json`, the OAuth files) is not
+    /// used (0.4.8), since it may have come with the repository: new tokens are made and kept in the
+    /// repository's git folder, under `lorefile/`. [`Server::login_url`] and [`Server::agent_token`]
+    /// are the ones in use.
+    ///
     /// # Errors
     ///
     /// [`Error::NotFound`] for a folder that isn't there (it is not made); [`Error::Refused`],

@@ -1577,12 +1577,13 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
     // the backup folder is named by the day where the person is (0.4.0 review, N4)
     let backup = format!(".lorefile/migrate-backup/format-{}-{}", plan.from, chrono::Local::now().format("%Y-%m-%d"));
     if plan.no_history {
-        let dir = root.join(&backup);
+        // no link on the way (0.4.8): `backup` is under `.lorefile/`
+        let to = |rel: &str| crate::spaces::own_path(root, &format!("{}/{}", backup.trim_start_matches(".lorefile/"), rel));
         for (rel, before, _) in &plan.files {
             if before.is_empty() {
                 continue;
             }
-            let p = dir.join(rel);
+            let p = to(rel).map_err(|e| format!("{} Nothing was moved.", e))?;
             if let Some(parent) = p.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
@@ -1590,7 +1591,7 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
         }
         if plan.trust.is_some() {
             if let Ok(b) = std::fs::read_to_string(root.join(crate::trust::FILE)) {
-                let _ = std::fs::write(dir.join(crate::trust::FILE), b);
+                let _ = to(crate::trust::FILE).and_then(|p| std::fs::write(p, b));
             }
         }
     }
