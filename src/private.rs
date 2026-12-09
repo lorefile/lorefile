@@ -2697,7 +2697,12 @@ pub fn pushed_private(set: &PrivateSet, has_remote: bool) -> Vec<Diag> {
 /// that says `private: true` in a file Share pushes, a part (a field, a decision, a sub-area) whose
 /// definition is listed too left out. Push asks it of the files it sends (#60, `edit::private_in_push`).
 pub fn keyed_pushed(set: &PrivateSet) -> Vec<(&Item, &Entry)> {
-    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
+    keyed_in(set, pushed)
+}
+
+/// The definitions that say `private: true` in a file `of` picks, as `keyed_pushed` lists them.
+pub fn keyed_in(set: &PrivateSet, of: impl Fn(&str) -> bool) -> Vec<(&Item, &Entry)> {
+    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && of(&norm(&e.file))).collect();
     let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
     keyed.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).copied().collect()
 }

@@ -286,7 +286,10 @@ fn space_files(now: &crate::spaces::Loaded, include_private: bool, notes: &mut V
     }
     // a private definition in a shared file: the file can't go without it, and can't be cut without
     // losing its comments and layout, so the person decides (as Push)
-    let keyed = crate::private::keyed_pushed(set);
+    // (asked of the files the export writes: a folder of the space's own may be called `uses/`, the
+    // name a base's files are shown by)
+    let its: HashSet<&str> = files.iter().map(|(f, _)| f.as_str()).filter(|f| !crate::private::under_private(f)).collect();
+    let keyed = crate::private::keyed_in(set, |f| its.contains(f));
     if !keyed.is_empty() {
         let mut said: Vec<String> = keyed.iter().take(5).map(|(i, e)| format!("{} holds a private definition ({})", e.file, i.words())).collect();
         if keyed.len() > 5 {
@@ -828,9 +831,9 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
     }
 
     if !keep_grades {
-        let (mut claims, mut again) = (0, 0);
+        let (mut claims, mut again, mut places) = (0, 0, 0);
         for (_, text) in packed.files.iter_mut() {
-            if let Some((clean, n, whole)) = unclaimed(text) {
+            if let Some((clean, n, whole)) = unclaimed(text, &mut places).map_err(refuse)? {
                 *text = clean;
                 claims += n;
                 again += usize::from(whole);
@@ -838,7 +841,7 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
         }
         if claims > 0 {
             let one = claims == 1;
-            out.notes.push(format!("{} in the file said who accepted or confirmed {}. Nobody here did, so that was taken out and the {} (--keep-grades, only for your own export).", count(claims, "decision"), if one { "it" } else { "them" }, if one { "decision stays" } else { "decisions stay" }));
+            out.notes.push(format!("{} in the file said who accepted or confirmed {}. Nobody here did, so that was taken out; the {} (--keep-grades, only for your own export).", count(claims, "decision"), if one { "it" } else { "them" }, if one { "decision stays, with who it says decided" } else { "decisions stay, with who they say decided" }));
         }
         if again > 0 {
             out.notes.push(format!("{} written again for that, without {} comments.", if again == 1 { "1 file was".to_string() } else { format!("{} files were", again) }, if again == 1 { "its" } else { "their" }));
@@ -880,9 +883,9 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
         return Err(why);
     }
     // asked of the space as it reads here, however the file spells it
-    if !keep_grades && claimed(into) {
+    if !keep_grades && claimed(into, &packed.files) {
         undo(into, &made);
-        return Err(refuse("it says who accepted a decision, in a way that could not be taken out".into()));
+        return Err(refuse("it says who accepted a decision, in a way that could not be taken out. If it is your own export, and only then, add --keep-grades".into()));
     }
     out.files = packed.files.len();
 
@@ -891,6 +894,11 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
             Ok(()) => out.changes = packed.changes.len(),
             Err(e) => out.notes.push(format!("The past changes could not be kept: {}.", e)),
         }
+    }
+    // what a file browser left in the folder is no part of the space: the history leaves it alone
+    let left: Vec<String> = std::fs::read_dir(into).into_iter().flatten().flatten().map(|e| e.file_name()).filter(|n| litter(n)).map(|n| format!("/{}\n", n.to_string_lossy())).collect();
+    if !left.is_empty() {
+        let _ = edit::write_beside(&into.join(".gitignore"), format!("# left here by this computer's file browser\n{}", left.concat()).as_bytes(), edit::Perms::New);
     }
     let first = format!("Loaded {} from {}", packed.space, name);
     out.history = match edit::home(into, spaces_root) {
@@ -934,14 +942,26 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
     Ok(out)
 }
 
-/// Whether a decision of the space's own files says who accepted or confirmed it. One that can't be
-/// asked counts as one that does.
-fn claimed(dir: &Path) -> bool {
+/// Whether a decision in the loaded `files` still says who accepted or confirmed it: asked of each text
+/// as the loader reads it, its params filled in, and of the space they make, whatever folder a file lies
+/// in. What a pack or another space says on its own decisions is not the file's. One that can't be asked
+/// counts as one that does.
+fn claimed(dir: &Path, files: &[(String, String)]) -> bool {
     let Ok(l) = crate::spaces::Loaded::open(dir, false) else { return true };
-    let says = |o: &crate::extra::Owned<'_>| o.kind == "decision" && !o.file.starts_with("uses/") && o.extra.keys().any(|k| OWNED_EXTRA.contains(&k.trim()));
+    let params = crate::compose::param_values(&l.ont.manifest);
+    let read = |f: &str, t: &str| serde_yaml::from_str::<Yaml>(&if matches!(f, "ontology.yaml" | "ontology.yml") { t.to_string() } else { crate::compose::fill(t, &params) });
+    if files.iter().any(|(f, t)| read(f, t).map_or(true, |mut v| drop_claims(&mut v) > 0)) {
+        return true;
+    }
+    let its: HashSet<&str> = files.iter().map(|(f, _)| f.as_str()).collect();
+    let says = |o: &crate::extra::Owned<'_>| o.kind == "decision" && (its.contains(o.file.replace('\\', "/").as_str()) || !o.file.starts_with("uses/")) && o.extra.keys().any(|k| OWNED_EXTRA.contains(&k.trim()));
     let any = crate::extra::every_extra(&l.ont).iter().any(says);
     any
 }
+
+/// How many places in one loaded file may look like a claim of acceptance: far past any space's, so a
+/// file made of them can't keep the import busy.
+const CLAIM_PLACES: usize = 500_000;
 
 /// A file's text without what only Lorefile writes on a decision (who accepted it, who approved it,
 /// where it was confirmed): anyone can type that into a file, and nobody here did it. The decision stays,
@@ -951,34 +971,37 @@ fn claimed(dir: &Path) -> bool {
 /// Only the lines that say it go, or the parts of a line. The result has to read back as exactly the
 /// file without those keys; where it would not (a key in the same words elsewhere, taken one at a time
 /// then), the file is written again in its own layout, without its comments.
-fn unclaimed(text: &str) -> Option<(String, usize, bool)> {
+///
+/// `places` counts what looked like one, over all the files: an error past `CLAIM_PLACES`.
+fn unclaimed(text: &str, places: &mut usize) -> Result<Option<(String, usize, bool)>, String> {
     let read = |t: &str| serde_yaml::from_str::<Yaml>(t).ok();
-    let mut want = read(text)?;
+    let Some(mut want) = read(text) else { return Ok(None) };
     let n = drop_claims(&mut want);
     if n == 0 {
-        return None;
+        return Ok(None);
     }
     let keys = OWNED_EXTRA.join("|");
-    let spots = |t: &str| -> Vec<usize> {
-        let re = regex::Regex::new(&format!(r#"(?m)(?:^|[\s{{,])((?:"(?:{keys})"|'(?:{keys})'|(?:{keys}))[ \t]*:(?:\s|$))"#));
-        re.map(|re| re.captures_iter(t).filter_map(|c| c.get(1)).map(|m| m.start()).collect()).unwrap_or_default()
-    };
-    let cut = |t: &str, at: usize| span(t, at).map(|(a, b)| format!("{}{}", &t[..a], &t[b..]));
-    // all of them, from the last: the places before stay where they are
-    let all = without_empty_extra(&spots(text).into_iter().rev().fold(text.to_string(), |t, at| cut(&t, at).unwrap_or(t)));
-    if read(&all).as_ref() == Some(&want) {
-        return Some((all, n, false));
+    let re = regex::Regex::new(&format!(r#"(?m)(?:^|[\s{{,])((?:"(?:{keys})"|'(?:{keys})'|(?:{keys}))[ \t]*:(?:\s|$))"#)).map_err(|e| e.to_string())?;
+    let spots: Vec<usize> = re.captures_iter(text).filter_map(|c| c.get(1)).map(|m| m.start()).take(CLAIM_PLACES + 1).collect();
+    *places += spots.len();
+    if *places > CLAIM_PLACES {
+        return Err(format!("more than {} places in it look like someone accepting a decision. If it is your own export, and only then, add --keep-grades", crate::ontology::grouped(CLAIM_PLACES)));
     }
-    let found = spots(text);
-    if found.len() <= 200 {
+    let all = without_empty_extra(&cut(text, spots.iter().copied()));
+    if read(&all).as_ref() == Some(&want) {
+        return Ok(Some((all, n, false)));
+    }
+    // one at a time, each read back: only where that is little to read
+    if spots.len() <= 200 && spots.len() * text.len() <= 20 * MB as usize {
         let mut out = text.to_string();
-        for at in found.into_iter().rev() {
+        for at in spots.into_iter().rev() {
             // right when it takes out nothing but a claim
             let fits = |t: &String| read(t).is_some_and(|mut v| {
                 drop_claims(&mut v);
                 v == want
             });
-            if let Some(t) = cut(&out, at).map(|t| [without_empty_extra(&t), t]).and_then(|ways| ways.into_iter().find(fits)) {
+            let t = cut(&out, std::iter::once(at));
+            if let Some(t) = [without_empty_extra(&t), t].into_iter().find(fits) {
                 // a claim's place, not words that only look like one
                 if read(&t) != read(&out) {
                     out = t;
@@ -986,17 +1009,24 @@ fn unclaimed(text: &str) -> Option<(String, usize, bool)> {
             }
         }
         if read(&out).as_ref() == Some(&want) {
-            return Some((out, n, false));
+            return Ok(Some((out, n, false)));
         }
     }
-    crate::patch::write_yaml(text, &want).ok().map(|t| (t, n, true))
+    crate::patch::write_yaml(text, &want).map(|t| Some((t, n, true)))
 }
 
-/// Take what is Lorefile's own off every decision in a file's value; how many had any.
+/// Take what is Lorefile's own off every decision in a file's value, under a tag too, which the loader
+/// reads past; how many had any.
 fn drop_claims(v: &mut Yaml) -> usize {
+    fn bare(v: &mut Yaml) -> &mut Yaml {
+        match v {
+            Yaml::Tagged(t) => bare(&mut t.value),
+            v => v,
+        }
+    }
     fn decision(d: &mut Yaml) -> usize {
-        let Some(m) = d.as_mapping_mut() else { return 0 };
-        let Some(x) = m.get_mut("extra").and_then(|x| x.as_mapping_mut()) else { return 0 };
+        let Yaml::Mapping(m) = bare(d) else { return 0 };
+        let Some(Yaml::Mapping(x)) = m.get_mut("extra").map(bare) else { return 0 };
         let had = x.len();
         x.retain(|k, _| !k.as_str().is_some_and(|k| OWNED_EXTRA.contains(&k.trim())));
         let (left, gone) = (x.len(), had - x.len());
@@ -1005,10 +1035,10 @@ fn drop_claims(v: &mut Yaml) -> usize {
         }
         usize::from(gone > 0)
     }
-    match v {
+    match bare(v) {
         Yaml::Mapping(m) => m
             .iter_mut()
-            .map(|(k, x)| match (k.as_str(), x) {
+            .map(|(k, x)| match (k.as_str(), bare(x)) {
                 (Some("extra"), _) => 0,
                 (Some("decided"), Yaml::Sequence(s)) => s.iter_mut().map(decision).sum(),
                 (Some("decided"), one) => decision(one),
@@ -1019,6 +1049,33 @@ fn drop_claims(v: &mut Yaml) -> usize {
         _ => 0,
     }
 }
+
+/// `text` without the entries whose keys begin at these places, the first first: in one pass, however
+/// many there are.
+fn cut(text: &str, spots: impl Iterator<Item = usize>) -> String {
+    let mut gone: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spots.filter_map(|at| span(text, at)) {
+        match gone.last_mut() {
+            Some(last) if a <= last.1 => *last = (last.0.min(a), last.1.max(b)),
+            _ => gone.push((a, b)),
+        }
+    }
+    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
+    for (a, b) in gone {
+        let mut kept = &text[from..a];
+        // the last entries between braces: the comma before them goes too
+        if text[b..].trim_start().starts_with('}') {
+            kept = kept.trim_end().strip_suffix(',').unwrap_or(kept);
+        }
+        out.push_str(kept);
+        from = b;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// The longest entry `span` follows: a claim is a date, a word or a few names.
+const ENTRY: usize = 2048;
 
 /// The part of `text` that holds the entry whose key begins at `at`: between braces, the entry and one
 /// comma; else its line, and the lines of its value under it.
@@ -1038,6 +1095,9 @@ fn span(text: &str, at: usize) -> Option<(usize, usize)> {
     }
     let mut end = start;
     for (i, l) in text[start..].split_inclusive('\n').enumerate() {
+        if end - start > ENTRY {
+            return None;
+        }
         let body = l.trim_start();
         let deep = l.len() - body.len();
         if i > 0 && (body.trim().is_empty() || !(deep > at - start || (deep == at - start && body.starts_with("- ")))) {
@@ -1052,7 +1112,7 @@ fn span(text: &str, at: usize) -> Option<(usize, usize)> {
 fn entry_end(text: &str, at: usize) -> Option<usize> {
     let (mut depth, mut quote, mut last) = (0usize, None, ' ');
     let mut chars = text[at..].char_indices();
-    while let Some((i, c)) = chars.next() {
+    while let Some((i, c)) = chars.next().filter(|(i, _)| *i <= ENTRY) {
         match (quote, c) {
             (Some('"'), '\\') => {
                 chars.next();
@@ -1075,13 +1135,13 @@ fn entry_end(text: &str, at: usize) -> Option<usize> {
 
 /// `text` without an `extra:` that nothing is left in.
 fn without_empty_extra(text: &str) -> String {
-    let Ok(re) = regex::Regex::new(r"(?m)(?:^|[\s{,])(extra[ \t]*:[ \t]*(\{\s*\}|(?:#.*)?\r?$))") else { return text.to_string() };
-    let spots: Vec<(usize, bool)> = re.captures_iter(text).filter_map(|c| Some((c.get(1)?.start(), c.get(2)?.as_str().starts_with('{')))).collect();
-    spots.into_iter().rev().fold(text.to_string(), |t, (at, braces)| match span(&t, at) {
+    let Ok(re) = regex::Regex::new(r"(?m)(?:^|[\s{,])(extra[ \t]*:[ \t]*(?:![^\s{}]*[ \t]*)?(\{\s*\}|(?:#.*)?\r?$))") else { return text.to_string() };
+    let empty = re.captures_iter(text).filter_map(|c| {
+        let (at, braces) = (c.get(1)?.start(), c.get(2)?.as_str().starts_with('{'));
         // written over lines: empty when no line is under it
-        Some((a, b)) if braces || t[a..b].lines().count() == 1 => format!("{}{}", &t[..a], &t[b..]),
-        _ => t,
-    })
+        span(text, at).filter(|(a, b)| braces || text[*a..*b].lines().count() == 1).map(|_| at)
+    });
+    cut(text, empty)
 }
 
 /// The space's files through the save gate, as one change; then the folder holds exactly them.

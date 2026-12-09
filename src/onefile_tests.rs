@@ -343,7 +343,15 @@ fn a_file_loads_into_a_new_or_empty_folder_only() {
     std::fs::write(t.0.join("bad.tar"), with(&[(b"space/types/a.yaml", tar::EntryType::Regular, "", b"entity: A\nextends: Nobody\n")])).unwrap();
     assert!(load(&t.0.join("bad.tar"), &looked, false, "person via CLI").is_err());
     assert_eq!((std::fs::read_dir(&looked).unwrap().count(), std::fs::read_to_string(looked.join(".DS_Store")).unwrap().as_str()), (2, "mac"));
-    assert_eq!(load(&tar, &looked, false, "person via CLI").unwrap().files, 2);
+    let l = load(&tar, &looked, false, "person via CLI").unwrap();
+    assert_eq!(l.files, 2);
+    // which is no part of the space, or of its history
+    if l.history == "on" {
+        let log = edit::git_log(&looked, 5, None).unwrap().to_string();
+        assert!(log.contains("types/order.yaml") && !log.contains(".DS_Store") && !log.contains("desktop.ini"), "{}", log);
+        assert_eq!(edit::git_status(&looked).unwrap()["uncommitted"], json!([]), "and it is not waiting to be");
+    }
+    assert_eq!(std::fs::read_to_string(looked.join(".DS_Store")).unwrap(), "mac");
 }
 
 /// Into a folder beside other spaces in one repository: a file its history can't commit (a git filter
@@ -438,9 +446,12 @@ fn a_decision_comes_without_who_accepted_it() {
         ("a: [{ decided: [{ by: Priya, extra: { CLAIMS, ticket: 12 }, statement: s }], b: 2 }] # c\n", "a: [{ decided: [{ by: Priya, extra: { ticket: 12 }, statement: s }], b: 2 }] # c\n"),
         ("a: [{ decided: [{ by: Priya, statement: s, extra: { CLAIMS } }], b: 2 }] # c\n", "a: [{ decided: [{ by: Priya, statement: s }], b: 2 }] # c\n"),
         ("decided: { by: Priya, extra: { ticket: 12, 'accepted_on': x,\n  \"confirmed_in\" : page }, statement: s }\n", "decided: { by: Priya, extra: { ticket: 12 }, statement: s }\n"),
+        // under a tag, which the loader reads past
+        ("a: !x\n  decided: !y\n  - !z\n    by: Priya\n    extra: !w { reported_by: person }\n    statement: s\n", "a: !x\n  decided: !y\n  - !z\n    by: Priya\n    statement: s\n"),
         // the same words where they are no claim: an entity's own extra, a person's prose
         ("extra: { approved_by: Legal }\ndescription: |\n  approved_by: whoever\ndecided:\n  - by: Priya\n    extra: { approved_by: [Sam] } # gone\n    statement: s\n", "extra: { approved_by: Legal }\ndescription: |\n  approved_by: whoever\ndecided:\n  - by: Priya\n    statement: s\n"),
     ];
+    let unclaimed = |t: &str| super::unclaimed(t, &mut 0).unwrap();
     for (text, want) in cases {
         let text = text.replace("CLAIMS", CLAIMS);
         let (got, n, again) = unclaimed(&text).unwrap_or_else(|| panic!("{}", text));
@@ -454,6 +465,17 @@ fn a_decision_comes_without_who_accepted_it() {
     let (got, n, again) = unclaimed("# why\ndecided:\n  - by: Priya\n    extra: { \"accepted\\u005fon\": 1, ticket: 2 }\n    statement: s\n").unwrap();
     assert!(n == 1 && again && !got.contains("accepted") && value(&got) == value("decided: [{ by: Priya, extra: { ticket: 2 }, statement: s }]"), "{}", got);
 
+    // many, with a comment on each: one pass, and the comments stay; a list no claim is as long as
+    let one = |i: usize, extra: &str| format!("  - id: D-{} # kept {}\n    by: Priya\n{}    statement: s\n", i, i, extra);
+    let list = |extra: &str| format!("decided:\n{}", (0..3000).map(|i| one(i, extra)).collect::<String>());
+    assert_eq!(unclaimed(&list("    extra: { accepted_on: 2026-12-01, confirmed_in: page }\n")), Some((list(""), 3000, false)));
+    let names = format!("    extra: {{ approved_by: [{}] }} # gone\n", vec!["Sam"; 900].join(", "));
+    assert!(unclaimed(&format!("decided:\n{}", one(1, &names))).is_some_and(|(t, n, again)| n == 1 && again && !t.contains("Sam")));
+    // past what any space holds, the file is refused: it is not worked through
+    let claim = format!("decided:\n{}", one(1, "    extra: { accepted_on: 1, confirmed_in: page }\n"));
+    assert!(super::unclaimed(&claim, &mut (CLAIM_PLACES - 2)).is_ok());
+    assert!(super::unclaimed(&claim, &mut (CLAIM_PLACES - 1)).unwrap_err().contains("more than 500,000 places"));
+
     // the whole way: what the space then says, and the file as it was for who asks
     let t = Tmp::new("claims");
     let decided = format!("{}decided:\n  - id: D-1\n    by: Priya\n    at: 2026-11-20\n    statement: An order is one checkout.\n    source: {{ kind: meeting, ref: Monday }}\n    extra: {{ {} }}\n", ORDER, CLAIMS);
@@ -465,11 +487,71 @@ fn a_decision_comes_without_who_accepted_it() {
         crate::mcp::Server::with_data(&l.ont, l.data()).call_tool("describe", &json!({ "name": "Order" })).to_string()
     };
     assert!(said(&into).contains("An order is one checkout") && said(&into).contains("Priya") && !said(&into).contains("Sam") && !said(&into).to_lowercase().contains("accepted"), "{}", said(&into));
-    assert!(!claimed(&into));
+    assert!(!claimed(&into, &yaml(&into)));
     std::fs::write(t.0.join("own.tar"), &bytes).unwrap();
     let l = load(&t.0.join("own.tar"), &t.0.join("own"), true, "person via CLI").unwrap();
-    assert!(l.notes.is_empty() && claimed(&t.0.join("own")), "{:?}", l.notes);
+    assert!(l.notes.is_empty() && claimed(&t.0.join("own"), &yaml(&t.0.join("own"))), "{:?}", l.notes);
     assert_eq!(std::fs::read_to_string(t.0.join("own/types/order.yaml")).unwrap(), decided);
+}
+
+/// A claim spelled so that the text does not show it is found in what the loader makes of the text, and
+/// refuses the file: in any folder, one called `uses/` too, the name a base's files are shown by, and on a
+/// definition that is the base's own. What the base itself says is not the file's.
+#[test]
+fn a_hidden_claim_refuses_the_file_wherever_it_is() {
+    use tar::EntryType::Regular as F;
+    let t = Tmp::new("hidden-claims");
+    t.space("base", &[("ontology.yaml", "name: base\nformat: 5\n"), ("types/order.yaml", &format!("{}decided:\n  - id: B-1\n    by: Ann\n    at: 2026-11-20\n    statement: One checkout each.\n    extra: {{ accepted_on: 2026-11-21, approved_by: [Ann] }}\n", ORDER))]);
+    let decided = |more: &str| format!("decided:\n  - id: D-1\n    by: Priya\n    at: 2026-11-20\n    statement: A cart is one visit.\n{}", more);
+    let cart = |more: &str| format!("{}{}", ORDER.replace("Order", "Cart").replace("order_id", "cart_id"), decided(more));
+    let tricks = [
+        ("a param in `extra`", "    ext{{p}}:\n      accepted_on: 2026-12-01\n      approved_by: [Sam]\n"),
+        ("a param in the key", "    extra:\n      accepted_{{o}}: 2026-12-01\n"),
+        ("a param between braces", "    extra: { accepted_{{o}}: 2026-12-01 }\n"),
+    ];
+    let own = "name: shop\nformat: 5\nparams: { p: ra, o: \"on\" }\n";
+    let based = format!("{}preview: [extend@1]\nuses:\n  - space: base\n", own);
+    let files = |manifest: &str, path: &str, text: &str| whole(&[(b"space/ontology.yaml", F, "", manifest.as_bytes()), (format!("space/{}", path).as_bytes(), F, "", text.as_bytes())]);
+    // an extension adds a field to the base's entity, with a decision on that field
+    let order = |more: &str| format!("entity: Order\nextend: true\nproperties:\n  cart_note:\n    type: string\n    description: What the till says.\n{}", decided(more).lines().map(|l| format!("    {}\n", l)).collect::<String>());
+    for (what, trick) in tricks {
+        for (manifest, path, text) in [(own, "types/cart.yaml", cart(trick)), (own, "uses/till/cart.yaml", cart(trick)), (own, "uses/space-base/types/cart.yaml", cart(trick)), (&based, "types/order.yaml", order(trick)), (&based, "uses/till/order.yaml", order(trick))] {
+            let said = try_load(&t, &files(manifest, path, &text), &LIMITS).map(|(l, _)| l).expect_err(&format!("{} in {}", what, path));
+            assert!(said.contains("could not be taken out. If it is your own export, and only then, add --keep-grades"), "{} in {}: {}", what, path, said);
+        }
+    }
+    // under a tag, in any folder: the claim is taken out, and a tag that stays is not read (E043)
+    let tagged = cart("    extra: { accepted_on: 2026-12-01 }\n").replace("decided:\n", "decided: !x\n");
+    for path in ["types/cart.yaml", "uses/till/cart.yaml"] {
+        assert!(try_load(&t, &files(own, path, &tagged), &LIMITS).map(|_| ()).unwrap_err().contains("E043"), "{}", path);
+        let (_, into) = try_load(&t, &files(own, path, &cart("    extra: !x { accepted_on: 2026-12-01 }\n")), &LIMITS).unwrap();
+        assert_eq!(std::fs::read_to_string(into.join(path)).unwrap(), cart(""), "{}", path);
+    }
+    // the same files without a trick load, and what the base says of its own decision is no matter
+    for (manifest, path, text) in [(own, "uses/till/cart.yaml", cart("")), (&based, "types/order.yaml", order("    extra: { accepted_on: 2026-12-01 }\n"))] {
+        let (l, into) = try_load(&t, &files(manifest, path, &text), &LIMITS).unwrap_or_else(|e| panic!("{}: {}", path, e));
+        assert_eq!(l.files, 2);
+        assert!(!std::fs::read_to_string(into.join(path)).unwrap().contains("accepted_on"));
+    }
+}
+
+/// A folder of the space's own called `uses/` is like any other: it goes out and comes back, and a
+/// private definition in it stops the export.
+#[test]
+fn a_folder_called_uses_is_like_any_other() {
+    let t = Tmp::new("own-uses");
+    let words = "terms:\n  - term: basket # so far\n    means: Order\n    description: An unpaid order.\n    decided:\n      - by: Priya\n        at: 2026-11-20\n        statement: We say basket.\n        extra: { approved_by: [Sam] }\n";
+    let dir = t.space("shop", &[("ontology.yaml", MANIFEST), ("types/order.yaml", ORDER), ("uses/till/words.yaml", words)]);
+    let tar = t.0.join("shop.tar");
+    assert_eq!(export(&dir, &tar, false).unwrap().files, 3);
+    load(&tar, &t.0.join("own"), true, "person via CLI").unwrap();
+    assert_eq!(yaml(&t.0.join("own")), yaml(&dir));
+    load(&tar, &t.0.join("sent"), false, "person via CLI").unwrap();
+    assert_eq!(std::fs::read_to_string(t.0.join("sent/uses/till/words.yaml")).unwrap(), words.replace("        extra: { approved_by: [Sam] }\n", ""));
+    std::fs::write(dir.join("uses/till/quiet.yaml"), "terms:\n  - term: wombat money\n    means: Order\n    description: Paid in cash.\n    private: true\n").unwrap();
+    let said = pack(&dir, false, &LIMITS).map(|_| ()).unwrap_err();
+    assert!(said.contains("uses/till/quiet.yaml holds a private definition") && said.contains("move the file to private/, or add --include-private"), "{}", said);
+    assert_eq!(pack(&dir, true, &LIMITS).unwrap().1.files, 4);
 }
 
 /// A damaged file, or one whose proposals are the wrong shape, is refused or loads what is sound in
