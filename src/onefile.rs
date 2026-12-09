@@ -954,7 +954,7 @@ fn claimed(dir: &Path, files: &[(String, String)]) -> bool {
         return true;
     }
     let its: HashSet<&str> = files.iter().map(|(f, _)| f.as_str()).collect();
-    let says = |o: &crate::extra::Owned<'_>| o.kind == "decision" && (its.contains(o.file.replace('\\', "/").as_str()) || l.ont.layer_of(&o.file).is_none()) && o.extra.keys().any(|k| OWNED_EXTRA.contains(&k.trim()));
+    let says = |o: &crate::extra::Owned<'_>| o.kind == "decision" && (its.contains(o.file.replace('\\', "/").as_str()) || !o.file.starts_with("uses/")) && o.extra.keys().any(|k| OWNED_EXTRA.contains(&k.trim()));
     let any = crate::extra::every_extra(&l.ont).iter().any(says);
     any
 }

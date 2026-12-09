@@ -1727,9 +1727,8 @@ pub fn down_words(root: &std::path::Path, to: u32) -> Result<String, String> {
 fn format_5_keys(raw: &crate::loader::Raw) -> Vec<(String, String)> {
     use crate::schema::{Basis, PropertySpec};
     let mut out: Vec<(String, String)> = Vec::new();
-    let own_uses = crate::ontology::own_uses(&raw.files);
     let mut say = |what: String, file: &str| {
-        if file.starts_with("uses/") && !own_uses.contains(file) {
+        if file.starts_with("uses/") {
             return;
         }
         let row = (what, file.to_string());

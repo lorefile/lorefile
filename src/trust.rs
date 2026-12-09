@@ -444,7 +444,7 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
                 // a used entity this space extends (#71): the rows the extension adds are data, so a
                 // grade given to the entity holds while only they change
                 if !t.row_from.is_empty() {
-                    let base_rows: Vec<Json> = t.instances.iter().zip(&t.row_from).filter(|(_, f)| ont.layer_of(f).is_some()).map(|(r, _)| serde_json::to_value(r).unwrap_or(Json::Null)).collect();
+                    let base_rows: Vec<Json> = t.instances.iter().zip(&t.row_from).filter(|(_, f)| f.starts_with("uses/")).map(|(r, _)| serde_json::to_value(r).unwrap_or(Json::Null)).collect();
                     v["instances"] = Json::Array(base_rows);
                 }
                 out.insert(t.name.clone(), v);
