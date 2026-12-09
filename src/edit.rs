@@ -7482,6 +7482,13 @@ mod tests {
         assert_eq!(sh(&dir, &["rev-parse", "HEAD"]), sh(&bin.join("far.git"), &["rev-parse", "main"]));
         let fetch_head = std::fs::read_to_string(dir.join(".git/FETCH_HEAD")).unwrap();
         assert!(fetch_head.contains(&format!("https://localhost:{}/far.git", port)) && !fetch_head.contains("lorefile-"), "{}", fetch_head);
+        // the same address with a user name and a password in it (the re-check, item 2): libgit2
+        // writes it with neither, and FETCH_HEAD names the address as written, with neither too
+        git_set_remote(&dir, &dir, &format!("https://sam:pa55word@localhost:{}/far.git", port)).unwrap();
+        assert_eq!(git_pull_with(&dir, &dir, ask).unwrap(), "Already up to date with localhost/far");
+        let fetch_head = std::fs::read_to_string(dir.join(".git/FETCH_HEAD")).unwrap();
+        assert!(fetch_head.contains(&format!(" of https://localhost:{}/far.git", port)), "{}", fetch_head);
+        assert!(!fetch_head.contains("lorefile-") && !fetch_head.contains("pa55word") && !fetch_head.contains("sam@"), "{}", fetch_head);
         // a name the certificate doesn't carry: refused before any request
         let before = seen.lock().unwrap().len();
         git_set_remote(&dir, &dir, &format!("https://127.0.0.1:{}/far.git", port)).unwrap();

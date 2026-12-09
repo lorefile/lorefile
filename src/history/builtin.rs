@@ -852,13 +852,21 @@ impl History for Builtin {
         let spec = format!("+refs/heads/{0}:refs/remotes/origin/{0}", branch);
         remote.fetch(&[spec.as_str()], Some(&mut git2::FetchOptions::new()), Some("lorefile: fetch")).map_err(|e| net_words(&e, host, token.is_some()))?;
         // `.git/FETCH_HEAD` names where it came from as libgit2 was told it (`lorefile-https://…`,
-        // the transport's own scheme): the address as the person wrote it, for a git tool that shows
-        // it (the engineer review of lane L, N1)
+        // the transport's own scheme, and with no user name, which libgit2 leaves out): each line
+        // names the address as the person wrote it instead, with no user name or password, for a
+        // git tool that shows it (the engineer review of lane L, N1; the re-check, item 2)
         let fetch_head = plain.path().join("FETCH_HEAD");
         if let Ok(text) = std::fs::read_to_string(&fetch_head) {
-            let ours = super::wire::address(url);
-            if ours != *url && text.contains(&ours) {
-                let _ = std::fs::write(&fetch_head, text.replace(&ours, url));
+            if text.contains(" of lorefile-") {
+                let shown = crate::edit::without_sign_in(url);
+                let fixed: String = text
+                    .lines()
+                    .map(|l| match l.find(" of lorefile-") {
+                        Some(i) => format!("{} of {}\n", &l[..i], shown),
+                        None => format!("{}\n", l),
+                    })
+                    .collect();
+                let _ = std::fs::write(&fetch_head, fixed);
             }
         }
         Ok(())
