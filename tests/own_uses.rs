@@ -163,6 +163,63 @@ fn nobody_without_the_right_reads_a_private_word_from_any_folder() {
     }
 }
 
+/// The same space twice, built on a base, with files of its own in a folder called `uses/` and in one
+/// called `usher/` (definitions are listed by path, and both come after the base's): an override, an extension with a field and a row, a kept-back word, a metric. Every
+/// answer is the same but for the folder's name, before and after a grade is given and a row is added.
+#[test]
+fn it_answers_as_a_folder_of_any_other_name() {
+    let t = Tmp::new("same");
+    let cart = ORDER.replace("Order", "Cart").replace("order_id", "cart_id");
+    let order = |row: &str| format!("entity: Order\nextend: true\nproperties:\n  note: {{ type: string, description: What the till says. }}\ninstances:\n  - {{ order_id: o-1, note: hi }}\n{}", row);
+    let spaces: Vec<(&str, PathBuf)> = ["uses", "usher"].into_iter().map(|folder| {
+        let dir = t.0.join(folder).join("shop");
+        fs::create_dir_all(&dir).unwrap();
+        // each beside a base of its own, so both are called the same
+        for (f, text) in [("ontology.yaml", "name: base\nformat: 5\n"), ("types/order.yaml", ORDER), ("types/cart.yaml", &cart)] {
+            write(&t.0.join(folder).join("base"), &[(f, text)]);
+        }
+        write(&dir, &[
+            ("ontology.yaml", "name: shop\nformat: 5\npreview: [extend@1]\nuses:\n  - space: base\n"),
+            (&format!("{}/till/cart.yaml", folder), &cart.replace("One checkout.", "One visit.")),
+            (&format!("{}/till/order.yaml", folder), &order("")),
+            (&format!("{}/till/words.yaml", folder), WOMBAT),
+            (&format!("{}/till/money.yaml", folder), "metrics:\n  - metric: carts\n    description: How many carts.\n    sql: select count(*) from carts\n"),
+        ]);
+        (folder, dir)
+    }).collect();
+    let asks: Vec<Vec<&str>> = vec![
+        vec!["validate", "--json", "--include-private"], vec!["summary"], vec!["summary", "--include-private"], vec!["trust", "list", "--json"], vec!["migrate", "--to", "4", "--dry-run"],
+        vec!["describe", "Order", "--json"], vec!["describe", "Cart", "--json"], vec!["describe", "Cart"], vec!["describe", "carts", "--json"], vec!["describe", "wombat money", "--json", "--include-private"], vec!["export", "--ossie", "--json"],
+    ];
+    let mut graded = Vec::new();
+    for step in ["as written", "graded", "one more row"] {
+        let mut said: Vec<Vec<String>> = Vec::new();
+        for (folder, dir) in &spaces {
+            match step {
+                "graded" => {
+                    for name in ["Order", "Cart"] {
+                        let (ok, said) = run(dir, &["trust", "accept", name, "--kind", "entity", "--by", "Sam"]);
+                        assert!(ok, "{}", said);
+                    }
+                }
+                "one more row" => write(dir, &[(&format!("{}/till/order.yaml", folder), &order("  - { order_id: o-2, note: bye }\n"))]),
+                _ => {}
+            }
+            let plain = |s: String| s.replace(dir.to_str().unwrap(), "SHOP").replace(&t.0.join(folder).to_string_lossy().to_string(), "TOP").replace(&format!("{}/till/", folder), "FOLDER/till/");
+            said.push(asks.iter().map(|a| plain(run(dir, a).1)).collect());
+        }
+        for (i, a) in asks.iter().enumerate() {
+            assert_eq!(said[0][i], said[1][i], "{:?}, {}", a, step);
+        }
+        assert!(said[0][0].contains("\"errors\": 0") || said[0][0].contains("\"ok\": true"), "{}", said[0][0]);
+        assert!(said[0][4].contains("private: true") && said[0][4].contains("FOLDER/till/words.yaml"), "what format 4 can't hold: {}", said[0][4]);
+        graded.push(said[0][3].clone());
+    }
+    // a row an extension adds is data: the grade given to the base's entity holds
+    assert_eq!(graded[1], graded[2], "a row more");
+    assert_ne!(graded[0], graded[1], "a grade was given");
+}
+
 /// A definition in a folder of the space's own called `uses/` is the space's: it is edited where it is,
 /// and nothing says it comes from a base. Built on a real base too, whose own files stay the base's.
 #[test]

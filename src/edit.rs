@@ -4482,6 +4482,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Share's Move to private/ takes a file from a folder of the space's own called `uses/`; a base's
+    /// file, shown by such a name and not there, is refused as before.
+    #[test]
+    fn move_to_private_takes_a_file_from_the_space_s_own_uses_folder() {
+        let dir = starter("uses-to-private");
+        std::fs::create_dir_all(dir.join("uses/till")).unwrap();
+        std::fs::write(dir.join("uses/till/words.yaml"), "terms: []\n").unwrap();
+        assert_eq!(plan_to_private(&dir, "uses/till/words.yaml").unwrap(), vec![("private/uses/till/words.yaml".to_string(), Some("terms: []\n".to_string())), ("uses/till/words.yaml".to_string(), None)]);
+        assert!(plan_to_private(&dir, "uses/pack-personal/types/note.yaml").unwrap_err().contains("never its manifest or a base's file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A new file takes its name whole, never from a file that has it or took it meanwhile, and leaves
     /// no temporary file; on a disk without hard links too (#99's engineer review, S1).
     #[cfg(feature = "cli")]
