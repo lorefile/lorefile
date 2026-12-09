@@ -162,8 +162,10 @@ impl Space {
     /// space they make, refused if that space would have an error, then handed to the store as one
     /// [`Commit`] by the person who decides (a folder that is its own git repository gets one
     /// commit). The grades go as they are. Then each proposal still waiting is kept in the new
-    /// store's [`StateStore`] under its id (one that waited on a branch waits without one). The
-    /// history and the activity log stay where they are. Returns the space read from the new store.
+    /// store's [`StateStore`] under its id (one that waited on a branch waits without one), and
+    /// the list of past changes this space came with, if it was loaded from a file or copied itself
+    /// ([`StateStore::earlier`]). Its own history and its activity log stay where they are. Returns
+    /// the space read from the new store.
     ///
     /// A space with private definitions, or with a waiting proposal that would add one, is copied only
     /// through [`Space::include_private`]: a copy carries every file and every waiting proposal,
@@ -190,7 +192,7 @@ impl Space {
     /// that did not take the change. [`Error::Invalid`] when the space has an error (nothing is
     /// written). [`Error::Io`] when this space or the store can't be read: nothing is written, unless
     /// the message says the files were copied. Then the store took the files and failed on a
-    /// proposal, and the message names each one that did not come along; a second copy into that
+    /// proposal or on the list of past changes, and the message names what did not come along; a second copy into that
     /// store is refused, since it holds files.
     pub fn copy_to(&self, to: Arc<dyn Store>, decider: &Decider) -> Result<Space, Error> {
         let (by, _) = decider.by()?;
@@ -227,6 +229,10 @@ impl Space {
         // what still waits, oldest first, without a branch the new store doesn't hold. Read before
         // anything is written: a read that fails after it would leave them behind without a word
         let waiting: Vec<crate::proposals::Proposal> = crate::proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
+        let earlier = match &now.store {
+            Some((b, _)) => b.store.state().earlier()?,
+            None => crate::store::folder::earlier(&now.dir)?,
+        };
         if !self.private {
             for p in &waiting {
                 if private_proposal(&now, p) {
@@ -275,12 +281,20 @@ impl Space {
                 why.get_or_insert(e);
             }
         }
+        let again = if left.is_empty() { "use it without that list" } else { "open it with Space::open and propose these again" };
+        let proposals = waiting.len() - left.len();
+        if !earlier.is_empty() {
+            if let Err(e) = to.state().put_earlier(&earlier) {
+                left.push("the past changes it came with");
+                why.get_or_insert(e.to_string());
+            }
+        }
         // event: space_changed, from the save (edit::apply_files)
         crate::proposals::log(&root, by, &format!("copied the space here from {} ({} files)", crate::events::folder_name(&now.dir), n), "ontology.yaml");
         drop(bound);
-        let moved = format!("The space's files ({}) were copied, and {} of its {} waiting proposals", n, waiting.len() - left.len(), waiting.len());
+        let moved = format!("The space's files ({}) were copied, and {} of its {} waiting proposals", n, proposals, waiting.len());
         if let Some(why) = why {
-            return Err(Error::Io { message: format!("{}. Not copied: {} ({}). The new store holds the files now, so a second copy into it is refused: open it with Space::open and propose these again, or empty it and copy once more.", moved, left.join(", "), why) });
+            return Err(Error::Io { message: format!("{}. Not copied: {} ({}). The new store holds the files now, so a second copy into it is refused: {}, or empty it and copy once more.", moved, left.join(", "), why, again) });
         }
         let copy = Space::open(to).map_err(|e| Error::Io { message: format!("{}, all of it, but the new store could not be read back ({}): open it with Space::open.", moved, e) })?;
         Ok(Space { private: self.private, events: self.events.clone(), events_private: self.events_private, ..copy })
@@ -4311,6 +4325,19 @@ pub trait StateStore: Send + Sync {
     /// An error when it can't be had in fair time (Lorefile's own wait is 15 seconds): the call is
     /// refused with it.
     fn lock(&self, name: &str) -> Result<LockGuard, Error>;
+    /// The past changes the space brought along when it was loaded from a file (`lorefile import
+    /// --from`) or copied ([`Space::copy_to`]), newest first (#99). A list to read, apart from
+    /// [`Store::history`] and the activity log: its entries have no id, nothing can be undone, and
+    /// they prove nothing, since whoever wrote the file could type them. None by default.
+    fn earlier(&self) -> Result<Vec<HistoryEntry>, Error> {
+        Ok(Vec::new())
+    }
+    /// Keep that list, replacing what was there: [`Space::copy_to`] hands it over once, after the
+    /// files and the proposals. By default it is kept nowhere, and a copy goes without it.
+    fn put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error> {
+        let _ = changes;
+        Ok(())
+    }
 }
 
 /// \[experimental\] A store's change token for the whole space ([`Store::version`]): compared,
@@ -4516,6 +4543,12 @@ impl StateStore for FolderStore {
     fn lock(&self, name: &str) -> Result<LockGuard, Error> {
         crate::store::folder::lock(&self.dir, name)
     }
+    fn earlier(&self) -> Result<Vec<HistoryEntry>, Error> {
+        crate::store::folder::earlier(&self.dir)
+    }
+    fn put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error> {
+        crate::store::folder::put_earlier(&self.dir, changes)
+    }
 }
 
 /// \[experimental\] A space kept in memory (#72): for tests, and as the smallest [`Store`] to read
@@ -4624,5 +4657,12 @@ impl StateStore for MemoryStore {
     }
     fn lock(&self, name: &str) -> Result<LockGuard, Error> {
         self.locks.take(name)
+    }
+    fn earlier(&self) -> Result<Vec<HistoryEntry>, Error> {
+        Ok(self.inner.lock().unwrap_or_else(|e| e.into_inner()).earlier.clone())
+    }
+    fn put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).earlier = changes.to_vec();
+        Ok(())
     }
 }

@@ -219,6 +219,30 @@ fn j(body: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({}): {}", e, body))
 }
 
+/// History's "Before this copy" (#99): the past changes a space came with are given apart from its own
+/// commits, the newest 100 unless all are asked for, and not when one file's history is. The page writes
+/// their text escaped, with no Undo.
+#[test]
+fn history_gives_the_past_changes_a_space_came_with_apart() {
+    let srv = start_spaces(7929, &[]);
+    let get = |path: &str| j(&http(srv.port, "GET", path, &[], "").2);
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    let (status, _, body) = http(srv.port, "POST", "/api/spaces", &[JSON, PAGE, ("Origin", origin.as_str())], r#"{"name":"Brand Two","from":"starter"}"#);
+    assert_eq!(status, 200, "{}", body);
+    assert!(get("/s/brand-two/api/git/log").get("earlier").is_none(), "a space that came with none");
+    let line = |n: usize| serde_json::json!({ "at": "2026-12-01T10:00:00Z", "who": "Sam", "text": format!("<b>Change {}</b>", n), "files": ["glossary.yaml"] }).to_string() + "\n";
+    fs::write(srv.dir.join("brand-two/.lorefile/earlier.jsonl"), (0..220).map(line).collect::<String>()).unwrap();
+    let log = get("/s/brand-two/api/git/log");
+    assert_eq!((log["earlier"]["total"].as_u64(), log["earlier"]["changes"].as_array().unwrap().len()), (Some(220), 100), "{}", log);
+    assert_eq!(log["earlier"]["changes"][0]["text"], "<b>Change 0</b>");
+    assert!(!log["commits"].to_string().contains("Change 0"), "apart from its own");
+    assert_eq!(get("/s/brand-two/api/git/log?earlier=all")["earlier"]["changes"].as_array().unwrap().len(), 220);
+    assert!(get("/s/brand-two/api/git/log?file=glossary.yaml").get("earlier").is_none());
+    let page = include_str!("../src/ui/index.html");
+    let shown = &page[page.find("function earlierHtml").unwrap()..page.find("async function renderHistory").unwrap()];
+    assert!(shown.contains("${esc(c.text)}") && shown.contains("${esc(c.who)}") && shown.contains("esc(files)") && !shown.contains("histUndo"), "{}", shown);
+}
+
 #[test]
 fn history_starts_with_the_space_and_undo_and_share_round_trip() {
     if !has_git() { return; }

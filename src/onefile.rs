@@ -16,6 +16,7 @@
 
 use crate::loader::Overrides;
 use crate::private::{Kind, PrivateSet, Scrub};
+use crate::store::past::{self, clean, fit, Change};
 use crate::{edit, proposals, review, trust};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
@@ -29,8 +30,6 @@ const ABOUT: &str = "lorefile.json";
 const SPACE: &str = "space/";
 const PROPOSALS: &str = "proposals.jsonl";
 const CHANGES: &str = "changes.jsonl";
-/// Where a loaded space keeps the past changes, under `.lorefile/`.
-const EARLIER: &str = "earlier.jsonl";
 
 const MB: u64 = 1024 * 1024;
 
@@ -46,7 +45,7 @@ pub struct Limits {
     pub change: usize,
 }
 
-pub const LIMITS: Limits = Limits { file: 256 * MB, entries: 20_000, yaml: 16 * MB, proposals: 500, proposal: 5 * MB as usize, changes: 10_000, change: 4096 };
+pub const LIMITS: Limits = Limits { file: 256 * MB, entries: 20_000, yaml: 16 * MB, proposals: 500, proposal: 5 * MB as usize, changes: past::MOST, change: past::LONG };
 
 /// The first entry: what this is. Its counts are for a person who looks; the reader counts.
 #[derive(Debug, Serialize, Deserialize)]
@@ -58,16 +57,6 @@ struct About {
     files: usize,
     proposals: usize,
     changes: usize,
-}
-
-/// One past change, to read: no id, nothing to undo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Change {
-    pub at: String,
-    pub who: String,
-    pub text: String,
-    #[serde(default)]
-    pub files: Vec<String>,
 }
 
 /// A waiting proposal as the file carries it: what it would do (`ops`, whole `files`, or a reported
@@ -134,7 +123,7 @@ pub struct Loaded {
     pub notes: Vec<String>,
 }
 
-fn count(n: usize, one: &str) -> String {
+pub fn count(n: usize, one: &str) -> String {
     format!("{} {}{}", n, one, if n == 1 { "" } else { "s" })
 }
 
@@ -142,9 +131,14 @@ fn count(n: usize, one: &str) -> String {
 // Writing
 // ---------------------------------------------------------------------------
 
-/// Write the space at `dir` into the new file `to`. Nothing is written over, and nothing is written
-/// when the export is refused.
+/// Write the space at `dir` into the new file `to`, outside the space's folder. Nothing is written
+/// over or through a link, and nothing is written when the export is refused.
 pub fn export(dir: &Path, to: &Path, include_private: bool) -> Result<Written, String> {
+    // as the notes' export: what lies in the folder is committed with it, and Share pushes that
+    let here = edit::canon(dir);
+    if crate::markdown::resolved(to).starts_with(&here) {
+        return Err(format!("write the file outside the space's folder ({}), which Share pushes", here.display()));
+    }
     if std::fs::symlink_metadata(to).is_ok() {
         return Err(format!("{} exists already; pick another name", to.display()));
     }
@@ -505,13 +499,18 @@ fn past_changes(now: &crate::spaces::Loaded, include_private: bool, limits: &Lim
             Vec::new()
         }
     };
-    if !include_private && !out.is_empty() {
+    let mut kept = past::read(&now.dir).unwrap_or_else(|e| {
+        notes.push(format!("The past changes this space came with are not in the file: {}.", e));
+        Vec::new()
+    });
+    if !include_private && (!out.is_empty() || !kept.is_empty()) {
         // a definition that was private once may be gone from the files and still named in a sentence
         match edit::once_private(&now.dir) {
             Ok(once) => {
-                for c in out.iter_mut() {
-                    c.text = once.iter().fold(now.scrub().generated(&c.text), |t, n| without(&t, n));
-                    c.files = c.files.iter().filter(|f| !crate::private::under_private(f)).map(|f| once.iter().fold(now.scrub().generated(f), |t, n| without(&t, n))).collect();
+                let hide = |t: &str| once.iter().fold(now.scrub().generated(t), |t, n| without(&t, n));
+                for c in out.iter_mut().chain(kept.iter_mut()) {
+                    c.text = hide(&c.text);
+                    c.files = c.files.iter().filter(|f| !crate::private::under_private(f)).map(|f| hide(f)).collect();
                 }
                 if crate::store::is_dir(&now.dir, crate::private::FOLDER.trim_end_matches('/')) {
                     notes.push("A past change may still name something deleted from private/ since: nothing here remembers that name, so it can't be masked.".into());
@@ -519,15 +518,9 @@ fn past_changes(now: &crate::spaces::Loaded, include_private: bool, limits: &Lim
             }
             Err(why) => {
                 out.clear();
+                kept.clear();
                 notes.push(format!("The past changes are not in the file: their older versions could not be checked for private definitions ({}).", why.trim_end_matches('.')));
             }
-        }
-    }
-    let mut kept = earlier(&now.dir);
-    if !include_private {
-        for c in kept.iter_mut() {
-            c.text = now.scrub().generated(&c.text);
-            c.files = c.files.iter().map(|f| now.scrub().generated(f)).collect();
         }
     }
     out.extend(kept);
@@ -572,27 +565,6 @@ fn without(text: &str, name: &str) -> String {
         Ok(re) => re.replace_all(&re.replace_all(text, "${1}(private)${2}"), "${1}(private)${2}").into_owned(),
         Err(_) => text.to_string(),
     }
-}
-
-/// A change within its limit: its sentence and its files cut, never the line.
-fn fit(mut c: Change, limit: usize) -> Change {
-    c.who = clean(&c.who, 120);
-    c.text = clean(&c.text, 300);
-    c.files.truncate(50);
-    while !c.files.is_empty() && serde_json::to_string(&c).map_or(0, |s| s.len()) > limit {
-        c.files.pop();
-    }
-    c
-}
-
-/// One line of at most `max` characters, with nothing a terminal or a page would act on.
-fn clean(s: &str, max: usize) -> String {
-    s.chars().map(|c| if c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c) || ('\u{2066}'..='\u{2069}').contains(&c) { ' ' } else { c }).take(max).collect::<String>().trim().to_string()
-}
-
-/// The past changes a loaded space keeps to read, newest first.
-pub fn earlier(dir: &Path) -> Vec<Change> {
-    std::fs::read_to_string(dir.join(".lorefile").join(EARLIER)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -710,9 +682,7 @@ fn unpack(from: impl Read, limits: &Limits) -> Result<Packed, String> {
                             Err(_) => out.unread += 1,
                         }
                     } else if let Ok(c) = serde_json::from_str::<Change>(row) {
-                        // a date that is none is left blank; the rest is text to read
-                        let at = chrono::DateTime::parse_from_rfc3339(c.at.trim()).map(|_| c.at.trim().to_string()).unwrap_or_default();
-                        out.changes.push(fit(Change { at, files: c.files.iter().map(|f| clean(f, 200)).collect(), ..c }, limits.change));
+                        out.changes.push(fit(c, limits.change));
                     }
                 }
             }
@@ -771,7 +741,7 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
         }
     }
 
-    let existed = match std::fs::read_dir(into) {
+    match std::fs::read_dir(into) {
         Ok(mut d) => {
             if into.join("ontology.yaml").exists() || into.join("ontology.yml").exists() {
                 return Err(format!("{} holds a space already; load into a new or empty folder", into.display()));
@@ -779,31 +749,36 @@ fn load_within(from: &Path, into: &Path, keep_grades: bool, by: &str, limits: &L
             if d.next().is_some() {
                 return Err(format!("{} is not empty; load into a new or empty folder", into.display()));
             }
-            true
         }
         Err(_) if std::fs::symlink_metadata(into).is_ok() => return Err(format!("{} is not a folder; load into a new or empty folder", into.display())),
-        Err(_) => false,
-    };
-    std::fs::create_dir_all(into).map_err(|e| format!("could not make {}: {}", into.display(), e))?;
+        Err(_) => {}
+    }
+    // the folders this makes, the innermost first: a refused load takes them away again
+    let made: Vec<PathBuf> = into.ancestors().take_while(|d| !d.as_os_str().is_empty() && std::fs::symlink_metadata(d).is_err()).map(Path::to_path_buf).collect();
+    if let Err(e) = std::fs::create_dir_all(into) {
+        undo(into, &made);
+        return Err(format!("could not make {}: {}", into.display(), e));
+    }
     // beside other spaces in one repository, the load ends in a commit there: a file it can't commit
     // is refused before anything is written, as by every save (0.4.6 lane F)
-    let spaces_root = into.parent().unwrap_or(Path::new("."));
+    // (the folder's whole path: `--into acme` has a folder around it too)
+    let whole = edit::canon(into);
+    let spaces_root = whole.parent().unwrap_or(&whole);
     if edit::owns_history(into, spaces_root) == Some(true) {
         let will: Vec<PathBuf> = packed.files.iter().filter_map(|(f, _)| edit::resolve_in_root(into, f).ok()).collect();
         if let Some(why) = edit::commit_refused(into, &will, false) {
-            undo(into, existed);
+            undo(into, &made);
             return Err(format!("{} was not loaded: {}", name, why));
         }
     }
     if let Err(why) = save(into, &packed.files, &packed.space, &name, by) {
-        undo(into, existed);
+        undo(into, &made);
         return Err(why);
     }
     out.files = packed.files.len();
 
     if !packed.changes.is_empty() {
-        let kept = lines(&packed.changes).and_then(|t| std::fs::write(crate::spaces::lorefile_dir(into).join(EARLIER), t).map_err(|e| e.to_string()));
-        match kept {
+        match past::write(into, &packed.changes) {
             Ok(()) => out.changes = packed.changes.len(),
             Err(e) => out.notes.push(format!("The past changes could not be kept: {}.", e)),
         }
@@ -852,10 +827,14 @@ fn save(into: &Path, files: &[(String, String)], space: &str, name: &str, by: &s
     Ok(())
 }
 
-/// The folder as it was before a load that failed: gone, or empty.
-fn undo(into: &Path, existed: bool) {
-    if !existed {
+/// The folder as it was before a load that failed: gone, with the folders made around it, or empty.
+fn undo(into: &Path, made: &[PathBuf]) {
+    if !made.is_empty() {
         let _ = std::fs::remove_dir_all(into);
+        // the ones around it only while nothing else is in them
+        for d in &made[1..] {
+            let _ = std::fs::remove_dir(d);
+        }
         return;
     }
     for e in std::fs::read_dir(into).into_iter().flatten().flatten() {

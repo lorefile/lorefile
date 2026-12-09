@@ -29,11 +29,13 @@ lorefile export --markdown                   flag
 lorefile export --ossie                      flag
 lorefile export --out                        a value
 lorefile export --rdf                        flag
+lorefile export --to                         a value
 lorefile import                              command
 lorefile import --area                       a value
 lorefile import --by                         a value
 lorefile import --connection                 a value
 lorefile import --depth                      a value
+lorefile import --from                       a value
 lorefile import --from-markdown              a value
 lorefile import --from-ossie                 a value
 lorefile import --from-rdf                   a value

@@ -168,9 +168,11 @@ fn Space::validate(&self) -> Report
 fn Space::where_is(&self, entity: &str) -> Result<WhereIs, Error>
 fn StateStore::activity(&self, limit: usize) -> Result<Vec<String>, Error>   [experimental]
 fn StateStore::append_activity(&self, line: &str) -> Result<(), Error>   [experimental]
+fn StateStore::earlier(&self) -> Result<Vec<HistoryEntry>, Error>   [experimental]
 fn StateStore::lock(&self, name: &str) -> Result<LockGuard, Error>   [experimental]
 fn StateStore::proposal(&self, id: &str) -> Result<Option<String>, Error>   [experimental]
 fn StateStore::proposals(&self) -> Result<Vec<String>, Error>   [experimental]
+fn StateStore::put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error>   [experimental]
 fn StateStore::put_proposal(&self, id: &str, json: &str, new: bool) -> Result<(), Error>   [experimental]
 fn Store::commit(&self, change: &Commit) -> Result<Rev, Error>   [experimental]
 fn Store::history(&self, path: Option<&str>, limit: usize) -> Result<Vec<HistoryEntry>, Error>   [experimental]

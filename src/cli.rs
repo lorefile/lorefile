@@ -361,7 +361,13 @@ enum Cmd {
         op: Option<TokenCmd>,
     },
     /// Write the space for other tools: `--ossie` (Apache Ossie), `--rdf` (OWL, SKOS and SHACL) or `--markdown` (notes for a notes app).
+    /// Or the whole space as one file, to load elsewhere: `--to acme.tar`.
     Export {
+        /// The whole space in one new file, for `lorefile import --from` [experimental]: its YAML files as
+        /// written, the proposals still waiting, and its past changes as a list to read. Private
+        /// definitions stay out unless --include-private asks for them. No rows, no sign-in, no git data.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["ossie", "rdf", "markdown", "format", "out"])]
+        to: Option<PathBuf>,
         /// Apache Ossie (draft 0.3.0.dev0), the format dbt, Snowflake, Cube and NVIDIA's Auto Ontology read.
         #[arg(long, conflicts_with = "rdf")]
         ossie: bool,
@@ -386,9 +392,15 @@ enum Cmd {
     /// Nothing is written unless the result compiles. Onto a space that already has content, a
     /// sheets or schema import is one proposal on its own imports/<id> branch, for a person to accept.
     /// Notes from `export --markdown` come back as one proposal too.
+    /// `--from acme.tar` loads a whole space that `export --to` wrote into a new folder.
     Import {
+        /// A file `lorefile export --to` wrote [experimental]: the whole space, into the new or empty folder
+        /// --into names. Nothing in it counts as approved here: its grades and people.yaml load only with
+        /// --keep-grades (for your own export), and its proposals wait for a person. Needs --into <folder>.
+        #[arg(long, value_name = "FILE", requires = "into", conflicts_with_all = ["from_ossie", "from_rdf", "from_sheets", "from_schema", "from_markdown", "template", "by", "reason", "report", "no_parents"])]
+        from: Option<PathBuf>,
         /// The Ossie semantic model (YAML or JSON).
-        #[arg(long, value_name = "SEMANTIC_MODEL", required_unless_present_any = ["from_rdf", "from_sheets", "from_schema", "from_markdown", "template"], conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "from_markdown", "template"])]
+        #[arg(long, value_name = "SEMANTIC_MODEL", required_unless_present_any = ["from", "from_rdf", "from_sheets", "from_schema", "from_markdown", "template"], conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "from_markdown", "template"])]
         from_ossie: Option<PathBuf>,
         /// An RDF file: Turtle, N-Triples, RDF/XML or JSON-LD (OWL classes become entities, SHACL shapes guardrails).
         #[arg(long, value_name = "FILE", conflicts_with_all = ["from_sheets", "from_schema", "from_markdown", "template"])]
@@ -1068,7 +1080,10 @@ pub fn main() -> Result<()> {
         }
         return token_cmd(op.as_ref().unwrap_or(&TokenCmd::List), &dir, cli.json);
     }
-    if let Cmd::Import { from_ossie, from_rdf, from_sheets, from_schema, from_markdown, template, connection, kind, area, by, reason, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
+    if let Cmd::Import { from: Some(file), into: Some(into), keep_grades, .. } = &cli.cmd {
+        return import_one_file(file, into, *keep_grades, cli.json);
+    }
+    if let Cmd::Import { from_ossie, from_rdf, from_sheets, from_schema, from_markdown, template, connection, kind, area, by, reason, ontology, mapping, into, only, depth, report, keep_grades, no_parents, from: _ } = &cli.cmd {
         if let Some(what) = template {
             return import_template(what, into.as_deref(), cli.json);
         }
@@ -1170,6 +1185,13 @@ pub fn main() -> Result<()> {
             println!("{}", said);
         }
         return Ok(());
+    }
+
+    // `export --to` (#99): the whole space in one file; it reads the space itself
+    if let Cmd::Export { to: Some(to), .. } = &cli.cmd {
+        let id = reg.resolve(cli.space.as_deref()).unwrap_or_else(|e| written_wrong(format!("{}. Pass --space <id>.", e)));
+        let info = reg.info(&id).ok_or_else(|| anyhow::anyhow!("no space {}", id))?;
+        return export_one_file(&info.dir, to, cli.include_private, cli.json);
     }
 
     // `sync` (#66): Push and Pull in one, replaying accepted proposals when both copies changed
@@ -1887,6 +1909,40 @@ fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, o
 #[cfg(not(feature = "rdf"))]
 fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<PathBuf>, _: bool) -> Result<()> {
     bail!("this lorefile was built without RDF support (the `rdf` feature); use a release build, or `cargo build --features rdf`")
+}
+
+/// `lorefile export --to acme.tar` (#99): the whole space in one new file.
+fn export_one_file(dir: &Path, to: &Path, include_private: bool, as_json: bool) -> Result<()> {
+    use crate::onefile::count;
+    let done = crate::onefile::export(dir, to, include_private).map_err(|e| anyhow::anyhow!(crate::sync::for_terminal(&e)))?;
+    if as_json {
+        print_json(&json!({ "ok": true, "file": to, "files": done.files, "proposals": done.proposals, "changes": done.changes, "notes": done.notes }));
+        return Ok(());
+    }
+    println!("Wrote {}: {}, {}, {}.", to.display(), count(done.files, "YAML file"), count(done.proposals, "proposal"), count(done.changes, "past change"));
+    for n in &done.notes {
+        println!("{}", crate::sync::for_terminal(n));
+    }
+    Ok(())
+}
+
+/// `lorefile import --from`: a file `export --to` wrote, maybe a stranger's. Its text is printed only
+/// with what a terminal would act on taken out, and never in a command to paste.
+fn import_one_file(file: &Path, into: &Path, keep_grades: bool, as_json: bool) -> Result<()> {
+    use crate::onefile::count;
+    let done = crate::onefile::load(file, into, keep_grades, "person via CLI").map_err(|e| anyhow::anyhow!(crate::sync::for_terminal(&e)))?;
+    if as_json {
+        print_json(&json!({ "ok": true, "into": into, "space": done.space, "files": done.files, "proposals": done.proposals, "changes": done.changes, "history": done.history, "notes": done.notes }));
+        return Ok(());
+    }
+    println!("{}", crate::sync::for_terminal(&format!("Loaded {} into {}: {}, {} waiting, {} to read.", done.space, into.display(), count(done.files, "YAML file"), count(done.proposals, "proposal"), count(done.changes, "past change"))));
+    if done.history != "on" {
+        println!("History is {}.", done.history);
+    }
+    for n in &done.notes {
+        println!("{}", crate::sync::for_terminal(n));
+    }
+    Ok(())
 }
 
 /// `lorefile export --markdown --out <folder>`: one note per entity, action, word and website

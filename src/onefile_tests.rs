@@ -129,7 +129,7 @@ fn proposals_and_past_changes_come_along() {
     assert!(yaml(&into).iter().any(|(_, t)| t.contains("by: Ann")), "the run's decision names who accepted it");
     if crate::history::available() == Some(true) {
         assert_eq!(l.history, "on");
-        let old = earlier(&into);
+        let old = past::read(&into).unwrap();
         assert_eq!((l.changes, old.len()), (w.changes, w.changes));
         assert!(old.iter().any(|c| c.text.contains("basket") && c.files.contains(&"glossary.yaml".to_string())), "{:?}", old);
         let own = Space::load(&into).unwrap().history(50).unwrap();
@@ -213,6 +213,8 @@ fn a_file_from_a_stranger_is_refused_whole() {
         ("folder", with(&[(b"space/types/", Directory, "", b"")]), "a folder"),
         ("sign-in", with(&[(b"space/.lorefile/tokens.yaml", F, "", b"x: 1")]), "hidden"),
         (".lorefile at the top", with(&[(b".lorefile/auth.toml", F, "", b"x")]), "not something a space's file holds"),
+        ("sign-in, in its new place", with(&[(b"space/.git/lorefile/oauth.yaml", F, "", b"x: 1")]), "hidden"),
+        (".git at the top", with(&[(b".git/lorefile/oauth.json", F, "", b"x")]), "not something a space's file holds"),
         ("git hook", with(&[(b"space/.git/hooks/post-commit", F, "", b"#!/bin/sh")]), "hidden"),
         ("not YAML", with(&[(b"space/run.sh", F, "", b"#!/bin/sh")]), "must be a YAML file"),
         ("rows", with(&[(b"space/types/data/a.yaml", F, "", b"x: 1")]), "not a path of a space's file"),
@@ -353,7 +355,7 @@ fn a_forged_approval_counts_for_nothing() {
     assert!(!t.0.join("evil.json").exists() && !t.0.join("up.yaml").exists());
     let log = proposals::activity(&into, 100);
     assert!(!log.iter().any(|a| a.to_string().contains("Baggage")), "{:?}", log);
-    let old = earlier(&into);
+    let old = past::read(&into).unwrap();
     assert_eq!((old.len(), old[1].at.as_str()), (2, ""));
     assert!(!format!("{}{}", old[1].who, old[1].text).contains(['\u{1b}', '\u{202e}']));
     // asked for, as one asks of one's own file: the grade is there, and still matches
@@ -470,6 +472,73 @@ fn nothing_private_is_in_a_file_unless_asked() {
     assert_eq!(yaml(&t.0.join("all")), yaml(&dir));
 }
 
+/// Who may sign in here is never in a file, asked for private definitions or not: nothing of
+/// `.lorefile/` (but the waiting proposals, made of their own parts) and nothing of `.git/`, where the
+/// sign-in files are kept from 0.4.8 on. Whatever they are called, a YAML name too.
+#[test]
+fn no_sign_in_file_is_in_a_file() {
+    let t = Tmp::new("sign-in");
+    let dir = busy(&t);
+    for folder in [".lorefile", ".git/lorefile", ".lorefile/old", "types/.lorefile", "data"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        for name in ["auth.toml", "oauth.json", "oauth.key", "tokens.json", "tokens-used.json", "tokens.yaml", "people.yaml"] {
+            std::fs::write(dir.join(folder).join(name), format!("secret: kookaburra-{}\n", name)).unwrap();
+        }
+    }
+    std::fs::write(dir.join("auth.toml"), "secret = \"kookaburra\"\n").unwrap();
+    for include_private in [false, true] {
+        let (bytes, w) = pack(&dir, include_private, &LIMITS).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("kookaburra"), "include_private: {}", include_private);
+        let mut ar = tar::Archive::new(&bytes[..]);
+        let names: Vec<String> = ar.entries().unwrap().map(|e| e.unwrap().path().unwrap().to_string_lossy().replace('\\', "/")).collect();
+        assert!(names.len() == w.files + 3 && names.iter().all(|n| [ABOUT, PROPOSALS, CHANGES].contains(&n.as_str()) || (n.starts_with(SPACE) && !n.contains("/.") && !n.contains("data/"))), "{:?}", names);
+    }
+}
+
+/// The file is made new, outside the space's folder: never over a file, through a link, or where a
+/// commit and Share would carry it.
+#[test]
+fn a_file_is_made_new_and_outside_the_space() {
+    let t = Tmp::new("where");
+    let dir = t.space("shop", &[("ontology.yaml", MANIFEST), ("types/order.yaml", ORDER)]);
+    for inside in [dir.join("shop.tar"), dir.join("types/shop.tar"), dir.join(".lorefile/shop.tar"), dir.join("../shop/shop.tar")] {
+        let said = export(&dir, &inside, false).unwrap_err();
+        assert!(said.contains("outside the space's folder") && !inside.exists(), "{}", said);
+    }
+    let there = t.0.join("there.tar");
+    std::fs::write(&there, "mine").unwrap();
+    assert!(export(&dir, &there, false).unwrap_err().contains("exists already"));
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "mine");
+    #[cfg(unix)]
+    {
+        // a link to nothing yet: writing through it would make a file somewhere else
+        let (link, target) = (t.0.join("link.tar"), t.0.join("elsewhere"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(export(&dir, &link, false).unwrap_err().contains("exists already"));
+        assert!(!target.exists());
+        // a folder that is a link into the space is the space's folder
+        std::os::unix::fs::symlink(dir.join("types"), t.0.join("way-in")).unwrap();
+        assert!(export(&dir, &t.0.join("way-in/shop.tar"), false).unwrap_err().contains("outside the space's folder"));
+    }
+    assert!(export(&dir, &t.0.join("no-such-folder/shop.tar"), false).is_err());
+    assert_eq!(export(&dir, &t.0.join("shop.tar"), false).unwrap().files, 2);
+}
+
+/// What a folder keeps as past changes is read within limits too: the folder may be somebody else's.
+#[test]
+fn the_kept_list_is_read_within_limits() {
+    let t = Tmp::new("kept");
+    let dir = t.space("shop", &[("ontology.yaml", MANIFEST)]);
+    let kept = dir.join(".lorefile/earlier.jsonl");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let line = |text: &str| json!({ "at": "2026-12-01T10:00:00Z", "who": "Sam", "text": text, "files": [] }).to_string();
+    std::fs::write(&kept, [line("first \u{1b}[2J\u{202e}end"), "not json".into(), line(&"x".repeat(5000)), line("last").replace("2026-12-01T10:00:00Z", "soon")].join("\n")).unwrap();
+    let got = past::read(&dir).unwrap();
+    assert_eq!(got.iter().map(|c| (c.at.as_str(), c.text.as_str())).collect::<Vec<_>>(), [("2026-12-01T10:00:00Z", "first  [2J end"), ("", "last")]);
+    std::fs::write(&kept, (line("one") + "\n").repeat(past::MOST + 5)).unwrap();
+    assert_eq!(past::read(&dir).unwrap().len(), past::MOST);
+}
+
 /// A definition that says `private: true` in a shared file stops the export, with the fix, as Push.
 #[test]
 fn a_private_definition_in_a_shared_file_stops_the_export() {
@@ -482,7 +551,8 @@ fn a_private_definition_in_a_shared_file_stops_the_export() {
     assert!(export(&dir, &tar, true).is_ok());
 }
 
-/// A definition that was private once and is gone now is masked in the list of past changes.
+/// A definition that was private once and is gone now is masked in the list of past changes: the
+/// space's own, and those it came with.
 #[test]
 fn a_past_change_does_not_name_what_was_private_then() {
     if crate::history::available() != Some(true) {
@@ -495,10 +565,13 @@ fn a_past_change_does_not_name_what_was_private_then() {
     edit::commit_files(&dir, &["types/donor.yaml".into()], "Added the entity Quokka", "Sam via page").unwrap();
     std::fs::remove_file(dir.join("types/donor.yaml")).unwrap();
     edit::commit_files(&dir, &["types/donor.yaml".into()], "Deleted Quokka (quokka, twice)", "Sam via page").unwrap();
+    let older = Change { at: "2026-12-01T10:00:00Z".into(), who: "Sam".into(), text: "Wrote down Quokka".into(), files: vec!["private/types/hush.yaml".into(), "types/quokka.yaml".into(), "types/order.yaml".into()] };
+    past::write(&dir, &[older]).unwrap();
     let (bytes, w) = pack(&dir, false, &LIMITS).unwrap();
     let text = String::from_utf8_lossy(&bytes);
-    assert_eq!(w.changes, 3, "{:?}", w);
-    assert!(text.contains("Added the entity (private)") && !text.to_lowercase().contains("quokka"), "{}", text);
+    assert_eq!(w.changes, 4, "{:?}", w);
+    assert!(text.contains("Added the entity (private)") && text.contains("Wrote down (private)") && text.contains("types/order.yaml"), "{}", text);
+    assert!(!text.to_lowercase().contains("quokka") && !text.contains("hush.yaml"), "{}", text);
     assert!(String::from_utf8_lossy(&pack(&dir, true, &LIMITS).unwrap().0).contains("Added the entity Quokka"));
 }
 

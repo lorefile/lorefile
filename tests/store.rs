@@ -9,7 +9,7 @@ mod common;
 mod stores;
 
 use common::{root, Scratch};
-use lorefile::{Change, Decider, Error, Event, FolderStore, MemoryStore, Note, Space, StateStore, Store, SummaryAsk};
+use lorefile::{Change, Decider, Error, Event, FolderStore, HistoryEntry, MemoryStore, Note, Space, StateStore, Store, SummaryAsk};
 use serde_json::{json, Value as Json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -583,8 +583,41 @@ fn a_store_call_that_fails_fails_the_call_never_shortens_the_answer() {
 
 // --- the reviews of ed9636c ---
 
+/// Two past changes a space came with, newest first.
+fn past() -> Vec<HistoryEntry> {
+    vec![HistoryEntry::new("", "2026-12-02T10:00:00+00:00", "Priya via page", "Added the word basket", vec!["glossary.yaml".into()]), HistoryEntry::new("", "2026-12-01T10:00:00+00:00", "Sam", "Start the space", vec![])]
+}
+
+fn listed(to: &dyn StateStore) -> bool {
+    to.earlier().unwrap() == past()
+}
+
+/// The list of past changes a space came with goes on with it (#99): from a folder that was loaded from
+/// a file into an app's store, and from there into a folder. It stays apart from the history and from
+/// the activity log. A space that came with none brings none, its own history included.
+#[test]
+fn a_copy_carries_the_past_changes_the_space_came_with() {
+    let (_s, dir) = Scratch::copy("store-earlier", "examples/ecommerce", "shop");
+    let none = Arc::new(MemoryStore::new());
+    let sam = Decider::person("Sam");
+    Space::load(&dir).unwrap().copy_to(none.clone(), &sam).unwrap();
+    assert!(none.earlier().unwrap().is_empty());
+    assert!(!dir.join(".lorefile/earlier.jsonl").exists());
+    FolderStore::new(&dir).unwrap().put_earlier(&past()).unwrap();
+    let db = Arc::new(Db::empty(&dir));
+    let copy = Space::load(&dir).unwrap().copy_to(db.clone(), &sam).unwrap();
+    assert!(listed(db.as_ref()));
+    assert!(copy.history(50).unwrap().iter().all(|e| !e.summary.contains("basket")));
+    assert!(db.activity(50).unwrap().iter().all(|l| !l.contains("basket")));
+    let target = Scratch::new("store-earlier-back");
+    let store = Arc::new(FolderStore::new(&target.0).unwrap());
+    copy.copy_to(store.clone(), &sam).unwrap();
+    assert!(listed(store.as_ref()));
+}
+
 /// A copy moves all of it or says what it left: whichever one call to either store fails, the copy
-/// is whole, or nothing was written, or the error names each proposal that did not come along.
+/// is whole, or nothing was written, or the error names each proposal that did not come along, and
+/// the list of past changes when that did not (#99).
 #[test]
 fn a_copy_never_leaves_a_proposal_behind_without_a_word() {
     let source = || {
@@ -593,6 +626,7 @@ fn a_copy_never_leaves_a_proposal_behind_without_a_word() {
         for t in ["purchase", "receipt", "cart"] {
             s.propose(&Change::ops([json!({ "op": "add_term", "term": t, "means": "Order", "description": "A word." })]), &Note::new(t)).unwrap();
         }
+        db.put_earlier(&past()).unwrap();
         db.fail_call(None);
         (db, s)
     };
@@ -608,8 +642,11 @@ fn a_copy_never_leaves_a_proposal_behind_without_a_word() {
         if side == "source" { from.fail_call(Some(n)) } else { to.fail_call(Some(n)) }
         let done = s.copy_to(to.clone(), &Decider::person("Sam"));
         let (kept, ids) = (to.kept(), from.kept());
+        // the one failure is used up by now, unless the copy never came to it
+        from.fail_call(None);
+        to.fail_call(None);
         match done {
-            Ok(_) if to.files() == from.files() && kept.len() == 3 => {}
+            Ok(_) if to.files() == from.files() && kept.len() == 3 && listed(to.as_ref()) => {}
             Ok(_) => wrong.push(format!("{} call {}: Ok, with {} of 3 proposals", side, n, kept.len())),
             Err(e) if to.commits().is_empty() => {
                 if !to.files().is_empty() || !kept.is_empty() || !e.to_string().contains(DROPPED) {
@@ -621,14 +658,14 @@ fn a_copy_never_leaves_a_proposal_behind_without_a_word() {
                 let said = e.to_string();
                 let named: Vec<&String> = ids.keys().filter(|id| said.contains(id.as_str())).collect();
                 let missing: Vec<&String> = ids.keys().filter(|id| !kept.contains_key(*id)).collect();
-                if named != missing || !said.contains("were copied") || !said.contains(DROPPED) {
+                if named != missing || said.contains("the past changes it came with") == listed(to.as_ref()) || !said.contains("were copied") || !said.contains(DROPPED) {
                     wrong.push(format!("{} call {}: {:?} did not come along, and the error says: {}", side, n, missing, said));
                 }
             }
         }
     }
     assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), reads + writes, wrong.join("\n"));
-    assert!(partly >= 3, "each proposal's own write was made to fail");
+    assert!(partly >= 4, "each proposal's own write was made to fail, and the list's");
     // into a folder: a source that fails leaves the folder empty
     for n in 0..reads {
         let (from, s) = source();
