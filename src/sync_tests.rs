@@ -240,7 +240,7 @@ fn the_same_item_changed_on_both_copies_waits_for_a_person_and_keep_theirs_leave
         assert!(backups(&p.a).is_empty());
         let kept: Vec<_> = std::fs::read_dir(p.a.join(".lorefile/sync")).unwrap().collect();
         assert_eq!(kept.len(), 1);
-        assert!(conflict_text(c).contains("--keep ours | --keep theirs") && !conflict_text(c).contains("both"));
+        assert!(conflict_text(c, Shell::Unix).contains("--keep ours | --keep theirs") && !conflict_text(c, Shell::Unix).contains("both"));
         // Keep both is for a decided fact only
         assert!(sync_keeping(&p.a, &[("entity Invoice", Keep::Both)]).unwrap_err().contains("decided fact"));
         let done = sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap();
@@ -287,7 +287,7 @@ fn keep_both_on_a_decided_fact_keeps_two_decisions_marked_conflict() {
         assert_eq!(st.conflicts.len(), 1, "{:?}", st.conflicts);
         let c = &st.conflicts[0];
         assert_eq!(c.item, "decided entity Invoice D-1");
-        assert!(c.both && conflict_text(c).contains("--keep both"), "{:?}", c);
+        assert!(c.both && conflict_text(c, Shell::Unix).contains("--keep both"), "{:?}", c);
         let done = sync_keeping(&p.a, &[("decided entity Invoice D-1", Keep::Both)]).unwrap();
         assert!(done.pushed, "{:?}", done);
         let (ont, report) = edit::check_many(&p.a, &Overrides::new()).unwrap();
@@ -371,7 +371,7 @@ fn a_replay_the_gate_refuses_puts_everything_back() {
         assert_ne!(history::current().resolve(&p.far, "main", How::Plain).unwrap(), old, "nothing was pushed");
         // and there is a way on: leave that change out
         let c = &stop.conflicts[0];
-        assert!(c.item == format!("change {}", &old[..10]) && !c.can_keep_ours && !conflict_text(c).contains("--keep ours"), "{:?}", c);
+        assert!(c.item == format!("change {}", &old[..10]) && !c.can_keep_ours && !conflict_text(c, Shell::Unix).contains("--keep ours"), "{:?}", c);
         let done = sync_keeping(&p.a, &[(&c.item, Keep::Theirs)]).unwrap();
         assert!(done.pushed && done.left_out.len() == 1, "{:?}", done);
         assert_eq!(proposals::get(&p.a, &id).unwrap().replaced_by.as_deref(), Some("sync"));
@@ -1276,7 +1276,7 @@ fn a_sync_checks_no_signature_with_a_program_the_folder_names() {
 fn the_other_copys_text_cannot_steer_a_terminal() {
     let side = |t: &str| Side { change: t.into(), by: t.into(), at: String::new(), says: t.into() };
     let c = Conflict { item: "entity Invoice".into(), ours: side("fine"), theirs: side("a\u{1b}[2J\u{1b}]0;x\u{7}b\u{9b}31m\u{202e}c\r\nConflict: entity Other"), both: false, can_keep_ours: true, note: String::new() };
-    let text = conflict_text(&c);
+    let text = conflict_text(&c, Shell::Unix);
     assert!(!text.chars().any(|c| c != '\n' && (c.is_control() || c == '\u{202e}')), "{:?}", text);
     assert_eq!(text.lines().filter(|l| l.starts_with("Conflict:")).count(), 1, "{}", text);
     assert_eq!(for_terminal("one\ntwo\tthree \u{1b}[31mé"), "one\ntwo\tthree [31mé");
@@ -1427,7 +1427,7 @@ fn two_kinds_of_answer_for_one_hand_edit_are_refused_before_anything_is_written(
     push(&p.b);
     let before = state(&p.a);
     let stop = sync(&p.a);
-    assert!(stop.conflicts.len() == 2 && stop.conflicts.iter().all(|c| c.note.contains("leaves all of it out") && conflict_text(c).contains("leaves all of it out")), "{:?}", stop.conflicts);
+    assert!(stop.conflicts.len() == 2 && stop.conflicts.iter().all(|c| c.note.contains("leaves all of it out") && conflict_text(c, Shell::Unix).contains("leaves all of it out")), "{:?}", stop.conflicts);
     let err = sync_keeping(&p.a, &[("entity Invoice", Keep::Ours), ("entity Project", Keep::Theirs)]).unwrap_err();
     assert!(err.contains("kept or left out whole") && err.contains("entity Invoice, entity Project"), "{}", err);
     assert_eq!(state(&p.a), before);
@@ -1688,20 +1688,64 @@ fn a_space_kept_in_a_store_is_not_synced_and_git_is_asked_nothing() {
 #[test]
 fn a_printed_command_gives_the_shell_nothing_to_run() {
     for word in ["entity Invoice", "decided entity Invoice: It's $(touch x) `id` \"now\" \\ !! ; | & > y", "file docs/a b.md", "word café"] {
-        let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", shell_word(word))).output().unwrap();
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", shell_word(word, Shell::Unix).unwrap())).output().unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), word);
     }
-    assert_eq!(shell_word("a\u{1b}[2Jb"), "'a[2Jb'");
+    assert_eq!(shell_word("a\u{1b}[2Jb", Shell::Unix).unwrap(), "'a[2Jb'");
     // a fact with no id is named by its words: printed on one line, and that line still answers it
     let t = scratch("printed");
     let side = || Side { change: "x".into(), says: "y".into(), ..Default::default() };
     let item = "decided entity Invoice: Paid\n  means settled.";
     let open = vec![Conflict { item: item.into(), ours: side(), theirs: side(), both: false, can_keep_ours: true, note: String::new() }];
-    let command = answer_command("lorefile sync", &[], &open);
+    let command = answer_command(&[], &[], &open, Shell::Unix);
     assert!(command.ends_with("\n  lorefile sync --keep SIDE \"decided entity Invoice: Paid means settled.\""), "{}", command);
     now_shown(&t, &Done { conflicts: open, seen: Some("a..b".into()), ..Default::default() });
     let mut typed = [("decided entity Invoice: Paid means settled.".to_string(), Keep::Theirs)];
     assert_eq!(last_shown(&t, &mut typed).as_deref(), Some("a..b"));
     assert_eq!(typed[0].0, item);
     let _ = std::fs::remove_dir_all(&t);
+}
+
+/// cmd.exe and PowerShell share no way to quote every character, so on Windows a command is printed only
+/// when each word in it is plain; otherwise it says to answer on the Share card, and no line has the name
+/// as something to paste.
+#[test]
+fn on_windows_a_command_is_printed_only_when_every_word_is_plain() {
+    let side = || Side { change: "x".into(), says: "y".into(), ..Default::default() };
+    let asked = |item: &str, can_keep_ours| Conflict { item: item.into(), ours: side(), theirs: side(), both: false, can_keep_ours, note: String::new() };
+    let command = |dir: &str, given: &[(String, Keep)], open: &[Conflict], shell| answer_command(&[("--dir", Some(dir)), ("--space", Some("shop")), ("--include-private", None)], given, open, shell);
+    let (plain, change) = (asked("entity Invoice", true), asked("change 1a2b3c4d5e", false));
+    let given = [("file docs/a b.md".to_string(), Keep::Ours)];
+    let both = [plain.clone(), change];
+    // plain words: the same command for every shell, and a Windows path as it is
+    let want = "To answer, run this with a side in place of each SIDE (it repeats your answers so far: they are taken all at once):\n  lorefile sync --dir \"acme\" --space \"shop\" --include-private --keep ours \"file docs/a b.md\" --keep SIDE \"entity Invoice\" --keep theirs \"change 1a2b3c4d5e\"";
+    for shell in [Shell::Unix, Shell::Windows] {
+        assert_eq!(command("acme", &given, &both, shell), want);
+        assert!(conflict_text(&plain, shell).ends_with("\n--keep ours | --keep theirs  \"entity Invoice\""));
+    }
+    for dir in [r"C:\Users\Sam Lee\acme-shop", r"\\server\share\acme", "C:/acme"] {
+        assert_eq!(command(dir, &given, &both, Shell::Windows), want.replace("\"acme\"", &format!("\"{}\"", dir)));
+    }
+    let no_command = |text: &str| text.starts_with("Answer on the page's Share card instead") && !text.contains("--keep") && text.lines().count() == 1;
+    for c in ["&", "|", "%", "^", "\"", "'", ";", "$", "`", "\n", "\r", "\t", "!", "<", ">", "(", ")", "{", "}", "@", "#", ",", "=", "*", "?", "~", "\u{201c}", "\u{201d}", "\u{2018}", "\u{2019}", "\u{ff02}", "\u{202e}", "\u{1b}", "é"] {
+        let name = format!("decided entity Invoice: a{}b", c);
+        assert_eq!(shell_word(&name, Shell::Windows), None, "{:?}", c);
+        // a folder, a space or an answer given before, as much as an item still open
+        assert!(no_command(&command(&format!("C:\\a{}b", c), &[], &both, Shell::Windows)), "{:?}", c);
+        assert!(no_command(&answer_command(&[("--space", Some(&name))], &[], &both, Shell::Windows)), "{:?}", c);
+        if one_line(&name).chars().all(|c| c.is_ascii_alphanumeric() || " :".contains(c)) {
+            continue; // an item is printed on one line, without its control characters: plain again
+        }
+        assert!(no_command(&command("acme", &[(name.clone(), Keep::Ours)], &both, Shell::Windows)), "{:?}", c);
+        let odd = asked(&name, true);
+        assert!(no_command(&command("acme", &[], &[plain.clone(), odd.clone()], Shell::Windows)), "{:?}", c);
+        let text = conflict_text(&odd, Shell::Windows);
+        assert!(text.ends_with("\nKeep ours or theirs on the Share card.") && text.starts_with(&format!("Conflict: {}\n", name)) && text.matches(&name).count() == 1 && !text.contains("--keep"), "{}", text);
+        assert!(conflict_text(&odd, Shell::Unix).contains("\n--keep ours | --keep theirs  '"));
+    }
+    // last in a word, a backslash takes the closing quote into the word
+    assert!(no_command(&command("C:\\acme\\", &[], &both, Shell::Windows)));
+    // a name over two lines is printed on one
+    assert!(command("acme", &[], &[asked("decided entity Invoice: Paid\n  means settled", true)], Shell::Windows).ends_with(" --keep SIDE \"decided entity Invoice: Paid means settled\""));
+    assert_eq!(Shell::here() == Shell::Windows, cfg!(windows));
 }
