@@ -448,6 +448,7 @@ fn a_decision_comes_without_who_accepted_it() {
         ("decided: { by: Priya, extra: { ticket: 12, 'accepted_on': x,\n  \"confirmed_in\" : page }, statement: s }\n", "decided: { by: Priya, extra: { ticket: 12 }, statement: s }\n"),
         // under a tag, which the loader reads past
         ("a: !x\n  decided: !y\n  - !z\n    by: Priya\n    extra: !w { reported_by: person }\n    statement: s\n", "a: !x\n  decided: !y\n  - !z\n    by: Priya\n    statement: s\n"),
+        ("a:\n- !x\n  decided:\n  - by: Priya\n    extra: { reported_by: person }\n    statement: s\n", "a:\n- !x\n  decided:\n  - by: Priya\n    statement: s\n"),
         // the same words where they are no claim: an entity's own extra, a person's prose
         ("extra: { approved_by: Legal }\ndescription: |\n  approved_by: whoever\ndecided:\n  - by: Priya\n    extra: { approved_by: [Sam] } # gone\n    statement: s\n", "extra: { approved_by: Legal }\ndescription: |\n  approved_by: whoever\ndecided:\n  - by: Priya\n    statement: s\n"),
     ];
