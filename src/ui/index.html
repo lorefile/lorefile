@@ -1269,6 +1269,8 @@ const ro = () => !O.editable;
 const nested = () => !!(O && O.history && O.history.startsWith('off (inside'));
 // git did not answer in time (the server's word starts "unknown"): never read as on, or as off
 const historyUnknown = (h) => !!(h && h.startsWith('unknown'));
+// a .git here that Lorefile can't open (a SHA-256 repository): why history is off, and what to do, on Share and History
+const unreadableCard = (why, id) => { const w = String(why).replace(/^History is off: /, ''); return `<div class="card need"${id ? ` id="${id}"` : ''}><b>History is off</b><div>${esc(w.charAt(0).toUpperCase() + w.slice(1))}</div></div>`; };
 const UNKNOWN_WHY = 'git did not answer within 5 seconds. Lorefile asks again in 30 seconds; until then, saves that would be committed are refused and nothing is written.';
 // what the `history` word means, in a sentence for a toast
 const historyWords = (h) => h === 'on' ? 'history on: every change is saved and can be undone' : h === 'off (git not found)' ? 'history off: git was not found on this computer' : h === 'off (inside another repository)' ? 'history kept by the git repository around it' : historyUnknown(h) ? 'history unknown right now: git did not answer' : 'history ' + (h || 'off');
@@ -5126,7 +5128,8 @@ function historyCard(g){
   if (g.builtin) return `<div class="card"><b>History</b><div class="muted">A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group === 'pack' ? 'pack' : 'example'} has no history of its own. Copy it into a space of your own and that space starts one.</div></div>`;
   const h = g.history || '';
   if (historyUnknown(h)) return `<div class="card need" id="vc"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
-  if (h === 'off (git not found)') return `<div class="card need" id="vc"><b>History is off</b><div>git was not found on this computer, so changes are saved as files but nothing records who changed what. Install git (most developer machines have it already) and restart the server, or use Lorefile's full build, which needs no git program; a new space then starts its history by itself.</div></div>`;
+  if (g.unreadable) return unreadableCard(g.unreadable, 'vc');
+  if (h === 'off (git not found)') return `<div class="card need" id="vc"><b>History is off</b><div>git was not found on this computer, so changes are saved as files but nothing records who changed what. Install git (most developer machines have it already) and restart the server, or use the Lorefile download, which needs no git program; a new space then starts its history by itself.</div></div>`;
   if (h === 'off (no repository yet)') return `<div class="card need" id="vc"><b>History is off for this space</b><div>This space was made before history started by itself, or by hand. Start it and every change from now on is saved as a commit you can read and undo on the History page. It stays on this computer until you share it.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   if (g.nested) {
     const push = g.remote ? `<div class="row"><button class="small" ${ro()?'disabled':''} onclick="gitDo('push')">Push to ${esc(g.push_label || g.remote_label || g.remote)}</button><span class="hint">${g.ahead ? plural(g.ahead, 'commit') + ' not pushed yet' : 'nothing waiting to push'}</span></div>` : '';
@@ -5305,7 +5308,8 @@ async function renderHistory(v){
   const h = L.history || '';
   let state = '';
   if (historyUnknown(h)) state = `<div class="card need"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
-  else if (h === 'off (git not found)') state = `<div class="card need"><b>History is off</b><div>git was not found on this computer. Install git and restart the server, or use Lorefile's full build, which needs no git program; everything else works without it.</div></div>`;
+  else if (L.unreadable) state = unreadableCard(L.unreadable);
+  else if (h === 'off (git not found)') state = `<div class="card need"><b>History is off</b><div>git was not found on this computer. Install git and restart the server, or use the Lorefile download, which needs no git program; everything else works without it.</div></div>`;
   else if (h === 'off (no repository yet)') state = `<div class="card need"><b>History is off for this space</b><div>Start it and every change from now on is saved here, with who made it and a way back.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   else if (h.startsWith('off (inside')) state = `<div class="banner">This space lives inside another git repository, so its history is that repository's: changes made here stay uncommitted until someone commits them (Settings). Below are that repository's commits that touched this space.</div>`;
   else if (L.error) state = `<div class="banner">${esc(L.error)}</div>`;

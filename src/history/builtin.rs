@@ -6,10 +6,16 @@
 //! Every file is written into a commit as the bytes Lorefile wrote (no crlf or ident filter on the
 //! way in), so a Windows file round-trips unchanged. Errors are libgit2's, in words; none is
 //! `GIT_SILENT`, since nothing here waits on a program.
+//!
+//! A file `.gitattributes` sends through a filter program (git-crypt encrypts, Git LFS swaps in a
+//! pointer) is never committed, nor checked out by a Pull: the filter can't run here, so the file
+//! would go into history in plain text, or onto disk still encrypted. Each commit and Pull refuses
+//! it first, in words (0.4.6 lane F). A `.git` libgit2 can't open (a SHA-256 repository) is said
+//! too, never taken for no repository.
 
 use super::{CommitAsk, DiffAsk, Entry, History, How, Ident, LogAsk, RefRow};
 use crate::edit::{canon, Carried, LOREFILE_EMAIL, LOREFILE_NAME};
-use git2::{Commit, Delta, DiffOptions, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort, Status, StatusOptions, Tree};
+use git2::{AttrCheckFlags, AttrValue, Commit, Delta, DiffOptions, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort, Status, StatusOptions, Tree};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +36,69 @@ pub(crate) fn words(e: git2::Error) -> String {
 
 fn open(at: &Path) -> Result<Repository, String> {
     Repository::discover(at).map_err(words)
+}
+
+/// Why history is off for a folder whose path has a `.git` libgit2 can't open, in plain words: a
+/// SHA-256 or reftable repository by name (libgit2 1.9 reads neither), anything else in libgit2's.
+fn unreadable(e: &git2::Error) -> String {
+    let m = e.message().trim();
+    let (why, git_can) = if m.contains("object format") && m.contains("sha256") {
+        ("this space's repository uses git's SHA-256 format, which Lorefile can't read yet".to_string(), true)
+    } else if m.contains("extensions.refstorage") {
+        ("this space's repository keeps its branches in git's reftable format, which Lorefile can't read yet".to_string(), true)
+    } else {
+        // an extension libgit2 doesn't know (a partial clone) is one the git that wrote it does;
+        // another user's folder, or a newer repository version, git refuses too
+        (format!("Lorefile can't open this space's repository ({})", m), m.contains("unsupported extension name"))
+    };
+    format!("History is off: {}. Saves still write the files{}", why, if git_can { "; commit them with git." } else { ". Run git status in this folder to see what git says." })
+}
+
+/// The filter driver git attributes name for `path` (from the top), read as `flags` say: none when
+/// the attribute is unset, `-filter`, or a bare `filter`, none of which names a driver.
+fn filter_of(r: &Repository, path: &str, flags: AttrCheckFlags) -> Result<Option<String>, String> {
+    let v = r.get_attr_bytes(Path::new(path), "filter", flags).map_err(words)?;
+    Ok(match AttrValue::from_bytes(v) {
+        AttrValue::String(s) if !s.is_empty() => Some(s.to_string()),
+        AttrValue::Bytes(b) if !b.is_empty() => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    })
+}
+
+/// The first of `paths` (from the top) a git filter is meant to change, with its filter: as `git
+/// add` reads the attributes (the folder's `.gitattributes`, then the index's, then git's own
+/// attribute files), and, with `tree`, as that tree's own `.gitattributes` say (what a branch
+/// commit is built on, or what a Pull brings). The built-in runs no filter, so such a file would
+/// go into history, or onto disk, as it is (0.4.6 lane F).
+fn first_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String]) -> Result<Option<(String, String)>, String> {
+    for p in paths {
+        if let Some(f) = filter_of(r, p, AttrCheckFlags::FILE_THEN_INDEX)? {
+            return Ok(Some((p.clone(), f)));
+        }
+    }
+    if let Some(t) = tree {
+        // a second handle whose index is the tree, in memory only (never written): its attributes
+        // are read from the tree's own .gitattributes
+        let other = Repository::open(r.path()).map_err(words)?;
+        let mut idx = Index::new().map_err(words)?;
+        idx.read_tree(t).map_err(words)?;
+        other.set_index(&mut idx).map_err(words)?;
+        for p in paths {
+            if let Some(f) = filter_of(&other, p, AttrCheckFlags::INDEX_ONLY)? {
+                return Ok(Some((p.clone(), f)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `Err` in words when one of `paths` is a file a git filter is meant to change; `end` says what did
+/// not happen and what to do instead.
+fn refuse_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String], end: (&str, &str)) -> Result<(), String> {
+    match first_filtered(r, tree, paths)? {
+        Some((path, filter)) => Err(super::filtered_words(&path, &filter, super::CANT_RUN, end)),
+        None => Ok(()),
+    }
 }
 
 /// The repository's working folder, made whole.
@@ -180,11 +249,17 @@ fn changed_paths(repo: &Repository, specs: &[String]) -> Result<Vec<(String, Sta
 
 /// The commit of `specs` (from the top; none: everything): the folder's files there staged as they
 /// are, then committed alone, as `git commit -- <paths>` does (other staged paths stay staged).
+/// A file a git filter is meant to change refuses the whole commit before anything is staged;
+/// `end` says what did not happen and what to do instead (0.4.6 lane F).
 #[allow(clippy::too_many_arguments)]
-fn commit_specs(repo: &Repository, specs: &[String], author: Option<&Ident>, committer: Option<&Ident>, message: &str, skip_same: bool, allow_empty: bool) -> Result<Option<String>, String> {
+fn commit_specs(repo: &Repository, specs: &[String], author: Option<&Ident>, committer: Option<&Ident>, message: &str, skip_same: bool, allow_empty: bool, end: (&str, &str)) -> Result<Option<String>, String> {
     let work = work(repo)?;
+    let changed = changed_paths(repo, specs)?;
+    // a file that is there carries its bytes into the commit; one that is gone carries none
+    let carried: Vec<String> = changed.iter().filter(|(p, _)| std::fs::symlink_metadata(work.join(p)).is_ok_and(|m| m.is_file())).map(|(p, _)| p.clone()).collect();
+    refuse_filtered(repo, None, &carried, end)?;
     let mut index = repo.index().map_err(words)?;
-    for (path, _) in changed_paths(repo, specs)? {
+    for (path, _) in changed {
         stage(&mut index, &work, &path)?;
     }
     let head = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
@@ -365,7 +440,14 @@ impl History for Builtin {
     }
 
     fn root(&self, dir: &Path) -> Result<Option<PathBuf>, String> {
-        Ok(Repository::discover(dir).ok().and_then(|r| r.workdir().map(canon)))
+        match Repository::discover(dir) {
+            Ok(r) => Ok(r.workdir().map(canon)),
+            // a `.git` on the path that libgit2 can't open (a SHA-256 repository) is said, never
+            // taken for no repository: history would start over it, or saves go uncommitted with no
+            // reason given (0.4.6 lane F)
+            Err(e) if e.code() != ErrorCode::NotFound && canon(dir).ancestors().any(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()) => Err(unreadable(&e)),
+            Err(_) => Ok(None),
+        }
     }
 
     fn ignored(&self, repo: &Path, path: &Path) -> Option<bool> {
@@ -380,13 +462,30 @@ impl History for Builtin {
     }
 
     fn init(&self, dir: &Path, author: &Ident, first: &str) -> Result<String, String> {
+        // never over a `.git` that is there, readable or not (0.4.6 lane F): the caller checks
+        // first, and libgit2 refuses to start again over a repository it finds
+        let git = dir.join(".git");
+        if std::fs::symlink_metadata(&git).is_ok() {
+            return Err(format!("{} is there already, so no new history was started over it", git.display()));
+        }
         let mut o = git2::RepositoryInitOptions::new();
-        o.initial_head("main");
+        o.initial_head("main").no_reinit(true);
         let repo = Repository::init_opts(dir, &o).map_err(words)?;
         let mut cfg = repo.config().and_then(|c| c.open_level(git2::ConfigLevel::Local)).map_err(words)?;
         cfg.set_str("user.name", LOREFILE_NAME).map_err(words)?;
         cfg.set_str("user.email", LOREFILE_EMAIL).map_err(words)?;
-        commit_specs(&repo, &[], Some(author), None, first, false, true)?.ok_or_else(|| "the first commit was not made".to_string())
+        match commit_specs(&repo, &[], Some(author), None, first, false, true, ("history was not started", "Start it with git instead (git init, git add, git commit)")) {
+            Ok(made) => made.ok_or_else(|| "the first commit was not made".to_string()),
+            // a filtered file in the folder: the `.git` this call made a moment ago (none was there)
+            // goes again, so the folder is left with no history, as it was
+            Err(e) if super::is_filtered(&e) => {
+                drop(cfg);
+                drop(repo);
+                let _ = std::fs::remove_dir_all(&git);
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String> {
@@ -414,7 +513,13 @@ impl History for Builtin {
         if !ignored.is_empty() {
             return Err(format!("The following paths are ignored by one of your .gitignore files:\n{}\nhint: Use -f if you really want to add them.", ignored.join("\n")));
         }
-        commit_specs(&r, &specs, ask.author.as_ref(), ask.committer.as_ref(), ask.message, ask.skip_same, false)
+        commit_specs(&r, &specs, ask.author.as_ref(), ask.committer.as_ref(), ask.message, ask.skip_same, false, ("nothing was committed", "Commit it with git"))
+    }
+
+    fn can_commit(&self, repo: &Path, paths: &[String], merge: bool) -> Result<(), String> {
+        let r = open(repo)?;
+        let head = if merge { tree_at(&r, "HEAD").map_err(words)? } else { None };
+        refuse_filtered(&r, head.as_ref(), paths, super::NOT_SAVED)
     }
 
     fn head_name(&self, repo: &Path, _how: How) -> Result<String, String> {
@@ -716,9 +821,14 @@ impl History for Builtin {
 
     fn commit_tree(&self, repo: &Path, base: &str, parents: &[&str], files: &[(String, Option<String>)], author: &Ident, committer: Option<&Ident>, message: &str) -> Result<String, String> {
         let r = open(repo)?;
+        let base_tree = tree_at(&r, base).map_err(words)?;
+        // a file a git filter is meant to change, by the folder's attributes or the base's: refused
+        // before any of the texts is written into the repository (0.4.6 lane F)
+        let written: Vec<String> = files.iter().filter(|(_, t)| t.is_some()).map(|(p, _)| p.clone()).collect();
+        refuse_filtered(&r, base_tree.as_ref(), &written, super::NOT_SAVED)?;
         let mut idx = Index::new().map_err(words)?;
-        if let Some(t) = tree_at(&r, base).map_err(words)? {
-            idx.read_tree(&t).map_err(words)?;
+        if let Some(t) = &base_tree {
+            idx.read_tree(t).map_err(words)?;
         }
         for (path, text) in files {
             match text {
@@ -1025,6 +1135,18 @@ impl History for Builtin {
                 "This space and the shared copy have both changed, so they cannot be lined up by themselves. Lining them up needs a git program, which this computer doesn't have (or a tool such as GitHub Desktop): merge them there, then come back."
             }
             .into());
+        }
+        // a file a git filter is meant to change, by this folder's attributes or the shared copy's:
+        // libgit2 would write it as the history holds it (still encrypted, or an LFS pointer), so the
+        // Pull stops before any file changes (0.4.6 lane F)
+        let theirs_tree = theirs.tree().map_err(words)?;
+        let diff = r.diff_tree_to_tree(head.tree().ok().as_ref(), Some(&theirs_tree), None).map_err(words)?;
+        let brought: Vec<String> = diff.deltas().filter(|d| d.status() != Delta::Deleted).filter_map(|d| d.new_file().path().map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
+        // the person's own `git pull` runs the filter. Lorefile's Pull through the git program runs
+        // none the folder's own settings name (`pull_runs_no_filter_a_sent_folder_names`), where
+        // git-crypt keeps its filter
+        if let Some((path, filter)) = first_filtered(&r, Some(&theirs_tree), &brought)? {
+            return Err(super::filtered_words(&path, &filter, super::CANT_RUN, ("nothing was pulled into this folder", "Pull with a git program instead (git pull in a terminal)")));
         }
         // a fast-forward: the files first, never over a file changed here or one the history
         // ignores (a person's own rows in data/), then the branch, only if it has not moved
@@ -1661,5 +1783,57 @@ mod tests {
         // tracked and matching an ignore line: committed
         write(&d, "tracked.yaml", "a: 2\n");
         assert!(commit(&d, &["tracked.yaml"], "Change the tracked file").is_some());
+    }
+
+    /// 0.4.6 lane F: only a filter that names a driver counts (`-filter` and a bare `filter` name
+    /// none), read from `.gitattributes` with its patterns and macros as git reads it; the refusal
+    /// names the file by its path from the top, and its filter.
+    #[test]
+    fn only_a_filter_that_names_a_driver_is_refused() {
+        let d = scratch("attrs");
+        Builtin.init(&d, &sam(), "Start the space").unwrap();
+        write(&d, ".gitattributes", "a.yaml filter=lfs\nb.yaml -filter\nc.yaml filter\nd.yaml text eol=lf\n*.secret filter=git-crypt diff=git-crypt\n");
+        let r = Repository::open(&d).unwrap();
+        let f = |p: &str| filter_of(&r, p, AttrCheckFlags::FILE_THEN_INDEX).unwrap();
+        assert_eq!(f("a.yaml").as_deref(), Some("lfs"));
+        assert_eq!((f("b.yaml"), f("c.yaml"), f("d.yaml"), f("e.yaml")), (None, None, None, None));
+        assert_eq!(f("keys/api.secret").as_deref(), Some("git-crypt"));
+        let full = |p: &str| d.join(p).to_string_lossy().to_string();
+        let top = |ps: &[&str]| ps.iter().map(|p| p.to_string()).collect::<Vec<String>>();
+        assert!(Builtin.can_commit(&d, &top(&["b.yaml", "d.yaml"]), false).is_ok());
+        assert_eq!(
+            Builtin.can_commit(&d, &top(&["d.yaml", "keys/api.secret"]), false).unwrap_err(),
+            "keys/api.secret is set to go through a git filter (`filter=git-crypt` in .gitattributes), which Lorefile can't run, so it was not saved. Edit it outside Lorefile and commit it with git, or remove the filter for this file."
+        );
+        // and a commit of it is refused before anything is staged
+        write(&d, "keys/api.secret", "token: x\n");
+        let index_was = std::fs::read(d.join(".git/index")).unwrap();
+        let e = Builtin.commit(&d, &CommitAsk { paths: &[full("keys/api.secret")], author: Some(sam()), committer: None, message: "Add a key", skip_same: true }).unwrap_err();
+        assert!(e.starts_with("keys/api.secret is set to go through a git filter") && e.ends_with("which Lorefile can't run, so nothing was committed. Commit it with git, or remove the filter for this file."), "{}", e);
+        assert_eq!(std::fs::read(d.join(".git/index")).unwrap(), index_was, "nothing staged");
+    }
+
+    /// 0.4.6 lane F: a repository libgit2 can't open says why, in plain words, and `root` gives that
+    /// sentence instead of "no repository": a SHA-256 or reftable repository by name, anything else
+    /// in libgit2's own words. The reftable `.git` is written by hand, as git 2.45 writes its config.
+    #[test]
+    fn a_repository_libgit2_cant_open_says_why() {
+        let words = |m: &str| unreadable(&git2::Error::new(ErrorCode::GenericError, git2::ErrorClass::Repository, m));
+        assert_eq!(words("unknown object format 'sha256'"), "History is off: this space's repository uses git's SHA-256 format, which Lorefile can't read yet. Saves still write the files; commit them with git.");
+        assert_eq!(words("unsupported extension name extensions.refstorage"), "History is off: this space's repository keeps its branches in git's reftable format, which Lorefile can't read yet. Saves still write the files; commit them with git.");
+        assert_eq!(words("unsupported repository version 2; only versions up to 1 are supported"), "History is off: Lorefile can't open this space's repository (unsupported repository version 2; only versions up to 1 are supported). Saves still write the files. Run git status in this folder to see what git says.");
+        // a partial clone (`git clone --filter`): git commits to it, so the sentence may say so
+        assert_eq!(words("unsupported extension name extensions.partialclone"), "History is off: Lorefile can't open this space's repository (unsupported extension name extensions.partialclone). Saves still write the files; commit them with git.");
+        // another user's folder: git refuses it too, and says how to allow it
+        assert!(words("repository path '/srv/lore' is not owned by current user").ends_with("Saves still write the files. Run git status in this folder to see what git says."));
+        let d = scratch("reftable");
+        for sub in [".git/objects", ".git/refs/heads", "types"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        write(&d, ".git/HEAD", "ref: refs/heads/.invalid\n");
+        write(&d, ".git/config", "[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\trefstorage = reftable\n");
+        let said = Builtin.root(&d.join("types")).unwrap_err();
+        assert!(said.contains("git's reftable format"), "{}", said);
+        assert!(Builtin.init(&d, &sam(), "Start the space").unwrap_err().ends_with("is there already, so no new history was started over it"));
     }
 }
