@@ -169,16 +169,24 @@ Three levels:
    caller gave no token and a git program is on the computer; on macOS that
    is decided by `xcode-select -p` or a git other than `/usr/bin/git` first
    on `PATH`, never by running `/usr/bin/git`, which opens a dialog on a Mac
-   without the developer tools. Otherwise they use libgit2's own https or
-   folder transport, which starts no program, runs no hook (on this computer
-   or, for a folder address, in that repository), refuses an ssh address, an
-   `ext::` address, a folder inside the space and a far repository that says
-   it is a partial clone, and sends a token as a sign-in for that call only:
-   to the address Share shows and nowhere else (no `pushurl`, `insteadOf` or
-   `pushInsteadOf` setting is read), never to a host a redirect names, and
-   it gives up on a server that sends nothing for 90 seconds (not yet
-   on one that sends a little at a time or lists refs without end, and on
-   Windows the built-in has no network time limit).
+   without the developer tools. Otherwise they use libgit2's git protocol
+   over Lorefile's own https transport (since 0.4.6's lane L: ureq, through
+   the system's TLS on macOS and Windows and the OpenSSL compiled in on
+   Linux, with the system's certificates and no proxy), or libgit2's folder
+   transport (on Linux, OpenSSL's `SSL_CERT_FILE` and `SSL_CERT_DIR`
+   choose that certificate store, as they did for libgit2; no setting of
+   Lorefile's adds a certificate or turns the check off). Neither starts a
+   program or runs a hook (on this computer
+   or, for a folder address, in that repository); they refuse an ssh
+   address, a `git://` address, an `ext::` address, a folder inside the
+   space and a far repository that says it is a partial clone, and send a
+   token as a sign-in for that call only: to the address Share shows and
+   nowhere else (no `pushurl`, `insteadOf` or `pushInsteadOf` setting is
+   read), never to a host a redirect names. Each network call (Push's
+   question to the address, Pull's fetch, Push's push) stops whole at 90
+   seconds, as one call of the git program does, however slowly the server
+   sends or takes the data, on every platform; a server's list of refs
+   stops at 64 MB, and its answer to a push at 1 MB.
    **Without the feature**, as before: besides a
    save's own `git` commands (the ones the page's save runs, and so the
    folder's git hooks and config: accept only in folders you trust), the one

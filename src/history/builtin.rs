@@ -818,9 +818,12 @@ impl History for Builtin {
         // to the address Share shows and nowhere else: the folder's `pushurl` and `pushInsteadOf`
         // lines (#54, security review 5) are not read
         let plain = no_settings(repo)?;
-        let mut remote = plain.remote_anonymous(url).map_err(words)?;
+        // one call, through the built-in's own transport: the token for the shown address only,
+        // one time limit for the whole push (lane L); the remote, and the token, go before it ends
+        let _call = super::wire::Within::new(url, token)?;
+        let mut remote = plain.remote_anonymous(&super::wire::address(url)).map_err(words)?;
         let rejected = std::cell::RefCell::new(None::<String>);
-        let mut cb = callbacks(token, url);
+        let mut cb = git2::RemoteCallbacks::new();
         cb.push_update_reference(|_, status| {
             if let Some(s) = status {
                 *rejected.borrow_mut() = Some(s.to_string());
@@ -830,7 +833,6 @@ impl History for Builtin {
         let mut opts = git2::PushOptions::new();
         opts.remote_callbacks(cb);
         let spec = format!("refs/heads/{0}:refs/heads/{0}", branch);
-        limit_net();
         remote.push(&[spec.as_str()], Some(&mut opts)).map_err(|e| net_words(&e, host, token.is_some()))?;
         let why = rejected.borrow_mut().take();
         if let Some(why) = why {
@@ -845,16 +847,34 @@ impl History for Builtin {
         let url = &far(repo, url);
         reachable(repo, url, None, token.is_some())?;
         let plain = no_settings(repo)?;
-        let mut remote = plain.remote_anonymous(url).map_err(words)?;
-        let mut opts = git2::FetchOptions::new();
-        opts.remote_callbacks(callbacks(token, url));
+        let _call = super::wire::Within::new(url, token)?;
+        let mut remote = plain.remote_anonymous(&super::wire::address(url)).map_err(words)?;
         let spec = format!("+refs/heads/{0}:refs/remotes/origin/{0}", branch);
-        limit_net();
-        remote.fetch(&[spec.as_str()], Some(&mut opts), Some("lorefile: fetch")).map_err(|e| net_words(&e, host, token.is_some()))
+        remote.fetch(&[spec.as_str()], Some(&mut git2::FetchOptions::new()), Some("lorefile: fetch")).map_err(|e| net_words(&e, host, token.is_some()))?;
+        // `.git/FETCH_HEAD` names where it came from as libgit2 was told it (`lorefile-https://…`,
+        // the transport's own scheme, and with no user name, which libgit2 leaves out): each line
+        // names the address as the person wrote it instead, with no user name or password, for a
+        // git tool that shows it (the engineer review of lane L, N1; the re-check, item 2)
+        let fetch_head = plain.path().join("FETCH_HEAD");
+        if let Ok(text) = std::fs::read_to_string(&fetch_head) {
+            if text.contains(" of lorefile-") {
+                let shown = crate::edit::without_sign_in(url);
+                let fixed: String = text
+                    .lines()
+                    .map(|l| match l.find(" of lorefile-") {
+                        Some(i) => format!("{} of {}\n", &l[..i], shown),
+                        None => format!("{}\n", l),
+                    })
+                    .collect();
+                let _ = std::fs::write(&fetch_head, fixed);
+            }
+        }
+        Ok(())
     }
 
     // Push's look (#60): lane P's questions, answered in this process. The remote is asked as
-    // `push` sends: the shown address only, the token for that host only, the 90 s limit.
+    // `push` sends: the shown address only, the token for that host only, one 90 s limit for the
+    // whole question (lane L).
 
     fn push_urls(&self, _repo: &Path, url: &str, _how: How) -> Vec<String> {
         vec![url.to_string()]
@@ -871,9 +891,9 @@ impl History for Builtin {
         let url = &far(repo, url);
         reachable(repo, url, None, token.is_some())?;
         let plain = no_settings(repo)?;
-        let mut remote = plain.remote_anonymous(url).map_err(words)?;
-        limit_net();
-        let conn = remote.connect_auth(git2::Direction::Fetch, Some(callbacks(token, url)), None).map_err(|e| net_words(&e, host, token.is_some()))?;
+        let _call = super::wire::Within::new(url, token)?;
+        let mut remote = plain.remote_anonymous(&super::wire::address(url)).map_err(words)?;
+        let conn = remote.connect_auth(git2::Direction::Fetch, None, None).map_err(|e| net_words(&e, host, token.is_some()))?;
         let heads = conn.list().map_err(|e| net_words(&e, host, token.is_some()))?;
         // an empty repository's one line names no commit (`capabilities^{}`)
         Ok(heads.iter().filter(|h| !h.oid().is_zero()).map(|h| (h.oid().to_string(), h.name().to_string())).collect())
@@ -929,30 +949,30 @@ impl History for Builtin {
         let mut out = Vec::new();
         for c in commits {
             let commit = r.find_commit(Oid::from_str(c).map_err(failed)?).map_err(failed)?;
-            // the first commit against nothing; a merge commit shows nothing, as `git log --raw`
-            // without `-m` doesn't
-            let before = match commit.parent_count() {
-                0 => None,
-                1 => Some(commit.parent(0).and_then(|p| p.tree()).map_err(failed)?),
-                _ => continue,
-            };
-            let mut opts = DiffOptions::new();
-            // the scopes as folders, never as patterns (`--literal-pathspecs`); a type change is one
-            // entry, as git shows it
-            opts.disable_pathspec_match(true).include_typechange(true);
-            if !whole {
-                for s in scopes {
-                    opts.pathspec(s);
+            // the first commit against nothing; a merge against each of its parents, in order, the
+            // union, as `git log -m --raw` lists it: what a merge resolution itself added is listed
+            // too (lane L, S3)
+            let befores: Vec<Option<Tree>> = if commit.parent_count() == 0 { vec![None] } else { commit.parents().map(|p| p.tree().map(Some)).collect::<Result<_, _>>().map_err(failed)? };
+            let after = commit.tree().map_err(failed)?;
+            for before in &befores {
+                let mut opts = DiffOptions::new();
+                // the scopes as folders, never as patterns (`--literal-pathspecs`); a type change is
+                // one entry, as git shows it
+                opts.disable_pathspec_match(true).include_typechange(true);
+                if !whole {
+                    for s in scopes {
+                        opts.pathspec(s);
+                    }
                 }
-            }
-            let diff = r.diff_tree_to_tree(before.as_ref(), Some(&commit.tree().map_err(failed)?), Some(&mut opts)).map_err(failed)?;
-            for d in diff.deltas() {
-                let new = d.new_file();
-                if d.status() == Delta::Deleted || new.id().is_zero() || matches!(new.mode(), git2::FileMode::Link | git2::FileMode::Commit) {
-                    continue;
+                let diff = r.diff_tree_to_tree(before.as_ref(), Some(&after), Some(&mut opts)).map_err(failed)?;
+                for d in diff.deltas() {
+                    let new = d.new_file();
+                    if d.status() == Delta::Deleted || new.id().is_zero() || matches!(new.mode(), git2::FileMode::Link | git2::FileMode::Commit) {
+                        continue;
+                    }
+                    let Some(path) = new.path_bytes() else { continue };
+                    out.push((new.id().to_string(), String::from_utf8_lossy(path).to_string()));
                 }
-                let Some(path) = new.path_bytes() else { continue };
-                out.push((new.id().to_string(), String::from_utf8_lossy(path).to_string()));
             }
         }
         Ok(out)
@@ -1036,50 +1056,9 @@ fn no_settings(repo: &Path) -> Result<Repository, String> {
     Ok(r)
 }
 
-/// How long the built-in waits on a server, to connect and then for each answer: 90 seconds. A Push
-/// holds the history's lock, so a server that never answers must not hold it for ever (#54, engineer
-/// review 5). It is a limit on each wait, not on the whole call as the git program's 90 seconds
-/// (`git_net`) is: a server that sends a little at a time, or lists refs without end, isn't stopped
-/// by it, and WinHTTP (Windows) reads neither setting. A known issue, for a follow-up.
-const NET_WAIT_MS: i32 = 90_000;
-
-/// A shorter wait for one test (milliseconds; 0: `NET_WAIT_MS`).
-#[cfg(test)]
-static NET_WAIT_TEST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-
-fn net_wait_ms() -> i32 {
-    #[cfg(test)]
-    {
-        let t = NET_WAIT_TEST.load(std::sync::atomic::Ordering::SeqCst);
-        if t > 0 {
-            return t;
-        }
-    }
-    NET_WAIT_MS
-}
-
-/// libgit2's limits on a server, set before the first call that reaches one. They are process-wide
-/// settings, written once: a second Push waits until the first has set them.
-fn limit_net() {
-    fn set(ms: i32) {
-        // SAFETY: two process-wide ints libgit2 reads when it connects; written once, before any
-        // call of this process reaches a server (later callers wait on the `Once`)
-        unsafe {
-            let _ = git2::opts::set_server_connect_timeout_in_milliseconds(ms);
-            let _ = git2::opts::set_server_timeout_in_milliseconds(ms);
-        }
-    }
-    #[cfg(test)]
-    if NET_WAIT_TEST.load(std::sync::atomic::Ordering::SeqCst) > 0 {
-        return set(net_wait_ms());
-    }
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| set(net_wait_ms()));
-}
-
 /// `host:port` of an address (the scheme's port when none is written), lower case; `None` for a
 /// folder. What a token is offered to is compared by this.
-fn authority(url: &str) -> Option<String> {
+pub(super) fn authority(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let at = rest.split(['/', '?', '#']).next().unwrap_or("");
     let at = at.rsplit('@').next().unwrap_or("").to_ascii_lowercase();
@@ -1099,37 +1078,14 @@ fn authority(url: &str) -> Option<String> {
     Some(format!("{}:{}", host, port))
 }
 
-/// For this one call: the token, offered once, and only to the host of `url`, the address Share
-/// shows, kept nowhere. A server that sends the call on to another host before asking for a sign-in
-/// (a redirect) gets no token (#54, security review 5). git2's credential helper, which would run a
-/// program the settings name, is never asked.
-fn callbacks(token: Option<&str>, url: &str) -> git2::RemoteCallbacks<'static> {
-    let token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-    let for_host = authority(url);
-    let tried = std::cell::Cell::new(false);
-    let mut cb = git2::RemoteCallbacks::new();
-    let shown = url.to_string();
-    cb.credentials(move |asking, user, allowed| {
-        // asked again means the token was refused: say so instead of trying it for ever
-        if tried.replace(true) {
-            return Err(git2::Error::from_str("the sign-in was refused"));
-        }
-        match &token {
-            Some(_) if authority(asking) != for_host || !offer_to(asking, user, &shown) => Err(git2::Error::from_str(&format!("{}{}", REDIRECTED, asking.split_once("://").map(|(_, r)| r).unwrap_or(asking).split('/').next().unwrap_or("")))),
-            Some(t) if allowed.contains(git2::CredentialType::USER_PASS_PLAINTEXT) => git2::Cred::userpass_plaintext("x-access-token", t),
-            Some(_) => Err(git2::Error::from_str("this address asks for a kind of sign-in a token can't give")),
-            None => Err(git2::Error::from_str("no token was given")),
-        }
-    });
-    cb
-}
-
-/// Whether a token for `shown` may answer libgit2 asking at `asking` with the user name `user` it
-/// read there, beyond the same host and port: no user name the shown address doesn't carry, and no
-/// `?`, `#` or backslash before the path. libgit2 puts a user name it decoded back into the address raw,
-/// so a redirect to `https://a.example%2F@b.example/` asks as `https://a.example/@b.example/`, whose
-/// host reads as `a.example` here and is `b.example` to libgit2 (security review of item 3).
-fn offer_to(asking: &str, user: Option<&str>, shown: &str) -> bool {
+/// Whether a token for `shown` may answer a sign-in asked at `asking` with the user name `user` read
+/// there, beyond the same host and port: no user name the shown address doesn't carry, and no `?`,
+/// `#` or backslash before the path. libgit2's own http put a user name it decoded back into the
+/// address raw, so a redirect to `https://a.example%2F@b.example/` asked as
+/// `https://a.example/@b.example/`, whose host reads as `a.example` here and was `b.example` to
+/// libgit2 (security review of item 3). The built-in's own transport (`wire`, lane L) asks it before
+/// each sign-in, with the address it sends to, besides reading the host as its HTTP client does.
+pub(super) fn offer_to(asking: &str, user: Option<&str>, shown: &str) -> bool {
     let raw = |u: &str| u.split_once("://").map(|(_, r)| r.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
     let (here, there) = (raw(asking), raw(shown));
     if here.contains(['?', '#', '\\']) {
@@ -1142,8 +1098,8 @@ fn offer_to(asking: &str, user: Option<&str>, shown: &str) -> bool {
     }
 }
 
-/// What the credentials callback says when a redirect would have taken the token elsewhere.
-const REDIRECTED: &str = "sent on to another host: ";
+/// What the built-in's transport (`wire`) says when a redirect would have taken the token elsewhere.
+pub(super) const REDIRECTED: &str = "sent on to another host: ";
 
 /// The 0.4.3 refusals, for the built-in transport: an address that is a command (`ext::` and every
 /// other `<helper>::`), an ssh address (the built-in has no ssh, and runs no ssh program), and a
@@ -1172,6 +1128,11 @@ fn reachable(repo: &Path, url: &str, pushing: Option<&str>, token: bool) -> Resu
     let ssh = matches!(scheme, Some("ssh" | "git+ssh" | "ssh+git")) || (scheme.is_none() && !super::shell::runs_here(url));
     if ssh {
         return Err("Push and Pull over ssh need a git program on this computer, and a token can't sign in to an ssh address: use the https address with a token, or install git.".into());
+    }
+    // libgit2's own git:// has no time limit on a whole call nor a cap on the list of refs, and the
+    // built-in's transport (`wire`) takes https and http only (lane L)
+    if matches!(scheme, Some("git")) {
+        return Err("A git:// address has no encryption and no sign-in, and the built-in git doesn't use one: use the https address, or install git.".into());
     }
     if token && matches!(scheme, Some("http")) && !is_loopback(url) {
         return Err("That address is plain http, which would send the token unencrypted: use the https address.".into());
@@ -1227,12 +1188,22 @@ fn net_said(said: &str, host: &str, had_token: bool) -> String {
         format!("{} did not accept the token. Check it, and that it may read this repository (and write to it, to push); it is used for this one push or pull and kept nowhere.", host)
     } else if has(&["no token was given", "authentication required", "status code: 401", "status code: 403", "kind of sign-in"]) {
         format!("{} asks for a sign-in. Give a token for this push or pull (Share), or install git to use your own sign-in.", host)
+    } else if has(&[super::wire::TO_PLAIN_HTTP]) {
+        format!("{} sent this push or pull on to a plain http address, which would be unencrypted, so it was stopped. If the repository moved, put its new https address under Share.", host)
+    } else if has(&[super::wire::ANSWER_TOO_LONG]) {
+        format!("{} sent more back after the push than any real server does (over {} MB), so it was stopped. The shared copy may have the push already. Check the address under Share.", host, super::wire::ANSWER_CAP / (1024 * 1024))
+    } else if has(&[super::wire::TOO_MANY_REFS]) {
+        format!("{} listed more branches and tags than any real repository has (over {} MB), so the push or pull was stopped. Check the address under Share.", host, super::wire::REFS_CAP / (1024 * 1024))
     } else if has(&["timed out", "timeout"]) {
-        format!("{} did not answer within {} seconds, so the push or pull was stopped. Check the address and the network.", host, net_wait_ms() / 1000)
+        // the whole call, as the git program's (lane L)
+        super::net_stopped(host, super::wire::limit())
     } else if has(&["certificate", "ssl", "tls"]) {
         format!("the certificate of {} could not be checked, so nothing was sent. Check the address.", host)
     } else if has(&["failed to resolve", "could not resolve", "failed to connect", "connection refused", "network is unreachable"]) {
         format!("could not reach {}. Check the address and the network.", host)
+    } else if has(&["invalid response", "http parser"]) {
+        // an answer that isn't HTTP, or stops half way (the engineer review of #54, item 1)
+        format!("could not reach {}: its answer was not one git can read. Check the address and the network.", host)
     } else if has(&["status code: 404", "not found", "could not find repository", "not a git repository", "failed to resolve path", "unsupported url protocol"]) {
         // a folder address that isn't there reads to libgit2 as an address of no known kind
         "There is no repository at that address that git can reach. Create an empty repository there first, and check the address.".to_string()
@@ -1572,8 +1543,8 @@ mod tests {
         assert!(!at_far.lock().unwrap().is_empty(), "the redirect was followed, without the token");
     }
 
-    /// Engineer review 5, finding 6: a server that takes the connection and never answers stops the
-    /// push after the wait (90 seconds; here 4), as the git program is stopped.
+    /// Engineer review 5, finding 6, and lane L: a server that takes the connection and never
+    /// answers stops the push at the limit (90 seconds; here 4), with the git program's sentence.
     #[test]
     fn a_server_that_never_answers_stops_the_push() {
         let d = space("silent");
@@ -1581,16 +1552,28 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/sam/lore.git", listener.local_addr().unwrap().port());
         Builtin.set_remote(&d, &url).unwrap();
-        NET_WAIT_TEST.store(4_000, std::sync::atomic::Ordering::SeqCst);
+        super::super::wire::limit_for_tests(Some(std::time::Duration::from_secs(4)));
         let began = std::time::Instant::now();
         let err = Builtin.push(&d, &url, "127.0.0.1", Some("tok-silent")).unwrap_err();
         let took = began.elapsed();
-        NET_WAIT_TEST.store(NET_WAIT_MS, std::sync::atomic::Ordering::SeqCst);
-        limit_net();
-        NET_WAIT_TEST.store(0, std::sync::atomic::Ordering::SeqCst);
-        assert!(err.contains("127.0.0.1 did not answer within 4 seconds"), "{}", err);
-        assert!(took < std::time::Duration::from_secs(60), "{:?}", took);
+        super::super::wire::limit_for_tests(None);
+        assert_eq!(err, "git took longer than 4 seconds to reach 127.0.0.1, so it was stopped. Check the address and the network.");
+        assert!(took < std::time::Duration::from_secs(10), "{:?}", took);
         drop(listener);
+    }
+
+    /// The security review of lane L, finding 1: a folder address whose 7th or 8th byte is inside
+    /// a letter of two or three bytes crashed Push and Pull (the CLI exited 101, the page answered an
+    /// empty 500). Now each is an address like any other: here, one with no repository there.
+    #[test]
+    fn a_folder_address_with_letters_beyond_ascii_is_pushed_and_pulled_without_a_crash() {
+        let d = space("letters");
+        for url in ["/Users/émile/lore-shared.git", "/home/émile/shared.git", "/data/日本/shared.git"] {
+            let push = Builtin.push(&d, url, "", None).unwrap_err();
+            assert!(push.starts_with("There is no repository at that address"), "{}: {}", url, push);
+            let pull = Builtin.pull(&d, url, "", "main", None).unwrap_err();
+            assert!(pull.starts_with("There is no repository at that address"), "{}: {}", url, pull);
+        }
     }
 
     /// Push and Pull to a folder by the built-in: the remote-tracking branch and the upstream as
@@ -1643,7 +1626,12 @@ mod tests {
         assert_eq!(ahead, "The shared copy has changes this space does not have yet. Pull first, then push.");
         let nowhere = net_said("unsupported URL protocol", "far", false);
         assert!(nowhere.starts_with("There is no repository at that address"), "{}", nowhere);
-        assert!(net_said("timed out", "far", true).contains("did not answer within"));
+        assert_eq!(net_said("timed out", "far", true), "git took longer than 90 seconds to reach far, so it was stopped. Check the address and the network.");
+        assert_eq!(net_said("timed out", "far", true), super::super::shell::in_words("timed out", "far"), "the git program's sentence");
+        assert!(net_said(super::super::wire::TOO_MANY_REFS, "far", false).starts_with("far listed more branches and tags than any real repository has (over 64 MB)"));
+        // lane L: the built-in's transport takes https and http only, so a git:// address is refused
+        let git = reachable(Path::new("/srv/space"), "git://git.example/sam/lore.git", None, false).unwrap_err();
+        assert!(git.starts_with("A git:// address has no encryption and no sign-in"), "{}", git);
         assert_eq!(authority("https://Sam@GitHub.com/sam/lore.git"), Some("github.com:443".into()));
         assert_eq!(authority("http://127.0.0.1:7863/x"), Some("127.0.0.1:7863".into()));
         assert_eq!(authority("http://[::1]:80/x"), Some("[::1]:80".into()));

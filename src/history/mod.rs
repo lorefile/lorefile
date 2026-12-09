@@ -16,8 +16,20 @@ use std::time::Instant;
 pub(crate) mod shell;
 #[cfg(feature = "git-builtin")]
 pub(crate) mod builtin;
+#[cfg(feature = "git-builtin")]
+pub(crate) mod wire;
 
 pub(crate) use shell::{Shell, Unanswered};
+
+/// How long one network call may take, on both backends: one `git ls-remote`, `git fetch` or
+/// `git push` of the git program, which is then stopped (`shell::git_net`); one ref list, fetch or
+/// push of the built-in, whose own transport keeps the same limit on the whole call (`wire`, lane L).
+pub(crate) const NET_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// What a network call stopped at its limit says, the same on both backends.
+pub(crate) fn net_stopped(host: &str, limit: std::time::Duration) -> String {
+    format!("git took longer than {} to reach {}, so it was stopped. Check the address and the network.", shell::secs_words(limit), host)
+}
 
 /// How the shell backend asks git for a read, as each caller always has: a question with the time
 /// limit and the back-off (`Asked`), a plain command as a write step runs it (`Plain`), or a branch
@@ -239,8 +251,9 @@ pub(crate) trait History: Send + Sync {
     fn walk_minus(&self, repo: &Path, tip: &str, not: &[String], until: Instant) -> Result<Vec<String>, Unanswered>;
     /// Each file these commits add or change under `scopes` (folders from the top; `.` is all), with
     /// its new blob id, commit by commit as given: against the parent, the first commit against
-    /// nothing, a merge commit nothing (as `git log --raw` without `-m`); no renames, deletions left
-    /// out, links and submodules left out.
+    /// nothing, a merge commit against each of its parents in order, the union (`git log -m --raw`,
+    /// lane L: what a merge resolution itself added is listed); no renames, deletions left out, links
+    /// and submodules left out.
     fn added_blobs(&self, repo: &Path, commits: &[String], scopes: &[String], until: Instant) -> Result<Vec<(String, String)>, Unanswered>;
     /// The texts of these blobs, by id, as git holds them (no filter).
     fn blob_texts(&self, repo: &Path, ids: &[String], until: Instant) -> Result<HashMap<String, String>, Unanswered>;

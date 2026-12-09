@@ -110,8 +110,8 @@
 //! | `serve` | through `cli` | \[experimental\] [`Server`]: the web server, its page, OAuth and named tokens, started and stopped inside your app. Adds `tiny_http` and `getrandom` |
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
-//! | `git-builtin` | yes | history with no git program: libgit2 compiled in does a save's commit, branches, Accept and Undo, starting no process and running no hook; \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, with a token for one call. About 4.5 MB, most of it OpenSSL compiled in (macOS and Linux) |
-//! | `webhook` | no | \[experimental\] the program's `serve --events-webhook`: each [`Event`] POSTed to a URL. It turns `cli` on and adds an HTTPS client (`ureq`, rustls); without it nothing in Lorefile calls the network |
+//! | `git-builtin` | yes | history with no git program: libgit2 compiled in does a save's commit, branches, Accept and Undo, starting no process and running no hook; \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, with a token for one call. Push and Pull over https go through a transport of Lorefile's own (`ureq`, with the system's TLS through native-tls), which stops each network call at 90 seconds, a server's list of refs at 64 MB and its answer to a push at 1 MB. About 4.9 MB, most of it OpenSSL compiled in (macOS and Linux) |
+//! | `webhook` | no | \[experimental\] the program's `serve --events-webhook`: each [`Event`] POSTed to a URL. It turns `cli` on and adds rustls to `ureq`; without it nothing in Lorefile calls the network by itself (the built-in git's Push and Pull call only the address Share shows, when a person presses them) |
 //! | `choose-packs` | no | compile in only the packs named by a `pack-<name>` feature; for an application's own `Cargo.toml` |
 //! | `pack-<name>` | no | with `choose-packs`, keeps that pack in (`pack-personal`, `pack-stripe`, …) |
 //!
