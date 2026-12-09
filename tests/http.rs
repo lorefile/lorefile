@@ -381,7 +381,13 @@ fn sync_on_the_share_card_lines_two_copies_up_and_asks_on_a_conflict() {
     assert_eq!(r["conflicts"][0]["item"], "entity Customer", "{}", r);
     assert!(r["conflicts"][0]["theirs"]["says"].as_str().unwrap().contains("pays us"), "{}", r);
     assert_eq!(git(&space, &["rev-parse", "HEAD"]), before, "nothing written");
-    let (status, r) = post("/s/sam/api/git/sync", serde_json::json!({ "keep": [{ "item": "entity Customer", "keep": "theirs" }] }));
+    // an answer without what was shown counts for nothing; with it, it does
+    let seen = r["sync"]["seen"].clone();
+    assert!(seen.is_string(), "{}", r);
+    let answer = serde_json::json!([{ "item": "entity Customer", "keep": "theirs" }]);
+    let (status, r) = post("/s/sam/api/git/sync", serde_json::json!({ "keep": answer }));
+    assert_eq!((status, git(&space, &["rev-parse", "HEAD"])), (409, before), "{}", r);
+    let (status, r) = post("/s/sam/api/git/sync", serde_json::json!({ "keep": answer, "seen": seen }));
     assert_eq!(status, 200, "{}", r);
     assert!(r["summary"].as_str().unwrap().contains("Left out 1"), "{}", r);
     assert!(fs::read_to_string(space.join("types/customer.yaml")).unwrap().contains("pays us"));

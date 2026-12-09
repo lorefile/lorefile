@@ -2680,8 +2680,9 @@ impl Space {
         let dir = &self.loaded.dir;
         crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
         self.scoped(|| {
-            let keep: Vec<(String, crate::sync::Keep)> = options.keep.iter().map(|(i, k)| (i.clone(), k.inner())).collect();
-            let done = crate::sync::run(dir, dir, &crate::sync::Ask { token: options.token.as_deref(), status: options.status, keep: &keep, include_private: self.private }).map_err(|message| Error::Refused { message })?;
+            let keep: Vec<(String, crate::sync::Keep)> = options.keep.iter().map(|(i, k, _)| (i.clone(), k.inner())).collect();
+            let seen = options.keep.first().map(|(_, _, s)| s.as_str()).filter(|s| options.keep.iter().all(|(_, _, t)| t == s));
+            let done = crate::sync::run(dir, dir, &crate::sync::Ask { token: options.token.as_deref(), status: options.status, keep: &keep, seen, include_private: self.private }).map_err(|message| Error::Refused { message })?;
             if !done.line.is_empty() {
                 // event: a sync that wrote files emits its `space_changed` below; one that only pushed changes no file
                 crate::proposals::log(dir, SHARE_VIA, &done.line, "");
@@ -2783,7 +2784,8 @@ impl PullOptions {
 pub struct SyncOptions {
     token: Option<String>,
     status: bool,
-    keep: Vec<(String, SyncKeep)>,
+    /// Each answer with what its conflict was read from.
+    keep: Vec<(String, SyncKeep, String)>,
 }
 
 /// It never prints the token.
@@ -2814,10 +2816,11 @@ impl SyncOptions {
         self
     }
 
-    /// \[experimental\] For an item both copies changed, as [`SyncConflict::item`] names it, the
-    /// side to keep. Call once per item.
-    pub fn keep(mut self, item: &str, side: SyncKeep) -> SyncOptions {
-        self.keep.push((item.trim().to_string(), side));
+    /// \[experimental\] The side a person keeps of a conflict they were shown. Call once per conflict of
+    /// one [`Synced`]. It counts for that conflict as it was: when either copy changed since, nothing is
+    /// written, and [`Synced::conflicts`] says how it stands now.
+    pub fn keep(mut self, conflict: &SyncConflict, side: SyncKeep) -> SyncOptions {
+        self.keep.push((conflict.item.clone(), side, conflict.seen.clone()));
         self
     }
 }
@@ -2869,8 +2872,9 @@ pub struct SyncSide {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[non_exhaustive]
 pub struct SyncConflict {
-    /// \[experimental\] The item, as [`SyncOptions::keep`] takes it: `"entity Invoice"`,
-    /// `"field Invoice.rate"`, `"decided entity Invoice D-3"`.
+    /// \[experimental\] The item: `"entity Invoice"`, `"field Invoice.rate"`,
+    /// `"decided entity Invoice D-3"`, `"file README.md"`, or `"change 9d49c6a370"` for a change of this
+    /// copy's that can't be made again on what the other copy has.
     pub item: String,
     /// \[experimental\] This copy's change.
     pub ours: SyncSide,
@@ -2878,6 +2882,14 @@ pub struct SyncConflict {
     pub theirs: SyncSide,
     /// \[experimental\] Whether [`SyncKeep::Both`] is offered: a decided fact with an id.
     pub can_keep_both: bool,
+    /// \[experimental\] Whether [`SyncKeep::Ours`] is offered: not for a change that can't be made again.
+    pub can_keep_ours: bool,
+    /// \[experimental\] What else an answer does, in words, to show beside it: keeping the other copy's
+    /// side of a change with no steps to replay leaves all of it out. Empty when there is nothing to add.
+    pub note: String,
+    /// What it was read from, for [`SyncOptions::keep`].
+    #[serde(skip)]
+    seen: String,
 }
 
 /// \[experimental\] What [`Space::sync`] did, or with [`SyncOptions::status`], would do.
@@ -2917,6 +2929,7 @@ pub struct Synced {
 /// What the sync answered, as the library says it.
 #[cfg(feature = "git-builtin")]
 fn synced(d: crate::sync::Done) -> Synced {
+    let seen = d.seen.unwrap_or_default();
     let side = |s: crate::sync::Side| SyncSide { change: s.change, by: s.by, at: s.at, says: s.says };
     Synced {
         summary: d.said,
@@ -2928,7 +2941,7 @@ fn synced(d: crate::sync::Done) -> Synced {
         already_there: d.already_there,
         left_out: d.left_out,
         drafts: d.drafts,
-        conflicts: d.conflicts.into_iter().map(|c| SyncConflict { item: c.item, ours: side(c.ours), theirs: side(c.theirs), can_keep_both: c.both }).collect(),
+        conflicts: d.conflicts.into_iter().map(|c| SyncConflict { item: c.item, ours: side(c.ours), theirs: side(c.theirs), can_keep_both: c.both, can_keep_ours: c.can_keep_ours, note: c.note, seen: seen.clone() }).collect(),
         written: d.written,
         pushed: d.pushed,
         backup: d.backup,

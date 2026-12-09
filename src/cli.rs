@@ -337,7 +337,8 @@ enum Cmd {
         #[arg(long)]
         status: bool,
         /// For an item both copies changed, keep `ours`, `theirs`, or (a decided fact) `both`:
-        /// `--keep theirs "entity Invoice"`. As often as needed, one per item the last sync named.
+        /// `--keep theirs "entity Invoice"`. As often as needed, one per item the last `lorefile sync` (or
+        /// `--status`) listed. If either copy changed since that list, nothing is written and it lists again.
         #[arg(long, num_args = 2, value_names = ["SIDE", "ITEM"], action = clap::ArgAction::Append)]
         keep: Vec<String>,
         /// Drop the old states earlier syncs kept (refs/lorefile/sync-backup/…) now, and do nothing else.
@@ -1193,7 +1194,10 @@ pub fn main() -> Result<()> {
             answers.push((item.trim().to_string(), side));
         }
         let token = if *token_stdin { Some(token_from_stdin()?) } else { None };
-        let done = crate::sync::run(&info.dir, &reg.root, &crate::sync::Ask { token: token.as_deref(), status: *status, keep: &answers, include_private: cli.include_private }).map_err(|e| anyhow::anyhow!(crate::sync::for_terminal(&e)))?;
+        // `--keep` answers what the last `lorefile sync` listed here; if a copy changed since, it lists again
+        let seen = if answers.is_empty() { None } else { crate::sync::last_shown(&info.dir, &answers) };
+        let done = crate::sync::run(&info.dir, &reg.root, &crate::sync::Ask { token: token.as_deref(), status: *status, keep: &answers, seen: seen.as_deref(), include_private: cli.include_private }).map_err(|e| anyhow::anyhow!(crate::sync::for_terminal(&e)))?;
+        crate::sync::now_shown(&info.dir, &done);
         if !done.line.is_empty() {
             // event: a sync that wrote files emits its `space_changed` below; one that only pushed changes no file
             proposals::log(&info.dir, "person via CLI", &done.line, "");

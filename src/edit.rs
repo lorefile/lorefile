@@ -116,10 +116,6 @@ pub struct Note<'a> {
     /// The commit's author as another commit recorded it (name, email, and its date as seconds and
     /// an offset in minutes) instead of `via`: what a change sync replays keeps (#66). `None`: `via`, now.
     pub author: Option<Author<'a>>,
-    /// Graded things this save raises no grade on, though it changes them: what sync replays an
-    /// Accept over when the other copy changed them too (#66). The person who accepted never saw that
-    /// change, so the grade stays as `trust.yaml` has it and reads "changed since".
-    pub unseen: &'a [(trust::Kind, String)],
 }
 
 /// A commit's author as another commit recorded it: name, email, and its date as seconds and an
@@ -1390,6 +1386,29 @@ impl SpaceLock {
     }
 }
 
+/// How often a lock held through a long step says it is still held: well within the 30 seconds after
+/// which one counts as left behind.
+const FRESH_EVERY: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
+
+/// Says these locks are still held until it is dropped, so a step that takes longer than 30 seconds (a
+/// sync's network calls, a large space) isn't taken for one that died.
+pub(crate) struct Fresh(#[allow(dead_code)] std::sync::mpsc::Sender<()>); // dropped: the thread ends
+
+impl Fresh {
+    pub(crate) fn keep(locks: &[SpaceLock]) -> Fresh {
+        let paths: Vec<PathBuf> = locks.iter().map(|l| l.0.clone()).collect();
+        let (held, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while ended.recv_timeout(FRESH_EVERY) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                for p in &paths {
+                    let _ = std::fs::File::options().write(true).open(p).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                }
+            }
+        });
+        Fresh(held)
+    }
+}
+
 impl Drop for SpaceLock {
     fn drop(&mut self) {
         if !self.0.as_os_str().is_empty() {
@@ -1463,7 +1482,6 @@ fn stamp_over(root: &Path, note: &Note, after: &Ontology, trust_text: impl FnOnc
     };
     let (who, by) = note.grader();
     let mut entries = if note.rename { trust::restamp_keep(before, after) } else { trust::restamp(before, after, who, by) };
-    entries.retain(|e| !matches!(e, trust::Entry::Set(k, n, _) if note.unseen.iter().any(|(uk, un)| uk == k && un == n)));
     // every approver's name, beside the person whose Accept wrote it (0.4.4 review, S5)
     if let Some(w) = note.approved {
         for e in entries.iter_mut() {
@@ -4149,6 +4167,29 @@ mod tests {
         compile_save(&dir, &draft, &mut files).unwrap();
         assert_eq!(files[0].1.as_deref(), Some(lf.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lock held through a long step never looks left behind; one nobody keeps fresh does.
+    #[test]
+    fn a_lock_held_for_long_is_not_taken_for_one_left_behind() {
+        let d = scratch("fresh");
+        std::fs::create_dir_all(&d).unwrap();
+        let lock = [SpaceLock::take(&d, "long.lock").unwrap()];
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40);
+        let age = || std::time::SystemTime::now().duration_since(std::fs::metadata(&lock[0].0).unwrap().modified().unwrap()).unwrap_or_default().as_secs();
+        let set_old = || std::fs::File::options().write(true).open(&lock[0].0).unwrap().set_modified(old).unwrap();
+        {
+            let _fresh = Fresh::keep(&lock);
+            set_old();
+            std::thread::sleep(FRESH_EVERY * 6);
+            assert!(age() < 5, "{}", age());
+        }
+        std::thread::sleep(FRESH_EVERY * 4);
+        set_old();
+        std::thread::sleep(FRESH_EVERY * 4);
+        assert!(age() >= 40, "kept fresh only while it is held");
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A file replaced by way of a temporary one: what is at a name already, a link included, is

@@ -84,6 +84,9 @@ pub struct Ask<'a> {
     pub status: bool,
     /// The person's answers: an item, as a conflict names it, and the side kept.
     pub keep: &'a [(String, Keep)],
+    /// What the person was shown when they answered (`Done::seen`). An answer counts only for that: when
+    /// either copy changed since, none does, and the items are asked again as they are now.
+    pub seen: Option<&'a str>,
     /// Show private definitions' names and words in the answer (the page's person; `--include-private`).
     pub include_private: bool,
 }
@@ -91,7 +94,7 @@ pub struct Ask<'a> {
 /// It never prints the token.
 impl std::fmt::Debug for Ask<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Ask").field("token", &self.token.map(|_| "(given)")).field("status", &self.status).field("keep", &self.keep).field("include_private", &self.include_private).finish()
+        f.debug_struct("Ask").field("token", &self.token.map(|_| "(given)")).field("status", &self.status).field("keep", &self.keep).field("seen", &self.seen).field("include_private", &self.include_private).finish()
     }
 }
 
@@ -113,6 +116,11 @@ pub struct Conflict {
     pub theirs: Side,
     /// Keep both is offered: a decided fact with an id.
     pub both: bool,
+    /// Keep ours is offered: not for a change (`change 9d49c6a370`) that can't be made again at all.
+    pub can_keep_ours: bool,
+    /// What else an answer does, in words: a change with no steps to replay is left out whole. Empty
+    /// when it decides this item alone.
+    pub note: String,
 }
 
 /// What a sync did, or with `status`, would do.
@@ -140,6 +148,9 @@ pub struct Done {
     pub drafts: Vec<String>,
     /// Items both changed, waiting for a person: nothing was written.
     pub conflicts: Vec<Conflict>,
+    /// With `conflicts`: what they were read from, the two copies' commits. An answer gives it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
     /// The folder's files changed.
     pub written: bool,
     pub pushed: bool,
@@ -220,6 +231,8 @@ struct Fact {
 struct Items {
     says: BTreeMap<String, String>,
     facts: BTreeMap<String, Fact>,
+    /// The definition after the change, whole; none for one taken away.
+    whole: BTreeMap<String, Json>,
 }
 
 impl Items {
@@ -406,6 +419,7 @@ fn items(before: &Ontology, after: &Ontology) -> Items {
     for k in was_facts.keys().filter(|k| !now_facts.contains_key(*k)) {
         out.add(k.clone(), "removed".into());
     }
+    out.whole = now.into_iter().chain(now_facts.into_iter().map(|(k, f)| (k, f.whole))).filter(|(k, _)| out.says.contains_key(k)).collect();
     out
 }
 
@@ -441,6 +455,7 @@ fn range_items(repo: &Path, spaces: &[PathBuf], head: &str, from: &str, to: &str
                 for (k, v) in its.says {
                     out.add(named(repo, spaces, i, &k), v);
                 }
+                out.whole.extend(its.whole.into_iter().map(|(k, v)| (named(repo, spaces, i, &k), v)));
                 for (k, f) in its.facts {
                     out.facts.insert(named(repo, spaces, i, &k), Fact { on: named(repo, spaces, i, &f.on), ..f });
                 }
@@ -520,20 +535,8 @@ struct Diverged {
     /// What the other copy changed since they parted, by item, with the newest commit that did it.
     their_items: Items,
     their_by: BTreeMap<String, Side>,
-    /// The graded things the other copy changed since they parted, by space: an Accept made again here
-    /// raises no grade on them, as the person who accepted never saw that change.
-    unseen: Vec<Vec<(crate::trust::Kind, String)>>,
-}
-
-/// The graded things (an entity with its fields, a metric, a rule) `theirs` has otherwise than `base`
-/// did; all of them when the space doesn't load at `base`.
-fn graded_since(base: Option<&Ontology>, theirs: &Ontology) -> Vec<(crate::trust::Kind, String)> {
-    let mut out = Vec::new();
-    for k in crate::trust::Kind::ALL {
-        let was = base.map(|b| crate::trust::things(b, k)).unwrap_or_default();
-        out.extend(crate::trust::things(theirs, k).into_iter().filter(|(n, v)| was.get(n).map(crate::trust::fingerprint) != Some(crate::trust::fingerprint(v))).map(|(n, _)| (k, n)));
-    }
-    out
+    /// Items both copies now have the very same way: nothing to ask, and nothing to add twice.
+    same: BTreeSet<String>,
 }
 
 fn classify(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result<Diverged, String> {
@@ -574,8 +577,9 @@ fn classify(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result
             their_by.entry(k).or_insert_with(|| Side { change: e.subject.clone(), by: commit_by(e), at: short_at(&e.at), says: String::new() });
         }
     }
-    let unseen = spaces.iter().map(|s| space_at(repo, s, head, theirs).map(|t| graded_since(space_at(repo, s, head, &base).as_ref(), &t)).unwrap_or_default()).collect();
-    Ok(Diverged { head: head.to_string(), theirs: theirs.to_string(), ours, their_commits, their_items, their_by, unseen })
+    let our_net = range_items(repo, spaces, head, &base, head, &h.changed(repo, &base, head, ".", false, How::Plumb)?);
+    let same = our_net.says.iter().filter(|(k, says)| their_items.says.get(*k) == Some(says) && their_items.whole.get(*k) == our_net.whole.get(*k)).map(|(k, _)| k.clone()).collect();
+    Ok(Diverged { head: head.to_string(), theirs: theirs.to_string(), ours, their_commits, their_items, their_by, same })
 }
 
 /// Who a person reads as having made a commit: for an agent's change, the person who committed it
@@ -597,12 +601,37 @@ fn our_by(o: &Ours) -> String {
     }
 }
 
+/// The name a change that can't be made again at all is asked under.
+fn change_item(o: &Ours) -> String {
+    format!("change {}", &o.entry.id[..o.entry.id.len().min(10)])
+}
+
+/// The name a clash in a file is asked under.
+fn file_item(repo: &Path, spaces: &[PathBuf], path: &str) -> String {
+    match space_of(repo, spaces, path) {
+        Some((i, rel)) => named(repo, spaces, i, &format!("file {}", rel)),
+        None => format!("file {}", path),
+    }
+}
+
+/// Answers of two kinds for one change that has no steps to replay: it is kept or left out whole, so
+/// one of them would not be honoured. Said before anything is written.
+fn mixed(d: &Diverged, all: &[Conflict], keep: &[(String, Keep)]) -> Result<(), String> {
+    for o in d.ours.iter().filter(|o| o.replay.is_none()) {
+        let given: Vec<(&str, Keep)> = all.iter().filter(|c| o.items.says.contains_key(&c.item)).filter_map(|c| answer(keep, &c.item).map(|a| (c.item.as_str(), a))).collect();
+        if given.iter().any(|(_, a)| *a == Keep::Ours) && given.iter().any(|(_, a)| *a != Keep::Ours) {
+            return Err(format!("\"{}\" has no steps to replay, so it is kept or left out whole, and you kept this copy's side of some of it and not of the rest ({}). Give them the same side. Nothing was written.", o.entry.subject, given.iter().map(|(i, _)| *i).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    Ok(())
+}
+
 /// The items both copies changed, one conflict per item (this copy's newest change to it).
 fn conflicts(d: &Diverged) -> Vec<Conflict> {
     let mut out: BTreeMap<String, Conflict> = BTreeMap::new();
     for o in &d.ours {
         for (k, says) in &o.items.says {
-            let Some(theirs_says) = d.their_items.says.get(k) else { continue };
+            let Some(theirs_says) = d.their_items.says.get(k).filter(|_| !d.same.contains(k)) else { continue };
             // the same words decided on the same thing on both copies: nothing to ask (the replay
             // leaves this copy's out, as Accept leaves out a claim the space already has)
             if o.replay.is_some() && o.items.facts.get(k).zip(d.their_items.facts.get(k)).is_some_and(|(a, b)| a.statement == b.statement) {
@@ -612,7 +641,13 @@ fn conflicts(d: &Diverged) -> Vec<Conflict> {
             let mut theirs = d.their_by.get(k).cloned().unwrap_or(fallback);
             theirs.says = theirs_says.clone();
             let both = o.items.facts.get(k).is_some_and(|f| f.id.is_some()) && d.their_items.facts.contains_key(k);
-            out.insert(k.clone(), Conflict { item: k.clone(), ours: Side { change: o.entry.subject.clone(), by: our_by(o), at: short_at(&o.entry.at), says: says.clone() }, theirs, both });
+            out.insert(k.clone(), Conflict { item: k.clone(), ours: Side { change: o.entry.subject.clone(), by: our_by(o), at: short_at(&o.entry.at), says: says.clone() }, theirs, both, can_keep_ours: true, note: String::new() });
+        }
+    }
+    for c in out.values_mut() {
+        let whole: Vec<String> = d.ours.iter().filter(|o| o.replay.is_none() && o.items.says.contains_key(&c.item)).map(|o| format!("\"{}\"", o.entry.subject)).collect();
+        if !whole.is_empty() {
+            c.note = format!("{} {} no steps to replay, so keeping the shared copy's side leaves all of {} out.", whole.join(" and "), if whole.len() == 1 { "has" } else { "have" }, if whole.len() == 1 { "it" } else { "them" });
         }
     }
     out.into_values().collect()
@@ -718,6 +753,9 @@ fn lay(repo: &Path, spaces: &[PathBuf], from: &str, to: &str, lay: Lay, own: &BT
     // another reader of a space waits until every file is written (`edit::being_written`)
     let _writing: Vec<edit::Writing> = spaces.iter().map(|s| edit::Writing::start(s)).collect();
     for (i, path) in paths.iter().enumerate() {
+        if i == 1 {
+            moment(if lay == Lay::Bring { "a file laid" } else { "a file put back" })?;
+        }
         if let Err(e) = set_file(&repo.join(path), new[i].as_deref()) {
             for (p, was) in paths.iter().zip(&old).take(i) {
                 let _ = set_file(&repo.join(p), was.as_deref());
@@ -753,6 +791,7 @@ fn restore(repo: &Path, spaces: &[PathBuf], head: &str, tip: &str, touched: &BTr
             let _ = lay(repo, spaces, head, &cur, Lay::Back, &laid.into_iter().collect());
             return Err(e);
         }
+        moment("the branch put back")?;
         h.reset_paths(repo, &laid);
     }
     for (refname, was, now) in drafts {
@@ -788,6 +827,7 @@ fn drafts_back(repo: &Path) -> Result<Vec<(String, String, String)>, String> {
 /// The sync is over: nothing for the next one to put back.
 fn stop_working(repo: &Path) {
     let h = history::current();
+    let _ = std::fs::remove_file(saving_file(repo));
     for r in h.refs(repo, &[WORKING_REFS.to_string()]).unwrap_or_default() {
         let _ = h.delete_ref(repo, &r.name, &r.id);
     }
@@ -803,15 +843,44 @@ fn put_back_stopped(repo: &Path, spaces: &[PathBuf]) -> Result<(), String> {
         stop_working(repo);
         return Ok(());
     };
-    let tip = h.resolve(repo, "HEAD", How::Plumb)?;
-    let own = match at("onto")? {
-        Some(onto) if tip != from => h.is_ancestor(repo, &onto, &tip)? && h.log(repo, &LogAsk { rev: &format!("{}..{}", onto, tip), ..Default::default() }, How::Plumb)?.iter().all(|e| e.body.contains(&format!("{}: ", TRAILER))),
+    let (tip, onto) = (h.resolve(repo, "HEAD", How::Plumb)?, at("onto")?);
+    let own = match &onto {
+        Some(onto) if tip != from => h.is_ancestor(repo, onto, &tip)? && h.log(repo, &LogAsk { rev: &format!("{}..{}", onto, tip), ..Default::default() }, How::Plumb)?.iter().all(|e| e.body.contains(&format!("{}: ", TRAILER))),
         _ => tip == from,
     };
-    if own && changed_here(repo)?.is_empty() && drafts_back(repo).is_ok() {
-        return restore(repo, spaces, &from, &tip, &BTreeSet::new());
+    let revs: Vec<&str> = [Some(&from), onto.as_ref(), Some(&tip)].into_iter().flatten().map(String::as_str).collect();
+    if let (true, Some(left), true) = (own, left_by_sync(repo, &revs)?, drafts_back(repo).is_ok()) {
+        return restore(repo, spaces, &from, &tip, &left);
     }
     Err(format!("An earlier sync was stopped part way, and something here was saved since, so sync changes nothing. The space as it was before that sync is the commit {} (kept under {}, with each draft it moved). To go back to it, in this folder, in a terminal: git reset --hard {} (it drops what is here now), then git update-ref -d {}/from.", &from[..from.len().min(12)], BACKUP_REFS, &from[..from.len().min(12)], WORKING_REFS))
+}
+
+/// The files here that history doesn't have as they are, when each is one the stopped sync left: just as
+/// one of `revs` holds it (laid, or on its way back), as the save it was about to commit wrote it
+/// (`about_to_save`), or a temporary file of Lorefile's own. `None` when any is somebody's edit.
+fn left_by_sync(repo: &Path, revs: &[&str]) -> Result<Option<BTreeSet<String>>, String> {
+    let dirty = changed_here(repo)?;
+    if dirty.is_empty() {
+        return Ok(Some(BTreeSet::new()));
+    }
+    let held: Vec<Vec<Option<Vec<u8>>>> = revs.iter().map(|r| history::current().blobs(repo, r, &dirty)).collect::<Result<_, _>>()?;
+    let saving: BTreeMap<String, String> = std::fs::read_to_string(saving_file(repo)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let ours = |(i, p): (usize, &String)| {
+        let here = std::fs::read(repo.join(p)).ok();
+        let name = p.rsplit('/').next().unwrap_or("");
+        held.iter().any(|h| h[i] == here) || saving.get(p).is_some_and(|s| *s == mark(here.as_deref())) || (name.starts_with(".lorefile-") && name.ends_with(".tmp"))
+    };
+    Ok(dirty.iter().enumerate().all(ours).then(|| dirty.iter().cloned().collect()))
+}
+
+/// Where a sync says what its next save writes, until it is over.
+fn saving_file(repo: &Path) -> PathBuf {
+    crate::spaces::lorefile_dir(repo).join("sync-saving.json")
+}
+
+/// A file's bytes, told from any others.
+fn mark(bytes: Option<&[u8]>) -> String {
+    bytes.map(|b| format!("{} {}", b.len(), crate::trust::fingerprint(&json!(String::from_utf8_lossy(b))))).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -832,23 +901,28 @@ enum Step {
 enum Stop {
     Refused(String),
     Clash(Box<Conflict>),
-    /// A test switched the computer off here: nothing more runs, nothing is put back.
-    #[cfg(test)]
-    Off,
 }
 
 #[cfg(test)]
+type Moment = (&'static str, Box<dyn FnOnce() -> bool>);
+
+#[cfg(test)]
 thread_local! {
-    /// Where the next sync on this thread stops dead (`off_at`).
-    static OFF_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// What a test does when a sync on this thread reaches a moment; `true`: the computer goes off there.
+    static AT: std::cell::RefCell<Option<Moment>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Tests only: the computer goes off here, if this is the moment the test chose.
-fn off_at(_moment: &'static str) -> Result<(), Stop> {
+/// What a step says when a test switched the computer off in it: nothing more runs, nothing is put back.
+const OFF: &str = "(off)";
+
+/// Tests only: a sync reached this moment. An error when the computer goes off here.
+fn moment(_name: &'static str) -> Result<(), String> {
     #[cfg(test)]
-    if OFF_AT.with(|o| o.get()) == Some(_moment) {
-        OFF_AT.with(|o| o.set(None));
-        return Err(Stop::Off);
+    {
+        let act = AT.with(|a| if a.borrow().as_ref().is_some_and(|(n, _)| *n == _name) { a.borrow_mut().take() } else { None });
+        if act.is_some_and(|(_, act)| act()) {
+            return Err(OFF.into());
+        }
     }
     Ok(())
 }
@@ -871,6 +945,32 @@ fn replay_ops(ont: &Ontology, r: &Replay) -> Result<Vec<Json>, String> {
                 crate::learn::Plan::Nothing(why) => Err(format!("nothing is left to save: {}", why)),
             }
         }
+    }
+}
+
+/// The item an op is on, named as `items` names it (`to` adds the space): `word retainer` for an
+/// `add_term`. A guardrail with no id of its own is the one the change made of that rule (`whole`). `None`
+/// for an op on no one thing.
+fn op_item(op: &Json, whole: &BTreeMap<String, Json>, to: impl Fn(&str) -> String) -> Option<String> {
+    let f = |k: &str| op[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    let on = |kind: &str, name: Option<&str>| name.map(|n| to(&format!("{} {}", kind, n)));
+    let of = |kind: &str, part: &str| f("type").zip(f(part)).map(|(t, p)| to(&format!("{} {}.{}", kind, t, p)));
+    match op["op"].as_str()? {
+        "add_type" => on("entity", f("name")),
+        "set_type_description" | "set_kind_of" | "set_source" | "move_to_area" | "set_row" => on("entity", f("type")),
+        "add_property" | "set_property_description" => of("field", "property"),
+        "add_relationship" => of("link", "name"),
+        "set_relationship_description" => of("link", "relationship"),
+        "add_term" => on("word", f("term")),
+        "add_metric" | "set_metric" | "add_variant" | "set_filter" => on("metric", f("metric")),
+        "add_source" | "set_source_info" | "add_site_page" | "add_site_note" => on("source", f("connection")),
+        "add_action" | "set_does" | "add_skip" | "remove_skip" | "set_approval" | "set_approvals" => on("action", f("action")),
+        "add_function" => on("function", f("function")),
+        "add_field_set" => on("field set", f("name")),
+        "add_area" => on("area", f("name")),
+        "describe_area" | "set_area_steward" | "delete_area" | "rename_area" => on("area", f("area")),
+        "add_constraint" => on("rule", f("id")).or_else(|| whole.iter().find(|(k, v)| k.contains("rule ") && v["rule"].as_str().map(str::trim) == f("rule") && v["applies_to"].as_str() == f("applies_to")).map(|(k, _)| k.clone())),
+        _ => None,
     }
 }
 
@@ -1087,8 +1187,10 @@ struct Again<'a> {
     spaces: &'a [PathBuf],
     o: &'a Ours,
     keep: &'a [(String, Keep)],
-    /// What the other copy changed, by space (`Diverged::unseen`).
-    unseen: &'a [Vec<(crate::trust::Kind, String)>],
+    /// What both copies have the same way already (`Diverged::same`).
+    same: &'a BTreeSet<String>,
+    /// Where both copies graded a thing and the shared copy's grade stayed, in words.
+    grades: &'a mut Vec<String>,
     /// The commit's body and the trailer naming the commit it was made from.
     reason: String,
     touched: &'a mut BTreeSet<String>,
@@ -1096,10 +1198,14 @@ struct Again<'a> {
 
 /// Make one of this copy's changes again on the folder as it is now (the other copy's files, and
 /// what came before it), through the save gate.
-fn make_again(repo: &Path, spaces: &[PathBuf], o: &Ours, unseen: &[Vec<(crate::trust::Kind, String)>], keep: &[(String, Keep)], touched: &mut BTreeSet<String>) -> Result<Step, Stop> {
+fn make_again(repo: &Path, spaces: &[PathBuf], o: &Ours, same: &BTreeSet<String>, keep: &[(String, Keep)], touched: &mut BTreeSet<String>, grades: &mut Vec<String>) -> Result<Step, Stop> {
+    // one that could not be made again, which a person then left out
+    if answer(keep, &change_item(o)).is_some_and(|a| a != Keep::Ours) {
+        return Ok(Step::Left { id: o.replay.as_ref().map(|(i, p, _)| (*i, p.id.clone())) });
+    }
     let body = body_of(&o.entry);
     let reason = format!("{}{}{}: {}", body, if body.is_empty() { "" } else { "\n\n" }, TRAILER, o.entry.id);
-    let mut a = Again { repo, spaces, o, keep, unseen, reason, touched };
+    let mut a = Again { repo, spaces, o, keep, same, grades, reason, touched };
     match &o.replay {
         Some((i, p, r)) => a.replay(*i, p, r),
         None => a.carry_or_leave(),
@@ -1116,18 +1222,93 @@ impl Again<'_> {
         self.o.items.says.keys().filter_map(|k| answer(self.keep, k).map(|a| (k, a))).collect()
     }
 
-    /// A save of `rels` is about to run in a space: those files, and the ones the gate may add.
-    fn touch<'r>(&mut self, space: usize, rels: impl Iterator<Item = &'r str>) {
-        let dir = &self.spaces[space];
-        for rel in rels.chain([crate::trust::FILE, "ontology.yaml", "ontology.yml"]) {
-            if let Ok(p) = dir.join(rel).strip_prefix(self.repo) {
-                self.touched.insert(p.to_string_lossy().replace('\\', "/"));
+    /// A save of these files (from the top, with what it writes) is about to run: they are put back if it
+    /// is refused, and told for sync's own if the computer stops before it is committed. With the files
+    /// the gate may add to it.
+    fn about_to_save(&mut self, files: &[(String, Option<Vec<u8>>)]) {
+        for (path, _) in files {
+            self.touched.insert(path.clone());
+            if let Some((i, _)) = space_of(self.repo, self.spaces, path) {
+                for rel in [crate::trust::FILE, "ontology.yaml", "ontology.yml"] {
+                    self.touched.insert(self.top_path(i, rel));
+                }
             }
         }
+        let marks: BTreeMap<&String, String> = files
+            .iter()
+            .map(|(p, b)| {
+                // a save keeps the line ends of the file it replaces
+                let text = b.as_ref().map(|b| match (std::str::from_utf8(b), std::fs::read_to_string(self.repo.join(p))) {
+                    (Ok(t), Ok(was)) if is_yaml(p) => edit::keep_line_ends(Some(&was), t).into_bytes(),
+                    _ => b.clone(),
+                });
+                (p, mark(text.as_deref()))
+            })
+            .collect();
+        let _ = edit::write_beside(&saving_file(self.repo), json!(marks).to_string().as_bytes(), edit::Perms::New);
     }
 
+    /// A space's file, from the top of the repository.
+    fn top_path(&self, space: usize, rel: &str) -> String {
+        self.spaces[space].join(rel).strip_prefix(self.repo).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default()
+    }
+
+    /// A save of a space's files through the gate, as this change's own commit.
+    fn save(&mut self, space: usize, files: &[(String, Option<String>)], commit: bool, accepted_by: Option<&str>) -> Result<edit::Outcome, Stop> {
+        let dir = self.spaces[space].clone();
+        let (_, report) = edit::check_many(&dir, &Overrides::new()).map_err(|e| self.failed(&format!("{:#}", e)))?;
+        self.about_to_save(&files.iter().map(|(f, t)| (self.top_path(space, f), t.clone().map(String::into_bytes))).collect::<Vec<_>>());
+        // the grades are the change's own, among `files`: none is given anew
+        let out = edit::apply_files(&dir, EditConfig { commit, ..gate() }, &report, files, &Note { accepted_by, keep_grades: true, people: true, ..self.note() }, None);
+        if out.written && out.git_error.is_none() {
+            return Ok(out);
+        }
+        let why = refusal(&out);
+        Err(if out.written || edit::is_silent(&why) || why == edit::git_silent_save() { self.failed(&why) } else { self.refused(&why) })
+    }
+
+    /// `trust.yaml` with the grades this change wrote, for the space with `files` laid over it; nothing
+    /// when it wrote none, or the space has them all. `part`: only of what the change still changes.
+    fn grades_with(&mut self, space: usize, files: &[(String, Option<String>)], part: bool) -> Result<Option<String>, Stop> {
+        use crate::trust::{fingerprint, things, Kind};
+        let path = self.top_path(space, crate::trust::FILE);
+        if !self.o.files.iter().any(|(_, p)| *p == path) {
+            return Ok(None);
+        }
+        let h = history::current();
+        let at = |rev: &str| h.blob(self.repo, rev, &path, How::Plumb).map(|b| b.map(|b| String::from_utf8_lossy(&b).into_owned()));
+        let (base, mine) = (at(&self.o.parent)?, at(&self.o.entry.id)?);
+        let dir = &self.spaces[space];
+        let load = |ov: Overrides| edit::compile_many(dir, &ov).map_err(|e| self.failed(&format!("{:#}", e)));
+        let (before, after) = (load(Overrides::new())?, load(files.iter().cloned().collect())?);
+        let prints = |o: &Ontology| -> BTreeMap<(usize, String), String> { Kind::ALL.iter().enumerate().flat_map(|(i, k)| things(o, *k).into_iter().map(move |(n, v)| ((i, n), fingerprint(&v)))).collect() };
+        let (was, is) = (prints(&before), prints(&after));
+        let key = |k: Kind, n: &str| (Kind::ALL.iter().position(|x| *x == k).unwrap_or(0), n.to_string());
+        let fits = |k: Kind, n: &str, r: &crate::schema::TrustRecord| is.get(&key(k, n)) == Some(&r.of);
+        let brings = |k: Kind, n: &str, r: Option<&crate::schema::TrustRecord>| !part || was.get(&key(k, n)) != is.get(&key(k, n)) || r.is_some_and(|r| fits(k, n, r));
+        let now = std::fs::read_to_string(dir.join(crate::trust::FILE)).ok();
+        let (text, kept) = crate::trust::bring_grades(now.as_deref(), base.as_deref(), mine.as_deref(), &fits, &brings)?;
+        for (k, n) in kept {
+            let words = named(self.repo, self.spaces, space, &k.name_words(&n));
+            if !self.grades.contains(&words) {
+                self.grades.push(words);
+            }
+        }
+        Ok(text.filter(|t| now.as_deref() != Some(t.as_str())))
+    }
+
+    /// This change can't be made again on what the shared copy has (it adds to something renamed or
+    /// removed there): asked about as a whole, so a person can leave it out.
     fn refused(&self, why: &str) -> Stop {
-        Stop::Refused(format!("\"{}\" could not be made again on the shared copy's files: {}", self.o.entry.subject, why))
+        let o = self.o;
+        let ours = Side { change: o.entry.subject.clone(), by: our_by(o), at: short_at(&o.entry.at), says: format!("could not be made again on the shared copy's files: {}", why) };
+        let theirs = Side { change: "the shared copy as it is now".into(), says: "stays as it is".into(), ..Default::default() };
+        Stop::Clash(Box::new(Conflict { item: change_item(o), ours, theirs, both: false, can_keep_ours: false, note: "Keeping the shared copy's side leaves this change out. To keep it, change what it needs here or there, then sync again.".into() }))
+    }
+
+    /// The sync itself failed at this change (git, the disk): no answer of a person's helps.
+    fn failed(&self, why: &str) -> Stop {
+        Stop::Refused(format!("sync stopped at \"{}\": {}", self.o.entry.subject, why))
     }
 
     /// Keep both: the two decisions, for each fact a person said so of, laid on `files`.
@@ -1138,8 +1319,7 @@ impl Again<'_> {
             // the other copy's decision of that name, as the folder has it now
             let now = edit::compile_many(dir, &files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect()).map_err(|e| format!("{:#}", e))?;
             let theirs = definitions(&now).1.into_iter().find(|(n, _)| named(self.repo, self.spaces, space, n) == *k).map(|(_, f)| f).ok_or_else(|| format!("the other copy's decision for {} is gone", k))?;
-            let from_top = dir.join(&mine.file).strip_prefix(self.repo).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-            let text = history::current().blob(self.repo, &self.o.entry.id, &from_top, How::Plumb)?.map(|b| String::from_utf8_lossy(&b).into_owned()).ok_or_else(|| format!("{} is not in this copy's change", mine.file))?;
+            let text = history::current().blob(self.repo, &self.o.entry.id, &self.top_path(space, &mine.file), How::Plumb)?.map(|b| String::from_utf8_lossy(&b).into_owned()).ok_or_else(|| format!("{} is not in this copy's change", mine.file))?;
             keep_both(dir, files, &theirs, &text, mine).map_err(|e| format!("Keep both could not be written for {}: {}", k, e))?;
         }
         Ok(())
@@ -1148,21 +1328,20 @@ impl Again<'_> {
     /// An accepted proposal: its ops, planned on today's files, less those that touch an item a person
     /// kept the other side of, and those the other copy already has.
     fn replay(&mut self, i: usize, p: &Proposal, r: &Replay) -> Result<Step, Stop> {
-        let space = self.spaces[i].clone();
-        let (ont, report) = edit::check_many(&space, &Overrides::new()).map_err(|e| self.refused(&format!("{:#}", e)))?;
+        let ont = edit::compile_many(&self.spaces[i], &Overrides::new()).map_err(|e| self.failed(&format!("{:#}", e)))?;
         let left: BTreeSet<String> = self.answers().into_iter().filter(|(_, a)| *a != Keep::Ours).map(|(k, _)| k.clone()).collect();
         let ours_kept = self.answers().iter().any(|(_, a)| *a == Keep::Ours);
         let here: Vec<(String, String)> = definitions(&ont).1.into_values().map(|f| (named(self.repo, self.spaces, i, &f.on), f.statement)).collect();
         let has = |f: &Fact| here.iter().any(|(on, st)| *on == f.on && *st == f.statement);
-        let known = self.o.items.facts.values().any(has);
-        let planned: Result<Vec<(String, String)>, String> = if left.is_empty() && !known { crate::review::replay(&ont, r).map(|plan| plan.files) } else { self.ops_left(i, &ont, r, &left, &has) };
+        let there = self.o.items.facts.values().any(has) || self.o.items.says.keys().any(|k| self.same.contains(k));
+        let planned: Result<Vec<(String, String)>, String> = if left.is_empty() && !there { crate::review::replay(&ont, r).map(|plan| plan.files) } else { self.ops_left(i, &ont, r, &left, &has) };
         let mut files = match planned {
             Ok(f) => f,
-            // both copies added the same thing and a person kept this copy's: the op can't add it twice,
-            // so this copy's text of it is laid on instead
-            Err(_) if ours_kept && left.is_empty() => {
-                let commit = self.carry(true)?;
-                return Ok(Step::Replayed { space: i, id: p.id.clone(), commit, dropped: false });
+            // both copies added the same thing, and it is the same or a person kept this copy's: the op
+            // can't add it twice, so this copy's text of it is laid on instead
+            Err(_) if left.is_empty() && (ours_kept || there) => {
+                let commit = self.carry(ours_kept)?;
+                return Ok(if commit.is_none() { Step::There { space: i, id: p.id.clone() } } else { Step::Replayed { space: i, id: p.id.clone(), commit, dropped: false } });
             }
             Err(e) => return Err(self.refused(&e)),
         };
@@ -1170,17 +1349,16 @@ impl Again<'_> {
         if files.is_empty() {
             return Ok(if left.is_empty() { Step::There { space: i, id: p.id.clone() } } else { Step::Left { id: Some((i, p.id.clone())) } });
         }
-        self.touch(i, files.iter().map(|(f, _)| f.as_str()));
-        let note = Note { accepted_by: p.accepted_by.as_deref(), unseen: self.unseen.get(i).map(Vec::as_slice).unwrap_or_default(), ..self.note() };
-        let out = edit::apply_many(&space, gate(), &report, &files, &note, None);
-        if !out.written || out.git_error.is_some() {
-            return Err(self.refused(&refusal(&out)));
-        }
+        let mut files: Vec<(String, Option<String>)> = files.into_iter().map(|(f, t)| (f, Some(t))).collect();
+        files.extend(self.grades_with(i, &files.clone(), !left.is_empty() || there)?.map(|t| (crate::trust::FILE.to_string(), Some(t))));
+        let out = self.save(i, &files, true, p.accepted_by.as_deref())?;
         Ok(Step::Replayed { space: i, id: p.id.clone(), commit: out.commit, dropped: !left.is_empty() })
     }
 
-    /// The ops one at a time, each on what the ones before it left: one that touches an item in `left`
-    /// is left out, and so is one that only decides what is decided there already (`has`).
+    /// The ops one at a time, each on what the ones before it left: one on an item in `left`, or that
+    /// touches one, is left out, and so is one for what both copies have the same way (`same`) and one
+    /// that only decides what is decided there already (`has`). Left out before it is planned: an op that
+    /// adds a thing can't be planned where the thing is.
     fn ops_left(&self, i: usize, ont: &Ontology, r: &Replay, left: &BTreeSet<String>, has: &dyn Fn(&Fact) -> bool) -> Result<Vec<(String, String)>, String> {
         let space = &self.spaces[i];
         let mut pending: Vec<(String, String)> = Vec::new();
@@ -1191,10 +1369,13 @@ impl Again<'_> {
                 d @ Json::Object(_) => vec![d],
                 _ => vec![],
             };
-            op["op"] == "add_decision" && !ds.is_empty() && ds.iter().all(|d| self.o.items.facts.values().any(|f| f.statement == s(&d["statement"]).trim() && has(f)))
+            (!ds.is_empty(), ds.iter().all(|d| self.o.items.facts.values().any(|f| f.statement == s(&d["statement"]).trim() && has(f))))
         };
         for op in replay_ops(ont, r)? {
-            if decided_there(&op) {
+            let item = op_item(&op, &self.o.items.whole, |k| named(self.repo, self.spaces, i, k));
+            let (decides, all_there) = decided_there(&op);
+            let is_same = item.as_ref().is_some_and(|k| self.same.contains(k));
+            if item.as_ref().is_some_and(|k| left.contains(k)) || (op["op"] == "add_decision" && decides && all_there) || (is_same && all_there) {
                 continue;
             }
             let plan = crate::patch::plan_many_over(ont, &pending, std::slice::from_ref(&op))?;
@@ -1208,33 +1389,19 @@ impl Again<'_> {
         Ok(pending)
     }
 
-    /// The names a clash in one of this change's files is asked under.
-    fn file_item(&self, path: &str) -> String {
-        match space_of(self.repo, self.spaces, path) {
-            Some((i, rel)) => named(self.repo, self.spaces, i, &format!("file {}", rel)),
-            None => format!("file {}", path),
-        }
-    }
-
     /// A change with no ops (a page save, a raw file, a text editor's edit): carried, or left out whole
     /// when a person kept the other side of something in it. Keep both still writes both decisions.
     fn carry_or_leave(&mut self) -> Result<Step, Stop> {
-        let answers: Vec<Keep> = self.answers().into_iter().map(|(_, a)| a).chain(self.o.files.iter().filter_map(|(_, p)| answer(self.keep, &self.file_item(p)))).collect();
+        let answers: Vec<Keep> = self.answers().into_iter().map(|(_, a)| a).chain(self.o.files.iter().filter_map(|(_, p)| answer(self.keep, &file_item(self.repo, self.spaces, p)))).collect();
         if answers.iter().all(|a| *a == Keep::Ours) {
             self.carry(!answers.is_empty())?;
             return Ok(Step::Carried);
         }
         if answers.contains(&Keep::Both) {
             let i = self.o.files.iter().find_map(|(_, p)| space_of(self.repo, self.spaces, p).map(|(i, _)| i)).unwrap_or(0);
-            let space = self.spaces[i].clone();
             let mut files = Vec::new();
             self.both(i, &mut files)?;
-            let (_, report) = edit::check_many(&space, &Overrides::new()).map_err(|e| self.refused(&format!("{:#}", e)))?;
-            self.touch(i, files.iter().map(|(f, _)| f.as_str()));
-            let out = edit::apply_many(&space, gate(), &report, &files, &Note { keep_grades: true, ..self.note() }, None);
-            if !out.written || out.git_error.is_some() {
-                return Err(self.refused(&refusal(&out)));
-            }
+            self.save(i, &files.into_iter().map(|(f, t)| (f, Some(t))).collect::<Vec<_>>(), true, None)?;
         }
         Ok(Step::Left { id: None })
     }
@@ -1247,7 +1414,7 @@ impl Again<'_> {
         let (o, repo, spaces) = (self.o, self.repo, self.spaces);
         // a file a git filter is meant to change is said before any is read as text or written: this
         // asks all `can_commit` does, on both backends, and by this change's own attributes too
-        h.can_lay(repo, &o.entry.id, &o.files.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>()).map_err(|e| self.refused(&e))?;
+        h.can_lay(repo, &o.entry.id, &o.files.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>()).map_err(|e| self.failed(&e))?;
         let mut gated: BTreeMap<usize, Vec<(String, Option<String>)>> = BTreeMap::new();
         let mut plain: Vec<(String, Option<Vec<u8>>)> = Vec::new();
         let same = |a: &Option<Vec<u8>>, b: &Option<Vec<u8>>| match (a, b) {
@@ -1258,35 +1425,39 @@ impl Again<'_> {
             if history::is_own_path(path) || through_link(repo, &repo.join(path)) {
                 return Err(self.refused(&format!("it changed {}, which sync never writes", path)));
             }
+            // a file here that history doesn't hold (rows committed once, then taken out and kept) is the
+            // person's own: whatever this change did with it, it is neither written over nor removed
+            if std::fs::symlink_metadata(repo.join(path)).is_ok() && h.blob(repo, "HEAD", path, How::Plumb)?.is_none() {
+                continue;
+            }
+            // the grades come last, on the definitions as they are with the rest
+            if space_of(repo, spaces, path).is_some_and(|(_, rel)| rel == crate::trust::FILE) {
+                continue;
+            }
             let old = if *st == 'A' { None } else { h.blob(repo, &o.parent, path, How::Plumb)? };
             let new = if *st == 'D' { None } else { h.blob(repo, &o.entry.id, path, How::Plumb)? };
             let now = std::fs::read(repo.join(path)).ok();
             if same(&now, &new) {
                 continue;
             }
-            let item = self.file_item(path);
+            let item = file_item(repo, spaces, path);
             let target = if same(&now, &old) {
                 new
             } else {
                 let text = |b: &Option<Vec<u8>>| b.as_ref().and_then(|b| String::from_utf8(b.clone()).ok());
                 let (n, b, m) = (text(&now), text(&old), text(&new));
-                let in_space = space_of(repo, spaces, path).map(|(_, rel)| rel);
-                if in_space.as_deref().is_some_and(edit::is_trust_file) {
-                    // grades, entry by entry, as Undo and a draft line them up; one both gave stays as it is here
-                    crate::trust::merge_undo(n.as_deref(), b.as_deref(), m.as_deref()).map(String::into_bytes).or(now)
-                } else {
-                    let merged = match (&n, &m) {
-                        (Some(n), Some(m)) => merge_text(path, n, b.as_deref().unwrap_or(""), m, mine_wins),
-                        _ => None,
-                    };
-                    match merged {
-                        Some(t) => Some(t.into_bytes()),
-                        // a person said which side this very file takes
-                        None if answer(self.keep, &item) == Some(Keep::Ours) => new,
-                        None => {
-                            let side = |change: &str, by: String, at: String| Side { change: change.to_string(), by, at, says: "changed the same lines of this file".into() };
-                            return Err(Stop::Clash(Box::new(Conflict { item, ours: side(&o.entry.subject, our_by(o), short_at(&o.entry.at)), theirs: side("the shared copy's version", String::new(), String::new()), both: false })));
-                        }
+                let merged = match (&n, &m) {
+                    (Some(n), Some(m)) => merge_text(path, n, b.as_deref().unwrap_or(""), m, mine_wins),
+                    _ => None,
+                };
+                match merged {
+                    Some(t) => Some(t.into_bytes()),
+                    // a person said which side this very file takes
+                    None if answer(self.keep, &item) == Some(Keep::Ours) => new,
+                    None => {
+                        let side = |change: &str, by: String, at: String| Side { change: change.to_string(), by, at, says: "changed the same lines of this file".into() };
+                        let note = format!("Keeping the shared copy's side leaves all of \"{}\" out.", o.entry.subject);
+                        return Err(Stop::Clash(Box::new(Conflict { item, ours: side(&o.entry.subject, our_by(o), short_at(&o.entry.at)), theirs: side("the shared copy's version", String::new(), String::new()), both: false, can_keep_ours: true, note })));
                     }
                 }
             };
@@ -1298,6 +1469,12 @@ impl Again<'_> {
                 _ => plain.push((path.clone(), target)),
             }
         }
+        for i in 0..spaces.len() {
+            let files = gated.get(&i).cloned().unwrap_or_default();
+            if let Some(t) = self.grades_with(i, &files, false)? {
+                gated.entry(i).or_default().push((crate::trust::FILE.to_string(), Some(t)));
+            }
+        }
         if gated.is_empty() && plain.is_empty() {
             return Ok(None);
         }
@@ -1305,20 +1482,14 @@ impl Again<'_> {
         let alone = gated.len() == 1 && plain.is_empty();
         let mut paths: Vec<String> = Vec::new();
         for (i, files) in &gated {
-            let space = &spaces[*i];
-            let (_, report) = edit::check_many(space, &Overrides::new()).map_err(|e| self.refused(&format!("{:#}", e)))?;
-            self.touch(*i, files.iter().map(|(f, _)| f.as_str()));
-            let out = edit::apply_files(space, EditConfig { commit: alone, ..gate() }, &report, files, &Note { keep_grades: true, people: true, ..self.note() }, None);
-            if !out.written || out.git_error.is_some() {
-                return Err(self.refused(&refusal(&out)));
-            }
+            let out = self.save(*i, files, alone, None)?;
             if alone {
                 return Ok(out.commit);
             }
-            paths.extend(out.files.iter().map(|rel| space.join(rel).to_string_lossy().to_string()));
+            paths.extend(out.files.iter().map(|rel| spaces[*i].join(rel).to_string_lossy().to_string()));
         }
+        self.about_to_save(&gated.iter().flat_map(|(i, files)| files.iter().map(|(f, t)| (self.top_path(*i, f), t.clone().map(String::into_bytes)))).chain(plain.iter().cloned()).collect::<Vec<_>>());
         for (path, target) in &plain {
-            self.touched.insert(path.clone());
             let full = repo.join(path);
             set_file(&full, target.as_deref())?;
             paths.push(full.to_string_lossy().to_string());
@@ -1520,6 +1691,7 @@ pub fn run(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
     for c in &mut done.conflicts {
         let item = c.item.clone();
         hide(&mut c.item);
+        hide(&mut c.note);
         for side in [&mut c.ours, &mut c.theirs] {
             hide(&mut side.change);
             hide(&mut side.says);
@@ -1549,7 +1721,16 @@ fn sync(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
         return Err("the folder is on no branch, so there is nothing to sync".into());
     }
     let spaces = spaces_in(&repo, root);
-    if !ask.status {
+    // one sync at a time for the repository, whichever space or process asks: only then are the marks of
+    // an unfinished one a stopped one's, to put back, and not those of one that is still running
+    let _sync;
+    if ask.status {
+        if h.tip(&repo, &format!("{}/from", WORKING_REFS))?.is_some() {
+            return Err("A sync is running here, or one was stopped part way: the next sync first puts everything back as it was, then goes on.".into());
+        }
+    } else {
+        let lock = [SpaceLock::take(&repo, "sync.lock").map_err(|_| "Another sync is running here: wait for it to finish, then sync again.".to_string())?];
+        _sync = (edit::Fresh::keep(&lock), lock);
         put_back_stopped(&repo, &spaces)?;
     }
     let plan = {
@@ -1629,23 +1810,33 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
     done.to_send = d.ours.len();
     done.to_get = d.their_commits.len();
     let all = conflicts(&d);
+    // an answer counts for what the person was shown: the two copies as they were, and an item asked then
+    let seen = format!("{}..{}", d.theirs, d.head);
+    let asked: BTreeSet<String> = all.iter().map(|c| c.item.clone()).chain(d.ours.iter().flat_map(|o| o.files.iter().map(|(_, p)| file_item(repo, spaces, p)).chain([change_item(o)]))).collect();
+    let keep: Vec<(String, Keep)> = if ask.seen == Some(seen.as_str()) { ask.keep.iter().map(|(i, k)| (i.trim().to_string(), *k)).filter(|(i, _)| asked.contains(i)).collect() } else { vec![] };
+    let again = if !ask.keep.is_empty() && ask.seen != Some(seen.as_str()) { "An answer counts for what you were shown, and a copy changed since then (or nothing was shown yet), so here is how it stands now. " } else { "" };
     for c in &all {
-        if answer(ask.keep, &c.item) == Some(Keep::Both) && !c.both {
+        if answer(&keep, &c.item) == Some(Keep::Both) && !c.both {
             return Err(format!("Keep both is for a decided fact with an id; for {} keep ours or theirs", c.item));
         }
     }
-    let open: Vec<Conflict> = all.iter().filter(|c| answer(ask.keep, &c.item).is_none()).cloned().collect();
+    mixed(&d, &all, &keep)?;
+    let open: Vec<Conflict> = all.iter().filter(|c| answer(&keep, &c.item).is_none()).cloned().collect();
     if ask.status {
         done.said = format!("{} to send, {} to get, {}.", d.ours.len(), d.their_commits.len(), plural(open.len(), "conflict"));
+        done.seen = (!open.is_empty()).then_some(seen);
         done.conflicts = open;
         return Ok(done);
     }
     if !open.is_empty() {
-        return Ok(stopped(root, label, done, open));
+        let mut out = stopped(root, label, done, open, seen);
+        out.said = format!("{}{}", again, out.said);
+        return Ok(out);
     }
     // the write: no Accept meanwhile (the decision lock), no save while the files are laid (the
     // save gate's own lock, then the repository's, in the order every save takes them)
     let _decide: Vec<SpaceLock> = spaces.iter().map(|s| SpaceLock::take(s, edit::DECIDE_LOCK)).collect::<Result<_, _>>()?;
+    let _fresh = edit::Fresh::keep(&_decide);
     // the time, then the commit it keeps: two syncs in one second keep two states, or one, never clash
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     let backup = format!("{}/{}-{}", BACKUP_REFS, stamp, &d.head[..d.head.len().min(12)]);
@@ -1670,6 +1861,9 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
             }
         }
         let laid = lay(repo, spaces, &d.head, &d.theirs, Lay::Bring, &BTreeSet::new()).map_err(|e| {
+            if e == OFF {
+                return e;
+            }
             stop_working(repo);
             format!("{}. Nothing changed here.", e)
         })?;
@@ -1678,14 +1872,14 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
             stop_working(repo);
             return Err(format!("sync could not move the branch ({}){}", e, if back.is_ok() { "; nothing changed here" } else { "" }));
         }
+        moment("the branch moved")?;
         h.reset_paths(repo, &laid);
     }
     // where sync left the branch, and the files its saves may have written
-    let (mut tip, mut touched) = (d.theirs.clone(), BTreeSet::new());
-    let records = match on_top(repo, spaces, &d, ask.keep, &drafts, &mut done, &mut tip, &mut touched) {
+    let (mut tip, mut touched, mut grades) = (d.theirs.clone(), BTreeSet::new(), Vec::new());
+    let records = match on_top(repo, spaces, &d, &keep, &drafts, &mut done, &mut tip, &mut touched, &mut grades) {
         Ok(records) => records,
-        #[cfg(test)]
-        Err(Stop::Off) => return Err("off".into()),
+        Err(Stop::Refused(why)) if why == OFF => return Err(why),
         Err(why) => {
             let back = match restore(repo, spaces, &d.head, &tip, &touched) {
                 Ok(()) => "Nothing changed here: the space is as it was before the sync.".to_string(),
@@ -1695,13 +1889,15 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
             crate::events::emit(root, crate::events::saved("person via sync", &[], "Sync stopped and put this space back as it was", None, &[]));
             return match why {
                 Stop::Clash(c) => {
-                    let mut out = stopped(root, label, Done { to_send: done.to_send, to_get: done.to_get, ..Default::default() }, vec![*c]);
+                    let change = !c.can_keep_ours;
+                    let mut out = stopped(root, label, Done { to_send: done.to_send, to_get: done.to_get, ..Default::default() }, vec![*c], seen);
+                    if change {
+                        out.said = format!("\"{}\" {}. Leave it out (lorefile sync --keep theirs \"{}\", or the Share card), or change what it needs, then sync again.", out.conflicts[0].ours.change, out.conflicts[0].ours.says.trim_end_matches('.'), out.conflicts[0].item);
+                    }
                     out.said = format!("{} {}", out.said, back);
                     Ok(out)
                 }
                 Stop::Refused(why) => Err(format!("{}. {}", why.trim_end_matches('.'), back)),
-                #[cfg(test)]
-                Stop::Off => unreachable!(),
             };
         }
     };
@@ -1736,16 +1932,16 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
             counts.push(format!("{} {}", count, list.len()));
         }
     }
-    #[cfg(test)]
-    if off_at("before the push").is_err() {
-        return Err("off".into());
+    if !grades.is_empty() {
+        said.push_str(&format!(" Both copies graded {}: the shared copy's grade stays.", grades.join(", ")));
     }
+    moment("before the push")?;
     match edit::git_push_with(root, edit::NetAsk { token: ask.token, anyway: None }) {
         Ok(_) => {
             done.pushed = true;
             said.push_str(" Pushed: the history is one line again.");
         }
-        Err(e) => said.push_str(&format!(" Not pushed: {} This copy is lined up already; press Push once that is fixed.", e.words)),
+        Err(e) => said.push_str(&format!(" Not pushed: {} This copy is lined up already; sync again once that is fixed.", e.words)),
     }
     done.line = format!("Synced with {}: {}, {}", label, counts.join(", "), if done.pushed { "pushed" } else { "not pushed" });
     done.said = said;
@@ -1760,9 +1956,9 @@ type Record = (usize, String, Option<String>, bool);
 /// then each open draft. An error leaves everything where it got to, for `restore`: `tip` is where sync
 /// left the branch, `touched` the files its saves may have written.
 #[allow(clippy::too_many_arguments)] // the sync so far and what it moves; a struct would only rename them
-fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)], drafts: &[OpenDraft], done: &mut Done, tip: &mut String, touched: &mut BTreeSet<String>) -> Result<Vec<Record>, Stop> {
+fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)], drafts: &[OpenDraft], done: &mut Done, tip: &mut String, touched: &mut BTreeSet<String>, grades: &mut Vec<String>) -> Result<Vec<Record>, Stop> {
     let h = history::current();
-    off_at("the files laid")?;
+    moment("the files laid")?;
     // the folder now holds exactly what the shared copy does, or git reads a file here another way
     let laid: BTreeSet<String> = h.changed(repo, &d.head, &d.theirs, ".", false, How::Plumb)?.into_iter().map(|(_, p)| p).collect();
     let other: Vec<String> = changed_here(repo)?.into_iter().filter(|p| laid.contains(p)).collect();
@@ -1775,7 +1971,7 @@ fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)]
     let mut records: Vec<Record> = Vec::new();
     for o in &d.ours {
         let subject = o.entry.subject.clone();
-        match make_again(repo, spaces, o, &d.unseen, keep, touched)? {
+        match make_again(repo, spaces, o, &d.same, keep, touched, grades)? {
             Step::Replayed { space, id, commit, dropped } => {
                 done.replayed.push(if dropped { format!("{} (part of it)", subject) } else { subject });
                 records.push((space, id, commit, false));
@@ -1796,15 +1992,16 @@ fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)]
         if now != *tip && h.log(repo, &LogAsk { rev: &now, limit: Some(1), ..Default::default() }, How::Plumb)?.first().is_some_and(|e| e.parents.first() == Some(tip) && e.body.contains(&o.entry.id)) {
             *tip = now;
         }
+        moment("a change made again")?;
     }
     move_drafts(repo, spaces, drafts)?;
     done.drafts = drafts.iter().map(|d| d.short.clone()).collect();
-    off_at("the drafts moved")?;
+    moment("the drafts moved")?;
     Ok(records)
 }
 
 /// Conflicts wait for a person: kept in `.lorefile/sync/<time>.json`, and said.
-fn stopped(root: &Path, label: &str, mut done: Done, open: Vec<Conflict>) -> Done {
+fn stopped(root: &Path, label: &str, mut done: Done, open: Vec<Conflict>, seen: String) -> Done {
     let dir = crate::spaces::lorefile_dir(root).join("sync");
     if std::fs::create_dir_all(&dir).is_ok() {
         let at = chrono::Utc::now();
@@ -1813,7 +2010,29 @@ fn stopped(root: &Path, label: &str, mut done: Done, open: Vec<Conflict>) -> Don
     }
     done.said = format!("{} both copies changed: keep one side for each (lorefile sync --keep ours|theirs <item>, or the Share card), then sync again. Nothing was written.", if open.len() == 1 { "1 item".to_string() } else { format!("{} items", open.len()) });
     done.conflicts = open;
+    done.seen = Some(seen);
     done
+}
+
+/// Where the command line keeps what it last showed, so `--keep` answers that and nothing newer.
+fn shown_file(root: &Path) -> PathBuf {
+    crate::spaces::lorefile_dir(root).join("sync-shown.json")
+}
+
+/// The command line showed these items (or none): the next `--keep` is about them.
+pub fn now_shown(root: &Path, done: &Done) {
+    let items: Vec<&str> = done.conflicts.iter().map(|c| c.item.as_str()).collect();
+    let _ = match &done.seen {
+        Some(seen) => edit::write_beside(&shown_file(root), json!({ "seen": seen, "items": items }).to_string().as_bytes(), edit::Perms::New),
+        None => std::fs::remove_file(shown_file(root)),
+    };
+}
+
+/// What the command line last showed, when every item answered was on it.
+pub fn last_shown(root: &Path, keep: &[(String, Keep)]) -> Option<String> {
+    let j: Json = serde_json::from_str(&std::fs::read_to_string(shown_file(root)).ok()?).ok()?;
+    let on_it = |item: &str| j["items"].as_array().is_some_and(|l| l.iter().any(|i| i.as_str() == Some(item.trim())));
+    keep.iter().all(|(i, _)| on_it(i)).then(|| j["seen"].as_str().map(String::from)).flatten()
 }
 
 /// Drop the backups of syncs over 30 days old.
@@ -1860,8 +2079,10 @@ pub fn conflict_text(c: &Conflict) -> String {
         let who = [s.by.as_str(), s.at.as_str()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", ");
         format!("{}{}:\n  {}\n  \"{}\"", name, if who.is_empty() { String::new() } else { format!(" ({})", who) }, s.change, s.says)
     };
-    let choices = if c.both { "--keep ours | --keep theirs | --keep both" } else { "--keep ours | --keep theirs" };
-    format!("Conflict: {}\n{}\n{}\n{}\n{}\n{}  \"{}\"", item, line, side("Here", &ours), side("Shared copy", &theirs), line, choices, item)
+    let choices = if !c.can_keep_ours {
+        "--keep theirs"
+    } else if c.both { "--keep ours | --keep theirs | --keep both" } else { "--keep ours | --keep theirs" };
+    format!("Conflict: {}\n{}\n{}\n{}\n{}\n{}  \"{}\"", item, line, side("Here", &ours), side("Shared copy", &theirs), line, if c.note.is_empty() { choices.to_string() } else { format!("{}\n{}", one_line(&c.note), choices) }, item)
 }
 
 #[cfg(test)]

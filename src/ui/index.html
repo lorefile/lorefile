@@ -5173,11 +5173,13 @@ async function syncDo(){
   const card = $('vc'); if (card) card.querySelectorAll('button').forEach(b => b.disabled = true);
   note('Syncing…');
   const keep = SYNC ? SYNC.keep : {};
-  const body = { keep: Object.keys(keep).map(item => ({ item, keep: keep[item] })) };
+  const body = { keep: Object.keys(keep).map(item => ({ item, keep: keep[item] })), seen: SYNC ? SYNC.seen : undefined };
   const tok = $('push-token');
   if (tok && tok.value) { body.token = tok.value; tok.value = ''; }
   const r = await post(B + '/api/git/sync', body);
-  if (r.conflicts) { SYNC = { error: r.error, conflicts: r.conflicts, keep: keep }; toast({ error: String(r.error).split('\n')[0] + ' The items are under Sync.' }); }
+  // answers count for what was shown: when a copy changed since, the list is new and so are the answers
+  const seen = r.conflicts && r.sync && r.sync.seen;
+  if (r.conflicts) { SYNC = { error: r.error, conflicts: r.conflicts, seen, keep: SYNC && SYNC.seen === seen ? keep : {} }; toast({ error: String(r.error).split('\n')[0] + ' The items are under Sync.' }); }
   else { SYNC = null; toast(r.error ? { error: r.error } : { written: true, summary: r.summary }); }
   await loadSummary(); render();
 }
@@ -5189,7 +5191,7 @@ function syncConflictsHtml(){
   const rows = SYNC.conflicts.map((c, i) => {
     const k = SYNC.keep[c.item];
     const btn = (v, label) => `<button class="small${k === v ? ' primary' : ''}" ${dis} onclick="syncKeep(${i}, '${v}')">${label}</button>`;
-    return `<div class="card"><b>Conflict: ${esc(c.item)}</b>${side('This copy', c.ours)}${side('The shared copy', c.theirs)}<div class="row">${btn('ours', 'Keep this copy')}${btn('theirs', 'Keep the shared copy')}${c.both ? btn('both', 'Keep both as two decisions') : ''}</div></div>`;
+    return `<div class="card"><b>Conflict: ${esc(c.item)}</b>${side('This copy', c.ours)}${side('The shared copy', c.theirs)}${c.note ? `<div class="hint mt-1">${esc(c.note)}</div>` : ''}<div class="row">${c.can_keep_ours ? btn('ours', 'Keep this copy') : ''}${btn('theirs', c.can_keep_ours ? 'Keep the shared copy' : 'Leave this change out')}${c.both ? btn('both', 'Keep both as two decisions') : ''}</div></div>`;
   });
   const all = SYNC.conflicts.every(c => SYNC.keep[c.item]);
   return `<div class="need-line" id="sync-conflicts"><b>${esc(String(SYNC.error || '').split('\n')[0])}</b>${rows.join('')}<div class="row"><button class="primary small" ${all ? dis : 'disabled'} onclick="syncDo()">Sync with these answers</button><span class="hint">${all ? 'Your answers go with this Sync. Nothing is written before.' : 'Keep one side for each item first.'}</span></div></div>`;

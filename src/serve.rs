@@ -3157,9 +3157,10 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 }),
                 "remote" => edit::git_set_remote(&space.dir, &spaces_root, str_field(&body, "url")),
                 "pull" => edit::git_pull_with(&space.dir, &spaces_root, edit::NetAsk { token: body.get("token").and_then(|t| t.as_str()), anyway: None }),
-                // `{ "keep": [{ "item": "entity Invoice", "keep": "theirs" }], "status": false }`
+                // `{ "keep": [{ "item": "entity Invoice", "keep": "theirs" }], "seen": "…", "status": false }`:
+                // `seen` is the answer's own, from the list the person was shown
                 "sync" => sync_answers(&body).and_then(|keep| {
-                    let ask = crate::sync::Ask { token: body.get("token").and_then(|t| t.as_str()), status: body.get("status").and_then(|v| v.as_bool()).unwrap_or(false), keep: &keep, include_private: true };
+                    let ask = crate::sync::Ask { token: body.get("token").and_then(|t| t.as_str()), status: body.get("status").and_then(|v| v.as_bool()).unwrap_or(false), keep: &keep, seen: body.get("seen").and_then(|v| v.as_str()), include_private: true };
                     crate::sync::run(&space.dir, &spaces_root, &ask).map(|done| {
                         let said = done.said.clone();
                         synced = Some(done);
