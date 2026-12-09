@@ -14,13 +14,16 @@ Added:
 - When one copy is simply ahead, Sync does what Pull or Push does. When both changed, an accepted proposal made of ops (`propose_patch`, `learn_file`) is replayed: its ops are planned again on the other copy's files, committed with its own author and date and a `Lorefile-Replayed: <old commit>` line, and its record names the new commit, so Take it back still works. A fact the other copy already has is not written twice. Any other change (a page save, a raw file proposal, a text editor's edit, an Accept with a person's fixes) is merged onto the other copy's files, line by line, else key by key and entry by entry, through the same gate.
 - A conflict is an item both copies changed: an entity's own settings, a field, a link, a word, a rule, a metric, a source, an action, a function, a field set, an area, a setting of the space, or a decided fact (by its id). Sync then writes nothing, keeps the list in `.lorefile/sync/<time>.json`, and names each item with both sides' words. **Keep both** on a decided fact keeps both decisions in the one list, each `status: conflict` and naming both sides' sources.
 - Sync never force-pushes and adds nothing from `.lorefile/` to what it sends. It moves only what is committed, keeps the state before under `refs/lorefile/sync-backup/` for 30 days (`--forget` drops them now), writes the other copy's files as git holds them (never over a file history doesn't hold; one that needs a git filter is refused before anything is written), moves the branch only if it hasn't moved, and on any refusal part way puts the folder and the branch back. A sync the computer stopped part way is put back by the next one.
-- An Accept made again raises no grade on a definition the other copy changed too: the person who accepted never saw that change, so it reads "changed since".
+- The grades a change wrote come over as they were given (who, when, against what), so a check given after an Accept stays. On a definition the other copy changed too, the grade no longer fits and reads "changed since". Where both copies graded one thing, the grade that fits stays, a check over an accept.
+- An answer counts for what the person was shown: if either copy changed since, nothing is written and the list comes again. `--keep` answers what the last `lorefile sync` listed. A change that can't be made again at all is asked about too, and can be left out.
+- One sync runs at a time in a repository.
 - An open draft that began on a change Sync makes again or leaves out moves along with only its own edits and still publishes. One whose edits clash stops the sync, which then changed nothing and names the draft.
 - The activity log and a host's events say a sync in counts only, and private definitions stay out of `lorefile sync`'s and `Space::sync`'s answers unless asked for.
 
 Changed:
 
 - Pull's refusal when both copies changed now points to Sync.
+- Accepting a proposal whose branch began on commits a sync replaced commits its files alone, so the old commits don't come back. In a space that never synced by replay, Accept merges the branch as before.
 - Pull and Sync bring nothing into `.lorefile/` or `.git/`, no link and no submodule: each looks at what the shared copy would bring, and refuses in words before any file changes. A history that already holds one goes on pulling.
 - A file Lorefile replaces in a space's folder is written to a temporary file that is always created new, never through a link.
 - With the git program, a commit given an explicit author date keeps it (the built-in already did).

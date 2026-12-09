@@ -168,8 +168,10 @@ Three levels:
    that clashes stops the sync with nothing changed. Private definitions stay
    out of its answer unless the space was opened with
    `Space::include_private`. Where both copies changed the same item it
-   writes nothing until a person names the side to keep. An Accept made
-   again raises no grade on a definition the shared copy changed meanwhile.
+   writes nothing until a person names the side to keep. An answer
+   counts only for what the person was shown (`SyncOptions::keep` takes the
+   conflict itself). No grade is given anew: those a change wrote come over
+   as they were given.
 
    Neither `Space::pull` nor `Space::sync` writes anything the shared copy
    has into `.lorefile/` or `.git/`, as a link or as a submodule (0.4.7):

@@ -148,7 +148,7 @@ fn SummaryAsk::area(self, area: &str) -> SummaryAsk
 fn SummaryAsk::max_words(self, words: usize) -> SummaryAsk
 fn SummaryAsk::new() -> SummaryAsk
 fn SummaryAsk::task(self, task: &str) -> SummaryAsk
-fn SyncOptions::keep(self, item: &str, side: SyncKeep) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
+fn SyncOptions::keep(self, conflict: &SyncConflict, side: SyncKeep) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
 fn SyncOptions::new() -> SyncOptions cfg(feature = "git-builtin")   [experimental]
 fn SyncOptions::status(self) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
 fn SyncOptions::token(self, token: &str) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
@@ -343,8 +343,11 @@ struct Suggestion.replace_with: String
 struct SummaryAsk Clone, Debug, Default
 struct SyncConflict [non_exhaustive] Clone, Debug, PartialEq, Serialize cfg(feature = "git-builtin")   [experimental]
 struct SyncConflict.can_keep_both: bool   [experimental]
+struct SyncConflict.can_keep_ours: bool   [experimental]
 struct SyncConflict.item: String   [experimental]
+struct SyncConflict.note: String   [experimental]
 struct SyncConflict.ours: SyncSide   [experimental]
+struct SyncConflict.seen: String; serde(skip)   [serialized, not public]   [experimental]
 struct SyncConflict.theirs: SyncSide   [experimental]
 struct SyncOptions Clone, Default cfg(feature = "git-builtin")   [experimental]
 struct SyncSide [non_exhaustive] Clone, Debug, PartialEq, Serialize cfg(feature = "git-builtin")   [experimental]
