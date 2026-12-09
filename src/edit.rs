@@ -7342,10 +7342,12 @@ mod tests {
 
     /// A git server on this computer behind TLS, for lane L's https test: `git http-backend` over
     /// the bare repositories in `root`, with `cert` and `key` (PEM), at `port` (or a free one).
-    /// `/moved.git/…` answers with a redirect to plain http; anything about pushing wants a
-    /// sign-in, and the sign-ins it got are kept.
+    /// `/moved.git/…` answers with a redirect to plain http. `/elsewhere.git/…` redirects to
+    /// `fresh.git` on the https server at `elsewhere`, and `/authelse.git/…` does too once it has
+    /// a sign-in. Anything about pushing wants a sign-in, and every request it got is kept, with
+    /// its sign-in.
     #[cfg(all(unix, feature = "git-builtin"))]
-    fn tls_far_side(port: u16, root: &Path, cert: &[u8], key: &[u8]) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    fn tls_far_side(port: u16, root: &Path, cert: &[u8], key: &[u8], elsewhere: u16) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let acceptor = std::sync::Arc::new(native_tls::TlsAcceptor::new(native_tls::Identity::from_pkcs8(cert, key).unwrap()).unwrap());
         let listener = std::net::TcpListener::bind(("127.0.0.1", port)).or_else(|_| std::net::TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -7389,6 +7391,15 @@ mod tests {
                     }
                     let sign = header("authorization");
                     kept.lock().unwrap().push(format!("{} {} | {}", method, target, sign.clone().unwrap_or_else(|| "no sign-in".into())));
+                    let away = path.strip_prefix("/elsewhere.git").or_else(|| path.strip_prefix("/authelse.git").filter(|_| sign.is_some()));
+                    if let Some(rest) = away {
+                        let _ = tls.write_all(format!("HTTP/1.1 302 Found\r\nLocation: https://localhost:{}/fresh.git{}?{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", elsewhere, rest, query).as_bytes());
+                        return;
+                    }
+                    if path.starts_with("/authelse.git") {
+                        let _ = tls.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"lore\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
                     if target.contains("git-receive-pack") && sign.is_none() {
                         let _ = tls.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"lore\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         return;
@@ -7458,7 +7469,10 @@ mod tests {
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         let (cert, key) = (std::fs::read(bin.join("cert.pem")).unwrap(), std::fs::read(bin.join("key.pem")).unwrap());
         sh(&bin, &["init", "-q", "--bare", "-b", "main", "far.git"]);
-        let (port, seen) = tls_far_side(7937, &bin, &cert, &key);
+        sh(&bin, &["init", "-q", "--bare", "-b", "main", "fresh.git"]);
+        // a second https host, which the first one's redirects name
+        let (other, at_other) = tls_far_side(7938, &bin, &cert, &key, 0);
+        let (port, seen) = tls_far_side(7937, &bin, &cert, &key, other);
         let dir = starter("lane-l-https");
         assert_eq!(init_space(&dir, &dir, PAGE), "on");
         crate::history::wire::trust_for_tests(Some(&cert));
@@ -7499,6 +7513,20 @@ mod tests {
         git_set_remote(&dir, &dir, &format!("https://localhost:{}/moved.git", port)).unwrap();
         let e = git_push_with(&dir, ask).unwrap_err();
         assert!(e.words.starts_with("localhost sent this push or pull on to a plain http address"), "{}", e.words);
+        // a redirect to another https host, before the sign-in or after the shown host took the
+        // token (the security review of lane L; the re-check, item 1): the other host gets no
+        // sign-in, Push says so, and nothing is pushed there
+        let sign = crate::history::wire::basic("x-access-token", "tok-https");
+        for name in ["elsewhere", "authelse"] {
+            git_set_remote(&dir, &dir, &format!("https://localhost:{}/{}.git", port, name)).unwrap();
+            let e = git_push_with(&dir, ask).unwrap_err();
+            assert!(e.words.starts_with(&format!("localhost sent this push or pull on to localhost:{}, so the token was not sent there.", other)), "{}: {}", name, e.words);
+        }
+        let there = at_other.lock().unwrap().clone();
+        assert!(!there.is_empty(), "the redirects were followed");
+        assert!(there.iter().all(|l| l.ends_with("| no sign-in") && !l.contains("tok-https")), "the other https host got a sign-in: {:?}", there);
+        assert!(seen.lock().unwrap().iter().any(|l| l.contains("/authelse.git/") && l.ends_with(&sign)), "the shown host took the token first");
+        assert_eq!(sh(&bin.join("fresh.git"), &["for-each-ref"]), "", "nothing was pushed to the other host");
         crate::history::wire::trust_for_tests(None);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&bin);
