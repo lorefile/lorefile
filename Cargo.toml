@@ -123,6 +123,9 @@ schemars = { version = "1.2", features = ["indexmap2"] }
 # builds only. Both are in Cargo.lock already (serde's and clap's derives use them).
 syn = { version = "2", features = ["full", "visit"] }
 quote = "1"
+# Lane L's https test: a TLS server on this computer, through the same TLS the built-in's transport
+# uses (already in Cargo.lock through ureq), in test builds only.
+native-tls = "0.2"
 
 [features]
 # A test that needs `cli`, `rdf`, `duckdb` or `xlsx` says so, so the slim and library-only test sets

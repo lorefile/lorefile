@@ -1368,6 +1368,7 @@ dependencies = [
  "git2",
  "hmac",
  "indexmap",
+ "native-tls",
  "oxjsonld",
  "oxrdf",
  "oxrdfxml",

@@ -80,6 +80,12 @@ thread_local! {
     /// A test's own, smaller cap on a list of refs, for the calls of its thread.
     #[cfg(test)]
     static TEST_CAP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// The one certificate a test's https server has, trusted for the calls of its thread alone,
+    /// in place of the system's (DER). Only this crate's own test build has it: no setting,
+    /// variable or address of a program or library build can add a certificate or turn the check
+    /// off.
+    #[cfg(test)]
+    static TEST_ROOT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
 }
 
 /// How long one network call of the built-in may take: the git program's limit, or a test's own.
@@ -110,6 +116,24 @@ fn refs_cap() -> u64 {
 #[cfg(test)]
 pub(crate) fn refs_cap_for_tests(c: Option<u64>) {
     TEST_CAP.with(|t| t.set(c));
+}
+
+/// Trust only `pem`'s certificate for the https calls of this thread (a test's own server), or the
+/// system's again (`None`).
+#[cfg(test)]
+pub(crate) fn trust_for_tests(pem: Option<&[u8]>) {
+    let der = pem.map(|p| ureq::tls::Certificate::from_pem(p).expect("a PEM certificate").der().to_vec());
+    TEST_ROOT.with(|t| *t.borrow_mut() = der);
+}
+
+/// The certificates an https call trusts: the system's (with native-tls, the store the system's
+/// TLS reads), or, in this crate's own tests only, a test server's.
+fn roots() -> ureq::tls::RootCerts {
+    #[cfg(test)]
+    if let Some(der) = TEST_ROOT.with(|t| t.borrow().clone()) {
+        return ureq::tls::RootCerts::new_with_certs(&[ureq::tls::Certificate::from_der(&der).to_owned()]);
+    }
+    ureq::tls::RootCerts::PlatformVerifier
 }
 
 /// One network call of the built-in, for as long as it lives: its address (the one Share shows),
@@ -226,7 +250,7 @@ struct Session {
 impl Session {
     fn new(call: &Call) -> Result<Session, String> {
         let (base, own) = parts(&call.shown).ok_or_else(|| "could not read the address under Share".to_string())?;
-        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(roots()).build();
         // redirects, statuses and sign-ins are this transport's to decide; no proxy; nothing pooled
         // past the call (the agent goes with it)
         let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).proxy(None).user_agent("git/2.0 (lorefile)").tls_config(tls).build().into();
@@ -560,7 +584,7 @@ fn decoded(s: &str) -> String {
 }
 
 /// `Basic <base64 of user:password>`.
-fn basic(user: &str, password: &str) -> String {
+pub(crate) fn basic(user: &str, password: &str) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let raw = format!("{}:{}", user, password);
     let mut out = String::from("Basic ");

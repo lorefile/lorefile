@@ -7339,4 +7339,161 @@ mod tests {
         assert!(took < std::time::Duration::from_secs(30), "stopped at the cap, not the limit: {:?}", took);
         assert!(waited < std::time::Duration::from_secs(30), "the save waited {:?}", waited);
     }
+
+    /// A git server on this computer behind TLS, for lane L's https test: `git http-backend` over
+    /// the bare repositories in `root`, with `cert` and `key` (PEM), at `port` (or a free one).
+    /// `/moved.git/…` answers with a redirect to plain http; anything about pushing wants a
+    /// sign-in, and the sign-ins it got are kept.
+    #[cfg(all(unix, feature = "git-builtin"))]
+    fn tls_far_side(port: u16, root: &Path, cert: &[u8], key: &[u8]) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let acceptor = std::sync::Arc::new(native_tls::TlsAcceptor::new(native_tls::Identity::from_pkcs8(cert, key).unwrap()).unwrap());
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).or_else(|_| std::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (root, kept) = (root.to_path_buf(), seen.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else { continue };
+                let (acceptor, root, kept) = (acceptor.clone(), root.clone(), kept.clone());
+                std::thread::spawn(move || {
+                    // a handshake the client refuses (a name the certificate doesn't carry) ends here
+                    let Ok(mut tls) = acceptor.accept(conn) else { return };
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 16384];
+                    let end = loop {
+                        match tls.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                        if let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break i + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&got[..end]).to_string();
+                    let header = |name: &str| head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+                    let len: usize = header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    while got.len() < end + len {
+                        match tls.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let body = got[end..].to_vec();
+                    let first: Vec<&str> = head.lines().next().unwrap_or("").split(' ').collect();
+                    let (method, target) = (first.first().copied().unwrap_or(""), first.get(1).copied().unwrap_or(""));
+                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                    if let Some(rest) = path.strip_prefix("/moved.git") {
+                        let _ = tls.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{}/far.git{}?{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", port, rest, query).as_bytes());
+                        return;
+                    }
+                    let sign = header("authorization");
+                    kept.lock().unwrap().push(format!("{} {} | {}", method, target, sign.clone().unwrap_or_else(|| "no sign-in".into())));
+                    if target.contains("git-receive-pack") && sign.is_none() {
+                        let _ = tls.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"lore\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                    let mut cgi = Command::new("git")
+                        .arg("http-backend")
+                        .env("GIT_PROJECT_ROOT", &root)
+                        .env("GIT_HTTP_EXPORT_ALL", "1")
+                        .env("PATH_INFO", path)
+                        .env("REQUEST_METHOD", method)
+                        .env("QUERY_STRING", query)
+                        .env("CONTENT_TYPE", header("content-type").unwrap_or_default())
+                        .env("CONTENT_LENGTH", body.len().to_string())
+                        .env("REMOTE_USER", "sam")
+                        .env("REMOTE_ADDR", "127.0.0.1")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    cgi.stdin.take().unwrap().write_all(&body).unwrap();
+                    let out = cgi.wait_with_output().unwrap().stdout;
+                    let split = out.windows(4).position(|w| w == b"\r\n\r\n").map(|i| (i, 4)).or_else(|| out.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2))).unwrap();
+                    let cgi_head = String::from_utf8_lossy(&out[..split.0]).to_string();
+                    let answer = &out[split.0 + split.1..];
+                    let mut status = "200 OK".to_string();
+                    let mut lines = String::new();
+                    for l in cgi_head.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        match l.split_once(':') {
+                            Some((k, v)) if k.eq_ignore_ascii_case("status") => status = v.trim().to_string(),
+                            _ => lines.push_str(&format!("{}\r\n", l)),
+                        }
+                    }
+                    let _ = tls.write_all(format!("HTTP/1.1 {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n", status, lines, answer.len()).as_bytes());
+                    let _ = tls.write_all(answer);
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    /// The reviews of lane L (both, item 4 of the fix list): one https push and pull end to end
+    /// through Lorefile's own transport, to `git http-backend` behind TLS on this computer, with a
+    /// certificate made now and trusted by this test's thread alone (`wire::trust_for_tests`, which
+    /// only this crate's test build has: no setting, variable or address of a real build adds a
+    /// certificate or turns the check off). The push asks for a sign-in and takes the token; the
+    /// pull brings a teammate's change, and `.git/FETCH_HEAD` names the address as written. A name
+    /// the certificate doesn't carry is refused, and so is a redirect to plain http.
+    #[cfg(all(unix, feature = "git-builtin"))]
+    #[test]
+    fn an_https_push_and_pull_go_end_to_end_through_lorefiles_own_transport() {
+        let openssl = Command::new("openssl").arg("version").output().map(|o| o.status.success()).unwrap_or(false);
+        // CI's test jobs have both, so it runs there; the history job takes git away on purpose
+        assert!(openssl || !git_available() || std::env::var_os("CI").is_none(), "CI has git but no openssl: lane L's https test would not run");
+        if !git_available() || !openssl {
+            eprintln!("skipped: the https test needs git (for git http-backend) and openssl (to make its certificate)");
+            return;
+        }
+        crate::history::use_for_tests(crate::history::Backend::Builtin);
+        let bin = scratch("lane-l-https-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // a certificate for `localhost` only, a server's (macOS refuses one that says it is a CA)
+        let made = Command::new("openssl")
+            .current_dir(&bin)
+            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "keyUsage=critical,digitalSignature,keyEncipherment", "-addext", "extendedKeyUsage=serverAuth"])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let (cert, key) = (std::fs::read(bin.join("cert.pem")).unwrap(), std::fs::read(bin.join("key.pem")).unwrap());
+        sh(&bin, &["init", "-q", "--bare", "-b", "main", "far.git"]);
+        let (port, seen) = tls_far_side(7937, &bin, &cert, &key);
+        let dir = starter("lane-l-https");
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        crate::history::wire::trust_for_tests(Some(&cert));
+        let ask = NetAsk { token: Some("tok-https"), anyway: None };
+        // the push: the look and the push over https, the token after the 401
+        git_set_remote(&dir, &dir, &format!("https://localhost:{}/far.git", port)).unwrap();
+        let said = git_push_with(&dir, ask).map_err(|e| e.words).unwrap();
+        assert_eq!(said, "Pushed to localhost/far");
+        assert_eq!(sh(&bin.join("far.git"), &["rev-parse", "main"]), sh(&dir, &["rev-parse", "HEAD"]), "the far repository has the space's history");
+        let signs = seen.lock().unwrap().clone();
+        assert!(signs.iter().any(|l| l.ends_with(&format!("| {}", crate::history::wire::basic("x-access-token", "tok-https")))), "the token signed the push in: {:?}", signs);
+        assert!(signs.iter().filter(|l| l.contains("git-upload-pack")).all(|l| l.ends_with("no sign-in")), "the look was asked for no sign-in, so it got none: {:?}", signs);
+        // the pull: a teammate's change, brought over https
+        sh(&bin, &["clone", "-q", &bin.join("far.git").to_string_lossy(), "mate"]);
+        let mate = bin.join("mate");
+        std::fs::write(mate.join("glossary.yaml"), format!("{}# from a teammate\n", std::fs::read_to_string(mate.join("glossary.yaml")).unwrap())).unwrap();
+        sh(&mate, &["-c", "user.name=Mate", "-c", "user.email=mate@example.com", "commit", "-q", "-a", "-m", "A teammate's change"]);
+        sh(&mate, &["push", "-q", "origin", "main"]);
+        let pulled = git_pull_with(&dir, &dir, ask).unwrap();
+        assert_eq!(pulled, "Pulled 1 change from localhost/far");
+        assert_eq!(sh(&dir, &["rev-parse", "HEAD"]), sh(&bin.join("far.git"), &["rev-parse", "main"]));
+        let fetch_head = std::fs::read_to_string(dir.join(".git/FETCH_HEAD")).unwrap();
+        assert!(fetch_head.contains(&format!("https://localhost:{}/far.git", port)) && !fetch_head.contains("lorefile-"), "{}", fetch_head);
+        // a name the certificate doesn't carry: refused before any request
+        let before = seen.lock().unwrap().len();
+        git_set_remote(&dir, &dir, &format!("https://127.0.0.1:{}/far.git", port)).unwrap();
+        let e = git_push_with(&dir, ask).unwrap_err();
+        assert!(e.words.starts_with("the certificate of 127.0.0.1 could not be checked, so nothing was sent."), "{}", e.words);
+        assert_eq!(seen.lock().unwrap().len(), before, "no request went");
+        // a redirect from https to plain http: refused
+        git_set_remote(&dir, &dir, &format!("https://localhost:{}/moved.git", port)).unwrap();
+        let e = git_push_with(&dir, ask).unwrap_err();
+        assert!(e.words.starts_with("localhost sent this push or pull on to a plain http address"), "{}", e.words);
+        crate::history::wire::trust_for_tests(None);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bin);
+    }
 }
