@@ -414,11 +414,14 @@ fn one_side_ahead_is_a_push_or_a_pull_and_forget_drops_the_backups() {
 /// A path from the other copy sync never writes, and words a person types for a side.
 #[test]
 fn paths_sync_never_writes_and_the_words_for_a_side() {
-    for bad in ["", "/etc/passwd", "../x", "a/../b", ".git/hooks/post-checkout", "x/.GIT/config", ".lorefile/proposals/p.json", "shop/.lorefile/x", ".LOREFILE/tokens.json", ".Lorefile/x", ".lorefile./x", ".git /x", "C:/x", "a//b", "a\\b"] {
-        assert!(refused_path(bad), "{}", bad);
+    for bad in [
+        "", "/etc/passwd", "../x", "a/../b", "a//b", "C:/x", "..\\x", ".git/hooks/post-checkout", "x/.GIT/config", ".git./x", ".git /x", "GIT~1/config", ".lorefile/proposals/p.json", "shop/.lorefile/x", ".LOREFILE/tokens.json",
+        ".Lorefile/x", ".lorefile./x", ".lorefile::$INDEX_ALLOCATION/x", "shop\\.lorefile\\x", "LOREFI~1/auth.toml", "lorefi~2/x", "LOREF~10/x", "LO1A2B~1/x", ".lore\u{200c}file/x", ".g\u{feff}it/config", ".lorefile",
+    ] {
+        assert!(history::is_own_path(bad), "{:?}", bad);
     }
-    for good in ["types/invoice.yaml", "README.md", "shop/types/x.yaml", ".gitignore"] {
-        assert!(!refused_path(good), "{}", good);
+    for good in ["types/invoice.yaml", "README.md", "shop/types/x.yaml", ".gitignore", ".gitattributes", "lorefile/x.yaml", "types/.lorefile.yaml", "docs/a:b.md", "notes~1.md", "longer~1/x", "types/lorem~ipsum.yaml", ".github/x.yml"] {
+        assert!(!history::is_own_path(good), "{:?}", good);
     }
     assert_eq!(Keep::parse("Ours"), Ok(Keep::Ours));
     assert_eq!(Keep::parse("server"), Ok(Keep::Theirs));
@@ -667,7 +670,7 @@ fn a_sync_the_computer_stopped_part_way_is_put_back_by_the_next_one() {
         for (name, at) in [("onto", &onto), ("from", &from)] {
             h.update_ref(&p.a, &format!("{}/{}", WORKING_REFS, name), at, None, "test").unwrap();
         }
-        let laid = lay(&p.a, &spaces_in(&p.a, &p.a), &from, &onto, &BTreeSet::new()).unwrap();
+        let laid = lay(&p.a, &spaces_in(&p.a, &p.a), &from, &onto, Lay::Bring, &BTreeSet::new()).unwrap();
         h.update_ref(&p.a, "HEAD", &onto, Some(&from), "test").unwrap();
         h.reset_paths(&p.a, &laid);
         assert!(!read(&p.a, "glossary.yaml").contains("retainer"), "as the computer left it");
@@ -1008,4 +1011,250 @@ fn a_draft_of_one_merge_keeps_its_edit() {
     assert_eq!(sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap().drafts, ["drafts/sam"]);
     assert_eq!(draft_files(&p.a, &p.a, "Sam"), ["types/project.yaml"]);
     assert!(publish(&p.a, "Sam").written);
+}
+
+// What a shared copy can put in this folder
+
+/// A commit on the copy at `dir`, on top of its `main`, that no save of Lorefile's would make: one
+/// entry of any mode (`120000` a link, `160000` a submodule), or `None` taken out, with more files
+/// beside it. The folder itself is left as it is.
+fn odd_commit(dir: &Path, entries: &[(&str, &str, Option<&str>)]) {
+    #[cfg(feature = "git-builtin")]
+    {
+        let r = git2::Repository::open(dir).unwrap();
+        let at = r.head().unwrap().peel_to_commit().unwrap();
+        let mut idx = git2::Index::new().unwrap();
+        idx.read_tree(&at.tree().unwrap()).unwrap();
+        for (mode, path, text) in entries {
+            let Some(text) = text else {
+                idx.remove_path(Path::new(path)).unwrap();
+                continue;
+            };
+            let id = if *mode == "160000" { at.id() } else { r.blob(text.as_bytes()).unwrap() };
+            let zero = git2::IndexTime::new(0, 0);
+            idx.add(&git2::IndexEntry { ctime: zero, mtime: zero, dev: 0, ino: 0, mode: u32::from_str_radix(mode, 8).unwrap(), uid: 0, gid: 0, file_size: 0, id, flags: path.len() as u16, flags_extended: 0, path: path.as_bytes().to_vec() }).unwrap();
+        }
+        let tree = r.find_tree(idx.write_tree_to(&r).unwrap()).unwrap();
+        let who = git2::Signature::now("Kim", "kim@localhost").unwrap();
+        r.commit(Some("HEAD"), &who, &who, "Something odd", &tree, &[&at]).unwrap();
+    }
+    #[cfg(not(feature = "git-builtin"))]
+    {
+        let index = dir.join(".git/odd-index");
+        let git = |args: &[&str], input: &str| {
+            use std::io::Write as _;
+            let mut c = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=Kim", "-c", "user.email=kim@localhost"]).args(args).env("GIT_INDEX_FILE", &index).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            let out = c.wait_with_output().unwrap();
+            assert!(out.status.success(), "git {:?}", args);
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["read-tree", "HEAD"], "");
+        for (mode, path, text) in entries {
+            let Some(text) = text else {
+                git(&["update-index", "--force-remove", path], "");
+                continue;
+            };
+            let id = if *mode == "160000" { head(dir) } else { git(&["hash-object", "-w", "--stdin"], text) };
+            git(&["update-index", "--add", "--cacheinfo", &format!("{},{},{}", mode, id, path)], "");
+        }
+        let tree = git(&["write-tree"], "");
+        let commit = git(&["commit-tree", &tree, "-p", "HEAD", "-m", "Something odd"], "");
+        git(&["update-ref", "HEAD", &commit], "");
+        std::fs::remove_file(index).unwrap();
+    }
+}
+
+/// Pull, and the Pull a sync is when this copy is only behind, and a sync when both changed, bring
+/// nothing into `.lorefile` (by any spelling), no link and no submodule: refused before any file
+/// changes.
+#[test]
+fn nothing_shared_lands_in_lorefiles_own_folder_or_as_a_link() {
+    let odd = [("100644", ".lorefile/auth.toml"), ("100644", ".LoreFile/proposals/p-1.json"), ("100644", "LOREFI~1/auth.toml"), ("120000", "notes"), ("160000", "vendor")];
+    for (backend, (mode, path)) in backends().into_iter().flat_map(|b| odd.map(|o| (b, o))) {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("odd-{:?}-{}", backend, mode.len() + path.len())) else { return };
+        // one file an ordinary change brings beside it: that doesn't arrive either
+        odd_commit(&p.b, &[(mode, path, Some("../outside")), ("100644", "README.md", Some("hello\n"))]);
+        push(&p.b);
+        let before = state(&p.a);
+        let had = |f: &str| std::fs::symlink_metadata(p.a.join(f)).is_ok();
+        let unchanged = |what: &str, err: String| {
+            assert!(err.contains(path) && (err.contains("this computer's own") || err.contains("a link or a submodule")), "{} {}: {}", what, path, err);
+            assert_eq!(state(&p.a), before, "{} {}", what, path);
+            assert!(!had("README.md") && (!had(path) || path.to_lowercase().starts_with(".lorefile/p")), "{} {}", what, path);
+        };
+        unchanged("pull", edit::git_pull_with(&p.a, &p.a, edit::NetAsk::default()).unwrap_err());
+        unchanged("sync, behind", run(&p.a, &p.a, &Ask::default()).unwrap_err());
+        accepted(&p.a, describe("Project", "Work."), "Sam");
+        let before = state(&p.a);
+        let err = run(&p.a, &p.a, &Ask::default()).unwrap_err();
+        assert!(err.contains(path) && err.contains("Nothing changed here"), "{}", err);
+        assert_eq!(state(&p.a), before, "sync, both changed: {}", path);
+        assert!(working(&p.a).is_empty());
+    }
+}
+
+/// Only what a Pull brings is looked at: a history that already holds such a file goes on pulling, and
+/// a Pull that takes it away goes through.
+#[test]
+fn a_history_that_already_holds_such_a_file_still_pulls() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("odd-held-{:?}", backend)) else { return };
+        odd_commit(&p.b, &[("100644", ".lorefile/old.json", Some("{}")), ("120000", "notes", Some("README.md"))]);
+        push(&p.b);
+        // a copy that has them already, as one cloned or pulled by an older Lorefile does
+        let c = p.root.join("c");
+        clone(&p.far, &c);
+        let c = edit::canon(&c);
+        assert!(c.join(".lorefile/old.json").is_file());
+        odd_commit(&p.b, &[("100644", "README.md", Some("hello\n"))]);
+        push(&p.b);
+        assert!(edit::git_pull_with(&c, &c, edit::NetAsk::default()).unwrap().starts_with("Pulled 1 change"));
+        assert_eq!(read(&c, "README.md"), "hello\n");
+        odd_commit(&p.b, &[("", ".lorefile/old.json", None), ("", "notes", None)]);
+        push(&p.b);
+        assert!(edit::git_pull_with(&c, &c, edit::NetAsk::default()).unwrap().starts_with("Pulled 1 change"));
+        assert!(!c.join(".lorefile/old.json").exists() && std::fs::symlink_metadata(c.join("notes")).is_err());
+    }
+}
+
+/// A link where a temporary file once went, by the names Lorefile used: neither a sync nor a save
+/// writes through it, and both go through.
+#[cfg(unix)]
+#[test]
+fn a_link_at_an_old_temporary_name_is_never_written_through() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("planted-{:?}", backend)) else { return };
+        let outside = p.root.join("outside.txt");
+        std::fs::write(&outside, "mine\n").unwrap();
+        // out of git's sight, as a link both copies already hold is
+        std::fs::create_dir_all(p.a.join(".git/info")).unwrap();
+        std::fs::write(p.a.join(".git/info/exclude"), ".*.sync-*\n*.tmp-*\n").unwrap();
+        let pid = std::process::id();
+        for at in [format!(".README.md.sync-{}", pid), format!("types/.invoice.yaml.sync-{}", pid), format!("types/project.yaml.tmp-{}", pid), format!("trust.yaml.tmp-{}", pid)] {
+            std::os::unix::fs::symlink(&outside, p.a.join(at)).unwrap();
+        }
+        // an ordinary save (Accept writes project.yaml and trust.yaml)
+        accepted(&p.a, describe("Project", "Work."), "Sam");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n", "a save");
+        by_hand(&p.b, &[("README.md", "shared\n"), ("types/invoice.yaml", &INVOICE.replace("A bill sent to a client.", "A bill."))], "Words", "Kim via editor");
+        push(&p.b);
+        let done = run(&p.a, &p.a, &Ask::default());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n", "a sync");
+        assert!(done.unwrap().pushed);
+        assert!(read(&p.a, "README.md") == "shared\n" && !std::fs::symlink_metadata(p.a.join("README.md")).unwrap().file_type().is_symlink());
+    }
+}
+
+/// A file a git filter is meant to change (git-crypt, Git LFS) is refused before anything is written,
+/// whichever copy has it: by the shared copy's own `.gitattributes`, which come with it, or this one's.
+#[test]
+fn a_filtered_file_stops_a_sync_before_anything_is_written() {
+    for (backend, ours) in backends().into_iter().flat_map(|b| [(b, false), (b, true)]) {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("sealed-{:?}-{}", backend, ours)) else { return };
+        if ours {
+            if history::shell::git_present() != Some(true) {
+                continue;
+            }
+            // as git-crypt leaves it: sealed in history, open in the folder, and git takes that for the same
+            write(&p.a, ".gitattributes", "keys.txt filter=sealed\n");
+            write(&p.a, "keys.txt", "open\n");
+            std::fs::File::options().write(true).open(p.a.join("keys.txt")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+            for args in [&["add", ".gitattributes", "keys.txt"][..], &["commit", "-q", "-m", "Keys"][..]] {
+                assert!(std::process::Command::new("git").arg("-C").arg(&p.a).args(["-c", "user.name=Sam", "-c", "user.email=sam@localhost", "-c", "filter.sealed.clean=tr a-z A-Z"]).args(args).status().unwrap().success());
+            }
+            assert_eq!(history::current().blob(&p.a, "HEAD", "keys.txt", How::Plumb).unwrap().unwrap(), b"OPEN\n");
+            assert!(changed_here(&p.a).unwrap().is_empty());
+            by_hand(&p.b, &[("README.md", "hello\n")], "Readme", "Kim via editor");
+        } else {
+            odd_commit(&p.b, &[("100644", ".gitattributes", Some("keys.txt filter=sealed\n")), ("100644", "keys.txt", Some("SEALED\n"))]);
+            accepted(&p.a, describe("Project", "Work."), "Sam");
+        }
+        push(&p.b);
+        let before = state(&p.a);
+        let err = run(&p.a, &p.a, &Ask::default()).unwrap_err();
+        assert!(err.contains("keys.txt is set to go through a git filter (`filter=sealed`") && err.contains("nothing was synced"), "{}", err);
+        assert_eq!(state(&p.a), before);
+        assert!(working(&p.a).is_empty());
+    }
+}
+
+/// An Accept made again on a definition the other copy changed too raises no grade on it: the person
+/// who accepted never saw that change, so it reads "changed since". One only this copy changed is
+/// graded as the Accept graded it.
+#[test]
+fn a_replayed_accept_signs_nothing_the_person_never_saw() {
+    use crate::{schema::Grade, trust::Kind};
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("grades-{:?}", backend)) else { return };
+        accepted(&p.a, describe("Invoice", "A bill, as Sam accepted it."), "Sam");
+        accepted(&p.a, describe("Project", "Work, as Sam accepted it."), "Sam");
+        accepted(&p.b, json!({ "op": "set_property_description", "type": "Invoice", "property": "amount", "text": "What they owe, as Kim accepted it." }), "Kim");
+        push(&p.b);
+        let done = sync(&p.a);
+        assert!(done.replayed.len() == 2 && done.conflicts.is_empty(), "different items, so nobody is asked: {:?}", done);
+        let (ont, _) = edit::check_many(&p.a, &Overrides::new()).unwrap();
+        let of = |k: Kind, n: &str| crate::trust::fingerprint(&crate::trust::things(&ont, k)[n]);
+        let book = ont.trust.as_ref().unwrap();
+        let invoice = &book.entities["Invoice"];
+        assert!(invoice.by.starts_with("Kim") && invoice.of != of(Kind::Entity, "Invoice"), "Kim's, for Invoice as Kim saw it: {:?}", invoice);
+        assert_ne!(ont.graded.get(Kind::Entity, "Invoice").grade, Some(Grade::Accepted), "it reads changed since");
+        let project = &book.entities["Project"];
+        assert!(project.by.starts_with("Sam") && project.of == of(Kind::Entity, "Project"), "{:?}", project);
+        assert_eq!(ont.graded.get(Kind::Entity, "Project").grade, Some(Grade::Accepted));
+    }
+}
+
+/// A sent folder's settings can name a program git starts to check a signed commit: no read of a sync
+/// starts it.
+#[cfg(unix)]
+#[test]
+fn a_sync_checks_no_signature_with_a_program_the_folder_names() {
+    if history::shell::git_present() != Some(true) {
+        return;
+    }
+    history::use_for_tests(history::Backend::Shell);
+    let Some(p) = pair("signed") else { return };
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&p.a).args(args).output().unwrap();
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    by_hand(&p.a, &[("types/project.yaml", &PROJECT.replace("one client", "a client"))], "Words", "Sam via editor");
+    let text = p.root.join("commit.txt");
+    std::fs::write(&text, format!("tree {}\nparent {}\nauthor Sam <sam@localhost> 1764000000 +0000\ncommitter Sam <sam@localhost> 1764000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----\n\nWords\n", git(&["rev-parse", "HEAD^{tree}"]), git(&["rev-parse", "HEAD^"]))).unwrap();
+    let signed = git(&["hash-object", "-t", "commit", "-w", &text.to_string_lossy()]);
+    git(&["update-ref", "refs/heads/main", &signed]);
+    let (prog, mark) = (p.root.join("checker"), p.root.join("ran"));
+    std::fs::write(&prog, format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", mark.display())).unwrap();
+    std::fs::set_permissions(&prog, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(&["config", "log.showSignature", "true"]);
+    git(&["config", "gpg.program", &prog.to_string_lossy()]);
+    git(&["log", "-1", "--format=%h"]);
+    assert!(mark.exists(), "plain git log starts it");
+    std::fs::remove_file(&mark).unwrap();
+    by_hand(&p.b, &[("README.md", "hello\n")], "Readme", "Kim via editor");
+    push(&p.b);
+    run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
+    assert!(!mark.exists(), "a look");
+    let done = sync(&p.a);
+    assert!(done.pushed && done.carried.len() == 1, "{:?}", done);
+    assert!(!mark.exists(), "a sync");
+}
+
+/// The other copy's words reach a terminal as words: no escape codes, no text turned around, and no
+/// line of their own.
+#[test]
+fn the_other_copys_text_cannot_steer_a_terminal() {
+    let side = |t: &str| Side { change: t.into(), by: t.into(), at: String::new(), says: t.into() };
+    let c = Conflict { item: "entity Invoice".into(), ours: side("fine"), theirs: side("a\u{1b}[2J\u{1b}]0;x\u{7}b\u{9b}31m\u{202e}c\r\nConflict: entity Other"), both: false };
+    let text = conflict_text(&c);
+    assert!(!text.chars().any(|c| c != '\n' && (c.is_control() || c == '\u{202e}')), "{:?}", text);
+    assert_eq!(text.lines().filter(|l| l.starts_with("Conflict:")).count(), 1, "{}", text);
+    assert_eq!(for_terminal("one\ntwo\tthree \u{1b}[31mé"), "one\ntwo\tthree [31mé");
 }

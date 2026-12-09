@@ -516,6 +516,15 @@ impl History for Builtin {
         commit_specs(&r, &specs, ask.author.as_ref(), ask.committer.as_ref(), ask.message, ask.skip_same, false, ("nothing was committed", "Commit it with git"))
     }
 
+    fn can_lay(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<(), String> {
+        let r = open(repo)?;
+        let tree = tree_at(&r, rev).map_err(words)?;
+        match first_filtered(&r, tree.as_ref(), paths)? {
+            Some((path, filter)) => Err(super::filtered_words(&path, &filter, super::NOT_IN_A_SYNC, super::NOT_SYNCED)),
+            None => Ok(()),
+        }
+    }
+
     fn can_commit(&self, repo: &Path, paths: &[String], merge: bool) -> Result<(), String> {
         let r = open(repo)?;
         let head = if merge { tree_at(&r, "HEAD").map_err(words)? } else { None };
@@ -1137,6 +1146,8 @@ impl History for Builtin {
             }
             .into());
         }
+        // nothing in `.lorefile` or `.git`, no link and no submodule, before any file changes
+        super::brought(self, repo, &h, &t).map_err(super::not_pulled)?;
         // a file a git filter is meant to change, by this folder's attributes or the shared copy's:
         // libgit2 would write it as the history holds it (still encrypted, or an LFS pointer), so the
         // Pull stops before any file changes (0.4.6 lane F)

@@ -2670,8 +2670,10 @@ impl Space {
     /// back as they were. A person's open draft that began on a change made again here is moved along
     /// with only its own edits; one whose edits clash stops the sync, which then changed nothing and
     /// names the draft. Private definitions are named in the answer only after
-    /// [`Space::include_private`]. It never force-pushes, and `.lorefile/` (the proposals' records) never
-    /// travels. Refused in words with no history, no address, files not in history yet, or a push
+    /// [`Space::include_private`]. It never force-pushes, and adds nothing from `.lorefile/` (the
+    /// proposals' records) to what it sends. Nothing the other copy has is written into `.lorefile/` or
+    /// `.git/`, as a link or as a submodule: refused before any file changes, as [`Space::pull`] refuses
+    /// it. Refused in words, too, with no history, no address, files not in history yet, or a push
     /// the address refuses (then this copy is lined up and only the push waits). After a sync that
     /// wrote files ([`Synced::written`]), load the space again.
     pub fn sync(&self, options: &SyncOptions) -> Result<Synced, Error> {

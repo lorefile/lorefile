@@ -21,7 +21,9 @@
 //!    along with only its own edits; one that clashes stops the sync. Any refusal puts the folder and the branch back as they were; a
 //!    sync the computer stopped part way is put back by the next one (`WORKING_REFS`).
 //!
-//! Never a force push; `.lorefile/` never travels; nothing here runs a program the folder names.
+//! Never a force push. `.lorefile/` is never sent, and nothing the shared copy has is ever written into
+//! it (or into `.git/`), as a link, or still encrypted: here, and in the Pull that a sync is when this
+//! copy is only behind (`history::brought`). No read here starts a program the folder names.
 
 use crate::edit::{self, EditConfig, Note, SpaceLock};
 use crate::history::{self, Entry, How, LogAsk};
@@ -412,14 +414,14 @@ fn items(before: &Ontology, after: &Ontology) -> Items {
 fn space_at(repo: &Path, space: &Path, head: &str, rev: &str) -> Option<Ontology> {
     let h = history::current();
     let scope = space.to_string_lossy().to_string();
-    let listed = h.changed(repo, head, rev, &scope, false, How::Plain).ok()?;
+    let listed = h.changed(repo, head, rev, &scope, false, How::Plumb).ok()?;
     let mut ov = Overrides::new();
     for (st, path) in listed {
         let Ok(rel) = repo.join(&path).strip_prefix(space).map(|r| r.to_string_lossy().replace('\\', "/")) else { continue };
         if !is_yaml(&rel) {
             continue;
         }
-        let text = if st == 'D' { None } else { h.blob(repo, rev, &path, How::Plain).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned()) };
+        let text = if st == 'D' { None } else { h.blob(repo, rev, &path, How::Plumb).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned()) };
         ov.insert(rel, text);
     }
     edit::compile_many(space, &ov).ok()
@@ -518,6 +520,20 @@ struct Diverged {
     /// What the other copy changed since they parted, by item, with the newest commit that did it.
     their_items: Items,
     their_by: BTreeMap<String, Side>,
+    /// The graded things the other copy changed since they parted, by space: an Accept made again here
+    /// raises no grade on them, as the person who accepted never saw that change.
+    unseen: Vec<Vec<(crate::trust::Kind, String)>>,
+}
+
+/// The graded things (an entity with its fields, a metric, a rule) `theirs` has otherwise than `base`
+/// did; all of them when the space doesn't load at `base`.
+fn graded_since(base: Option<&Ontology>, theirs: &Ontology) -> Vec<(crate::trust::Kind, String)> {
+    let mut out = Vec::new();
+    for k in crate::trust::Kind::ALL {
+        let was = base.map(|b| crate::trust::things(b, k)).unwrap_or_default();
+        out.extend(crate::trust::things(theirs, k).into_iter().filter(|(n, v)| was.get(n).map(crate::trust::fingerprint) != Some(crate::trust::fingerprint(v))).map(|(n, _)| (k, n)));
+    }
+    out
 }
 
 fn classify(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result<Diverged, String> {
@@ -525,7 +541,7 @@ fn classify(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result
     let base = h.merge_base(repo, head, theirs).map_err(|_| "This space and the shared copy share no change at all, so sync cannot line them up. Was the shared copy started from another space?".to_string())?;
     let range = |a: &str, b: &str| -> Result<Vec<Entry>, String> {
         let r = format!("{}..{}", a, b);
-        let mut l = h.log(repo, &LogAsk { rev: &r, first_parent: true, ..Default::default() }, How::Plain)?;
+        let mut l = h.log(repo, &LogAsk { rev: &r, first_parent: true, ..Default::default() }, How::Plumb)?;
         l.reverse();
         Ok(l)
     };
@@ -533,7 +549,7 @@ fn classify(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result
     let mut ours = Vec::new();
     for entry in range(theirs, head)? {
         let parent = entry.parents.first().cloned().unwrap_or_else(|| base.clone());
-        let files = h.changed(repo, &parent, &entry.id, ".", false, How::Plain)?;
+        let files = h.changed(repo, &parent, &entry.id, ".", false, How::Plumb)?;
         if files.is_empty() {
             continue;
         }
@@ -546,19 +562,20 @@ fn classify(repo: &Path, spaces: &[PathBuf], head: &str, theirs: &str) -> Result
         ours.push(Ours { entry, parent, files, replay, items });
     }
     let their_commits = range(head, theirs)?;
-    let all_theirs = h.changed(repo, &base, theirs, ".", false, How::Plain)?;
+    let all_theirs = h.changed(repo, &base, theirs, ".", false, How::Plumb)?;
     let their_items = range_items(repo, spaces, head, &base, theirs, &all_theirs);
     // who changed each item on the other copy: the newest of its commits that did (asked of the
     // last 30 only; older ones are said as the newest)
     let mut their_by: BTreeMap<String, Side> = BTreeMap::new();
     for e in their_commits.iter().rev().take(30) {
         let parent = e.parents.first().cloned().unwrap_or_else(|| base.clone());
-        let files = h.changed(repo, &parent, &e.id, ".", false, How::Plain).unwrap_or_default();
+        let files = h.changed(repo, &parent, &e.id, ".", false, How::Plumb).unwrap_or_default();
         for k in range_items(repo, spaces, head, &parent, &e.id, &files).says.into_keys() {
             their_by.entry(k).or_insert_with(|| Side { change: e.subject.clone(), by: commit_by(e), at: short_at(&e.at), says: String::new() });
         }
     }
-    Ok(Diverged { head: head.to_string(), theirs: theirs.to_string(), ours, their_commits, their_items, their_by })
+    let unseen = spaces.iter().map(|s| space_at(repo, s, head, theirs).map(|t| graded_since(space_at(repo, s, head, &base).as_ref(), &t)).unwrap_or_default()).collect();
+    Ok(Diverged { head: head.to_string(), theirs: theirs.to_string(), ours, their_commits, their_items, their_by, unseen })
 }
 
 /// Who a person reads as having made a commit: for an agent's change, the person who committed it
@@ -605,17 +622,6 @@ fn conflicts(d: &Diverged) -> Vec<Conflict> {
 // Writing a tree into the folder, and putting it back
 // ---------------------------------------------------------------------------------------------
 
-/// A path from the other copy that sync never writes: outside the folder, or inside `.git` or
-/// `.lorefile` (which never travels: it holds the proposals' records and a server's sign-in), by any
-/// spelling a case-blind or Windows file system reads as one of them (`.LOREFILE`, `.git.`).
-fn refused_path(path: &str) -> bool {
-    let kept = |c: &str| {
-        let c = c.trim_end_matches(['.', ' ']);
-        c.eq_ignore_ascii_case(".git") || c.eq_ignore_ascii_case(".lorefile")
-    };
-    path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains(':') || path.split('/').any(|c| c.is_empty() || c == "." || c == ".." || kept(c))
-}
-
 /// Whether a folder on the way to `full` (below `top`) is a link: a write there would land elsewhere.
 fn through_link(top: &Path, full: &Path) -> bool {
     let mut p = full.parent();
@@ -631,21 +637,12 @@ fn through_link(top: &Path, full: &Path) -> bool {
     false
 }
 
-/// Write a file whole, through a name of its own beside it; one that is there keeps who may read
-/// and run it.
+/// Write a file whole; one that is there keeps who may read and run it.
 fn write_bytes(full: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("creating {}: {}", parent.display(), e))?;
     }
-    let tmp = full.with_file_name(format!(".{}.sync-{}", full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), std::process::id()));
-    let written = std::fs::write(&tmp, bytes).and_then(|_| match std::fs::symlink_metadata(full) {
-        Ok(m) if m.is_file() => std::fs::set_permissions(&tmp, m.permissions()),
-        _ => Ok(()),
-    });
-    written.and_then(|_| std::fs::rename(&tmp, full)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("writing {}: {}", full.display(), e)
-    })
+    edit::write_beside(full, bytes, edit::Perms::AsItWas).map_err(|e| format!("writing {}: {}", full.display(), e))
 }
 
 /// `None` takes the file away (one that is gone already is fine).
@@ -665,33 +662,46 @@ fn changed_here(repo: &Path) -> Result<Vec<String>, String> {
     history::current().status(repo, repo).map(|l| l.into_iter().map(|p| p.replace('\\', "/")).collect()).ok_or_else(edit::git_silent_save)
 }
 
+/// Which way files are laid: the shared copy's brought in, or this copy's own put back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lay {
+    Bring,
+    Back,
+}
+
 /// Make the folder hold what `to` holds where it now holds what `from` does: each file that differs
 /// is written as git keeps it (byte for byte, no filter, no program run), or removed. Nothing is
 /// written unless every file can be: a file here that `from` doesn't have (an ignored file, a
 /// person's own rows) is never written over or removed, a file changed here and not committed is
-/// never lost, and a link or submodule on the other side is refused. When a write itself fails, the
-/// ones before it are put back. `own` are files sync itself wrote, so their state here is nobody's
+/// never lost; and with `Lay::Bring`, nothing of the shared copy's lands in `.lorefile` or `.git`, as a
+/// link or a submodule, or still encrypted (`history::brought`, `History::can_lay`). When a write
+/// itself fails, the ones before it are put back. `own` are files sync itself wrote, so their state here is nobody's
 /// change. Returns the paths, from the repository's top.
-fn lay(repo: &Path, spaces: &[PathBuf], from: &str, to: &str, own: &BTreeSet<String>) -> Result<Vec<String>, String> {
+fn lay(repo: &Path, spaces: &[PathBuf], from: &str, to: &str, lay: Lay, own: &BTreeSet<String>) -> Result<Vec<String>, String> {
     let h = history::current();
-    let listed = h.changed(repo, from, to, ".", false, How::Plain)?;
+    let listed = match lay {
+        Lay::Bring => {
+            let listed = history::brought(h, repo, from, to)?;
+            // what it takes away or replaces must be something a stopped sync can put back
+            let plain = history::plain_files(h, repo, from)?;
+            if let Some((_, p)) = listed.iter().find(|(st, p)| *st != 'A' && !plain.contains(p)) {
+                return Err(format!("{} is a link or a submodule here, and the shared copy changed it; line the two copies up with git", p));
+            }
+            let paths = |not: char| -> Vec<String> { listed.iter().filter(|(st, _)| *st != not).map(|(_, p)| p.clone()).collect() };
+            h.can_lay(repo, to, &paths('D'))?;
+            h.can_lay(repo, from, &paths('A'))?;
+            listed
+        }
+        Lay::Back => h.changed(repo, from, to, ".", false, How::Plumb)?,
+    };
     if listed.is_empty() {
         return Ok(vec![]);
     }
-    let far = std::time::Instant::now() + std::time::Duration::from_secs(3600);
-    // each regular file, as (its blob id, its path)
-    let regular: HashSet<String> = h.tree_blobs(repo, to, far).map_err(|_| "git could not list the shared copy's files".to_string())?.into_iter().map(|(_, p)| p).collect();
     let dirty: HashSet<String> = changed_here(repo)?.into_iter().collect();
     for (st, path) in &listed {
-        if refused_path(path) {
-            return Err(format!("the shared copy holds {}, which sync never writes; line the two copies up with git", path));
-        }
         let full = repo.join(path);
         if through_link(repo, &full) {
             return Err(format!("{} would be written through a link in this folder, so sync wrote nothing", path));
-        }
-        if *st != 'D' && !regular.contains(path) {
-            return Err(format!("the shared copy holds {} as a link or a submodule, which sync doesn't write; line the two copies up with git", path));
         }
         if *st == 'A' && std::fs::symlink_metadata(&full).is_ok() {
             return Err(format!("{} is in this folder but not in its history (an ignored file, or a new one), and the shared copy has a file there: move it, then sync again", path));
@@ -726,7 +736,7 @@ fn restore(repo: &Path, spaces: &[PathBuf], head: &str, tip: &str, touched: &BTr
     let _trust: Vec<SpaceLock> = spaces.iter().map(|s| SpaceLock::take(s, "trust.lock")).collect::<Result<_, _>>()?;
     let lock = edit::repo_lock(repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let cur = h.resolve(repo, "HEAD", How::Plain)?;
+    let cur = h.resolve(repo, "HEAD", How::Plumb)?;
     if cur != tip {
         return Err("something else was saved here while sync worked, and it is kept".into());
     }
@@ -738,9 +748,9 @@ fn restore(repo: &Path, spaces: &[PathBuf], head: &str, tip: &str, touched: &BTr
     }
     h.reset_paths(repo, &left);
     if cur != head {
-        let laid = lay(repo, spaces, &cur, head, touched)?;
+        let laid = lay(repo, spaces, &cur, head, Lay::Back, touched)?;
         if let Err(e) = h.update_ref(repo, "HEAD", head, Some(&cur), "lorefile: sync stopped, put back") {
-            let _ = lay(repo, spaces, head, &cur, &laid.into_iter().collect());
+            let _ = lay(repo, spaces, head, &cur, Lay::Back, &laid.into_iter().collect());
             return Err(e);
         }
         h.reset_paths(repo, &laid);
@@ -793,9 +803,9 @@ fn put_back_stopped(repo: &Path, spaces: &[PathBuf]) -> Result<(), String> {
         stop_working(repo);
         return Ok(());
     };
-    let tip = h.resolve(repo, "HEAD", How::Plain)?;
+    let tip = h.resolve(repo, "HEAD", How::Plumb)?;
     let own = match at("onto")? {
-        Some(onto) if tip != from => h.is_ancestor(repo, &onto, &tip)? && h.log(repo, &LogAsk { rev: &format!("{}..{}", onto, tip), ..Default::default() }, How::Plain)?.iter().all(|e| e.body.contains(&format!("{}: ", TRAILER))),
+        Some(onto) if tip != from => h.is_ancestor(repo, &onto, &tip)? && h.log(repo, &LogAsk { rev: &format!("{}..{}", onto, tip), ..Default::default() }, How::Plumb)?.iter().all(|e| e.body.contains(&format!("{}: ", TRAILER))),
         _ => tip == from,
     };
     if own && changed_here(repo)?.is_empty() && drafts_back(repo).is_ok() {
@@ -1077,6 +1087,8 @@ struct Again<'a> {
     spaces: &'a [PathBuf],
     o: &'a Ours,
     keep: &'a [(String, Keep)],
+    /// What the other copy changed, by space (`Diverged::unseen`).
+    unseen: &'a [Vec<(crate::trust::Kind, String)>],
     /// The commit's body and the trailer naming the commit it was made from.
     reason: String,
     touched: &'a mut BTreeSet<String>,
@@ -1084,10 +1096,10 @@ struct Again<'a> {
 
 /// Make one of this copy's changes again on the folder as it is now (the other copy's files, and
 /// what came before it), through the save gate.
-fn make_again(repo: &Path, spaces: &[PathBuf], o: &Ours, keep: &[(String, Keep)], touched: &mut BTreeSet<String>) -> Result<Step, Stop> {
+fn make_again(repo: &Path, spaces: &[PathBuf], o: &Ours, unseen: &[Vec<(crate::trust::Kind, String)>], keep: &[(String, Keep)], touched: &mut BTreeSet<String>) -> Result<Step, Stop> {
     let body = body_of(&o.entry);
     let reason = format!("{}{}{}: {}", body, if body.is_empty() { "" } else { "\n\n" }, TRAILER, o.entry.id);
-    let mut a = Again { repo, spaces, o, keep, reason, touched };
+    let mut a = Again { repo, spaces, o, keep, unseen, reason, touched };
     match &o.replay {
         Some((i, p, r)) => a.replay(*i, p, r),
         None => a.carry_or_leave(),
@@ -1127,7 +1139,7 @@ impl Again<'_> {
             let now = edit::compile_many(dir, &files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect()).map_err(|e| format!("{:#}", e))?;
             let theirs = definitions(&now).1.into_iter().find(|(n, _)| named(self.repo, self.spaces, space, n) == *k).map(|(_, f)| f).ok_or_else(|| format!("the other copy's decision for {} is gone", k))?;
             let from_top = dir.join(&mine.file).strip_prefix(self.repo).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-            let text = history::current().blob(self.repo, &self.o.entry.id, &from_top, How::Plain)?.map(|b| String::from_utf8_lossy(&b).into_owned()).ok_or_else(|| format!("{} is not in this copy's change", mine.file))?;
+            let text = history::current().blob(self.repo, &self.o.entry.id, &from_top, How::Plumb)?.map(|b| String::from_utf8_lossy(&b).into_owned()).ok_or_else(|| format!("{} is not in this copy's change", mine.file))?;
             keep_both(dir, files, &theirs, &text, mine).map_err(|e| format!("Keep both could not be written for {}: {}", k, e))?;
         }
         Ok(())
@@ -1159,7 +1171,7 @@ impl Again<'_> {
             return Ok(if left.is_empty() { Step::There { space: i, id: p.id.clone() } } else { Step::Left { id: Some((i, p.id.clone())) } });
         }
         self.touch(i, files.iter().map(|(f, _)| f.as_str()));
-        let note = Note { accepted_by: p.accepted_by.as_deref(), ..self.note() };
+        let note = Note { accepted_by: p.accepted_by.as_deref(), unseen: self.unseen.get(i).map(Vec::as_slice).unwrap_or_default(), ..self.note() };
         let out = edit::apply_many(&space, gate(), &report, &files, &note, None);
         if !out.written || out.git_error.is_some() {
             return Err(self.refused(&refusal(&out)));
@@ -1233,6 +1245,9 @@ impl Again<'_> {
     fn carry(&mut self, mine_wins: bool) -> Result<Option<String>, Stop> {
         let h = history::current();
         let (o, repo, spaces) = (self.o, self.repo, self.spaces);
+        // a file a git filter is meant to change is said before any is read as text or written: this
+        // asks all `can_commit` does, on both backends, and by this change's own attributes too
+        h.can_lay(repo, &o.entry.id, &o.files.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>()).map_err(|e| self.refused(&e))?;
         let mut gated: BTreeMap<usize, Vec<(String, Option<String>)>> = BTreeMap::new();
         let mut plain: Vec<(String, Option<Vec<u8>>)> = Vec::new();
         let same = |a: &Option<Vec<u8>>, b: &Option<Vec<u8>>| match (a, b) {
@@ -1240,11 +1255,11 @@ impl Again<'_> {
             (a, b) => a == b,
         };
         for (st, path) in &o.files {
-            if refused_path(path) || through_link(repo, &repo.join(path)) {
+            if history::is_own_path(path) || through_link(repo, &repo.join(path)) {
                 return Err(self.refused(&format!("it changed {}, which sync never writes", path)));
             }
-            let old = if *st == 'A' { None } else { h.blob(repo, &o.parent, path, How::Plain)? };
-            let new = if *st == 'D' { None } else { h.blob(repo, &o.entry.id, path, How::Plain)? };
+            let old = if *st == 'A' { None } else { h.blob(repo, &o.parent, path, How::Plumb)? };
+            let new = if *st == 'D' { None } else { h.blob(repo, &o.entry.id, path, How::Plumb)? };
             let now = std::fs::read(repo.join(path)).ok();
             if same(&now, &new) {
                 continue;
@@ -1431,7 +1446,7 @@ fn draft_on(repo: &Path, spaces: &[PathBuf], d: &OpenDraft, onto: &str) -> Resul
 /// meanwhile: one that clashes stops the sync with no draft moved.
 fn move_drafts(repo: &Path, spaces: &[PathBuf], drafts: &[OpenDraft]) -> Result<(), String> {
     let h = history::current();
-    let onto = h.resolve(repo, "HEAD", How::Plain)?;
+    let onto = h.resolve(repo, "HEAD", How::Plumb)?;
     let made: Vec<String> = drafts.iter().map(|d| draft_on(repo, spaces, d, &onto)).collect::<Result<_, _>>()?;
     let lock = edit::repo_lock(repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1529,7 +1544,7 @@ fn sync(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
     let net = history::net(token);
     let url = net.remote_url(&repo, How::Plain).map_err(|_| NO_ADDRESS.to_string())?;
     let (host, label) = edit::remote_label(&url);
-    let branch = h.head_name(&repo, How::Plain)?;
+    let branch = h.head_name(&repo, How::Plumb)?;
     if branch == "HEAD" {
         return Err("the folder is on no branch, so there is nothing to sync".into());
     }
@@ -1541,11 +1556,11 @@ fn sync(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
         let lock = edit::repo_lock(&repo);
         let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
         all_committed(&repo, &spaces)?;
-        let head = h.resolve(&repo, "HEAD", How::Plain).map_err(|_| "this history has no change yet, so there is nothing to sync".to_string())?;
+        let head = h.resolve(&repo, "HEAD", How::Plumb).map_err(|_| "this history has no change yet, so there is nothing to sync".to_string())?;
         let refs = net.remote_refs(&repo, &url, &host, token)?;
         // each ref the address names, as (its id, its name)
         let Some((shared, _)) = refs.iter().find(|(_, r)| *r == format!("refs/heads/{}", branch)) else {
-            let n = h.count(&repo, "HEAD", true, None, How::Plain)? as usize;
+            let n = h.count(&repo, "HEAD", true, None, How::Plumb)? as usize;
             drop(_one);
             return one_way(root, spaces_root, &label, Plan::Send(n), ask);
         };
@@ -1556,7 +1571,7 @@ fn sync(root: &Path, spaces_root: &Path, ask: &Ask) -> Result<Done, String> {
             if !h.is_ancestor(&repo, shared, &theirs).unwrap_or(false) {
                 return Err(format!("git fetched {} from {} but this folder still shows an older one: check this folder's git settings for origin, then sync again", branch, label));
             }
-            let subjects = |r: &str| -> Vec<String> { h.log(&repo, &LogAsk { rev: r, first_parent: true, ..Default::default() }, How::Plain).map(|l| l.into_iter().rev().map(|e| e.subject).collect()).unwrap_or_default() };
+            let subjects = |r: &str| -> Vec<String> { h.log(&repo, &LogAsk { rev: r, first_parent: true, ..Default::default() }, How::Plumb).map(|l| l.into_iter().rev().map(|e| e.subject).collect()).unwrap_or_default() };
             if theirs == head {
                 Plan::Nothing
             } else if h.is_ancestor(&repo, &head, &theirs)? {
@@ -1639,7 +1654,7 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
         let _trust: Vec<SpaceLock> = spaces.iter().map(|s| SpaceLock::take(s, "trust.lock")).collect::<Result<_, _>>()?;
         let lock = edit::repo_lock(repo);
         let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if h.resolve(repo, "HEAD", How::Plain)? != d.head {
+        if h.resolve(repo, "HEAD", How::Plumb)? != d.head {
             return Err("This space changed while sync was looking (a save or an Accept landed): sync again.".into());
         }
         all_committed(repo, spaces)?;
@@ -1654,12 +1669,12 @@ fn rebase(repo: &Path, root: &Path, spaces: &[PathBuf], label: &str, d: Diverged
                 }
             }
         }
-        let laid = lay(repo, spaces, &d.head, &d.theirs, &BTreeSet::new()).map_err(|e| {
+        let laid = lay(repo, spaces, &d.head, &d.theirs, Lay::Bring, &BTreeSet::new()).map_err(|e| {
             stop_working(repo);
             format!("{}. Nothing changed here.", e)
         })?;
         if let Err(e) = h.update_ref(repo, "HEAD", &d.theirs, Some(&d.head), "lorefile: sync, lined up with the shared copy") {
-            let back = lay(repo, spaces, &d.theirs, &d.head, &laid.into_iter().collect());
+            let back = lay(repo, spaces, &d.theirs, &d.head, Lay::Back, &laid.into_iter().collect());
             stop_working(repo);
             return Err(format!("sync could not move the branch ({}){}", e, if back.is_ok() { "; nothing changed here" } else { "" }));
         }
@@ -1749,7 +1764,7 @@ fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)]
     let h = history::current();
     off_at("the files laid")?;
     // the folder now holds exactly what the shared copy does, or git reads a file here another way
-    let laid: BTreeSet<String> = h.changed(repo, &d.head, &d.theirs, ".", false, How::Plain)?.into_iter().map(|(_, p)| p).collect();
+    let laid: BTreeSet<String> = h.changed(repo, &d.head, &d.theirs, ".", false, How::Plumb)?.into_iter().map(|(_, p)| p).collect();
     let other: Vec<String> = changed_here(repo)?.into_iter().filter(|p| laid.contains(p)).collect();
     if !other.is_empty() {
         *touched = laid;
@@ -1760,7 +1775,7 @@ fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)]
     let mut records: Vec<Record> = Vec::new();
     for o in &d.ours {
         let subject = o.entry.subject.clone();
-        match make_again(repo, spaces, o, keep, touched)? {
+        match make_again(repo, spaces, o, &d.unseen, keep, touched)? {
             Step::Replayed { space, id, commit, dropped } => {
                 done.replayed.push(if dropped { format!("{} (part of it)", subject) } else { subject });
                 records.push((space, id, commit, false));
@@ -1777,8 +1792,8 @@ fn on_top(repo: &Path, spaces: &[PathBuf], d: &Diverged, keep: &[(String, Keep)]
         }
         // one commit of sync's own on top, or none; anything else is somebody's save, which a later
         // refusal must not take back: `tip` then stays behind, and `restore` sees it
-        let now = h.resolve(repo, "HEAD", How::Plain)?;
-        if now != *tip && h.log(repo, &LogAsk { rev: &now, limit: Some(1), ..Default::default() }, How::Plain)?.first().is_some_and(|e| e.parents.first() == Some(tip) && e.body.contains(&o.entry.id)) {
+        let now = h.resolve(repo, "HEAD", How::Plumb)?;
+        if now != *tip && h.log(repo, &LogAsk { rev: &now, limit: Some(1), ..Default::default() }, How::Plumb)?.first().is_some_and(|e| e.parents.first() == Some(tip) && e.body.contains(&o.entry.id)) {
             *tip = now;
         }
     }
@@ -1794,7 +1809,7 @@ fn stopped(root: &Path, label: &str, mut done: Done, open: Vec<Conflict>) -> Don
     if std::fs::create_dir_all(&dir).is_ok() {
         let at = chrono::Utc::now();
         let text = serde_json::to_string_pretty(&json!({ "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "with": label, "conflicts": open })).unwrap_or_default();
-        let _ = std::fs::write(dir.join(format!("{}.json", at.format("%Y%m%d-%H%M%S"))), text);
+        let _ = edit::write_beside(&dir.join(format!("{}.json", at.format("%Y%m%d-%H%M%S"))), text.as_bytes(), edit::Perms::New);
     }
     done.said = format!("{} both copies changed: keep one side for each (lorefile sync --keep ours|theirs <item>, or the Share card), then sync again. Nothing was written.", if open.len() == 1 { "1 item".to_string() } else { format!("{} items", open.len()) });
     done.conflicts = open;
@@ -1827,15 +1842,26 @@ pub fn forget(root: &Path, spaces_root: &Path) -> Result<String, String> {
     Ok(if rows.is_empty() { "No sync backups to drop.".into() } else { format!("Dropped {}.", plural(rows.len(), "sync backup")) })
 }
 
-/// A conflict as the CLI prints it.
+/// Text another copy may have written (a commit's subject, a name, a description), for a terminal:
+/// without the characters that move its cursor, change its colours or turn its text around. Lines stay
+/// lines.
+pub fn for_terminal(t: &str) -> String {
+    t.chars().filter(|c| *c == '\n' || *c == '\t' || !(c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))).collect()
+}
+
+/// A conflict as the CLI prints it: each side's words on one line of their own, so they can't pass for
+/// another line of it.
 pub fn conflict_text(c: &Conflict) -> String {
+    let one_line = |t: &str| for_terminal(t).split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = |s: &Side| Side { change: one_line(&s.change), by: one_line(&s.by), at: one_line(&s.at), says: one_line(&s.says) };
+    let (item, ours, theirs) = (one_line(&c.item), clean(&c.ours), clean(&c.theirs));
     let line = "-".repeat(65);
     let side = |name: &str, s: &Side| {
         let who = [s.by.as_str(), s.at.as_str()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", ");
         format!("{}{}:\n  {}\n  \"{}\"", name, if who.is_empty() { String::new() } else { format!(" ({})", who) }, s.change, s.says)
     };
     let choices = if c.both { "--keep ours | --keep theirs | --keep both" } else { "--keep ours | --keep theirs" };
-    format!("Conflict: {}\n{}\n{}\n{}\n{}\n{}  \"{}\"", c.item, line, side("Here", &c.ours), side("Shared copy", &c.theirs), line, choices, c.item)
+    format!("Conflict: {}\n{}\n{}\n{}\n{}\n{}  \"{}\"", item, line, side("Here", &ours), side("Shared copy", &theirs), line, choices, item)
 }
 
 #[cfg(test)]

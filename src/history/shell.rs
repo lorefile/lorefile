@@ -949,6 +949,9 @@ pub(crate) fn in_words(err: &str, host: &str) -> String {
 // The backend
 // ---------------------------------------------------------------------------
 
+/// The tree with nothing in it: what a first Pull into a history with no commit is measured from.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 /// "No such ref yet" for `update-ref`'s old value.
 const ZERO: &str = "0000000000000000000000000000000000000000";
 
@@ -1305,11 +1308,11 @@ impl History for Shell {
         if !merge {
             return Ok(());
         }
-        let index = scratch_path("index");
-        let _clean = Scratch(vec![index.clone()]);
-        let env = [("GIT_INDEX_FILE", index.to_string_lossy().to_string())];
-        plumb(repo, &["read-tree", "HEAD"], None, &env)?;
-        refuse_filtered(repo, &env, paths)
+        filtered_at(repo, "HEAD", paths, (super::NOT_ON_A_BRANCH, super::NOT_SAVED))
+    }
+
+    fn can_lay(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<(), String> {
+        filtered_at(repo, rev, paths, (super::NOT_IN_A_SYNC, super::NOT_SYNCED))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1323,7 +1326,7 @@ impl History for Shell {
         let written: Vec<&(String, Option<String>)> = files.iter().filter(|(_, t)| t.is_some()).collect();
         // the texts go in as they are (a draft is read back the same way), so a file a git filter is
         // meant to change is refused before any is written (0.4.6 lane F)
-        refuse_filtered(repo, &env, &written.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>())?;
+        refuse_filtered(repo, &env, &written.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), (super::NOT_ON_A_BRANCH, super::NOT_SAVED))?;
         if !written.is_empty() {
             std::fs::create_dir_all(&texts).map_err(|e| format!("could not write a temporary file: {}", e))?;
             let mut paths = String::new();
@@ -1435,10 +1438,17 @@ impl History for Shell {
         }
         fetch.extend(["origin", branch]);
         git_net(repo, &guard, &fetch).map_err(|e| left_out_words(in_words(&e, host), &guard))?;
+        // what it brings is looked at before any file changes: nothing in `.lorefile` or `.git`, no link
+        // and no submodule. When both copies changed, the merge below says so and writes nothing
+        let theirs = self.resolve(repo, "FETCH_HEAD", How::Plumb)?;
+        let head = self.resolve(repo, "HEAD", How::Plumb).ok();
+        if head.as_deref().map(|h| self.is_ancestor(repo, h, &theirs)).transpose()?.unwrap_or(true) {
+            super::brought(self, repo, head.as_deref().unwrap_or(EMPTY_TREE), &theirs).map_err(super::not_pulled)?;
+        }
         // the merge writes files and reaches nothing: `quiet_cmd` (`QUIET`'s fsmonitor, and no
         // transport, so a folder that says it is a partial clone fetches nothing through its own
         // programs), then the guard's filters and signature checker
-        let merged = quiet_cmd(repo).args(&guard.config).args(["merge", "-q", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"]).output().map_err(|e| format!("git: {}", e))?;
+        let merged = quiet_cmd(repo).args(&guard.config).args(["merge", "-q", "--ff-only", "--no-overwrite-ignore", &theirs]).output().map_err(|e| format!("git: {}", e))?;
         if !merged.status.success() {
             let err = String::from_utf8_lossy(&merged.stderr).trim().to_string();
             return Err(in_words(if err.is_empty() { "git merge failed" } else { &err }, host));
@@ -1586,11 +1596,23 @@ fn scratch_path(what: &str) -> PathBuf {
     std::env::temp_dir().join(format!("lorefile-{}-{}-{}", what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
 }
 
+/// Why a filtered file is refused, and what did not happen and what to do instead.
+type Refusal = (&'static str, (&'static str, &'static str));
+
+/// `refuse_filtered` with the `.gitattributes` the commit `rev` has.
+fn filtered_at(repo: &Path, rev: &str, paths: &[String], words: Refusal) -> Result<(), String> {
+    let index = scratch_path("index");
+    let _clean = Scratch(vec![index.clone()]);
+    let env = [("GIT_INDEX_FILE", index.to_string_lossy().to_string())];
+    plumb(repo, &["read-tree", rev], None, &env)?;
+    refuse_filtered(repo, &env, paths, words)
+}
+
 /// `Err` in words when one of `paths` (from the top) is a file a git filter is meant to change
 /// (git-crypt, Git LFS): by the folder's attributes, as `git add` reads them, or by the
 /// `.gitattributes` in the temporary index `env` names (the tree a branch commit is built on).
 /// `git check-attr` reads attributes and runs no program.
-fn refuse_filtered(repo: &Path, env: &[(&str, String)], paths: &[String]) -> Result<(), String> {
+fn refuse_filtered(repo: &Path, env: &[(&str, String)], paths: &[String], (why, end): Refusal) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -1600,7 +1622,7 @@ fn refuse_filtered(repo: &Path, env: &[(&str, String)], paths: &[String]) -> Res
         let said = plumb(repo, args, Some(asked.clone()), env)?;
         let fields: Vec<&str> = said.split('\0').collect();
         if let Some(f) = fields.chunks_exact(3).find(|f| !matches!(f[2], "unspecified" | "unset" | "set" | "")) {
-            return Err(super::filtered_words(f[0], f[2], super::NOT_ON_A_BRANCH, super::NOT_SAVED));
+            return Err(super::filtered_words(f[0], f[2], why, end));
         }
     }
     Ok(())

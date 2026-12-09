@@ -1193,7 +1193,7 @@ pub fn main() -> Result<()> {
             answers.push((item.trim().to_string(), side));
         }
         let token = if *token_stdin { Some(token_from_stdin()?) } else { None };
-        let done = crate::sync::run(&info.dir, &reg.root, &crate::sync::Ask { token: token.as_deref(), status: *status, keep: &answers, include_private: cli.include_private }).map_err(|e| anyhow::anyhow!(e))?;
+        let done = crate::sync::run(&info.dir, &reg.root, &crate::sync::Ask { token: token.as_deref(), status: *status, keep: &answers, include_private: cli.include_private }).map_err(|e| anyhow::anyhow!(crate::sync::for_terminal(&e)))?;
         if !done.line.is_empty() {
             // event: a sync that wrote files emits its `space_changed` below; one that only pushed changes no file
             proposals::log(&info.dir, "person via CLI", &done.line, "");
@@ -1204,7 +1204,7 @@ pub fn main() -> Result<()> {
         if cli.json {
             print_json(&done);
         } else {
-            println!("{}", done.said);
+            println!("{}", crate::sync::for_terminal(&done.said));
             for c in &done.conflicts {
                 println!("\n{}", crate::sync::conflict_text(c));
             }
