@@ -96,7 +96,11 @@ fn proposed(dir: &Path, op: Json) -> String {
 /// An agent proposes `op` on the copy at `dir` and `person` accepts it there, which merges its
 /// branch: the proposal's id.
 fn accepted(dir: &Path, op: Json, person: &str) -> String {
-    let id = proposed(dir, op);
+    accept(dir, &proposed(dir, op), person)
+}
+
+/// `person` accepts the proposal that waits on the copy at `dir`.
+fn accept(dir: &Path, id: &str, person: &str) -> String {
     let space = Space::load(dir).unwrap();
     let w = space.proposals().unwrap().into_iter().find(|w| w.id == id).expect("the proposal waits");
     let done = space.accept(&w, &Decider::person(person)).unwrap();
@@ -389,7 +393,7 @@ fn a_branch_that_moved_during_sync_is_never_moved_over() {
     run(&p.a, &p.a, &Ask { status: true, ..Default::default() }).unwrap();
     let h = history::current();
     let (was, theirs) = (head(&p.a), h.tip(&p.a, "refs/remotes/origin/main").unwrap().unwrap());
-    let spaces = spaces_in(&p.a, &p.a);
+    let spaces = spaces_in(&p.a, &p.a).unwrap();
     let d = classify(&p.a, &spaces, &was, &theirs).unwrap();
     // a save lands
     write(&p.a, "README.md", "landed meanwhile\n");
@@ -691,7 +695,7 @@ fn a_sync_the_computer_stopped_part_way_is_put_back_by_the_next_one() {
         for (name, at) in [("onto", &onto), ("from", &from)] {
             h.update_ref(&p.a, &format!("{}/{}", WORKING_REFS, name), at, None, "test").unwrap();
         }
-        let laid = lay(&p.a, &spaces_in(&p.a, &p.a), &from, &onto, Lay::Bring, &BTreeSet::new()).unwrap();
+        let laid = lay(&p.a, &spaces_in(&p.a, &p.a).unwrap(), &from, &onto, Lay::Bring, &BTreeSet::new()).unwrap();
         h.update_ref(&p.a, "HEAD", &onto, Some(&from), "test").unwrap();
         h.reset_paths(&p.a, &laid);
         assert!(!read(&p.a, "glossary.yaml").contains("retainer"), "as the computer left it");
@@ -717,7 +721,7 @@ fn putting_back_never_takes_somebody_elses_save() {
     let tip = head(&p.a);
     by_hand(&p.a, &[("README.md", "landed\n")], "A save", "Kim via page");
     let now = head(&p.a);
-    let err = restore(&p.a, &spaces_in(&p.a, &p.a), &tip, &tip, &BTreeSet::new()).unwrap_err();
+    let err = restore(&p.a, &spaces_in(&p.a, &p.a).unwrap(), &tip, &tip, &BTreeSet::new()).unwrap_err();
     assert!(err.contains("it is kept"), "{}", err);
     assert_eq!((head(&p.a), read(&p.a, "README.md")), (now, "landed\n".to_string()));
 }
@@ -962,7 +966,7 @@ fn a_computer_that_goes_off_after_the_drafts_moved_gets_them_back() {
             continue;
         }
         // what the next sync does first: everything is back, the draft too
-        put_back_stopped(&p.a, &spaces_in(&p.a, &p.a)).unwrap();
+        put_back_stopped(&p.a, &spaces_in(&p.a, &p.a).unwrap()).unwrap();
         assert_eq!(state(&p.a), before);
         assert!(working(&p.a).is_empty() && changed_here(&p.a).unwrap().is_empty());
         // off once more at the same moment, and then a sync by itself gets there
@@ -1556,7 +1560,7 @@ fn a_computer_that_goes_off_while_files_are_written_gets_everything_back() {
                 off(&p, "a file put back");
                 off(&p, "the branch put back");
             }
-            put_back_stopped(&p.a, &spaces_in(&p.a, &p.a)).unwrap();
+            put_back_stopped(&p.a, &spaces_in(&p.a, &p.a).unwrap()).unwrap();
             assert_eq!(state(&p.a), before, "{}", at);
             assert!(working(&p.a).is_empty() && changed_here(&p.a).unwrap().is_empty() && !saving_file(&p.a).exists(), "{}", at);
             assert!(sync(&p.a).pushed, "{}", at);
@@ -1570,7 +1574,7 @@ fn a_computer_that_goes_off_while_files_are_written_gets_everything_back() {
         write(&p.a, "glossary.yaml", text);
         write(&p.a, "types/.lorefile-00112233aabbccdd.tmp", "hal");
         std::fs::write(saving_file(&p.a), json!({ "glossary.yaml": mark(Some(text.as_bytes())) }).to_string()).unwrap();
-        put_back_stopped(&p.a, &spaces_in(&p.a, &p.a)).unwrap();
+        put_back_stopped(&p.a, &spaces_in(&p.a, &p.a).unwrap()).unwrap();
         assert_eq!(state(&p.a), before);
         // a person's edit since: nothing changes
         let Some((p, _)) = start("edited") else { return };
@@ -1748,4 +1752,185 @@ fn on_windows_a_command_is_printed_only_when_every_word_is_plain() {
     // a name over two lines is printed on one
     assert!(command("acme", &[], &[asked("decided entity Invoice: Paid\n  means settled", true)], Shell::Windows).ends_with(" --keep SIDE \"decided entity Invoice: Paid means settled\""));
     assert_eq!(Shell::here() == Shell::Windows, cfg!(windows));
+}
+
+/// A folder and all in it, its history too, as a person copies one.
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().map(|e| e.unwrap()) {
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() { copy_folder(&e.path(), &to) } else { std::fs::copy(e.path(), to).map(|_| ()).unwrap() }
+    }
+}
+
+/// One proposal accepted on both copies: the folder was copied while it waited, so both merge the very same
+/// commit (as they do when the same proposal is made on both within a second). Git's merge base is then
+/// that commit; what it changed is still something both copies have.
+#[test]
+fn a_proposal_both_copies_held_and_accepted_is_already_there() {
+    let word = json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "Billed monthly." });
+    let field = json!({ "op": "add_property", "type": "Invoice", "property": "due", "datatype": "date", "description": "When it is due." });
+    for backend in backends() {
+        history::use_for_tests(backend);
+        for later in [false, true] {
+            let Some(p) = pair(&format!("held-{}-{:?}", later, backend)) else { return };
+            let ids: Vec<String> = [describe("Invoice", "A bill."), word.clone(), field.clone()].into_iter().map(|op| proposed(&p.a, op)).collect();
+            let kim = p.root.join("kim");
+            copy_folder(&p.a, &kim);
+            let kim = edit::canon(&kim);
+            for id in &ids {
+                accept(&p.a, id, "Sam");
+                accept(&kim, id, "Kim");
+            }
+            let merged = |dir: &Path| log(dir, 1).remove(0).parents[1].clone();
+            assert_eq!(merged(&p.a), merged(&kim), "both merged one commit");
+            assert_ne!(head(&p.a), head(&kim));
+            accepted(&p.a, describe("Project", "Sam's work."), "Sam");
+            if later {
+                accepted(&kim, describe("Invoice", "A bill, as Kim says it later."), "Kim");
+            }
+            push(&kim);
+            let mut done = sync(&p.a);
+            if later {
+                // what Kim changed after it is still asked about, as for any item both changed
+                assert!(!done.written && done.conflicts.len() == 1 && done.conflicts[0].item == "entity Invoice", "{:?}", done);
+                done = sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap();
+            }
+            assert!(done.conflicts.is_empty() && done.pushed && done.replayed.len() == 1 && done.already_there.len() + done.left_out.len() == 3, "{:?}", done);
+            assert_eq!(done.left_out.len(), usize::from(later), "{:?}", done);
+            assert_eq!(read(&p.a, "types/invoice.yaml").contains("as Kim says it later"), later);
+            assert!(read(&p.a, "glossary.yaml").matches("term: retainer").count() == 1 && read(&p.a, "types/project.yaml").contains("Sam's work."));
+            sync(&kim);
+            assert_eq!(head(&p.a), head(&kim));
+        }
+    }
+}
+
+/// The other copy took this one's main line in with a merge made by hand: what it took in is no change of
+/// its own, so a change made here since is no question.
+#[test]
+fn a_main_line_the_other_copy_merged_by_hand_is_no_change_of_its_own() {
+    for backend in backends() {
+        history::use_for_tests(backend);
+        let Some(p) = pair(&format!("hand-merge-{:?}", backend)) else { return };
+        let h = history::current();
+        accepted(&p.a, describe("Invoice", "Sam's bill."), "Sam");
+        push(&p.a);
+        let sams = head(&p.a);
+        accepted(&p.b, describe("Project", "Kim's work."), "Kim");
+        let url = p.far.to_string_lossy().to_string();
+        history::net(None).fetch(&p.b, &url, "far", "main", None).unwrap();
+        let files: Vec<(String, Option<String>)> = ["types/invoice.yaml", "trust.yaml"].iter().map(|f| (f.to_string(), Some(read(&p.a, f)))).collect();
+        let merge = h.commit_tree(&p.b, "HEAD", &[&head(&p.b), &sams], &files, &history::Ident::new("Kim", "kim@example.com"), None, "Merge by hand").unwrap();
+        h.update_ref(&p.b, "HEAD", &merge, Some(&head(&p.b)), "merge").unwrap();
+        push(&p.b);
+        accepted(&p.a, describe("Invoice", "Sam's bill, said again."), "Sam");
+        let done = sync(&p.a);
+        assert!(done.conflicts.is_empty() && done.pushed && done.replayed.len() == 1, "{:?}", done);
+        assert!(read(&p.a, "types/invoice.yaml").contains("said again") && read(&p.a, "types/project.yaml").contains("Kim's work."));
+    }
+}
+
+/// Each of git's answers sync reads, failing once: the sync stops in words with the space as it was, or
+/// ends as it would have. A failed read is never a question to a person, a change lost, or one made twice.
+/// `LOREFILE_SWEEP=all` fails every call of git's in turn, the writes too: one that stops part way is then
+/// put right by the next sync.
+#[cfg(unix)]
+#[test]
+fn a_failed_read_is_never_taken_for_an_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    if history::shell::git_present() != Some(true) {
+        return;
+    }
+    history::use_for_tests(history::Backend::Shell);
+    let all = std::env::var("LOREFILE_SWEEP").is_ok_and(|v| v == "all");
+    let word = json!({ "op": "add_term", "term": "retainer", "means": "Project", "description": "Billed monthly." });
+    let Some(p) = pair("failed-read") else { return };
+    by_hand(&p.a, &[("types/project.yaml", &PROJECT.replace("Work done", "Sam's work done"))], "Sam's words", "Sam via editor");
+    accepted(&p.a, word.clone(), "Sam");
+    accepted(&p.b, word, "Kim");
+    push(&p.b);
+    let kept = scratch("failed-read-kept");
+    let copies = ["a", "far.git"];
+    copies.iter().for_each(|d| copy_folder(&p.root.join(d), &kept.join(d)));
+    // git, but the call whose turn it is ends with an error and no words
+    let (fake, count, turn) = (kept.join("git"), kept.join("count"), kept.join("turn"));
+    let watched = if all { "*" } else { "*' diff-tree '*|*' cat-file '*|*' merge-base '*|*' log '*" };
+    std::fs::write(&fake, format!("#!/bin/sh\ncase \" $* \" in {})\n  n=$(($(cat '{c}')+1)); echo $n > '{c}'\n  if [ $n = $(cat '{t}') ]; then echo \"$*\" > '{c}.what'; exit 128; fi;;\nesac\nexec git \"$@\"\n", watched, c = count.display(), t = turn.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = state(&p.a);
+    let ended_right = |done: &Done, what: &str| {
+        assert!(done.conflicts.is_empty() && done.left_out.is_empty(), "{}: {:?}", what, done);
+        let (g, w) = (read(&p.a, "glossary.yaml"), read(&p.a, "types/project.yaml"));
+        assert!(g.matches("term: retainer").count() == 1 && w.contains("Sam's work done"), "{}: {}{}", what, g, w);
+    };
+    let (mut stopped, mut turns) = (0, 1);
+    loop {
+        std::fs::write(&count, "0").unwrap();
+        std::fs::write(&turn, turns.to_string()).unwrap();
+        history::shell::FAKE_GIT.with(|g| *g.borrow_mut() = Some(fake.to_string_lossy().to_string()));
+        let out = run(&p.a, &p.a, &Ask::default());
+        history::shell::FAKE_GIT.with(|g| *g.borrow_mut() = None);
+        let what = format!("call {}, {}", turns, read(&kept, "count.what"));
+        let reached = read(&kept, "count").trim().parse::<usize>().unwrap() >= turns;
+        if all {
+            eprintln!("{} {:?}", what, out.as_ref().map(|d| &d.said));
+        }
+        let as_it_was = match &out {
+            Err(e) => {
+                assert!(e.chars().any(char::is_alphabetic) && !e.starts_with('.') && !e.contains("read ()"), "{}: {}", what, e);
+                stopped += 1;
+                let same = state(&p.a) == before;
+                assert!(same || all, "{}: {}", what, e);
+                if !same {
+                    ended_right(&sync(&p.a), &what);
+                }
+                same
+            }
+            Ok(done) => {
+                ended_right(done, &what);
+                assert!(done.already_there.len() == 1 && done.carried.len() == 1, "{}: {:?}", what, done);
+                false
+            }
+        };
+        if !reached {
+            assert!(out.is_ok_and(|d| d.pushed));
+            break;
+        }
+        if !as_it_was {
+            for d in copies {
+                std::fs::remove_dir_all(p.root.join(d)).unwrap();
+                copy_folder(&kept.join(d), &p.root.join(d));
+            }
+        }
+        turns += 1;
+    }
+    assert!(stopped > 20, "{} of {} stopped it", stopped, turns);
+    let _ = std::fs::remove_dir_all(&kept);
+}
+
+/// What is in the folder: a file, nothing or a folder in its place, and a file that can't be read, which is
+/// not nothing.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_not_a_missing_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = scratch("unreadable");
+    write(&d, "a.yaml", "a: 1\n");
+    write(&d, ".lorefile/proposals/p-1.json", "{}");
+    assert_eq!(file_here(&d.join("a.yaml")).unwrap().as_deref(), Some("a: 1\n".as_bytes()));
+    for none in ["b.yaml", ".lorefile", "a.yaml/c.yaml"] {
+        assert_eq!(file_here(&d.join(none)).unwrap(), None, "{}", none);
+    }
+    assert!(proposals::list_whole(&d).unwrap().is_empty(), "a record that doesn't parse is left out");
+    for f in ["a.yaml", ".lorefile/proposals/p-1.json"] {
+        std::fs::set_permissions(d.join(f), std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    // a computer's administrator reads every file
+    if std::fs::read(d.join("a.yaml")).is_err() {
+        let e = file_here(&d.join("a.yaml")).unwrap_err();
+        assert!(e.contains("a.yaml could not be read") && e.contains("so sync stopped"), "{}", e);
+        assert!(proposals::list_whole(&d).unwrap_err().0.ends_with("p-1.json"));
+    }
+    let _ = std::fs::remove_dir_all(&d);
 }
