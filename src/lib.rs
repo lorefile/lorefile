@@ -47,7 +47,7 @@
 //! # What the library never does
 //!
 //! It never runs an action, and reads no credential but the sign-in of a server it starts. It
-//! writes a space's YAML files in three ways only, each through the page's save gate (compiled
+//! writes a space's YAML files in these ways only, each through the page's save gate (compiled
 //! again on today's files, refused if the space would have an error, written, committed when the
 //! space has its own history, recorded): [`Space::accept`] accepts a proposal for a named person,
 //! and that accept is the page's Accept and its Accept all, the same code (refused also if the space
@@ -55,7 +55,9 @@
 //! taken whole); and a `lorefile::Server` you start with
 //! edits on (the `serve` feature, below; `ServeOptions::allow_edit(true)`) writes as `lorefile
 //! serve --allow-edit` does: its page accepts and edits under its own sign-in, and an agent's clean
-//! change is written straight in. No other call writes a YAML file, and `Space::accept` takes none
+//! change is written straight in; and \[experimental\] [`Space::copy_to`] copies a space into an
+//! empty store as one change, in a person's name. A space kept in a store ([`Space::open`], #72) is
+//! written only as one [`Store::commit`] the gate made, never as a file. No other call writes a YAML file, and `Space::accept` takes none
 //! without a person's name; [`Space::propose`], [`Space::learn_run`] and
 //! [`Space::import_markdown`] write one proposal under `.lorefile/` (an import from notes, on its
 //! own branch in a folder with its own history), [`Space::export_markdown`] writes Markdown notes
@@ -148,6 +150,7 @@ mod iri;
 mod learn;
 mod review;
 mod review_dates;
+mod store;
 mod approvals;
 mod changes;
 mod extra;

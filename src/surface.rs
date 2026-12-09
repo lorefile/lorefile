@@ -1332,12 +1332,15 @@ fn api_lines_of(src: &str) -> Vec<String> {
                 }
             }
             syn::Item::Trait(t) if public(&t.vis) => {
-                out.push(format!("trait {}{}", t.ident, if t.supertraits.is_empty() { String::new() } else { format!(": {}", tidy(&t.supertraits)) }));
+                // an experimental trait (#72's `Store`) marks its line and each of its items, as an
+                // experimental struct marks its fields
+                let mark = experimental(&t.attrs);
+                out.push(format!("trait {}{}{}", t.ident, if t.supertraits.is_empty() { String::new() } else { format!(": {}", tidy(&t.supertraits)) }, mark));
                 for it in &t.items {
                     match it {
-                        syn::TraitItem::Fn(f) => out.push(format!("fn {}::{}", t.ident, sig_of(&f.sig))),
-                        syn::TraitItem::Const(c) => out.push(format!("const {}::{}: {}", t.ident, c.ident, tidy(&c.ty))),
-                        syn::TraitItem::Type(ty) => out.push(format!("type {}::{}", t.ident, ty.ident)),
+                        syn::TraitItem::Fn(f) => out.push(format!("fn {}::{}{}", t.ident, sig_of(&f.sig), mark)),
+                        syn::TraitItem::Const(c) => out.push(format!("const {}::{}: {}{}", t.ident, c.ident, tidy(&c.ty), mark)),
+                        syn::TraitItem::Type(ty) => out.push(format!("type {}::{}{}", t.ident, ty.ident, mark)),
                         other => panic!("src/api.rs: trait {} has an item the API list can't say: {}", t.ident, tidy(other)),
                     }
                 }
@@ -1476,6 +1479,9 @@ mod api_tests {
         assert!(unescaped.is_empty(), "write it `/// \\[experimental\\]`: {:?}", unescaped);
         assert_eq!(api_lines_of("/// [experimental] Not marked.\npub fn f() {}\n"), ["fn f()"]);
         assert_eq!(api_lines_of("/// \\[experimental\\] Marked.\npub fn f() {}\n"), ["fn f()   [experimental]"]);
+        // a trait's mark goes on its line and each of its items' (#72)
+        assert_eq!(api_lines_of("/// \\[experimental\\] Marked.\npub trait T: Send {\n    fn a(&self) -> u8;\n}\n"), ["fn T::a(&self) -> u8   [experimental]", "trait T: Send   [experimental]"]);
+        assert_eq!(api_lines_of("/// Stable.\npub trait T {\n    fn a(&self);\n}\n"), ["fn T::a(&self)", "trait T"]);
     }
 
     /// What a text of `src/lib.rs` makes public, by any kind of item: a `pub use`'s path, `fn name`
@@ -1608,7 +1614,15 @@ mod api_tests {
                 syn::Item::Static(st) if public(&st.vis) => names.visit_type(&st.ty),
                 syn::Item::Type(t) if public(&t.vis) => names.visit_type(&t.ty),
                 syn::Item::Fn(f) if public(&f.vis) => names.visit_signature(&f.sig),
-                syn::Item::Trait(t) if public(&t.vis) => names.visit_item_trait(t),
+                // a trait's signatures and supertraits, never a provided method's body (#72's `Store`)
+                syn::Item::Trait(t) if public(&t.vis) => {
+                    t.supertraits.iter().for_each(|b| names.visit_type_param_bound(b));
+                    for it in &t.items {
+                        if let syn::TraitItem::Fn(f) = it {
+                            names.visit_signature(&f.sig);
+                        }
+                    }
+                }
                 syn::Item::Struct(s) if public(&s.vis) => s.fields.iter().filter(|f| public(&f.vis)).for_each(|f| names.visit_type(&f.ty)),
                 syn::Item::Enum(e) if public(&e.vis) => e.variants.iter().flat_map(|v| v.fields.iter()).for_each(|f| names.visit_type(&f.ty)),
                 syn::Item::Impl(i) => {
@@ -1623,8 +1637,9 @@ mod api_tests {
                 _ => {}
             }
         }
-        // std's own names, written without `std::` (`Arc`, `Fn`, `Send` and `Sync` are a callback's, #74)
-        let builtin = ["String", "Vec", "Option", "Result", "bool", "u16", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "Arc", "Fn", "Send", "Sync", "serde_json::Value"];
+        // std's own names, written without `std::` (`Arc`, `Fn`, `Send` and `Sync` are a callback's, #74;
+        // `FnOnce` a store's lock release, #72)
+        let builtin = ["String", "Vec", "Option", "Result", "bool", "u16", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "Arc", "Fn", "FnOnce", "Send", "Sync", "serde_json::Value"];
         let leaks: BTreeSet<String> = names.0.into_iter().filter(|n| !own.contains(n) && !builtin.contains(&n.as_str()) && !n.starts_with("std::")).collect();
         assert!(leaks.is_empty(), "a public signature or field in src/api.rs names a type that is not the library's own, std's or serde_json::Value: {:?}", leaks);
         // the list says it too: no `crate::` anywhere

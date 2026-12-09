@@ -1,0 +1,184 @@
+//! Stores for the tests of #72: a folder wrapped as any store (so `Space::open` reads it through
+//! the store path, not as a folder), and a store of the test's own, as an app's database would be:
+//! it counts commits, can be changed from outside, and can have a writer land just before a commit.
+#![allow(dead_code)]
+
+use lorefile::{Commit, Error, FolderStore, HistoryEntry, LockGuard, MemoryStore, Rev, StateStore, Store};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// A `FolderStore` behind a store of another type: every call goes to the folder, but `Space::open`
+/// can't tell it is one, so it reads and writes the space through the store, as for any app's store.
+pub struct Wrapped(pub FolderStore);
+
+impl Wrapped {
+    pub fn new(dir: impl AsRef<Path>) -> Wrapped {
+        Wrapped(FolderStore::new(dir).unwrap())
+    }
+}
+
+impl Store for Wrapped {
+    fn read(&self, path: &str) -> Result<Option<String>, Error> {
+        self.0.read(path)
+    }
+    fn list(&self) -> Result<Vec<String>, Error> {
+        self.0.list()
+    }
+    fn version(&self) -> Result<Rev, Error> {
+        self.0.version()
+    }
+    fn commit(&self, change: &Commit) -> Result<Rev, Error> {
+        self.0.commit(change)
+    }
+    fn history(&self, path: Option<&str>, limit: usize) -> Result<Vec<HistoryEntry>, Error> {
+        self.0.history(path, limit)
+    }
+    fn state(&self) -> &dyn StateStore {
+        self.0.state()
+    }
+    fn rows(&self) -> Option<PathBuf> {
+        self.0.rows()
+    }
+}
+
+/// An app's own store: files and a version of its own, every commit kept, a change from outside
+/// (`poke`), and a change that lands just before the next commit (`land_before_commit`), as a
+/// second writer would. Its state is a `MemoryStore`'s.
+#[derive(Default)]
+pub struct Db {
+    inner: Mutex<Inner>,
+    state: MemoryStore,
+    rows: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct Inner {
+    files: BTreeMap<String, String>,
+    version: u64,
+    commits: Vec<Commit>,
+    before_commit: Option<(String, String)>,
+    reads: usize,
+}
+
+impl Db {
+    /// The YAML files of a folder (as `MemoryStore::from_folder` reads them), its rows read there.
+    pub fn of_folder(dir: impl AsRef<Path>) -> Db {
+        let mem = MemoryStore::from_folder(dir.as_ref()).unwrap();
+        Db { inner: Mutex::new(Inner { files: mem.files(), ..Default::default() }), state: MemoryStore::new(), rows: Some(dir.as_ref().to_path_buf()) }
+    }
+
+    /// An empty store, its rows read from `dir`.
+    pub fn empty(rows: impl AsRef<Path>) -> Db {
+        Db { rows: Some(rows.as_ref().to_path_buf()), ..Default::default() }
+    }
+
+    pub fn with_files(files: &[(&str, &str)]) -> Db {
+        Db { inner: Mutex::new(Inner { files: files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect(), ..Default::default() }), ..Default::default() }
+    }
+
+    /// A write from outside Lorefile: the app changed a file in its database.
+    pub fn poke(&self, path: &str, text: &str) {
+        let mut i = self.inner.lock().unwrap();
+        i.files.insert(path.to_string(), text.to_string());
+        i.version += 1;
+    }
+
+    /// The next commit finds this file changed by another writer first.
+    pub fn land_before_commit(&self, path: &str, text: &str) {
+        self.inner.lock().unwrap().before_commit = Some((path.to_string(), text.to_string()));
+    }
+
+    pub fn files(&self) -> BTreeMap<String, String> {
+        self.inner.lock().unwrap().files.clone()
+    }
+
+    pub fn commits(&self) -> Vec<Commit> {
+        self.inner.lock().unwrap().commits.clone()
+    }
+
+    pub fn reads(&self) -> usize {
+        self.inner.lock().unwrap().reads
+    }
+}
+
+impl Store for Db {
+    fn read(&self, path: &str) -> Result<Option<String>, Error> {
+        let mut i = self.inner.lock().unwrap();
+        i.reads += 1;
+        Ok(i.files.get(path).cloned())
+    }
+    fn list(&self) -> Result<Vec<String>, Error> {
+        Ok(self.inner.lock().unwrap().files.keys().cloned().collect())
+    }
+    fn version(&self) -> Result<Rev, Error> {
+        Ok(Rev::new(format!("v{}", self.inner.lock().unwrap().version)))
+    }
+    fn commit(&self, change: &Commit) -> Result<Rev, Error> {
+        let mut i = self.inner.lock().unwrap();
+        if let Some((p, t)) = i.before_commit.take() {
+            i.files.insert(p, t);
+            i.version += 1;
+        }
+        if change.expect().as_str() != format!("v{}", i.version) {
+            return Err(Error::Conflict { message: format!("the database is at v{}", i.version) });
+        }
+        for (p, t) in change.files() {
+            match t {
+                Some(t) => i.files.insert(p.clone(), t.clone()),
+                None => i.files.remove(p),
+            };
+        }
+        i.version += 1;
+        i.commits.push(change.clone());
+        Ok(Rev::new(format!("v{}", i.version)))
+    }
+    fn state(&self) -> &dyn StateStore {
+        &self.state
+    }
+    fn rows(&self) -> Option<PathBuf> {
+        self.rows.clone()
+    }
+}
+
+/// A store that can't be read: every call fails, in its own words.
+pub struct Broken;
+
+impl Store for Broken {
+    fn read(&self, _: &str) -> Result<Option<String>, Error> {
+        Err(Error::Io { message: "the database is down".into() })
+    }
+    fn list(&self) -> Result<Vec<String>, Error> {
+        Err(Error::Io { message: "the database is down".into() })
+    }
+    fn version(&self) -> Result<Rev, Error> {
+        Err(Error::Io { message: "the database is down".into() })
+    }
+    fn commit(&self, _: &Commit) -> Result<Rev, Error> {
+        Err(Error::Io { message: "the database is down".into() })
+    }
+    fn state(&self) -> &dyn StateStore {
+        self
+    }
+}
+
+impl StateStore for Broken {
+    fn proposals(&self) -> Result<Vec<String>, Error> {
+        Ok(vec![])
+    }
+    fn proposal(&self, _: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    fn put_proposal(&self, _: &str, _: &str, _: bool) -> Result<(), Error> {
+        Err(Error::Io { message: "the database is down".into() })
+    }
+    fn append_activity(&self, _: &str) -> Result<(), Error> {
+        Ok(())
+    }
+    fn activity(&self, _: usize) -> Result<Vec<String>, Error> {
+        Ok(vec![])
+    }
+    fn lock(&self, _: &str) -> Result<LockGuard, Error> {
+        Ok(LockGuard::new(|| {}))
+    }
+}

@@ -1085,7 +1085,7 @@ fn is_md(name: &str) -> bool {
 pub fn source_folder(ont: &Ontology, at: &Path) -> Option<String> {
     for s in ont.sources.values().filter(|s| crate::data::is_markdown(s)) {
         let Some(p) = s.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else { continue };
-        let folder = resolved(&ont.root.join(p));
+        let folder = resolved(&ont.rows_root().join(p));
         if at.starts_with(&folder) || folder.starts_with(at) {
             return Some(format!(
                 "{} is where source `{}` reads its notes from: that folder is a source of this space, and an export there would write over its rows. Write the notes somewhere else",

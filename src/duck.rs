@@ -1046,7 +1046,7 @@ impl Db {
             .execute_batch(&format!("SET search_path = '{},main';", RAW_SCHEMA))
             .map_err(|e| anyhow!("{}", e))
             .context("setting the raw connection's search path")?;
-        let root = std::fs::canonicalize(&ont.root).unwrap_or_else(|_| ont.root.clone());
+        let root = std::fs::canonicalize(ont.rows_root()).unwrap_or_else(|_| ont.rows_root().to_path_buf());
         let mut b = Builder { conn: &conn, has_json, attached: HashSet::new(), views: IndexMap::new(), skipped: IndexMap::new(), unreadable: IndexMap::new(), root, local_dirs: HashSet::new() };
         // parents before kinds: a `where` kind's view reads its parent's
         let mut order: Vec<&TypeDef> = ont.types.values().filter(|t| !t.rows_are_kinds()).collect();

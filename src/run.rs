@@ -895,7 +895,7 @@ pub fn already_known(ont: &Ontology, op: &Json) -> Option<Known> {
     }
     let known = match crate::patch::plan(ont, &bare) {
         // read as YAML: an op may lay the file out again without changing what it says
-        Ok(p) => std::fs::read_to_string(ont.root.join(&p.file)).ok().and_then(|now| serde_yaml::from_str::<serde_yaml::Value>(&now).ok()).is_some_and(|now| serde_yaml::from_str::<serde_yaml::Value>(&p.text).is_ok_and(|after| after == now)),
+        Ok(p) => crate::store::read(&ont.root, &p.file).ok().and_then(|now| serde_yaml::from_str::<serde_yaml::Value>(&now).ok()).is_some_and(|now| serde_yaml::from_str::<serde_yaml::Value>(&p.text).is_ok_and(|after| after == now)),
         // only the ops that refuse writing what is there already; "already exists" is another thing of that name
         Err(e) => matches!(bare["op"].as_str(), Some("set_approval" | "add_site_page" | "add_site_note")) && e.contains(" already "),
     };

@@ -59,7 +59,9 @@ pub fn check_size(files: &[(String, String)]) -> Result<(), String> {
 pub fn check_paths(root: &Path, files: &[(String, String)], people_ok: bool) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    let root_c = root.canonicalize().map_err(|e| format!("the space's folder {}: {}", root.display(), e))?;
+    // a space kept in a store (#72) has no folder, so no link on the way: its paths are fenced alone
+    let bound = crate::store::is_bound(root);
+    let root_c = if bound { root.to_path_buf() } else { root.canonicalize().map_err(|e| format!("the space's folder {}: {}", root.display(), e))? };
     for (path, text) in files {
         let raw = path.trim();
         if Path::new(raw).is_absolute() || raw.starts_with('/') || raw.starts_with('~') {
@@ -80,13 +82,15 @@ pub fn check_paths(root: &Path, files: &[(String, String)], people_ok: bool) -> 
         }
         // no symbolic link anywhere on the way, even one that points back inside
         let mut probe = root_c.clone();
-        for part in rel.split('/') {
+        for part in rel.split('/').filter(|_| !bound) {
             probe = probe.join(part);
             if std::fs::symlink_metadata(&probe).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
                 return Err(format!("`{}`: {} is a symbolic link; a bundle never writes through one", rel, probe.strip_prefix(&root_c).map(|p| p.display().to_string()).unwrap_or_default()));
             }
         }
-        edit::resolve_in_root(root, &rel).map_err(|e| format!("`{}`: {}", rel, e))?;
+        if !bound {
+            edit::resolve_in_root(root, &rel).map_err(|e| format!("`{}`: {}", rel, e))?;
+        }
         if text.trim().is_empty() {
             return Err(format!("`{}`: the file's text is empty", rel));
         }
@@ -149,7 +153,7 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
         summary.to_string()
     };
     let out = Outcome { file: rels[0].clone(), files: rels.clone(), kind: kind.to_string(), name: format!("{} files", rels.len()), ok: true, diagnostics, ..Default::default() };
-    let parts: Vec<ProposedFile> = files.iter().map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: std::fs::read_to_string(root.join(f)).unwrap_or_default(), summary: String::new() }).collect();
+    let parts: Vec<ProposedFile> = files.iter().map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: crate::store::read(root, f).unwrap_or_default(), summary: String::new() }).collect();
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary)?;
     p.kind = kind.to_string();
     p.name = format!("{} files", rels.len());

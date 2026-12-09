@@ -908,7 +908,7 @@ impl<'a> DataLayer<'a> {
 
     fn file_path(&self, src: &SourceDef, table: &str) -> PathBuf {
         let folder = src.path.clone().unwrap_or_else(|| "data".into());
-        let mut p = self.ont.root.join(folder);
+        let mut p = self.ont.rows_root().join(folder);
         if table.ends_with(".csv") {
             p.push(table);
         } else {
@@ -922,7 +922,7 @@ impl<'a> DataLayer<'a> {
     /// so as before. Outside, it is never opened, and the error says why and what to do.
     fn readable_file(&self, src: &SourceDef, table: &str) -> Result<PathBuf> {
         let p = self.file_path(src, table);
-        match crate::sources::fence(&self.ont.root, &p) {
+        match crate::sources::fence(self.ont.rows_root(), &p) {
             Ok(f) => Ok(f.path),
             Err(crate::sources::Unfenced::Missing) => Ok(p),
             Err(crate::sources::Unfenced::Outside(real)) => Err(anyhow!("{}", crate::sources::outside_words(&src.connection, &real))),
@@ -1306,8 +1306,8 @@ impl<'a> DataLayer<'a> {
     /// outside has no path (it is counted, never read).
     fn note_files(&self, src: &SourceDef, binding: &TypeSource) -> Result<NoteFiles> {
         let (dir, pattern) = notes_at(src, binding).map_err(|e| anyhow!("{}", e))?;
-        let folder = self.ont.root.join(&dir);
-        let real = match crate::sources::fence(&self.ont.root, &folder) {
+        let folder = self.ont.rows_root().join(&dir);
+        let real = match crate::sources::fence(self.ont.rows_root(), &folder) {
             Ok(f) => f.path,
             Err(crate::sources::Unfenced::Missing) => anyhow::bail!("folder not found: {}", folder.display()),
             Err(crate::sources::Unfenced::Outside(real)) => anyhow::bail!("{}", crate::sources::outside_words(&src.connection, &real)),
@@ -1327,7 +1327,7 @@ impl<'a> DataLayer<'a> {
         for n in names.into_iter().take(MAX_NOTES) {
             // each note fenced too, by where it really is: a link in the folder to a file outside
             // is never read, whatever its name
-            match crate::sources::fence(&self.ont.root, &real.join(&n)) {
+            match crate::sources::fence(self.ont.rows_root(), &real.join(&n)) {
                 Ok(f) if f.path.is_file() => out.push((n, Some(f.path))),
                 Ok(_) => {}
                 Err(crate::sources::Unfenced::Outside(_)) => out.push((n, None)),
@@ -2012,8 +2012,8 @@ impl<'a> DataLayer<'a> {
         }
         let csv = s.kind.eq_ignore_ascii_case("csv");
         // a file's path as the space names it: against the folder as given, or where it really is
-        let real_root = std::fs::canonicalize(&self.ont.root).unwrap_or_else(|_| self.ont.root.clone());
-        let rel = |p: &std::path::Path| p.strip_prefix(&self.ont.root).or_else(|_| p.strip_prefix(&real_root)).map(|r| r.display().to_string()).unwrap_or_else(|_| p.display().to_string());
+        let real_root = std::fs::canonicalize(self.ont.rows_root()).unwrap_or_else(|_| self.ont.rows_root().to_path_buf());
+        let rel = |p: &std::path::Path| p.strip_prefix(self.ont.rows_root()).or_else(|_| p.strip_prefix(&real_root)).map(|r| r.display().to_string()).unwrap_or_else(|_| p.display().to_string());
         let (mut loaded, mut rows) = (0usize, 0u64);
         let mut missing: Vec<Json> = Vec::new();
         for (table, names) in &tables {

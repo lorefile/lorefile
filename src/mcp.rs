@@ -897,7 +897,7 @@ impl<'a> Server<'a> {
                 if let Some(r) = out.raised.as_ref().filter(|r| r.file != file) {
                     p.files = vec![
                         ProposedFile { file: file.to_string(), content: content.to_string(), before: p.before.clone(), summary: summary.to_string() },
-                        ProposedFile { file: r.file.clone(), content: r.text.clone(), before: std::fs::read_to_string(root.join(&r.file)).unwrap_or_default(), summary: r.words.clone() },
+                        ProposedFile { file: r.file.clone(), content: r.text.clone(), before: crate::store::read(root, &r.file).unwrap_or_default(), summary: r.words.clone() },
                     ];
                 } else if let Some(r) = out.raised.as_ref() {
                     p.content = r.text.clone();
@@ -958,13 +958,13 @@ impl<'a> Server<'a> {
         let mut files: Vec<ProposedFile> = plan
             .files
             .iter()
-            .map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: std::fs::read_to_string(root.join(f)).unwrap_or_default(), summary: plan.summary_for(f) })
+            .map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: crate::store::read(root, f).unwrap_or_default(), summary: plan.summary_for(f) })
             .collect();
         // the manifest the save raised goes with it: Accept writes exactly what was checked
         if let Some(r) = &out.raised {
             match files.iter_mut().find(|f| f.file == r.file) {
                 Some(f) => f.content = r.text.clone(),
-                None => files.push(ProposedFile { file: r.file.clone(), content: r.text.clone(), before: std::fs::read_to_string(root.join(&r.file)).unwrap_or_default(), summary: r.words.clone() }),
+                None => files.push(ProposedFile { file: r.file.clone(), content: r.text.clone(), before: crate::store::read(root, &r.file).unwrap_or_default(), summary: r.words.clone() }),
             }
         }
         match proposals::store_many(root, &files, reason, via, &out, &summary) {
@@ -1013,7 +1013,7 @@ impl<'a> Server<'a> {
         }
         // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
         for (path, content) in &files {
-            let was = crate::edit::safe_rel_path(path).ok().and_then(|rel| std::fs::read_to_string(ont.root.join(rel)).ok()).unwrap_or_default();
+            let was = crate::edit::safe_rel_path(path).ok().and_then(|rel| crate::store::read(&ont.root, &rel).ok()).unwrap_or_default();
             if let Some(why) = crate::decisions::agent_file_problem(&was, content) {
                 return Self::text(format!("{}: {} (nothing was queued)", path, why), true);
             }
@@ -2248,7 +2248,7 @@ impl<'a> Server<'a> {
                 let content = Self::arg_str(args, &["content", "text"]).unwrap_or_default();
                 let mut reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
                 // decisions are kept through every rewrite: what the new text left out is put back
-                let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| std::fs::read_to_string(ont.root.join(rel)).ok());
+                let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| crate::store::read(&ont.root, &rel).ok());
                 let was = old.clone().unwrap_or_default();
                 let content = match old.map(|o| crate::decisions::keep(&o, &content, &file)) {
                     Some((kept, n)) if n > 0 => {

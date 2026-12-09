@@ -776,7 +776,7 @@ fn base_manifest(origin: &Origin) -> Option<Yaml> {
 /// The areas this space's own `ontology.yaml` names (on disk): a base's area of the same name is
 /// this space's.
 fn own_area_names(ont: &Ontology) -> Option<HashSet<String>> {
-    let text = std::fs::read_to_string(ont.root.join(loader::manifest_rel(&ont.root, &Overrides::new()))).ok()?;
+    let text = crate::store::read(&ont.root, loader::manifest_rel(&ont.root, &Overrides::new())).ok()?;
     let v: Yaml = serde_yaml::from_str(&text).ok()?;
     Some(v.get("areas").or_else(|| v.get("domains")).and_then(|l| l.as_sequence()).into_iter().flatten().filter_map(|d| d.get("name").and_then(|n| n.as_str())).map(str::to_string).collect())
 }

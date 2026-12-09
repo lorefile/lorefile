@@ -620,7 +620,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         big.questions = qs;
         // the things each file holds, for accepting by group
         for (f, t) in files {
-            let base = std::fs::read_to_string(ont.root.join(f)).ok();
+            let base = crate::store::read(&ont.root, f).ok();
             let items = items_of(f, t, base.as_deref(), a_ont, m);
             big.items.push(FileItems { file: f.clone(), items });
         }
@@ -1200,7 +1200,7 @@ pub fn files_page(root: &std::path::Path, p: &Proposal, offset: usize, file: Opt
     if let Some(f) = file {
         return match parts.iter().find(|(pf, _, _)| pf == f) {
             Some((pf, after, then)) => {
-                let before = if p.status == "pending" { std::fs::read_to_string(root.join(pf)).unwrap_or_default() } else { then.clone() };
+                let before = if p.status == "pending" { crate::store::read(root, pf).unwrap_or_default() } else { then.clone() };
                 json!({ "id": p.id, "file": pf, "before": before, "after": after, "comments_lost": super::comments_lost(&before, after) })
             }
             None => json!({ "error": format!("{} is not one of {}'s files", f, p.id) }),
