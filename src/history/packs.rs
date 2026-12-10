@@ -3,9 +3,9 @@
 //! process, hook or filter program runs, and nothing here writes a git setting.
 
 use super::builtin::{changed_paths, first_filtered, open, work, words, Builtin, EMPTY_TREE};
-use super::{filtered_words, CANT_RUN};
+use super::{CANT_RUN, FILTERED};
 use git2::{build::CheckoutBuilder, ErrorCode, Oid, Repository, Status};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::Path;
 
@@ -128,9 +128,47 @@ pub(crate) fn uncommitted(repo: &Path) -> Result<(Vec<String>, BTreeSet<String>)
     Ok((changed.into_iter().map(|(p, _)| p).collect(), new.into_iter().map(|(p, _)| p).collect()))
 }
 
+/// Whether a server can write into its folder what the commit `to` has and `from` hasn't (`None`: all of it,
+/// as a server does that starts with an empty folder): no file in `.git` or `.lorefile`, no link, no
+/// submodule, and no file a git filter is meant to change. Both sides ask here, whoever saves a commit and
+/// whoever brings it in, so nothing is saved that can't be read back. Returns the commit's files; the error
+/// names one that is in the way.
+pub(crate) fn fits(repo: &Path, from: Option<&str>, to: &str) -> Result<HashSet<String>, String> {
+    let r = open(repo)?;
+    let changed = super::History::changed(&Builtin, repo, from.unwrap_or(EMPTY_TREE), to, ".", false, super::How::Plumb)?;
+    let plain = super::plain_files(&Builtin, repo, to)?;
+    // what git is told of its files changed, and that can be about files that didn't
+    let all = changed.iter().any(|(_, p)| p.rsplit('/').next() == Some(".gitattributes"));
+    let new: Vec<String> = changed.into_iter().filter(|(st, _)| *st != 'D').map(|(_, p)| p).collect();
+    if let Some(p) = new.iter().find(|p| super::is_own_path(p)) {
+        return Err(format!("{} is in a folder that is each computer's own", p));
+    }
+    if let Some(p) = new.iter().find(|p| !plain.contains(*p)) {
+        return Err(format!("{} is a link or a submodule, which Lorefile doesn't write", p));
+    }
+    let tree = r.find_commit(oid(to)?).and_then(|c| c.tree()).map_err(words)?;
+    match first_filtered(&r, Some(&tree), &if all { plain.iter().cloned().collect() } else { new })? {
+        Some((p, filter)) => Err(format!("{} {} (`filter={}` in .gitattributes), which Lorefile {}", p, FILTERED, filter, CANT_RUN)),
+        None => Ok(plain),
+    }
+}
+
+/// The largest file the commit `at` has, with its bytes.
+pub(crate) fn largest(repo: &Path, at: &str) -> Option<(String, usize)> {
+    let r = open(repo).ok()?;
+    let (odb, mut most) = (r.odb().ok()?, None::<(String, usize)>);
+    let tree = r.find_commit(oid(at).ok()?).ok()?.tree().ok()?;
+    let _ = tree.walk(git2::TreeWalkMode::PreOrder, |folder, e| {
+        if let Some(n) = odb.read_header(e.id()).ok().filter(|_| e.kind() == Some(git2::ObjectType::Blob)).map(|(n, _)| n).filter(|n| most.as_ref().is_none_or(|(_, m)| n > m)) {
+            most = Some((format!("{}{}", folder, e.name().unwrap_or_default()), n));
+        }
+        git2::TreeWalkResult::Ok
+    });
+    most
+}
+
 /// Bring the folder and the branch it has checked out to the commit `to`. The commit comes from outside:
-/// it is refused, with nothing changed, when it brings a file in `.git` or `.lorefile`, a link, a
-/// submodule, or a file a git filter is meant to change. A file changed here is never overwritten.
+/// it is refused, with nothing changed, when it doesn't fit (`fits`). A file changed here is never overwritten.
 pub(crate) fn lay(repo: &Path, to: &str) -> Result<(), String> {
     let r = open(repo)?;
     let target = r.find_commit(oid(to)?).map_err(words)?;
@@ -142,11 +180,7 @@ pub(crate) fn lay(repo: &Path, to: &str) -> Result<(), String> {
     if head.as_ref().is_some_and(|h| h.id() == target.id()) {
         return Ok(());
     }
-    let from = head.as_ref().map(|h| h.id().to_string()).unwrap_or_else(|| EMPTY_TREE.into());
-    let brought: Vec<String> = super::brought(&Builtin, repo, &from, to).map_err(|e| e.replace("the shared copy", "the bucket"))?.into_iter().filter(|(st, _)| *st != 'D').map(|(_, p)| p).collect();
-    if let Some((path, filter)) = first_filtered(&r, Some(&target.tree().map_err(words)?), &brought)? {
-        return Err(filtered_words(&path, &filter, CANT_RUN, ("nothing was brought in from the bucket", "Take the filter out on the server that saved it")));
-    }
+    fits(repo, head.as_ref().map(|h| h.id().to_string()).as_deref(), to)?;
     let mut co = CheckoutBuilder::new();
     co.safe().overwrite_ignored(false).disable_filters(true);
     r.checkout_tree(target.as_object(), Some(&mut co)).map_err(words)?;
@@ -158,6 +192,15 @@ pub(crate) fn lay(repo: &Path, to: &str) -> Result<(), String> {
     }
     .map(|_| ())
     .map_err(words)
+}
+
+/// Take out git's own lock files in this repository: whoever had them was killed in the middle of a write,
+/// and git waits for them for good.
+pub(crate) fn old_locks(repo: &Path) {
+    let here = walkdir::WalkDir::new(repo.join(".git")).into_iter().filter_entry(|e| e.file_name() != "objects");
+    for e in here.flatten().filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "lock")) {
+        let _ = std::fs::remove_file(e.path());
+    }
 }
 
 /// Put the folder and the branch it has checked out back to the commit `to`, whatever was saved or written
@@ -275,7 +318,8 @@ mod tests {
             let bad = under(at, mode);
             take(&b, &pack(&a, &[&bad], &[&one]).unwrap().unwrap()).unwrap();
             let said = lay(&b, &bad).unwrap_err();
-            assert!(said.contains("the bucket brings"), "{}", said);
+            assert!(said.contains(&at.join("/")), "{}", said);
+            assert_eq!(fits(&a, Some(&one), &bad).unwrap_err(), said, "whoever saves it is told the same");
             assert_eq!(heads(&b).unwrap()["main"], one);
         }
         assert!(!b.join(".lorefile/auth.toml").exists() && !b.join("types").exists());

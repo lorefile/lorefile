@@ -28,7 +28,7 @@ const SEEN_SAVE_EVERY: i64 = 300;
 const VERSION: u32 = 1;
 const NAME: &str = "team.json";
 const SEEN: &str = "team-seen.json";
-const LOCK: &str = "team.lock";
+pub(crate) const LOCK: &str = "team.lock";
 
 /// One person, as the rest of the server knows them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,7 +118,7 @@ fn read_seen(root: &Path) -> HashMap<String, String> {
 
 /// Read the file, change it and write it back, under its lock.
 fn change<T>(root: &Path, how: impl FnOnce(&mut Vec<Stored>) -> Result<T, Fail>) -> Result<T, Fail> {
-    let _lock = crate::edit::SpaceLock::take(root, LOCK).map_err(Fail::Io)?;
+    let _lock = crate::bucket::list_lock(root, LOCK).map_err(Fail::Io)?;
     let mut people = read_at(&crate::signin::place(root, NAME, false)).map_err(|why| Fail::Io(unread(root, &why)))?;
     let out = how(&mut people)?;
     write(root, &people).map_err(Fail::Io)?;
@@ -293,6 +293,12 @@ impl Live {
         }
     }
 
+    /// Whether this is the token of somebody on the team. Nothing is written.
+    pub fn knows(&self, token: &str) -> bool {
+        let h = hash(token);
+        token.starts_with(PREFIX) && self.lock().people.iter().any(|p| same_token(&h, &p.hash))
+    }
+
     /// The sign-in link was opened, or its token pasted: the cookie for that browser.
     pub fn sign_in(&self, token: &str) -> Option<String> {
         if !token.starts_with(PREFIX) {
@@ -340,6 +346,18 @@ impl Live {
         }
         j
     }
+}
+
+/// Tests only: a change to every person, with a moment between reading the file and writing it.
+#[cfg(all(test, feature = "bucket"))]
+pub(crate) fn slowly(root: &Path, moment: impl FnOnce()) {
+    change(root, |people| {
+        moment();
+        people.iter_mut().for_each(|p| p.page = Some(hash(&p.created)));
+        Ok(())
+    })
+    .map_err(|e| e.to_string())
+    .unwrap();
 }
 
 #[cfg(test)]

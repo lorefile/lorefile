@@ -7,7 +7,7 @@
 //! here: an address in the key file is not looked at. `STORAGE_EMULATOR_HOST` points at a stand-in for
 //! Cloud Storage (a test's); then no key is read and none is sent.
 
-use super::{Bucket, Fail, Got};
+use super::{most, time_for, Bucket, Fail, Got};
 use serde_json::{json, Value as Json};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,9 +21,6 @@ const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 const KEY_FILE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
 const STAND_IN: &str = "STORAGE_EMULATOR_HOST";
 
-/// The most one file of the bucket may be. A whole history of text is far smaller.
-const MOST: u64 = 512 * 1024 * 1024;
-
 /// Where the server's key is. Never the key itself.
 enum Key {
     File(PathBuf),
@@ -35,8 +32,9 @@ enum Key {
 pub(super) struct Google {
     agent: ureq::Agent,
     storage: String,
-    /// `SIGN_IN`, or a test's.
+    /// `SIGN_IN` and `OWN_ACCOUNT`, or a test's.
     sign_in: String,
+    own_account: String,
     bucket: String,
     /// `hr/`, or empty for the bucket's top.
     folder: String,
@@ -65,6 +63,29 @@ pub(super) fn address(text: &str) -> Result<(String, String), String> {
     Ok((bucket.to_string(), if folder.is_empty() { String::new() } else { format!("{}/", folder) }))
 }
 
+/// The key file is not in the folder that is saved: there it would go into the history, and with it to the
+/// bucket and to GitHub. Looked at where the file really is, and where it is when that is a link.
+pub(super) fn key_is_elsewhere(dir: &Path) -> Result<(), String> {
+    let key = std::env::var_os(KEY_FILE).map(PathBuf::from).filter(|k| !k.as_os_str().is_empty());
+    match key.filter(|k| is_in(k, dir)) {
+        Some(k) => Err(format!("the key file {} names, {}, is in the folder {}, which is saved to the bucket with its history. Move the key out of the folder, set {} to where it is then, and start again. Was it there when somebody committed or pushed? Then make a new key and delete this one in Google Cloud", KEY_FILE, k.display(), dir.display(), KEY_FILE)),
+        None => Ok(()),
+    }
+}
+
+fn is_in(file: &Path, dir: &Path) -> bool {
+    let place = |p: &Path| {
+        let m = std::fs::metadata(p).ok()?;
+        #[cfg(unix)]
+        return Some((std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)));
+        #[cfg(not(unix))]
+        return Some(m).and(p.canonicalize().ok());
+    };
+    let Some(dir) = place(dir) else { return false };
+    let parent = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    [file, parent].iter().filter_map(|p| p.canonicalize().ok()).any(|p| p.ancestors().any(|a| place(a).as_ref() == Some(&dir)))
+}
+
 impl Google {
     pub(super) fn open(bucket: &str, folder: &str) -> Google {
         let set = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
@@ -75,7 +96,7 @@ impl Google {
         };
         let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
         let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).proxy(None).user_agent(format!("lorefile/{}", env!("CARGO_PKG_VERSION"))).tls_config(tls).build().into();
-        Google { agent, storage, sign_in: SIGN_IN.into(), bucket: bucket.to_string(), folder: folder.to_string(), key, pass: Mutex::new(None) }
+        Google { agent, storage, sign_in: SIGN_IN.into(), own_account: OWN_ACCOUNT.into(), bucket: bucket.to_string(), folder: folder.to_string(), key, pass: Mutex::new(None) }
     }
 
     /// A stand-in's, in tests: no key, and nothing read from the environment.
@@ -93,9 +114,17 @@ impl Google {
         let answer = match &self.key {
             Key::None => return Ok(None),
             Key::OwnAccount => {
-                // two seconds are plenty on a Google server, and anywhere else nobody answers
-                let asked = self.agent.get(OWN_ACCOUNT).header("Metadata-Flavor", "Google").config().timeout_global(Some(limit.min(Duration::from_secs(2)))).build().call();
-                asked.ok().filter(|a| a.headers().get("metadata-flavor").is_some_and(|v| v == "Google")).ok_or_else(|| Fail::Refused(format!("no key to sign in to Google Cloud Storage with: {} names no key file, and this is no Google Cloud server with an account of its own", KEY_FILE)))?
+                // it answers at once, but not in the first seconds of a server that just started; anywhere but
+                // on Google's servers nobody does
+                let none = |why: &str| format!("no key to sign in to Google Cloud Storage with: {} names no key file, and {}", KEY_FILE, why);
+                let asked = self.agent.get(&self.own_account).header("Metadata-Flavor", "Google").config().timeout_global(Some(limit.min(Duration::from_secs(2)))).build().call();
+                let answer = asked.map_err(|_| Fail::Unreachable(none("no account of this server's own answers, as it does on a Google Cloud server")))?;
+                let google = answer.headers().get("metadata-flavor").is_some_and(|v| v == "Google");
+                match answer.status().as_u16() {
+                    _ if !google => return Err(Fail::Refused(none("this is no Google Cloud server with an account of its own"))),
+                    404 => return Err(Fail::Refused(none("this Google Cloud server has no account of its own: give it one"))),
+                    _ => answer,
+                }
             }
             Key::File(path) => {
                 let form = sign_in_form(path).map_err(Fail::Refused)?;
@@ -111,14 +140,16 @@ impl Google {
                 *kept = Some((pass.to_string(), Instant::now() + Duration::from_secs(lasts)));
                 Ok(Some(pass.to_string()))
             }
+            (_, 429) => Err(Fail::Busy("Google's sign-in is busy (HTTP 429)".into())),
             (_, 500..) => Err(Fail::Unreachable(format!("Google's sign-in has a problem (HTTP {})", code))),
             // Google's own code for it (`invalid_grant`), and nothing else it said
             _ => Err(Fail::Refused(format!("Google refused this server's key ({})", said["error"].as_str().filter(|e| e.len() < 60 && e.chars().all(|c| c.is_ascii_lowercase() || c == '_')).unwrap_or("no reason given")))),
         }
     }
 
-    fn ask(&self, url: &str, body: Option<(&[u8], &str)>, limit: Duration) -> Result<(u16, Option<u64>, Vec<u8>), Fail> {
-        for again in [false, true] {
+    fn ask(&self, url: &str, body: Option<(&[u8], &str)>, mut limit: Duration) -> Result<(u16, Option<u64>, Vec<u8>), Fail> {
+        let mut again = false;
+        loop {
             let pass = self.pass(limit)?;
             let signed = pass.map(|p| format!("Bearer {}", p));
             let sent = match body {
@@ -136,12 +167,19 @@ impl Google {
             if code == 401 && !again {
                 // the pass ran out early or was taken back: ask for another, once
                 *self.pass.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                again = true;
                 continue;
             }
             let generation = answer.headers().get("x-goog-generation").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
-            return Ok((code, generation, read(answer).map_err(Fail::Unreachable)?));
+            // (up to eight files come at once)
+            let needs = answer.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).filter(|n| *n <= most()).map(|n: u64| time_for(n * 8)).unwrap_or_default();
+            match read(answer) {
+                Ok(bytes) => return Ok((code, generation, bytes)),
+                // it did answer, and the file is long: once more, with the time that takes
+                Err(_) if body.is_none() && needs > limit => limit = needs,
+                Err(e) => return Err(Fail::Unreachable(e)),
+            }
         }
-        unreachable!("the second answer is always taken")
     }
 
     fn name(&self, name: &str) -> String {
@@ -199,10 +237,17 @@ impl Bucket for Google {
             Key::None => "with no key: STORAGE_EMULATOR_HOST points at a stand-in",
         }
     }
+
+    fn elsewhere(&self) -> Option<String> {
+        let (scheme, rest) = self.storage.split_once("://").filter(|_| matches!(self.key, Key::None))?;
+        // a name and a password in front of the host are nobody's to see
+        let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        Some(format!("{}://{}", scheme, host.rsplit('@').next().unwrap_or(host)))
+    }
 }
 
 fn read(answer: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, String> {
-    answer.into_body().into_with_config().limit(MOST).read_to_vec().map_err(|e| e.to_string())
+    answer.into_body().into_with_config().limit(most()).read_to_vec().map_err(|e| e.to_string())
 }
 
 /// `drafts/sam` as it goes into an address: `drafts%2Fsam`.
@@ -273,14 +318,145 @@ mod tests {
         walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()).map(|e| (e.path().to_path_buf(), std::fs::read(e.path()).unwrap())).collect()
     }
 
+
+    /// A key as Google's files have one, from the numbers in tests/support.
+    fn made_up_key() -> String {
+        let hex: String = include_str!("../../tests/support/made-up-rsa.hex").lines().filter(|l| !l.starts_with('#')).collect();
+        let der: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let lines: Vec<String> = base64_of(&der).as_bytes().chunks(64).map(|l| String::from_utf8(l.to_vec()).unwrap()).collect();
+        let mark = |w: &str| format!("-----{} PRIVATE {}-----\n", w, "KEY");
+        format!("{}{}\n{}", mark("BEGIN"), lines.join("\n"), mark("END"))
+    }
+
+    fn base64_of(bytes: &[u8]) -> String {
+        let s = crate::serve::base64url(bytes).replace('-', "+").replace('_', "/");
+        let pad = (4 - s.len() % 4) % 4;
+        s + &"=".repeat(pad)
+    }
+
+    /// Answers each call with the next of these: a head and a body, or nothing for one that is cut off. Then
+    /// with the last for good. Returns its address and the calls it heard.
+    fn answers(all: Vec<Option<(&'static str, &'static str)>>) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (url, heard) = (format!("http://{}/token", door.local_addr().unwrap()), std::sync::Arc::new(Mutex::new(Vec::new())));
+        let kept = heard.clone();
+        std::thread::spawn(move || {
+            for (n, s) in door.incoming().flatten().enumerate() {
+                let (mut s, mut head) = (s, Vec::new());
+                let mut part = [0; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut part) {
+                        Ok(n @ 1..) => head.extend_from_slice(&part[..n]),
+                        _ => break,
+                    }
+                }
+                kept.lock().unwrap().push(String::from_utf8_lossy(&head).to_ascii_lowercase());
+                if let Some((top, body)) = all[n.min(all.len() - 1)] {
+                    let _ = write!(s, "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", top, body.len(), body);
+                }
+            }
+        });
+        (url, heard)
+    }
+
+    /// A Google Cloud server's own account. Its address gives no answer in the first seconds of some servers:
+    /// that is waited for. An answer that isn't Google's, or that there is no account, is not.
+    #[test]
+    fn a_google_servers_own_account_signs_in_also_when_it_takes_a_moment() {
+        const PASS: &str = "200 OK\r\nMetadata-Flavor: Google";
+        let at = std::env::temp_dir().join(format!("lorefile-bucket-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(at.join("hr")).unwrap();
+        std::fs::write(at.join("hr/ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+        let b = StandIn::start();
+        let start = |own: &str| Home::with(&at.join("hr"), "gs://restaurant/hr".into(), Box::new(Google { storage: b.url.clone(), own_account: own.into(), key: Key::OwnAccount, ..Google::open("restaurant", "hr/") }));
+        // the first start stops at once, with the reason, when waiting doesn't help
+        for (said, words) in [("200 OK", "this is no Google Cloud server"), ("404 Not Found\r\nMetadata-Flavor: Google", "has no account of its own: give it one")] {
+            let (own, heard) = answers(vec![Some((said, "<html>a hotel's sign-in page</html>"))]);
+            let e = start(&own).err().unwrap();
+            assert!(e.contains(words) && e.contains("names no key file") && !e.contains("can't be reached"), "{}", e);
+            assert_eq!(heard.lock().unwrap().len(), 1, "{}", words);
+        }
+        assert!(b.files().is_empty());
+        // no answer, an error, and then the pass, which is asked for once an hour
+        let (own, heard) = answers(vec![None, Some(("503 Service Unavailable\r\nMetadata-Flavor: Google", "")), None, Some((PASS, r#"{"access_token":"the-pass","expires_in":3599}"#))]);
+        let home = start(&own).unwrap();
+        home.write(&|_: Moved| {}, |_| std::fs::write(at.join("hr/.lorefile/earlier.jsonl"), "{}\n").unwrap()).unwrap();
+        let heard = heard.lock().unwrap().clone();
+        assert!(heard.len() == 4 && heard.iter().all(|h| h.contains("metadata-flavor: google")), "{:?}", heard);
+        assert!(b.heard().iter().all(|(h, _)| h.to_ascii_lowercase().contains("authorization: bearer the-pass")));
+        assert!(home.line().contains("with this Google Cloud server's own account"));
+        drop(home);
+        // a server that knows its space starts without: people can read
+        let (own, _) = answers(vec![None]);
+        let line = start(&own).unwrap().line();
+        assert!(line.contains("can't be reached") && line.contains("no account of this server's own answers"), "{}", line);
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// A file that needs longer than a small one may take still comes, as long as it does come.
+    #[test]
+    fn a_long_file_gets_the_time_its_size_needs() {
+        use std::io::{Read, Write};
+        assert_eq!((time_for(2_000), time_for(150_000_000)), (Duration::from_secs(5), Duration::from_secs(1505)));
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", door.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in door.incoming().flatten() {
+                let _ = s.read(&mut [0; 4096]);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nX-Goog-Generation: 7\r\nContent-Length: 400000\r\nConnection: close\r\n\r\n");
+                // 400 KB in two seconds
+                for _ in 0..20 {
+                    let _ = s.write_all(&[b'x'; 20_000]);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        match Google::at(&url, "hr/").get("main/x.pack", None, Duration::from_millis(700)) {
+            Ok(Got::File { generation: 7, bytes }) => assert_eq!(bytes.len(), 400_000),
+            other => panic!("{:?}", other.err()),
+        }
+    }
+
+    #[test]
+    fn a_key_file_in_the_folder_is_found_there_however_it_is_named() {
+        let at = std::env::temp_dir().join(format!("lorefile-key-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(at.join("hr/private")).unwrap();
+        std::fs::create_dir_all(at.join("hr-keys")).unwrap();
+        for f in ["hr/key.json", "hr/private/key.json", "hr-keys/key.json"] {
+            std::fs::write(at.join(f), "{}").unwrap();
+        }
+        let dir = at.join("hr");
+        for (file, inside) in [("hr/key.json", true), ("hr/private/key.json", true), ("hr-keys/../hr/key.json", true), ("hr/not-there-yet.json", true), ("hr-keys/key.json", false), ("hr/../hr-keys/key.json", false), ("hr-keys/none.json", false), ("none/none.json", false)] {
+            assert_eq!(is_in(&at.join(file), &dir), inside, "{}", file);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(at.join("hr/key.json"), at.join("hr-keys/to-it")).unwrap();
+            symlink(&dir, at.join("other-name")).unwrap();
+            symlink(at.join("hr-keys/key.json"), dir.join("link")).unwrap();
+            assert!(is_in(&at.join("hr-keys/to-it"), &dir) && is_in(&at.join("other-name/key.json"), &dir) && is_in(&at.join("hr/link"), &dir));
+            assert!(is_in(&at.join("hr/key.json"), &at.join("other-name")));
+        }
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn the_stand_ins_host_is_shown_without_a_password() {
+        let at = |s: &str| Google::at(s, "hr/").elsewhere();
+        assert_eq!(at("http://127.0.0.1:4443").as_deref(), Some("http://127.0.0.1:4443"));
+        assert_eq!(at("https://sam:secret@files.example/x?y=secret").as_deref(), Some("https://files.example"));
+        assert_eq!(Google { key: Key::OwnAccount, ..Google::at(STORAGE, "hr/") }.elsewhere(), None);
+    }
+
     /// The key signs in, at Google's address and nowhere the file says, and is in no file, no answer, no
     /// line and no request but that one.
     #[test]
     fn the_key_signs_in_and_is_nowhere_else() {
-        let made = std::process::Command::new("openssl").args(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"]).output();
-        let Some(pem) = made.ok().and_then(|o| String::from_utf8(o.stdout).ok()).filter(|p| p.contains("BEGIN PRIVATE KEY")) else {
-            return; // no openssl program to make a key with
-        };
+        let pem = made_up_key();
         let at = std::env::temp_dir().join(format!("lorefile-bucket-key-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&at);
         std::fs::create_dir_all(at.join("hr")).unwrap();

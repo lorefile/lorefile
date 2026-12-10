@@ -72,7 +72,10 @@ fn a_new_server_has_everything(s: &Path, place: &Place) {
     assert_eq!(st, 200, "{}", j);
     assert!(b.entities().contains("Rota"));
     let said = b.get("/api/storage", "Sam");
-    assert_eq!((said["bucket"].as_str(), said["last_save"]["by"].as_str(), &said["problem"]), (Some(place.address.as_str()), Some("Sam"), &Json::Null), "{}", said);
+    assert_eq!((said["last_save"]["by"].as_str(), &said["problem"]), (Some("Sam"), &Json::Null), "{}", said);
+    // and where that is: at Google, or at the stand-in the server was pointed at
+    let host = place.env.iter().find(|(k, _)| k == "STORAGE_EMULATOR_HOST").map(|(_, url)| format!(" at {}, not at Google", url)).unwrap_or_default();
+    assert_eq!(said["bucket"], format!("{}{}", place.address, host));
     assert!(!b.dir.join("data").exists(), "the rows are nobody's but the first server's");
 }
 
@@ -86,14 +89,14 @@ fn three_people_publish_at_once(s: &Path, place: &Place, times: usize) {
         let go = &go;
         Box::new(move || {
             go.wait();
-            (0..times).map(|n| format!("{}Thing{}", who, n)).map(|name| (srv.publish(who, &name), name)).collect::<Vec<_>>()
-        }) as Box<dyn FnOnce() -> Vec<(bool, String)> + Send>
+            (0..times).map(|n| format!("{}Thing{}", who, n)).inspect(|name| match times {
+                1 => assert!(srv.publish(who, name), "nobody is turned away when three publish at once"),
+                _ => srv.publish_in_the_end(who, name),
+            }).collect::<Vec<_>>()
+        }) as Box<dyn FnOnce() -> Vec<String> + Send>
     }).collect());
-    let all: Vec<(bool, String)> = done.into_iter().flatten().collect();
-    let said: BTreeSet<String> = all.iter().filter(|(ok, _)| *ok).map(|(_, n)| n.clone()).collect();
-    println!("{} of {} published", said.len(), all.len());
-    assert!(times > 1 || said.len() == 3, "nobody is turned away when three publish at once: {:?}", all);
-    assert!(said.len() * 10 >= all.len() * 9, "{} of {}", said.len(), all.len());
+    let said: BTreeSet<String> = done.into_iter().flatten().collect();
+    assert_eq!(said.len(), times * 3);
     let main: Vec<String> = servers.iter().map(|srv| {
         let here = srv.entities();
         let lost: Vec<_> = said.difference(&here).collect();
@@ -101,7 +104,7 @@ fn three_people_publish_at_once(s: &Path, place: &Place, times: usize) {
         git(&srv.dir, &["rev-parse", "main"])
     }).collect();
     assert!(main.iter().all(|m| *m == main[0]), "one main: {:?}", main);
-    for (_, name) in all.iter().filter(|(ok, _)| *ok) {
+    for name in &said {
         assert_eq!(git(&servers[0].dir, &["log", "--first-parent", "--format=%h", "--diff-filter=A", "-m", "--", &format!("types/{}.yaml", file_name(name))]).lines().count(), 1, "{} went in once", name);
     }
     whole(&servers[1].dir);
@@ -216,16 +219,18 @@ fn a_server_that_dies_in_the_middle_of_a_save_leaves_nothing_half_saved() {
                 let (st, j) = srv.page("/api/draft/publish", "Sam", json!({}));
                 assert!(st != 200 && j["written"] != true, "a save that never ended was said to be one: {} {}", st, j);
             });
-            let until = Instant::now() + Duration::from_secs(20);
-            while (b.calls() < 2 || !dir_has(&a.dir, "types/shift.yaml")) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            std::thread::sleep(Duration::from_millis(300));
+            // the call nobody answers has come, and done what it does
+            wait_for(tag, || b.reached(act));
             a.kill();
         });
         b.well();
         // the folder was left with the try in it; the same folder, and a new one, both agree with the bucket
         assert!(dir_has(&a.dir, "types/shift.yaml"), "{}: the server died after it wrote the folder", tag);
+        // had it died while git wrote a file, git's locks would be there still
+        for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock", "refs/heads/drafts/sam.lock"] {
+            fs::create_dir_all(a.dir.join(".git/refs/heads/drafts")).unwrap();
+            fs::write(a.dir.join(".git").join(lock), "").unwrap();
+        }
         let (same, new) = (Server::start(&a.dir, &place), Server::start(&s.join("new/hr"), &place));
         let went_in = act == Act::DoAndHang;
         for srv in [&same, &new] {
@@ -235,6 +240,7 @@ fn a_server_that_dies_in_the_middle_of_a_save_leaves_nothing_half_saved() {
             assert_eq!(git(&srv.dir, &["for-each-ref", "refs/heads"]) == was, !went_in, "{}", tag);
         }
         assert_eq!(same.get("/api/activity", "Sam"), new.get("/api/activity", "Sam"), "{}: the log too", tag);
+        assert_eq!(same.draft("Sam", "Rota").0, 200, "{}: Sam goes on", tag);
         if !went_in {
             let (st, j) = same.page("/api/draft/publish", "Sam", json!({}));
             assert_eq!(st, 200, "{}: Sam publishes again: {}", tag, j);
@@ -382,6 +388,332 @@ fn the_first_start_joins_what_belongs_together_and_stops_at_anything_else() {
     let _ = fs::remove_dir_all(s.join("e"));
     let e = Server::start(&s.join("e/hr"), &place);
     assert!(e.entities().contains("Rota"));
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// Whatever the bucket takes, a new server can read back: what it could not is refused by the server that has
+/// it, with the file's name and what to do, before anything is in the bucket. Put right, it goes on.
+#[test]
+fn nothing_goes_out_that_a_new_server_would_refuse() {
+    use std::os::unix::fs::symlink;
+    type Make = fn(&Path);
+    let link: Make = |d| {
+        let _ = fs::remove_file(d.join("AGENTS.md"));
+        symlink("README.md", d.join("AGENTS.md")).unwrap();
+    };
+    // what is in the folder, the words the refusal has, and how a person puts it right
+    let cases: [(&str, Make, &[&str], Make); 9] = [
+        ("link", link, &["AGENTS.md is a link or a submodule", "Put a plain file in its place"], |d| {
+            fs::remove_file(d.join("AGENTS.md")).unwrap();
+            fs::write(d.join("AGENTS.md"), "See README.md.\n").unwrap();
+        }),
+        ("submodule", |d| {
+            fs::create_dir_all(d.join("kitchen")).unwrap();
+            git(d, &["update-index", "--add", "--cacheinfo", &format!("160000,{},kitchen", "1".repeat(40))]);
+        }, &["kitchen is a link or a submodule"], |d| drop(git(d, &["rm", "-q", "--cached", "kitchen"]))),
+        ("filter", |d| {
+            fs::write(d.join(".gitattributes"), "*.pdf filter=lfs\n").unwrap();
+            fs::write(d.join("menu.pdf"), "version https://git-lfs.github.com/spec/v1\n").unwrap();
+        }, &["menu.pdf is set to go through a git filter", "filter=lfs"], |d| fs::remove_file(d.join(".gitattributes")).unwrap()),
+        ("own", |d| {
+            fs::create_dir_all(d.join(".lorefile")).unwrap();
+            fs::write(d.join(".lorefile/note"), "x").unwrap();
+            git(d, &["add", "-f", ".lorefile/note"]);
+        }, &[".lorefile/note is in a folder that is each computer's own"], |d| drop(git(d, &["rm", "-q", "--cached", ".lorefile/note"]))),
+        ("large", |d| {
+            let mut n = 2_463_534_242u32;
+            let noise = std::iter::repeat_with(|| {
+                n ^= n << 13;
+                n ^= n >> 17;
+                n ^= n << 5;
+                n as u8
+            });
+            fs::write(d.join("rows.bin"), noise.take(400_000).collect::<Vec<_>>()).unwrap()
+        }, &["its largest file is rows.bin", "has no .git"], |d| {
+            fs::remove_file(d.join("rows.bin")).unwrap();
+            fs::remove_dir_all(d.join(".git")).unwrap();
+        }),
+        ("long name", |d| {
+            let f = d.join(format!("private/{}/{}/{}.yaml", "a".repeat(150), "b".repeat(150), "c".repeat(150)));
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "terms: []\n").unwrap();
+        }, &["private/aaaa", "has a name that can't be kept: rename it"], |d| fs::remove_dir_all(d.join("private").join("a".repeat(150))).unwrap()),
+        ("git's name", |d| {
+            fs::create_dir_all(d.join("private/git~1")).unwrap();
+            fs::write(d.join("private/git~1/x.yaml"), "terms: []\n").unwrap();
+        }, &["private/git~1/x.yaml has a name that can't be kept"], |d| fs::remove_dir_all(d.join("private/git~1")).unwrap()),
+        ("linked list", |d| {
+            fs::create_dir_all(d.join(".lorefile")).unwrap();
+            let _ = fs::remove_file(d.join(".lorefile/tokens.json"));
+            fs::write(d.join("data/tokens.json"), "{\"version\":1,\"tokens\":[]}").unwrap();
+            symlink(d.join("data/tokens.json"), d.join(".lorefile/tokens.json")).unwrap();
+        }, &["tokens.json is a link", "put the file itself there"], |d| fs::remove_file(d.join(".lorefile/tokens.json")).unwrap()),
+        ("private link", |d| symlink("glossary.yaml", d.join("private/same.yaml")).unwrap(), &["private/same.yaml is a link"], |d| fs::remove_file(d.join("private/same.yaml")).unwrap()),
+    ];
+    let s = scratch("reads-back");
+    std::thread::scope(|all| cases.iter().enumerate().for_each(|(i, (tag, make, words, right))| drop(all.spawn({
+        let at = s.join(i.to_string());
+        move || {
+            let b = StandIn::start();
+            let mut place = Place::of(&b);
+            place.env.push(("LOREFILE_TEST_BUCKET_MOST".into(), "300000".into()));
+            let says = |said: &str| words.iter().for_each(|w| assert!(said.contains(w), "{}: {}", tag, said));
+            // it is there at the first start: that stops, and the bucket stays empty
+            let dir = at.join("first/hr");
+            restaurant(&dir);
+            fs::write(dir.join("README.md"), "The restaurant.\n").unwrap();
+            commit_by_hand(&dir, "Start");
+            make(&dir);
+            commit_by_hand(&dir, "More");
+            says(&Server::try_start(&dir, &place, &[]).err().unwrap_or_else(|| panic!("{}: it started", tag)));
+            assert!(!b.files().contains_key("hr/current.json"), "{}", tag);
+            right(&dir);
+            commit_by_hand(&dir, "Put right");
+            let a = Server::start(&dir, &place);
+            assert!(a.publish("Dana", "Shift"), "{}", tag);
+            // it comes later, by hand, under a running server: people read on, nothing is saved, and it is said
+            make(&dir);
+            commit_by_hand(&dir, "Again");
+            wait_for(tag, || a.get("/api/storage", "Dana")["problem"].is_string());
+            says(a.get("/api/storage", "Dana")["problem"].as_str().unwrap());
+            assert!(a.draft("Dana", "Rota").0 == 503 && a.entities().contains("Shift"), "{}", tag);
+            // the bucket is as it was, so a new server has everything that was said to be saved
+            let new = Server::start(&at.join("new/hr"), &place);
+            assert!(new.entities().contains("Shift") && new.publish("Priya", "Till"), "{}", tag);
+            whole(&new.dir);
+        }
+    }))));
+    // in the history only, and taken out since: a new server never writes it
+    let (b, dir) = (StandIn::start(), s.join("past/hr"));
+    restaurant(&dir);
+    link(&dir);
+    commit_by_hand(&dir, "Start");
+    fs::remove_file(dir.join("AGENTS.md")).unwrap();
+    commit_by_hand(&dir, "Gone");
+    let a = Server::start(&dir, &Place::of(&b));
+    assert!(a.publish("Dana", "Shift"));
+    assert!(Server::start(&s.join("past-new/hr"), &Place::of(&b)).entities().contains("Shift"));
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// Branches that are one to a Mac, as git on Linux makes them: refused where they are, also when the two were
+/// made on two servers.
+#[test]
+fn branches_that_are_one_to_a_mac_stay_out_of_the_bucket() {
+    let (b, s) = (StandIn::start(), scratch("branches"));
+    let place = Place::of(&b);
+    let dir = s.join("a/hr");
+    restaurant(&dir);
+    commit_by_hand(&dir, "Start");
+    let pack = |names: &[&str]| {
+        let tip = git(&dir, &["rev-parse", "main"]);
+        fs::write(dir.join(".git/packed-refs"), names.iter().fold("# pack-refs with: peeled fully-peeled sorted \n".to_string(), |t, n| format!("{}{} refs/heads/{}\n", t, tip, n))).unwrap();
+    };
+    pack(&["Dana/menu", "dana/rota"]);
+    let said = Server::try_start(&dir, &place, &[]).err().expect("it started");
+    assert!(said.contains("Dana") && said.contains("dana") && said.contains("Rename one of them") && !b.files().contains_key("hr/current.json"), "{}", said);
+    pack(&["Dana/menu"]);
+    let a = Server::start(&dir, &place);
+    let c = Server::start(&s.join("c/hr"), &place);
+    // the other server's comes first, and this one doesn't know of it yet
+    b.rule(|_| Act::Do);
+    git(&a.dir, &["branch", "till"]);
+    a.entities();
+    git(&c.dir, &["branch", "Till"]);
+    c.entities();
+    let said = c.get("/api/storage", "Dana")["problem"].as_str().unwrap_or("").to_string();
+    assert!(cfg!(target_os = "macos") || said.contains("till") && said.contains("Till"), "{}", said);
+    assert!(Server::start(&s.join("new/hr"), &place).publish("Priya", "Shift"));
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// A folder and its bucket meet again: copied to a second computer, its notes deleted as our own message says,
+/// a first start that never heard it went well, a bucket with a new name. Nothing is there twice, and a save
+/// that can't go in is put back like any other.
+#[test]
+fn a_folder_that_meets_its_bucket_again_goes_on_where_it_was() {
+    let (b, s) = (StandIn::start(), scratch("again"));
+    let place = Place::of(&b);
+    let dir = s.join("a/hr");
+    restaurant(&dir);
+    let log = |d: &Path| fs::read_to_string(d.join(".lorefile/activity.jsonl")).unwrap();
+    // a life before the bucket: an ordinary folder, with suggestions that wait
+    let first = {
+        let b = StandIn::start();
+        let mut a = Server::start(&dir, &Place::of(&b));
+        let claude = token(&dir, "claude", &place);
+        assert!(a.publish("Dana", "Shift"));
+        let ids: Vec<String> = ["patron", "diner", "eater", "guest", "covers", "regular"].iter().map(|w| a.suggest(&claude, w)).collect();
+        a.kill();
+        fs::remove_dir_all(dir.join(".lorefile/bucket")).unwrap();
+        ids
+    };
+    let lines = log(&dir);
+    copy_dir(&dir, &s.join("c/hr"));
+    // the first start's swap goes in, and nobody hears of it
+    b.lose_the_next_swap();
+    assert!(Server::try_start(&dir, &place, &[]).is_err());
+    assert!(b.files().contains_key("hr/current.json"));
+    b.well();
+    let mut a = Server::start(&dir, &place);
+    assert_eq!(log(&dir), lines, "a lost answer");
+    // the copy, on a second computer
+    let mut c = Server::start(&s.join("c/hr"), &place);
+    assert_eq!((log(&dir), log(&c.dir)), (lines.clone(), lines.clone()), "a copied folder");
+    // saves that can't go in, about files both had before they met: put back, and the server goes on
+    let not_now = |x: &Server, id: &str| x.page("/api/proposals/dismiss", "Dana", json!({ "id": id, "why": "no" }));
+    let fails = |x: &Server, id: &str| {
+        b.rule(|c| if c.write && c.file.ends_with("current.json") { Act::Say(403) } else { Act::Do });
+        let (st, j) = not_now(x, id);
+        assert!(st == 503 && j["error"].as_str().unwrap().contains("role Storage Object User"), "{}", j);
+        b.well();
+        assert_eq!(x.card(id)["status"], "pending");
+        let (st, j) = not_now(x, id);
+        assert_eq!(st, 200, "{}", j);
+    };
+    fails(&a, &first[0]);
+    fails(&c, &first[1]);
+    // both at once, on one card
+    let seen = c.get(&format!("/api/proposals/{}/review", first[2]), "Priya")["fingerprint"].clone();
+    let said = at_once(vec![Box::new(|| not_now(&a, &first[2]).0) as Box<dyn FnOnce() -> u16 + Send>, Box::new(|| c.page("/api/proposals/accept", "Priya", json!({ "id": first[2], "seen": seen })).0)]);
+    assert_eq!(said.iter().filter(|s| **s == 200).count(), 1, "{:?}", said);
+    assert!(a.publish("Dana", "Rota") && c.publish("Priya", "Till"));
+    a.entities();
+    assert_eq!(log(&a.dir), log(&c.dir));
+    // its notes deleted, with the server stopped
+    c.kill();
+    let lines = log(&c.dir);
+    fs::remove_dir_all(c.dir.join(".lorefile/bucket")).unwrap();
+    let mut c = Server::start(&c.dir.clone(), &place);
+    assert_eq!(log(&c.dir), lines, "its notes deleted");
+    fails(&c, &first[3]);
+    // the copies it puts back from are gone: they come from the bucket
+    fs::remove_dir_all(c.dir.join(".lorefile/bucket/files")).unwrap();
+    fails(&c, &first[4]);
+    // without them and without the bucket it says what to do, and goes on by itself when it can
+    fs::remove_dir_all(c.dir.join(".lorefile/bucket/files")).unwrap();
+    b.rule(|c| if c.write && c.file.ends_with("current.json") || !c.write && !c.file.ends_with("current.json") { Act::Say(403) } else { Act::Do });
+    let (st, j) = not_now(&c, &first[5]);
+    assert!(st == 503 && j["error"].as_str().unwrap().contains("move the folder away, and start again with an empty one"), "{}", j);
+    c.kill();
+    let said = Server::try_start(&c.dir.clone(), &place, &[]).err().unwrap();
+    assert!(said.contains("move the folder away, and start again with an empty one"), "{}", said);
+    b.well();
+    let mut c = Server::start(&c.dir.clone(), &place);
+    assert_eq!(not_now(&c, &first[5]).0, 200);
+    // the bucket has a new name
+    a.entities();
+    a.kill();
+    c.kill();
+    for (name, bytes) in b.files() {
+        b.put(&name.replacen("hr/", "staff/", 1), &bytes);
+    }
+    let lines = log(&c.dir);
+    let moved = Place { address: "gs://restaurant/staff".into(), ..place.clone() };
+    let c = Server::start(&c.dir.clone(), &moved);
+    assert_eq!(log(&c.dir), lines, "a bucket with a new name");
+    assert!(c.publish("Priya", "Table"));
+    assert_eq!(log(&Server::start(&s.join("new/hr"), &moved).dir), log(&c.dir));
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// A private file changed by hand: its save goes in, and nobody hears of it for a while. It is the same on
+/// both sides then, and nothing to stop for; nor is a commit made with git.
+#[test]
+fn the_same_change_on_both_sides_is_no_clash() {
+    let (b, s) = (StandIn::start(), scratch("same"));
+    let place = Place::of(&b);
+    restaurant(&s.join("a/hr"));
+    let mut a = Server::start(&s.join("a/hr"), &place);
+    a.entities();
+    for (n, by_hand) in ["private/glossary.yaml", "glossary.yaml"].iter().enumerate() {
+        b.lose_the_next_swap();
+        let text = fs::read_to_string(a.dir.join(by_hand)).unwrap() + &format!("  - term: night rate {}\n    means: Customer\n", n);
+        fs::write(a.dir.join(by_hand), text).unwrap();
+        commit_by_hand(&a.dir, "By hand");
+        a.entities();
+        wait_for(by_hand, || {
+            a.http("GET", "/api/summary", &[("Authorization", &format!("Bearer {}", TOKEN))], None);
+            b.reached(Act::DoAndCut) && a.get("/api/storage", "Dana")["problem"].is_string()
+        });
+        b.well();
+        if n == 1 {
+            a.kill();
+            a = Server::start(&a.dir.clone(), &place);
+        }
+        let (st, j) = a.draft("Sam", &format!("Shift{}", n));
+        assert_eq!(st, 200, "{}: {}", by_hand, j);
+        assert!(a.get("/api/storage", "Dana")["problem"].is_null());
+    }
+    let new = Server::start(&s.join("new/hr"), &place);
+    for f in ["private/glossary.yaml", "glossary.yaml", ".lorefile/activity.jsonl"] {
+        assert_eq!(fs::read(new.dir.join(f)).unwrap(), fs::read(a.dir.join(f)).unwrap(), "{}", f);
+    }
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// How long people wait to read while somebody's save gets no answer. And a server that was killed in a save
+/// leaves no lock that the next one waits for.
+#[test]
+fn reading_waits_a_few_seconds_at_most_for_a_save_that_gets_no_answer() {
+    let (b, s) = (StandIn::start(), scratch("waits"));
+    let place = Place::of(&b);
+    restaurant(&s.join("a/hr"));
+    let mut a = Server::start(&s.join("a/hr"), &place);
+    assert_eq!(a.draft("Sam", "Shift").0, 200);
+    let cookie = a.cookie();
+    for (tag, act, most) in [("uploads get no answer", Act::Hang, 12), ("the bucket is busy", Act::Say(429), 20)] {
+        b.rule(move |c| if c.write { act } else { Act::Do });
+        let slowest = std::thread::scope(|t| {
+            let save = t.spawn(|| a.http("POST", "/api/draft/publish", &[("X-Lorefile", "page"), ("X-Lorefile-Me", "Sam"), ("Cookie", &cookie)], Some(&json!({}))));
+            wait_for(tag, || b.reached(act));
+            let mut slowest = Duration::ZERO;
+            while !save.is_finished() {
+                let since = Instant::now();
+                assert_eq!(a.http("GET", "/api/summary", &[("Cookie", &cookie)], None).0, 200);
+                slowest = slowest.max(since.elapsed());
+            }
+            let (st, j) = save.join().unwrap();
+            assert!(st == 503 && j["written"] == false, "{} {}", st, j);
+            slowest
+        });
+        println!("{}: the slowest read took {:?}", tag, slowest);
+        assert!(slowest < Duration::from_secs(most), "{}: {:?}", tag, slowest);
+        b.well();
+    }
+    a.kill();
+    for lock in ["trust.lock", "decide.lock", "commit.lock", "team.lock", "tokens.lock"] {
+        // a process that is gone by now
+        let gone = std::process::Command::new("true").spawn().map(|mut c| (c.id(), c.wait())).unwrap().0;
+        fs::write(a.dir.join(".lorefile").join(lock), if lock == "team.lock" { String::new() } else { gone.to_string() }).unwrap();
+    }
+    let a = Server::start(&a.dir.clone(), &place);
+    let since = Instant::now();
+    let (st, j) = a.page("/api/draft/publish", "Sam", json!({}));
+    assert_eq!(st, 200, "{}", j);
+    assert!(since.elapsed() < Duration::from_secs(10), "it waited {:?} for a server that is gone", since.elapsed());
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// The server's key in the folder it saves would go into the history, the bucket and GitHub.
+#[test]
+fn a_key_file_in_the_folder_stops_the_start() {
+    let (b, s) = (StandIn::start(), scratch("key-inside"));
+    let dir = s.join("hr");
+    restaurant(&dir);
+    fs::write(dir.join("key.json"), "{\"made\": \"up\"}").unwrap();
+    std::os::unix::fs::symlink(dir.join("key.json"), s.join("to-the-key")).unwrap();
+    for key in [dir.join("key.json"), s.join("to-the-key")] {
+        let mut place = Place::of(&b);
+        place.env.push(("GOOGLE_APPLICATION_CREDENTIALS".into(), key.display().to_string()));
+        let said = Server::try_start(&dir, &place, &[]).err().expect("it started");
+        assert!(said.contains("Move the key out of the folder") && !said.contains("made"), "{}", said);
+        assert!(b.files().is_empty() && !dir.join(".git").exists(), "nothing was committed or saved");
+    }
+    fs::rename(dir.join("key.json"), s.join("key.json")).unwrap();
+    let mut place = Place::of(&b);
+    place.env.push(("GOOGLE_APPLICATION_CREDENTIALS".into(), s.join("key.json").display().to_string()));
+    drop(Server::start(&dir, &place));
     let _ = fs::remove_dir_all(&s);
 }
 

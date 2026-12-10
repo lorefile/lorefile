@@ -1112,7 +1112,6 @@ pub fn main() -> Result<()> {
         if !dir.exists() {
             bail!("folder not found: {}", dir.display());
         }
-        bucket::wait_for_save(&dir);
         return token_cmd(op.as_ref().unwrap_or(&TokenCmd::List), &dir, cli.json);
     }
     if let Cmd::Team { op } = &cli.cmd {
@@ -1120,7 +1119,6 @@ pub fn main() -> Result<()> {
         if !dir.exists() {
             bail!("folder not found: {}", dir.display());
         }
-        bucket::wait_for_save(&dir);
         return team_cmd(op.as_ref().unwrap_or(&TeamCmd::List), &dir, cli.json);
     }
     if let Cmd::Import { from: Some(file), into: Some(into), keep_grades, .. } = &cli.cmd {
@@ -2376,11 +2374,6 @@ fn print_table(res: &data::QueryResult) {
     }
 }
 
-/// History on by default (specs/2026-11-28-history-branches-identity.md, decision 1): before a
-/// server that may write answers anything, each space of yours with no repository yet gets one
-/// (`git init -b main` and a first commit, by Lorefile), with one line each. A space inside another
-/// project's repository is left as it is, and so is everything with `--no-history`, on a read-only
-/// server, or with `--no-commit-edits`.
 /// The folders a command would write a space's files, history or suggestions in by itself: the space's, or
 /// every space's of the folder. `lorefile mcp` is one: an agent on it suggests.
 fn writes_to(cli: &Cli) -> Vec<PathBuf> {
@@ -2403,6 +2396,11 @@ fn writes_to(cli: &Cli) -> Vec<PathBuf> {
     std::iter::once(dir).chain(inside).collect()
 }
 
+/// History on by default (specs/2026-11-28-history-branches-identity.md, decision 1): before a
+/// server that may write answers anything, each space of yours with no repository yet gets one
+/// (`git init -b main` and a first commit, by Lorefile), with one line each. A space inside another
+/// project's repository is left as it is, and so is everything with `--no-history`, on a read-only
+/// server, or with `--no-commit-edits`.
 fn start_histories(reg: &Registry, edit: EditConfig, no_history: bool) {
     if no_history || !edit.allow || edit.policy == edit::CommitPolicy::Never {
         return;

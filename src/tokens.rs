@@ -295,7 +295,7 @@ pub fn name_ok(name: &str) -> Result<(), String> {
 
 /// The lock file around a change to `tokens.json` (`lorefile token add` and `revoke`, the page's
 /// revoke): two at once would each read the file and the second write would lose the first's token.
-const LOCK: &str = "tokens.lock";
+pub(crate) const LOCK: &str = "tokens.lock";
 
 /// The tokens' file, and each one's last use.
 const NAME: &str = "tokens.json";
@@ -303,7 +303,7 @@ const USED: &str = "tokens-used.json";
 
 /// Read `tokens.json`, change it and write it back, under `tokens.lock`.
 fn change<T>(root: &Path, how: impl FnOnce(&mut Vec<Stored>) -> Result<T, Fail>) -> Result<T, Fail> {
-    let _lock = crate::edit::SpaceLock::take(root, LOCK).map_err(Fail::Io)?;
+    let _lock = crate::bucket::list_lock(root, LOCK).map_err(Fail::Io)?;
     let mut tokens = read(root).map_err(|why| Fail::Io(format!("{} could not be read ({}): fix or delete it first", file_of(root).display(), why)))?;
     let out = how(&mut tokens)?;
     write(root, &tokens).map_err(Fail::Io)?;
@@ -602,6 +602,18 @@ impl Live {
         self.reload(&mut st);
         Ok(())
     }
+}
+
+/// Tests only: a change to the list, with a moment between reading the file and writing it.
+#[cfg(all(test, feature = "bucket"))]
+pub(crate) fn slowly(root: &Path, moment: impl FnOnce()) {
+    change(root, |tokens| {
+        moment();
+        tokens.iter_mut().for_each(|t| t.acts_as = Some("somebody".into()));
+        Ok(())
+    })
+    .map_err(|e| e.to_string())
+    .unwrap();
 }
 
 #[cfg(test)]
