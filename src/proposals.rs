@@ -120,6 +120,10 @@ pub struct Proposal {
     /// Accept judges it again on today's files; this is what the card said then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<PolicyNote>,
+    /// A bundle or an import that may let more through than main does (`review::lets_through`), worked out
+    /// when it was sent: the list marks it without compiling it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loosens: Option<bool>,
     /// The people who accepted it while the policy asked for more than one (`approvers: N`),
     /// oldest first, each once; the Nth Accept writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

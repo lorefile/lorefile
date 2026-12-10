@@ -5996,7 +5996,7 @@ async function renderReview(v){
   const fresh = !(ui.rv && ui.rv.id === r.id);
   RV = r; ui.rv = fresh ? { id: r.id, all: {}, files: false, why: null, fixes: {}, confirmRemove: false } : ui.rv;
   // a bundle, an import, or anything over about 50 changes: the summary first (readiness WP 10)
-  if (r.large) { if (fresh || !ui.bg || ui.bg.id !== r.id) ui.bg = { id: r.id, open: null, offset: 0, page: null, files: null, file: {}, needs: null, warn: false }; v.innerHTML = main(bigHtml(r)); if (ui.bg.open) bgLoad(); return; }
+  if (r.large) { if (fresh || !ui.bg || ui.bg.id !== r.id) ui.bg = { id: r.id, open: r.total && r.total <= 12 ? 'all' : null, offset: 0, page: null, files: null, file: {}, needs: null, warn: false }; v.innerHTML = main(bigHtml(r)); if (ui.bg.open) bgLoad(); return; }
   // who owns a new metric: a picker, never filled in for you (Part 1, decision 7)
   if (fresh) loadPeople();
   v.innerHTML = main(reviewHtml(r));
@@ -6010,18 +6010,23 @@ function diffLine(d){
   let i = 0, j = 0; const n = Math.min(a.length, b.length);
   while (i < n && a[i] === b[i]) i++;
   while (j < n - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  // from the first difference to the last is more than is shown: there may be another one in it, so all is open
+  const long = [a, b].some(t => t.length - j - i > LONG - 100);
   const part = (t) => { const from = Math.max(0, i - 50), to = Math.min(t.length, from + LONG, t.length - j + 50); return (from ? '…' : '') + t.slice(from, to) + (to < t.length ? '…' : ''); };
-  return `<div class="rv-diff">${what}${both(part(b), part(a))}<details><summary class="lnk">Show all of it</summary>${b ? `<div class="hint">Before</div><div class="rv-all">${esc(b)}</div>` : ''}${a ? `<div class="hint">After</div><div class="rv-all">${esc(a)}</div>` : ''}</details></div>`;
+  return `<div class="rv-diff">${what}${both(part(b), part(a))}<details ${long ? 'open' : ''}><summary class="lnk">Show all of it</summary>${b ? `<div class="hint">Before</div><div class="rv-all">${esc(b)}</div>` : ''}${a ? `<div class="hint">After</div><div class="rv-all">${esc(a)}</div>` : ''}</details></div>`;
 }
 // what was stopped, asked about or hidden before and isn't after this: first on the screen
-const throughHtml = (r) => (r.lets_through || []).length ? `<div class="rv-note bad" id="rv-through"><span aria-hidden="true">!</span> <span><b>This lets more through</b>${r.lets_through.map(t => `<div>${esc(t)}</div>`).join('')}</span></div>` : '';
+const throughHtml = (r) => {
+  const l = r.lets_through || [], row = (t) => `<div>${esc(t)}</div>`; if (!l.length) return '';
+  return `<div class="rv-note bad" id="rv-through"><span aria-hidden="true">!</span> <span><b>More may get through</b>${l.slice(0, 12).map(row).join('')}${l.length > 12 ? `<details><summary class="lnk">Show all ${fmtN(l.length)}</summary>${l.slice(12).map(row).join('')}</details>` : ''}</span></div>`;
+};
 function changeHtml(c){
   const sym = SYM[c.op] || '~', cls = c.op === 'remove' ? 'rv-op-remove' : c.op === 'add' ? 'rv-op-add' : 'rv-op-change';
   const head = (title, extra) => `<div class="rv-head"><span class="rv-sym" aria-hidden="true">${sym}</span><b>${title}</b><span class="hint">${esc(KIND_WORD[c.kind] || c.kind)}${c.op === 'remove' ? ' · removed' : c.op === 'rename' ? ' · renamed' : c.op === 'add' ? ' · new' : ' · changed'}</span>${extra || ''}</div>`;
-  const diffs = (list) => (list || []).map(diffLine).join('');
+  const diffs = (list) => { const l = list || []; return l.slice(0, 20).map(diffLine).join('') + (l.length > 20 ? `<details class="rv-diff"><summary class="lnk">Show all ${fmtN(l.length)}</summary>${l.slice(20).map(diffLine).join('')}</details>` : ''); };
   const uses = (list) => (list && list.length) ? `<div class="rv-uses"><b>Still uses it:</b> ${list.map(esc).join(', ')}</div>` : '';
   let body = '';
-  const fieldRows = () => (c.fields || []).map(x => `<div class="rv-field${x.op === 'change' ? '' : ' rv-' + x.op}"><span class="rv-sym" aria-hidden="true">${SYM[x.op] || '~'}</span><span class="mono">${esc(x.name)}</span> <span>${esc(x.type || '')}</span> ${x.op === 'rename' ? `<span class="hint">${esc(x.sentence)}</span>` : x.op === 'change' ? '' : `<span class="hint">${esc(x.description || '')}</span>`}${diffs(x.diffs)}${x.op === 'remove' ? ` <span class="hint">(removed)</span>${uses(x.uses)}` : ''}</div>`).join('');
+  const fieldRows = (list) => (list || c.fields || []).map(x => `<div class="rv-field${x.op === 'change' ? '' : ' rv-' + x.op}"><span class="rv-sym" aria-hidden="true">${SYM[x.op] || '~'}</span><span class="mono">${esc(x.name)}</span> <span>${esc(x.type || '')}</span> ${x.op === 'rename' ? `<span class="hint">${esc(x.sentence)}</span>` : x.op === 'change' ? '' : `<span class="hint">${esc(x.description || '')}</span>`}${diffs(x.diffs)}${x.op === 'remove' ? ` <span class="hint">(removed)</span>${uses(x.uses)}` : ''}</div>`).join('');
   if (c.kind === 'entity' && c.op === 'add') {
     const all = ui.rv.all[c.name], fields = c.fields || [], shown = all ? fields : fields.slice(0, 3);
     const inh = c.inherited ? `<div class="hint rv-inherited">+ ${plural(c.inherited.count, 'field')} from ${esc(c.inherited.from)} (${esc(c.inherited.names.slice(0, 3).join(', '))}${c.inherited.count > 3 ? ', …' : ''})</div>` : '';
@@ -6040,7 +6045,12 @@ function changeHtml(c){
     const extra = c.kind === 'rule' ? `<div>${c.sentence ? esc(c.sentence) : `<code>${esc(c.as_written)}</code>`} <span class="hint">· applies to ${esc(c.applies_to)} · ${esc(c.severity)}</span></div>${c.rationale ? `<div class="hint">Why: ${esc(c.rationale)}</div>` : ''}` : c.kind === 'link' ? `<div>${esc(c.from)} → ${esc(c.to)} (${esc(c.cardinality || '')})</div>${c.description ? `<div class="hint">${esc(c.description)}</div>` : ''}` : `<div>${esc(c.sentence || c.description || '')}</div>${c.description && c.sentence && c.description !== c.sentence ? `<div class="hint">${esc(c.description)}</div>` : ''}`;
     return `<div class="rv-change ${cls}">${head(esc(c.label))}${extra}${c.kind === 'field_set' ? fieldRows() : ''}${diffs(c.diffs)}</div>`;
   }
-  if (c.op === 'remove') return `<div class="rv-change ${cls}">${head(esc(c.label))}${c.sentence ? `<div>${esc(c.sentence)}</div>` : ''}${uses(c.uses)}</div>`;
+  if (c.op === 'remove') {
+    // what decided something stays in sight (who approved it, what was restricted); the rest of what it said folds
+    const held = (f) => (f.diffs || []).some(d => ['sensitivity', 'private'].includes(d.at)), all = c.fields || [];
+    const rest = fieldRows(all.filter(f => !held(f))) + diffs(c.said);
+    return `<div class="rv-change ${cls}">${head(esc(c.label))}${c.sentence ? `<div>${esc(c.sentence)}</div>` : ''}${uses(c.uses)}${fieldRows(all.filter(held))}${diffs(c.diffs)}${rest ? `<details class="rv-diff"><summary class="lnk">All it said</summary>${rest}</details>` : ''}</div>`;
+  }
   if (c.op === 'rename') return `<div class="rv-change ${cls}">${head(esc(c.label))}<div>${esc(c.sentence)}${c.updated ? ` · and ${plural(c.updated, 'place')} that said ${esc(c.from)}` : ''}</div>${fieldRows()}${diffs(c.diffs)}</div>`;
   return `<div class="rv-change ${cls}">${head(esc(c.label), c.sentence ? `<span class="hint">· ${esc(c.sentence)}</span>` : '')}${c.kind === 'field_set' ? fieldRows() : ''}${diffs(c.diffs)}${c.depends && c.depends.length ? `<div class="hint">Grades that depend on it: ${c.depends.map(esc).join(', ')}</div>` : ''}</div>`;
 }
@@ -6085,7 +6095,7 @@ function bigHtml(r){
   const notes = (r.notes || []).map(n => `<div class="rv-note ${n.kind === 'stale' ? 'bad' : ''}"><span aria-hidden="true">${n.kind === 'stale' ? '✗' : '⟳'}</span> <span>${esc(n.text)}${n.copy ? `<div class="row mt-1"><code class="block grow">${esc(n.copy)}</code><button class="small" onclick="copyText(${jq(n.copy)})">Copy</button></div>` : ''}</span></div>`).join('');
   // the counts: one line, errors and warnings at its right
   const warnBtn = r.warnings ? `<button type="button" class="lnk" aria-expanded="${b.warn}" onclick="ui.bg.warn=!ui.bg.warn;renderReviewAgain()">${esc(pluralN(r.warnings, 'warning'))}</button>` : '0 warnings';
-  const stats = `<div class="bg-stats"><span class="bg-line">${esc(r.line || 'Nothing changes in meaning')}</span><span class="push"></span><span class="hint">${esc(pluralN(r.errors_count || 0, 'error'))} · ${warnBtn}</span></div>`;
+  const stats = `<div class="bg-stats"><span class="bg-line">${esc(r.total ? r.line || pluralN(r.total, 'change') : 'Nothing changes in meaning')}</span><span class="push"></span><span class="hint">${esc(pluralN(r.errors_count || 0, 'error'))} · ${warnBtn}</span></div>`;
   const warns = b.warn ? `<div class="bg-sect">${(r.warnings_by_code || []).map(w => `<div class="hint"><b class="mono">${esc(w.code)}</b> × ${fmtN(w.count)}: ${esc((w.first || [])[0] || '')}${w.count > 1 ? ' …' : ''}</div>`).join('')}${r.other_warnings ? `<div class="hint">The space has ${plural(r.other_warnings, 'other warning')} this proposal did not cause (see Problems).</div>` : ''}</div>` : '';
   const errors = (r.errors || []).length ? `<div class="rv-note bad"><span aria-hidden="true">✗</span> <span><b>This can't be accepted as it is</b>${r.errors.map(e => `<div>${esc(e.text)}</div>`).join('')}${r.errors_count > r.errors.length ? `<div>… and ${fmtN(r.errors_count - r.errors.length)} more</div>` : ''}</span></div>` : '';
   // a group by the name the summary gives it: "Runways", "Entities and their links"
@@ -6094,10 +6104,11 @@ function bigHtml(r){
   const groupRow = (g) => {
     const open = b.open === g.key, key = g.key;
     const need = (g.needs || []).length ? `<div class="bg-need">Needs ${esc(g.needs.map(n => n.name).join(', '))}: ${esc(g.needs.map(n => n.why).join('; '))}.</div>` : '';
-    const accept = pending && can.groups ? nameBtn(takeWords(g), 'Type your name to accept', `bgAccept(${jq(JSON.stringify(g.take && g.take.length ? g.take : [key]))})`) : '';
+    // what it needs and no group has comes with Accept all only
+    const accept = pending && can.groups && !(g.needs || []).some(n => !n.key) ? nameBtn(takeWords(g), 'Type your name to accept', `bgAccept(${jq(JSON.stringify(g.take && g.take.length ? g.take : [key]))})`) : '';
     return `<div class="bg-row${open ? ' open' : ''}"><span class="bg-name">${esc(g.name)}</span><span class="hint">${g.entities ? esc(pluralN(g.entities, 'entity', 'entities')) + ' · ' : ''}${esc(pluralN(g.things, 'change'))}</span><span class="bg-btns"><button type="button" class="small" id="bg-open-${esc(key.replace(/[^A-Za-z0-9]/g, '_'))}" aria-expanded="${open}" onclick="bgOpen(${jq(key)})">${open ? 'Close' : 'Open'}</button>${accept}</span>${need}</div>`;
   };
-  const areas = (r.areas || []).length ? `<div class="bg-sect"><span class="caps">By area</span>${r.areas.map(groupRow).join('')}<div class="bg-row${b.open === 'all' ? ' open' : ''}"><span class="bg-name">Everything</span><span class="hint">${esc(pluralN(r.total, 'change'))}</span><span class="bg-btns"><button type="button" class="small" id="bg-open-all" aria-expanded="${b.open === 'all'}" onclick="bgOpen('all')">${b.open === 'all' ? 'Close' : 'Open'}</button></span></div></div>` : '';
+  const areas = r.total ? `<div class="bg-sect">${(r.areas || []).length ? '<span class="caps">By area</span>' : ''}${(r.areas || []).map(groupRow).join('')}<div class="bg-row${b.open === 'all' ? ' open' : ''}"><span class="bg-name">Everything</span><span class="hint">${esc(pluralN(r.total, 'change'))}</span><span class="bg-btns"><button type="button" class="small" id="bg-open-all" aria-expanded="${b.open === 'all'}" onclick="bgOpen('all')">${b.open === 'all' ? 'Close' : 'Open'}</button></span></div></div>` : '';
   const kinds = (r.kinds || []).length > 1 ? `<details class="bg-sect" ${b.kinds ? 'open' : ''} ontoggle="ui.bg.kinds=this.open"><summary class="caps">Or by kind of thing</summary>${r.kinds.map(groupRow).join('')}</details>` : '';
   const first = (r.first || []).length ? `<div class="bg-sect"><span class="caps">Look at these first</span><ul class="bg-first">${r.first.map(f => `<li><b>${esc(f.text)}</b>${(f.names || []).length ? `: <span class="hint">${esc(f.names.join(', '))}${f.count > f.names.length ? ', …' : ''}</span>` : ''}</li>`).join('')}</ul></div>` : (pending ? `<div class="hint">Nothing stands out: no blocking guardrail without a rationale, no entity without a key, no name close to an existing one.</div>` : '');
   // what a group needs, when the server said so on Accept

@@ -1855,13 +1855,13 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
         return json_response_private(409, &json!({ "error": "This can't be accepted as it is: it leaves errors in the space." }));
     }
     let dir = st.dir.clone();
-    let plan = match big.plan(&groups, &|f| std::fs::read_to_string(dir.join(f)).ok()) {
+    let plan = match big.plan(&st.ont, &groups, &|f| std::fs::read_to_string(dir.join(f)).ok()) {
         Ok(plan) => plan,
         Err(needs) => {
             let asked: Vec<String> = groups.iter().map(|g| g.trim_start_matches("area:").trim_start_matches("kind:").to_string()).collect();
             let said: Vec<String> = needs.direct.iter().map(|(_, n, why)| if why.is_empty() { n.clone() } else { format!("{}: {}", n, why) }).collect();
             let error = if needs.closure.is_empty() {
-                said.join("; ")
+                format!("{} can't be accepted by itself ({}). Nothing was written.", asked.join(" and "), said.join("; "))
             } else {
                 format!("{} needs what sits in another group first ({}). Take them together, or accept the other group first.", asked.join(" and "), said.join("; "))
             };
@@ -1869,7 +1869,7 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
         }
     };
     if plan.files.is_empty() {
-        return json_response_private(409, &json!({ "error": "Nothing of that group is left in this proposal." }));
+        return json_response_private(409, &json!({ "error": "What these cards show comes from something that belongs to no group (the space's own keys, such as params), so it comes with Accept all. Nothing was written." }));
     }
     // the space's policy (preview origin-policy, #76): a group it guards is not accepted by group
     // while the preview lasts; nothing is written
@@ -1910,10 +1910,14 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
         let errors: Vec<String> = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| d.message.clone()).collect();
         if let Some(needs) = big.needs_from_errors(&groups, &errors) {
             let said: Vec<String> = needs.direct.iter().map(|(_, n, why)| format!("{}: {}", n, why)).collect();
-            j["error"] = json!(format!("{} needs what sits in another group first ({}). Take them together.", plan.words, said.join("; ")));
+            j["error"] = json!(if needs.closure.is_empty() { format!("{} can't be accepted by itself ({}). Nothing was written.", plan.words, said.join("; ")) } else { format!("{} needs what sits in another group first ({}). Take them together.", plan.words, said.join("; ")) });
             j["needs"] = json!(needs.direct.iter().map(|(k, n, why)| json!({ "key": k, "name": n, "why": why })).collect::<Vec<_>>());
             j["take"] = json!(needs.closure);
             return json_response_private(409, &j);
+        }
+        // the whole compiles and this part doesn't: what it lacks is no group's
+        if let Some(e) = errors.first() {
+            j["error"] = json!(format!("{} can't be accepted by itself ({}). Accept all of it, or ask for it as a proposal of its own.", plan.words, e.trim_end_matches('.')));
         }
         return json_response_private(out.status(), &j);
     }
@@ -4402,6 +4406,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     touched();
                     return yaml_response(text);
                 }
+                // taken out there, and still on main: main's text, which a save puts back. The draft names the
+                // file, so it is one of the space's
                 Some(None) => {
                     touched();
                     if let Some(text) = edit::safe_rel_path(&file).ok().and_then(|f| std::fs::read_to_string(space.dir.join(f)).ok()) {
@@ -4560,13 +4566,14 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             let by = page_by(&body);
             let server = ctx;
             let ctx = review::Ctx { editable: base_edit.allow, history_on, space: &space_id, all: &all };
+            let large_card = |p: &proposals::Proposal| review::big::card(p, review::big::loosens(ont, &st.report, &format!("{:?}", st.fp), p));
             // the short cards: what each waiting proposal adds, in words (decided ones keep their line);
             // a large one (readiness WP 10) is never compiled for its card, and is listed without its texts
             let mut cards: serde_json::Map<String, Json> = all
                 .iter()
                 .filter(|p| p.status == "pending" && p.check.is_none())
                 .take(50)
-                .map(|p| (p.id.clone(), if review::big::large_by_shape(p) { review::big::card(p) } else { review::card(ont, &st.report, p, &ctx) }))
+                .map(|p| (p.id.clone(), if review::big::large_by_shape(p) { large_card(p) } else { review::card(ont, &st.report, p, &ctx) }))
                 .collect();
             // the drafts people asked a review of (#108), first: each on its own branch
             let repo = if space.builtin || crate::asks::all(&st.dir).is_empty() { None } else { crate::branch::Repo::of(&st.dir, &spaces_root).ok().flatten() };
@@ -4575,7 +4582,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             for s in &drafts {
                 let p = &s.proposal;
                 if p.status == "pending" {
-                    let mut c = if review::big::large_by_shape(p) { review::big::card(p) } else { review::card(ont, &st.report, p, &ctx) };
+                    let mut c = if review::big::large_by_shape(p) { large_card(p) } else { review::card(ont, &st.report, p, &ctx) };
                     if s.clash.is_some() {
                         c["chips"] = json!(["can't accept"]);
                     }
