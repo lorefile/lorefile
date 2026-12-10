@@ -1495,12 +1495,18 @@ mod tests {
     #[cfg(feature = "cli")] // the examples are the program's
     fn an_empty_folder_holds_shipped_examples_and_grows_by_creating() {
         let root = scratch("multi");
-        let mut reg = Registry::discover(&root, true, false).unwrap();
+        let reg = Registry::discover(&root, true, false).unwrap();
         assert!(!reg.single);
         assert!(reg.user_spaces().is_empty());
         assert!(reg.spaces.contains_key("@supply-chain"), "shipped examples are listed");
         assert!(reg.spaces.contains_key("@meta-ads"), "packs too");
         assert!(root.join(".lorefile/.gitignore").exists(), ".lorefile hides itself from git");
+        // a data file someone changed is put right at the next start
+        let rows = root.join(".lorefile/examples/supply-chain/data/suppliers.csv");
+        let shipped = std::fs::read(&rows).unwrap();
+        std::fs::write(&rows, "supplier_id\nV-1\n").unwrap();
+        let mut reg = Registry::discover(&root, true, false).unwrap();
+        assert_eq!(std::fs::read(&rows).unwrap(), shipped);
         // nothing of yours yet: a caller has to name the example
         assert!(reg.resolve(None).is_err());
         assert_eq!(reg.resolve(Some("supply-chain")).unwrap(), "@supply-chain");

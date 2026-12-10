@@ -166,9 +166,12 @@ pub fn built_on(root: &Path) -> Vec<PathBuf> {
     if crate::store::is_bound(root) {
         return vec![];
     }
-    let Ok(root) = root.canonicalize() else { return vec![] };
-    let Some(Ok(beside)) = root.parent().map(std::fs::read_dir) else { return vec![] };
-    let mut out: Vec<PathBuf> = beside.flatten().map(|e| e.path()).filter(|d| *d != root && crate::spaces::has_manifest(d) && base_dirs(d).iter().any(|b| b.canonicalize().is_ok_and(|b| b == root))).collect();
+    let Ok(real) = root.canonicalize() else { return vec![] };
+    let is_root = |d: &Path| d.canonicalize().is_ok_and(|d| d == real);
+    // beside the folder as it is named here, which may be a link, and beside the one it stands for
+    let mut beside: Vec<PathBuf> = [root.parent().filter(|p| !p.as_os_str().is_empty()), real.parent()].into_iter().flatten().map(Path::to_path_buf).collect();
+    beside.dedup_by_key(|p| p.canonicalize().ok());
+    let mut out: Vec<PathBuf> = beside.iter().filter_map(|p| std::fs::read_dir(p).ok()).flat_map(|rd| rd.flatten().map(|e| e.path())).filter(|d| crate::spaces::has_manifest(d) && !is_root(d) && base_dirs(d).iter().any(|b| is_root(b))).collect();
     out.sort();
     out
 }

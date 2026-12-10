@@ -47,17 +47,20 @@ impl Planned<'_> {
         !self.because.is_empty() && self.because.iter().all(|b| b.how == "kind")
     }
 
-    /// Whether a check with `now` in this one's place runs the same guardrail on less: on fewer of the
-    /// action's inputs or links, or on one only for some calls. What an input is called doesn't count.
-    pub fn runs_less_as(&self, now: &Planned<'_>) -> bool {
-        // the inputs whose row it reads, those it reads every time, and the links
-        let reads = |p: &Planned<'_>| {
-            let inputs = |every: bool| p.because.iter().filter(|b| matches!(b.how, "input" | "parent" | "kind") && !(every && b.when)).flat_map(|b| &b.inputs).collect::<std::collections::HashSet<_>>().len();
-            let links = |every: bool| p.because.iter().filter(|b| b.how == "link" && !(every && b.when)).count();
-            [inputs(false), inputs(true), links(false), links(true)]
-        };
-        let (was, is) = (reads(self), reads(now));
-        was.iter().zip(is).any(|(w, i)| i < *w) || (self.listed && !now.listed && is[1] + is[3] == 0 && !now.because.iter().any(|b| b.how == "action"))
+    /// Whether a check with `now` in this one's place runs the same guardrail on less: an input it read,
+    /// or read every time, that it no longer does; fewer inputs or links in all; `checks` without it. An
+    /// input under a new name counts as the same one, unless its old name is still an input (`stays`).
+    pub fn runs_less_as(&self, now: &Planned<'_>, stays: impl Fn(&str) -> bool) -> bool {
+        use std::collections::HashSet;
+        fn inputs<'p>(p: &'p Planned<'_>, every: bool) -> HashSet<&'p str> {
+            p.because.iter().filter(|b| matches!(b.how, "input" | "parent" | "kind") && !(every && b.when)).flat_map(|b| b.inputs.iter().map(String::as_str)).collect()
+        }
+        let links = |p: &Planned<'_>, every: bool| p.because.iter().filter(|b| b.how == "link" && !(every && b.when)).count();
+        let less = [false, true].into_iter().any(|every| {
+            let (was, is) = (inputs(self, every), inputs(now, every));
+            is.len() < was.len() || was.iter().any(|i| stays(i) && !is.contains(i)) || links(now, every) < links(self, every)
+        });
+        less || (self.listed && !now.listed && inputs(now, true).len() + links(now, true) == 0 && !now.because.iter().any(|b| b.how == "action"))
     }
 
     /// "`bag` is a Bag; listed in `checks`"

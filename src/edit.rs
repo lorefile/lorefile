@@ -1693,13 +1693,19 @@ pub fn held_for_a_person(root: &Path, before: &Ontology, files: &[(String, Strin
     out.extend(skips_changed(before, &after));
     out.extend(person_only(before, &after));
     // a space built on this one may keep the guardrail for an action that is written here. Neither that
-    // space nor the guardrail is named: this caller may have no access to it
+    // space nor the guardrail is named: this caller may have no access to it. Each such space is compiled
+    // twice, so not when the change waits already, nor for words, metrics and functions, which decide
+    // nothing about what a guardrail runs on
+    let beside = |t: &str| t.trim().is_empty() || serde_yaml::from_str::<serde_yaml::Mapping>(t).is_ok_and(|m| m.keys().all(|k| matches!(k.as_str(), Some("terms" | "metrics" | "functions"))));
+    if !out.is_empty() || ov.iter().all(|(f, t)| beside(t.as_deref().unwrap_or_default()) && beside(&crate::store::read(root, f).unwrap_or_default())) {
+        return out;
+    }
     let weaker_there = |dir: PathBuf| -> bool {
         let Ok(was) = compile_many(&dir, &Overrides::new()) else { return false };
         was.constraints.values().any(blocks) && crate::compose::as_if(root, &ov, || compile_many(&dir, &Overrides::new())).map_or(true, |now| !let_through(&was, &now).is_empty())
     };
     if crate::compose::built_on(root).into_iter().any(weaker_there) {
-        out.push("it makes a blocking guardrail stop less in a space built on this one (only a person does)".into());
+        out.push("it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that)".into());
     }
     out
 }
@@ -1856,7 +1862,7 @@ fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
         let skips = |a: &crate::schema::ActionDef, id: &str| a.skips.iter().any(|s| s.id.trim().eq_ignore_ascii_case(id));
         let less: Vec<&Constraint> = runs
             .iter()
-            .filter(|p| plan.planned(&p.rule.id).is_none_or(|n| p.runs_less_as(n)))
+            .filter(|p| plan.planned(&p.rule.id).is_none_or(|n| p.runs_less_as(n, |i| now.input(i).is_some())))
             .map(|p| p.rule)
             // a new skip is said by `skips_changed`
             .filter(|c| skips(a, &c.id) || !skips(now, &c.id))
@@ -5724,6 +5730,10 @@ mod tests {
         assert_eq!(held("actions/close.yaml", close.replace("account: Account", "account: string")), less("close_account", "SV-1"));
         assert_eq!(held("actions/visit.yaml", visit.replace("branch: Branch?", "branch: string")), less("visit", "FS-1"));
         assert_eq!(held("actions/move.yaml", move_to.replace("inputs: { account: Account, branch: Branch }\neffects: [{ create: { relationship: held_at, from: account, to: branch } }]\n", "inputs: { account: Account, branch: Branch? }\n")).len(), 1);
+        // the entity moved to another input, or two inputs trading places, is no rename
+        assert_eq!(held("actions/close.yaml", close.replace("account: Account", "account: string, other: Account")), less("close_account", "SV-1"));
+        let swapped = held("actions/move.yaml", move_to.replace("account: Account, branch: Branch", "account: Branch, branch: Account").replace("from: account, to: branch", "from: branch, to: account"));
+        assert_eq!(swapped, less("move_account", "FS-1, SV-1"));
         // the field set taken off: `visit` and `move_account` no longer run FS-1
         assert_eq!(held("types/branch.yaml", branch.replace("includes: [dates]\n", "")).iter().filter(|w| w.contains("FS-1")).count(), 2);
         // stricter, or the same under another name
@@ -5756,16 +5766,36 @@ mod tests {
         ] {
             put(&top, rel, text);
         }
-        let names = |d: &str| crate::compose::built_on(&top.join(d)).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>();
+        let names = |d: &str| -> Vec<String> { crate::compose::built_on(&top.join(d)).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect() };
         assert_eq!((names("core"), names("bank"), names("shop")), (vec!["bank".to_string(), "shop".into()], vec!["shop".into()], vec![]));
+        let there = vec!["it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that)"];
         let held = |space: &str, rel: &str, text: String| held_for_a_person(&top.join(space), &load(&top.join(space)), &[(rel.to_string(), text)]);
-        assert_eq!(held("core", "actions/close.yaml", close.replace("account: Account", "account: string")), vec!["it makes a blocking guardrail stop less in a space built on this one (only a person does)"]);
+        assert_eq!(held("core", "actions/close.yaml", close.replace("account: Account", "account: string")), there);
         assert!(held("core", "actions/close.yaml", close.replace("Close it.", "Close the account.")).is_empty());
         assert!(held("core", "actions/open.yaml", close.replace("close_account", "open_account")).is_empty());
         // read as it is on disk again after
         assert_eq!(load(&top.join("bank")).check_plan(load(&top.join("bank")).action("close_account").unwrap()).runs.len(), 1);
         let said = held("bank", "ontology.yaml", "name: bank\nformat: 5\nuses: [{ space: core }]\nparams: { cap: 9 }\n".into()).join("; ");
         assert!(said.contains("it changes what a private blocking guardrail checks") && !said.contains("AC-1"), "{}", said);
+        // a word or a metric in the base decides nothing there; with an action in the same change it is looked at
+        assert!(held("core", "glossary.yaml", "terms: [{ term: acct, means: Account }]\n".into()).is_empty());
+        let both = [("glossary.yaml".to_string(), "terms: [{ term: acct, means: Account }]\n".to_string()), ("actions/close.yaml".to_string(), close.replace("account: Account", "account: string"))];
+        assert_eq!(held_for_a_person(&top.join("core"), &load(&top.join("core")), &both), there);
+        // words written over the action's file, its name spelled another way
+        assert_eq!(held("core", " actions/close.yaml", "terms: [{ term: acct, means: Account }]\n".into()), there);
+        // the base's folder is a link to one kept elsewhere
+        #[cfg(unix)]
+        {
+            let away = scratch("blocks-base-away");
+            std::fs::create_dir_all(&away).unwrap();
+            std::fs::rename(top.join("core"), away.join("real")).unwrap();
+            std::os::unix::fs::symlink(away.join("real"), top.join("core")).unwrap();
+            assert_eq!(names("core"), vec!["bank".to_string(), "shop".into()]);
+            assert_eq!(held("core", "actions/close.yaml", close.replace("account: Account", "account: string")), there);
+            std::fs::remove_file(top.join("core")).unwrap();
+            std::fs::rename(away.join("real"), top.join("core")).unwrap();
+            let _ = std::fs::remove_dir_all(&away);
+        }
         // the base taken out: its action goes, and with it what the guardrail could stop
         assert!(!held("bank", "ontology.yaml", "name: bank\nformat: 5\nparams: { cap: 0 }\n".into()).is_empty());
         let _ = std::fs::remove_dir_all(&top);
