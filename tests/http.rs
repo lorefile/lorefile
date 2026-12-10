@@ -768,12 +768,24 @@ fn no_auth_keeps_the_old_behaviour_and_is_refused_on_an_open_address() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--i-know"), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// The page and its login screen say that no website may show them in a frame, plain and gzipped.
+fn assert_no_frame(port: u16, path: &str, want: u16) {
+    for accept in ["identity", "gzip"] {
+        let (status, head, _) = http(port, "GET", path, &[("Accept", "text/html"), ("Accept-Encoding", accept)], "");
+        assert_eq!(status, want, "{}", head);
+        for h in ["content-type: text/html", "x-frame-options: deny", "content-security-policy: frame-ancestors 'none'", "x-content-type-options: nosniff"] {
+            assert!(head.contains(h), "{} {}: {}", accept, h, head);
+        }
+    }
+}
+
 #[test]
 fn with_no_login_only_this_machines_names_and_allowed_hosts_reach_it() {
     // S3, DNS rebinding: a page on evil.example whose name now points at 127.0.0.1 is the same
     // origin as itself, so it sends Host and Origin evil.example. With no token, that is refused.
     let srv = start_with(7404, &["--no-examples", "--no-auth"]);
     let port = srv.port;
+    assert_no_frame(port, "/", 200);
     let evil = format!("evil.example:{}", port);
     let (status, _, body) = http(port, "GET", "/api/summary", &[("Host", &evil)], "");
     assert!(status == 403 && body.contains("--allow-host evil.example") && !body.contains("\"manifest\""), "{} {}", status, body);
@@ -809,6 +821,7 @@ fn with_no_login_only_this_machines_names_and_allowed_hosts_reach_it() {
     drop(srv);
     // with a login the token is the lock: a proxy's name needs no flag
     let srv = start_with(7406, &["--no-examples", "--token", TOKEN]);
+    assert_no_frame(srv.port, "/", 401);
     let (status, _, body) = http(srv.port, "GET", "/api/summary", &[("Host", "lore.example"), ("Authorization", &format!("Bearer {}", TOKEN))], "");
     assert_eq!(status, 200, "{}", body);
 }

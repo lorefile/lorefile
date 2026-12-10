@@ -407,7 +407,7 @@ const AGENT_TOKEN_ON_PAGE: &str = "That is the agent token, which agents send to
 fn login_page(next: &str, error: Option<&str>) -> Response<std::io::Cursor<Vec<u8>>> {
     let err = error.map(|e| format!("<div class=\"err\">{}</div>", html_escape(e))).unwrap_or_default();
     let html = LOGIN_HTML.replace("{{style}}", PAGE_STYLE).replace("{{logo}}", BRAND).replace("{{error}}", &err).replace("{{next}}", &html_escape(&local_path(next)));
-    text_response(401, "text/html; charset=utf-8", html)
+    html_response(401, html)
 }
 
 /// The look of the server's own small pages (sign in, connect an app, a sign-in problem): the
@@ -505,6 +505,7 @@ fn json_response(status: u16, body: &Json) -> Response<std::io::Cursor<Vec<u8>>>
         .with_status_code(StatusCode(status))
         .with_header(header("Content-Type", "application/json; charset=utf-8"))
         .with_header(header("Cache-Control", "no-store"))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
 }
 
 /// The same shape, kept separate so a write's reply is never confused with a read's.
@@ -514,6 +515,7 @@ fn json_response_private(status: u16, body: &Json) -> Response<std::io::Cursor<V
         .with_status_code(StatusCode(status))
         .with_header(header("Content-Type", "application/json; charset=utf-8"))
         .with_header(header("Cache-Control", "no-store"))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
 }
 
 fn text_response(status: u16, mime: &str, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -521,6 +523,13 @@ fn text_response(status: u16, mime: &str, body: String) -> Response<std::io::Cur
         .with_status_code(StatusCode(status))
         .with_header(header("Content-Type", mime))
         .with_header(header("Cache-Control", "no-store"))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+}
+
+/// The page or its login screen. No other website may show it in a frame: a person could be made to
+/// press a button there that they can't see. The OAuth windows say the same (`oauth::Reply::html`).
+fn html_response(status: u16, html: String) -> Response<std::io::Cursor<Vec<u8>>> {
+    text_response(status, "text/html; charset=utf-8", html).with_header(header("X-Frame-Options", "DENY")).with_header(header("Content-Security-Policy", "frame-ancestors 'none'"))
 }
 
 /// Gzip for a client that asks for it (`Accept-Encoding: gzip`), on answers worth it: the page
@@ -2972,7 +2981,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
 
     // the page itself, for any space
     if is_page {
-        send(req, text_response(200, "text/html; charset=utf-8", INDEX_HTML.to_string()));
+        send(req, html_response(200, INDEX_HTML.to_string()));
         return;
     }
 

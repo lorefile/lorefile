@@ -19,6 +19,10 @@ On a server with `--allow-edit`, an agent's change is written straight away unle
 - So do the ways around it: an action whose inputs or `checks` no longer run it as before, removing an action it can block, a waiver that lets a row past it, and a `params:` value or a `uses:` line that changes it.
 - An agent may still add a guardrail, turn one from `warn` to `block`, and change a name, a reason or an owner. A person's edits in the page, and servers without `--allow-edit`, work as before.
 
+### Fixed: another website can't show Lorefile's page inside its own
+
+The page and its login screen now tell browsers not to show them in a frame (`X-Frame-Options`, `frame-ancestors 'none'`), as the window that connects ChatGPT and Claude already did. A website could otherwise lay the page under its own buttons and have you press Accept without seeing it, above all on a server with `--no-auth`. If you show Lorefile's page in a frame of your own, open it in a tab instead. Answers also carry `X-Content-Type-Options: nosniff`.
+
 ## 0.4.8 (2026-12-10)
 
 This release has five new things, and they go out together: 0.4.6 and 0.4.7 were never released, so everything since 0.4.5 is here.
