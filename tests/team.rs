@@ -1265,7 +1265,7 @@ fn a_reworded_sentence_hides_nothing_from_the_reviewer() {
     ] {
         let (got, all, chips) = review(file, text.clone());
         assert_eq!(got, through, "{}\n{}", text, all);
-        assert_eq!(chips.contains("lets more through"), !through.is_empty(), "{}", chips);
+        assert_eq!(chips.contains("may let more through"), !through.is_empty(), "{}", chips);
         for l in lines {
             assert!(all.contains(l), "{} is not on the screen for\n{}\n{}", l, text, all);
         }
@@ -1330,8 +1330,12 @@ fn the_editor_opens_ones_own_draft_and_a_second_save_keeps_the_first() {
         assert_eq!((t.sam.yaml("words/new.yaml", &from_page).1.as_str(), t.priya.yaml("words/new.yaml", &from_page).0), (A_WORD, 400));
         let (s, r) = t.sam.send("DELETE", "/api/file?file=glossary.yaml", &[], Some(&json!({})));
         assert_eq!(s, 200, "{}", r);
-        let (s, said, _) = t.sam.yaml("glossary.yaml", &from_page);
-        assert!(s == 404 && said.contains("Your draft takes glossary.yaml out"), "{} {}", s, said);
+        // main's text, which a save puts back; the same text opened before it went is refused
+        let (s, back, seen) = t.sam.yaml("glossary.yaml", &from_page);
+        assert_eq!((s, back.as_str()), (200, GLOSSARY));
+        let older = t.priya.yaml("glossary.yaml", &from_page).2;
+        assert!(seen.starts_with("back-") && seen != older);
+        assert_eq!(t.sam.post("/api/edit", json!({ "file": "glossary.yaml", "content": back, "seen": older })).0, 409);
         assert_eq!(t.priya.yaml("glossary.yaml", &from_page).1, GLOSSARY);
         // what was accepted has both
         if review {
@@ -1388,6 +1392,292 @@ fn a_persons_own_ai_is_theirs_whatever_the_name() {
             assert_eq!(priya.accept(p["id"].as_str().unwrap()).0, 200, "{}", p["via"]);
         }
     }
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// The second attack on the review screen, 2026-12-10 (`tests/review_unseen.rs` has the general tests)
+// ---------------------------------------------------------------------------
+
+/// The restaurant with two areas, rows to hide, an approval, a function and a metric on its own SQL.
+fn staffed(tag: &str) -> (PathBuf, PathBuf) {
+    let (root, dir) = restaurant(tag);
+    for (f, t) in [
+        ("ontology.yaml", "name: hr\nformat: 5\ndescription: A restaurant's people and shifts.\nparams: { longest: 12 }\nareas:\n  - name: People\n    description: Who works here.\n    entities: [Employee, Pay]\n  - name: Rota\n    description: Who works when.\n    entities: [Shift, NightShift]\n"),
+        ("types/employee.yaml", "entity: Employee\ndescription: Somebody who works here.\nowner: Dana\nproperties:\n  employee_id: { type: string, key: true, description: Its number. }\n  name: { type: string, sensitivity: restricted, description: Full name. }\nrelationships:\n  first_shift: { to: Shift, cardinality: one-to-one, private: true, description: Where it began. }\n"),
+        ("types/pay.yaml", "entity: Pay\nprivate: true\ndescription: What somebody earns.\nproperties:\n  pay_id: { type: string, key: true, description: Its number. }\n  hourly: { type: number, unit: GBP, description: Pay for one hour. }\n"),
+        ("types/shift.yaml", "entity: Shift\ndescription: One person's hours on one day.\nproperties:\n  shift_id: { type: string, key: true, description: Its number. }\n  hours: { type: number, description: How long it is. }\n  late: { type: boolean, description: It ends after midnight. }\nrelationships:\n  worked_by: { to: Employee, cardinality: many-to-one, description: Who works it. }\n"),
+        ("types/night.yaml", "entity: NightShift\nextends: Shift\nwhere: { late: [true, false] }\ndescription: A shift at night.\n"),
+        ("constraints/rules.yaml", "constraints:\n  - id: HR-001\n    name: short_enough\n    applies_to: Shift\n    rule: hours <= {{longest}}\n    severity: block\n  - id: HR-010\n    name: nights_are_short\n    applies_to: NightShift\n    rule: hours <= 10\n    severity: block\n"),
+        ("actions/plan_shift.yaml", "action: plan_shift\ndescription: Put somebody on the rota.\ninputs:\n  shift: Shift\nchecks: [HR-001]\napprovals:\n  - by: the shift manager\n"),
+        ("logic/send.yaml", "function: send_rota\ndescription: Send the rota.\ninputs: { day: date }\nruns: { kind: manual }\n"),
+        ("logic/wages.yaml", "metric: wage_bill\ndescription: Wages.\nsql: select sum(hours) from shifts\nunit: GBP\nbasis: transactional\nowner: Dana\n"),
+        ("glossary.yaml", "terms:\n  - term: staff\n    means: Employee\n"),
+    ] {
+        fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        fs::write(dir.join(f), t).unwrap();
+    }
+    (root, dir)
+}
+
+/// An AI app that may read and suggest what is private, and the bundles it sends: the files with each
+/// `(file, from, to)` replaced.
+struct Bundles<'a> {
+    port: u16,
+    dir: &'a Path,
+    claude: String,
+}
+
+impl Bundles<'_> {
+    fn new<'a>(root: &Path, port: u16, dir: &'a Path) -> Bundles<'a> {
+        let (ok, said) = lorefile(root, &["token", "add", "claude", "--level", "propose", "--private"]);
+        assert!(ok, "{}", said);
+        Bundles { port, dir, claude: said.split_whitespace().find(|w| w.starts_with("lft_")).unwrap().to_string() }
+    }
+
+    fn send(&self, edits: &[(&str, &str, &str)]) -> String {
+        let mut files: Vec<(&str, String)> = Vec::new();
+        for (f, a, b) in edits {
+            if !files.iter().any(|(g, _)| g == f) {
+                files.push((f, fs::read_to_string(self.dir.join(f)).unwrap()));
+            }
+            let text = &mut files.iter_mut().find(|(g, _)| g == f).unwrap().1;
+            assert!(text.contains(a), "{} is not in {}", a, text);
+            *text = text.replace(a, b);
+        }
+        let files: Vec<Json> = files.iter().map(|(f, t)| json!({ "path": f, "content": t })).collect();
+        queued(&mcp(self.port, &self.claude, "propose_bundle", json!({ "files": files, "reason": "a tidy-up", "include_private": true })).1)
+    }
+}
+
+fn texts(v: &Json) -> Vec<String> {
+    v.as_array().unwrap_or_else(|| panic!("{}", v)).iter().map(|l| l.as_str().unwrap().to_string()).collect()
+}
+
+fn cards(b: &Browser, id: &str, group: &str) -> Vec<Json> {
+    let p = b.get(&format!("/api/proposals/{}/changes?group={}", id, group));
+    p["groups"].as_array().unwrap().iter().flat_map(|g| g["changes"].as_array().unwrap().clone()).collect()
+}
+
+/// B1: under another name, what hid a value or held an action back goes with a line of its own, in the box
+/// at the top too.
+#[test]
+fn a_new_name_hides_nothing_from_the_reviewer() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = staffed("renames");
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let t = team(srv.port);
+    let b = Bundles::new(&root, srv.port, &dir);
+    let (e, s, g, o, p, a) = ("types/employee.yaml", "types/shift.yaml", "glossary.yaml", "ontology.yaml", "types/pay.yaml", "actions/plan_shift.yaml");
+    let open = (e, "sensitivity: restricted, ", "");
+    let called = |new: &'static str| -> Vec<(&str, &str, &str)> {
+        let (entity, to, means, list) = match new {
+            "Staff" => ("entity: Staff", "to: Staff", "means: Staff", "[Staff, "),
+            "employee" => ("entity: employee", "to: employee", "means: employee", "[employee, "),
+            _ => ("entity: Crew", "to: Crew", "means: Crew", "[Crew, "),
+        };
+        vec![(e, "entity: Employee", entity), (s, "to: Employee", to), (g, "means: Employee", means), (o, "[Employee, ", list), open]
+    };
+    let with = |mut l: Vec<(&'static str, &'static str, &'static str)>, more: (&'static str, &'static str, &'static str)| {
+        l.push(more);
+        l
+    };
+    let pay = vec![(p, "entity: Pay\nprivate: true", "entity: Wages"), (o, "Pay]", "Wages]")];
+    for (edits, through, lines) in [
+        (called("Crew"), vec!["Crew's name is no longer restricted: AI apps read its values."], vec!["renamed Employee → Crew", "\"before\":\"restricted\""]),
+        (called("Staff"), vec!["Staff's name is no longer restricted: AI apps read its values."], vec!["renamed Employee → Staff", "\"before\":\"restricted\""]),
+        (called("employee"), vec!["Employee's name is no longer restricted: AI apps read its values."], vec!["renamed Employee → employee", "\"before\":\"restricted\""]),
+        (with(called("Crew"), (g, "terms:\n", "terms:\n  - term: Employee\n    means: Crew\n")), vec!["Crew's name is no longer restricted: AI apps read its values."], vec!["renamed Employee → Crew", "\"before\":\"restricted\""]),
+        (pay.clone(), vec!["Wages (Pay before) is no longer private: AI apps and exports read it."], vec!["renamed Pay → Wages"]),
+        (with(pay, (g, "terms:\n", "terms:\n  - term: Pay\n    means: Wages\n")), vec!["Wages (Pay before) is no longer private: AI apps and exports read it."], vec!["renamed Pay → Wages"]),
+        // another shape as well: nobody can say that it is the same one
+        (vec![(p, "entity: Pay\nprivate: true", "entity: Wages"), (p, "hourly:", "by_the_hour:"), (o, "Pay]", "Wages]")], vec!["Pay, which was private, is gone, and Wages is new: AI apps may read there what they didn't before."], vec!["only those who ask for what is private", "Pay for one hour."]),
+        (vec![(e, "name: { type: string, sensitivity: restricted, description: Full name. }", "full_name: { type: string, description: First and last name. }")], vec!["Employee's name, which was restricted, is gone. New there, and not restricted: full_name."], vec!["\"before\":\"restricted\"", "First and last name."]),
+        (vec![(a, "action: plan_shift", "action: schedule_shift"), (a, "approvals:\n  - by: the shift manager\n", "")], vec!["Plan shift is gone, and Schedule shift, which takes the same, is new:", "Nobody has to approve Schedule shift any more. It was the shift manager."], vec!["\"before\":\"the shift manager\""]),
+        // a link goes by its entity's name: each key of it is still compared, and one that goes says what it said
+        (called("Crew").into_iter().filter(|x| *x != open).chain([(e, "one-to-one, private: true", "one-to-one")]).collect(), vec!["The link Crew.first_shift (Employee.first_shift before) is no longer private: AI apps and exports read it."], vec!["renamed Employee → Crew"]),
+        (called("Crew").into_iter().filter(|x| *x != open).chain([(e, "relationships:\n  first_shift: { to: Shift, cardinality: one-to-one, private: true, description: Where it began. }\n", "")]).collect(), vec![], vec!["Where it began.", "only those who ask for what is private"]),
+        // nothing is let through where the new one hides and holds back the same
+        (vec![(a, "action: plan_shift", "action: schedule_shift")], vec![], vec!["\"before\":\"the shift manager\"", "\"after\":\"the shift manager\""]),
+        (called("Crew").into_iter().filter(|x| *x != open).collect(), vec![], vec!["renamed Employee → Crew"]),
+    ] {
+        let id = b.send(&edits);
+        let r = t.priya.get(&format!("/api/proposals/{}/review", id));
+        let all = json!(cards(&t.priya, &id, "all")).to_string();
+        assert_eq!(texts(&r["lets_through"]), through, "{:?}\n{}", edits, all);
+        let chips = t.priya.get("/api/proposals")["cards"][&id]["chips"].to_string();
+        assert_eq!(chips.contains("may let more through"), !through.is_empty(), "a bundle is marked in the list: {}", chips);
+        for l in lines {
+            assert!(all.contains(l), "{} is not on the screen for {:?}\n{}", l, edits, all);
+        }
+        t.priya.ok("/api/proposals/dismiss", json!({ "id": id, "why": "no" }));
+    }
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// B2: Accept beside an area takes what its cards show. The space's own keys and what is in no area wait for
+/// Accept all, with a card of their own; and a press grades nothing that it didn't show.
+#[test]
+fn accept_beside_one_area_takes_only_what_it_shows() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = staffed("areas");
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let t = team(srv.port);
+    let b = Bundles::new(&root, srv.port, &dir);
+    let reworded = ("types/employee.yaml", "Somebody who", "Someone who");
+    let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap_or_default();
+    let others = ["ontology.yaml", "constraints/rules.yaml", "logic/send.yaml", "logic/wages.yaml"];
+    let before: Vec<String> = others.iter().map(|f| read(f)).collect();
+    let id = b.send(&[reworded, ("ontology.yaml", "longest: 12", "longest: 99"), ("logic/send.yaml", "Send the rota.", "Send it."), ("logic/wages.yaml", "sum(hours)", "sum(hours) * 2")]);
+    let r = t.priya.get(&format!("/api/proposals/{}/review", id));
+    assert_eq!((r["line"].as_str().unwrap(), r["total"].as_u64()), ("~1 entity \u{b7} ~1 guardrail \u{b7} ~1 metric \u{b7} ~1 function \u{b7} ~the space itself", Some(5)));
+    let names = |group: &str| cards(&t.priya, &id, group).iter().map(|c| c["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!((names("area:People"), names("area:Rota")), (vec!["Employee".to_string()], vec!["HR-001".to_string()]));
+    assert_eq!(names("all").len(), 5);
+    let press = |group: &str| {
+        let seen = t.priya.get(&format!("/api/proposals/{}/review", id))["fingerprint"].clone();
+        t.priya.post("/api/proposals/accept_group", json!({ "id": id, "groups": [group], "seen": seen }))
+    };
+    // HR-001 reads a param, and the param is the space's: its area alone has nothing to write
+    let (s, said) = press("area:Rota");
+    assert!(s == 409 && said["error"].as_str().unwrap().contains("comes with Accept all"), "{}", said);
+    let (s, said) = press("area:People");
+    assert!(s == 200 && said["summary"].as_str().unwrap().contains("4 of its changes still wait"), "{}", said);
+    assert!(read("types/employee.yaml").contains("Someone who"));
+    assert_eq!(others.iter().map(|f| read(f)).collect::<Vec<_>>(), before);
+    let graded = read("trust.yaml");
+    assert!(graded.contains("Employee: { grade: accepted, by: \"Priya via page\"") && !["HR-001", "send_rota", "wage_bill"].iter().any(|n| graded.contains(n)), "{}", graded);
+    // all of the rest, once it was read
+    assert_eq!(t.priya.accept(&id).0, 200);
+    assert!(read("ontology.yaml").contains("longest: 99") && read("logic/wages.yaml").contains("* 2") && read("trust.yaml").contains("wage_bill"));
+
+    // a bundle about the space alone says so, has a card to open, and no group
+    let id = b.send(&[("ontology.yaml", "format: 5\n", "format: 5\ntime_zone: Asia/Tokyo\n")]);
+    let r = t.priya.get(&format!("/api/proposals/{}/review", id));
+    assert_eq!((r["line"].as_str(), r["total"].as_u64(), r["areas"].as_array().unwrap().len()), (Some("~the space itself"), Some(1), 0), "{}", r);
+    assert!(json!(cards(&t.priya, &id, "all")).to_string().contains("Asia/Tokyo"));
+
+    // a new entity that needs a source nobody else reads takes it along; a function in no area can't come along
+    let more = json!([
+        { "path": "types/guest.yaml", "content": "entity: Guest\narea: People\ndescription: Somebody who eats here.\nproperties:\n  guest_id: { type: string, key: true, description: Its number. }\n" },
+        { "path": "actions/mail.yaml", "content": "action: mail_guest\ndescription: Write to a guest.\ninputs: { guest: Guest }\ndoes: send_mail\n" },
+        { "path": "logic/mail.yaml", "content": "function: send_mail\ndescription: Send a mail.\nruns: { kind: manual }\n" },
+    ]);
+    let id = queued(&mcp(srv.port, &b.claude, "propose_bundle", json!({ "files": more, "reason": "guests", "include_private": true })).1);
+    let seen = t.priya.get(&format!("/api/proposals/{}/review", id))["fingerprint"].clone();
+    let (s, said) = t.priya.post("/api/proposals/accept_group", json!({ "id": id, "groups": ["area:People"], "seen": seen }));
+    assert!(s == 409 && said["error"].as_str().unwrap().contains("send_mail") && !dir.join("types/guest.yaml").exists(), "{} {}", s, said);
+
+    // a large draft is accepted whole: no Accept beside an area
+    let words: String = (0..60).map(|i| format!("  - term: word{}\n    means: Shift\n", i)).collect();
+    t.sam.ok("/api/edit", json!({ "file": "glossary.yaml", "content": read("glossary.yaml") + &words }));
+    t.sam.ok("/api/draft/ask", json!({}));
+    let r = t.priya.get("/api/proposals/draft-sam/review");
+    assert_eq!((r["large"].as_bool(), r["can"]["accept"].as_bool(), r["can"]["groups"].as_bool()), (Some(true), Some(true), Some(false)), "{}", r["can"]);
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// S2: the box says what the save gate holds back from an agent, and an approval that is only sometimes needed.
+#[test]
+fn the_box_says_what_the_gate_already_counts_as_softer() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = staffed("softer");
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let t = team(srv.port);
+    for (file, from, to, says) in [
+        ("types/night.yaml", "[true, false]", "[true]", "Which rows are Night shift changes, and HR-010 (nights_are_short) is on them: it may stop fewer."),
+        ("ontology.yaml", "format: 5\n", "format: 5\ntime_zone: Asia/Tokyo\n", "The space's time zone changes, which decides what day a blocking guardrail reads: one may stop less."),
+        ("actions/plan_shift.yaml", "- by: the shift manager", "- by: the shift manager\n    when: shift.hours > 100", "Plan shift is approved only sometimes now: the shift manager when shift.hours > 100. Before, the shift manager always did."),
+    ] {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        t.sam.ok("/api/edit", json!({ "file": file, "content": text.replace(from, to) }));
+        t.sam.ok("/api/draft/ask", json!({}));
+        assert_eq!(texts(&t.priya.get("/api/proposals/draft-sam/review")["lets_through"]), [says]);
+        assert!(t.priya.get("/api/proposals")["cards"]["draft-sam"]["chips"].to_string().contains("may let more through"));
+        t.sam.ok("/api/draft/discard", json!({}));
+    }
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// S3: in a space kept under `Types/`, `Constraints/` and `Glossary.yaml`, what Lorefile files itself goes
+/// there, for somebody alone, with history and without. A second spelling that somebody typed is refused.
+#[test]
+fn what_lorefile_files_itself_goes_where_the_space_keeps_it() {
+    if !has_git() {
+        return;
+    }
+    for flags in [&["--allow-edit"][..], &["--allow-edit", "--no-history"]] {
+        let (root, dir) = restaurant(&format!("capitals{}", flags.len()));
+        for (a, b) in [("types", "Types"), ("constraints", "Constraints"), ("actions", "Actions"), ("glossary.yaml", "Glossary.yaml")] {
+            // by way of another name: to a Mac the two are one
+            fs::rename(dir.join(a), dir.join("between")).unwrap();
+            fs::rename(dir.join("between"), dir.join(b)).unwrap();
+        }
+        for d in ["Sources", "Logic", "Fields"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        fs::write(dir.join("Sources/till.yaml"), "connection: till\nkind: csv\npath: data\ndescription: The till.\n").unwrap();
+        let srv = serve(&root, flags);
+        let dana = Browser::open(srv.port, LOGIN, "Dana");
+        let guest = "entity: Guest\ndescription: Somebody who eats here.\nproperties:\n  guest_id: { type: string, key: true, description: Its number. }\n";
+        for (path, body, file) in [
+            ("/api/create", json!({ "kind": "type", "name": "Guest", "content": guest }), "Types/guest.yaml"),
+            ("/api/patch", json!({ "op": "add_type", "name": "Supplier", "description": "Who we buy from.", "key": "supplier_id" }), "Types/supplier.yaml"),
+            ("/api/patch", json!({ "op": "add_term", "term": "rota", "means": "Shift" }), "Glossary.yaml"),
+            ("/api/patch", json!({ "op": "add_constraint", "id": "HR-009", "name": "some_hours", "applies_to": "Shift", "rule": "hours > 0" }), "Constraints/shift.yaml"),
+            ("/api/patch", json!({ "op": "add_metric", "metric": "hours_worked", "description": "Hours.", "connection": "till", "table": "shifts", "measure": "sum(hours)" }), "Logic/metrics.yaml"),
+        ] {
+            let r = dana.ok(path, body);
+            assert_eq!(r["file"].as_str(), Some(file), "{}", r);
+        }
+        let (s, said) = mcp(srv.port, AGENT, "propose_patch", json!({ "op": "add_type", "name": "Order", "description": "What a table asks for.", "key": "order_id", "reason": "r" }));
+        assert!(s == 200 && said.contains("Types/order.yaml"), "{}", said);
+        let (s, r) = dana.post("/api/edit", json!({ "file": "types/typed.yaml", "content": guest.replace("Guest", "Typed") }));
+        assert!(s == 400 && r["error"].as_str().unwrap().contains("Use `Types`"), "{}", r);
+        // a name that is taken stays taken, however it is spelled
+        let (s, r) = dana.post("/api/create", json!({ "kind": "type", "name": "guest", "content": guest.replace("Guest", "guest") }));
+        assert!(s == 400 && r["error"].as_str().unwrap().contains("Types/guest.yaml already exists"), "{}", r);
+        drop(srv);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// S5: the draft takes a file out that `main` changed. The editor puts it back, so the rest of the draft goes on.
+#[test]
+fn a_file_taken_out_that_main_changed_can_be_put_back() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = restaurant("back");
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let t = team(srv.port);
+    let from_page = [("X-Lorefile", "page")];
+    let (_, shift, seen) = t.sam.yaml("types/shift.yaml", &from_page);
+    t.sam.ok("/api/edit", json!({ "file": "types/shift.yaml", "content": shift.replace("How long it is.", "Without the break."), "seen": seen }));
+    assert_eq!(t.sam.send("DELETE", "/api/file?file=glossary.yaml", &[], Some(&json!({}))).0, 200);
+    t.dana.ok("/api/edit", json!({ "file": "glossary.yaml", "content": format!("{}  - term: rota\n    means: Shift\n", GLOSSARY) }));
+    t.dana.ok("/api/draft/ask", json!({}));
+    assert_eq!(t.priya.accept("draft-dana").0, 200);
+    let (s, r) = t.sam.post("/api/draft/update", json!({}));
+    assert!(s == 409 && r["error"].as_str().unwrap().contains("Open glossary.yaml and press Save, which puts it back"), "{}", r);
+    let (_, text, seen) = t.sam.yaml("glossary.yaml", &from_page);
+    assert!(text.contains("rota"), "what main has now: {}", text);
+    t.sam.ok("/api/edit", json!({ "file": "glossary.yaml", "content": text, "seen": seen }));
+    t.sam.ok("/api/draft/update", json!({}));
+    assert_eq!(t.sam.send("DELETE", "/api/file?file=glossary.yaml", &[], Some(&json!({}))).0, 200, "and out again, now that it is main's text that goes");
+    t.sam.ok("/api/draft/ask", json!({}));
+    assert_eq!(t.priya.accept("draft-sam").0, 200);
+    assert!(!dir.join("glossary.yaml").exists() && fs::read_to_string(dir.join("types/shift.yaml")).unwrap().contains("Without the break."));
     drop(srv);
     let _ = fs::remove_dir_all(&root);
 }
