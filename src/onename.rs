@@ -29,6 +29,28 @@ fn alike(a: &str, b: &str) -> bool {
     a == b || fold(a) == fold(b)
 }
 
+/// A path Lorefile made up (`types/guest.yaml`), in the spelling that is there for each folder and for the
+/// file: in a space kept under `Types/` it is `Types/guest.yaml`. A name somebody typed is never changed:
+/// `check` refuses a second spelling of that. `draft`: the files not written yet.
+pub(crate) fn there<'a>(root: &Path, draft: impl IntoIterator<Item = &'a String>, rel: &str) -> String {
+    let mut listed: Vec<String> = draft.into_iter().cloned().collect();
+    let bound = crate::store::binding(root);
+    if let Some(b) = &bound {
+        listed.extend(crate::store::listed(b).unwrap_or_default());
+    }
+    let mut at = String::new();
+    for part in rel.split('/') {
+        let under = if at.is_empty() { String::new() } else { format!("{}/", at) };
+        let mut names: BTreeSet<String> = listed.iter().filter_map(|f| f.strip_prefix(&under)).filter_map(|f| f.split('/').next()).map(str::to_string).collect();
+        if bound.is_none() {
+            names.extend(std::fs::read_dir(root.join(&at)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()));
+        }
+        let name = if names.contains(part) { part.to_string() } else { names.into_iter().find(|n| fold(n) == fold(part)).unwrap_or_else(|| part.to_string()) };
+        at = format!("{}{}", under, name);
+    }
+    at
+}
+
 /// Refuse a change whose files some disk would take for others: those in the folder (or the store), in
 /// the draft it is laid over, or in the change itself. `files` are the space's own paths.
 pub(crate) fn check<'a>(root: &Path, draft: &Overrides, files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {

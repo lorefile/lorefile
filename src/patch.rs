@@ -28,6 +28,11 @@ impl Workspace<'_> {
         self.pending.contains_key(rel) || crate::store::is_file(&self.ont.root, rel)
     }
 
+    /// A path made up here, as the space spells it (`onename::there`).
+    pub(crate) fn made(&self, rel: &str) -> String {
+        crate::onename::there(&self.ont.root, self.pending.keys(), rel)
+    }
+
     fn read(&self, rel: &str) -> Result<String, String> {
         if let Some(t) = self.pending.get(rel) {
             return Ok(t.clone());
@@ -881,7 +886,7 @@ fn edit_extension(ws: &Workspace, type_name: &str, f: impl FnOnce(&mut Mapping) 
         return Some(Err(format!("{} comes from {}; turn on the `extend` preview (`lorefile preview on extend`) to add to it here, or copy the entity", t.name, base)));
     }
     let slug = snake(&t.name).replace('_', "-");
-    let file = std::iter::once(format!("types/{}.yaml", slug)).chain((2..100).map(|n| format!("types/{}-{}.yaml", slug, n))).find(|f| !ws.exists(f))?;
+    let file = std::iter::once(format!("types/{}.yaml", slug)).chain((2..100).map(|n| format!("types/{}-{}.yaml", slug, n))).map(|f| ws.made(&f)).find(|f| !ws.exists(f))?;
     let mut m = Mapping::new();
     m.insert(key("entity"), Yaml::String(t.name.clone()));
     m.insert(key("extend"), Yaml::Bool(true));
@@ -2855,7 +2860,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             // put it with its siblings: the file other rules on the same thing live in
             let explicit = field(body, "file");
             let sibling = ont.constraints.values().find(|c| c.applies_to == applies_to).map(|c| c.file.clone());
-            let file = if !explicit.is_empty() { explicit.to_string() } else { sibling.unwrap_or_else(|| format!("constraints/{}.yaml", snake(&applies_to))) };
+            let file = if !explicit.is_empty() { explicit.to_string() } else { sibling.unwrap_or_else(|| ws.made(&format!("constraints/{}.yaml", snake(&applies_to)))) };
             // on top of the batch's own texts (0.3.6 review of #23, E1): a second guardrail for the same
             // file goes after the first, never over it
             let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "constraint", &id, &content, Some(&file))?;
@@ -3139,7 +3144,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if !d.is_empty() {
                 m.insert(key("description"), Yaml::String(d.to_string()));
             }
-            let file = { let f = field(body, "file"); if f.is_empty() { "glossary.yaml".to_string() } else { f.to_string() } };
+            let file = { let f = field(body, "file"); if f.is_empty() { ws.made("glossary.yaml") } else { f.to_string() } };
             let (rel, text) = append_list_item(ws, &file, "terms", Yaml::Mapping(m))?;
             Ok(Patch { file: rel, text, kind: "term".into(), name: term.clone(), summary: format!("added the word \"{}\" for {}", term, means) })
         }
@@ -3197,7 +3202,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             // join the file the other metrics already live in, else logic/metrics.yaml
             let explicit = field(body, "file");
             let sibling = ont.metrics.values().next().map(|x| x.file.clone());
-            let file = if !explicit.is_empty() { explicit.to_string() } else { sibling.unwrap_or_else(|| "logic/metrics.yaml".to_string()) };
+            let file = if !explicit.is_empty() { explicit.to_string() } else { sibling.unwrap_or_else(|| ws.made("logic/metrics.yaml")) };
             let (rel, text) = append_list_item(ws, &file, "metrics", Yaml::Mapping(m))?;
             let where_ = if !variants.is_empty() { format!("{} variants", variants.len()) } else if !sql.is_empty() { "sql".to_string() } else { let t = field(body, "tool"); if t.is_empty() { format!("{}.{}", field(body, "connection"), field(body, "table")) } else { format!("{} tool {}", field(body, "connection"), t) } };
             Ok(Patch { file: rel, text, kind: "metric".into(), name: name.clone(), summary: format!("added metric {} ({})", name, where_) })
@@ -3626,7 +3631,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             }
             let explicit = field(body, "file");
             let sibling = ont.functions.values().next().map(|x| x.file.clone());
-            let file = if !explicit.is_empty() { explicit.to_string() } else { sibling.unwrap_or_else(|| "logic/functions.yaml".to_string()) };
+            let file = if !explicit.is_empty() { explicit.to_string() } else { sibling.unwrap_or_else(|| ws.made("logic/functions.yaml")) };
             let (rel, text) = append_list_item(ws, &file, "functions", Yaml::Mapping(m))?;
             let how = match kind { "mcp" => format!("tool {} on {}", tool, server), "http" => url.to_string(), _ => "done by a person".to_string() };
             Ok(Patch { file: rel, text, kind: "function".into(), name: name.clone(), summary: format!("added function {} ({})", name, how) })

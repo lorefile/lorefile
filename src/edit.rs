@@ -2431,7 +2431,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
         "function" => ("logic", &["function", "functions"]),
         "field_set" => ("fields", &["field_set", "field_sets"]),
         "constraint" | "rule" => {
-            let rel = safe_rel_path(file.unwrap_or(&format!("constraints/{}.yaml", slug)))?;
+            let rel = safe_rel_path(&file.map(str::to_string).unwrap_or_else(|| made("constraints")))?;
             let full = resolve_in_root(root, &rel)?;
             let items = constraint_items(content)?;
             let text = if let Some(existing) = pending.get(&rel) {
@@ -2445,10 +2445,11 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
             return Ok((rel, text));
         }
         other => return Err(format!("unknown kind `{}`; use type, constraint, action, relationship, source, metric or function", other)),
+    let made = |folder: &str| crate::onename::there(root, pending.keys(), &format!("{}/{}.yaml", folder, slug));
     };
     let v = top_level(content)?;
     expect_key(&v, keys, kind)?;
-    let rel = safe_rel_path(file.unwrap_or(&format!("{}/{}.yaml", folder, slug)))?;
+    let rel = safe_rel_path(&file.map(str::to_string).unwrap_or_else(|| made(folder)))?;
     let full = resolve_in_root(root, &rel)?;
     if (full.exists() || crate::store::is_file_at(&full)) || pending.contains_key(&rel) {
         return Err(format!("{} already exists; edit it instead", rel));
