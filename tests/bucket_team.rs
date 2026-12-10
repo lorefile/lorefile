@@ -254,7 +254,10 @@ fn a_person_removed_on_one_server_is_gone_from_all() {
     let old = s.join("old/hr");
     fs::create_dir_all(old.join(".lorefile")).unwrap();
     fs::write(old.join(".lorefile/team.json"), json!({ "version": 1, "people": [{ "id": "1", "name": "Sam", "hash": format!("sha256:{}", "0".repeat(64)), "created": "2026-12-10T10:00:00Z" }] }).to_string()).unwrap();
-    let back = Server::try_start(&old, &place, &REVIEW).unwrap_or_else(|e| panic!("{}", e));
+    // (somebody the bucket never heard of is named, and let in by nobody)
+    let said = Server::try_start(&old, &place, &REVIEW).err().expect("it started");
+    assert!(said.contains("something that belongs to one (team.json)") && said.contains("give --dir an empty folder"), "{}", said);
+    let back = Server::try_start(&s.join("new/hr"), &place, &REVIEW).unwrap_or_else(|e| panic!("{}", e));
     assert_eq!(names(&t.dana.get(&back, "/api/team").1), ["Priya"]);
     assert_eq!(names(&kept(&b, "team.json")), ["Priya"]);
     assert_eq!(ask(&back, &token), 401);

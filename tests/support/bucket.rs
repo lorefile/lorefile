@@ -47,6 +47,8 @@ struct State {
     acts: Mutex<Vec<Act>>,
     delay: AtomicU64,
     over: AtomicBool,
+    /// What another server puts there right before this call since then.
+    meanwhile: Mutex<Option<(usize, BTreeMap<String, Vec<u8>>)>>,
     /// Every request as it came, its head and its body.
     heard: Mutex<Vec<(String, Vec<u8>)>>,
 }
@@ -111,6 +113,13 @@ impl StandIn {
 
     pub fn well(&self) {
         *self.at.rule.lock().unwrap() = None;
+    }
+
+    /// Right before the `n`th call from now, another server fills the bucket with these files, unless it is
+    /// filled by then.
+    pub fn meanwhile(&self, n: usize, files: BTreeMap<String, Vec<u8>>) {
+        self.rule(|_| Act::Do);
+        *self.at.meanwhile.lock().unwrap() = Some((n, files));
     }
 
     /// How many calls came since the rule was set.
@@ -182,6 +191,12 @@ fn answer(s: TcpStream, at: &State) {
     let write = path.starts_with("/upload/");
     let file = if write { ask("name").unwrap_or_default() } else { path.split_once("/o/").map(|(_, n)| plain(n)).unwrap_or_default() };
     let n = at.calls.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some((_, theirs)) = at.meanwhile.lock().unwrap().take_if(|(when, _)| *when == n) {
+        let mut files = at.files.lock().unwrap();
+        for (name, bytes) in theirs.into_iter().filter(|_| !files.contains_key("hr/current.json")).collect::<Vec<_>>() {
+            files.insert(name, (at.generation.fetch_add(1, Ordering::SeqCst) + 1, bytes));
+        }
+    }
     let delay = at.delay.load(Ordering::SeqCst);
     if delay > 0 {
         std::thread::sleep(Duration::from_millis(delay / 2 + (n as u64 * 7919) % delay.max(1)));

@@ -63,11 +63,15 @@ pub(super) fn address(text: &str) -> Result<(String, String), String> {
     Ok((bucket.to_string(), if folder.is_empty() { String::new() } else { format!("{}/", folder) }))
 }
 
+/// What the environment says, as both the sign-in and the check of the key's place read it.
+fn set(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
 /// The key file is not in the folder that is saved: there it would go into the history, and with it to the
 /// bucket and to GitHub. Looked at where the file really is, and where it is when that is a link.
 pub(super) fn key_is_elsewhere(dir: &Path) -> Result<(), String> {
-    let key = std::env::var_os(KEY_FILE).map(PathBuf::from).filter(|k| !k.as_os_str().is_empty());
-    match key.filter(|k| is_in(k, dir)) {
+    match set(KEY_FILE).map(PathBuf::from).filter(|k| is_in(k, dir)) {
         Some(k) => Err(format!("the key file {} names, {}, is in the folder {}, which is saved to the bucket with its history. Move the key out of the folder, set {} to where it is then, and start again. Was it there when somebody committed or pushed? Then make a new key and delete this one in Google Cloud", KEY_FILE, k.display(), dir.display(), KEY_FILE)),
         None => Ok(()),
     }
@@ -88,7 +92,6 @@ fn is_in(file: &Path, dir: &Path) -> bool {
 
 impl Google {
     pub(super) fn open(bucket: &str, folder: &str) -> Google {
-        let set = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let (storage, key) = match (set(STAND_IN), set(KEY_FILE)) {
             (Some(host), _) => (if host.contains("://") { host } else { format!("http://{}", host) }.trim_end_matches('/').to_string(), Key::None),
             (None, Some(file)) => (STORAGE.to_string(), Key::File(file.into())),

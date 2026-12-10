@@ -36,9 +36,11 @@ use std::path::Path;
 /// Where a working copy keeps what it knows of its bucket, in `.lorefile/`.
 const KNOWN: &str = "bucket/known.json";
 /// There while its server changes the folder.
+#[cfg(feature = "serve")]
 const TRYING: &str = "bucket/trying.json";
 
 /// What changed in the folder under the server: what it keeps in memory is read again.
+#[cfg(feature = "serve")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Moved {
     /// Definitions, drafts or suggestions.
@@ -47,6 +49,7 @@ pub struct Moved {
     pub access: bool,
 }
 
+#[cfg(feature = "serve")]
 impl std::ops::BitOrAssign for Moved {
     fn bitor_assign(&mut self, m: Moved) {
         self.space |= m.space;
@@ -118,7 +121,23 @@ pub fn kept_in(dir: &Path) -> Option<String> {
 pub fn refuse_elsewhere(dir: &Path) -> Result<(), String> {
     match kept_in(dir) {
         None => Ok(()),
-        Some(b) => Err(format!("{} is the working copy of a space kept in {}, and only its server writes to it: start it with lorefile serve --dir {} --bucket {}, and make the change on its page. To make this an ordinary folder again, stop that server and delete .lorefile/bucket in it.", dir.display(), b, dir.display(), b)),
+        Some(b) => Err(format!("{} is the working copy of a space kept in {}, and only its server writes to it, so nothing was changed. Send the change to that server: a person's on its page (a program signs in there too and sends what the page sends, such as POST /api/proposals/accept), an AI app's to its /mcp. It is started with lorefile serve --dir {} --bucket {}. To make this an ordinary folder again, stop that server and delete .lorefile/bucket in it.", dir.display(), b, dir.display(), b)),
+    }
+}
+
+/// The same for an AI app in a session of the library's own.
+pub const ONLY_READS: &str = "this folder is the working copy of a space kept in a bucket, and only its server writes to it, so nothing was changed: send this to that server's /mcp";
+
+/// A file somebody saves on the page, or a script: whether a bucket would have it, when this is a request to a
+/// bucket's server.
+pub fn can_be_kept(rel: &str) -> Result<(), String> {
+    let rows = rel.starts_with("private/") && rel.split('/').rev().skip(1).any(|p| p == "data");
+    let litter = rel.split('/').any(|p| crate::spaces::litter(std::ffi::OsStr::new(p)));
+    match INSIDE.get() && (rows || litter || crate::history::is_own_path(rel)) {
+        true if litter => Err(format!("{} has a folder in it that is named like a computer's own file (desktop.ini, Thumbs.db), which is never kept. Use another name", rel)),
+        true if rows => Err(format!("{} is in a folder named data, where rows are kept: the bucket doesn't have those, and nothing there is read as a definition. Use another folder", rel)),
+        true => Err(format!("{} has a name that some computers read as .git or .lorefile, so the bucket can't have it. Use another name", rel)),
+        false => Ok(()),
     }
 }
 
@@ -143,6 +162,7 @@ fn inside<T>(run: impl FnOnce() -> T) -> T {
 /// from outside a working copy's server (`lorefile team` and `lorefile token` in a terminal, an app's own
 /// `Team` and `Tokens`) waits until no save is going on there: one that can't go in is put back, and the
 /// change would go back with it. The server brings the new list to the bucket.
+#[cfg(feature = "serve")]
 pub fn list_lock(dir: &Path, name: &str) -> Result<crate::edit::SpaceLock, String> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(if cfg!(test) { 2 } else { 15 });
     loop {
@@ -152,17 +172,17 @@ pub fn list_lock(dir: &Path, name: &str) -> Result<crate::edit::SpaceLock, Strin
         }
         drop(lock);
         if std::time::Instant::now() > until {
-            return Err(format!("the server of {} is in the middle of a save, so nothing was changed. Try again in a moment; if that server has stopped, start it first", dir.display()));
+            return Err(format!("the server of {} is in the middle of a save, so nothing was changed. Try again in a moment. If that server has stopped, or its page says that the folder can't be put back, start it again first", dir.display()));
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
 /// A build without the `bucket` feature: there is never one.
-#[cfg(not(feature = "bucket"))]
+#[cfg(all(feature = "serve", not(feature = "bucket")))]
 pub enum Home {}
 
-#[cfg(not(feature = "bucket"))]
+#[cfg(all(feature = "serve", not(feature = "bucket")))]
 impl Home {
     pub fn open(_dir: &Path, _address: &str) -> Result<Home, String> {
         Err("this Lorefile was built without the `bucket` feature, so it can't keep a space in a bucket".into())

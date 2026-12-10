@@ -5,7 +5,7 @@
 #[path = "support/bucket.rs"]
 mod support;
 
-use lorefile::{Error, ServeOptions, Server, Team, TokenSpec, Tokens};
+use lorefile::{Change, Decider, Error, McpOptions, McpSession, Note, ServeOptions, Server, Space, Team, TokenSpec, Tokens};
 use std::io::{Read, Write};
 
 fn ask(s: &Server, method: &str, path: &str, more: &str, body: &str) -> String {
@@ -48,6 +48,28 @@ fn an_apps_server_keeps_its_space_in_a_bucket() {
     });
     b.well();
     assert!(edit("A line on the rota.").starts_with("HTTP/1.1 200"));
+
+    // an AI app suggests a word at the server. The app's own `Space` on the folder reads it, and changes
+    // nothing: that could go away again with a save of the server's
+    let suggest = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_patch","arguments":{"op":"add_term","term":"rota","means":"Shift","reason":"They say it."}}}"#;
+    let claude = tokens.add("claude", &TokenSpec::propose()).unwrap();
+    assert!(ask(&a, "POST", "/mcp", &format!("Authorization: Bearer {}\r\n", claude), suggest).contains("queued"));
+    let space = Space::load(at.join("a/hr")).unwrap();
+    let waits = space.proposals().unwrap();
+    assert_eq!(waits.len(), 1);
+    let dana = Decider::person("Dana");
+    let before = b.files().len();
+    let word = Change::ops([serde_json::json!({ "op": "add_term", "term": "covers", "means": "Shift" })]);
+    for (what, done) in [("accept", space.accept(&waits[0], &dana).map(drop)), ("dismiss", space.dismiss(&waits[0], &dana)), ("propose", space.propose(&word, &Note::new("x")).map(drop))] {
+        match done {
+            Err(Error::Refused { message }) => assert!(message.contains("is the working copy of a space kept in gs://restaurant/hr") && message.contains("POST /api/proposals/accept") && message.contains("/mcp"), "{}: {}", what, message),
+            other => panic!("{}: {:?}", what, other),
+        }
+    }
+    let mut session = McpSession::open(at.join("a/hr"), &McpOptions::new()).unwrap();
+    assert!(session.handle(suggest).unwrap().contains("send this to that server's /mcp"));
+    assert!(session.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe","arguments":{"name":"Shift"}}}"#).unwrap().contains("One person's hours"));
+    assert_eq!((space.refresh().unwrap().proposals().unwrap().len(), b.files().len()), (1, before));
     a.stop().unwrap();
 
     // the app's computer is another one now; the folder is made
@@ -57,7 +79,7 @@ fn an_apps_server_keeps_its_space_in_a_bucket() {
     assert!(ask(&c, "GET", "/api/describe?name=Shift", &me(&c), "").contains("A line on the rota."), "Sam's draft");
     assert!(ask(&c, "GET", "/api/storage", &me(&c), "").contains("gs://restaurant/hr"));
     let names = |dir: &str| (Team::open(at.join(dir)).unwrap().list().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>(), Tokens::open(at.join(dir)).unwrap().list().unwrap().into_iter().map(|t| t.name).collect::<Vec<_>>());
-    assert_eq!((names("a/hr"), names("c/hr")), ((vec!["Zoe".into()], vec!["till".into()]), (vec!["Zoe".into()], vec!["till".into()])));
+    assert_eq!((names("a/hr"), names("c/hr")), ((vec!["Zoe".into()], vec!["till".into(), "claude".into()]), (vec!["Zoe".into()], vec!["till".into(), "claude".into()])));
     c.stop().unwrap();
 
     // a working copy is served with its bucket or not at all, and an address that is none is said

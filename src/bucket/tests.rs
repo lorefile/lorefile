@@ -187,7 +187,7 @@ fn a_change_from_outside_is_not_put_back_with_a_save() {
     // a save that was cut off, and its server is gone: said, with nothing changed
     std::fs::write(t.dir("b").join(".lorefile/bucket/trying.json"), "{}").unwrap();
     let said = team::remove(&t.dir("b"), "Priya").map_err(|e| e.to_string()).unwrap_err();
-    assert!(said.contains("nothing was changed") && said.contains("start it first"), "{}", said);
+    assert!(said.contains("nothing was changed") && said.contains("start it again first"), "{}", said);
     assert!(t.lists("team.json").iter().all(|l| l.contains("Priya")));
 }
 
@@ -249,4 +249,182 @@ fn the_log_is_counted_once_however_its_pieces_lie() {
     c.write(&nothing, |_| ()).unwrap();
     t.a.write(&nothing, |_| ()).unwrap();
     assert_eq!((log("a").lines().count(), log("c")), (61, log("a")));
+}
+
+/// Two servers fill one empty bucket at the same moment, each with its own folder. The second one finds the
+/// bucket filled when its own save gets there, however late that is. It looks at the two as a start a moment later does:
+/// another space stops it, with nothing changed anywhere; a copy that is ahead goes on, with all it has.
+#[test]
+fn the_second_of_two_first_starts_overwrites_nobody() {
+    let at = std::env::temp_dir().join(format!("lorefile-bucket-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    let make = |name: &str| {
+        let d = at.join(name);
+        std::fs::create_dir_all(d.join("private")).unwrap();
+        std::fs::write(d.join("ontology.yaml"), format!("name: {}\nformat: 5\n", name)).unwrap();
+        std::fs::write(d.join("private/pay.yaml"), format!("terms:\n  - term: {} pay\n    means: Shift\n", name)).unwrap();
+        team::add(&d, &format!("{} cook", name)).map_err(|e| e.to_string()).unwrap();
+        d
+    };
+    let (hr, kitchen) = (make("Hr"), make("Kitchen"));
+    let first = StandIn::start();
+    drop(open(&first, &hr).unwrap());
+    let copy = at.join("copy");
+    assert!(std::process::Command::new("cp").arg("-R").arg(&hr).arg(&copy).status().unwrap().success());
+    std::fs::remove_dir_all(copy.join(".lorefile/bucket")).unwrap();
+    std::fs::write(copy.join("glossary.yaml"), "terms:\n  - term: rota\n    means: Shift\n").unwrap();
+    crate::edit::join_history(&copy, "Dana via page", "One more word").unwrap();
+    let seen = |d: &Path| {
+        let mut all: Vec<(PathBuf, Vec<u8>)> = walkdir::WalkDir::new(d).into_iter().flatten().filter(|e| e.file_type().is_file() && !["bucket", "objects", "logs"].iter().any(|p| e.path().components().any(|c| c.as_os_str() == *p))).map(|e| (e.path().to_path_buf(), std::fs::read(e.path()).unwrap())).collect();
+        all.sort();
+        all
+    };
+    for when in 2..9 {
+        let b = StandIn::start();
+        let before = seen(&kitchen);
+        b.meanwhile(when, first.files());
+        match open(&b, &kitchen) {
+            // it was through before the other one came
+            Ok(_) => assert_ne!(b.files()["hr/current.json"], first.files()["hr/current.json"], "{}", when),
+            Err(said) => {
+                assert!(said.contains("hold two different spaces"), "{}: {}", when, said);
+                assert_eq!(seen(&kitchen), before, "{}: the folder changed", when);
+                assert_eq!(b.files()["hr/current.json"], first.files()["hr/current.json"], "{}: the bucket changed", when);
+            }
+        }
+        for made in [".git", ".gitignore", ".lorefile"] {
+            let _ = std::fs::remove_dir_all(kitchen.join(made)).or_else(|_| std::fs::remove_file(kitchen.join(made)));
+        }
+        team::add(&kitchen, "Kitchen cook").map_err(|e| e.to_string()).unwrap();
+        let (b, ahead) = (StandIn::start(), at.join(format!("ahead-{}", when)));
+        assert!(std::process::Command::new("cp").arg("-R").arg(&copy).arg(&ahead).status().unwrap().success());
+        b.meanwhile(when, first.files());
+        drop(open(&b, &ahead).unwrap_or_else(|e| panic!("{}: {}", when, e)));
+        drop(open(&b, &at.join(format!("new-{}", when))).unwrap());
+        assert!(at.join(format!("new-{}/glossary.yaml", when)).exists(), "{}: the copy's own word is lost", when);
+    }
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+/// Sam is added in a terminal. The save goes in, and nobody hears of it. Sam is taken off in the terminal while
+/// the bucket is silent: the bucket's Sam is not a new one then. The same with the server started again in between.
+#[test]
+fn taken_off_after_a_save_that_gave_no_answer() {
+    for again in [false, true] {
+        for kind in ["team.json", "tokens.json"] {
+            let Two { bucket, at, a, b } = &mut two(&format!("unsure-{}-{}", again, kind));
+            let dir = at.join("a");
+            match kind {
+                "team.json" => drop(team::add(&dir, "Zoe").map_err(|e| e.to_string()).unwrap()),
+                _ => drop(tokens::add(&dir, "zoe", tokens::Level::Propose, false, None, None).map_err(|e| e.to_string()).unwrap()),
+            }
+            bucket.lose_the_next_swap();
+            a.write(&nothing, |_| ()).unwrap_err();
+            assert!(bucket.reached(Act::DoAndCut));
+            if again {
+                // (the folder is one server's at a time)
+                bucket.well();
+                let other = open(bucket, &at.join("other")).unwrap();
+                bucket.rule(|_| Act::Cut);
+                drop(std::mem::replace(a, other));
+                *a = open(bucket, &dir).unwrap();
+            }
+            match kind {
+                "team.json" => gone(&dir, "Zoe"),
+                _ => tokens::revoke(&dir, "zoe").map_err(|e| e.to_string()).unwrap(),
+            }
+            bucket.well();
+            for s in [&*a, &*b, &*a] {
+                s.write(&nothing, |_| ()).unwrap();
+            }
+            for d in ["a", "b"] {
+                let list = std::fs::read_to_string(at.join(d).join(".lorefile").join(kind)).unwrap().to_lowercase();
+                assert!(!list.contains("zoe") && (list.contains("sam") || list.contains("claude")), "{} {}: {}", kind, d, list);
+            }
+        }
+    }
+}
+
+/// A list that was deleted is an empty one, on every server, and whoever was on it stays off: also on a server
+/// that can't take the rest of the news, and with an old copy of the folder that forgot its bucket.
+#[test]
+fn a_deleted_list_is_an_empty_one() {
+    let t = two("deleted");
+    let old = t.at.join("old");
+    assert!(std::process::Command::new("cp").arg("-R").arg(t.dir("a")).arg(&old).status().unwrap().success());
+    std::fs::remove_dir_all(old.join(".lorefile/bucket")).unwrap();
+    std::fs::write(t.dir("b").join("ontology.yaml"), "name: hr\nformat: 5\n# by hand\n").unwrap();
+    for list in ["team.json", "tokens.json"] {
+        std::fs::remove_file(t.dir("a").join(".lorefile").join(list)).unwrap();
+    }
+    t.a.write(&nothing, |_| ()).unwrap();
+    t.b.write(&nothing, |_| ()).unwrap_err();
+    let empty = |d: &Path| team::list(d).unwrap().is_empty() && tokens::list(d).unwrap().is_empty();
+    assert!(empty(&t.dir("a")) && empty(&t.dir("b")));
+    let c = open(&t.bucket, &old).unwrap();
+    c.write(&nothing, |_| ()).unwrap();
+    t.a.write(&nothing, |_| ()).unwrap();
+    assert!(empty(&old) && empty(&t.dir("a")) && !t.kept("team.json").contains("Sam"));
+}
+
+/// A folder that can't be read is not an empty one.
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_read_is_not_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = two("unread");
+    t.a.write(&nothing, |_| {
+        std::fs::create_dir_all(t.dir("a").join("private/pay")).unwrap();
+        std::fs::create_dir_all(t.dir("a").join(".lorefile/proposals")).unwrap();
+        std::fs::write(t.dir("a").join("private/pay/rates.yaml"), "terms: []\n").unwrap();
+        std::fs::write(t.dir("a").join(".lorefile/proposals/p-1.json"), "{}").unwrap();
+    })
+    .unwrap();
+    for folder in ["private/pay", ".lorefile/proposals"] {
+        let (dir, before) = (t.dir("a").join(folder), t.current()["files"].clone());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0)).unwrap();
+        // (root reads everything)
+        if std::fs::read_dir(&dir).is_err() {
+            let said = t.a.write(&nothing, |_| ()).unwrap_err();
+            assert!(said.contains(folder) && said.contains("can't be read"), "{}", said);
+        }
+        assert_eq!(t.current()["files"], before);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        t.a.write(&nothing, |_| ()).unwrap();
+        t.b.write(&nothing, |_| ()).unwrap();
+        assert!(t.dir("b").join("private/pay/rates.yaml").exists() && t.dir("b").join(".lorefile/proposals/p-1.json").exists());
+    }
+}
+
+/// A folder under `private/` gets other capitals, or a file takes its name: it is so everywhere after one save,
+/// and two Macs don't save the two names back and forth.
+#[test]
+fn a_private_folder_with_other_capitals_settles() {
+    let t = two("capitals");
+    let (a, b) = (t.dir("a").join("private"), t.dir("b").join("private"));
+    t.a.write(&nothing, |_| {
+        std::fs::create_dir_all(a.join("Pay")).unwrap();
+        std::fs::write(a.join("Pay/rates.yaml"), "terms: []\n").unwrap();
+    })
+    .unwrap();
+    t.b.write(&nothing, |_| ()).unwrap();
+    // what nobody saves stays in the folder, and the folder with it
+    std::fs::write(b.join("Pay/.DS_Store"), "x").unwrap();
+    std::fs::rename(a.join("Pay"), a.join("x")).unwrap();
+    std::fs::rename(a.join("x"), a.join("pay")).unwrap();
+    let mut last = Json::Null;
+    for _ in 0..3 {
+        last = t.current()["saves"].clone();
+        t.a.write(&nothing, |_| ()).unwrap();
+        t.b.write(&nothing, |_| ()).unwrap();
+    }
+    assert_eq!(t.current()["saves"], last, "still at it");
+    let names = |d: &Path| std::fs::read_dir(d).unwrap().flatten().filter(|e| e.path().join("rates.yaml").exists() || e.path().is_file()).map(|e| e.file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!((names(&a), names(&b)), (vec!["pay".to_string()], vec!["pay".to_string()]));
+    std::fs::remove_file(b.join("pay/.DS_Store")).unwrap_or_default();
+    std::fs::remove_dir_all(a.join("pay")).unwrap();
+    std::fs::write(a.join("pay"), "a note\n").unwrap();
+    t.a.write(&nothing, |_| ()).unwrap();
+    t.b.write(&nothing, |_| ()).unwrap();
+    assert_eq!(std::fs::read_to_string(b.join("pay")).unwrap(), "a note\n");
 }

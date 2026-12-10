@@ -139,7 +139,6 @@ pub use api::*;
 mod areas;
 mod asks;
 mod branch;
-#[cfg(feature = "serve")]
 mod bucket;
 mod bundle;
 mod compose;
