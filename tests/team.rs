@@ -1397,7 +1397,7 @@ fn a_persons_own_ai_is_theirs_whatever_the_name() {
 }
 
 // ---------------------------------------------------------------------------
-// The second attack on the review screen, 2026-12-10 (`tests/review_unseen.rs` has the general tests)
+// The second review of the review screen, 2026-12-10 (`tests/review_unseen.rs` has the general tests)
 // ---------------------------------------------------------------------------
 
 /// The restaurant with two areas, rows to hide, an approval, a function and a metric on its own SQL.
