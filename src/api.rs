@@ -1346,7 +1346,7 @@ fn unwritable(root: &std::path::Path, path: &str, text: &str, people: bool) -> O
         Err(why) => why,
         Ok(rel) if crate::edit::is_trust_file(&rel) => crate::trust::REFUSED.to_string(),
         Ok(rel) if crate::edit::is_people_file(&rel) && !people => crate::edit::PEOPLE_REFUSED.to_string(),
-        Ok(rel) => match crate::edit::resolve_in_root(root, &rel) {
+        Ok(rel) => match crate::edit::resolve_in_root(root, &rel).and_then(|_| crate::onename::check(root, &Default::default(), [rel.as_str()])) {
             Err(why) => why,
             Ok(_) if text.trim().is_empty() => "content is empty; to remove a file use delete".to_string(),
             Ok(_) => return None,

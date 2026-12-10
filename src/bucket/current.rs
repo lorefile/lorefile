@@ -339,7 +339,8 @@ mod tests {
             assert!(Current::read(bad.to_string().as_bytes()).is_err(), "{}", file);
         }
         // two names for one file on a Mac
-        for (at, other) in [("private/Pay/rates.yaml", "private/pay"), ("private/pay/Rates.yaml", "private/pay/rates.yaml"), ("proposals/P-1.json", "proposals/p-1.json")] {
+        for (at, other) in [("private/Pay/rates.yaml", "private/pay"), ("private/pay/Rates.yaml", "private/pay/rates.yaml"), ("proposals/P-1.json", "proposals/p-1.json"), ("private/pay/re\u{301}gion.yaml", "private/pay/r\u{e9}gion.yaml")] {
+            let good = { let mut g = good.clone(); g["files"]["private/pay/r\u{e9}gion.yaml"] = json!(format!("state/{}", "c".repeat(32))); g };
             let mut bad = good.clone();
             bad["files"][at] = json!(format!("state/{}", "c".repeat(32)));
             let said = Current::read(bad.to_string().as_bytes()).unwrap_err();

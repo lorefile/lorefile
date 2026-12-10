@@ -538,6 +538,22 @@ pub fn own_path(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
     way_in(lorefile_dir(root)?, rel)
 }
 
+/// One of Lorefile's own files, read: an error when it, or a folder on the way to it, is a link, or it is
+/// no plain file. A folder somebody sent could point one at a device that never ends.
+pub(crate) fn read_own(root: &Path, rel: &str) -> std::io::Result<String> {
+    let dir = root.join(".lorefile");
+    no_link(&dir)?;
+    read_plain(&way_in(dir, rel)?)
+}
+
+/// A plain file's text, never through a link.
+pub(crate) fn read_plain(path: &Path) -> std::io::Result<String> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other(format!("{} is not a plain file, so Lorefile doesn't read it", path.display())));
+    }
+    std::fs::read_to_string(path)
+}
+
 /// `dir/rel` when no part of `rel` is a link.
 pub(crate) fn way_in(dir: PathBuf, rel: &str) -> std::io::Result<PathBuf> {
     rel.split('/').try_fold(dir, |at, part| {
@@ -990,6 +1006,10 @@ impl Registry {
                 self.root.display()
             ));
         }
+        // the name goes into the space's first file: one line of it, and not a text of its own
+        if name.trim().chars().count() > 60 || name.trim().chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+            return Err("a space's name is one line of at most 60 characters".into());
+        }
         let id = slug(name);
         if id.is_empty() || !id.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) {
             return Err("give the space a name that starts with a letter".into());
@@ -1046,6 +1066,11 @@ impl NewSpace {
     /// Write the files, compile them once, and start the space's history. On any failure the
     /// folder is removed again.
     pub fn make(self) -> Result<Space, String> {
+        self.make_by(crate::edit::PAGE)
+    }
+
+    /// `make`, its first commit in the name of whoever made it ("Sam via page").
+    pub fn make_by(self, by: &str) -> Result<Space, String> {
         let NewSpace { id, title, dir, source, root } = self;
         let result = match &source {
             Source::Blank => write_blank(&dir, &id, &title),
@@ -1067,7 +1092,7 @@ impl NewSpace {
             return Err(format!("the new space does not compile: {:#}", e));
         }
         // history starts with the space: its own git repository and a first commit
-        let history = crate::edit::init_space(&dir, &root, crate::edit::PAGE);
+        let history = crate::edit::init_space(&dir, &root, by);
         Ok(Space { id: id.clone(), name: id, dir, builtin: false, group: "space".into(), downloaded: false, stats: None, history: Some(history) })
     }
 }
@@ -1167,10 +1192,23 @@ pub(crate) fn stats_json(ont: &Ontology, report: &Report) -> Json {
     })
 }
 
+/// A typed text as one quoted YAML value: nothing in it is read as YAML.
+fn quoted(text: &str) -> String {
+    serde_json::Value::String(text.to_string()).to_string()
+}
+
+/// A space's id as its `name:`; one that YAML reads as something else (`true`, `null`) is quoted.
+fn name_value(id: &str) -> String {
+    let plain = serde_yaml::from_str::<serde_yaml::Value>(id).is_ok_and(|v| v.as_str() == Some(id));
+    if plain { id.to_string() } else { quoted(id) }
+}
+
 fn write_blank(dir: &Path, id: &str, title: &str) -> Result<()> {
     std::fs::create_dir_all(dir.join("types"))?;
     let text = format!(
-        "name: {id}\nversion: 0.1.0\ndescription: >\n  {title}. Say in one or two sentences what this business does and what the\n  agents reading this should know first.\nformat: {format}\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n",
+        "name: {id}\nversion: 0.1.0\ndescription: {about}\nformat: {format}\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n",
+        id = name_value(id),
+        about = quoted(&format!("{}. Say in one or two sentences what this business does and what the agents reading this should know first.", title)),
         format = crate::schema::FORMAT,
     );
     std::fs::write(dir.join("ontology.yaml"), text)?;
@@ -1198,7 +1236,7 @@ pub(crate) fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
     let mut renamed = false;
     for line in text.lines() {
         if !renamed && line.starts_with("name:") {
-            out.push_str(&format!("name: {}\n", id));
+            out.push_str(&format!("name: {}\n", name_value(id)));
             renamed = true;
         } else {
             out.push_str(line);
@@ -1206,7 +1244,7 @@ pub(crate) fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
         }
     }
     if !renamed {
-        out = format!("name: {}\n{}", id, out);
+        out = format!("name: {}\n{}", name_value(id), out);
     }
     let _ = title;
     std::fs::write(p, crate::edit::keep_line_ends(Some(&text), &out))?;

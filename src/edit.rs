@@ -748,6 +748,9 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         rels.push(rel);
         fulls.push(full);
     }
+    if let Err(e) = crate::onename::check(root, &Overrides::new(), rels.iter().map(String::as_str)) {
+        return Outcome::refuse(&rels[0], e);
+    }
     let (kind, name) = match label {
         Some((k, n)) if !k.is_empty() && !n.is_empty() => (k.to_string(), n.to_string()),
         _ => ("batch".to_string(), format!("{} files", rels.len())),
@@ -936,6 +939,9 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         }
         existed &= there;
         rels.push(rel);
+    }
+    if let Err(e) = crate::onename::check(root, &base, rels.iter().map(String::as_str)) {
+        return Outcome::refuse(&rels[0], e);
     }
     let (kind, name) = match label {
         Some((k, n)) if !k.is_empty() && !n.is_empty() => (k.to_string(), n.to_string()),
@@ -1295,7 +1301,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
     if is_people_file(&rel) && !(note.keep_grades || note.rename || note.people) {
         return Outcome::refuse(&rel, PEOPLE_REFUSED);
     }
-    let full = match resolve_in_root(root, &rel) {
+    let full = match resolve_in_root(root, &rel).and_then(|p| crate::onename::check(root, &Overrides::new(), [rel.as_str()]).map(|_| p)) {
         Ok(p) => p,
         Err(e) => return Outcome::refuse(&rel, e),
     };

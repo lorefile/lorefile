@@ -875,7 +875,7 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
         said.push(format!("moves from {} to {}", d["before"].as_str().unwrap_or(""), d["after"].as_str().unwrap_or("")));
     }
     if said.is_empty() && fields.is_empty() && diffs.is_empty() {
-        said.push("changed in ways this screen does not list (see the files)".into());
+        said.push(UNLISTED.into());
     }
     let mut j = json!({ "kind": "entity", "op": "change", "name": t.name, "label": label(&t.name), "fields": fields, "diffs": diffs, "summary": said.join(", "), "structural": structural });
     if !kind_said.is_empty() {
@@ -883,6 +883,68 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
         j["summary"] = json!(format!("{}{}", kind_said.join("; "), if said.is_empty() { String::new() } else { format!("; {}", said.join(", ")) }));
     }
     j
+}
+
+/// `compare`, with what it leaves out that a reviewer must not miss: what changed of the space itself
+/// (its description is the first thing an agent reads, its time zone is what `today()` means), and what
+/// stops being private. First in the list, so the headline names it.
+pub fn compare_whole(before: &Ontology, after: &Ontology) -> Vec<Json> {
+    let mut rest = compare(before, after);
+    let mut out: Vec<Json> = Vec::new();
+    for i in crate::private::made_public(before, after) {
+        // nothing else of it changed: one line says it
+        rest.retain(|c| !(c["name"] == i.name.as_str() && c["summary"] == UNLISTED));
+        out.push(json!({ "kind": "private", "op": "change", "name": i.name, "label": i.name, "diffs": [{ "what": "private", "before": "private", "after": "no longer private" }], "sentence": format!("{} is no longer private: AI apps and exports read it.", i.words()), "summary": "no longer private" }));
+    }
+    let diffs = space_diffs(before, after);
+    if !diffs.is_empty() {
+        let what: Vec<&str> = diffs.iter().filter_map(|d| d["what"].as_str()).collect();
+        let said = if what.len() > 3 { format!("{} and {} more", what[..3].join(", "), what.len() - 3) } else { what.join(", ") };
+        out.push(json!({ "kind": "space", "op": "change", "name": after.manifest.name, "label": "the space itself", "diffs": diffs, "summary": format!("{} changed", said) }));
+    }
+    out.extend(rest);
+    out
+}
+
+/// What an entity's change says when none of what `entity_change` compares differs.
+const UNLISTED: &str = "changed in ways this screen does not list (see the files)";
+
+/// What differs in `ontology.yaml`'s own keys. Its areas and its policy have words of their own, and
+/// `format:` is Lorefile's to raise.
+fn space_diffs(before: &Ontology, after: &Ontology) -> Vec<Json> {
+    let (b, a) = (serde_json::to_value(&before.manifest).unwrap_or_default(), serde_json::to_value(&after.manifest).unwrap_or_default());
+    let words = |v: Option<&Json>| -> String {
+        let t = match v {
+            None | Some(Json::Null) => String::new(),
+            Some(Json::String(s)) => s.trim().to_string(),
+            Some(v) => v.to_string(),
+        };
+        if t.chars().count() > 400 { format!("{}…", t.chars().take(400).collect::<String>()) } else { t }
+    };
+    let mut out = Vec::new();
+    let empty = serde_json::Map::new();
+    let keys = |v: &Json| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let mut all = keys(&a);
+    all.extend(keys(&b).into_iter().filter(|k| a.get(k).is_none()));
+    for k in all.iter().filter(|k| !matches!(k.as_str(), "areas" | "policy" | "format")) {
+        let (bv, av) = (b.get(k), a.get(k));
+        if words(bv) == words(av) && bv == av {
+            continue;
+        }
+        let name = k.replace('_', " ");
+        // a map (params, prefixes, extra) says which of its keys
+        if matches!((bv, av), (Some(Json::Object(_)) | None, Some(Json::Object(_)) | None)) {
+            let (bo, ao) = (bv.and_then(|v| v.as_object()).unwrap_or(&empty), av.and_then(|v| v.as_object()).unwrap_or(&empty));
+            let changed: Vec<&String> = ao.keys().chain(bo.keys().filter(|k| !ao.contains_key(*k))).filter(|k| ao.get(*k) != bo.get(*k)).collect();
+            out.extend(changed.iter().take(20).map(|x| json!({ "what": format!("{} › {}", name, x), "before": words(bo.get(*x)), "after": words(ao.get(*x)) })));
+            if changed.len() > 20 {
+                out.push(json!({ "what": name, "before": "", "after": format!("and {} more", changed.len() - 20) }));
+            }
+        } else {
+            out.push(json!({ "what": name, "before": words(bv), "after": words(av) }));
+        }
+    }
+    out
 }
 
 /// "1 change", "1,977 changes".
@@ -912,7 +974,7 @@ fn kind_noun(kind: &str, n: usize) -> String {
 
 /// "1 entity (Promo sale, 14 fields)", grouped by kind, for adds, changes and removes.
 pub fn counts(changes: &[Json]) -> Json {
-    let order = ["area", "entity", "metric", "source", "link", "rule", "word", "function", "action"];
+    let order = ["private", "space", "area", "entity", "metric", "source", "link", "rule", "word", "function", "action"];
     let mut adds = Vec::new();
     let mut changed = Vec::new();
     let mut removes = Vec::new();
@@ -1052,7 +1114,10 @@ pub fn policy_headline(p: &Proposal, before: &Ontology, after: &Ontology, change
     if before.manifest.policy == after.manifest.policy {
         return None;
     }
-    let who = agent_name(&p.via);
+    let mut who = from_whom(p);
+    if who.contains(", for ") {
+        who.push(',');
+    }
     let wants = if who == "An agent" { "An agent wants".to_string() } else { format!("{} wants", who) };
     let entries = |n: usize| if n == 1 { "an entry".to_string() } else { format!("{} entries", n) };
     let what = match (b, a) {
@@ -1102,6 +1167,8 @@ pub fn headline(p: &Proposal, changes: &[Json]) -> String {
         let c = &changes[0];
         let l = c["label"].as_str().unwrap_or("");
         return match (c["kind"].as_str().unwrap_or(""), c["op"].as_str().unwrap_or("")) {
+            ("private", _) => format!("{} to make {} readable by AI apps: it is no longer private", wants, l),
+            ("space", _) => format!("{} to change the space itself: {}", wants, c["summary"].as_str().unwrap_or("").trim_end_matches(" changed")),
             ("rule", "add") => format!("{} a new guardrail for {}", suggests, label(c["applies_to"].as_str().unwrap_or(""))),
             ("rule", _) => format!("{} to change the guardrail {}", wants, l),
             ("metric", "add") => format!("{} a new metric: {}", suggests, l),
@@ -1667,7 +1734,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                 let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
                 match overlay(&ont.root, &ov) {
                     Some((a, r)) => {
-                        changes = compare(ont, &a);
+                        changes = compare_whole(ont, &a);
                         policy_head = policy_headline(p, ont, &a, &changes);
                         after_pair = Some((a, r));
                     }
@@ -1687,7 +1754,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                     Prepared::Replayed { changed, .. } if !changed.is_empty() => {
                         let since = own_texts(ont, p).map(|(then, _)| compare(&then, ont)).unwrap_or_default();
                         let said: Vec<String> = since.iter().map(|c| format!("{} {}", match c["op"].as_str().unwrap_or("") { "add" => "added", "remove" => "removed", "rename" => "renamed", _ => "changed" }, c["name"].as_str().unwrap_or(""))).collect();
-                        let original = own_texts(ont, p).map(|(b, a)| compare(&b, &a)).unwrap_or_default();
+                        let original = own_texts(ont, p).map(|(b, a)| compare_whole(&b, &a)).unwrap_or_default();
                         let same_result = original == changes;
                         let by = last_who(&ont.root, changed);
                         notes.push(json!({ "kind": "replayed", "text": format!(
@@ -1703,7 +1770,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
             }
             Prepared::Stale { why, .. } => {
                 let pair = own_texts(ont, p);
-                changes = pair.as_ref().map(|(b, a)| compare(b, a)).unwrap_or_default();
+                changes = pair.as_ref().map(|(b, a)| compare_whole(b, a)).unwrap_or_default();
                 policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
                 after_files = vec![];
                 summaries = HashMap::new();
@@ -1721,7 +1788,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         }
     } else {
         let pair = own_texts(ont, p);
-        changes = pair.as_ref().map(|(b, a)| compare(b, a)).unwrap_or_default();
+        changes = pair.as_ref().map(|(b, a)| compare_whole(b, a)).unwrap_or_default();
         policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
         after_files = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
         summaries = if p.files.is_empty() { [(p.file.clone(), p.summary.clone())].into_iter().collect() } else { p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect() };

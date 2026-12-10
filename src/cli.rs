@@ -2492,9 +2492,16 @@ fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
     match op {
         TeamCmd::Add { name } => {
             let (p, token) = crate::team::add(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            // a draft is kept by its author's name: one that is there becomes this person's
+            let spaces: Vec<(String, PathBuf)> = Registry::discover(dir, false, false).map(|r| r.user_spaces().iter().map(|s| (s.id.clone(), s.dir.clone())).collect()).unwrap_or_default();
+            let drafts = crate::branch::drafts_of(dir, &spaces, &p.name);
             if json_out {
-                print_json(&json!({ "name": p.name, "token": token, "path": format!("/?token={}", token) }));
+                print_json(&json!({ "name": p.name, "token": token, "path": format!("/?token={}", token), "drafts": drafts }));
                 return Ok(());
+            }
+            if !drafts.is_empty() {
+                println!("There is a draft under this name already, in {}: it is {}'s now. If it was somebody else's, remove {} and add them under another name.", drafts.join(", "), p.name, p.name);
+                println!();
             }
             println!("Added {}. Their sign-in link is your server's address and then", p.name);
             println!();

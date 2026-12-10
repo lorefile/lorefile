@@ -278,7 +278,7 @@ fn write(root: &Path, tokens: &[Stored]) -> Result<(), String> {
 
 /// `tokens-used.json`: each token's last use, as RFC 3339. One that doesn't parse is empty.
 fn read_used(root: &Path) -> HashMap<String, String> {
-    std::fs::read_to_string(used_file_of(root)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::spaces::read_plain(&used_file_of(root)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// A token's name: 1 to 40 of `a-z`, `0-9`, `-`, `_` and `.`, starting with a letter or a digit.

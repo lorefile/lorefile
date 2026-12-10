@@ -530,6 +530,11 @@ impl Home {
         Ok(())
     }
 
+    /// How long the activity log here is. A link in its place is none.
+    fn log_bytes(&self) -> u64 {
+        std::fs::symlink_metadata(self.dir.join(".lorefile").join(LOG)).ok().filter(|m| m.is_file()).map(|m| m.len()).unwrap_or(0)
+    }
+
     fn try_begins(&self) -> Result<(), String> {
         let had = if self.dir.join(".git").exists() { packs::uncommitted(&self.dir)?.1 } else { BTreeSet::new() };
         keep(&self.own(TRYING)?, &serde_json::to_vec(&Trying { had }).unwrap_or_default())
@@ -577,7 +582,7 @@ impl Home {
                 out.files.insert(at.clone(), None);
             }
         }
-        out.log = std::fs::metadata(self.dir.join(".lorefile").join(LOG)).map(|m| m.len()).unwrap_or(0) > c.log_bytes();
+        out.log = self.log_bytes() > c.log_bytes();
         Ok(out)
     }
 
@@ -637,7 +642,7 @@ impl Home {
             if !filling {
                 self.all_committed()?;
                 // somebody cut the activity log here: it is the bucket's again
-                if std::fs::metadata(self.dir.join(".lorefile").join(LOG)).map(|m| m.len()).unwrap_or(0) < k.current.log_bytes() {
+                if self.log_bytes() < k.current.log_bytes() {
                     let pieces: Vec<String> = k.current.log.iter().map(|p| p.file.clone()).collect();
                     keep(&self.own(LOG)?, &self.fetch(&pieces)?.concat())?;
                 }
@@ -811,7 +816,7 @@ impl Home {
 
     /// The activity log as `theirs` has it, with what only this folder has at its end; `None` when it is that.
     fn log_as(&self, was: &Current, theirs: &Current) -> Result<Option<Vec<u8>>, String> {
-        let path = self.dir.join(".lorefile").join(LOG);
+        let path = self.own(LOG)?;
         if was.log == theirs.log {
             return Ok(None);
         }
@@ -905,7 +910,7 @@ impl Home {
         up.extend(copies.iter().cloned());
         let mut by = None;
         if c.log {
-            let all = std::fs::read(self.dir.join(".lorefile").join(LOG)).map_err(|e| Stop::Said(e.to_string()))?;
+            let all = std::fs::read(self.own(LOG).map_err(said)?).map_err(|e| Stop::Said(e.to_string()))?;
             mine.whole_log = may_pack && was.log.len() >= MANY;
             let piece = if mine.whole_log { all } else { all[was.log_bytes() as usize..].to_vec() };
             by = who(&piece);

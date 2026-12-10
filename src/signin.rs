@@ -110,7 +110,7 @@ fn why_not(root: &Path, name: &str, there: bool, patient: bool) -> Option<Why> {
             return Ok(Some(Why::Held));
         }
         // the `.gitignore` that hides the folder: one a clone brought hides it or not, as its sender likes
-        let own = match std::fs::read_to_string(root.join(".lorefile/.gitignore")) {
+        let own = match crate::spaces::read_own(root, ".gitignore") {
             Ok(t) => crate::spaces::hides_all(&t),
             Err(e) => e.kind() == io::ErrorKind::NotFound, // made with the first file Lorefile writes there
         };
@@ -163,7 +163,7 @@ impl Place {
             // none yet: whatever is in the way there is for the write to say
             _ if self.new => Err(io::ErrorKind::NotFound.into()),
             Some((dir, inner)) => std::fs::read_to_string(crate::spaces::way_in(dir.clone(), inner)?),
-            None => std::fs::read_to_string(&self.path),
+            None => crate::spaces::read_own(&self.root, &self.name),
         }
     }
 

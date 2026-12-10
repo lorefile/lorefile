@@ -861,6 +861,7 @@ fn restore(repo: &Path, spaces: &[PathBuf], head: &str, tip: &str, touched: &BTr
     }
     for (refname, was, now) in drafts {
         h.update_ref(repo, &refname, &was, Some(&now), "lorefile: sync stopped, draft put back")?;
+        asked_moved(repo, spaces, &crate::branch::Repo::short(&refname), &now, &was);
     }
     stop_working(repo);
     Ok(())
@@ -1691,8 +1692,18 @@ fn move_drafts(repo: &Path, spaces: &[PathBuf], drafts: &[OpenDraft]) -> Result<
     }
     for (d, new) in drafts.iter().zip(&made) {
         h.update_ref(repo, &format!("refs/heads/{}", d.short), new, Some(&d.tip), "lorefile: sync, moved along").map_err(|_| format!("{} changed while sync worked: sync again", d.words))?;
+        asked_moved(repo, &spaces[d.space..=d.space], &d.short, &d.tip, new);
     }
     Ok(())
+}
+
+/// A moved draft that waits for a review (#108) goes on waiting.
+fn asked_moved(repo: &Path, spaces: &[PathBuf], short: &str, was: &str, now: &str) {
+    for dir in spaces {
+        if let Ok(Some(r)) = crate::branch::Repo::of(dir, repo) {
+            crate::asks::moved(dir, &r, short, was, now);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -186,7 +186,7 @@ impl Server {
     pub fn entities(&self) -> BTreeSet<String> {
         std::thread::sleep(Duration::from_millis(2100));
         self.http("GET", "/healthz", &[], None);
-        let (s, j) = self.http("GET", "/api/list?kind=entity&limit=500", &[("Authorization", &format!("Bearer {}", AGENT))], None);
+        let (s, j) = self.http("GET", "/api/list?kind=entity&limit=500", &[("Authorization", &format!("Bearer {}", TOKEN))], None);
         assert_eq!(s, 200, "{}", j);
         ["rows", "items", "entities"].iter().find_map(|k| j[*k].as_array()).unwrap_or_else(|| panic!("{}", j)).iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect()
     }

@@ -154,7 +154,7 @@ impl Repo {
     }
 
     /// The id inside a branch name: `drafts/brand/vinay` → `vinay` (this repo's scope dropped).
-    fn id_of(&self, short: &str) -> String {
+    pub(crate) fn id_of(&self, short: &str) -> String {
         let rest = short.split_once('/').map(|(_, r)| r).unwrap_or(short);
         rest.strip_prefix(self.scope.as_str()).unwrap_or(rest).to_string()
     }
@@ -348,6 +348,15 @@ pub fn draft(repo: &Repo, id: &str) -> Result<Option<Draft>, String> {
     Ok(Some(Draft { branch: Repo::short(&refname), refname, tip, base, head, files, changes: rows.len(), since, last, author }))
 }
 
+/// The spaces that hold a draft under this name: whoever is given the name is given the draft.
+pub fn drafts_of(spaces_root: &Path, spaces: &[(String, PathBuf)], name: &str) -> Vec<String> {
+    let there = |dir: &Path| -> Option<bool> {
+        let repo = Repo::of(dir, spaces_root).ok()??;
+        Some(repo.tip(&repo.refname(Kind::Draft, &draft_id(name)).ok()?).ok()?.is_some())
+    };
+    spaces.iter().filter(|(_, dir)| there(dir) == Some(true)).map(|(id, _)| id.clone()).collect()
+}
+
 /// The files a draft changes that `main` also changed since the draft began, so Publish would
 /// overwrite someone else's change: they need Update my draft first. `trust.yaml` is never one:
 /// grades are lined up entry by entry.
@@ -486,12 +495,15 @@ fn renumbered(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
         let (prefix, n) = id.rsplit_once('-').unwrap_or((&id, "0"));
         let Some(new) = (n.parse::<usize>().unwrap_or(0) + 1..).take(10_000).map(|i| format!("{}-{:0w$}", prefix, i, w = n.len())).find(|i| !taken.contains(i)) else { continue };
         taken.insert(new.clone());
-        for (f, t) in files.iter_mut().filter(|(f, _)| !edit::is_trust_file(f)) {
-            // the draft wrote every mention of it: the id wasn't there before
-            if let Some(text) = t.as_mut().filter(|_| !text_at(f).is_some_and(|b| b.contains(&id))) {
+        // the draft wrote every mention of it, as the id wasn't there before. A file that named it all
+        // the same could mean either now, and nobody but its author knows which
+        let names = |t: Option<&str>| t.is_some_and(|t| swap_word(t, &id, &new) != t);
+        if let Some((f, _)) = files.iter().find(|(f, t)| !edit::is_trust_file(f) && names(t.as_deref()) && names(text_at(f))) {
+            return Err(format!("Your draft and {} each have a new guardrail {}, and {} named {} before either was there, so Lorefile can't tell which one it means. Give yours another id on your draft, then try again.", repo.main, id, f, id));
+        }
+        for (_, t) in files.iter_mut().filter(|(f, _)| !edit::is_trust_file(f)) {
+            if let Some(text) = t.as_mut() {
                 *text = swap_word(text, &id, &new);
-            } else if let Some(text) = t.as_mut().filter(|t| guardrails(Some(t)).contains_key(&id)) {
-                *text = swap_word(text, &format!("id: {}", id), &format!("id: {}", new));
             }
         }
         if let Some((_, Some(text))) = files.iter_mut().find(|(f, _)| edit::is_trust_file(f)) {
@@ -545,7 +557,7 @@ pub fn discard(repo: &Repo, d: &Draft) -> Result<(), String> {
 pub fn draft_json(repo: &Repo, d: &Draft) -> Json {
     let conflicts = conflicts(repo, d).unwrap_or_default();
     // whether its author asked for a review, and what came of it (#108)
-    let review = crate::asks::get(&repo.top.join(&repo.prefix), &repo.id_of(&d.branch)).map(|a| match a.not_now {
+    let review = crate::asks::get(&repo.top.join(&repo.prefix), &repo.id_of(&d.branch)).filter(|a| crate::asks::about(repo, a, &d.tip)).map(|a| match a.not_now {
         None => json!({ "waiting": true, "at": a.at }),
         Some(n) => json!({ "waiting": false, "at": n.at, "by": crate::trust::who_said(&n.by), "why": n.why }),
     });

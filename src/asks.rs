@@ -64,10 +64,26 @@ pub fn all(root: &Path) -> Vec<Ask> {
     out
 }
 
+/// Whether this is about the draft that is there: its author asked when it was at `tip`, and has only
+/// saved on since. An entry that came with the folder, or is left of an older draft, knows no such commit.
+pub fn about(repo: &Repo, ask: &Ask, tip: &str) -> bool {
+    ask.tip == tip || (ask.tip.len() >= 40 && ask.tip.chars().all(|c| c.is_ascii_hexdigit()) && crate::history::current().is_ancestor(&repo.top, &ask.tip, tip).unwrap_or(false))
+}
+
+/// A draft that sync made again on the new history (`drafts/sam`, from `was` to `now`) still waits for
+/// its review. Nothing to say when this can't be kept: its author asks again.
+pub fn moved(root: &Path, repo: &Repo, branch: &str, was: &str, now: &str) {
+    let draft = repo.id_of(branch);
+    if let Some(ask) = get(root, &draft).filter(|a| about(repo, a, was)) {
+        let _ = set(root, &draft, Some(Ask { tip: now.to_string(), ..ask }));
+    }
+}
+
 pub fn get(root: &Path, draft: &str) -> Option<Ask> {
     let plain = !draft.is_empty() && draft.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
-    let text = std::fs::read_to_string(root.join(".lorefile").join(FOLDER).join(format!("{}.json", draft))).ok().filter(|_| plain)?;
-    serde_json::from_str::<Ask>(&text).ok().filter(|a| a.draft == draft)
+    let text = Some(format!("{}/{}.json", FOLDER, draft)).filter(|_| plain).and_then(|rel| crate::spaces::read_own(root, &rel).ok())?;
+    // one that says another author than its branch has is none Lorefile wrote
+    serde_json::from_str::<Ask>(&text).ok().filter(|a| a.draft == draft && branch::draft_id(&a.by) == draft)
 }
 
 /// Keep what is known of one draft; `None` forgets it (published, accepted, discarded).
@@ -99,7 +115,7 @@ pub struct Shown {
 
 /// The draft `ask` is about, as it is now; `Ok(None)` when it is gone.
 pub fn shown(root: &Path, repo: &Repo, ask: &Ask) -> Result<Option<Shown>, String> {
-    let Some(draft) = branch::draft(repo, &ask.draft)? else { return Ok(None) };
+    let Some(draft) = branch::draft(repo, &ask.draft)?.filter(|d| about(repo, ask, &d.tip)) else { return Ok(None) };
     let who = crate::trust::who_said(&ask.by);
     let (lined, clash) = match branch::lined_up(repo, &draft) {
         Ok(l) => (l.files, None),

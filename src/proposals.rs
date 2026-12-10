@@ -502,7 +502,7 @@ pub fn list(root: &Path) -> Vec<Proposal> {
         Ok(rd) => rd
             .filter_map(|e| e.ok())
             .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok().map(|t| (e.path(), t)))
+            .filter_map(|e| crate::spaces::read_own(root, &format!("proposals/{}", e.file_name().to_string_lossy())).ok().map(|t| (e.path(), t)))
             .filter_map(|(at, t)| serde_json::from_str::<Proposal>(&t).ok().map(|p| approvals_given_here(root, &at.file_name().unwrap_or_default().to_string_lossy(), p.normalize())))
             .collect(),
         Err(_) => vec![],
@@ -528,9 +528,10 @@ pub(crate) fn list_whole(root: &Path) -> Result<Vec<Proposal>, (String, String)>
         if path.extension().is_none_or(|x| x != "json") {
             continue;
         }
-        match std::fs::read(&path) {
-            Ok(b) => out.extend(serde_json::from_slice::<Proposal>(&b).ok().map(Proposal::normalize)),
-            Err(e) if gone(&e) => {}
+        match crate::spaces::read_plain(&path) {
+            Ok(t) => out.extend(serde_json::from_str::<Proposal>(&t).ok().map(Proposal::normalize)),
+            // gone since, or no text: one that doesn't parse
+            Err(e) if gone(&e) || e.kind() == std::io::ErrorKind::InvalidData => {}
             Err(e) => return Err(said(&path, e)),
         }
     }
@@ -547,7 +548,7 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
         Some(t) => t.and_then(read),
         None => {
             let file = format!("{}.json", id);
-            std::fs::read_to_string(proposals_dir(root).join(&file)).ok().and_then(read).map(|p| approvals_given_here(root, &file, p))
+            crate::spaces::read_own(root, &format!("proposals/{}", file)).ok().and_then(read).map(|p| approvals_given_here(root, &file, p))
         }
     }
 }
@@ -821,11 +822,10 @@ pub fn log(root: &Path, who: &str, text: &str, file: &str) {
 
 /// The most recent activity entries, newest first.
 pub fn activity(root: &Path, limit: usize) -> Vec<Json> {
-    let path = lorefile_dir(root).join("activity.jsonl");
     let text = match crate::store::activity_lines(root, limit) {
         // a space kept in a store (#72)
         Some(lines) => lines.join("\n"),
-        None => std::fs::read_to_string(path).unwrap_or_default(),
+        None => crate::spaces::read_own(root, "activity.jsonl").unwrap_or_default(),
     };
     let mut rows: Vec<Json> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     rows.reverse();
