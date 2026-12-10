@@ -285,7 +285,7 @@ impl Home {
     pub fn write<T>(&self, moved: &dyn Fn(Moved), mut run: impl FnMut(Moved) -> T) -> Result<T, String> {
         // it was silent the last time: ask before anybody who reads has to wait for this
         if self.problem().is_some() {
-            self.bucket.get(CURRENT, None, LOOK_LIMIT).map_err(|e| self.down(e))?;
+            self.bucket.get(CURRENT, None, LOOK_LIMIT).map_err(|e| self.down(e)).inspect_err(|e| self.say(Some(e.clone())))?;
         }
         let _alone = self.gate.write().unwrap_or_else(|e| e.into_inner());
         let mut k = locked(&self.known);

@@ -2136,7 +2136,10 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             }
         }
     }
-    eprintln!("        or over stdio on this machine: lorefile mcp --dir {}", f.root.display());
+    // the working copy of a space kept in a bucket is this server's alone to write (#110)
+    if running.ctx.home.is_none() {
+        eprintln!("        or over stdio on this machine: lorefile mcp --dir {}", f.root.display());
+    }
     // a small tool set (#40): what every agent is offered, unless a named token has its own
     if tools != crate::mcp::ToolSet::All {
         let names: Vec<String> = match &tools {
