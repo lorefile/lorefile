@@ -887,7 +887,7 @@ mod tests {
             Some(out)
         }
         let mut r = Dice(0x9E37_79B9_7F4A_7C15);
-        let (mut merged, mut refused) = (0, 0);
+        let (mut merged, mut refused, mut taken) = (0, 0, Vec::new());
         for _ in 0..3_000 {
             let base: Vec<Item> = (0..r.n(5)).map(|i| format!("HR-00{}", i + 1)).collect::<Vec<_>>().iter().map(|id| fresh(&mut r, id)).collect();
             let (o, t) = (change(&mut r, &base, &["HR-006", "HR-007"]), change(&mut r, &base, &["HR-006", "HR-008"]));
@@ -905,10 +905,11 @@ mod tests {
                     assert_eq!(gm, w, "BASE\n{}OURS\n{}THEIRS\n{}GOT\n{}", bt, ot, tt, got);
                     merged += 1;
                 }
-                // a guardrail one side only renamed and the other changed: one thing, both changes kept
-                None => assert!(items.iter().all(|m| [&o, &t].iter().any(|s| map(s).contains_key(&m["id"]))), "{}", got),
+                // both changed one thing in two ways, and nobody was told
+                None => taken.push(format!("BASE\n{}OURS\n{}THEIRS\n{}GOT\n{}", bt, ot, tt, got)),
             }
         }
+        assert!(taken.is_empty(), "{} clashes taken, the first:\n{}", taken.len(), taken[0]);
         assert!(merged > 1_500 && refused > 100, "{} merged, {} refused", merged, refused);
     }
 
