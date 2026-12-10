@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.4.10 (2026-12-11)
+
+Two new things, both experimental. A small team can share one space on its own server: everybody signs in as themselves, their AI apps get tokens of their own, and a draft can wait for somebody else's review before it goes on `main`. And a space can be kept in a Google Cloud Storage bucket, so that a server and its disk can be lost. The review screen now lists every key that changed. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.9
+
+- **Without `--bucket`, `--require-review` or people added in Settings › Team,** Lorefile works as before, apart from the fixes below.
+- **If you linked a file in `.lorefile/`** (suggestions, activity), or the whole folder, put the file or the folder itself there: Lorefile no longer reads those through a link. Sign-in files such as `auth.toml` may still be links to a plain file.
+- **A space with two files whose names differ only in capitals**, or in how an accent is written, still opens and saves both. A new name like that is refused, on every computer.
+- **A new space's name** is one line of at most 60 characters.
+- **With people added or `--require-review`,** the agent token opens the AI connection (`/mcp`) only. A script that reads the page uses the login token.
+- **Before going back to 0.4.9 or older,** remove the people you added in Settings › Team.
 
 ### New: keep a space in a Google Cloud Storage bucket (experimental, #110)
 
@@ -87,6 +98,17 @@ When later changes touched the lines nearby, Undo could put a line back under th
 - A request that arrives far too slowly is refused once the rest of it comes (a minute, and more for a large one). A large bundle over a slow line still arrives.
 - Lorefile no longer reads what it keeps in `.lorefile/` (suggestions, activity) through a link. If you linked one of those files, or the whole folder, put the file or the folder itself there. The sign-in files, such as `auth.toml`, may still be links to a plain file, as a secret mounted by Kubernetes is.
 - History names a guardrail first when a change is accepted, sources too, and says how many more there are: "Accept Sam's draft: short_enough, Shift, Headcount and 3 more".
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- Both new features are experimental: try them on a copy of a space first. [PRODUCTION.md](PRODUCTION.md), part 2, says what a bucket doesn't keep (git tags, for one) and how long a save waits when the bucket is slow.
+- A bucket is a Google Cloud Storage bucket (`gs://`). No other kind is read yet.
+- The box at the top of a review goes by names (above): read the cards too.
+- 0.4.9's known issues stand.
 
 ## 0.4.9 (2026-12-10)
 
