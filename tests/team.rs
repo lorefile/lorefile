@@ -322,7 +322,7 @@ fn a_person_is_who_their_link_says_whatever_the_browser_sends() {
     assert_eq!((s, r["by"].as_str()), (200, Some("Sam via page")), "{}", r);
     let (s, r) = t.sam.send("POST", "/api/people", &as_priya, Some(&by_priya(json!({ "op": "rename", "from": "Dana", "to": "Dana M" }))));
     assert_eq!((s, r["by"].as_str()), (200, Some("Sam via page")), "{}", r);
-    let id = queued(&mcp(port, &t.sam.ok("/api/tokens", json!({ "app": "Claude" }))["made"]["token"].as_str().unwrap().to_string(), "propose_patch", json!({ "op": "add_term", "term": "cover", "means": "Shift", "reason": "x" })).1);
+    let id = queued(&mcp(port, t.sam.ok("/api/tokens", json!({ "app": "Claude" }))["made"]["token"].as_str().unwrap(), "propose_patch", json!({ "op": "add_term", "term": "cover", "means": "Shift", "reason": "x" })).1);
     let (s, r) = t.sam.send("POST", "/api/proposals/dismiss", &as_priya, Some(&by_priya(json!({ "id": id, "why": "no" }))));
     assert_eq!((s, r["proposal"]["decided_by"].as_str()), (200, Some("Sam via page")), "{}", r);
     let log = fs::read_to_string(dir.join(".lorefile/activity.jsonl")).unwrap();
@@ -475,6 +475,12 @@ fn with_a_required_review_nothing_reaches_main_without_another_persons_accept() 
             assert_eq!(state(), start, "{} {}", method, path);
         }
     }
+    // Undo is for what was on main: a draft's own commit, undone, would bring in what nobody read
+    t.priya.ok("/api/edit", json!({ "file": "glossary.yaml", "content": format!("{}  - term: sneaked\n    means: Shift\n", GLOSSARY) }));
+    t.priya.ok("/api/edit", json!({ "file": "glossary.yaml", "content": GLOSSARY }));
+    let (s, r) = t.priya.post("/api/git/undo", json!({ "hash": git(&dir, &["rev-parse", "drafts/priya"]) }));
+    assert_eq!((s, state()), (403, start.clone()), "{}", r);
+    t.priya.ok("/api/draft/discard", json!({}));
     // what an agent sends waits, whoever's it is and however far it is trusted
     let claude = t.sam.ok("/api/tokens", json!({ "app": "Claude" }))["made"]["token"].as_str().unwrap().to_string();
     let suggest = |bearer: &str, term: &str| queued(&mcp(port, bearer, "propose_patch", json!({ "op": "add_term", "term": term, "means": "Shift", "reason": "x" })).1);
@@ -595,6 +601,61 @@ fn two_words_in_one_file_both_go_in_and_a_review_is_of_what_was_seen() {
     assert_eq!(git(&dir, &["status", "--porcelain"]), "");
     drop(srv);
     let _ = fs::remove_dir_all(&root);
+}
+
+/// Where a space's policy asks for two people, the owner is one of them whatever name they type; and a
+/// draft the owner wrote under a name is still the owner's when somebody is given that name.
+#[test]
+fn the_owner_is_one_person_under_every_name() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = restaurant("owner");
+    fs::write(dir.join("ontology.yaml"), "name: hr\nformat: 5\npreview: [origin-policy]\npolicy:\n  - when: { entity: Shift }\n    approvers: 2\n").unwrap();
+    let srv = serve(&root, &["--allow-edit"]);
+    let t = team(srv.port);
+    let id = queued(&mcp(srv.port, AGENT, "propose_patch", json!({ "op": "set_type_description", "type": "Shift", "text": "Hours on a day.", "reason": "x" })).1);
+    let as_named = |typed| Browser { typed, ..t.dana.clone() };
+    let (s, r) = as_named("Dana").accept(&id);
+    assert_eq!((s, r["approved"].as_bool()), (200, Some(true)), "{}", r);
+    let (s, r) = as_named("Daniel").accept(&id);
+    assert!(s == 409 && r["error"].as_str().unwrap().contains("counts as one person"), "{}", r);
+    let (s, r) = t.sam.accept(&id);
+    assert_eq!((s, r["written"].as_bool()), (200, Some(true)), "{}", r);
+    // Kim's draft, from before there was a Kim
+    let kim = as_named("Kim");
+    kim.word("early");
+    kim.ok("/api/draft/ask", json!({}));
+    t.dana.ok("/api/team", json!({ "name": "Kim" }));
+    assert_eq!(t.dana.accept("draft-kim").0, 403);
+    assert_eq!(t.priya.accept("draft-kim").0, 200);
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A review is compared with main, where Accept writes, and not with the reader's own draft.
+#[test]
+fn a_review_never_shows_the_readers_own_draft() {
+    if !has_git() {
+        return;
+    }
+    let (root, _) = restaurant("own-draft");
+    let srv = serve(&root, &["--allow-edit", "--no-auth"]);
+    let dana = Browser { port: srv.port, cookie: "none=1".into(), typed: "Dana" };
+    let id = queued(&mcp_propose_waiting(&root));
+    dana.word("mine");
+    let rv = dana.get(&format!("/api/proposals/{}/review", id));
+    assert_eq!((rv["counts"]["adds"].as_array().map(|a| a.len()), rv["counts"]["removes"].as_array().map_or(0, |a| a.len())), (Some(1), 0), "{}", rv["counts"]);
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A suggestion from an agent on this machine that may not write: it waits.
+fn mcp_propose_waiting(root: &Path) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["mcp", "--dir", root.to_str().unwrap(), "--no-examples"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "theirs", "means": "Shift", "reason": "x" } } })).unwrap();
+    let out = child.wait_with_output().unwrap();
+    serde_json::from_slice::<Json>(&out.stdout).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
 }
 
 /// Sixty quick publishes by three people into one file: nothing reported as published is missing.

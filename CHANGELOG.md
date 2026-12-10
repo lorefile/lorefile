@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### New: a small team shares one space (#108, experimental)
+
+A team can run Lorefile on its own server and needs nothing else. Dana, Sam and Priya run HR at a restaurant. Sam adds the word "rota" for Shift, and Priya checks it before AI apps read it.
+
+- **Before:** the page had one login token for everybody, and people typed their own name. **After:** Dana, who has the login token, adds Sam in Settings › Team and gets a sign-in link for Sam, shown once. From then on the server knows it is Sam, whatever the browser sends.
+- **Before:** only the command line made a token for an AI app, and it was nobody's. **After:** Sam makes one in Settings › Connect my AI and pastes it into Claude. What Claude suggests says "Claude, for Sam". It reads and suggests, and a person accepts.
+- **Before:** Sam published Sam's own draft, and nobody else read it first. **After:** Sam presses Ask for review, and the draft waits in Priya's and Dana's Needs you. Accept puts it on `main` as Sam's change, accepted by Priya, and History names both. Not now gives it back with a reason. Nobody accepts their own draft, and no AI app accepts anybody's.
+- **Before:** Dana added one word and Sam another, and Sam was told to start over. **After:** Update my draft keeps both, with the file's comments. When both changed the same thing, the second person is told which: "the word "rota" (its means)". Undo lines files up the same way.
+- When Dana removes Sam, Sam's sign-in and Sam's AI apps are refused from the next request. Sam's draft stays.
+- `lorefile serve --require-review` refuses everything that would put a definition on `main` without another person's Accept, on the server and not only on the page. Undo and grades are the exceptions.
+- The command line and the library do the same: `lorefile team add`, `list` and `remove`, `lorefile::Team`, and `ServeOptions::require_review`.
+
+Working alone with the login token, you see a Team card in Settings, and the rest is as before.
+
+**Before going back to an older Lorefile,** remove the people you added. Their tokens and connections are kept in a way that 0.4.9 and older refuse, so that none is taken for the owner's.
+
+### Fixed: a review compares with `main`, not with your own draft
+
+With unpublished edits of your own, the review of an agent's proposal was compared with your draft, so it could list your own edits as something the proposal takes out. Accept was always right. The screen now compares with `main`, which is where Accept writes.
+
 ## 0.4.9 (2026-12-10)
 
 Three things are safer. A built-in example shows only files that came with Lorefile. An agent can't soften or remove a blocking guardrail by itself. And no other website can show Lorefile's page inside its own. The file format is still 5, and no check's answer changes.

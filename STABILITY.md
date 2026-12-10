@@ -107,8 +107,8 @@ Three levels:
    reads no credential but the sign-in of a server it starts (below), and a
    token an app passes to one `Space::push` or `Space::pull` (0.4.8, the
    `git-builtin` feature) or `Space::sync` (0.4.8), used for that call, held in memory, written
-   nowhere and never printed; `Tokens` reads and writes that same sign-in
-   file, `.lorefile/tokens.json` (or its successor in the git folder, below), for a server an app will start, and nothing
+   nowhere and never printed; `Tokens` and `Team` (0.4.10) read and write that same sign-in's
+   files, `.lorefile/tokens.json` and `.lorefile/team.json` (or their successors in the git folder, below), for a server an app will start, and nothing
    else. Since
    0.4.2 it writes a space's YAML files in these ways only. The first three,
    and `Space::copy_to` at the end of the list, go through the page's save gate (the change compiled again on today's
@@ -314,7 +314,7 @@ Three levels:
    making it fails on a public item it can't say; `stability/api-0.4.txt` is
    the list 0.4.1 shipped, and a test fails if a later 0.4.x list loses or
    changes one of its lines. A server the library starts keeps its sign-in
-   (the login token, the agent token, OAuth grants, named tokens) under
+   (the login token, the agent token, OAuth grants, named tokens, the people of a team) under
    `.lorefile/`, and reads no credential of any other system and nothing from
    the environment. One of those files that git holds, could
    commit, or can't be asked about, is not used: its successor is kept in the repository's git folder, under `lorefile/` (0.4.8).
@@ -471,7 +471,9 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `ServeOptions::identify`, `HostRequest`, `HostCaller`,
              `TokenSpec::spaces`, `TokenRow::spaces`, `Event`, `Actor`,
              `Space::on_event`, `ServeOptions::on_event`,
-             `McpOptions::on_event` and the three `events_private` (0.4.5)
+             `McpOptions::on_event` and the three `events_private` (0.4.5);
+             `Team`, `TeamRow`, `TokenRow::person` and
+             `ServeOptions::require_review` (0.4.10)
 
 ## Internal
 

@@ -1222,8 +1222,8 @@ impl Server {
         let before = st.store.connections.len();
         st.store.connections.retain(|c| !((id == "all" || c.id == id) && of.is_none_or(|of| c.person.as_ref().is_some_and(|p| p.id == of))));
         // a sign-in they allowed and the app has not finished yet goes too
-        if id == "all" {
-            st.codes.retain(|_, c| of.is_some_and(|of| c.person.as_ref().is_none_or(|p| p.id != of)));
+        if let Some(of) = of.filter(|_| id == "all") {
+            st.codes.retain(|_, c| c.person.as_ref().is_none_or(|p| p.id != of));
         }
         let gone = before - st.store.connections.len();
         if gone == 0 && id != "all" {

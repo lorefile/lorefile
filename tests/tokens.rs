@@ -385,7 +385,7 @@ fn a_named_token_opens_mcp_and_nothing_else() {
     assert!(r.header("Set-Cookie").is_none());
     let r = http(7807, "GET", &format!("/?token={}", t), &[], "");
     assert!(r.header("Set-Cookie").is_none(), "{}", r.head);
-    assert!(r.body.contains("That is not this server"), "the wrong-token sentence: {} {}", r.status, r.body);
+    assert!(r.body.contains("That is an AI app&#39;s token, which opens the AI connection (/mcp) and never the page"), "what it is, and what to do instead (#108): {} {}", r.status, r.body);
     // and /mcp opens
     assert_eq!(rpc_at(7807, "/mcp", &t, &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).status, 200);
 }

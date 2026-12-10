@@ -521,11 +521,15 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 <script>
 // The name stays in this browser (the page reads it from the same place) and never goes to the
 // server with the token. The input has no name attribute, so the form does not send it.
+// A token of a person's own (issue 108, it starts lfp_) says who they are: no name is asked for then.
 (() => { try {
+  const tok = document.getElementById('token'), theirs = () => /^\s*lfp_/.test(tok.value);
   const me = document.getElementById('me'), kept = localStorage.getItem('lorefile-name') || '';
   if (kept && !me.value) me.value = kept;
   const ok = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).some(w => w === 'via' || w === 'as');
+  tok.addEventListener('input', () => { me.required = !theirs(); });
   document.querySelector('form').addEventListener('submit', (ev) => {
+    if (theirs()) return;
     const v = me.value.trim(), err = document.getElementById('me-err');
     // a name is required: every change from the page says who made it
     if (!v || !ok(v)) { ev.preventDefault(); err.hidden = false; err.textContent = v ? 'That name cannot be used: up to 60 letters, digits, spaces and . - \' _ (no "agent", and not the words "via" or "as").' : 'Type your name: every change you make records it.'; me.focus(); return; }
@@ -964,7 +968,8 @@ fn own_draft(req: &Asked, ctx: &Ctx, s: &crate::asks::Shown, by: &str) -> Option
     if let Me::Person(p) = &req.me {
         return team::same_person(&p.name, author).then(|| own.to_string());
     }
-    if ctx.person_named(author).is_some() {
+    // asked by that person themselves, not by the owner under a name somebody was given later
+    if ctx.person_named(author).is_some_and(|p| s.ask.person.as_ref() == Some(&p.id)) {
         return None;
     }
     if s.ask.person.is_some() {
@@ -1437,7 +1442,7 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             Err(e) => return json_response(200, &json!({ "on": true, "unknown": true, "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": null })),
         };
         return match crate::branch::draft(&repo, &crate::branch::draft_id(&by)) {
-            Ok(d) => json_response(200, &json!({ "on": true, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", crate::branch::draft_id(&by)), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
+            Ok(d) => json_response(200, &json!({ "on": true, "review_required": ctx.require_review, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", crate::branch::draft_id(&by)), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
             Err(e) => json_response(200, &json!({ "on": true, "unknown": true, "error": e, "draft": null })),
         };
     }
@@ -3580,6 +3585,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         } else if what == "undo" {
             let cfg = space_edit();
             match slot.write() {
+                Ok(_) if ctx.require_review && edit::on_main(&space.dir, str_field(&body, "hash")) != Ok(true) => review_first("This server requires a review, so Undo takes back a change that is on main, and this is not one of them: History lists them."),
                 Ok(mut st) => {
                     let by = usable_name(&body, req).unwrap_or_else(|| PAGE.to_string());
                     let out = edit::undo(&st.dir, cfg, &st.report, str_field(&body, "hash"), &by);

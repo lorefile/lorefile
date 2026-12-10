@@ -3253,6 +3253,16 @@ pub(crate) fn merge3(ours: &str, base: &str, theirs: &str) -> Option<String> {
     history::current().merge3(ours, base, theirs)
 }
 
+/// Whether `hash` is one of the changes History lists: on main's own line, not a commit of a draft or a
+/// proposal, merged or not. A server that requires a review undoes only these (#108): undoing a
+/// commit of a draft could write to main what nobody accepted.
+pub fn on_main(root: &Path, hash: &str) -> Result<bool, String> {
+    let repo = git_root(root).map_err(|e| root_error(e, git_silent_save))?.ok_or_else(|| "this space has no history to undo from".to_string())?;
+    let full = resolve_commit(&repo, hash, How::Plain)?;
+    let line = history::current().log(&repo, &LogAsk { rev: "HEAD", first_parent: true, ..Default::default() }, How::Plain)?;
+    Ok(line.iter().any(|e| e.id == full))
+}
+
 /// Undo one change: every file it touched goes back to how it was just
 /// before it, through the same gate as a save (compiled with the files in
 /// place, refused on errors), committed as "Undo: <message>". A file that
