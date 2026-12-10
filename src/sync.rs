@@ -1236,7 +1236,7 @@ fn answer(keep: &[(String, Keep)], item: &str) -> Option<Keep> {
 
 /// The save gate as sync uses it: edits on, each change its own commit, in the space's own history.
 fn gate() -> EditConfig {
-    EditConfig { allow: true, commit: true, policy: edit::CommitPolicy::Auto, git_silent: false, own: true }
+    EditConfig { allow: true, commit: true, policy: edit::CommitPolicy::Auto, git_silent: false, own: true, reviewed: false }
 }
 
 /// The words a refused save gives.

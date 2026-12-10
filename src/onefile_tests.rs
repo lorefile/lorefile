@@ -76,7 +76,7 @@ fn busy(t: &Tmp) -> PathBuf {
     let run = crate::Run::new("weekly orders", "2026-12-04").step(2, "open the till drawer", "a quokka sat in it").claim(json!({ "op": "set_type_description", "type": "Order", "text": "One checkout, listed by its number.", "evidence_step": 2 })).answers("Sam", []);
     assert!(s.learn_run(&run).unwrap().saved);
     let l = crate::spaces::Loaded::open(&dir, false).unwrap();
-    let cfg = edit::EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(&dir, &dir);
+    let cfg = edit::EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(&dir, &dir);
     let g = edit::grade(&dir, cfg, &l.report, &edit::GradeOp::Accept { kind: trust::Kind::Metric, name: "orders".into() }, "Priya via page");
     assert!(g.written, "{:?}", g.refused);
     let l = crate::spaces::Loaded::open(&dir, false).unwrap();

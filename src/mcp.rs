@@ -845,6 +845,15 @@ impl<'a> Server<'a> {
         crate::review::waiting_hint(self.ont, &text.join("\n"), self.sees.get(), self.veiled())
     }
 
+    /// Who accepts what was queued: with a required review (#108) not the person whose AI app sent it, so
+    /// the AI doesn't send them to a page where they can't.
+    pub fn who_accepts(edit: EditConfig, p: &Proposal) -> String {
+        match crate::review::person_behind(&p.via).filter(|_| edit.reviewed && crate::review::big::is_agent(&p.via)) {
+            Some(n) => format!("this server requires a review, so somebody other than {} accepts it in the web page (it waits in their Needs you)", n),
+            None => "a person can accept it in the web page (Agents › To review)".to_string(),
+        }
+    }
+
     /// What happened to a proposed change, in a sentence: written, queued (and why), or refused.
     pub fn outcome_note(out: &Outcome, edit: EditConfig, queued: Option<&Proposal>) -> String {
         // a change the space's policy denies can't be accepted: say what will work (0.4.4 review, S3)
@@ -856,12 +865,12 @@ impl<'a> Server<'a> {
             });
             format!("{}: queued as {}. Nothing was written, and Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page", why.trim_end_matches('.'), p.id)
         } else if let (Some(p), Some(held)) = (queued, &out.held) {
-            format!("{}: queued as {}. Nothing was written; a person can accept it in the web page (Agents › To review), and on Accept its grade becomes accepted", held, p.id)
+            format!("{}: queued as {}. Nothing was written; {}, and on Accept its grade becomes accepted", held, p.id, Self::who_accepts(edit, p))
         } else if let Some(p) = queued {
             if out.ok && p.branch.is_some() {
-                format!("queued for review as {}, on its own branch {}: nothing was written to main, which is what agents read; a person can accept it in the web page (Agents › To review), and Accept merges it", p.id, p.branch.as_deref().unwrap_or(""))
+                format!("queued for review as {}, on its own branch {}: nothing was written to main, which is what agents read; {}, and Accept merges it", p.id, p.branch.as_deref().unwrap_or(""), Self::who_accepts(edit, p))
             } else if out.ok {
-                format!("queued for review as {}: nothing was written; a person can accept it in the web page (Agents › To review)", p.id)
+                format!("queued for review as {}: nothing was written; {}", p.id, Self::who_accepts(edit, p))
             } else {
                 format!("queued as {} but it has {} error(s), so it cannot be accepted until they are fixed; nothing was written", p.id, out.errors())
             }
@@ -1054,7 +1063,7 @@ impl<'a> Server<'a> {
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
         let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
         match crate::bundle::queue(ont, &before, &spaces_root, &files, &reason, &self.via, "", crate::bundle::BUNDLE, branch) {
-            Ok(q) => Self::text(Self::pretty(&crate::bundle::answer(&q, self.review_link(&q.proposal.id))), false),
+            Ok(q) => Self::text(Self::pretty(&crate::bundle::answer(&q, self.review_link(&q.proposal.id), self.edit)), false),
             Err(e) => Self::text(e, true),
         }
     }

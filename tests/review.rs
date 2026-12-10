@@ -190,7 +190,7 @@ fn a_learned_file_reads_by_meaning_and_accept_takes_the_owner_fix() {
     assert_eq!((p["status"].as_str(), p["accepted_by"].as_str()), (Some("accepted"), Some("Vinay via page")));
     assert_eq!(p["fixes"][0], "owner of promo_sale_revenue set to Vinay");
     let last = sp.activity().pop().unwrap();
-    assert_eq!(last, "Vinay accepted an agent's promo_sales.csv file: Promo sale, Promo sale revenue and promo report (owner of promo_sale_revenue set to Vinay)");
+    assert_eq!(last, "Vinay accepted an agent's promo_sales.csv file: Promo sale, Promo sale revenue, promo report and 1 more (owner of promo_sale_revenue set to Vinay)");
     // a second Accept is told what happened, in words
     let (status, again) = post(port, "/api/proposals/accept", json!({ "id": id, "by": "Priya" }));
     assert_eq!(status, 409);

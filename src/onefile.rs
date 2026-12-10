@@ -1148,7 +1148,7 @@ fn without_empty_extra(text: &str) -> String {
 /// The space's files through the save gate, as one change; then the folder holds exactly them.
 fn save(into: &Path, files: &[(String, String)], space: &str, name: &str, by: &str) -> Result<(), String> {
     let set: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
-    let cfg = edit::EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Never, git_silent: false, own: false };
+    let cfg = edit::EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Never, git_silent: false, own: false, reviewed: false };
     let summary = format!("Loaded {} from {}", space, name);
     // `keep_grades`: the gate stamps nothing, so loading a definition is never accepting it
     let note = edit::Note { via: by, summary: &summary, keep_grades: true, ..Default::default() };

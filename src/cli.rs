@@ -918,7 +918,7 @@ fn preview_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_roo
     let rel = loader::manifest_rel(dir, &Default::default());
     let text = std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
     let new = preview::set_in_manifest(&text, &on);
-    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(dir, spaces_root);
     let summary = format!("Turned preview {} {}", name, if turn_on { "on" } else { "off" });
     let out = edit::apply_many(dir, cfg, report, &[(rel.to_string(), new)], &edit::Note { via: "person via CLI", summary: &summary, ..Default::default() }, None);
     if as_json {
@@ -1709,7 +1709,7 @@ fn seen_cmd(report: &validate::Report, dir: &std::path::Path, spaces_root: &std:
     if new == text {
         return Ok(format!("checked_with: {} was already set", running));
     }
-    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(dir, spaces_root);
     let summary = format!("Seen every announced check change up to Lorefile {}", running);
     let out = edit::apply_many(dir, cfg, report, &[(rel.to_string(), new)], &edit::Note { via: "person via CLI", summary: &summary, ..Default::default() }, None);
     if let Some(r) = &out.refused {
@@ -1811,7 +1811,7 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
     if builtin {
         bail!("this is a shipped example and stays read-only; copy it into a space of your own to grade it");
     }
-    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(dir, spaces_root);
     let out = edit::grade(dir, cfg, report, &gop, &by);
     if as_json {
         print_json(&out.to_json());
@@ -2673,7 +2673,7 @@ fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
     } else {
         edit::CommitPolicy::Auto
     };
-    EditConfig { allow, commit: false, policy, git_silent: false, own: false }
+    EditConfig { allow, commit: false, policy, git_silent: false, own: false, reviewed: false }
 }
 
 fn init(target: &Path) -> Result<()> {

@@ -1247,6 +1247,39 @@ impl Space {
                 f["file"] = json!(now.scrub().text(f["file"].as_str().unwrap_or("")));
             }
         }
+        // a caller who may not read what is private: none of its values, the names go below
+        if !self.private {
+            let set = now.private_set();
+            let hidden = |kind: &str, name: &str| {
+                use crate::private::Kind as P;
+                let k = match kind {
+                    "entity" => P::Entity,
+                    "field" => P::Field,
+                    "link" => P::Link,
+                    "rule" => P::Guardrail,
+                    "word" => P::Word,
+                    other => match P::of_hit_word(other) {
+                        Some(k) => k,
+                        None => return false,
+                    },
+                };
+                set.is_private(k, name)
+            };
+            for c in detail.get_mut("changes").and_then(|v| v.as_array_mut()).into_iter().flatten() {
+                let (kind, name) = (c["kind"].as_str().unwrap_or("").to_string(), c["name"].as_str().unwrap_or("").to_string());
+                if hidden(&kind, &name) || hidden(&kind, c["from"].as_str().unwrap_or("")) {
+                    for k in ["diffs", "fields"] {
+                        if c.get(k).is_some() {
+                            c[k] = json!([]);
+                        }
+                    }
+                    c["held_back"] = json!(true);
+                }
+                if let Some(f) = c.get_mut("fields").and_then(|v| v.as_array_mut()) {
+                    f.retain(|f| !["name", "from"].iter().any(|k| f[*k].as_str().is_some_and(|n| hidden("field", &format!("{}.{}", name, n)))));
+                }
+            }
+        }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
         Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, definitions, seen, shown_private: self.private }
@@ -1286,9 +1319,9 @@ impl Space {
 fn accept_edit(dir: &std::path::Path) -> crate::edit::EditConfig {
     // a space kept in a store (#72): written through its commit, never into a git history
     if crate::store::is_bound(dir) {
-        return crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Never, git_silent: false, own: false };
+        return crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Never, git_silent: false, own: false, reviewed: false };
     }
-    crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, dir)
+    crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(dir, dir)
 }
 
 /// The refusal for a proposal that touches a private definition, asked without `include_private()`.
@@ -4089,7 +4122,7 @@ impl Server {
                 return Err(e);
             }
         }
-        let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
+        let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false };
         let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review };
         // your app's sign-in, asked first about each request to /mcp (#73)
         let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {

@@ -15,7 +15,7 @@
 //! belongs to no group (a function, a source nobody binds) rides along with the first group.
 //! Nothing here writes: the caller merges the plan through the save gate.
 
-use super::{agent_label, compare, fingerprint, headline, how_words, own_texts, overlay, plural, prepare, questions, Ctx, Prepared, READ_ONLY};
+use super::{agent_label, compare_whole, fingerprint, headline, how_words, lets_through, own_texts, overlay, plural, prepare, questions, Ctx, Prepared, READ_ONLY};
 use crate::ontology::Ontology;
 use crate::proposals::Proposal;
 use crate::validate::{Level, Report};
@@ -117,6 +117,8 @@ pub struct Big {
     pub warnings: usize,
     pub other_warnings: usize,
     pub first: Vec<Json>,
+    /// What it lets through that was stopped, asked about or hidden before.
+    pub lets_through: Vec<String>,
     pub areas: Vec<Group>,
     pub kinds: Vec<Group>,
     pub headline: String,
@@ -530,6 +532,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         warnings: 0,
         other_warnings: report.diags.iter().filter(|d| d.level == Level::Warning).count(),
         first: vec![],
+        lets_through: vec![],
         areas: vec![],
         kinds: vec![],
         headline: String::new(),
@@ -572,7 +575,8 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
             return big;
         }
     };
-    let mut changes = compare(m, a);
+    let mut changes = compare_whole(m, a);
+    big.lets_through = lets_through(m, a, &changes);
     // each change: the entity it belongs to, and its groups
     for c in changes.iter_mut() {
         let kind = c["kind"].as_str().unwrap_or("").to_string();
@@ -586,7 +590,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
             kinds = vec!["kind:entity".into()];
         }
         // what serves many (a source, a field set) or none (an area, a function) sits across the space
-        let of = if matches!(kind.as_str(), "source" | "field_set" | "area" | "function") { None } else { owners(o, &kind, &name).into_iter().next() };
+        let of = if matches!(kind.as_str(), "source" | "field_set" | "area" | "function" | "space" | "private" | "policy" | "people") { None } else { owners(o, &kind, &name).into_iter().next() };
         c["of"] = json!(of);
         c["area"] = json!(area);
         c["kinds"] = json!(kinds);
@@ -733,7 +737,7 @@ pub fn thousands(n: usize) -> String {
 }
 
 /// The kinds of thing, in the summary's order, with their words.
-const KINDS: [(&str, &str, &str); 9] = [
+const KINDS: [(&str, &str, &str); 10] = [
     ("entity", "entity", "entities"),
     ("link", "link", "links"),
     ("rule", "guardrail", "guardrails"),
@@ -743,6 +747,7 @@ const KINDS: [(&str, &str, &str); 9] = [
     ("word", "word", "words"),
     ("source", "source", "sources"),
     ("area", "area", "areas"),
+    ("field_set", "field set", "field sets"),
 ];
 
 /// The kind groups' names.
@@ -1091,6 +1096,7 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
         "warnings_by_code": warnings_by_code(&b.questions),
         "other_warnings": b.other_warnings,
         "first": b.first,
+        "lets_through": b.lets_through,
         "areas": b.areas.iter().map(group_json).collect::<Vec<_>>(),
         "kinds": b.kinds.iter().map(group_json).collect::<Vec<_>>(),
         "notes": notes,
@@ -1311,14 +1317,14 @@ mod tests {
         assert_eq!(s["can"]["accept"], false, "{}", s);
         assert!(s["can"]["why_not"].as_str().unwrap_or("").contains("Policy 1: a change from a web origin may not land in this space by Accept"), "{}", s["can"]);
         assert!(s["policy"]["words"].as_str().unwrap_or("").contains("Policy 1"), "{}", s["policy"]);
-        let note = crate::bundle::answer(&q, None)["note"].as_str().unwrap_or("").to_string();
+        let note = crate::bundle::answer(&q, None, Default::default())["note"].as_str().unwrap_or("").to_string();
         assert!(note.contains("Policy 1: a change from a web origin may not land in this space by Accept") && note.contains("Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page"), "{}", note);
         assert!(!note.contains("A person accepts it"), "{}", note);
         // a guarded field: two approvers, shown on the card and in the answer
         let q = bundle(&[("types/supplier.yaml", &supplier.replace("Where Acme pays them.", "Where Acme pays them per their bank page."))]);
         let s = summary(&compute(&ont, &report, &q.proposal), &q.proposal, &ctx);
         assert_eq!((s["can"]["accept"].clone(), s["policy"]["need"].clone()), (serde_json::json!(true), serde_json::json!(2)), "{}", s);
-        assert!(crate::bundle::answer(&q, None)["note"].as_str().unwrap_or("").ends_with("Policy 2: a change to Supplier.bank_account needs 2 approvers"), "{}", crate::bundle::answer(&q, None));
+        assert!(crate::bundle::answer(&q, None, Default::default())["note"].as_str().unwrap_or("").ends_with("Policy 2: a change to Supplier.bank_account needs 2 approvers"), "{}", crate::bundle::answer(&q, None, Default::default()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
