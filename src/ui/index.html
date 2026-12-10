@@ -817,6 +817,8 @@ function signedOut(){
 let MEM_NAME = '';
 // Somebody the owner added (issue 108) is who their sign-in link says: the server told the page, and nobody types it.
 const PERSON = () => (AUTH && AUTH.me) || '';
+// a required review: no space is made or copied on the page
+const REVIEW_ONLY = () => !!(SPACES && SPACES.editable && !SPACES.single && !SPACES.can_create);
 const TEAM_ON = () => !!(AUTH && (AUTH.team || AUTH.review_required));
 const ME = () => { if (PERSON()) return PERSON(); try { return localStorage.getItem('lorefile-name') || MEM_NAME; } catch (e) { return MEM_NAME; } };
 function setMe(v){ MEM_NAME = v || ''; try { if (v) localStorage.setItem('lorefile-name', v); else localStorage.removeItem('lorefile-name'); } catch (e) {} }
@@ -1206,7 +1208,7 @@ function renderSpacePicker(){
   const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(s.name)} · ${esc(state(s))}</option>`;
   const grp = (label, list) => list.length ? `<optgroup label="${label}">${list.map(opt).join('')}</optgroup>` : '';
   const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
-  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single ? `<option value="__new">＋ New space…</option>` : '');
+  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
 }
 function switchSpace(v){
   if (v === '__new') { $('h-space').value = SPACE || ''; go('new-space'); return; }
@@ -1297,9 +1299,9 @@ const shippedWords = () => O.space && O.space.downloaded ? 'was downloaded on re
 const older = () => !!(O && O.older_format);
 const olderBanner = () => !older() || route.screen === 'needs' ? '' : `<div class="banner">This space is format ${esc(O.older_format)}. Lorefile ${esc(O.version || '')} reads it and will not save to it until it is moved. <button type="button" class="lnk" onclick="go('needs')">Move it to format ${esc(O.format || 5)}</button></div>`;
 const roBanner = () => olderBanner() + (!ro() ? '' : shipped()
-  ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only: browse it to see how things are done. ${SPACES && SPACES.editable && !SPACES.single ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
+  ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only: browse it to see how things are done. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
   : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things from this page. Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.</div>`);
-const canCopySpace = () => !!(SPACES && SPACES.editable && !SPACES.single);
+const canCopySpace = () => !!(SPACES && SPACES.can_create);
 // read-only never hides a file: where Edit YAML would be greyed out, View YAML opens the same file to read and copy
 const yamlBtn = (file, name, kind, editLabel, viewLabel) => `<button class="small" onclick="openEditor(${jq(file)},${jq(name)},'${kind}')">${esc(ro() ? (viewLabel || 'View YAML') : (editLabel || 'Edit YAML'))}</button>`;
 function note(text, bad){ const el = document.createElement('div'); el.className = 'toast' + (bad ? ' bad' : ''); el.textContent = text; document.body.appendChild(el); setTimeout(() => el.remove(), bad ? 9000 : 3500); }
@@ -1800,7 +1802,7 @@ function nextSteps(){
   if (tc.changed) nudges.push([`${plural(tc.changed, 'definition')} changed since a person graded ${tc.changed === 1 ? 'it' : 'them'}`, 'Edited outside Lorefile (by hand, a merge, another tool), so the grade no longer counts.', 'Review', "go('agents')"]);
   if (ungraded > 0 && !shipped()) nudges.push([`${plural(ungraded, 'definition')} ${ungraded === 1 ? 'is' : 'are'} ungraded`, 'Metrics, source choices, also-called words and guardrails nobody has stood behind yet. If you know them, vouch for them.', ro() ? '' : 'Vouch for all', ro() ? '' : 'vouchAll()']);
   if (!f.types.length) nudges.push(['No entities yet', 'Start with the nouns of the business: Customer, Order, Campaign. Each becomes a small YAML file that agents read.', 'Add the first entity', "go('entities')"]);
-  if (shipped()) nudges.push([`A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group}, read-only`, 'Browse it to see how things are described, linked and guarded. Copy it to make it yours.', 'Copy into a new space', `ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')`]);
+  if (shipped() && !REVIEW_ONLY()) nudges.push([`A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group}, read-only`, 'Browse it to see how things are described, linked and guarded. Copy it to make it yours.', 'Copy into a new space', `ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')`]);
   if (f.pending) nudges.push([`${plural(f.pending, 'change')} waiting for review`, 'Something an agent learned while answering your team, or a definition promoted from a space built on this one. Review it so the next person gets the same answer.', 'Review', "go('agents')"]);
   if (f.metricsNoOwner.length) nudges.push([`${plural(f.metricsNoOwner.length, 'metric')} ${f.metricsNoOwner.length === 1 ? 'has' : 'have'} no owner`, f.metricsNoOwner.slice(0, 4).map(m => labelOf(m.name)).join(', ') + (f.metricsNoOwner.length > 4 ? '…' : '') + ': nobody is named to decide what ' + (f.metricsNoOwner.length === 1 ? 'it means' : 'they mean') + '.', ro() ? '' : 'Name an owner', `ui.focusOwner=true;go('logic')`]);
   if (f.gapTypes.length) nudges.push([`${plural(f.gapTypes.length, 'entity', 'entities')} ${f.gapTypes.length === 1 ? 'has' : 'have'} fields without plain words`, f.gapTypes.slice(0, 4).map(t => `${t.name} (${t.fields - t.described})`).join(', ') + (f.gapTypes.length > 4 ? '…' : ''), 'Add words', `ui.typeTab='fields';go('entities',${jq(f.gapTypes[0].name)})`]);
@@ -4163,6 +4165,7 @@ function newSpaceHtml(first){
   if (!SPACES) return `<div class="failed">The server did not answer, so the list of spaces is missing. <button class="small" onclick="location.reload()">Retry</button></div>`;
   const intro = `${pageHead({ eyebrow: '<span class="caps">Spaces</span>', title: first ? 'Your first space' : 'New space', desc: `A space is one ontology: one brand, one business unit, one client. The page shows one at a time; agents say which one they mean in every tool call. It becomes a folder under <code>${esc(SPACES.root)}</code>.` })}`;
   if (SPACES.single) return intro + `<div class="banner">This server was started on one ontology folder (<code>${esc(SPACES.root)}</code>), so it holds just that space. To keep several brands side by side, start it on a folder that contains them:</div><code class="block">lorefile serve --dir ./spaces --allow-edit</code><div class="desc">Each brand is a sub-folder there. The shipped examples stay in the picker to look at.</div>`;
+  if (REVIEW_ONLY()) return intro + `<div class="banner">This server requires a review, and AI apps read a new space at once, so none is made on the page. Make it on the server’s computer, in <code>${esc(SPACES.root)}</code>:</div><code class="block">lorefile init my-space</code>`;
   if (!SPACES.editable) return intro + `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to create spaces from this page, or make a sub-folder with an <code>ontology.yaml</code> under <code>${esc(SPACES.root)}</code> and press Reload.</div>`;
   const opts = [['blank', 'Blank', 'Just a name and one empty domain. You add entities, links and guardrails yourself.'], ['starter', 'Starter', 'A tiny Customer example with one guardrail and one action, to edit into shape.']]
     .concat(SPACES.spaces.map(s => [s.id, `Copy of ${s.name}${s.builtin ? ` (${s.downloaded ? 'downloaded' : 'shipped'} ${s.group})` : ''}`, `${(s.description || '').trim().replace(/\s+/g, ' ').slice(0, 150)} · ${s.types} entities, ${s.rules} guardrails`]));
@@ -5062,7 +5065,7 @@ function teamCard(){
   if (!TEAM.used) return `<div class="card">${head}<div class="hint">This server runs with --no-auth, so everybody who reaches it is the owner. Start it with a login to add people.</div></div>`;
   const ownerRow = own ? `<div class="row"><b>${esc(nameReady() ? ME() : 'You')}</b><span class="hint">owner</span></div>` : '';
   const rows = ownerRow + list.map(p => `<div class="row"><b>${esc(p.name)}</b><span class="hint">${own ? esc(hereWords(p.last_seen)) : p.name === TEAM.me ? 'you' : ''}</span><span class="push"></span>${own ? `<button class="small danger" onclick="removePerson(${jq(p.name)})">Remove</button>` : ''}</div>`).join('');
-  const link = LINK_SHOWN ? `<div class="need-line" role="status"><b>${esc(LINK_SHOWN.name)}’s sign-in link</b><div class="cmd"><code class="block">${esc(LINK_SHOWN.link)}</code><button class="small" onclick="copyText(LINK_SHOWN.link)">Copy</button></div><div class="hint">Shown once. Give it to ${esc(LINK_SHOWN.name)} and nobody else: whoever opens it is ${esc(LINK_SHOWN.name)} here.</div></div>` : '';
+  const link = LINK_SHOWN ? `<div class="need-line" role="status"><b>${esc(LINK_SHOWN.name)}’s sign-in link</b><div class="cmd"><code class="block">${esc(LINK_SHOWN.link)}</code><button class="small" onclick="copyText(LINK_SHOWN.link)">Copy</button></div><div class="hint">Shown once. Give it to ${esc(LINK_SHOWN.name)} and nobody else: whoever opens it is ${esc(LINK_SHOWN.name)} here.</div>${LINK_SHOWN.drafts.length ? `<div class="hint warnc">There is a draft under this name already, in ${LINK_SHOWN.drafts.map(esc).join(', ')}: it is ${esc(LINK_SHOWN.name)}’s now. If it was somebody else’s, remove ${esc(LINK_SHOWN.name)} and add them under another name.</div>` : ''}</div>` : '';
   const add = own ? `<div class="row"><input id="team-name" class="w-name" placeholder="e.g. Sam" aria-label="The person’s name" autocomplete="off" onkeydown="if(event.key==='Enter')addPerson()"><button class="small" onclick="addPerson()">Add a person</button></div><div class="hint">Each person signs in with a link of their own, so every change says who made it. Removing one ends their sign-in and their AI apps at once; their draft stays.</div>` : `<div class="hint">The owner of this server adds and removes people.</div>`;
   const review = TEAM.review_required ? `<div class="hint">This server requires a review: another person accepts every change before AI apps read it.</div>` : '';
   return `<div class="card" id="team">${head}${TEAM.error ? `<div class="d error">${esc(TEAM.error)}</div>` : ''}${rows}${link}${add}${review}</div>`;
@@ -5071,7 +5074,7 @@ async function addPerson(){
   const name = (($('team-name') || {}).value || '').trim(); if (!name) { note('Type the person’s name.', true); return; }
   const r = await post('/api/team', { name });
   if (r.error) { note(r.error, true); return; }
-  TEAM = r; LINK_SHOWN = { name: r.added.name, link: location.origin + r.added.path }; AUTH.team = true;
+  TEAM = r; LINK_SHOWN = { name: r.added.name, link: location.origin + r.added.path, drafts: r.drafts || [] }; AUTH.team = true;
   note(`Added ${r.added.name}: copy their link now, it is shown once`); render(); renderDraft();
 }
 async function removePerson(name){
@@ -5958,7 +5961,7 @@ async function reopenP(id){ if (!decideName()) return; const r = await post(B + 
 
 // --- the review screen: one proposal, by meaning ---
 const SYM = { add: '+', change: '~', remove: '−', rename: '↷' };
-const KIND_WORD = { entity: 'entity', metric: 'metric', source: 'source', link: 'link', rule: 'guardrail', word: 'also called', function: 'function', action: 'action' };
+const KIND_WORD = { space: 'the space', private: 'private', entity: 'entity', metric: 'metric', source: 'source', link: 'link', rule: 'guardrail', word: 'also called', function: 'function', action: 'action' };
 const KIND_HINT = { entity: 'entity', metric: 'metric', source: 'source', link: 'link', rule: 'guardrail', word: 'word', function: 'function', action: 'action' };
 let RV = null;
 async function renderReview(v){
