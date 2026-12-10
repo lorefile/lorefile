@@ -99,6 +99,7 @@ pub fn check_paths(root: &Path, files: &[(String, String)], people_ok: bool) -> 
         }
         out.push((rel, text.clone()));
     }
+    crate::onename::check(root, &Default::default(), out.iter().map(|(f, _)| f.as_str()))?;
     Ok(out)
 }
 

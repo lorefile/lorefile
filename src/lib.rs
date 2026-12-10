@@ -164,6 +164,7 @@ mod markdown;
 mod migrate;
 #[cfg(feature = "cli")]
 mod onefile;
+mod onename;
 mod plainyaml;
 mod preview;
 mod private;

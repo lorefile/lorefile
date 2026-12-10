@@ -915,7 +915,7 @@ mod tests {
     /// The time grows with the file, not with its square: 60,000 keys changed on both sides took minutes.
     #[test]
     fn a_large_map_merges_in_fair_time() {
-        let base = format!("name: hr\nprefixes:\n{}", (0..20_000).map(|i| format!("  p{}: https://x/\n", i)).collect::<String>());
+        let base = format!("name: hr\nprefixes:\n{}", (0..60_000).map(|i| format!("  p{}: https://x/\n", i)).collect::<String>());
         let with = |w: &str| base.replace("  p0: https://x/\n", &format!("  p0: https://x/\n  {}: https://x/\n", w));
         let began = std::time::Instant::now();
         let got = by_value(&with("dana"), &base, &with("sam")).unwrap();
