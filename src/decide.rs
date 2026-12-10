@@ -259,7 +259,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
     let (changes, headline) = {
         let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
         let after = review::overlay(&now.dir, &ov).map(|(a, _)| a);
-        let changes = after.as_ref().map(|a| review::compare(&now.ont, a)).unwrap_or_default();
+        let changes = after.as_ref().map(|a| review::compare_whole(&now.ont, a)).unwrap_or_default();
         let headline = after.as_ref().and_then(|a| review::policy_headline(p, &now.ont, a, &changes)).unwrap_or_else(|| review::headline(p, &changes));
         (changes, headline)
     };
@@ -383,7 +383,7 @@ pub fn accept_draft(now: &Loaded, edit: EditConfig, repo: &crate::branch::Repo, 
         return answer(409, json!({ "error": edit::git_silent_save() }));
     }
     let after = review::overlay(&now.dir, &s.files).map(|(a, _)| a);
-    let changes = after.as_ref().map(|a| review::compare(&now.ont, a)).unwrap_or_default();
+    let changes = after.as_ref().map(|a| review::compare_whole(&now.ont, a)).unwrap_or_default();
     let what = review::object_words(p, &changes);
     let line = format!("Accept {}", what);
     let note = Note { via: &s.ask.by, summary: &line, reason: &s.ask.says, accepted_by: Some(by), merge: Some((&s.draft.branch, &s.draft.tip)), loaded: Some(&now.ont), ..Default::default() };
