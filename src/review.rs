@@ -21,6 +21,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 pub mod big;
+mod whole;
+
+pub use whole::{compare_whole, lets_through};
 
 // ---------------------------------------------------------------------------
 // Words
@@ -885,67 +888,8 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     j
 }
 
-/// `compare`, with what it leaves out that a reviewer must not miss: what changed of the space itself
-/// (its description is the first thing an agent reads, its time zone is what `today()` means), and what
-/// stops being private. First in the list, so the headline names it.
-pub fn compare_whole(before: &Ontology, after: &Ontology) -> Vec<Json> {
-    let mut rest = compare(before, after);
-    let mut out: Vec<Json> = Vec::new();
-    for i in crate::private::made_public(before, after) {
-        // nothing else of it changed: one line says it
-        rest.retain(|c| !(c["name"] == i.name.as_str() && c["summary"] == UNLISTED));
-        out.push(json!({ "kind": "private", "op": "change", "name": i.name, "label": i.name, "diffs": [{ "what": "private", "before": "private", "after": "no longer private" }], "sentence": format!("{} is no longer private: AI apps and exports read it.", i.words()), "summary": "no longer private" }));
-    }
-    let diffs = space_diffs(before, after);
-    if !diffs.is_empty() {
-        let what: Vec<&str> = diffs.iter().filter_map(|d| d["what"].as_str()).collect();
-        let said = if what.len() > 3 { format!("{} and {} more", what[..3].join(", "), what.len() - 3) } else { what.join(", ") };
-        out.push(json!({ "kind": "space", "op": "change", "name": after.manifest.name, "label": "the space itself", "diffs": diffs, "summary": format!("{} changed", said) }));
-    }
-    out.extend(rest);
-    out
-}
-
 /// What an entity's change says when none of what `entity_change` compares differs.
 const UNLISTED: &str = "changed in ways this screen does not list (see the files)";
-
-/// What differs in `ontology.yaml`'s own keys. Its areas and its policy have words of their own, and
-/// `format:` is Lorefile's to raise.
-fn space_diffs(before: &Ontology, after: &Ontology) -> Vec<Json> {
-    let (b, a) = (serde_json::to_value(&before.manifest).unwrap_or_default(), serde_json::to_value(&after.manifest).unwrap_or_default());
-    let words = |v: Option<&Json>| -> String {
-        let t = match v {
-            None | Some(Json::Null) => String::new(),
-            Some(Json::String(s)) => s.trim().to_string(),
-            Some(v) => v.to_string(),
-        };
-        if t.chars().count() > 400 { format!("{}…", t.chars().take(400).collect::<String>()) } else { t }
-    };
-    let mut out = Vec::new();
-    let empty = serde_json::Map::new();
-    let keys = |v: &Json| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
-    let mut all = keys(&a);
-    all.extend(keys(&b).into_iter().filter(|k| a.get(k).is_none()));
-    for k in all.iter().filter(|k| !matches!(k.as_str(), "areas" | "policy" | "format")) {
-        let (bv, av) = (b.get(k), a.get(k));
-        if words(bv) == words(av) && bv == av {
-            continue;
-        }
-        let name = k.replace('_', " ");
-        // a map (params, prefixes, extra) says which of its keys
-        if matches!((bv, av), (Some(Json::Object(_)) | None, Some(Json::Object(_)) | None)) {
-            let (bo, ao) = (bv.and_then(|v| v.as_object()).unwrap_or(&empty), av.and_then(|v| v.as_object()).unwrap_or(&empty));
-            let changed: Vec<&String> = ao.keys().chain(bo.keys().filter(|k| !ao.contains_key(*k))).filter(|k| ao.get(*k) != bo.get(*k)).collect();
-            out.extend(changed.iter().take(20).map(|x| json!({ "what": format!("{} › {}", name, x), "before": words(bo.get(*x)), "after": words(ao.get(*x)) })));
-            if changed.len() > 20 {
-                out.push(json!({ "what": name, "before": "", "after": format!("and {} more", changed.len() - 20) }));
-            }
-        } else {
-            out.push(json!({ "what": name, "before": words(bv), "after": words(av) }));
-        }
-    }
-    out
-}
 
 /// "1 change", "1,977 changes".
 pub fn plural(n: usize, word: &str) -> String {
@@ -967,6 +911,7 @@ fn kind_noun(kind: &str, n: usize) -> String {
         "function" => ("function", "functions"),
         "action" => ("action", "actions"),
         "area" => ("area", "areas"),
+        "field_set" => ("field set", "field sets"),
         _ => ("change", "changes"),
     };
     format!("{} {}", n, if n == 1 { one } else { many })
@@ -974,7 +919,7 @@ fn kind_noun(kind: &str, n: usize) -> String {
 
 /// "1 entity (Promo sale, 14 fields)", grouped by kind, for adds, changes and removes.
 pub fn counts(changes: &[Json]) -> Json {
-    let order = ["private", "space", "area", "entity", "metric", "source", "link", "rule", "word", "function", "action"];
+    let order = ["private", "space", "policy", "people", "area", "rule", "action", "entity", "field_set", "metric", "source", "link", "word", "function"];
     let mut adds = Vec::new();
     let mut changed = Vec::new();
     let mut removes = Vec::new();
@@ -1028,10 +973,43 @@ pub fn person_behind(via: &str) -> Option<String> {
     if !big::is_agent(label) {
         return Some(crate::trust::who_said(label)).filter(|n| n != "a person");
     }
+    whose(label)?
+}
+
+/// Whose AI app an agent's label says it is: `None` when it says nobody's, `Some(None)` when it says
+/// somebody's and the name can't be read. Cut where the server put its words: after the app's closing
+/// quote mark at the first `, for `, which nothing before the name holds (a date), and which no name
+/// holds (no comma). Never at a "for" further on: that may be the name's own (Nikifor Petrov).
+fn whose(label: &str) -> Option<Option<String>> {
     let own = |form: &str| label.starts_with(&format!("{} ({} \"", crate::mcp::VIA, form));
-    let tail = if own("token") || own("connection") { label.rsplit('"').next()? } else { label.strip_prefix("agent via API (").map(|_| &label["agent via API".len()..])? };
-    let name = tail.strip_suffix(')')?.rsplit_once("for ")?;
-    (name.0.ends_with(", ") || name.0 == " (").then(|| name.1.to_string()).filter(|n| !n.is_empty())
+    let name = if own("token") || own("connection") { label.rsplit('"').next()?.split_once(", for")?.1 } else { label.strip_prefix(API_FOR)? };
+    Some(name.strip_prefix(' ').and_then(|n| n.strip_suffix(')')).map(str::trim).filter(|n| crate::trust::who_said(&crate::trust::by_words(Some(n), "page")) == *n).map(str::to_string))
+}
+
+/// What the page's own tool runner says for a person, up to the space before the name.
+const API_FOR: &str = "agent via API (for";
+
+/// Who answers for a suggestion when a review is required (#108).
+#[cfg_attr(not(feature = "serve"), allow(dead_code))] // the server's question
+pub enum Behind {
+    /// A person, by name: their own, or their AI app's.
+    Person(String),
+    /// Whoever an app's own sign-in named (`ServeOptions::identify`): a person of the team, or the app's agent.
+    Verified(String),
+    /// The label says it is somebody's, and the name can't be read.
+    Unread,
+    Nobody,
+}
+
+#[cfg_attr(not(feature = "serve"), allow(dead_code))] // the server's question
+pub fn behind(via: &str) -> Behind {
+    let (label, bound) = crate::mcp::split_via(via.trim());
+    match (whose(label).filter(|_| big::is_agent(label)), bound) {
+        (Some(Some(n)), _) => Behind::Person(n),
+        (Some(None), _) => Behind::Unread,
+        (None, Some(n)) if label.starts_with(&format!("{} (host \"", crate::mcp::VIA)) => Behind::Verified(n.to_string()),
+        _ => person_behind(via).map(Behind::Person).unwrap_or(Behind::Nobody),
+    }
 }
 
 /// Who a review is from: the person whose draft it is (#108), a person's AI app and whose it is
@@ -1127,7 +1105,8 @@ pub fn policy_headline(p: &Proposal, before: &Ontology, after: &Ontology, change
         (b, a) if a > b => format!("to add {} to the space's policy", entries(a - b)),
         _ => "to change the space's policy".to_string(),
     };
-    Some(if changes.is_empty() { format!("{} {}", wants, what) } else { format!("{} {}, with {}", wants, what, plural(changes.len(), "other change")) })
+    let others = changes.iter().filter(|c| c["kind"] != "policy").count();
+    Some(if others == 0 { format!("{} {}", wants, what) } else { format!("{} {}, with {}", wants, what, plural(others, "other change")) })
 }
 
 pub fn headline(p: &Proposal, changes: &[Json]) -> String {
@@ -1173,7 +1152,8 @@ pub fn headline(p: &Proposal, changes: &[Json]) -> String {
             ("rule", _) => format!("{} to change the guardrail {}", wants, l),
             ("metric", "add") => format!("{} a new metric: {}", suggests, l),
             ("metric", _) if c["recipe_changed"] == true => format!("{} to change how {} is counted", wants, l),
-            ("metric", _) => format!("{} to describe {} differently", wants, l),
+            ("metric", _) if c["words_only"] == true => format!("{} to describe {} differently", wants, l),
+            ("metric", _) => format!("{} to change the metric {}", wants, l),
             ("entity", "add") => format!("{} a new entity: {}", suggests, l),
             ("entity", _) => format!("{} to change {}", wants, l),
             ("word", "add") => format!("{} an also-called word: \"{}\"", suggests, l),
@@ -1182,13 +1162,43 @@ pub fn headline(p: &Proposal, changes: &[Json]) -> String {
             ("source", _) => format!("{} to change the source {}", wants, l),
             ("link", "add") => format!("{} a link: {}", suggests, l),
             ("link", _) => format!("{} to change the link {}", wants, l),
+            ("function", "add") => format!("{} a new function: {}", suggests, l),
             ("function", _) => format!("{} a change to the function {}", suggests, l),
+            ("field_set", "add") => format!("{} a new field set: {}", suggests, l),
+            ("field_set", _) => format!("{} to change the field set {}", wants, l),
+            ("people", _) => format!("{} to change the list of people", wants),
+            ("action", "add") => format!("{} a new action: {}", suggests, l),
             ("action", _) => format!("{} a change to the action {}", suggests, l),
             _ => format!("{} a change", suggests),
         };
     }
-    let labels: Vec<String> = changes.iter().filter(|c| c["kind"] != "source").take(3).map(|c| c["label"].as_str().unwrap_or("").to_string()).collect();
-    format!("{} {}: {}{}", suggests, plural(changes.len(), "change"), labels.join(", "), if changes.len() > 3 { ", …" } else { "" })
+    let (labels, more) = named(changes);
+    format!("{} {}: {}{}", suggests, plural(changes.len(), "change"), labels.join(", "), if more > 0 { ", …" } else { "" })
+}
+
+/// The first three things a change is about, guardrails before the rest (they decide what is allowed),
+/// and how many more there are.
+fn named(changes: &[Json]) -> (Vec<String>, usize) {
+    let weight = |c: &Json| match c["kind"].as_str().unwrap_or("") {
+        "private" => 0,
+        "space" => 1,
+        "rule" => 2,
+        "action" => 3,
+        "source" => 5,
+        _ => 4,
+    };
+    let mut order: Vec<&Json> = changes.iter().collect();
+    order.sort_by_key(|c| weight(c));
+    let mut labels: Vec<String> = Vec::new();
+    for c in order {
+        let l = c["label"].as_str().unwrap_or("").to_string();
+        if !l.is_empty() && !labels.contains(&l) {
+            labels.push(l);
+        }
+    }
+    let more = labels.len().saturating_sub(3);
+    labels.truncate(3);
+    (labels, more)
 }
 
 // ---------------------------------------------------------------------------
@@ -1655,7 +1665,7 @@ pub fn graded_by(ont: &Ontology, p: &Proposal) -> Vec<(crate::trust::Kind, Strin
     out
 }
 
-const KIND_NOUN: [(&str, &str); 9] = [("area", "the area"), ("entity", "the entity"), ("metric", "the metric"), ("source", "the source"), ("rule", "the guardrail"), ("function", "the function"), ("action", "the action"), ("link", "the link"), ("word", "the also-called word")];
+const KIND_NOUN: [(&str, &str); 10] = [("field_set", "the field set"), ("area", "the area"), ("entity", "the entity"), ("metric", "the metric"), ("source", "the source"), ("rule", "the guardrail"), ("function", "the function"), ("action", "the action"), ("link", "the link"), ("word", "the also-called word")];
 
 /// The whole answer of `GET /api/proposals/<id>/review`.
 pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
@@ -1711,6 +1721,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     let after_pair: Option<(Ontology, Report)>;
     // a change to the policy is headlined as one (re-check of 0.4.4 lane D, 3)
     let policy_head: Option<String>;
+    let mut through: Vec<String> = Vec::new();
     if p.status == "pending" {
         let prepared = prepare(ont, p);
         match &prepared {
@@ -1735,6 +1746,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                 match overlay(&ont.root, &ov) {
                     Some((a, r)) => {
                         changes = compare_whole(ont, &a);
+                        through = lets_through(ont, &a, &changes);
                         policy_head = policy_headline(p, ont, &a, &changes);
                         after_pair = Some((a, r));
                     }
@@ -1771,6 +1783,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
             Prepared::Stale { why, .. } => {
                 let pair = own_texts(ont, p);
                 changes = pair.as_ref().map(|(b, a)| compare_whole(b, a)).unwrap_or_default();
+                through = pair.as_ref().map(|(b, a)| lets_through(b, a, &changes)).unwrap_or_default();
                 policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
                 after_files = vec![];
                 summaries = HashMap::new();
@@ -1789,6 +1802,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     } else {
         let pair = own_texts(ont, p);
         changes = pair.as_ref().map(|(b, a)| compare_whole(b, a)).unwrap_or_default();
+        through = pair.as_ref().map(|(b, a)| lets_through(b, a, &changes)).unwrap_or_default();
         policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
         after_files = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
         summaries = if p.files.is_empty() { [(p.file.clone(), p.summary.clone())].into_iter().collect() } else { p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect() };
@@ -1802,6 +1816,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         }
     }
     j["headline"] = json!(policy_head.unwrap_or_else(|| headline(p, &changes)));
+    j["lets_through"] = json!(through);
     j["counts"] = counts(&changes);
     j["map"] = json!(changes.iter().any(|c| (c["kind"] == "entity" && c["structural"] == true) || c["kind"] == "link"));
 
@@ -1810,19 +1825,9 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         Some((a, r)) => questions(report, a, r, p),
         None => (vec![], vec![], report.diags.iter().filter(|d| d.level == Level::Warning).count()),
     };
-    // a grade an owner-only change keeps (decision 9) isn't "changed since" after Accept: no W113 for it
-    if let Some((a, _)) = &after_pair {
-        let mut kept: Vec<String> = Vec::new();
-        for k in crate::trust::Kind::ALL {
-            let now = crate::trust::things(a, k);
-            for (name, old) in crate::trust::things(ont, k) {
-                if ont.graded.get(k, &name).grade.map(|g| g >= Grade::Accepted).unwrap_or(false) && now.get(&name).map(|v| crate::trust::fingerprint(v) != crate::trust::fingerprint(&old) && crate::trust::owner_only(&old, v)).unwrap_or(false) {
-                    kept.push(k.name_words(&name));
-                }
-            }
-        }
-        qs.retain(|q| !(q["code"] == "W113" && kept.iter().any(|w| q["text"].as_str().unwrap_or("").starts_with(w.as_str()))));
-    }
+    // "changed since it was accepted; a person has to accept it again": Accept is that, or it keeps the
+    // grade it had (`trust::regrade`)
+    qs.retain(|q| q["code"] != "W113");
     // the rule of three: a suggestion, not a problem, when this proposal makes the third
     if let Some((a, _)) = &after_pair {
         let added: Vec<&str> = changes.iter().filter(|c| c["kind"] == "entity" && c["op"] == "add").filter_map(|c| c["name"].as_str()).collect();
@@ -1857,16 +1862,16 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                 let Some(g) = st.grade.filter(|g| *g >= Grade::Accepted) else { continue };
                 let touched = now.get(&name).map(|v| crate::trust::fingerprint(v) != crate::trust::fingerprint(&old)).unwrap_or(true);
                 if touched {
+                    use crate::trust::Regrade;
                     let by = st.record.as_ref().map(|r| crate::trust::who_said(&r.by)).unwrap_or_else(|| "a person".into());
-                    // only its owner changes: who stands behind it stays (decision 9)
-                    if now.get(&name).map(|v| crate::trust::owner_only(&old, v)).unwrap_or(false) {
-                        notes.push(json!({ "kind": "grade", "text": format!("{} is {} by {} and stays so: only its owner changes.", label(&name), g.word(), by) }));
-                        continue;
-                    }
-                    let text = if g == Grade::Checked {
-                        format!("{} is checked by {}. After you accept, it is accepted, not checked, until someone checks it again.", label(&name), by)
-                    } else {
-                        format!("{} is accepted by {}. After you accept, it is accepted by you instead.", label(&name), by)
+                    let again = "After you accept, it is accepted, not checked, until someone checks it again.";
+                    let text = match now.get(&name).map(|v| crate::trust::regrade(k, &st, &old, v)) {
+                        // a guardrail under another id is the same one; anything else goes, and its row says so
+                        None => continue,
+                        Some(Regrade::Keep(_, why)) => format!("{} is {} by {} and stays so: {}.", label(&name), g.word(), by, why),
+                        Some(Regrade::NotChecked(_)) => format!("{} is checked by {}, against rows it will no longer read. {}", label(&name), by, again),
+                        _ if g == Grade::Checked => format!("{} is checked by {}. {}", label(&name), by, again),
+                        _ => format!("{} is accepted by {}. After you accept, it is accepted by you instead.", label(&name), by),
                     };
                     notes.push(json!({ "kind": "grade", "text": text }));
                 }
@@ -1882,7 +1887,9 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                 new_names.push(who);
             }
         }
-        for n in new_names {
+        // whoever wrote the draft is somebody here
+        let author = (p.kind == crate::asks::DRAFT).then(|| crate::people::fold(&p.name));
+        for n in new_names.into_iter().filter(|n| author.as_ref() != Some(&crate::people::fold(n))) {
             notes.push(json!({ "kind": "new_name", "text": format!("New name: nobody here is called {} yet.", crate::people::shown(&n)) }));
         }
     }
@@ -1902,6 +1909,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                     "function" => a.functions.get(n).map(|f| f.file.clone()),
                     "action" => a.actions.get(n).map(|x| x.file.clone()),
                     "link" => a.relationships.iter().find(|r| r.qualified() == n).map(|r| r.file.clone()),
+                    "field_set" => a.field_sets.get(n).map(|s| s.file.clone()),
                     _ => None,
                 };
                 if let Some(f) = file {
@@ -1937,7 +1945,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         let mine = overlay(&ont.root, &after_files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect::<Vec<_>>());
         let theirs = overlay(&ont.root, &old.parts().into_iter().map(|(f, t, _)| (f, Some(t))).collect::<Vec<_>>());
         if let (Some((m, _)), Some((o, _))) = (mine, theirs) {
-            let d = compare(&o, &m);
+            let d = compare_whole(&o, &m);
             let c = counts(&d);
             let mut said: Vec<String> = Vec::new();
             for (k, w) in [("adds", "adds"), ("changes", "changes"), ("removes", "removes")] {
@@ -1950,7 +1958,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     }
     // taking it back
     if p.status == "pending" {
-        notes.push(json!({ "kind": "undo", "text": if ctx.history_on { "History is on: after you accept, you can undo this from the decided card or History.".to_string() } else { format!("You can take this back until something else changes (history is off for {}).", ctx.space) } }));
+        notes.push(json!({ "kind": "undo", "text": if p.kind == crate::asks::DRAFT { "After you accept, you can undo this from History.".to_string() } else if ctx.history_on { "History is on: after you accept, you can undo this from the decided card or History.".to_string() } else { format!("You can take this back until something else changes (history is off for {}).", ctx.space) } }));
     } else if p.status == "accepted" {
         let (ok, why) = take_back_state(ont, p, ctx.history_on);
         j["take_back"] = json!({ "possible": ok && ctx.editable, "why_not": why, "undo": p.commit });
@@ -2050,7 +2058,7 @@ pub fn graph(ont: &Ontology, p: &Proposal) -> Json {
     let before = if p.status == "pending" { None } else { own_texts(ont, p).map(|(b, _)| b) };
     let before = before.as_ref().unwrap_or(ont);
     let Some(after) = after else { return json!({ "error": "the proposed files do not load" }) };
-    let changes = compare(before, &after);
+    let changes = compare_whole(before, &after);
     let status = |kind: &str, name: &str| -> &'static str {
         match changes.iter().find(|c| c["kind"] == kind && c["name"] == name).and_then(|c| c["op"].as_str()) {
             Some("add") => "new",
@@ -2079,7 +2087,8 @@ pub fn object_words(p: &Proposal, changes: &[Json]) -> String {
         return format!("{}'s promote from {}: {}", who, o.space, o.name);
     }
     let agent = from_whom(p);
-    let (agent, whose) = match agent.split_once(", for ") {
+    // the app's own name may hold a comma, a person's never does
+    let (agent, whose) = match agent.rsplit_once(", for ") {
         Some((a, person)) => (a.to_string(), format!(" for {}", person)),
         None => (agent, String::new()),
     };
@@ -2090,10 +2099,11 @@ pub fn object_words(p: &Proposal, changes: &[Json]) -> String {
         (_, Some(c)) => format!("check of {} {}", c.kind, c.name),
         _ => "proposal".to_string(),
     };
-    let labels: Vec<String> = changes.iter().filter(|c| c["kind"] != "source").take(3).map(|c| c["label"].as_str().unwrap_or("").to_string()).collect();
+    let (labels, more) = named(changes);
     let list = match labels.len() {
         0 => String::new(),
         1 => labels[0].clone(),
+        _ if more > 0 => format!("{} and {} more", labels.join(", "), more),
         n => format!("{} and {}", labels[..n - 1].join(", "), labels[n - 1]),
     };
     if list.is_empty() { format!("{} {}{}", poss, thing, whose) } else { format!("{} {}{}: {}", poss, thing, whose, list) }
@@ -2101,7 +2111,7 @@ pub fn object_words(p: &Proposal, changes: &[Json]) -> String {
 
 /// What a proposal changes, from its own texts laid over today's space (any state).
 pub fn own_changes(ont: &Ontology, p: &Proposal) -> Vec<Json> {
-    own_texts(ont, p).map(|(b, a)| compare(&b, &a)).unwrap_or_default()
+    own_texts(ont, p).map(|(b, a)| compare_whole(&b, &a)).unwrap_or_default()
 }
 
 /// The short card in the list: headline, what it adds, how many questions, and one-word chips.
@@ -2119,6 +2129,9 @@ pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
     }
     if r["changes"].as_array().map(|c| c.iter().any(|x| x["op"] == "remove")).unwrap_or(false) {
         chips.push("removes");
+    }
+    if r["lets_through"].as_array().is_some_and(|l| !l.is_empty()) {
+        chips.push("lets more through");
     }
     if p.status == "replaced" {
         chips.push("replaced");
@@ -2311,6 +2324,22 @@ mod tests {
 
     #[test]
     fn history_names_a_named_token_and_nothing_else_reads_as_one() {
+        // whose app it is: cut where the server wrote it, whatever the name holds
+        for name in ["Sam", "Nikifor Petrov", "Kristofor", "Thor for Life", "for", "For Sale", "O'Brien-for.Real", "B. _for_ C"] {
+            for via in [format!("agent via MCP (token \"Claude for work\", made 5 Dec, for {})", name), format!("agent via MCP (connection \"X, for Dana\", approved 27 Nov, for {})", name), format!("agent via API (for {})", name), format!("agent via MCP (token \"c\", made 5 Dec, for {}) as Helper", name)] {
+                assert_eq!(person_behind(&via).as_deref(), Some(name), "{}", via);
+                assert!(matches!(behind(&via), Behind::Person(n) if n == name), "{}", via);
+            }
+        }
+        for nobody in ["agent via MCP", "agent via MCP (Claude Code)", "agent via MCP (a, for Sam)", "agent via library (x, for Sam)", "agent via MCP (token \"x, for Sam\", made 5 Dec)", "agent via API"] {
+            assert!(person_behind(nobody).is_none() && matches!(behind(nobody), Behind::Nobody), "{}", nobody);
+        }
+        // somebody's, and the name can't be read: refused, not taken for nobody's
+        for odd in ["agent via API (for Sam", "agent via API (for )", "agent via MCP (token \"c\", made 5 Dec, for )", "agent via MCP (token \"c\", made 5 Dec, for Sam (2))", "agent via MCP (connection \"c\", approved 5 Dec, for agent Sam)", "agent via MCP (token \"c\", made 5 Dec, for Sam, Priya)"] {
+            assert!(person_behind(odd).is_none() && matches!(behind(odd), Behind::Unread), "{}", odd);
+        }
+        assert!(matches!(behind("agent via MCP (host \"acme-sign-in\") as Sam"), Behind::Verified(n) if n == "Sam"));
+        assert!(matches!(behind("Nikifor Petrov via page"), Behind::Person(n) if n == "Nikifor Petrov"));
         assert_eq!(agent_label("agent via MCP (token \"nightly\", made 5 Dec)"), "nightly");
         assert_eq!(agent_label("agent via MCP (connection \"ChatGPT\", approved 27 Nov)"), "ChatGPT");
         assert_eq!(agent_label("agent via MCP (Claude Code)"), "Claude Code");

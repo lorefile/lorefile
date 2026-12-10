@@ -476,7 +476,7 @@ mod tests {
         crate::Space::load(&d).unwrap().propose(&crate::Change::ops([json!({ "op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order." })]), &crate::Note::new("Support says purchase")).unwrap();
         let now = Loaded::open(&d, false).unwrap();
         let p = proposals::list(&d).remove(0);
-        let edit = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Never, git_silent: false, own: false };
+        let edit = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Never, git_silent: false, own: false, reviewed: false };
         let done = accept(&now, edit, &d, &p, &AcceptAsk::default(), "Sam via test", "Sam");
         assert!(done.written && done.status == 200 && done.notes.is_empty(), "{}", done.body);
         assert_eq!((&done.body["git"], &done.body["stats"], &done.body["trust"], &done.body["by"]), (&Json::Null, &Json::Null, &Json::Null, &json!("Sam via test")));

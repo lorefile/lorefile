@@ -9,11 +9,33 @@
 
 use crate::patch::{value_after_key, YamlStyle};
 use serde_yaml::{Mapping, Value as Yaml};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-/// What both sides changed, in words: `the word "rota"`. Empty when a text can't be read as YAML.
+/// What both sides changed, in words (`the word "rota"`), and what `ours` has there. Empty when a text
+/// can't be read as YAML.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Clash(pub String);
+pub(crate) struct Clash(pub String, pub Has);
+
+/// What `ours` has where the two clash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Has {
+    /// A value short enough to say.
+    Value(String),
+    /// It took the thing out.
+    Nothing,
+    /// More than fits a sentence.
+    Much,
+}
+
+impl Has {
+    fn of(v: &Yaml) -> Has {
+        let said = match v {
+            Yaml::Sequence(s) => s.iter().map(scalar).collect::<Option<Vec<_>>>().map(|l| l.join(", ")),
+            v => scalar(v),
+        };
+        said.map(|t| t.trim().to_string()).filter(|t| !t.is_empty() && t.chars().count() <= 120 && !t.contains('\n')).map(Has::Value).unwrap_or(Has::Much)
+    }
+}
 
 /// The format's lists of named things: the list's key, the fields that name an item, and what a
 /// person calls one.
@@ -64,7 +86,7 @@ struct Merged {
 }
 
 fn merge(ours: &str, base: &str, theirs: &str) -> Result<Merged, Clash> {
-    let unread = || Clash(String::new());
+    let unread = || Clash(String::new(), Has::Much);
     // a text nested past what the parser reads in fair time is never parsed (0.4.0 review, S7)
     if [ours, base, theirs].iter().any(|t| crate::plainyaml::too_deep("", t).is_some()) {
         return Err(unread());
@@ -74,7 +96,7 @@ fn merge(ours: &str, base: &str, theirs: &str) -> Result<Merged, Clash> {
     let plan = plan(&o, &b, &t, &mut Vec::new(), "")?;
     let value = plan.value(&o, &t);
     if let Some(what) = twice(&value, &o, &t) {
-        return Err(Clash(what));
+        return Err(Clash(what, Has::Much));
     }
     Ok(Merged { plan, o, t, value })
 }
@@ -88,10 +110,11 @@ impl Merged {
     fn text(&self, ours: &str, base: &str, theirs: &str) -> Result<String, Clash> {
         let lines = |t: &str| t.lines().map(str::to_string).collect::<Vec<_>>();
         let style = YamlStyle::of(ours);
-        let text = Texts { style }.container(&self.plan, (&lines(ours), &self.o), &lines(base), (&lines(theirs), &self.t), true).map(|ls| style.join(&ls));
+        let said = |t: &str| notes(&lines(t)).into_iter().collect::<HashSet<String>>();
+        let text = Texts { style, old: said(base), main: said(ours) }.container(&self.plan, (&lines(ours), &self.o), &lines(base), (&lines(theirs), &self.t), true).map(|ls| style.join(&ls));
         match text {
             Some(s) if self.is(&s) => Ok(s),
-            _ => crate::patch::write_yaml(ours, &self.value).map_err(|_| Clash(String::new())),
+            _ => crate::patch::write_yaml(ours, &self.value).map_err(|_| Clash(String::new(), Has::Much)),
         }
     }
 }
@@ -219,18 +242,19 @@ impl Step {
 
 /// The place in words: the named thing it is in, then what of it (`the word "rota" (its means)`), or
 /// the keys alone in a file of one thing (`properties › status › description`).
-fn place(path: &[Step]) -> Clash {
+fn place(path: &[Step], ours: Has) -> Clash {
     let said = |steps: &[Step]| steps.iter().map(Step::words).collect::<Vec<_>>().join(" › ");
-    Clash(match path.iter().position(|s| matches!(s, Step::Item(_))) {
+    let what = match path.iter().position(|s| matches!(s, Step::Item(_))) {
         Some(i) if path.len() > i + 1 => format!("{} (its {})", path[i].words(), said(&path[i + 1..])),
         Some(i) => path[i].words().to_string(),
         None => said(path),
-    })
+    };
+    Clash(what, ours)
 }
 
-fn clash(path: &mut Vec<Step>, last: Step) -> Clash {
+fn clash(path: &mut Vec<Step>, last: Step, ours: Has) -> Clash {
     path.push(last);
-    place(path)
+    place(path, ours)
 }
 
 /// `list`: the key a list sits under, whose items it names.
@@ -245,7 +269,7 @@ fn plan(o: &Yaml, b: &Yaml, t: &Yaml, path: &mut Vec<Step>, list: &str) -> Resul
     let parts = match (o, b, t) {
         (Yaml::Mapping(om), Yaml::Mapping(bm), Yaml::Mapping(tm)) => plan_map(om, bm, tm, path).map(|p| (false, p)),
         (Yaml::Sequence(os), Yaml::Sequence(bs), Yaml::Sequence(ts)) => plan_list(list, os, bs, ts, path).map(|p| (true, p)),
-        _ => Err(place(path)),
+        _ => Err(place(path, Has::of(o))),
     };
     match parts {
         Ok(p) => Ok(Plan { side, parts: Some(p) }),
@@ -271,7 +295,7 @@ fn plan_map(om: &Mapping, bm: &Mapping, tm: &Mapping, path: &mut Vec<Step>) -> R
             }
             // theirs removed it: fine if ours left it alone
             (Some(bv), None) if ov == bv => {}
-            (Some(_), None) => return Err(clash(path, Step::Key(word(k)))),
+            (Some(_), None) => return Err(clash(path, Step::Key(word(k)), Has::of(ov))),
             (None, Some(tv)) if ov == tv => out.push(Part { ours: Some(i), base: None, theirs: ti.get(k).copied(), plan: Plan { side: Some(Side::Ours), parts: None } }),
             // both began the same list (the first two decisions on one entity): each keeps its own
             (None, Some(tv)) => match (ov.as_sequence(), tv.as_sequence()) {
@@ -280,7 +304,7 @@ fn plan_map(om: &Mapping, bm: &Mapping, tm: &Mapping, path: &mut Vec<Step>) -> R
                     let parts = plan_list(&word(k), os, &[], ts, path)?;
                     out.push(Part { ours: Some(i), base: None, theirs: ti.get(k).copied(), plan: Plan { side: None, parts: Some((true, parts)) } });
                 }
-                _ => return Err(clash(path, Step::Key(word(k)))),
+                _ => return Err(clash(path, Step::Key(word(k)), Has::of(ov))),
             },
             (None, None) => out.push(Part::one(Side::Ours, i)),
         }
@@ -291,7 +315,7 @@ fn plan_map(om: &Mapping, bm: &Mapping, tm: &Mapping, path: &mut Vec<Step>) -> R
             None => out.push(Part::one(Side::Theirs, i)),
             // ours removed it and theirs left it alone: stays removed
             Some(bv) if bv == tv => {}
-            Some(_) => return Err(clash(path, Step::Key(word(k)))),
+            Some(_) => return Err(clash(path, Step::Key(word(k)), Has::Nothing)),
         }
     }
     Ok(out)
@@ -320,14 +344,14 @@ fn plan_list(list: &str, os: &[Yaml], bs: &[Yaml], ts: &[Yaml], path: &mut Vec<S
                     out.push(Part { ours: Some(i), base: Some(b), theirs: Some(t), plan });
                 }
                 None if *o == bs[b] => {}
-                None => return Err(clash(path, item(&bs[b]))),
+                None => return Err(clash(path, item(&bs[b]), Has::of(o))),
             },
             None => match new_in_theirs.get(&ok[i]) {
                 Some(&t) if ts[t] == *o => {
                     taken[t] = true;
                     out.push(Part { ours: Some(i), base: None, theirs: Some(t), plan: Plan { side: Some(Side::Ours), parts: None } });
                 }
-                Some(_) => return Err(clash(path, item(o))),
+                Some(_) => return Err(clash(path, item(o), Has::of(o))),
                 None => out.push(Part::one(Side::Ours, i)),
             },
         }
@@ -341,7 +365,7 @@ fn plan_list(list: &str, os: &[Yaml], bs: &[Yaml], ts: &[Yaml], path: &mut Vec<S
             _ if taken[i] => after = Some(i),
             None => added.entry(after).or_default().push(Part::one(Side::Theirs, i)),
             Some(b) if *t == bs[b] => {}
-            Some(b) => return Err(clash(path, item(&bs[b]))),
+            Some(b) => return Err(clash(path, item(&bs[b]), Has::Nothing)),
         }
     }
     // an order one side changed is taken; two new orders are a clash
@@ -350,7 +374,7 @@ fn plan_list(list: &str, os: &[Yaml], bs: &[Yaml], ts: &[Yaml], path: &mut Vec<S
     let as_it_was = |v: &[usize]| v.windows(2).all(|w| w[0] < w[1]);
     if oo != to && !as_it_was(&to) {
         if !as_it_was(&oo) {
-            return Err(clash(path, Step::Key("the order".into())));
+            return Err(clash(path, Step::Key("the order".into()), Has::Much));
         }
         out.sort_by_key(|p| p.theirs.unwrap_or(usize::MAX));
     }
@@ -504,7 +528,80 @@ fn dashed(l: &str) -> bool {
 }
 
 fn comments(ls: &[String]) -> usize {
-    ls.iter().filter(|l| comment(l) || l.contains(" #")).count()
+    notes(ls).len()
+}
+
+/// What each comment in these lines says, in order: a line of its own, or the end of one. A `#` inside a
+/// quoted text, a word or a block of text (`|`, `>`) is none.
+fn notes(ls: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    // the column of the key whose block of text these lines may be, and the quote a text is still in
+    let (mut block, mut quote): (Option<usize>, Option<char>) = (None, None);
+    for l in ls {
+        if block.is_some_and(|col| blank(l) || indent(l) > col) {
+            continue;
+        }
+        block = None;
+        let (mut last, mut before, mut end) = (' ', ' ', l.len());
+        let mut chars = l.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            match (quote, c) {
+                (Some('"'), '\\') => {
+                    chars.next();
+                }
+                (Some('\''), '\'') if chars.peek().map(|x| x.1) == Some('\'') => {
+                    chars.next();
+                }
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                // a text starts where a value does, so "Dana's" opens none
+                (None, '"' | '\'') if before.is_whitespace() && matches!(last, ' ' | ':' | '-' | ',' | '[' | '{' | '?') || matches!(before, '[' | '{') && matches!(c, '"' | '\'') => quote = Some(c),
+                (None, '#') if before.is_whitespace() => {
+                    out.push(l[i + 1..].trim().to_string());
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+            before = c;
+            if !c.is_whitespace() {
+                last = c;
+            }
+        }
+        let body = l[..end].trim_end();
+        let opens = body.rsplit(' ').next().is_some_and(|w| w.starts_with(['|', '>']) && w[1..].chars().all(|c| c.is_ascii_digit() || matches!(c, '+' | '-')));
+        if quote.is_none() && opens {
+            let mut rest = &l[indent(l)..];
+            while let Some(r) = rest.strip_prefix("- ") {
+                rest = r.trim_start_matches(' ');
+            }
+            block = Some(l.len() - rest.len());
+        }
+    }
+    out
+}
+
+/// The comments a merge left out, though nobody took them out: the draft's (`theirs`) that are new since
+/// `base`, then main's (`ours`). Their words are gone, or there was no place for them.
+pub(crate) fn left_out(ours: &str, base: &str, theirs: &str, merged: &str) -> (Vec<String>, Vec<String>) {
+    let count = |t: &str| {
+        let mut n: HashMap<String, usize> = HashMap::new();
+        let all = notes(&t.lines().map(str::to_string).collect::<Vec<_>>());
+        all.iter().for_each(|c| *n.entry(c.clone()).or_default() += 1);
+        (n, all)
+    };
+    let ((_, in_ours), (b, _), (t, in_theirs), (m, _)) = (count(ours), count(base), count(theirs), count(merged));
+    let of = |n: &HashMap<String, usize>, c: &String| n.get(c).copied().unwrap_or(0);
+    let once = |list: Vec<String>, keep: &dyn Fn(&String) -> bool| {
+        let mut out: Vec<String> = Vec::new();
+        for c in list.into_iter().filter(|c| !c.is_empty() && keep(c)) {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out
+    };
+    (once(in_theirs, &|c| of(&t, c) > of(&b, c) && of(&m, c) == 0), once(in_ours, &|c| of(&m, c) == 0 && (of(&b, c) == 0 || of(&t, c) > 0)))
 }
 
 /// Lines moved from column `from` to column `to`.
@@ -575,9 +672,26 @@ fn split(lines: &[String], list: bool, top: bool) -> Option<Block> {
 
 struct Texts {
     style: YamlStyle,
+    /// The comments of the whole file, before and on main: a comment that is in neither is the draft's.
+    old: HashSet<String>,
+    main: HashSet<String>,
 }
 
 impl Texts {
+    /// Comments one side added to these lines that `out` hasn't: each as a line at column `col`.
+    fn missing(&self, out: &[String], ours: &[&[String]], theirs: &[&[String]], col: usize) -> Vec<String> {
+        let there = notes(out);
+        let mut add: Vec<String> = Vec::new();
+        let ours = ours.iter().flat_map(|l| notes(l)).filter(|c| !self.old.contains(c));
+        let theirs = theirs.iter().flat_map(|l| notes(l)).filter(|c| !self.old.contains(c) && !self.main.contains(c));
+        for c in ours.chain(theirs) {
+            if !c.is_empty() && !there.contains(&c) && !add.contains(&c) {
+                add.push(c);
+            }
+        }
+        add.into_iter().map(|c| format!("{}# {}", " ".repeat(col), c)).collect()
+    }
+
     /// The lines of one map or list, from the two sides' own lines. `None`: written from the value.
     fn container(&self, plan: &Plan, (o, vo): (&[String], &Yaml), b: &[String], (t, vt): (&[String], &Yaml), top: bool) -> Option<Vec<String>> {
         let (list, parts) = plan.parts.as_ref()?;
@@ -588,7 +702,11 @@ impl Texts {
         }
         let (os, ts) = (entries(vo), entries(vt));
         let mut out = ob.head.clone();
-        let mut tail = Some(ob.tail.clone());
+        // a comment added to the heading goes above the blank line that ends it
+        let gap = out.iter().rposition(|l| !blank(l)).map(|i| i + 1).unwrap_or(0);
+        let more = self.missing(&out, &[], &[&tb.head], ob.col);
+        out.splice(gap..gap, more);
+        let mut tail = Some(ob.tail.iter().cloned().chain(self.missing(&ob.tail, &[], &[&tb.tail], ob.col)).collect::<Vec<_>>());
         let last = parts.iter().rposition(|p| p.ours.is_some());
         for (n, p) in parts.iter().enumerate() {
             let te = p.theirs.map(|i| &tb.chunks[i]);
@@ -611,26 +729,47 @@ impl Texts {
             };
             let be = p.base.and_then(|i| bb.as_ref().and_then(|b| b.chunks.get(i).map(|c| (c, b.col))));
             // theirs as written, when ours left these lines alone and no comment goes with it
+            let full = |ls: Vec<String>| ls.into_iter().filter(|l| !blank(l)).collect::<Vec<_>>();
             let untouched = |ours: &[String], theirs: &[String], base: &[String], bc: usize| moved(ours, ob.col, bc) == moved(base, bc, bc) && comments(theirs) >= comments(base);
+            let begins = out.len();
             match (te, be) {
-                (Some(te), Some((be, bc))) if untouched(&oe.lead, &te.lead, &be.lead, bc) => out.extend(moved(&te.lead, tb.col, ob.col)),
+                // a blank line that went with the item before it is no change of this one's comment
+                (Some(te), Some((be, bc))) if full(moved(&oe.lead, ob.col, bc)) == full(moved(&be.lead, bc, bc)) && comments(&te.lead) >= comments(&be.lead) => {
+                    let lead = if untouched(&oe.lead, &te.lead, &be.lead, bc) { moved(&te.lead, tb.col, ob.col) } else { full(moved(&te.lead, tb.col, ob.col)) };
+                    out.extend(lead);
+                }
                 _ => out.extend(oe.lead.iter().cloned()),
             }
             let Some(te) = te else {
                 out.extend(oe.body.iter().cloned());
                 continue;
             };
+            let own = out.len();
             let theirs = || moved(&te.body, tb.col, ob.col);
             let ((key, ov), (_, tv)) = (os[p.ours?], ts[p.theirs?]);
+            // put together from inside: each part in there saw to its own comments, and those of a part that
+            // is gone went with it
+            let mut went_in = false;
+            let mut inside = || {
+                let ls = self.inside(p, *list, (oe, ob.col, ov), be, (te, tb.col, tv));
+                went_in = ls.is_some();
+                ls
+            };
             out.extend(match p.plan.side {
                 Some(_) if be.is_some_and(|(be, bc)| untouched(&oe.body, &te.body, &be.body, bc)) => theirs(),
-                Some(Side::Ours) => oe.body.clone(),
-                side => match self.inside(p, *list, (oe, ob.col, ov), be, (te, tb.col, tv)) {
+                // the draft changed no value in it, and may have written a comment
+                Some(Side::Ours) if self.missing(&oe.body, &[], &[&te.body], ob.col).is_empty() => oe.body.clone(),
+                Some(Side::Ours) => inside().unwrap_or_else(|| oe.body.clone()),
+                side => match inside() {
                     Some(ls) => ls,
                     None if side == Some(Side::Theirs) => theirs(),
                     None => self.written(p, *list, ob.col, key, ov, tv)?,
                 },
             });
+            // a comment with no line of its own in what was taken stands above it
+            let own_lines = |c: &'_ Chunk| if !went_in { c.body.len() } else { usize::from(!*list).min(c.body.len()) };
+            let more = self.missing(&out[begins..], &[&oe.lead, &oe.body[..own_lines(oe)]], &[&te.lead, &te.body[..own_lines(te)]], ob.col);
+            out.splice(own..own, more);
         }
         out.extend(tail.unwrap_or_default());
         Some(out)
@@ -782,7 +921,9 @@ mod tests {
         assert_eq!(line_up(&dana, &base, &sam).unwrap(), want);
         // one key written twice by two people, in two places: what clashed is named, and nothing is broken
         let (top, end) = (base.replace("    name: short_enough\n", "    severity: block\n    name: short_enough\n"), format!("{}    severity: warn\n", base));
-        assert_eq!(line_up(&top, &base, &end).unwrap_err().0, "the guardrail HR-002 (its severity)");
+        assert_eq!(line_up(&top, &base, &end).unwrap_err(), Clash("the guardrail HR-002 (its severity)".into(), Has::Value("block".into())));
+        let without = base.replace(hr2, "");
+        assert_eq!(line_up(&without, &base, &end).unwrap_err(), Clash("the guardrail HR-002".into(), Has::Nothing));
     }
 
     /// Undo puts a thing back where it was: in a list whose order counts, the end is another meaning.
@@ -796,6 +937,96 @@ mod tests {
         }
         // both added in the same place: main's first
         assert_eq!(by_value(&list(&["a", "x", "c"]), &list(&["a", "c"]), &list(&["a", "y", "c"])).unwrap(), list(&["a", "x", "y", "c"]));
+    }
+
+    /// The engineer's review's cases: what Sam wrote beside a word stays, whatever Dana did around it.
+    #[test]
+    fn a_comment_the_draft_added_stays_with_its_word() {
+        let base = "terms:\n  - term: client\n    means: Customer\n  - term: user\n    means: Customer\n    description: With a login.\n  - term: guest\n    means: Customer\n";
+        let sam = base.replace("  - term: user\n    means: Customer\n", "  - term: user\n    means: Customer   # ask Sam\n").replace("With a login.\n", "With a login.\n    # paid or not\n").replace("  - term: guest", "  # walk-ins\n  - term: guest");
+        let dana = base.replace("  - term: guest\n    means: Customer\n", "");
+        let got = line_up(&dana, base, &sam).unwrap();
+        assert_eq!(got, sam.replace("  # walk-ins\n  - term: guest\n    means: Customer\n", ""));
+        // the word it stood above is gone: said, not silent
+        assert_eq!(left_out(&dana, base, &sam, &got), (vec!["walk-ins".to_string()], vec![]));
+        // Dana took out the word before it
+        let dana = base.replace("  - term: user\n    means: Customer\n    description: With a login.\n", "");
+        let got = line_up(&dana, base, &base.replace("  - term: guest", "\n  # walk-ins\n  - term: guest")).unwrap();
+        assert!(got.contains("  # walk-ins\n  - term: guest\n"), "{}", got);
+        // both wrote beside one value, and Dana changed it
+        let got = line_up(&base.replace("With a login.", "With a name.   # says Dana"), base, &base.replace("With a login.", "With a login.   # says Sam")).unwrap();
+        assert!(got.contains("    # says Sam\n    description: With a name.   # says Dana\n"), "{}", got);
+    }
+
+    #[test]
+    fn a_comment_is_told_from_a_text_with_a_hash() {
+        let text = "# one\na: b # two\nc: \"x # no\" # three\nd: 'it''s # no'\ne: Dana's # four\nf: a#b\ng: >\n  # no\n\n  # no\nh:\n  - i: |-   # five\n      # no\n    j: [\"k # no\", l] # six\n  - \"two\n    # no\"   # seven\n";
+        assert_eq!(notes(&text.lines().map(str::to_string).collect::<Vec<_>>()), ["one", "two", "three", "four", "five", "six", "seven"]);
+    }
+
+    /// The engineer's random test, smaller: two people change a commented glossary, and write comments of
+    /// their own. Each new comment stays as long as its word does; no older one goes by itself.
+    #[test]
+    fn random_comments_stay_with_their_words() {
+        const G: &str = "# The restaurant's words. Ask Dana before removing one.\n\nterms:\n  # what the rota app says\n  - term: client\n    means: Customer   # since 2019\n\n  - term: user\n    means: Customer\n    description: >\n      Somebody with a login,\n      paid or not.\n  # money\n  - term: wallet\n    means: Account\n    # say \"wallet\", never \"purse\"\n    description: \"Where the money is: one each\"\n  - {term: purse, means: Account}\n  - term: guest\n    means: Customer\n# the end\n";
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut n = |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as usize % m
+        };
+        let starts = |l: &String| l.starts_with("  - ");
+        // one side's text, and each comment it wrote with the word it is about
+        let mut side = |who: &str| {
+            let mut ls: Vec<String> = G.lines().map(str::to_string).collect();
+            let mut wrote: Vec<(String, String)> = Vec::new();
+            for k in 0..1 + n(3) {
+                let at: Vec<usize> = (0..ls.len()).filter(|i| starts(&ls[*i])).collect();
+                let i = at[n(at.len())];
+                let end = (i + 1..ls.len()).find(|e| !ls[*e].starts_with("    ")).unwrap_or(ls.len());
+                let word = ls[i].split("term: ").nth(1).unwrap().split([',', '}']).next().unwrap().trim().to_string();
+                let mark = format!("{} {}", who, k);
+                match n(7) {
+                    0 => ls.insert(i, format!("  # {}", mark)),
+                    1 if i + 1 < ls.len() && ls[i + 1].starts_with("    means") && !ls[i + 1].contains('#') => ls[i + 1].push_str(&format!("   # {}", mark)),
+                    2 if end > i + 1 => ls.insert(end, format!("    # {}", mark)),
+                    3 => {
+                        let w = format!("{}{}", who, n(1_000_000));
+                        ls.splice(end..end, [format!("  - term: {}", w), format!("    means: Account   # {}", mark)]);
+                        wrote.push((mark, w));
+                        continue;
+                    }
+                    4 if at.len() > 2 => {
+                        wrote.retain(|(_, w)| *w != word);
+                        ls.drain(i..end);
+                        continue;
+                    }
+                    5 if end > i + 1 && !ls[i..end].iter().any(|l| l.contains("description")) => {
+                        ls.insert(end, format!("    description: By {}.", who));
+                        continue;
+                    }
+                    _ => continue,
+                }
+                wrote.push((mark, word));
+            }
+            (ls.join("\n") + "\n", wrote)
+        };
+        let (mut merged, mut kept) = (0, 0);
+        for _ in 0..4_000 {
+            let ((dana, by_dana), (sam, by_sam)) = (side("dana"), side("sam"));
+            let Ok(got) = line_up(&dana, G, &sam) else { continue };
+            merged += 1;
+            let (mine, mains) = left_out(&dana, G, &sam, &got);
+            let words: Vec<String> = serde_yaml::from_str::<Yaml>(&got).unwrap()["terms"].as_sequence().unwrap().iter().map(|t| t["term"].as_str().unwrap().to_string()).collect();
+            for ((mark, word), told) in by_dana.iter().map(|w| (w, &mains)).chain(by_sam.iter().map(|w| (w, &mine))) {
+                let there = got.contains(&format!("# {}\n", mark));
+                assert!(there || !words.contains(word), "the comment \"{}\" on {} is gone\nDANA\n{}SAM\n{}GOT\n{}", mark, word, dana, sam, got);
+                assert!(there || told.contains(mark) || ![&dana, &sam].iter().any(|t| t.contains(&format!("# {}\n", mark))), "\"{}\" went without a word", mark);
+                kept += usize::from(there);
+            }
+        }
+        assert!(merged > 2_500 && kept > 3_000, "{} merged, {} comments kept", merged, kept);
     }
 
     /// The security review's random test, smaller: pairs of changes to a list of guardrails, against an
@@ -913,15 +1144,23 @@ mod tests {
         assert!(merged > 1_500 && refused > 100, "{} merged, {} refused", merged, refused);
     }
 
-    /// The time grows with the file, not with its square: 60,000 keys changed on both sides took minutes.
+    /// The time grows with the file, not with its square (60,000 keys took 40 times as long as 10,000):
+    /// compared with a smaller file on the same machine, the best of three each, so a slow one passes too.
     #[test]
     fn a_large_map_merges_in_fair_time() {
-        let base = format!("name: hr\nprefixes:\n{}", (0..60_000).map(|i| format!("  p{}: https://x/\n", i)).collect::<String>());
-        let with = |w: &str| base.replace("  p0: https://x/\n", &format!("  p0: https://x/\n  {}: https://x/\n", w));
-        let began = std::time::Instant::now();
-        let got = by_value(&with("dana"), &base, &with("sam")).unwrap();
-        assert!(got.contains("  dana: ") && got.contains("  sam: "));
-        assert!(began.elapsed().as_secs() < 15, "{:?}", began.elapsed());
+        let took = |n: usize| {
+            let base = format!("name: hr\nprefixes:\n{}", (0..n).map(|i| format!("  p{}: https://x/\n", i)).collect::<String>());
+            let with = |w: &str| base.replace("  p0: https://x/\n", &format!("  p0: https://x/\n  {}: https://x/\n", w));
+            let (dana, sam) = (with("dana"), with("sam"));
+            (0..3).map(|_| {
+                let began = std::time::Instant::now();
+                let got = by_value(&dana, &base, &sam).unwrap();
+                assert!(got.contains("  dana: ") && got.contains("  sam: "));
+                began.elapsed()
+            }).min().unwrap()
+        };
+        let (small, large) = (took(5_000), took(40_000));
+        assert!(large < small * 32, "8 times the keys took {:?} after {:?}", large, small);
     }
 
     /// Values alone decide, whatever the layout: a flow list is written again in the file's style.

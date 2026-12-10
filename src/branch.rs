@@ -424,7 +424,8 @@ pub fn lined_up(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
     if !d.behind() {
         return Ok(LinedUp { files: d.files.clone(), said: vec![] });
     }
-    let LinedUp { files: drafted, said } = renumbered(repo, d)?;
+    let LinedUp { files: drafted, mut said } = renumbered(repo, d)?;
+    let mut left: Vec<String> = Vec::new();
     let rels: Vec<String> = drafted.iter().map(|(f, _)| f.clone()).collect();
     let base = repo.read(&d.base, &rels)?;
     let now = repo.read(&d.head, &rels)?;
@@ -440,15 +441,34 @@ pub fn lined_up(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
                 // a file both made since (each the first guardrail on one entity) began empty
                 (Some(n), b, Some(m)) => match b.as_ref().map(|b| crate::lineup::line_up(n, b, m)).unwrap_or_else(|| crate::lineup::by_value(n, "{}\n", m)) {
                     // the merge read as YAML is written with LF: it keeps main's line ends
-                    Ok(t) => Some(edit::keep_line_ends(Some(n), &t)),
-                    Err(c) if c.0.is_empty() => return Err(format!("{} was changed on {} in the same lines as your draft, so the two can't be lined up by themselves. Discard your draft, or open {} and make your change again.", f, repo.main, f)),
-                    Err(c) => return Err(format!("In {}, {} was changed on {} and in your draft, each in its own way, so the two can't be lined up by themselves. Discard your draft, or open {} and make your change again.", f, c.0, repo.main, f)),
+                    Ok(t) => {
+                        let (mine, mains) = crate::lineup::left_out(n, b.as_deref().unwrap_or(""), m, &t);
+                        for (whose, list) in [("of yours".to_string(), mine), (format!("on {}", repo.main), mains)] {
+                            if !list.is_empty() {
+                                left.push(format!("{} {} left out of {}: {}", if list.len() == 1 { format!("A comment {}", whose) } else { format!("{} comments {}", list.len(), whose) }, if list.len() == 1 { "was" } else { "were" }, f, list.iter().map(|c| format!("\u{201c}{}\u{201d}", c)).collect::<Vec<_>>().join(", ")));
+                            }
+                        }
+                        Some(edit::keep_line_ends(Some(n), &t))
+                    }
+                    Err(c) if c.0.is_empty() => return Err(format!("{} was changed on {} in the same lines as your draft, so the two can't be lined up by themselves. Put back what {} has there, press Update my draft, then make your change again; or discard your draft.", f, repo.main, repo.main)),
+                    Err(c) => {
+                        use crate::lineup::Has;
+                        // both sides alike there is no clash: what works, with the value to type
+                        let how = match &c.1 {
+                            Has::Value(v) => format!("Set it to what {} has ({}), press Update my draft, then change it.", repo.main, v),
+                            Has::Nothing => format!("{} took it out: take it out of your draft too, press Update my draft, then add it again if it should stay.", repo.main),
+                            Has::Much => format!("Make it what {} has, press Update my draft, then change it.", repo.main),
+                        };
+                        return Err(format!("In {}, {} was changed on {} and in your draft, each in its own way. {} Or discard your draft.", f, c.0, repo.main, how));
+                    }
                 },
-                _ => return Err(format!("{} was removed on one side and changed on the other since your draft began. Discard your draft, or make your change again.", f)),
+                (None, _, _) => return Err(format!("{} took {} out since your draft began, and your draft changes it. Delete it on your draft too and press Update my draft, then make it again if it should stay; or discard your draft.", repo.main, f)),
+                _ => return Err(format!("{} changed {} since your draft began, and your draft takes it out. Discard your draft, then take it out again.", repo.main, f)),
             }
         };
         files.push((f.clone(), merged));
     }
+    said.extend(left);
     Ok(LinedUp { files, said })
 }
 

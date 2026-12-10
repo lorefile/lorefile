@@ -536,7 +536,7 @@ pub fn ghost(ont: &Ontology, report: &Report, p: &Proposal) -> Json {
     }
     let mut g = review::graph(ont, p);
     if g.get("error").is_none() {
-        let changes: Vec<Json> = review::own_changes(ont, p).iter().map(|c| json!({ "kind": c["kind"], "name": c["name"], "op": c["op"] })).collect();
+        let changes: Vec<Json> = review::own_changes(ont, p).iter().filter(|c| !matches!(c["kind"].as_str(), Some("space" | "private" | "policy" | "people" | "field_set"))).map(|c| json!({ "kind": c["kind"], "name": c["name"], "op": c["op"] })).collect();
         if changes.len() >= review::big::LARGE_CHANGES {
             return cant(format!("it is too large to draw here ({} changes): open its review", changes.len()));
         }

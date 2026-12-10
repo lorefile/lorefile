@@ -111,15 +111,14 @@ pub(crate) fn brought(h: &dyn History, repo: &Path, from: &str, to: &str) -> Res
 /// (`types/Shift.yaml` and `types/shift.yaml`): there, the one written last would be in both places.
 #[cfg_attr(not(feature = "bucket"), allow(dead_code))]
 pub(crate) fn taken_for_one<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<(String, String)> {
-    // each folder's names, by how they read without capitals; a name with other letters than a-z is
-    // compared with all the others there, as an accent can be written two ways
+    // each folder's names, by how those computers compare them
     let mut seen: HashMap<&str, HashMap<String, &str>> = HashMap::new();
     for p in paths {
         for at in p.match_indices('/').map(|(i, _)| &p[..i]).chain([p]) {
             let (folder, name) = at.rsplit_once('/').unwrap_or(("", at));
             let names = seen.entry(folder).or_default();
-            let small = name.to_lowercase();
-            let other = names.get(&small).filter(|n| **n != name).copied().or_else(|| names.values().find(|n| !(name.is_ascii() && n.is_ascii()) && **n != name && crate::onename::alike(n, name)).copied());
+            let small = crate::onename::fold(name);
+            let other = names.get(&small).filter(|n| **n != name).copied();
             if let Some(other) = other {
                 let whole = if folder.is_empty() { other.to_string() } else { format!("{}/{}", folder, other) };
                 return Some((whole, at.to_string()));

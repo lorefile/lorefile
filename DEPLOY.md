@@ -92,7 +92,7 @@ For a real cloud deployment:
   One instance at a time is plenty for a team, and an AI app's session lives in one server's memory. While a new version takes over from the old one, both use the bucket, and nothing is lost.
 
   The bucket is empty the first time, so fill it once from the computer where the space is: `lorefile serve --dir ./hr --bucket gs://restaurant/hr`, after `gcloud auth application-default login` and with `GOOGLE_APPLICATION_CREDENTIALS` set to the file it names. Anywhere else (Fly.io, a VM, Kubernetes outside Google), mount a service account's key as a secret file and set `GOOGLE_APPLICATION_CREDENTIALS` to its path. What is kept in the bucket and what isn't is in [PRODUCTION.md](PRODUCTION.md), part 2.
-- **One login for everyone.** The login token is shared (and the agent token beside it). For a login per person, put an SSO proxy in front (Cloudflare Access, IAP, Tailscale); accounts and SSO in Lorefile itself are backlog.
+- **A sign-in link for each person, and no passwords.** The owner adds people in Settings › Team (experimental), and each gets a link of their own. The login token is the owner's, and the agent token is for the owner's AI apps. For single sign-on, put an SSO proxy in front (Cloudflare Access, IAP, Tailscale); Lorefile has none of its own yet.
 
 ### C. Hosted, later
 

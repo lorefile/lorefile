@@ -58,6 +58,8 @@ pub struct EditConfig {
     /// The space's history is its own repository (its top is the space folder or the folder of
     /// spaces), so drafts and proposals can be branches there (`crate::branch`). Set by `for_space`.
     pub own: bool,
+    /// The server requires a review (#108): what somebody's AI app sends, another person accepts.
+    pub reviewed: bool,
 }
 
 impl EditConfig {

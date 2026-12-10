@@ -111,16 +111,19 @@ pub struct Shown {
     pub seen: String,
     /// Why it can't be accepted as it is: main changed the same thing.
     pub clash: Option<String>,
+    /// What lining it up with main did besides: a guardrail's new number, a comment left out.
+    pub said: Vec<String>,
 }
 
 /// The draft `ask` is about, as it is now; `Ok(None)` when it is gone.
 pub fn shown(root: &Path, repo: &Repo, ask: &Ask) -> Result<Option<Shown>, String> {
     let Some(draft) = branch::draft(repo, &ask.draft)?.filter(|d| about(repo, ask, &d.tip)) else { return Ok(None) };
     let who = crate::trust::who_said(&ask.by);
-    let (lined, clash) = match branch::lined_up(repo, &draft) {
-        Ok(l) => (l.files, None),
+    let (lined, said, clash) = match branch::lined_up(repo, &draft) {
+        // told to its author by Update, and here to whoever reads it
+        Ok(l) => (l.files, l.said.iter().map(|s| s.replacen("Your ", &format!("{}'s ", who), 1).replacen(" of yours ", &format!(" of {}'s ", who), 1)).collect(), None),
         Err(e) if crate::edit::is_silent(&e) => return Err(e),
-        Err(e) => (draft.files.clone(), Some(format!("{} (This is {}'s draft: they line it up, then you can accept it.)", e, who))),
+        Err(e) => (draft.files.clone(), vec![], Some(format!("{} (This is {}'s draft: they line it up, then you can accept it.)", e, who))),
     };
     let files: Vec<(String, Option<String>)> = lined.into_iter().filter(|(f, _)| !crate::edit::is_trust_file(f)).collect();
     let parts: Vec<ProposedFile> = files.iter().map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone().unwrap_or_default(), before: std::fs::read_to_string(root.join(f)).unwrap_or_default(), summary: String::new() }).collect();
@@ -148,7 +151,7 @@ pub fn shown(root: &Path, repo: &Repo, ask: &Ask) -> Result<Option<Shown>, Strin
         why: Some(no.why).filter(|w| !w.is_empty()),
         ..Default::default()
     };
-    Ok(Some(Shown { ask: ask.clone(), draft, proposal, files, seen, clash }))
+    Ok(Some(Shown { ask: ask.clone(), draft, proposal, files, seen, clash, said }))
 }
 
 /// Every draft somebody asked a review of and that is still there, newest first.
