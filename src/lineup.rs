@@ -38,20 +38,32 @@ const NAMED: [(&str, &[&str], &str); 18] = [
     ("copies", &["connection", "table", "tool"], "copy"),
 ];
 
-/// `ours` with the change from `base` to `theirs` laid on top: line by line (git's merge), and where
-/// the lines clash, by value. A line merge that wrote one named thing twice (both sides added the
-/// word "rota", in two places) is not taken.
+/// `ours` with the change from `base` to `theirs` laid on top. The values decide, the clash included:
+/// lines know nothing of guardrails, and a merge by line can put one person's `severity: block` on
+/// another guardrail and call it done. Git's merge of the lines is taken only as the way to write it,
+/// when it reads back as exactly those values: it touches the fewest lines.
 pub(crate) fn line_up(ours: &str, base: &str, theirs: &str) -> Result<String, Clash> {
-    if let Some(t) = crate::edit::merge3(ours, base, theirs) {
-        if doubled(&t, ours, theirs).is_none() {
-            return Ok(t);
-        }
+    let whole = merge(ours, base, theirs)?;
+    match crate::edit::merge3(ours, base, theirs) {
+        Some(t) if whole.is(&t) => Ok(t),
+        _ => whole.text(ours, base, theirs),
     }
-    by_value(ours, base, theirs)
 }
 
-/// `line_up` by value alone.
+/// `line_up` written from the two files' own parts alone.
 pub(crate) fn by_value(ours: &str, base: &str, theirs: &str) -> Result<String, Clash> {
+    merge(ours, base, theirs)?.text(ours, base, theirs)
+}
+
+/// The merged value, and how it was put together.
+struct Merged {
+    plan: Plan,
+    o: Yaml,
+    t: Yaml,
+    value: Yaml,
+}
+
+fn merge(ours: &str, base: &str, theirs: &str) -> Result<Merged, Clash> {
     let unread = || Clash(String::new());
     // a text nested past what the parser reads in fair time is never parsed (0.4.0 review, S7)
     if [ours, base, theirs].iter().any(|t| crate::plainyaml::too_deep("", t).is_some()) {
@@ -60,25 +72,31 @@ pub(crate) fn by_value(ours: &str, base: &str, theirs: &str) -> Result<String, C
     let read = |t: &str| serde_yaml::from_str::<Yaml>(t).map_err(|_| unread());
     let (o, b, t) = (read(ours)?, read(base)?, read(theirs)?);
     let plan = plan(&o, &b, &t, &mut Vec::new(), "")?;
-    let merged = plan.value(&o, &t);
-    if let Some(what) = twice(&merged, &o, &t) {
+    let value = plan.value(&o, &t);
+    if let Some(what) = twice(&value, &o, &t) {
         return Err(Clash(what));
     }
-    let lines = |t: &str| t.lines().map(str::to_string).collect::<Vec<_>>();
-    let style = YamlStyle::of(ours);
-    let text = Texts { style }.container(&plan, (&lines(ours), &o), &lines(base), (&lines(theirs), &t), true).map(|ls| style.join(&ls));
-    match text {
-        Some(s) if serde_yaml::from_str::<Yaml>(&s).is_ok_and(|v| v == merged) => Ok(s),
-        _ => crate::patch::write_yaml(ours, &merged).map_err(|_| unread()),
+    Ok(Merged { plan, o, t, value })
+}
+
+impl Merged {
+    /// Whether a text says exactly this. One that can't be read (a key twice) doesn't.
+    fn is(&self, text: &str) -> bool {
+        serde_yaml::from_str::<Yaml>(text).is_ok_and(|v| v == self.value)
+    }
+
+    fn text(&self, ours: &str, base: &str, theirs: &str) -> Result<String, Clash> {
+        let lines = |t: &str| t.lines().map(str::to_string).collect::<Vec<_>>();
+        let style = YamlStyle::of(ours);
+        let text = Texts { style }.container(&self.plan, (&lines(ours), &self.o), &lines(base), (&lines(theirs), &self.t), true).map(|ls| style.join(&ls));
+        match text {
+            Some(s) if self.is(&s) => Ok(s),
+            _ => crate::patch::write_yaml(ours, &self.value).map_err(|_| Clash(String::new())),
+        }
     }
 }
 
-/// A named thing the merged text holds twice and neither side does, in words.
-fn doubled(merged: &str, ours: &str, theirs: &str) -> Option<String> {
-    let read = |t: &str| if crate::plainyaml::too_deep("", t).is_some() { None } else { serde_yaml::from_str::<Yaml>(t).ok() };
-    twice(&read(merged)?, &read(ours)?, &read(theirs)?)
-}
-
+/// A named thing the merged value holds twice and neither side does, in words.
 fn twice(merged: &Yaml, o: &Yaml, t: &Yaml) -> Option<String> {
     let count = |v: &Yaml| {
         let mut n: HashMap<String, (usize, String)> = HashMap::new();
@@ -159,12 +177,13 @@ impl Plan {
                 Yaml::Sequence(parts.iter().map(|p| p.plan.value(&at(o, p.ours), &at(t, p.theirs))).collect())
             }
             (None, Some((false, parts))) => {
+                let (os, ts) = (entries(o), entries(t));
                 let mut out = Mapping::new();
                 for p in parts {
-                    let (oe, te) = (entry(o, p.ours), entry(t, p.theirs));
-                    if let Some(k) = oe.as_ref().or(te.as_ref()).map(|(k, _)| k.clone()) {
-                        let v = |e: Option<(Yaml, Yaml)>| e.map(|(_, v)| v).unwrap_or(Yaml::Null);
-                        out.insert(k, p.plan.value(&v(oe), &v(te)));
+                    let (oe, te) = (p.ours.and_then(|i| os.get(i)), p.theirs.and_then(|i| ts.get(i)));
+                    if let Some((k, _)) = oe.or(te) {
+                        let v = |e: Option<&(&Yaml, &Yaml)>| e.map(|(_, v)| (*v).clone()).unwrap_or(Yaml::Null);
+                        out.insert((*k).clone(), p.plan.value(&v(oe), &v(te)));
                     }
                 }
                 Yaml::Mapping(out)
@@ -173,8 +192,15 @@ impl Plan {
     }
 }
 
-fn entry(v: &Yaml, i: Option<usize>) -> Option<(Yaml, Yaml)> {
-    v.as_mapping()?.iter().nth(i?).map(|(k, v)| (k.clone(), v.clone()))
+/// A map's keys and values, or a list's items (with no key), by where they are: taken once, as a map
+/// walks from its start to find its n-th.
+fn entries(v: &Yaml) -> Vec<(&Yaml, &Yaml)> {
+    const NONE: &Yaml = &Yaml::Null;
+    match v {
+        Yaml::Mapping(m) => m.iter().collect(),
+        Yaml::Sequence(s) => s.iter().map(|v| (NONE, v)).collect(),
+        _ => vec![],
+    }
 }
 
 /// Where in the file a clash is: a key, or an item in a person's words.
@@ -271,7 +297,8 @@ fn plan_map(om: &Mapping, bm: &Mapping, tm: &Mapping, path: &mut Vec<Step>) -> R
     Ok(out)
 }
 
-/// A list: `ours`'s order first, what the other side added after it.
+/// A list: `ours`'s order, with what the other side added after the item it follows there, and after
+/// what `ours` added in the same place. An order can mean something (the first approval that fits).
 fn plan_list(list: &str, os: &[Yaml], bs: &[Yaml], ts: &[Yaml], path: &mut Vec<Step>) -> Result<Vec<Part>, Clash> {
     let (ok, bk, tk) = (keys(list, os), keys(list, bs), keys(list, ts));
     let (oi, ti) = (in_base(list, bs, &bk, os, &ok), in_base(list, bs, &bk, ts, &tk));
@@ -306,9 +333,13 @@ fn plan_list(list: &str, os: &[Yaml], bs: &[Yaml], ts: &[Yaml], path: &mut Vec<S
         }
     }
     path.truncate(depth);
-    for (i, t) in ts.iter().enumerate().filter(|(i, _)| !taken[*i]) {
+    // what theirs added, by the item of theirs it comes after that is in the list already
+    let mut added: HashMap<Option<usize>, Vec<Part>> = HashMap::new();
+    let mut after = None;
+    for (i, t) in ts.iter().enumerate() {
         match ti[i] {
-            None => out.push(Part::one(Side::Theirs, i)),
+            _ if taken[i] => after = Some(i),
+            None => added.entry(after).or_default().push(Part::one(Side::Theirs, i)),
             Some(b) if *t == bs[b] => {}
             Some(b) => return Err(clash(path, item(&bs[b]))),
         }
@@ -323,7 +354,18 @@ fn plan_list(list: &str, os: &[Yaml], bs: &[Yaml], ts: &[Yaml], path: &mut Vec<S
         }
         out.sort_by_key(|p| p.theirs.unwrap_or(usize::MAX));
     }
-    Ok(out)
+    let mut placed = Vec::with_capacity(ts.len() + out.len());
+    let mut next = added.remove(&None).unwrap_or_default();
+    for p in out {
+        // an item both have ends the place `ours` may have added to
+        if p.theirs.is_some() {
+            placed.append(&mut next);
+            next = added.remove(&p.theirs).unwrap_or_default();
+        }
+        placed.push(p);
+    }
+    placed.append(&mut next);
+    Ok(placed)
 }
 
 /// A plain value as text; `None` for a map or a list.
@@ -544,13 +586,20 @@ impl Texts {
         if Some(ob.chunks.len()) != len(vo) || Some(tb.chunks.len()) != len(vt) {
             return None;
         }
+        let (os, ts) = (entries(vo), entries(vt));
         let mut out = ob.head.clone();
         let mut tail = Some(ob.tail.clone());
-        for p in parts {
+        let last = parts.iter().rposition(|p| p.ours.is_some());
+        for (n, p) in parts.iter().enumerate() {
             let te = p.theirs.map(|i| &tb.chunks[i]);
             let Some(oe) = p.ours.map(|i| &ob.chunks[i]) else {
-                // theirs alone: after what ours ends with, and without the comments that are there already
+                // theirs alone: at the end, after what ours ends with and without the comments that are there already
                 let te = te?;
+                if last.is_some_and(|l| n < l) {
+                    out.extend(moved(&te.lead, tb.col, ob.col));
+                    out.extend(moved(&te.body, tb.col, ob.col));
+                    continue;
+                }
                 if tail.as_ref().is_some_and(|t| t.iter().any(|l| comment(l))) {
                     out.append(&mut tail.take()?);
                 }
@@ -572,13 +621,14 @@ impl Texts {
                 continue;
             };
             let theirs = || moved(&te.body, tb.col, ob.col);
+            let ((key, ov), (_, tv)) = (os[p.ours?], ts[p.theirs?]);
             out.extend(match p.plan.side {
                 Some(_) if be.is_some_and(|(be, bc)| untouched(&oe.body, &te.body, &be.body, bc)) => theirs(),
                 Some(Side::Ours) => oe.body.clone(),
-                side => match self.inside(p, *list, (oe, ob.col, vo), be, (te, tb.col, vt)) {
+                side => match self.inside(p, *list, (oe, ob.col, ov), be, (te, tb.col, tv)) {
                     Some(ls) => ls,
                     None if side == Some(Side::Theirs) => theirs(),
-                    None => self.written(p, *list, ob.col, vo, vt)?,
+                    None => self.written(p, *list, ob.col, key, ov, tv)?,
                 },
             });
         }
@@ -587,10 +637,8 @@ impl Texts {
     }
 
     /// One key's or item's lines, put together from inside it.
-    fn inside(&self, p: &Part, list: bool, (oe, oc, vo): (&Chunk, usize, &Yaml), be: Option<(&Chunk, usize)>, (te, tc, vt): (&Chunk, usize, &Yaml)) -> Option<Vec<String>> {
+    fn inside(&self, p: &Part, list: bool, (oe, oc, ov): (&Chunk, usize, &Yaml), be: Option<(&Chunk, usize)>, (te, tc, tv): (&Chunk, usize, &Yaml)) -> Option<Vec<String>> {
         p.plan.parts.as_ref()?;
-        let value = |v: &Yaml, i: Option<usize>| if list { v.as_sequence()?.get(i?).cloned() } else { entry(v, i).map(|(_, v)| v) };
-        let (ov, tv) = (value(vo, p.ours)?, value(vt, p.theirs)?);
         // an item's own lines start beside its dash, a key's below it
         let inner = |c: &Chunk, col: usize| -> Option<Vec<String>> {
             let first = c.body.first()?;
@@ -603,7 +651,7 @@ impl Texts {
             (v.is_empty() || v.starts_with('#')).then(|| c.body[1..].to_vec())
         };
         let base = be.and_then(|(c, col)| inner(c, col)).unwrap_or_default();
-        let mut ls = self.container(&p.plan, (&inner(oe, oc)?, &ov), &base, (&inner(te, tc)?, &tv), false)?;
+        let mut ls = self.container(&p.plan, (&inner(oe, oc)?, ov), &base, (&inner(te, tc)?, tv), false)?;
         if !list {
             ls.insert(0, oe.body.first()?.clone());
             return Some(ls);
@@ -617,14 +665,13 @@ impl Texts {
     }
 
     /// One key or item written from its value, in the file's own style.
-    fn written(&self, p: &Part, list: bool, col: usize, vo: &Yaml, vt: &Yaml) -> Option<Vec<String>> {
+    fn written(&self, p: &Part, list: bool, col: usize, key: &Yaml, ov: &Yaml, tv: &Yaml) -> Option<Vec<String>> {
+        let value = p.plan.value(ov, tv);
         if list {
-            let at = |v: &Yaml, i: Option<usize>| i.and_then(|i| v.as_sequence()?.get(i)).cloned().unwrap_or(Yaml::Null);
-            return self.style.lines(&Yaml::Sequence(vec![p.plan.value(&at(vo, p.ours), &at(vt, p.theirs))]), col);
+            return self.style.lines(&Yaml::Sequence(vec![value]), col);
         }
-        let ((k, ov), (_, tv)) = (entry(vo, p.ours)?, entry(vt, p.theirs)?);
         let mut one = Mapping::new();
-        one.insert(k, p.plan.value(&ov, &tv));
+        one.insert(key.clone(), value);
         self.style.lines(&Yaml::Mapping(one), col)
     }
 }
@@ -721,6 +768,159 @@ mod tests {
         let noted = words.replace("    means: Guest\n", "    means: Guest\n    # say \"cover\", not \"pax\"\n    description: One seat.\n");
         let got = line_up(&(noted.clone() + "  - term: tip\n    means: Tip\n"), words, &(words.to_string() + "  # from payroll\n  - term: tronc\n    means: Tip\n")).unwrap();
         assert_eq!(got, noted + "  - term: tip\n    means: Tip\n  # from payroll\n  - term: tronc\n    means: Tip\n");
+    }
+
+    /// The security review's cases: lines that fit together and mean something else.
+    #[test]
+    fn a_change_stays_on_the_guardrail_it_was_made_to() {
+        let hr2 = "  - id: HR-002\n    name: short_enough\n    applies_to: Shift\n    rule: hours <= 12\n";
+        let base = format!("constraints:\n  - id: HR-001\n    name: rested\n    applies_to: Shift\n    rule: hours <= 14\n    severity: warn\n{}", hr2);
+        // Dana blocks HR-002; Sam renames it, and adds HR-003 with the lines HR-002 had
+        let dana = format!("{}    severity: block\n", base);
+        let sam = base.replace("name: short_enough", "name: not_too_long") + &hr2.replace("HR-002", "HR-003");
+        let want = dana.replace("name: short_enough", "name: not_too_long") + &hr2.replace("HR-002", "HR-003");
+        assert_eq!(line_up(&dana, &base, &sam).unwrap(), want);
+        // one key written twice by two people, in two places: what clashed is named, and nothing is broken
+        let (top, end) = (base.replace("    name: short_enough\n", "    severity: block\n    name: short_enough\n"), format!("{}    severity: warn\n", base));
+        assert_eq!(line_up(&top, &base, &end).unwrap_err().0, "the guardrail HR-002 (its severity)");
+    }
+
+    /// Undo puts a thing back where it was: in a list whose order counts, the end is another meaning.
+    #[test]
+    fn what_comes_back_comes_back_to_its_place() {
+        let list = |whens: &[&str]| format!("action: pay\napprovals:\n{}", whens.iter().map(|w| format!("  - when: {}\n    by: {}\n", w, w)).collect::<String>());
+        // "b" was taken out, then "d" added; the first is undone
+        for how in [line_up, by_value] {
+            assert_eq!(how(&list(&["a", "c", "d"]), &list(&["a", "c"]), &list(&["a", "b", "c"])).unwrap(), list(&["a", "b", "c", "d"]));
+            assert_eq!(how(&list(&["b", "c", "d"]), &list(&["b", "c"]), &list(&["a", "b", "c"])).unwrap(), list(&["a", "b", "c", "d"]));
+        }
+        // both added in the same place: main's first
+        assert_eq!(by_value(&list(&["a", "x", "c"]), &list(&["a", "c"]), &list(&["a", "y", "c"])).unwrap(), list(&["a", "x", "y", "c"]));
+    }
+
+    /// The security review's random test, smaller: pairs of changes to a list of guardrails, against an
+    /// answer worked out another way. Nothing is lost, moved to another guardrail, or written twice.
+    #[test]
+    fn random_changes_to_a_list_merge_as_worked_out_another_way() {
+        use std::collections::{BTreeMap, BTreeSet};
+        type Item = Vec<(String, String)>;
+        type Map = BTreeMap<String, BTreeMap<String, String>>;
+        const FIELDS: [(&str, &[&str]); 5] = [("name", &["a", "b", "c"]), ("applies_to", &["plan_shift", "pay"]), ("rule", &["x > 1", "x > 2", "y > 1"]), ("severity", &["block", "warn"]), ("rationale", &["no", "stop"])];
+        struct Dice(u64);
+        impl Dice {
+            fn n(&mut self, m: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 >> 11) as usize % m
+            }
+        }
+        fn fresh(r: &mut Dice, id: &str) -> Item {
+            let mut it = vec![("id".to_string(), id.to_string())];
+            for (f, vs) in FIELDS {
+                if f == "name" || f == "rule" || r.n(3) > 0 {
+                    it.push((f.into(), vs[r.n(vs.len())].into()));
+                }
+            }
+            it
+        }
+        fn change(r: &mut Dice, base: &[Item], new: &[&str]) -> Vec<Item> {
+            let mut v = base.to_vec();
+            for _ in 0..1 + r.n(3) {
+                match r.n(5) {
+                    0 if !v.is_empty() => {
+                        let i = r.n(v.len());
+                        v.remove(i);
+                    }
+                    1 => {
+                        let id = new[r.n(new.len())];
+                        if !v.iter().any(|i| i[0].1 == id) {
+                            let (it, at) = (fresh(r, id), r.n(v.len() + 1));
+                            v.insert(at, it);
+                        }
+                    }
+                    2 | 3 if !v.is_empty() => {
+                        let i = r.n(v.len());
+                        let (f, vs) = FIELDS[r.n(5)];
+                        let val = vs[r.n(vs.len())].to_string();
+                        match v[i].iter().position(|(k, _)| k == f) {
+                            Some(p) if r.n(4) == 0 && f != "name" && f != "rule" => {
+                                v[i].remove(p);
+                            }
+                            Some(p) => v[i][p].1 = val,
+                            None => v[i].push((f.into(), val)),
+                        }
+                    }
+                    4 if v.len() > 1 => {
+                        let i = r.n(v.len());
+                        let (x, at) = (v.remove(i), r.n(v.len() + 1));
+                        v.insert(at, x);
+                    }
+                    _ => {}
+                }
+            }
+            v
+        }
+        let text = |items: &[Item]| match items {
+            [] => "constraints: []\n".to_string(),
+            items => format!("constraints:\n{}", items.iter().flat_map(|it| it.iter().enumerate().map(|(i, (k, v))| format!("{}{}: {}\n", if i == 0 { "  - " } else { "    " }, k, v))).collect::<String>()),
+        };
+        let map = |items: &[Item]| -> Map { items.iter().map(|i| (i[0].1.clone(), i.iter().cloned().collect())).collect() };
+        // `None` where both changed one thing in two ways
+        fn want(o: &Map, b: &Map, t: &Map) -> Option<Map> {
+            let pick = |x: Option<&String>, y: Option<&String>, z: Option<&String>| if x == z || z == y { Some(x.cloned()) } else if x == y { Some(z.cloned()) } else { None };
+            let mut out = Map::new();
+            for id in o.keys().chain(b.keys()).chain(t.keys()).collect::<BTreeSet<_>>() {
+                let (x, y, z) = (o.get(id), b.get(id), t.get(id));
+                let whole = if x == z || z == y { Some(x) } else if x == y { Some(z) } else { None };
+                if let Some(v) = whole {
+                    out.extend(v.map(|v| (id.clone(), v.clone())));
+                    continue;
+                }
+                let (x, y, z) = (x?, y?, z?);
+                let mut m = BTreeMap::new();
+                for f in x.keys().chain(y.keys()).chain(z.keys()).collect::<BTreeSet<_>>() {
+                    m.extend(pick(x.get(f), y.get(f), z.get(f))?.map(|v| (f.clone(), v)));
+                }
+                out.insert(id.clone(), m);
+            }
+            Some(out)
+        }
+        let mut r = Dice(0x9E37_79B9_7F4A_7C15);
+        let (mut merged, mut refused) = (0, 0);
+        for _ in 0..3_000 {
+            let base: Vec<Item> = (0..r.n(5)).map(|i| format!("HR-00{}", i + 1)).collect::<Vec<_>>().iter().map(|id| fresh(&mut r, id)).collect();
+            let (o, t) = (change(&mut r, &base, &["HR-006", "HR-007"]), change(&mut r, &base, &["HR-006", "HR-008"]));
+            let (ot, bt, tt) = (text(&o), text(&base), text(&t));
+            let Ok(got) = line_up(&ot, &bt, &tt) else {
+                refused += 1;
+                continue;
+            };
+            let read: Yaml = serde_yaml::from_str(&got).unwrap_or_else(|e| panic!("{}\n{}", e, got));
+            let items: Vec<BTreeMap<String, String>> = read["constraints"].as_sequence().into_iter().flatten().map(|m| m.as_mapping().unwrap().iter().map(|(k, v)| (scalar(k).unwrap(), scalar(v).unwrap())).collect()).collect();
+            let gm: Map = items.iter().map(|m| (m["id"].clone(), m.clone())).collect();
+            assert_eq!(gm.len(), items.len(), "one thing twice:\n{}", got);
+            match want(&map(&o), &map(&base), &map(&t)) {
+                Some(w) => {
+                    assert_eq!(gm, w, "BASE\n{}OURS\n{}THEIRS\n{}GOT\n{}", bt, ot, tt, got);
+                    merged += 1;
+                }
+                // a guardrail one side only renamed and the other changed: one thing, both changes kept
+                None => assert!(items.iter().all(|m| [&o, &t].iter().any(|s| map(s).contains_key(&m["id"]))), "{}", got),
+            }
+        }
+        assert!(merged > 1_500 && refused > 100, "{} merged, {} refused", merged, refused);
+    }
+
+    /// The time grows with the file, not with its square: 60,000 keys changed on both sides took minutes.
+    #[test]
+    fn a_large_map_merges_in_fair_time() {
+        let base = format!("name: hr\nprefixes:\n{}", (0..20_000).map(|i| format!("  p{}: https://x/\n", i)).collect::<String>());
+        let with = |w: &str| base.replace("  p0: https://x/\n", &format!("  p0: https://x/\n  {}: https://x/\n", w));
+        let began = std::time::Instant::now();
+        let got = by_value(&with("dana"), &base, &with("sam")).unwrap();
+        assert!(got.contains("  dana: ") && got.contains("  sam: "));
+        assert!(began.elapsed().as_secs() < 15, "{:?}", began.elapsed());
     }
 
     /// Values alone decide, whatever the layout: a flow list is written again in the file's style.
