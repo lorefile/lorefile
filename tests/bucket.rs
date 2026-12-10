@@ -679,7 +679,7 @@ fn reading_waits_a_few_seconds_at_most_for_a_save_that_gets_no_answer() {
     for lock in ["trust.lock", "decide.lock", "commit.lock", "team.lock", "tokens.lock"] {
         // a process that is gone by now
         let gone = std::process::Command::new("true").spawn().map(|mut c| (c.id(), c.wait())).unwrap().0;
-        fs::write(a.dir.join(".lorefile").join(lock), gone.to_string()).unwrap();
+        fs::write(a.dir.join(".lorefile").join(lock), if lock == "team.lock" { String::new() } else { gone.to_string() }).unwrap();
     }
     let a = Server::start(&a.dir.clone(), &place);
     let since = Instant::now();

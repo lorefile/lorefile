@@ -179,6 +179,11 @@ fn a_change_from_outside_is_not_put_back_with_a_save() {
     assert!(!here.contains("Sam") && here.contains("Priya"), "{}", here);
     t.bucket.well();
     assert!(t.lists("team.json").iter().all(|l| !l.contains("Sam") && l.contains("Priya")));
+    // a server killed right when its save began, while the terminal was at the list: it stays
+    gone(&t.dir("b"), "Priya");
+    std::fs::write(t.dir("b").join(".lorefile/bucket/trying.json"), "").unwrap();
+    assert!(t.lists("team.json").iter().all(|l| !l.contains("Priya")));
+    t.b.write(&nothing, |_| drop(team::add(&t.dir("b"), "Priya").map_err(|e| e.to_string()).unwrap())).unwrap();
     // a save that was cut off, and its server is gone: said, with nothing changed
     std::fs::write(t.dir("b").join(".lorefile/bucket/trying.json"), "{}").unwrap();
     let said = team::remove(&t.dir("b"), "Priya").map_err(|e| e.to_string()).unwrap_err();

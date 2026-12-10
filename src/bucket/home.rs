@@ -73,6 +73,9 @@ struct Trying {
     /// doesn't have the change yet: what it has, and the list to put back in its place.
     #[serde(default)]
     left: BTreeMap<String, (Option<String>, String)>,
+    /// Only those lists, and what is known of them, are being changed: the rest stays as it is.
+    #[serde(default)]
+    lists: bool,
 }
 
 /// Why a save did not go in. The folder still has it.
@@ -164,7 +167,13 @@ fn stands_alone(dir: &Path, shown: &str) -> Result<(), String> {
 fn old_locks(dir: &Path) {
     for e in std::fs::read_dir(dir.join(".lorefile")).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let theirs = LISTS.iter().any(|(_, lock)| *lock == name) && std::fs::read_to_string(e.path()).ok().and_then(|t| t.trim().parse().ok()).is_none_or(runs);
+        let by = || std::fs::read_to_string(e.path()).ok().and_then(|t| t.trim().parse().ok());
+        // whoever makes one writes their number into it at once, unless they were killed right there
+        let soon = || {
+            std::thread::sleep(Duration::from_millis(100));
+            by()
+        };
+        let theirs = LISTS.iter().any(|(_, lock)| *lock == name) && by().or_else(soon).is_some_and(runs);
         if name.ends_with(".lock") && !theirs {
             let _ = std::fs::remove_file(e.path());
         }
@@ -249,7 +258,8 @@ impl Home {
             packs::old_locks(&home.dir);
             match &was {
                 Some(k) => home.go_back(k, true)?,
-                None => home.set_aside()?,
+                None if home.trying().is_some_and(|t| !t.lists) => home.set_aside()?,
+                None => home.try_ends(),
             }
         }
         let was = was.filter(|k| k.bucket == home.shown);
@@ -320,7 +330,7 @@ impl Home {
                 return Err(format!("{} has a history but no space: give --dir an empty folder, and {} is brought into it", self.dir.display(), self.shown));
             }
             self.take_access(k, &theirs)?;
-            self.try_begins(&k.current)?;
+            self.try_begins(&k.current, false)?;
             return packs::start(&self.dir, &theirs.main);
         }
         // both hold a space: the same one, or one of them is further on
@@ -431,7 +441,7 @@ impl Home {
         let mut seen = Moved::default();
         for again in 0..TRIES {
             seen |= self.settle_and_tell(&mut k, moved)?;
-            self.try_begins(&k.current)?;
+            self.try_begins(&k.current, false)?;
             let told = crate::events::mark();
             let out = super::inside(|| run(seen));
             let stop = match self.save(&mut k, How::Request { pack: again == 0 }) {
@@ -647,13 +657,22 @@ impl Home {
         std::fs::symlink_metadata(self.dir.join(".lorefile").join(LOG)).ok().filter(|m| m.is_file()).map(|m| m.len()).unwrap_or(0)
     }
 
-    /// The folder is as `c`, and is about to change.
-    fn try_begins(&self, c: &Current) -> Result<(), String> {
-        let mut t = Trying { had: if self.dir.join(".git").exists() { packs::uncommitted(&self.dir)?.1 } else { BTreeSet::new() }, ..Default::default() };
-        let note = |t: &Trying| keep(&self.own(TRYING)?, &serde_json::to_vec(t).unwrap_or_default());
-        let done = note(&t).and_then(|_| {
-            // from here on nobody outside changes a list of who may come in (`list_lock`); whoever was at it
-            // is done once its lock is free, and what they changed must not go back with this try
+    /// What the step that was going on here does; `None` when it had changed nothing yet.
+    fn trying(&self) -> Option<Trying> {
+        self.own(TRYING).ok().and_then(|p| std::fs::read(p).ok()).and_then(|t| serde_json::from_slice(&t).ok())
+    }
+
+    /// The folder is as `c`, and is about to change: all of it, or only the `lists` of who may come in and
+    /// what is known of them. (Were those two ever apart with this server gone, and somebody taken off a
+    /// list in a terminal then, the next server could take the bucket's entry for a new one.)
+    fn try_begins(&self, c: &Current, lists: bool) -> Result<(), String> {
+        let mut t = Trying { had: if !lists && self.dir.join(".git").exists() { packs::uncommitted(&self.dir)?.1 } else { BTreeSet::new() }, lists, ..Default::default() };
+        let path = self.own(TRYING)?;
+        let begins = path.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&path, ""));
+        let done = begins.map_err(|e| format!("writing {}: {}", path.display(), e)).and_then(|_| {
+            // the file is there, and empty: nothing is changed yet. From here on nobody outside changes a list
+            // of who may come in (`list_lock`); whoever was at it is done once its lock is free, and what they
+            // changed must not go back with this try
             for at in LISTS.map(|(at, _)| at) {
                 self.access_file(at, |here| {
                     let file = here.map(|h| file_for(at, &print(h)));
@@ -664,7 +683,7 @@ impl Home {
                     Ok(here.map(<[u8]>::to_vec))
                 })?;
             }
-            if t.left.is_empty() { Ok(()) } else { note(&t) }
+            keep(&path, &serde_json::to_vec(&t).unwrap_or_default())
         });
         // nothing was changed yet
         done.inspect_err(|_| self.try_ends())
@@ -804,7 +823,7 @@ impl Home {
                         return Ok(());
                     }
                 }
-                news => match self.only_forward(&k.current, &left).map_err(Stop::Said).and_then(|_| self.save(k, How::Left { alone: again > 0 })) {
+                news => match self.only_forward(&k.current, &left).map_err(Stop::Said).and_then(|_| self.save_left(k, again > 0)) {
                     Ok(swept) => seen.access |= swept,
                     Err(Stop::Said(why)) => return Err(why),
                     Err(Stop::Moved) => {
@@ -817,6 +836,13 @@ impl Home {
             }
         }
         Err(OTHERS.into())
+    }
+
+    fn save_left(&self, k: &mut Known, alone: bool) -> Result<bool, Stop> {
+        self.try_begins(&k.current, true).map_err(Stop::Said)?;
+        let done = self.save(k, How::Left { alone });
+        self.try_ends();
+        done
     }
 
     /// Of what only this folder seemed to have, what the bucket has just the same: a save whose answer was
@@ -883,40 +909,46 @@ impl Home {
     /// The lists of who may come in, as the bucket has them, with what changed here on top: a person one side
     /// took off is off. Nobody the bucket says is gone stays on one.
     fn bring_access(&self, k: &mut Known, who: &Who, seen: &mut Moved) -> Result<(), String> {
-        let mut any = false;
-        for (at, file) in &who.files {
-            if k.current.files.get(*at) == Some(file) {
-                continue;
-            }
-            self.fetch_copies(&[file])?;
-            let base = k.current.files.get(*at).and_then(|f| self.read_copy(f).ok());
-            let theirs = self.read_copy(file)?;
-            let mut new = Vec::new();
-            let changed = self.access_file(at, |ours| {
-                let all = match ours {
-                    Some(o) if base.as_deref() != Some(o) => line_up(base.as_deref().unwrap_or_default(), o, &theirs),
-                    _ => theirs.clone(),
-                };
-                let all = without(all, &who.gone);
-                new = new_people(ours.unwrap_or_default(), &all);
-                Ok(Some(all))
-            })?;
-            if !new.is_empty() && self.started.load(Relaxed) {
-                crate::notice(&format!("Team    {} can sign in to the page now, and accept changes: {} brought {}. Somebody you don't know? Remove them in Settings › Team, and look at who can write to the bucket", new.join(", "), self.shown, if new.len() == 1 { "this person" } else { "these people" }));
-            }
-            k.current.files.insert(at.to_string(), file.clone());
-            seen.access |= changed && ACCESS.contains(at);
-            any = true;
+        let new: Vec<(&str, &String)> = who.files.iter().filter(|(at, file)| k.current.files.get(**at) != Some(*file)).map(|(at, file)| (*at, file)).collect();
+        if new.is_empty() && k.current.gone == who.gone {
+            return Ok(());
         }
-        if any || k.current.gone != who.gone {
+        self.fetch_copies(&new.iter().map(|(_, file)| *file).collect::<Vec<_>>())?;
+        // (a folder that is being filled is known once it is whole)
+        let filling = k.current.main_tip().is_none();
+        if !filling {
+            self.try_begins(&k.current, true)?;
+        }
+        let done = new.into_iter().try_for_each(|(at, file)| self.bring_list(k, at, file, &who.gone, seen)).and_then(|_| {
             k.current.gone = who.gone.clone();
             // what else is new is still to come
             k.generation = None;
-            // (a folder that is being filled is known once it is whole)
-            if k.current.main_tip().is_some() {
-                self.remember(k)?;
-            }
+            if filling { Ok(()) } else { self.remember(k) }
+        });
+        if !filling {
+            self.try_ends();
         }
+        done
+    }
+
+    fn bring_list(&self, k: &mut Known, at: &str, file: &str, gone: &[String], seen: &mut Moved) -> Result<(), String> {
+        let base = k.current.files.get(at).and_then(|f| self.read_copy(f).ok());
+        let theirs = self.read_copy(file)?;
+        let mut new = Vec::new();
+        let changed = self.access_file(at, |ours| {
+            let all = match ours {
+                Some(o) if base.as_deref() != Some(o) => line_up(base.as_deref().unwrap_or_default(), o, &theirs),
+                _ => theirs.clone(),
+            };
+            let all = without(all, gone);
+            new = new_people(ours.unwrap_or_default(), &all);
+            Ok(Some(all))
+        })?;
+        if !new.is_empty() && self.started.load(Relaxed) {
+            crate::notice(&format!("Team    {} can sign in to the page now, and accept changes: {} brought {}. Somebody you don't know? Remove them in Settings › Team, and look at who can write to the bucket", new.join(", "), self.shown, if new.len() == 1 { "this person" } else { "these people" }));
+        }
+        k.current.files.insert(at.to_string(), file.to_string());
+        seen.access |= changed && ACCESS.contains(&at);
         Ok(())
     }
 
@@ -997,7 +1029,7 @@ impl Home {
         }
         self.fetch_copies(&files.iter().filter_map(|(_, _, f)| *f).collect::<Vec<_>>())?;
         let log = self.log_as(was, &theirs)?;
-        self.try_begins(was)?;
+        self.try_begins(was, false)?;
         let done = (|| {
             let _writing = edit::Writing::start(&self.dir);
             for name in std::iter::once(&was.main).chain(was.branches.keys()).chain(theirs.branches.keys()).filter(|n| was.tip(n) != theirs.tip(n)) {
@@ -1279,24 +1311,33 @@ impl Home {
     }
 
     fn put_back(&self, k: &Known, found: bool) -> Result<(), String> {
-        let trying: Trying = std::fs::read(self.own(TRYING)?).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let Some(trying) = self.trying() else {
+            self.try_ends();
+            return Ok(());
+        };
         let aside = self.aside()?;
         let _writing = edit::Writing::start(&self.dir);
         let c = &k.current;
         // who may come in, first and whatever becomes of the rest
-        self.fetch_copies(&ACCESS.iter().filter_map(|at| c.files.get(*at)).collect::<Vec<_>>())?;
-        for at in ACCESS {
+        let lists = ACCESS.into_iter().filter(|at| !trying.lists || LISTS.iter().any(|(list, _)| list == at));
+        self.fetch_copies(&lists.clone().filter_map(|at| c.files.get(at)).collect::<Vec<_>>())?;
+        for at in lists {
             let Some(path) = place(&self.dir, at)? else { continue };
             let saved = c.files.get(at);
-            let to = match trying.left.get(at).filter(|(on, _)| on.as_ref() == saved) {
-                // (without its copy the try had gone in, and the list here stayed as it was)
-                Some((_, left)) => match self.read_copy(left) {
-                    Ok(l) => Some(l),
-                    Err(_) => continue,
+            let to = match trying.left.get(at) {
+                // what is known moved on, or the copy is gone with it: the step was over, and the list here is
+                // what it left
+                Some((on, left)) => match self.read_copy(left).ok().filter(|_| on.as_ref() == saved) {
+                    Some(l) => Some(l),
+                    None => continue,
                 },
                 None => saved.map(|f| self.read_copy(f)).transpose()?,
             };
             self.put_file(at, &path, to)?;
+        }
+        if trying.lists {
+            self.try_ends();
+            return Ok(());
         }
         let kept = match c.main_tip() {
             Some(tip) => packs::go_back(&self.dir, tip, &trying.had, found.then_some(aside.as_path()))?,

@@ -311,6 +311,46 @@ fn removed_in_a_terminal_during_a_save_stays_removed() {
     let _ = fs::remove_dir_all(&s);
 }
 
+/// Zoe is added in a terminal; the server brings that to the bucket and is killed before it hears that it went
+/// in. Removed in the terminal before the next start, she stays removed, or the terminal says she isn't.
+#[test]
+fn removed_in_a_terminal_while_the_server_is_dead_stays_removed() {
+    let (b, s) = (StandIn::start(), scratch("team-dead"));
+    let place = Place::of(&b);
+    restaurant(&s.join("a/hr"));
+    let mut a = Server::start(&s.join("a/hr"), &place);
+    a.entities();
+    let run = |op: &str| {
+        let o = command(&["team", op, "Zoe", "--dir", s.join("a/hr").to_str().unwrap()], &place).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    b.rule(|c| if c.write && c.file.ends_with("current.json") { Act::DoAndHang } else { Act::Do });
+    assert!(run("add").0);
+    std::thread::scope(|x| {
+        x.spawn(|| {
+            wait_for("the swap", || {
+                let _ = TcpStream::connect(("127.0.0.1", a.port)).and_then(|mut c| write!(c, "GET /api/summary HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n", TOKEN));
+                std::thread::sleep(Duration::from_millis(100));
+                b.reached(Act::DoAndHang)
+            });
+        });
+    });
+    a.kill();
+    b.well();
+    assert!(kept(&b, "team.json").to_string().contains("Zoe"));
+    let (removed, said) = run("remove");
+    let a = Server::start(&s.join("a/hr"), &place);
+    a.entities();
+    if !removed {
+        assert!(said.contains("nothing was changed") && kept(&b, "team.json").to_string().contains("Zoe"), "{}", said);
+        assert!(run("remove").0);
+        a.entities();
+    }
+    assert!(!kept(&b, "team.json").to_string().contains("Zoe"), "she is back");
+    assert!(!fs::read_to_string(a.dir.join(".lorefile/team.json")).unwrap().contains("Zoe"), "she is back");
+    let _ = fs::remove_dir_all(&s);
+}
+
 /// A server that can't take what is new (somebody edited a file there by hand) still lets nobody in who was
 /// removed. One that can't ask the bucket lets those read who are in, and signs in nobody but the owner.
 #[test]
