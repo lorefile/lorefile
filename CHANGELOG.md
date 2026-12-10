@@ -10,6 +10,15 @@ Lorefile writes its examples and packs into `.lorefile/examples/` and lists them
 - What is found there besides is moved to `.lorefile/not-shipped/1/` (then `2/`, and so on), never deleted, and one line says so. If you keep a file of your own in a built-in example's folder, you find it there: copy the example into a space of yours and add it to that.
 - It holds while a server runs, and when you make a space from an example. A link in an example's folder is not followed.
 
+### Changed: an agent can't weaken a blocking guardrail by itself
+
+On a server with `--allow-edit`, an agent's change is written straight away unless it touches something only a person may change. What a blocking guardrail stops is now one of those things.
+
+- **Before:** an agent turned "Accounts must be empty before closing" from `block` to `warn`, and it was saved at once (unless a person had accepted that guardrail). **After:** the change waits in the page, and the agent is told why: "it turns the guardrail ACC-001 from block to warn (only a person makes a blocking guardrail softer)".
+- These wait, for a guardrail with `severity: block`: removing or renaming it, making it softer, and changing its `rule`, its `sql` or what it applies to. A stricter rule waits too, as Lorefile can't tell stricter from weaker.
+- So do the ways around it: an action whose inputs or `checks` no longer run it as before, removing an action it can block, a waiver that lets a row past it, and a `params:` value or a `uses:` line that changes it.
+- An agent may still add a guardrail, turn one from `warn` to `block`, and change a name, a reason or an owner. A person's edits in the page, and servers without `--allow-edit`, work as before.
+
 ## 0.4.8 (2026-12-10)
 
 This release has five new things, and they go out together: 0.4.6 and 0.4.7 were never released, so everything since 0.4.5 is here.
