@@ -316,6 +316,9 @@ fn compared(before: &Ontology, after: &Ontology) -> BTreeMap<String, String> {
                 }
             }
             "rename" => {
+                for f in c["fields"].as_array().into_iter().flatten() {
+                    add(format!("field {}.{}", name, s(&f["name"])), if s(&f["op"]) == "remove" { "removed".into() } else { diffs_words(f) });
+                }
                 add(format!("{} {}", kind, s(&c["from"])), format!("renamed to {}", name));
                 add(format!("{} {}", kind, name), format!("renamed from {}", s(&c["from"])));
             }

@@ -1708,7 +1708,7 @@ pub fn held_for_a_person(root: &Path, before: &Ontology, files: &[(String, Strin
     }
     let weaker_there = |dir: PathBuf| -> bool {
         let Ok(was) = compile_many(&dir, &Overrides::new()) else { return false };
-        was.constraints.values().any(blocks) && crate::compose::as_if(root, &ov, || compile_many(&dir, &Overrides::new())).map_or(true, |now| !let_through(&was, &now).is_empty())
+        was.constraints.values().any(blocks) && crate::compose::as_if(root, &ov, || compile_many(&dir, &Overrides::new())).map_or(true, |now| !let_through(&was, &now, &str::to_string).is_empty())
     };
     if crate::compose::built_on(&before.named).into_iter().any(weaker_there) {
         out.push("it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that)".into());
@@ -1800,8 +1800,26 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     for i in crate::private::removed_private(before, after) {
         out.push(format!("it removes the private {} (only a person removes or renames a private definition)", i.words()));
     }
-    out.extend(let_through(before, after));
+    out.extend(let_through(before, after, &str::to_string).into_iter().map(|l| l.words));
     out
+}
+
+/// One thing a blocking guardrail may stop no longer: the sentence for whoever sent the change, and what
+/// the review's box makes of it.
+pub(crate) struct Loosened {
+    pub words: String,
+    pub what: Loose,
+}
+
+pub(crate) enum Loose {
+    /// Which rows are of a kind changes, and this guardrail is on them.
+    Rows(String, String),
+    /// What this guardrail is on is another entity now.
+    On(String),
+    /// The day `today()` gives.
+    Day,
+    /// Removed, softer, another condition, run on less, waived: the review has words of its own.
+    Said,
 }
 
 fn blocks(c: &crate::schema::Constraint) -> bool {
@@ -1813,9 +1831,11 @@ fn blocks(c: &crate::schema::Constraint) -> bool {
 /// or by which day; an action that runs one on less than before, or is gone; a row let past one
 /// (`waivers:`). Whether another condition is weaker can't be told from its text, so any other condition
 /// counts. A new guardrail, one made `block`, a name, a reason or an owner are not held. What is private
-/// is not named: the caller may not be shown it.
-fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
+/// is not named: the caller may not be shown it. `now_called`: an entity's new name, where a rename is
+/// known (the review); the gate knows none, and holds every one.
+pub(crate) fn let_through(before: &Ontology, after: &Ontology, now_called: &dyn Fn(&str) -> String) -> Vec<Loosened> {
     use crate::private::Kind as P;
+    let held = |words: String| Loosened { words, what: Loose::Said };
     use crate::schema::{Constraint, Waiver};
     if !before.constraints.values().any(blocks) {
         return vec![];
@@ -1830,39 +1850,42 @@ fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
     for was in before.constraints.values().filter(|c| blocks(c)) {
         let same = |a: &str, b: &str| a.trim() == b.trim();
         // which rows are of the kind it is on
-        let rows = |o: &Ontology| o.type_(&was.applies_to).map(|t| (t.where_all.clone(), t.rows_of.clone()));
+        let kind = |o: &Ontology, on: &str| o.type_(on).map(|t| t.name.clone());
+        let rows = |o: &Ontology, on: &str| o.type_(on).map(|t| (t.where_all.clone(), t.rows_of.clone()));
         out.push(match after.constraint(&was.id) {
             Some(now) if now.id == was.id => {
+                let on = now_called(&was.applies_to);
+                let was_kind = kind(before, &was.applies_to);
                 if !blocks(now) {
-                    format!("it turns {} to {} (only a person makes one softer)", one(was), now.severity)
-                } else if !same(&now.rule, &was.rule) || !same(&now.applies_to, &was.applies_to) || !same(now.sql.as_deref().unwrap_or(""), was.sql.as_deref().unwrap_or("")) {
-                    format!("it changes what {} checks (only a person does)", one(was))
-                } else if before.type_(&was.applies_to).map(|t| &t.name) != after.type_(&was.applies_to).map(|t| &t.name) {
-                    format!("it changes what {} is on (only a person does)", one(was))
-                } else if rows(before) != rows(after) {
-                    let kind = before.type_(&was.applies_to).map(|t| t.name.clone()).unwrap_or_default();
-                    format!("it changes which rows are {}, which {} is on (only a person does)", named(P::Entity, &kind, format!("of the kind {}", kind), "of a private kind"), one(was))
+                    held(format!("it turns {} to {} (only a person makes one softer)", one(was), now.severity))
+                } else if !same(&now.rule, &was.rule) || !same(&now.applies_to, &on) || !same(now.sql.as_deref().unwrap_or(""), was.sql.as_deref().unwrap_or("")) {
+                    held(format!("it changes what {} checks (only a person does)", one(was)))
+                } else if was_kind.as_deref().map(now_called) != kind(after, &on) {
+                    Loosened { words: format!("it changes what {} is on (only a person does)", one(was)), what: Loose::On(was.id.clone()) }
+                } else if rows(before, &was.applies_to).map(|(w, of)| (w, of.as_deref().map(now_called))) != rows(after, &on) {
+                    let kind = was_kind.unwrap_or_default();
+                    Loosened { words: format!("it changes which rows are {}, which {} is on (only a person does)", named(P::Entity, &kind, format!("of the kind {}", kind), "of a private kind"), one(was)), what: Loose::Rows(now_called(&kind), was.id.clone()) }
                 } else {
                     continue;
                 }
             }
-            _ => format!("it removes {} (only a person removes or renames one)", one(was)),
+            _ => held(format!("it removes {} (only a person removes or renames one)", one(was))),
         });
         said.insert(&was.id);
     }
     // the day `today()` gives
     if before.manifest.time_zone != after.manifest.time_zone {
-        out.push("it changes the space's time zone, which decides what day a blocking guardrail reads (only a person does)".into());
+        out.push(Loosened { words: "it changes the space's time zone, which decides what day a blocking guardrail reads (only a person does)".into(), what: Loose::Day });
     }
-    let waived = |list: &[Waiver], old: &[Waiver], on: &str| -> Vec<String> {
-        list.iter().filter(|w| !old.contains(w)).filter_map(|w| before.constraint(w.rule.trim()).filter(|c| blocks(c)).map(|c| format!("it lets {} `{}` past {} (only a person waives one)", on, w.row.trim(), one(c)))).collect()
+    let waived = |list: &[Waiver], old: &[Waiver], on: &str| -> Vec<Loosened> {
+        list.iter().filter(|w| !old.contains(w)).filter_map(|w| before.constraint(w.rule.trim()).filter(|c| blocks(c)).map(|c| held(format!("it lets {} `{}` past {} (only a person waives one)", on, w.row.trim(), one(c))))).collect()
     };
     for (name, a) in &before.actions {
         let runs: Vec<_> = before.check_plan(a).runs.into_iter().filter(|p| blocks(p.rule) && !said.contains(p.rule.id.as_str())).collect();
         let Some(now) = after.actions.get(name) else {
             // else the next save could add it back without what guarded it. One that needs approval is said above
             if !runs.is_empty() && a.approvals.iter().all(|e| e.names().is_empty()) && a.may_be_called_by.is_empty() {
-                out.push(format!("it removes the action {}, which {} can block (only a person removes or renames it)", action(name), ids(&runs.iter().map(|p| p.rule).collect::<Vec<_>>())));
+                out.push(held(format!("it removes the action {}, which {} can block (only a person removes or renames it)", action(name), ids(&runs.iter().map(|p| p.rule).collect::<Vec<_>>()))));
             }
             continue;
         };
@@ -1876,7 +1899,7 @@ fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
             .filter(|c| skips(a, &c.id) || !skips(now, &c.id))
             .collect();
         if !less.is_empty() {
-            out.push(format!("it checks {} against {} less than before (only a person changes what a blocking guardrail stops)", action(name), ids(&less)));
+            out.push(held(format!("it checks {} against {} less than before (only a person changes what a blocking guardrail stops)", action(name), ids(&less))));
         }
     }
     for (name, a) in &after.actions {
@@ -2422,6 +2445,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
         return Err(format!("`{}` has no characters usable in a file name", name));
     }
     let file = file.map(str::trim).filter(|f| !f.is_empty());
+    let made = |folder: &str| crate::onename::there(root, pending.keys(), &format!("{}/{}.yaml", folder, slug));
     let (folder, keys): (&str, &[&str]) = match kind {
         "type" => ("types", &["entity", "entities"]),
         "action" => ("actions", &["action", "actions"]),
@@ -2445,7 +2469,6 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
             return Ok((rel, text));
         }
         other => return Err(format!("unknown kind `{}`; use type, constraint, action, relationship, source, metric or function", other)),
-    let made = |folder: &str| crate::onename::there(root, pending.keys(), &format!("{}/{}.yaml", folder, slug));
     };
     let v = top_level(content)?;
     expect_key(&v, keys, kind)?;

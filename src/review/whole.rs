@@ -10,9 +10,6 @@ use std::collections::{BTreeSet, HashSet};
 
 type Map = serde_json::Map<String, Json>;
 
-/// Lines one key may take; what is over them is counted, and the files have it.
-const LINES: usize = 20;
-
 /// Keys that decide what is allowed, who may read, or what a number is: listed before the words.
 const WEIGHTY: [&str; 20] = [
     "rule", "sql", "severity", "applies_to", "checks", "skips", "waivers", "approvals", "may_be_called_by", "private", "sensitivity", "unit", "basis", "source", "variants", "derived", "means", "type", "extends", "where",
@@ -137,7 +134,7 @@ fn lines(kind: &str, key: &str, name: &str, b: &Json, a: &Json) -> Vec<Json> {
     }
     let top = key.split('.').next().unwrap_or(key);
     let list = |v: &Json| v.as_array().cloned().unwrap_or_default();
-    let mut out = match (top, b, a) {
+    match (top, b, a) {
         ("private", ..) if top == key => {
             let w = |v: &Json| if v == &Json::Bool(true) { "only those who ask for what is private" } else { "AI apps and exports" };
             vec![line(key, name, w(b).into(), w(a).into())]
@@ -182,13 +179,7 @@ fn lines(kind: &str, key: &str, name: &str, b: &Json, a: &Json) -> Vec<Json> {
             }
         }
         _ => vec![told(key, name, b, a, plain)],
-    };
-    if out.len() > LINES {
-        let more = out.len() - LINES;
-        out.truncate(LINES);
-        out.push(line(key, name, String::new(), format!("and {} more (see the files)", more)));
     }
-    out
 }
 
 /// Every key two definitions differ in, the weighty ones first. `skip`: keys with a place of their own.
@@ -204,6 +195,22 @@ fn all_lines(kind: &str, b: &Json, a: &Json, skip: &[&str]) -> Vec<Json> {
     }
     weighty_first(&mut out);
     out
+}
+
+/// Every key of a definition that is new (`gone`: that goes), one value each.
+fn one_side(kind: &str, j: &Json, skip: &[&str], gone: bool) -> Vec<Json> {
+    let mut out = all_lines(kind, &Json::Null, j, skip);
+    // a field that is no key and may be empty, as any is
+    out.retain(|d| !(d["after"] == "false" && [".key", ".required"].iter().any(|k| text(d, "at").ends_with(k))));
+    out.iter_mut().for_each(|d| only(d, gone));
+    out
+}
+
+/// A line with the value of the side that is there; the other side has no such thing at all.
+fn only(d: &mut Json, gone: bool) {
+    let v = d["after"].take();
+    d["before"] = if gone { v.clone() } else { json!("") };
+    d["after"] = if gone { json!("") } else { v };
 }
 
 fn top_key(d: &Json) -> &str {
@@ -334,7 +341,7 @@ fn new_field_lines(p: &Property) -> Vec<Json> {
     if p.kind == "enum" {
         skip.push("values");
     }
-    all_lines("field", &Json::Null, &json_of(p), &skip)
+    one_side("field", &json_of(p), &skip, false)
 }
 
 type Fields = Vec<(String, Property)>;
@@ -352,6 +359,11 @@ fn fields(had: &Json, b: &Fields, a: &Fields) -> Vec<Json> {
         let diffs = match (f["op"].as_str().unwrap_or(""), get(b, &was), get(a, &name)) {
             ("add", _, Some(p)) => new_field_lines(&p),
             ("change" | "rename", Some(x), Some(y)) => field_lines(&x, &y),
+            ("remove", Some(p), _) => {
+                let mut l = new_field_lines(&p);
+                l.iter_mut().for_each(|d| only(d, true));
+                l
+            }
             _ => vec![],
         };
         if !diffs.is_empty() {
@@ -413,12 +425,13 @@ fn source_json(s: &crate::schema::SourceDef) -> Json {
 }
 
 /// A source's settings, one line each. A value that could be a secret is never shown, not even here.
-fn setting_lines(b: Option<&crate::schema::SourceDef>, a: &crate::schema::SourceDef) -> Vec<Json> {
+fn setting_lines(b: Option<&crate::schema::SourceDef>, a: Option<&crate::schema::SourceDef>) -> Vec<Json> {
     let shown = |s: &crate::schema::SourceDef, k: &str| crate::sources::safe_config(s).get(k).cloned().unwrap_or(Json::Null);
-    let keys: BTreeSet<&String> = b.iter().flat_map(|s| s.config.keys()).chain(a.config.keys()).collect();
+    let keys: BTreeSet<&String> = b.iter().chain(a.iter()).flat_map(|s| s.config.keys()).collect();
     let mut out = Vec::new();
-    for k in keys.into_iter().filter(|k| b.and_then(|s| s.config.get(*k)) != a.config.get(*k)) {
-        let (x, y) = (b.map(|s| shown(s, k)).unwrap_or(Json::Null), shown(a, k));
+    for k in keys.into_iter().filter(|k| b.and_then(|s| s.config.get(*k)) != a.and_then(|s| s.config.get(*k))) {
+        let of = |s: Option<&crate::schema::SourceDef>| s.map(|s| shown(s, k)).unwrap_or(Json::Null);
+        let (x, y) = (of(b), of(a));
         let (key, name) = (format!("config.{}", k), k.replace('_', " "));
         let said = lines("source", &key, &name, &x, &y);
         if said.is_empty() {
@@ -481,12 +494,24 @@ pub fn compare_whole(before: &Ontology, after: &Ontology) -> Vec<Json> {
     let mut had = compare(before, after);
     renumbered(before, after, &mut had);
     words_by_scope(before, after, &mut had);
-    let shown_now: Vec<crate::private::Item> = crate::private::made_public(before, after);
     let ren: HashMap<String, String> = had.iter().filter(|c| c["kind"] == "entity" && c["op"] == "rename").map(|c| (text(c, "from").to_string(), text(c, "name").to_string())).collect();
 
+    let shown_now = made_public(before, after, &had, &ren);
     let mut listed: Vec<Json> = Vec::new();
     for kind in KINDS {
-        let (b, a) = (definitions(before, kind), definitions(after, kind));
+        // one that goes is looked up as it was; a link of a renamed entity is compared under the new name
+        let (as_was, a) = (definitions(before, kind), definitions(after, kind));
+        let mut b = as_was.clone();
+        if kind == "link" {
+            for (old, new) in &ren {
+                let own: Vec<String> = b.keys().filter(|n| n.strip_prefix(old.as_str()).is_some_and(|l| l.starts_with('.'))).cloned().collect();
+                for n in own {
+                    if let Some(j) = b.remove(&n) {
+                        b.insert(format!("{}{}", new, &n[old.len()..]), j);
+                    }
+                }
+            }
+        }
         let mut done: HashSet<String> = HashSet::new();
         for c in had.iter().filter(|c| c["kind"] == kind) {
             let mut c = c.clone();
@@ -494,21 +519,23 @@ pub fn compare_whole(before: &Ontology, after: &Ontology) -> Vec<Json> {
             let op = text(&c, "op").to_string();
             let was = match op.as_str() {
                 "rename" => text(&c, "from").to_string(),
-                // a link of a renamed entity went by the old name
-                "change" if kind == "link" => ren.iter().find_map(|(old, new)| name.strip_prefix(&format!("{}.", new)).map(|l| format!("{}.{}", old, l))).filter(|n| !b.contains_key(&name) && b.contains_key(n)).unwrap_or_else(|| name.clone()),
                 _ => name.clone(),
             };
             if !name.is_empty() {
                 done.insert(name.clone());
             }
-            match (op.as_str(), b.get(&was), a.get(&name)) {
-                ("add", _, Some(j)) => new_one(kind, &name, j, after, &mut c),
-                ("change" | "rename", Some(x), Some(y)) if !name.is_empty() => {
-                    if !changed(kind, (&was, x), (&name, y), (before, after), &shown_now, &mut c) {
+            const NOT_THERE: &Json = &Json::Null;
+            match op.as_str() {
+                "add" => new_one(kind, &name, a.get(&name).unwrap_or(NOT_THERE), after, &mut c),
+                "remove" => gone_one(kind, &name, as_was.get(&name).unwrap_or(NOT_THERE), before, &mut c),
+                // the order of the areas, which is no definition's
+                _ if name.is_empty() => {}
+                // one side not found by its name is listed whole: a row never goes out with nothing under it
+                _ => {
+                    if !changed(kind, (&was, b.get(&was).unwrap_or(NOT_THERE)), (&name, a.get(&name).unwrap_or(NOT_THERE)), (before, after), &shown_now, &mut c) {
                         continue;
                     }
                 }
-                _ => {}
             }
             listed.push(c);
         }
@@ -535,21 +562,42 @@ pub fn compare_whole(before: &Ontology, after: &Ontology) -> Vec<Json> {
             }
         }
         if kind == "field_set" {
-            for name in b.keys().filter(|n| !a.contains_key(*n)) {
-                listed.push(json!({ "kind": kind, "op": "remove", "name": name, "label": label(name), "uses": after.types.values().filter(|t| json_of(&t.includes).to_string().contains(&format!("\"{}\"", name))).map(|t| format!("the entity {}", t.name)).collect::<Vec<_>>() }));
+            for (name, x) in b.iter().filter(|(n, _)| !a.contains_key(*n)) {
+                let mut c = json!({ "kind": kind, "op": "remove", "name": name, "label": label(name), "uses": after.types.values().filter(|t| json_of(&t.includes).to_string().contains(&format!("\"{}\"", name))).map(|t| format!("the entity {}", t.name)).collect::<Vec<_>>() });
+                gone_one(kind, name, x, before, &mut c);
+                listed.push(c);
             }
         }
     }
     listed.extend(had.into_iter().filter(|c| c["kind"] == "word"));
 
     let mut out: Vec<Json> = Vec::new();
-    for i in shown_now {
-        out.push(json!({ "kind": "private", "op": "change", "name": i.name, "label": i.name, "diffs": [{ "at": "private", "what": "private", "before": "private", "after": "no longer private" }], "sentence": format!("{} is no longer private: AI apps and exports read it.", i.words()), "summary": "no longer private" }));
+    for (i, was) in shown_now {
+        // "The link Crew.first_shift"; an entity goes by its name alone
+        let said = if i.words() == i.name { i.words() } else { format!("The {}", i.words()) };
+        let words = if was == i.name { said } else { format!("{} ({} before)", said, was) };
+        out.push(json!({ "kind": "private", "op": "change", "of_kind": kind_of(i.kind), "name": i.name, "label": i.name, "diffs": [{ "at": "private", "what": "private", "before": "private", "after": "no longer private" }], "sentence": format!("{} is no longer private: AI apps and exports read it.", words), "summary": "no longer private" }));
     }
     out.extend(whole_space(before, after));
     out.extend(listed);
     out
 }
+
+/// What stops being private, each with the name it had: also what got a new name on the way, and a link
+/// whose entity did.
+fn made_public(before: &Ontology, after: &Ontology, had: &[Json], ren: &HashMap<String, String>) -> Vec<(crate::private::Item, String)> {
+    crate::private::made_public_as(before, after, &|i| {
+        let row = had.iter().find(|c| c["op"] == "rename" && text(c, "kind") == kind_of(i.kind) && text(c, "from") == i.name);
+        let name = row.map(|c| text(c, "name").to_string());
+        let link = || i.name.split_once('.').and_then(|(e, l)| Some(format!("{}.{}", ren.get(e)?, l))).filter(|_| i.kind == crate::private::Kind::Link);
+        crate::private::Item::new(i.kind, &name.or_else(link).unwrap_or_else(|| i.name.clone()))
+    })
+}
+
+const ALL_PRIVATE: [crate::private::Kind; 10] = {
+    use crate::private::Kind as P;
+    [P::Entity, P::Link, P::Guardrail, P::Action, P::Metric, P::Function, P::Source, P::Word, P::Area, P::FieldSet]
+};
 
 /// What changed of `ontology.yaml`'s own keys (its areas are listed as areas), the policy, and people.
 fn whole_space(before: &Ontology, after: &Ontology) -> Vec<Json> {
@@ -588,11 +636,12 @@ fn whole_space(before: &Ontology, after: &Ontology) -> Vec<Json> {
 
 /// A new definition's row, with the keys it doesn't say.
 fn new_one(kind: &str, name: &str, j: &Json, after: &Ontology, c: &mut Json) {
-    let mut diffs = all_lines(kind, &Json::Null, j, shown_when_new(kind));
-    // said by its sentence: where it reads, what it counts and which rows
-    diffs.retain(|d| !matches!(d["at"].as_str(), Some("source.connection" | "source.table" | "source.tool" | "source.measure" | "source.filter")));
+    let mut diffs = one_side(kind, j, shown_when_new(kind), false);
+    // where it reads and which rows, when its sentence says them already; a link has no such sentence
+    let told = format!("{} {}", text(c, "binding"), text(c, "sentence"));
+    diffs.retain(|d| !(text(d, "at").starts_with("source.") && !text(d, "after").is_empty() && super::word_in(&told, text(d, "after"))));
     match kind {
-        "source" => diffs.extend(after.sources.get(name).map(|s| setting_lines(None, s)).unwrap_or_default()),
+        "source" => diffs.extend(after.sources.get(name).map(|s| setting_lines(None, Some(s))).unwrap_or_default()),
         "entity" => {
             if let Some(t) = after.types.get(name) {
                 c["fields"] = json!(fields(&c["fields"], &vec![], &props(t)));
@@ -608,6 +657,31 @@ fn new_one(kind: &str, name: &str, j: &Json, after: &Ontology, c: &mut Json) {
     if !diffs.is_empty() {
         c["diffs"] = json!(diffs);
     }
+}
+
+/// A definition that goes, with all it said: what decides something (who approved it, what was restricted)
+/// in `diffs`, the rest in `said`. One like it under another name may be new beside it.
+fn gone_one(kind: &str, name: &str, j: &Json, before: &Ontology, c: &mut Json) {
+    let skip: Vec<&str> = own_place(kind).iter().copied().filter(|k| *k != "entities").chain(["file"]).collect();
+    let mut all = one_side(kind, j, &skip, true);
+    match kind {
+        "source" => all.extend(setting_lines(before.sources.get(name), None)),
+        "entity" => {
+            if let Some(t) = before.types.get(name) {
+                let own: Fields = t.local_properties().map(|(n, p)| (n.clone(), p.normalize())).collect();
+                c["fields"] = json!(fields(&json!(own.iter().map(|(n, p)| field_json("remove", n, p)).collect::<Vec<_>>()), &own, &vec![]));
+            }
+        }
+        "field_set" => {
+            if let Some(s) = before.field_sets.get(name) {
+                c["fields"] = json!(set_fields(&set_props(s), &vec![]));
+            }
+        }
+        _ => {}
+    }
+    let (weighty, rest): (Vec<Json>, Vec<Json>) = all.into_iter().partition(|d| WEIGHTY.contains(&top_key(d)));
+    c["diffs"] = json!(weighty);
+    c["said"] = json!(rest);
 }
 
 /// What a private definition's kind is called among the changes.
@@ -629,17 +703,25 @@ fn kind_of(k: crate::private::Kind) -> &'static str {
 }
 
 /// A changed (or renamed) definition's row, with every key that differs. `false`: nothing of its own did.
-fn changed(kind: &str, (was, x): (&str, &Json), (name, y): (&str, &Json), (before, after): (&Ontology, &Ontology), shown_now: &[crate::private::Item], c: &mut Json) -> bool {
+fn changed(kind: &str, (was, x): (&str, &Json), (name, y): (&str, &Json), (before, after): (&Ontology, &Ontology), shown_now: &[(crate::private::Item, String)], c: &mut Json) -> bool {
     let mut diffs = filled(kind, &c["diffs"], x, y, own_place(kind));
     // its row among what stops being private says it (this one's, not another kind's of the same name)
-    if empty(&y["private"]) && shown_now.iter().any(|i| kind_of(i.kind) == kind && (i.name == name || i.name == was)) {
+    if empty(&y["private"]) && shown_now.iter().any(|(i, _)| kind_of(i.kind) == kind && (i.name == name || i.name == was)) {
         diffs.retain(|d| d["at"] != "private");
     }
     let mut own_fields = 0;
     match kind {
         "entity" => {
             if let (Some(b), Some(a)) = (before.types.get(was), after.types.get(name)) {
-                let f = fields(&c["fields"], &props(b), &props(a));
+                let mut f = fields(&c["fields"], &props(b), &props(a));
+                // written on the kind itself now and on its parent before, or the other way: it says the same
+                // today, and no longer follows the same one
+                for (n, p) in props(a).iter().filter(|(n, _)| b.properties.contains_key(n) && b.inherited.contains_key(n) != a.inherited.contains_key(n)) {
+                    if !f.iter().any(|x| x["name"] == n.as_str()) {
+                        let on = |t: &TypeDef| label(t.inherited.get(n).unwrap_or(&t.name));
+                        f.push(json!({ "op": "change", "name": n, "type": words::type_word(p), "description": p.description, "diffs": [line("written", "written on", on(b), on(a))] }));
+                    }
+                }
                 own_fields = f.len();
                 c["fields"] = json!(f);
             }
@@ -659,7 +741,7 @@ fn changed(kind: &str, (was, x): (&str, &Json), (name, y): (&str, &Json), (befor
                         diffs.push(json!({ "at": k, "what": k, "before": "a password (not shown)", "after": "another password (not shown)" }));
                     }
                 }
-                diffs.extend(setting_lines(Some(b), a));
+                diffs.extend(setting_lines(Some(b), Some(a)));
             }
         }
         "area" => {
@@ -691,7 +773,8 @@ fn changed(kind: &str, (was, x): (&str, &Json), (name, y): (&str, &Json), (befor
                 own
             };
             let more = summary(&more);
-            c["summary"] = json!([own, more].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "));
+            let renamed = if c["op"] == "rename" { text(c, "sentence").to_string() } else { String::new() };
+            c["summary"] = json!([renamed, own, more].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "));
         }
         _ if said.is_empty() => {}
         "area" if !c["summary"].is_null() && diffs.len() == 1 => {}
@@ -778,13 +861,17 @@ fn words_by_scope(before: &Ontology, after: &Ontology, had: &mut Vec<Json>) {
             let facts: Vec<String> = n.decided.iter().map(decided_line).collect();
             let tail = if facts.is_empty() { String::new() } else { format!("; decided {}", facts.join("; ")) };
             let mut c = json!({ "kind": "word", "op": "add", "name": n.term, "label": of(n), "means": n.means, "sentence": format!("people say \"{}\" for {}{}", n.term, label(&n.means), tail), "description": n.description, "decided": facts });
-            let diffs = all_lines("word", &Json::Null, &json_of(n), shown_when_new("word"));
+            let diffs = one_side("word", &json_of(n), shown_when_new("word"), false);
             if !diffs.is_empty() {
                 c["diffs"] = json!(diffs);
             }
             out.push(c);
         }
-        out.extend(old.iter().map(|o| json!({ "kind": "word", "op": "remove", "name": o.term, "label": of(o), "sentence": format!("\"{}\" will no longer mean {}", o.term, label(&o.means)) })));
+        out.extend(old.iter().map(|o| {
+            let mut c = json!({ "kind": "word", "op": "remove", "name": o.term, "label": of(o), "sentence": format!("\"{}\" will no longer mean {}", o.term, label(&o.means)) });
+            gone_one("word", &o.term, &json_of(*o), before, &mut c);
+            c
+        }));
     }
     had.retain(|c| c["kind"] != "word");
     had.extend(out);
@@ -800,8 +887,8 @@ fn rule_name(c: &Constraint) -> String {
 }
 
 /// What a change lets through that was stopped, asked about or hidden before, each as a sentence for the
-/// top of the review. Only what can be told for sure: whether another condition is weaker can't be told
-/// from its text, so a changed rule is listed as changed, with both texts, and not here.
+/// top of the review; and what may, where Lorefile can't tell ("it may stop fewer"). A changed rule is not
+/// here: whether another condition is weaker can't be told from its text, and the list has both texts.
 pub fn lets_through(before: &Ontology, after: &Ontology, changes: &[Json]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let renamed = |kind: &str, name: &str| changes.iter().find(|c| c["kind"] == kind && c["op"] == "rename" && c["from"] == name).map(|c| text(c, "name").to_string()).unwrap_or_else(|| name.to_string());
@@ -821,23 +908,50 @@ pub fn lets_through(before: &Ontology, after: &Ontology, changes: &[Json]) -> Ve
             Some(_) => {}
         }
     }
+    // the same guardrail, on other rows or another day: what the gate holds for a person too
+    for l in edit::let_through(before, after, &|n| renamed("entity", n)) {
+        let of = |id: &str| before.constraints.get(id).map(rule_name).unwrap_or_else(|| id.to_string());
+        match l.what {
+            edit::Loose::Rows(kind, id) => out.push(format!("Which rows are {} changes, and {} is on them: it may stop fewer.", label(&kind), of(&id))),
+            edit::Loose::On(id) => out.push(format!("What {} is on changes: it may stop fewer.", of(&id))),
+            edit::Loose::Day => out.push("The space's time zone changes, which decides what day a blocking guardrail reads: one may stop less.".into()),
+            // said here for every guardrail, not only those that block; a changed rule is in the list
+            edit::Loose::Said => {}
+        }
+    }
+    // an action by its own name, or a new one that takes what one that goes took
+    let takes = |a: &crate::schema::ActionDef| -> Vec<String> {
+        let mut t: Vec<String> = a.inputs.values().map(|v| renamed("entity", v.trim())).collect();
+        t.sort();
+        t
+    };
     for now in after.actions.values() {
         let plan = after.check_plan(now);
         let skipped = |id: &str| plan.skipped.iter().find(|(p, _)| p.rule.id == id).map(|(_, why)| if why.trim().is_empty() { String::new() } else { format!(" (skipped: {})", why.trim()) });
-        let Some(was) = before.actions.get(&now.name) else {
-            out.extend(plan.skipped.iter().map(|(p, why)| format!("The new action {} skips {}{}.", label(&now.name), rule_name(p.rule), if why.trim().is_empty() { String::new() } else { format!(": {}", why.trim().trim_end_matches('.')) })));
-            continue;
-        };
-        for p in before.check_plan(was).runs.iter().filter(|p| !gone.contains(p.rule.id.as_str())) {
-            let id = renamed("rule", &p.rule.id);
-            match plan.planned(&id) {
-                None => out.push(format!("{} no longer runs {}{}.", label(&now.name), rule_name(p.rule), skipped(&id).unwrap_or_default())),
-                Some(n) if p.runs_less_as(n, |i| now.input(i).is_some()) => out.push(format!("{} runs {} on less than before.", label(&now.name), rule_name(p.rule))),
-                Some(_) => {}
+        let was: Vec<&crate::schema::ActionDef> = match before.actions.get(&now.name) {
+            Some(was) => vec![was],
+            None => {
+                out.extend(plan.skipped.iter().map(|(p, why)| format!("The new action {} skips {}{}.", label(&now.name), rule_name(p.rule), if why.trim().is_empty() { String::new() } else { format!(": {}", why.trim().trim_end_matches('.')) })));
+                before.actions.values().filter(|b| !after.actions.contains_key(&b.name) && !now.inputs.is_empty() && b.inputs.values().map(|v| renamed("entity", v.trim())).collect::<BTreeSet<_>>() == now.inputs.values().map(|v| v.trim().to_string()).collect() && takes(b).len() == now.inputs.len()).collect()
             }
+        };
+        for was in was {
+            let mut said: Vec<String> = Vec::new();
+            for p in before.check_plan(was).runs.iter().filter(|p| !gone.contains(p.rule.id.as_str())) {
+                let id = renamed("rule", &p.rule.id);
+                match plan.planned(&id) {
+                    None => said.push(format!("{} no longer runs {}{}.", label(&now.name), rule_name(p.rule), skipped(&id).unwrap_or_default())),
+                    Some(n) if was.name == now.name && p.runs_less_as(n, |i| now.input(i).is_some()) => said.push(format!("{} runs {} on less than before.", label(&now.name), rule_name(p.rule))),
+                    Some(_) => {}
+                }
+            }
+            said.extend(approvals_gone(&label(&now.name), &was.approvals, &now.approvals));
+            said.extend(callers_added(&label(&now.name), &was.may_be_called_by, &now.may_be_called_by));
+            if was.name != now.name && !said.is_empty() {
+                out.push(format!("{} is gone, and {}, which takes the same, is new:", label(&was.name), label(&now.name)));
+            }
+            out.extend(said);
         }
-        out.extend(approvals_gone(&label(&now.name), &was.approvals, &now.approvals));
-        out.extend(callers_added(&label(&now.name), &was.may_be_called_by, &now.may_be_called_by));
     }
     for now in after.functions.values() {
         if let Some(was) = before.functions.get(&now.name) {
@@ -858,20 +972,44 @@ pub fn lets_through(before: &Ontology, after: &Ontology, changes: &[Json]) -> Ve
     for a in after.actions.values() {
         waived(format!("{}, row", label(&a.name)), before.actions.get(&a.name).map(|b| &b.waivers).unwrap_or(&none), &a.waivers);
     }
+    let came: Vec<&TypeDef> = after.types.values().filter(|t| !before.types.contains_key(&t.name) && !changes.iter().any(|c| c["kind"] == "entity" && c["op"] == "rename" && c["name"] == t.name.as_str())).collect();
+    let and = |l: &[String]| crate::validate::and_words(&l.iter().map(String::as_str).collect::<Vec<_>>());
     for was in before.types.values() {
+        let masked_before = was.masked_fields();
         let name = renamed("entity", &was.name);
-        let Some(now) = after.types.get(&name) else { continue };
+        let Some(now) = after.types.get(&name) else {
+            // gone, and others came: one of them may be it
+            if !masked_before.is_empty() && !came.is_empty() {
+                out.push(format!("{} is gone, whose {} was restricted, and {} is new: AI apps may read there what they didn't before.", label(&was.name), and(&masked_before), and(&came.iter().map(|t| label(&t.name)).collect::<Vec<_>>())));
+            }
+            continue;
+        };
         let moved = changes.iter().find(|c| c["kind"] == "entity" && c["name"] == name.as_str()).map(|c| c["fields"].clone()).unwrap_or_default();
         let masked: HashSet<String> = now.masked_fields().into_iter().collect();
-        for f in was.masked_fields() {
+        let fresh: Vec<String> = now.properties.keys().filter(|f| !was.properties.contains_key(*f) && !masked.contains(*f)).cloned().collect();
+        for f in masked_before {
             let to = moved.as_array().into_iter().flatten().find(|x| x["op"] == "rename" && x["from"] == f.as_str()).map(|x| text(x, "name").to_string()).unwrap_or_else(|| f.clone());
-            if now.properties.contains_key(&to) && !masked.contains(&to) {
-                let word = was.properties.get(&f).and_then(|p| p.normalize().sensitivity).unwrap_or_default();
-                out.push(format!("{}'s {} is no longer {}: AI apps read its values.", label(&name), to, word.trim().to_lowercase()));
+            let word = was.properties.get(&f).and_then(|p| p.normalize().sensitivity).unwrap_or_default().trim().to_lowercase();
+            if !now.properties.contains_key(&to) {
+                let new = if fresh.is_empty() { String::new() } else { format!(" New there, and not restricted: {}.", and(&fresh)) };
+                out.push(format!("{}'s {}, which was {}, is gone.{}", label(&name), f, word, new));
+            } else if !masked.contains(&to) {
+                out.push(format!("{}'s {} is no longer {}: AI apps read its values.", label(&name), to, word));
             }
         }
     }
     out.extend(changes.iter().filter(|c| c["kind"] == "private").filter_map(|c| c["sentence"].as_str().map(str::to_string)));
+    // private, and gone under its name: another one of its kind that came is read by AI apps
+    let (was, now) = (crate::private::PrivateSet::of(before), crate::private::PrivateSet::of(after));
+    for k in ALL_PRIVATE {
+        let of = |op: &'static str| changes.iter().filter(move |c| c["kind"] == kind_of(k) && c["op"] == op);
+        let new: Vec<String> = of("add").filter(|c| !now.is_private(k, text(c, "name"))).map(|c| text(c, "label").to_string()).collect();
+        for c in of("remove").filter(|c| was.is_private(k, text(c, "name"))) {
+            if !new.is_empty() {
+                out.push(format!("{}, which was private, is gone, and {} is new: AI apps may read there what they didn't before.", text(c, "label"), and(&new)));
+            }
+        }
+    }
     out
 }
 
@@ -886,6 +1024,13 @@ fn approvals_gone(action: &str, was: &[Approval], now: &[Approval]) -> Vec<Strin
         return vec![format!("Nobody has to approve {} any more. It was {}.", action, Approval::words(was))];
     }
     let mut out = Vec::new();
+    // always needed before, and only sometimes now
+    let always = |l: &[Approval]| l.iter().find(|a| when(a).is_empty() && !a.names().is_empty()).map(|a| a.names().join(" and "));
+    if let (Some(who), None) = (always(was), always(now)) {
+        if new.iter().any(|(_, a)| !a.names().is_empty()) {
+            return vec![format!("{} is approved only sometimes now: {}. Before, {} always did.", action, Approval::words(now), who)];
+        }
+    }
     if new.is_empty() {
         out.extend(gone.iter().map(|a| format!("{} no longer approves {}{}.", a.names().join(" and "), action, when(a))));
     } else if !gone.is_empty() && names(now).iter().all(|n| names(was).contains(n)) {

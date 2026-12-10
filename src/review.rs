@@ -400,19 +400,29 @@ fn diff_text(what: &str, a: &str, b: &str) -> Option<Json> {
 pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
     let mut out = Vec::new();
 
-    // --- entities, with renames: a thing removed and an identical one added under a new name ---
-    let gone: Vec<&TypeDef> = before.types.values().filter(|t| after.type_(&t.name).is_none()).collect();
-    let new: Vec<&TypeDef> = after.types.values().filter(|t| before.type_(&t.name).is_none()).collect();
+    // --- entities, with renames: one gone and one new where either name leads to the other (other
+    // capitals, a word it has, the old name kept as a word), or the two have the same fields and rows.
+    // By the exact name everywhere else: `type_` follows words, and would take one for the other ---
+    let gone: Vec<&TypeDef> = before.types.values().filter(|t| !after.types.contains_key(&t.name)).collect();
+    let new: Vec<&TypeDef> = after.types.values().filter(|t| !before.types.contains_key(&t.name)).collect();
     let shape = |t: &TypeDef| serde_json::to_string(&(props(t).iter().map(|(n, p)| (n.clone(), p.kind.clone())).collect::<Vec<_>>(), &t.source)).unwrap_or_default();
-    let mut renamed: HashMap<String, String> = HashMap::new();
-    for g in &gone {
-        let matches: Vec<&&TypeDef> = new.iter().filter(|n| shape(n) == shape(g) && !renamed.values().any(|v| v == &n.name)).collect();
-        if matches.len() == 1 {
-            renamed.insert(g.name.clone(), matches[0].name.clone());
+    let leads = |g: &TypeDef, n: &TypeDef| before.type_(&n.name).is_some_and(|b| b.name == g.name) || after.type_(&g.name).is_some_and(|a| a.name == n.name);
+    let shapes: HashMap<*const TypeDef, String> = gone.iter().filter(|_| !new.is_empty()).chain(new.iter().filter(|_| !gone.is_empty())).map(|t| (*t as *const TypeDef, shape(t))).collect();
+    let alike = |g: &TypeDef, n: &TypeDef| shapes.get(&(g as *const TypeDef)) == shapes.get(&(n as *const TypeDef));
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    for how in [&leads as &dyn Fn(&TypeDef, &TypeDef) -> bool, &alike] {
+        for g in &gone {
+            if renamed.contains_key(&g.name) {
+                continue;
+            }
+            let matches: Vec<&&TypeDef> = new.iter().filter(|n| how(g, n) && !renamed.values().any(|v| v == &n.name)).collect();
+            if matches.len() == 1 {
+                renamed.insert(g.name.clone(), matches[0].name.clone());
+            }
         }
     }
     for t in after.types.values() {
-        match before.type_(&t.name) {
+        match before.types.get(&t.name) {
             None if renamed.values().any(|v| v == &t.name) => {}
             None => {
                 let ps = props(t);
@@ -440,7 +450,18 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
     }
     for (old, newn) in &renamed {
         let refs = uses_of_entity(after, newn).len();
-        out.push(json!({ "kind": "entity", "op": "rename", "name": newn, "from": old, "label": label(newn), "sentence": format!("renamed {} → {}", old, newn), "updated": refs, "structural": true }));
+        // with whatever else changed of it
+        let mut j = match (before.types.get(old), after.types.get(newn)) {
+            (Some(b), Some(t)) => entity_change(before, after, b, t),
+            _ => json!({ "kind": "entity", "name": newn, "label": label(newn) }),
+        };
+        if let Some(o) = j.as_object_mut() {
+            o.shift_remove("summary");
+        }
+        for (k, v) in [("op", json!("rename")), ("from", json!(old)), ("sentence", json!(format!("renamed {} → {}", old, newn))), ("updated", json!(refs)), ("structural", json!(true))] {
+            j[k] = v;
+        }
+        out.push(j);
     }
     for t in &gone {
         if renamed.contains_key(&t.name) {
@@ -528,7 +549,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
     }
     // an entity moved by an area's list only: its file is the same, its area isn't
     for t in after.types.values() {
-        let Some(b) = before.type_(&t.name) else { continue };
+        let Some(b) = before.types.get(&t.name) else { continue };
         let (was, now) = (before.domain_of(&b.name).unwrap_or_else(|| "Other".into()), after.domain_of(&t.name).unwrap_or_else(|| "Other".into()));
         let renamed_area = area_ren.get(&was) == Some(&now);
         if same(b, t) && was != now && !renamed_area {
@@ -2114,6 +2135,9 @@ pub fn own_changes(ont: &Ontology, p: &Proposal) -> Vec<Json> {
     own_texts(ont, p).map(|(b, a)| compare_whole(&b, &a)).unwrap_or_default()
 }
 
+/// The mark in the list on what the box at the top of its review is about.
+const THROUGH: &str = "may let more through";
+
 /// The short card in the list: headline, what it adds, how many questions, and one-word chips.
 pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
     let r = review(ont, report, p, ctx);
@@ -2131,7 +2155,7 @@ pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
         chips.push("removes");
     }
     if r["lets_through"].as_array().is_some_and(|l| !l.is_empty()) {
-        chips.push("lets more through");
+        chips.push(THROUGH);
     }
     if p.status == "replaced" {
         chips.push("replaced");

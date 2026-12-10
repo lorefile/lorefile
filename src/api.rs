@@ -1268,15 +1268,17 @@ impl Space {
             for c in detail.get_mut("changes").and_then(|v| v.as_array_mut()).into_iter().flatten() {
                 let (kind, name) = (c["kind"].as_str().unwrap_or("").to_string(), c["name"].as_str().unwrap_or("").to_string());
                 if hidden(&kind, &name) || hidden(&kind, c["from"].as_str().unwrap_or("")) {
-                    for k in ["diffs", "fields"] {
+                    for k in ["diffs", "fields", "said"] {
                         if c.get(k).is_some() {
                             c[k] = json!([]);
                         }
                     }
                     c["held_back"] = json!(true);
                 }
+                // under the name its entity has now, or had
+                let was = c["from"].as_str().unwrap_or(&name).to_string();
                 if let Some(f) = c.get_mut("fields").and_then(|v| v.as_array_mut()) {
-                    f.retain(|f| !["name", "from"].iter().any(|k| f[*k].as_str().is_some_and(|n| hidden("field", &format!("{}.{}", name, n)))));
+                    f.retain(|f| !["name", "from"].iter().any(|k| f[*k].as_str().is_some_and(|n| [&name, &was].iter().any(|e| hidden("field", &format!("{}.{}", e, n))))));
                 }
             }
         }

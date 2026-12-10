@@ -2075,22 +2075,29 @@ pub fn present(ont: &Ontology, item: &Item) -> bool {
 /// private because another is, and is shown now because that one is too, is said with it, not
 /// again; one shown because it was moved away from it (a guardrail onto another entity) is said.
 pub fn made_public(before: &Ontology, after: &Ontology) -> Vec<Item> {
+    made_public_as(before, after, &Item::clone).into_iter().map(|(i, _)| i).collect()
+}
+
+/// [`made_public`] where some have another name now: each as it is called now, with the name it had.
+pub(crate) fn made_public_as(before: &Ontology, after: &Ontology, now_called: &dyn Fn(&Item) -> Item) -> Vec<(Item, String)> {
     let was = PrivateSet::of(before);
     if was.is_empty() {
         return Vec::new();
     }
     let now = PrivateSet::of(after);
-    let mut out: Vec<Item> = Vec::new();
+    let mut out: Vec<(Item, String)> = Vec::new();
+    let hidden_or_gone = |i: &Item| now.is_private(i.kind, &i.name) || !present(after, i);
     for (item, e) in was.iter() {
-        if now.is_private(item.kind, &item.name) || !present(after, item) {
+        let called = now_called(item);
+        if hidden_or_gone(&called) {
             continue;
         }
         let said = match &e.why {
-            Why::With(from) => now.is_private(from.kind, &from.name) || !present(after, from),
+            Why::With(from) => hidden_or_gone(&now_called(from)),
             _ => true,
         };
         if said {
-            out.push(item.clone());
+            out.push((called, item.name.clone()));
         }
     }
     out
