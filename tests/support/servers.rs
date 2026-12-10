@@ -72,23 +72,33 @@ pub fn command(args: &[&str], place: &Place) -> Command {
 }
 
 impl Server {
-    /// A server on this folder and the bucket, once it answers; or what it said when it would not start.
+    /// A server on this folder and the bucket, once it says it listens; or what it said when it would not
+    /// start. Another test may take the free port first: then another one.
     pub fn try_start(dir: &Path, place: &Place, extra: &[&str]) -> Result<Server, String> {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let said = dir.with_extension("log");
+        let log = dir.with_extension("log");
         fs::create_dir_all(dir.parent().unwrap()).unwrap();
-        let out = fs::OpenOptions::new().create(true).append(true).open(&said).unwrap();
-        let mut child = command(&["serve", "--dir", dir.to_str().unwrap(), "--bucket", &place.address, "--port", &port.to_string(), "--no-examples", "--allow-edit"], place).args(extra).stdout(Stdio::null()).stderr(out).spawn().unwrap();
-        let until = Instant::now() + Duration::from_secs(60);
         loop {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return Ok(Server { child, port, dir: dir.to_path_buf() });
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let out = fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
+            let before = fs::metadata(&log).unwrap().len() as usize;
+            let mut child = command(&["serve", "--dir", dir.to_str().unwrap(), "--bucket", &place.address, "--port", &port.to_string(), "--no-examples", "--allow-edit"], place).args(extra).stdout(Stdio::null()).stderr(out).spawn().unwrap();
+            let until = Instant::now() + Duration::from_secs(60);
+            let said = loop {
+                let ended = child.try_wait().unwrap().is_some();
+                let said = fs::read_to_string(&log).unwrap_or_default().get(before..).unwrap_or("").to_string();
+                if said.contains("Open    http") && !ended {
+                    return Ok(Server { child, port, dir: dir.to_path_buf() });
+                }
+                if ended || Instant::now() > until {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break said;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            if !said.contains("cannot bind") {
+                return Err(said);
             }
-            if child.try_wait().unwrap().is_some() || Instant::now() > until {
-                let _ = child.kill();
-                return Err(fs::read_to_string(&said).unwrap_or_default());
-            }
-            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
