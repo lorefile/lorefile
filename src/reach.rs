@@ -26,6 +26,10 @@ pub struct Because {
     pub inputs: Vec<String>,
     /// The same, in words: "`bag` is a Bag".
     pub words: String,
+    /// It holds only for some calls: the input may be left out, may be another entity, or is of that
+    /// kind only for some rows.
+    #[serde(skip)]
+    pub when: bool,
 }
 
 /// A guardrail an action's check runs (or would, before a skip).
@@ -41,6 +45,19 @@ impl Planned<'_> {
     /// Reached only through a kind of an input's entity: it runs when that input's row is one.
     pub fn conditional(&self) -> bool {
         !self.because.is_empty() && self.because.iter().all(|b| b.how == "kind")
+    }
+
+    /// Whether a check with `now` in this one's place runs the same guardrail on less: on fewer of the
+    /// action's inputs or links, or on one only for some calls. What an input is called doesn't count.
+    pub fn runs_less_as(&self, now: &Planned<'_>) -> bool {
+        // the inputs whose row it reads, those it reads every time, and the links
+        let reads = |p: &Planned<'_>| {
+            let inputs = |every: bool| p.because.iter().filter(|b| matches!(b.how, "input" | "parent" | "kind") && !(every && b.when)).flat_map(|b| &b.inputs).collect::<std::collections::HashSet<_>>().len();
+            let links = |every: bool| p.because.iter().filter(|b| b.how == "link" && !(every && b.when)).count();
+            [inputs(false), inputs(true), links(false), links(true)]
+        };
+        let (was, is) = (reads(self), reads(now));
+        was.iter().zip(is).any(|(w, i)| i < *w) || (self.listed && !now.listed && is[1] + is[3] == 0 && !now.because.iter().any(|b| b.how == "action"))
     }
 
     /// "`bag` is a Bag; listed in `checks`"
@@ -187,7 +204,7 @@ impl Ontology {
         // the rules on the action itself
         for c in self.rules_on(&a.name) {
             if self.kind_of(&c.applies_to) == Some(Kind::Action) {
-                add(&mut found, c, Because { how: "action", inputs: Vec::new(), words: "it is on the action".into() });
+                add(&mut found, c, Because { how: "action", inputs: Vec::new(), words: "it is on the action".into(), when: false });
             }
         }
         // each input's entity, its parents, the kinds its rows may be, and its links
@@ -197,6 +214,7 @@ impl Ontology {
             // an input that takes one of several entities, or may be left out: its rules run when
             // it is this one, or when it is given (format 4, item 9)
             let spec = a.input(&input).unwrap_or_default();
+            let when = spec.is_either() || spec.optional;
             let is = if spec.is_either() {
                 format!("when `{}` is {}", input, a_an(&t.name))
             } else if spec.optional {
@@ -209,11 +227,11 @@ impl Ontology {
                     Some(Kind::Type) => {
                         let on = self.type_(&c.applies_to).map(|x| x.name.as_str()).unwrap_or("");
                         let words = if on == t.name { is.clone() } else { format!("{}, a kind of {}", is, on) };
-                        add(&mut found, c, Because { how: if on == t.name { "input" } else { "parent" }, inputs: vec![input.clone()], words });
+                        add(&mut found, c, Because { how: if on == t.name { "input" } else { "parent" }, inputs: vec![input.clone()], words, when });
                     }
                     // a rule on a field set the input's entity includes (format 4)
                     Some(Kind::FieldSet) => {
-                        add(&mut found, c, Because { how: "input", inputs: vec![input.clone()], words: format!("{}, which includes the fields of `{}`", is, c.applies_to) });
+                        add(&mut found, c, Because { how: "input", inputs: vec![input.clone()], words: format!("{}, which includes the fields of `{}`", is, c.applies_to), when });
                     }
                     Some(Kind::Relationship) if !link_rules.iter().any(|x| x.id == c.id) => link_rules.push(c),
                     _ => {}
@@ -222,7 +240,7 @@ impl Ontology {
             for k in self.all_kinds_of(&t.name) {
                 for c in self.rules_on(&k) {
                     if self.kind_of(&c.applies_to) == Some(Kind::Type) {
-                        add(&mut found, c, Because { how: "kind", inputs: vec![input.clone()], words: format!("when `{}` is {} (a kind of {})", input, a_an(&k), t.name) });
+                        add(&mut found, c, Because { how: "kind", inputs: vec![input.clone()], words: format!("when `{}` is {} (a kind of {})", input, a_an(&k), t.name), when: true });
                     }
                 }
             }
@@ -234,7 +252,7 @@ impl Ontology {
                 on.extend(self.rules_on(&r.qualified()));
                 for c in on {
                     if self.links_guarded(c).iter().any(|g| std::ptr::eq(*g, r)) {
-                        add(&mut found, c, Because { how: "link", inputs: vec![edge.from.clone(), edge.to.clone()], words: format!("it creates the link `{}` (`{}` → `{}`)", r.qualified(), edge.from, edge.to) });
+                        add(&mut found, c, Because { how: "link", inputs: vec![edge.from.clone(), edge.to.clone()], words: format!("it creates the link `{}` (`{}` → `{}`)", r.qualified(), edge.from, edge.to), when: false });
                     }
                 }
             }
@@ -268,7 +286,7 @@ impl Ontology {
                 let (froms, tos) = (ends(&r.from), ends(&r.to));
                 if froms.len() == 1 && tos.len() == 1 && froms[0] != tos[0] {
                     let (f, t) = (froms[0].clone(), tos[0].clone());
-                    add(&mut found, c, Because { how: "link", inputs: vec![f.clone(), t.clone()], words: format!("both ends of the link `{}` are its inputs (`{}` → `{}`), when their rows are linked", r.qualified(), f, t) });
+                    add(&mut found, c, Because { how: "link", inputs: vec![f.clone(), t.clone()], words: format!("both ends of the link `{}` are its inputs (`{}` → `{}`), when their rows are linked", r.qualified(), f, t), when: true });
                     plan.both_ends.insert(c.id.clone(), BothEnds { from: f, to: t, link: r });
                     why = None;
                     break;
@@ -287,7 +305,7 @@ impl Ontology {
         // what `checks` names
         for id in &a.checks {
             if let Some(c) = self.constraint(id) {
-                add(&mut found, c, Because { how: "listed", inputs: Vec::new(), words: "listed in `checks`".into() });
+                add(&mut found, c, Because { how: "listed", inputs: Vec::new(), words: "listed in `checks`".into(), when: false });
                 if let Some(p) = found.get_mut(&c.id) {
                     p.listed = true;
                 }

@@ -160,6 +160,39 @@ pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The spaces beside the one at `root` that are built on it, straight or through another.
+pub fn built_on(root: &Path) -> Vec<PathBuf> {
+    // a space kept in a store (#72) has no folder, so none beside it
+    if crate::store::is_bound(root) {
+        return vec![];
+    }
+    let Ok(root) = root.canonicalize() else { return vec![] };
+    let Some(Ok(beside)) = root.parent().map(std::fs::read_dir) else { return vec![] };
+    let mut out: Vec<PathBuf> = beside.flatten().map(|e| e.path()).filter(|d| *d != root && crate::spaces::has_manifest(d) && base_dirs(d).iter().any(|b| b.canonicalize().is_ok_and(|b| b == root))).collect();
+    out.sort();
+    out
+}
+
+thread_local! {
+    /// The space a change is being tried on, and its files as the change leaves them (`as_if`).
+    static AS_IF: std::cell::RefCell<Option<(PathBuf, crate::loader::Overrides)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What `f` gives when the space at `root` has these files: a space `f` loads that is built on it reads
+/// them as its base's.
+pub fn as_if<T>(root: &Path, files: &crate::loader::Overrides, f: impl FnOnce() -> T) -> T {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            AS_IF.with(|a| a.borrow_mut().take());
+        }
+    }
+    let Ok(root) = root.canonicalize() else { return f() };
+    AS_IF.with(|a| *a.borrow_mut() = Some((root, files.clone())));
+    let _back = Back;
+    f()
+}
+
 /// The files one `uses:` entry names, as (path inside it, text): a shipped pack by name, or a
 /// space beside this one (a folder in the same folder of spaces, or a path relative to it).
 fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>), String> {
@@ -205,6 +238,13 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
                     files.push((rel, t));
                 }
             }
+            AS_IF.with(|a| {
+                let a = a.borrow();
+                let Some((_, over)) = a.as_ref().filter(|(root, _)| dir.canonicalize().is_ok_and(|d| d == *root)) else { return };
+                files.retain(|(rel, _)| !over.contains_key(rel));
+                files.extend(over.iter().filter(|(rel, _)| *rel != "trust.yaml" && *rel != "people.yaml").filter_map(|(rel, t)| t.clone().map(|t| (rel.clone(), t))));
+                files.sort_by(|x, y| Path::new(&x.0).cmp(Path::new(&y.0)));
+            });
             Ok((format!("space {}", s), files))
         }
         _ => Err("each `uses:` entry names one `pack:` or one `space:`".into()),

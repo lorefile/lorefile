@@ -29,6 +29,8 @@
 # Publishing one: pack the folder from the examples repository at the pinned commit
 #   tar -czf lorefile-example-<id>-<version>.tar.gz -C <examples checkout> <id>
 # attach the file to a GitHub release, then add the entry below with its size and checksum.
+# Before the first one: an added example is known by a marker that holds this public checksum, so a
+# folder someone sends could carry one of its own. Check its files against the archive first.
 
 repository: https://github.com/lorefile/examples
 # The examples repository's commit the files were packed from. None yet: the repository does not exist.

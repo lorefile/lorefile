@@ -584,8 +584,9 @@ fn extract_builtin(dest: &Path) -> Result<Vec<Space>> {
 /// Make the folders of these shipped examples and packs under `dest` hold what this binary ships and
 /// nothing else. A folder someone sent can bring files of its own there, and an older Lorefile may have
 /// shipped a file this one doesn't: read with the example, either would be shown as Lorefile's own.
-/// Such a file is moved out (`move_out`), and a shipped one whose bytes differ is written again; the
-/// others are left alone, so a restart is cheap.
+/// Such a file is moved out (`move_out`), and a shipped one whose bytes differ is written again, whole and
+/// as a new file, so nothing is written through a hard link and no reader sees half of it; the others are
+/// left alone, so a restart is cheap.
 fn put_out(dest: &Path, names: &[&str]) -> Result<()> {
     let files: Vec<(&str, &[u8])> = builtin::FILES.iter().filter(|(_, rel, _)| rel.split_once('/').is_some_and(|(n, _)| names.contains(&n))).map(|(_, rel, bytes)| (*rel, *bytes)).collect();
     let own: HashSet<PathBuf> = files.iter().map(|(rel, _)| dest.join(rel)).collect();
@@ -603,7 +604,7 @@ fn put_out(dest: &Path, names: &[&str]) -> Result<()> {
         if let Some(parent) = p.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
-        std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
+        crate::edit::write_by(dest, &p, bytes).with_context(|| format!("writing {}", p.display()))?;
     }
     Ok(())
 }
@@ -644,20 +645,44 @@ fn move_out(dest: &Path, others: &[PathBuf]) -> Result<()> {
             r => break r.map(|_| d).with_context(|| format!("creating a folder in {}", home.display()))?,
         }
     };
-    for p in others {
+    let mut moved = 0;
+    let done = others.iter().try_for_each(|p| -> Result<()> {
         let at = to.join(p.strip_prefix(dest)?);
         if let Some(parent) = at.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
         match std::fs::rename(p, &at) {
+            Ok(()) => moved += 1,
             // another Lorefile starting on this folder moved it first
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            r => r.with_context(|| format!("moving {} out of the built-in examples", p.display()))?,
+            Err(e) => return Err(e).with_context(|| format!("moving {} out of the built-in examples", p.display())),
+        }
+        Ok(())
+    });
+    if moved == 0 {
+        // made above, and nothing came into it
+        let _ = std::fs::remove_dir_all(&to);
+        return done;
+    }
+    let (what, them) = if moved == 1 { ("a file or folder".to_string(), "it") } else { (format!("{} files or folders", moved), "them") };
+    crate::notice(&format!("note  {} held {} that this Lorefile doesn't ship. The built-in examples are shown without {}; moved to {}.", dest.display(), what, them, to.display()));
+    done
+}
+
+/// A new folder in the temporary one that only this user can open: the temporary folder may be one
+/// everybody on the computer shares.
+fn new_temp_dir() -> Result<PathBuf> {
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    let mut n = 0;
+    loop {
+        let d = std::env::temp_dir().join(format!("lorefile-{}-{}", std::process::id(), n));
+        match make.create(&d) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            r => return r.map(|_| d).context("creating a temporary folder"),
         }
     }
-    let (what, them) = if others.len() == 1 { ("a file or folder".to_string(), "it") } else { (format!("{} files or folders", others.len()), "them") };
-    crate::notice(&format!("note  {} held {} that this Lorefile doesn't ship. The built-in examples are shown without {}; moved to {}.", dest.display(), what, them, to.display()));
-    Ok(())
 }
 
 /// What a computer's own file browser leaves in a folder a person looked at.
@@ -751,15 +776,19 @@ impl Registry {
         let mut reg = Registry { root: root.to_path_buf(), single, spaces: IndexMap::new(), examples_dir: None, loaded: HashMap::new(), with_db, on_change: None };
         reg.scan_user_spaces();
         if with_examples {
-            let mut dest = root.join(".lorefile").join("examples");
-            let mut shipped = own_path(root, "examples").map_err(anyhow::Error::from).and_then(|d| extract_builtin(&d));
+            let put = |dest: Result<PathBuf>| dest.and_then(|d| extract_builtin(&d).map(|list| (d, list)));
+            let mut shipped = put(own_path(root, "examples").map_err(anyhow::Error::from));
+            // a read-only folder, or a link on the way: this user's own cache, then a folder of their own
+            // in the temporary one, never a place another user can write to
+            #[cfg(feature = "cli")]
+            if let (Err(_), Some(cache)) = (&shipped, crate::examples::own_cache()) {
+                shipped = put(Ok(cache.join("built-in")));
+            }
             if shipped.is_err() {
-                // a read-only folder, or a link on the way: fall back to the temp dir
-                dest = std::env::temp_dir().join("lorefile").join("examples");
-                shipped = way_in(std::env::temp_dir(), "lorefile/examples").map_err(anyhow::Error::from).and_then(|d| extract_builtin(&d));
+                shipped = put(new_temp_dir().map(|d| d.join("examples")));
             }
             match shipped {
-                Ok(list) => {
+                Ok((dest, list)) => {
                     reg.examples_dir = Some(dest);
                     for s in list {
                         reg.spaces.insert(s.id.clone(), s);
@@ -1378,6 +1407,45 @@ mod tests {
         put(root.join("mine/words.yaml"), PLANTED);
         assert!(words(&reg.get("mine").unwrap()).contains(&"wire transfer".to_string()));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn several_starting_on_one_folder_at_once_move_a_file_out_once() {
+        let root = scratch("only-shipped-at-once");
+        for round in 1..=3 {
+            put(root.join(".lorefile/examples/stripe/words.yaml"), PLANTED);
+            put(root.join(".lorefile/examples/stripe/ontology.yaml"), "name: changed\n");
+            let starts: Vec<_> = (0..6).map(|_| { let root = root.clone(); std::thread::spawn(move || Registry::discover(&root, true, false).unwrap().examples_dir.unwrap()) }).collect();
+            for s in starts {
+                assert_eq!(s.join().unwrap(), root.join(".lorefile/examples"));
+            }
+            assert_eq!(all_under(&root.join(".lorefile/examples")), shipped_paths());
+            // one copy of it, and no empty folder beside it
+            let aside = all_under(&root.join(".lorefile/not-shipped"));
+            assert_eq!((aside.len(), aside.iter().filter(|p| p.ends_with("words.yaml")).count()), (3 * round, round), "{:?}", aside);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_in_a_shipped_files_place_is_not_written_through() {
+        let root = scratch("only-shipped-hard");
+        Registry::discover(&root, true, false).unwrap();
+        let (mine, at) = (root.join("notes.txt"), root.join(".lorefile/examples/stripe/ontology.yaml"));
+        std::fs::write(&mine, "mine").unwrap();
+        std::fs::remove_file(&at).unwrap();
+        std::fs::hard_link(&mine, &at).unwrap();
+        Registry::discover(&root, true, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+        assert!(std::fs::read_to_string(&at).unwrap().contains("stripe"));
+        // the temporary folder, when nothing else will do, is this user's alone
+        use std::os::unix::fs::PermissionsExt;
+        let (a, b) = (new_temp_dir().unwrap(), new_temp_dir().unwrap());
+        assert!(a != b && [&a, &b].iter().all(|d| std::fs::metadata(d).unwrap().permissions().mode() & 0o777 == 0o700));
+        for d in [root, a, b] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[cfg(unix)]

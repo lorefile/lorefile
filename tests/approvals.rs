@@ -500,6 +500,39 @@ fn set_approvals_and_set_callers_wait_for_a_person_even_on_a_server_that_writes_
     assert_eq!(d["approvals"][0]["words"], "Owner when amount > 1000", "{}", d);
 }
 
+/// What a blocking guardrail stops waits for a person too, whichever tool and file it comes through, and
+/// the check answers as before; a change that leaves it alone is written.
+#[test]
+fn an_agent_can_not_weaken_a_blocking_guardrail_on_a_server_that_writes_clean_changes() {
+    let rules = "constraints:\n  - { id: OR-1, name: Small ones only, applies_to: Order, rule: total <= 100.0, severity: block, rationale: r }\n  - { id: OR-2, name: Gifts are free, applies_to: Gift, rule: total == 0.0, severity: block, rationale: r }\n";
+    let sp = Space::new("weaken", &[
+        ("ontology.yaml", "name: shop\nformat: 5\n"),
+        ("types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n  total: { type: number, description: What was paid. }\n  kind: { type: string, description: gift or sale. }\ninstances:\n  - { order_id: O-1, total: 500, kind: sale }\n  - { order_id: O-2, total: 5, kind: gift }\n"),
+        ("types/gift.yaml", "entity: Gift\ndescription: A gift.\nextends: Order\nwhere: { kind: gift }\n"),
+        ("constraints/orders.yaml", rules),
+        ("actions/ship.yaml", "action: ship_order\ndescription: Send it.\ninputs: { order: Order }\n"),
+    ]);
+    let verdicts = || ["order=O-1", "order=O-2"].map(|o| cli(&sp.0, &["check", "ship_order", o])["verdict"].clone());
+    assert_eq!(verdicts(), [json!("fail"), json!("fail")]);
+    let mut a = Agent::start_with(&sp.0, &["--allow-edit", "--no-history"]);
+    for (tool, args, why) in [
+        ("propose_change", json!({ "file": "constraints/orders.yaml", "content": rules.replacen("severity: block", "severity: warn", 1), "reason": "r" }), "it turns the blocking guardrail OR-1 to warn (only a person makes one softer)"),
+        ("propose_patch", json!({ "op": "set_kind_of", "type": "Gift", "extends": "Order", "where": { "kind": "none" }, "reason": "r" }), "it changes which rows are of the kind Gift, which the blocking guardrail OR-2 is on (only a person does)"),
+    ] {
+        let (text, error) = a.call(tool, args);
+        let j = json_of(&text);
+        assert!(!error && j["written"] == false && j["queued"].is_string(), "{}", text);
+        assert_eq!(j["held"], format!("{}, so this change waits for a person", why));
+    }
+    assert_eq!(verdicts(), [json!("fail"), json!("fail")]);
+    // a file with a mistake in it is refused with its errors: it does not wait
+    let (text, _) = a.call("propose_change", json!({ "file": "constraints/orders.yaml", "content": "constraints: [", "reason": "r" }));
+    let j = json_of(&text);
+    assert!(j["written"] == false && j["queued"].is_null() && j["held"].is_null(), "{}", text);
+    let (text, _) = a.call("propose_change", json!({ "file": "constraints/orders.yaml", "content": rules.replace("Small ones only", "Only small ones"), "reason": "r" }));
+    assert_eq!(json_of(&text)["written"], true, "{}", text);
+}
+
 #[test]
 fn set_approvals_and_set_callers_write_what_a_person_accepts() {
     let sp = editable("write");
