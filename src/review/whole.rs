@@ -590,7 +590,7 @@ fn made_public(before: &Ontology, after: &Ontology, had: &[Json], ren: &HashMap<
         let row = had.iter().find(|c| c["op"] == "rename" && text(c, "kind") == kind_of(i.kind) && text(c, "from") == i.name);
         let name = row.map(|c| text(c, "name").to_string());
         let link = || i.name.split_once('.').and_then(|(e, l)| Some(format!("{}.{}", ren.get(e)?, l))).filter(|_| i.kind == crate::private::Kind::Link);
-        crate::private::Item::new(i.kind, &name.or_else(link).unwrap_or_else(|| i.name.clone()))
+        crate::private::Item::new(i.kind, name.or_else(link).unwrap_or_else(|| i.name.clone()))
     })
 }
 
