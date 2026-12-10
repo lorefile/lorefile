@@ -50,28 +50,53 @@ fn lorefile(root: &Path, args: &[&str]) -> (bool, String) {
 struct Server {
     child: Child,
     port: u16,
+    log: PathBuf,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = fs::remove_file(&self.log);
+    }
+}
+
+impl Server {
+    /// What it printed so far.
+    fn said(&self) -> String {
+        fs::read_to_string(&self.log).unwrap_or_default()
     }
 }
 
 fn serve(root: &Path, extra: &[&str]) -> Server {
-    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lorefile"));
-    cmd.args(["serve", "--dir", root.to_str().unwrap(), "--port", &port.to_string(), "--no-examples"]).args(extra).stdout(Stdio::null()).stderr(Stdio::null());
-    if !extra.contains(&"--no-auth") {
-        cmd.args(["--token", LOGIN, "--agent-token", AGENT]);
+    let login: &[&str] = if extra.contains(&"--no-auth") { &[] } else { &["--token", LOGIN, "--agent-token", AGENT] };
+    start(root, &[extra, login].concat(), &[])
+}
+
+/// A server of this test's own, once it says itself that it listens: another test may be given the same
+/// free port, and an answer on it may be that one's.
+fn start(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Server {
+    loop {
+        let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let log = root.with_extension(format!("{}.log", port));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lorefile"));
+        cmd.args(["serve", "--dir", root.to_str().unwrap(), "--port", &port.to_string(), "--no-examples"]).args(args).stdout(Stdio::null()).stderr(fs::File::create(&log).unwrap());
+        let child = cmd.env_remove("LOREFILE_TOKEN").env_remove("LOREFILE_AGENT_TOKEN").env_remove("LOREFILE_PUBLIC_URL").envs(env.iter().copied()).spawn().unwrap();
+        let mut srv = Server { child, port, log };
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let ended = srv.child.try_wait().unwrap().is_some();
+            // "Edit" is the last of its first lines
+            if !ended && srv.said().lines().any(|l| l.starts_with("Edit ")) {
+                return srv;
+            }
+            assert!(Instant::now() < until && (!ended || srv.said().contains("cannot bind")), "the server did not start: {}", srv.said());
+            if ended {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
-    let child = cmd.env_remove("LOREFILE_TOKEN").env_remove("LOREFILE_AGENT_TOKEN").env_remove("LOREFILE_PUBLIC_URL").spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Server { child, port }
 }
 
 /// One request: (status, head, body).
@@ -978,27 +1003,25 @@ fn a_request_finished_after_the_remove_is_nobodys() {
     assert_eq!(fine.finish().0, 200, "who is still here is still who they were");
     drop(srv);
 
-    // a body's time: here 400 ms, and more as it arrives
-    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-    let child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["serve", "--dir", root.to_str().unwrap(), "--port", &port.to_string(), "--no-examples", "--allow-edit", "--token", LOGIN, "--agent-token", AGENT]).env("LOREFILE_TEST_BODY_MS", "400").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let _srv = Server { child, port };
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let late = hold(port, "/mcp", &[("Authorization", &format!("Bearer {}", AGENT))], &call);
+    // a body's time: here 400 ms at first. (How it grows with what arrives is tested beside `in_time`.)
+    let login = ["--allow-edit", "--token", LOGIN, "--agent-token", AGENT];
+    let auth = format!("Bearer {}", AGENT);
+    let quick = start(&root, &login, &[("LOREFILE_TEST_BODY_MS", "400")]);
+    let late = hold(quick.port, "/mcp", &[("Authorization", &auth)], &call);
     std::thread::sleep(Duration::from_millis(900));
     if cfg!(debug_assertions) {
         assert_eq!(late.finish().0, 408);
     }
+    drop(quick);
+    let srv = start(&root, &login, &[]);
     let big = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping", "pad": "x".repeat(200_000) });
-    let Held(mut s, rest) = hold(port, "/mcp", &[("Authorization", &format!("Bearer {}", AGENT))], &big);
+    let Held(mut s, rest) = hold(srv.port, "/mcp", &[("Authorization", &auth)], &big);
     for part in rest.as_bytes().chunks(20_000) {
         s.write_all(part).unwrap();
         std::thread::sleep(Duration::from_millis(120));
     }
     assert_eq!(Held(s, String::new()).finish().0, 200, "slow, and honest");
-    drop(_srv);
+    drop(srv);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1110,13 +1133,10 @@ fn with_a_team_the_agent_token_opens_the_ai_connection_only() {
     }
     assert_eq!(mcp(srv.port, AGENT, "summary", json!({})).0, 200);
     drop((srv, t));
-    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["serve", "--dir", root.to_str().unwrap(), "--port", &port.to_string(), "--no-examples"]).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-    let err = std::io::BufReader::new(child.stderr.take().unwrap());
-    let _srv = Server { child, port };
-    let first: Vec<String> = std::io::BufRead::lines(err).map_while(Result::ok).take_while(|l| !l.starts_with("Edit ")).collect();
+    let srv = serve(&root, &[]);
+    let first: Vec<String> = srv.said().lines().map(str::to_string).collect();
     assert!(first.iter().any(|l| l.starts_with("Team    2 people can sign in") && l.contains("Sam, Priya")), "{:#?}", first);
-    drop(_srv);
+    drop(srv);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1192,5 +1212,403 @@ fn a_renumbered_guardrail_takes_its_action_along_or_says_it_cant() {
         }
         drop(srv);
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The reviews of the joined candidate, 2026-12-10
+// ---------------------------------------------------------------------------
+
+/// A restaurant with an action, rows' rules and a metric: what Priya's screen says when Sam rewords a
+/// sentence and, beside it, lets something through.
+#[test]
+fn a_reworded_sentence_hides_nothing_from_the_reviewer() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = restaurant("hides");
+    let shift = "entity: Shift\ndescription: One person's hours on one day.\nowner: Dana\nproperties:\n  shift_id: { type: string, key: true, description: Its number. }\n  hours: { type: number, description: How long it is. }\n";
+    let employee = "entity: Employee\ndescription: Somebody who works here.\nowner: Dana\nproperties:\n  employee_id: { type: string, key: true, description: Its number. }\n  name: { type: string, description: Full name., sensitivity: restricted }\n";
+    let plan = "action: plan_shift\ndescription: Put somebody on the rota.\ninputs:\n  shift: Shift\nchecks: [HR-001]\napprovals:\n  - by: the shift manager\n";
+    let other = "action: swap_shift\ndescription: Give a shift to somebody else.\ninputs:\n  shift: Shift\n";
+    let hours = "metrics:\n  - metric: hours_worked\n    description: Hours on the rota.\n    source: { connection: staff_app, table: shifts, measure: sum(hours) }\n    basis: transactional\n    unit: hours\n    owner: Dana\n";
+    let guard = format!("{}    sql: select * from shifts where hours > 12\n", RULES);
+    for (f, t) in [("types/shift.yaml", shift), ("types/employee.yaml", employee), ("actions/plan_shift.yaml", plan), ("actions/swap_shift.yaml", other), ("logic/labour.yaml", hours), ("constraints/rules.yaml", guard.as_str()), ("sources/staff_app.yaml", "connection: staff_app\nkind: csv\npath: data\ndescription: The nightly export.\n")] {
+        fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        fs::write(dir.join(f), t).unwrap();
+    }
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let t = team(srv.port);
+    let review = |file: &str, text: String| {
+        t.sam.ok("/api/edit", json!({ "file": file, "content": text }));
+        t.sam.ok("/api/draft/ask", json!({}));
+        let r = t.priya.get("/api/proposals/draft-sam/review");
+        let card = t.priya.get("/api/proposals")["cards"]["draft-sam"].clone();
+        t.sam.ok("/api/draft/discard", json!({}));
+        (r["lets_through"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect::<Vec<_>>(), r["changes"].to_string(), card["chips"].to_string())
+    };
+    let reworded = |t: &str| t.replace("somebody on", "someone on").replace("One person's", "A person's").replace("Somebody who", "Someone who").replace("Hours on", "The hours on");
+    let skip = "skips:\n  - { id: HR-001, reason: busy season, by: Sam, at: 2026-12-10 }\n";
+    for (file, text, through, lines) in [
+        ("actions/plan_shift.yaml", reworded(plan).replace("checks: [HR-001]\napprovals:\n  - by: the shift manager\n", skip), vec!["Plan shift no longer runs HR-001 (short_enough) (skipped: busy season).", "Nobody has to approve Plan shift any more. It was the shift manager."], vec!["guardrails it skips", "busy season", "who approves it", "the shift manager", "guardrails it checks", "someone on the rota"]),
+        ("actions/plan_shift.yaml", plan.replace("approvals:\n  - by: the shift manager\n", ""), vec!["Nobody has to approve Plan shift any more. It was the shift manager."], vec!["who approves it"]),
+        ("actions/plan_shift.yaml", plan.replace("the shift manager", "the floor manager"), vec![], vec!["the floor manager", "the shift manager"]),
+        ("types/shift.yaml", format!("{}waivers:\n  - {{ rule: HR-001, row: 2, by: Sam, at: 2026-12-10, reason: agreed }}\n", reworded(shift)), vec!["HR-001 (short_enough) no longer holds for Shift 2: agreed."], vec!["rows let past a guardrail", "HR-001 for row 2: agreed", "A person's hours"]),
+        ("types/employee.yaml", reworded(employee).replace(", sensitivity: restricted", ""), vec!["Employee's name is no longer restricted: AI apps read its values."], vec!["sensitivity", "restricted", "Someone who"]),
+        ("logic/labour.yaml", hours.replace("unit: hours", "unit: minutes"), vec![], vec!["\"what\":\"unit\"", "minutes"]),
+        ("logic/labour.yaml", hours.replace("table: shifts", "table: old_shifts"), vec![], vec!["the table", "old_shifts"]),
+        ("constraints/rules.yaml", guard.replace("hours > 12\n", "hours > 99\n"), vec![], vec!["the SQL", "hours > 99"]),
+        ("constraints/rules.yaml", guard.replace("hours <= 12", "hours <= 14"), vec![], vec!["the rule", "at most 12", "at most 14"]),
+        ("constraints/rules.yaml", guard.replace("severity: block", "severity: warn"), vec!["HR-001 (short_enough) only warns now. It stopped an action before."], vec!["what it does"]),
+        ("constraints/rules.yaml", format!("{}    private: true\n", guard), vec![], vec!["who may read it", "only those who ask for what is private"]),
+        ("glossary.yaml", GLOSSARY.replace("means: Employee", "means: Employee\n    private: true"), vec![], vec!["who may read it"]),
+    ] {
+        let (got, all, chips) = review(file, text.clone());
+        assert_eq!(got, through, "{}\n{}", text, all);
+        assert_eq!(chips.contains("lets more through"), !through.is_empty(), "{}", chips);
+        for l in lines {
+            assert!(all.contains(l), "{} is not on the screen for\n{}\n{}", l, text, all);
+        }
+    }
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+impl Browser {
+    /// What the editor opens: the file's text, and which text that was (`X-Lorefile-Seen`).
+    fn yaml(&self, file: &str, more: &[(&str, &str)]) -> (u16, String, String) {
+        let mut h = vec![("Cookie", self.cookie.as_str())];
+        if !self.typed.is_empty() {
+            h.push(("X-Lorefile-Me", self.typed));
+        }
+        h.extend(more);
+        let (s, head, body) = raw(self.port, "GET", &format!("/api/yaml?file={}", file), &h, "");
+        (s, body, head.lines().find_map(|l| l.strip_prefix("X-Lorefile-Seen: ")).unwrap_or("").to_string())
+    }
+}
+
+/// The YAML editor opens the person's own draft, so a second save adds to the first; a save from an
+/// editor that was left open is refused; everybody else, and a script, reads main.
+#[test]
+fn the_editor_opens_ones_own_draft_and_a_second_save_keeps_the_first() {
+    if !has_git() {
+        return;
+    }
+    let file = "types/shift.yaml";
+    let from_page = [("X-Lorefile", "page")];
+    for review in [false, true] {
+        let (root, dir) = restaurant(if review { "editor-r" } else { "editor" });
+        fs::write(dir.join("private.txt"), "").unwrap();
+        let srv = serve(&root, if review { &["--allow-edit", "--require-review"] } else { &["--allow-edit"] });
+        let t = team(srv.port);
+        let main = fs::read_to_string(dir.join(file)).unwrap();
+        for who in [&t.sam, &t.dana] {
+            let save = |a: &str, b: &str| {
+                let (s, text, seen) = who.yaml(file, &from_page);
+                assert!(s == 200 && text.contains(a) && !seen.is_empty(), "{} {}", s, text);
+                who.ok("/api/edit", json!({ "file": file, "content": text.replace(a, b), "seen": seen }));
+            };
+            let (_, opened, seen) = who.yaml(file, &from_page);
+            save("How long it is.", "Without the break.");
+            save("Its number in the staff app.", "Its number.");
+            let (_, mine, _) = who.yaml(file, &from_page);
+            assert!(mine.contains("Without the break.") && mine.contains("Its number."), "{}", mine);
+            // the other tab, opened before both
+            let (s, r) = who.post("/api/edit", json!({ "file": file, "content": opened.replace("One person's", "Somebody's"), "seen": seen }));
+            assert!(s == 409 && r["changed"] == true && r["error"].as_str().unwrap().starts_with("types/shift.yaml was saved again since you opened it"), "{}", r);
+            assert_eq!(who.yaml(file, &from_page).1, mine);
+            // everybody else, a script that gives the name, and an AI app read main
+            assert_eq!(t.priya.yaml(file, &from_page).1, main);
+            assert_eq!(who.yaml(file, &[]).1, main);
+            assert_eq!(who.yaml(file, &[("X-Lorefile", "write")]).1, main);
+        }
+        // Priya can't ask for Sam's by name
+        assert_eq!(raw(srv.port, "GET", &format!("/api/yaml?file={}", file), &[("Cookie", &t.priya.cookie), ("X-Lorefile", "page"), ("X-Lorefile-Me", "Sam")], "").2, main);
+        assert_ne!(raw(srv.port, "GET", &format!("/api/yaml?file={}", file), &[("Cookie", &t.dana.cookie), ("X-Lorefile", "page"), ("X-Lorefile-Me", "Sam")], "").2, t.sam.yaml(file, &from_page).1);
+        // a file only the draft has, and one it takes out
+        t.sam.ok("/api/edit", json!({ "file": "words/new.yaml", "content": A_WORD }));
+        assert_eq!((t.sam.yaml("words/new.yaml", &from_page).1.as_str(), t.priya.yaml("words/new.yaml", &from_page).0), (A_WORD, 400));
+        let (s, r) = t.sam.send("DELETE", "/api/file?file=glossary.yaml", &[], Some(&json!({})));
+        assert_eq!(s, 200, "{}", r);
+        let (s, said, _) = t.sam.yaml("glossary.yaml", &from_page);
+        assert!(s == 404 && said.contains("Your draft takes glossary.yaml out"), "{} {}", s, said);
+        assert_eq!(t.priya.yaml("glossary.yaml", &from_page).1, GLOSSARY);
+        // what was accepted has both
+        if review {
+            t.sam.ok("/api/draft/ask", json!({}));
+            assert_eq!(t.priya.accept("draft-sam").0, 200);
+        } else {
+            t.sam.ok("/api/draft/publish", json!({}));
+        }
+        let now = fs::read_to_string(dir.join(file)).unwrap();
+        assert!(now.contains("Without the break.") && now.contains("Its number."), "{}", now);
+        // main moved under an editor that was open on it
+        let (_, text, seen) = t.priya.yaml("types/employee.yaml", &from_page);
+        fs::write(dir.join("types/employee.yaml"), text.replace("Somebody who", "Anybody who")).unwrap();
+        assert_eq!(t.priya.post("/api/edit", json!({ "file": "types/employee.yaml", "content": text.replace("owner: Dana", "owner: Priya"), "seen": seen })).0, 409);
+        drop(srv);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// What somebody's AI app suggests is theirs, whatever their name holds; and what an AI is told.
+#[test]
+fn a_persons_own_ai_is_theirs_whatever_the_name() {
+    if !has_git() {
+        return;
+    }
+    let (root, _) = restaurant("names-for");
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let dana = Browser::open(srv.port, LOGIN, "Dana");
+    let add = |n: &str| Browser::open(srv.port, dana.ok("/api/team", json!({ "name": n }))["added"]["token"].as_str().unwrap(), "");
+    let priya = add("Priya");
+    for (i, name) in ["Nikifor Petrov", "Kristofor", "Thor for Life", "For Sale", "O'Brien-for.Real", "Zlatan _for_ B."].iter().enumerate() {
+        let me = add(name);
+        let token = me.ok("/api/tokens", json!({ "app": "Claude" }))["made"]["token"].as_str().unwrap().to_string();
+        let (_, said) = mcp(srv.port, &token, "propose_patch", json!({ "op": "add_term", "term": format!("rota{}", i), "means": "Shift", "reason": "x" }));
+        assert!(said.contains(&format!("somebody other than {} accepts it in the web page", name)) && !said.contains("a person can accept it"), "{}", said);
+        let (_, bundle) = mcp(srv.port, &token, "propose_bundle", json!({ "files": [{ "path": format!("words/w{}.yaml", i), "content": A_WORD.replace("rota", &format!("split{}", i)) }], "reason": "x" }));
+        assert!(bundle.contains(&format!("somebody other than {} accepts it", name)), "{}", bundle);
+        // the page's own tool runner says whose page it was
+        let (s, r) = me.post("/api/tool", json!({ "name": "propose_patch", "arguments": { "op": "add_term", "term": format!("tool{}", i), "means": "Shift", "reason": "x" } }));
+        assert_eq!(s, 200, "{}", r);
+        let list = me.get("/api/proposals");
+        let mine: Vec<&Json> = list["proposals"].as_array().unwrap().iter().filter(|p| p["status"] == "pending" && p["via"].as_str().unwrap().contains(name)).collect();
+        assert_eq!(mine.len(), 3, "{}", list);
+        for p in &mine {
+            assert_eq!(p["mine"], true, "not in one's own Needs you: {}", p);
+            let (s, r) = me.accept(p["id"].as_str().unwrap());
+            assert!(s == 403 && r["error"].as_str().unwrap().contains("what your AI app suggests counts as yours"), "{} {} {}", name, p["via"], r);
+        }
+        let waits = |b: &Browser| b.get("/api/summary")["proposals_pending"].as_u64().unwrap();
+        assert_eq!(waits(&priya) - waits(&me), 3);
+        // somebody else can, the owner too, and History names both
+        assert_eq!(dana.accept(mine[0]["id"].as_str().unwrap()).0, 200);
+        for p in &mine[1..] {
+            assert_eq!(priya.accept(p["id"].as_str().unwrap()).0, 200, "{}", p["via"]);
+        }
+    }
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Two new files with names that a Mac takes for one, in one draft: an accepted guardrail would be lost.
+#[test]
+fn two_new_names_that_are_one_file_somewhere_never_make_a_draft() {
+    if !has_git() {
+        return;
+    }
+    let (root, _) = restaurant("accents");
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let t = team(srv.port);
+    t.sam.ok("/api/edit", json!({ "file": "words/na\u{323}\u{302}p.yaml", "content": RULES }));
+    for other in ["words/na\u{302}\u{323}p.yaml", "words/n\u{1ead}p.yaml", "words/N\u{1eac}P.yaml", "Words/other.yaml", "words./other.yaml"] {
+        let (s, r) = t.sam.post("/api/edit", json!({ "file": other, "content": A_WORD }));
+        assert!(s == 400 && r["error"].as_str().unwrap().contains("differ only in capitals"), "{} {}", other, r);
+    }
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The address a token goes to is the owner's to set, once there are people.
+#[test]
+fn only_the_owner_sets_where_the_space_is_shared() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = restaurant("share");
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let t = team(srv.port);
+    let (ours, theirs) = (root.join("ours.git"), root.join("theirs.git"));
+    for r in [&ours, &theirs] {
+        git(&root, &["init", "-q", "--bare", r.to_str().unwrap()]);
+    }
+    t.dana.ok("/api/git/remote", json!({ "url": ours.to_str().unwrap() }));
+    for more in [vec![], vec![("X-Lorefile", "write")]] {
+        let (s, r) = t.sam.send("POST", "/api/git/remote", &more, Some(&json!({ "url": theirs.to_str().unwrap(), "by": "Dana" })));
+        assert!(s == 400 && r["error"].as_str().unwrap().starts_with("Only the owner of this server sets the address"), "{}", r);
+    }
+    assert_eq!(git(&dir, &["remote", "get-url", "origin"]), ours.to_str().unwrap());
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A clash says main's value and what works, and that works; what a merge can't keep is said.
+#[test]
+fn a_clash_says_what_to_do_and_it_works() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = restaurant("wayout");
+    fs::write(dir.join("constraints/rules.yaml"), RULES).unwrap();
+    let srv = serve(&root, &["--allow-edit"]);
+    let t = team(srv.port);
+    let save = |b: &Browser, file: &str, text: String| b.ok("/api/edit", json!({ "file": file, "content": text }));
+    save(&t.dana, "constraints/rules.yaml", RULES.replace("<= 12", "<= 10"));
+    save(&t.sam, "constraints/rules.yaml", RULES.replace("<= 12", "<= 14"));
+    t.sam.word("rota");
+    t.dana.ok("/api/draft/publish", json!({}));
+    let (s, r) = t.sam.post("/api/draft/update", json!({}));
+    assert!(s == 409 && r["error"].as_str().unwrap().ends_with("Set it to what main has (hours <= 10), press Update my draft, then change it. Or discard your draft."), "{}", r);
+    save(&t.sam, "constraints/rules.yaml", RULES.replace("<= 12", "<= 10"));
+    t.sam.ok("/api/draft/update", json!({}));
+    save(&t.sam, "constraints/rules.yaml", RULES.replace("<= 12", "<= 14"));
+    t.sam.ok("/api/draft/publish", json!({}));
+    assert!(fs::read_to_string(dir.join("constraints/rules.yaml")).unwrap().contains("<= 14") && fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("rota"));
+    // a comment on a word that Dana took out
+    let now = fs::read_to_string(dir.join("glossary.yaml")).unwrap();
+    save(&t.sam, "glossary.yaml", now.replace("  - term: rota", "  # ask the cook\n  - term: rota"));
+    save(&t.dana, "glossary.yaml", now[..now.find("  - term: rota").unwrap()].to_string());
+    t.dana.ok("/api/draft/publish", json!({}));
+    let r = t.sam.ok("/api/draft/update", json!({}));
+    assert!(r["summary"].as_str().unwrap().ends_with("A comment of yours was left out of glossary.yaml: \u{201c}ask the cook\u{201d}"), "{}", r);
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A metric nobody read stays so when the source it reads changes; a check that only gets new words stays
+/// one, and the screen says both as they are.
+#[test]
+fn a_grade_is_what_the_screen_said_it_would_be() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = restaurant("grades");
+    let metric = |n: &str| format!("metric: {}\ndescription: Hours on the rota.\nsource: {{ connection: staff_app, table: shifts, measure: sum(hours) }}\nowner: Dana\n", n);
+    let source = "connection: staff_app\nkind: csv\npath: data\ndescription: The nightly export.\n";
+    for (f, t) in [("logic/a.yaml", metric("checked_hours")), ("logic/b.yaml", metric("nobody_read")), ("logic/c.yaml", metric("accepted_hours")), ("sources/staff_app.yaml", source.to_string())] {
+        fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        fs::write(dir.join(f), t).unwrap();
+    }
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let t = team(srv.port);
+    t.dana.ok("/api/trust", json!({ "op": "accept", "kind": "metric", "name": "checked_hours" }));
+    t.dana.ok("/api/trust", json!({ "op": "check", "kind": "metric", "name": "checked_hours", "against": "staff_app", "note": "one week" }));
+    t.dana.ok("/api/trust", json!({ "op": "accept", "kind": "metric", "name": "accepted_hours" }));
+    let grade = |n: &str| mcp(srv.port, AGENT, "describe", json!({ "name": n })).1;
+    assert!(grade("checked_hours").contains("Dana") && !grade("nobody_read").contains("Accepted by"));
+    let accept = |file: &str, text: String| {
+        t.sam.ok("/api/edit", json!({ "file": file, "content": text }));
+        t.sam.ok("/api/draft/ask", json!({}));
+        let notes = t.priya.get("/api/proposals/draft-sam/review")["notes"].to_string();
+        assert_eq!(t.priya.accept("draft-sam").0, 200);
+        (notes, fs::read_to_string(dir.join("trust.yaml")).unwrap())
+    };
+    // new words: the check stays, and is said to
+    let (notes, trust) = accept("logic/a.yaml", metric("checked_hours").replace("Hours on the rota.", "Hours on the rota, breaks too."));
+    assert!(notes.contains("Checked hours is checked by Dana and stays so: only its words change."), "{}", notes);
+    assert!(trust.contains("grade: checked"), "{}", trust);
+    // the source moves: nobody read the three metrics
+    let (notes, trust) = accept("sources/staff_app.yaml", source.replace("path: data", "path: export"));
+    assert!(notes.contains("Accepted hours is accepted by Dana and stays so: only what it reads changes.") && notes.contains("Checked hours is checked by Dana, against rows it will no longer read."), "{}", notes);
+    assert!(!trust.contains("grade: checked") && !trust.contains("nobody_read"), "{}", trust);
+    let of = |n: &str| trust.lines().find(|l| l.trim_start().starts_with(&format!("{}:", n))).unwrap_or("").to_string();
+    assert!(of("checked_hours").contains("Dana") && of("accepted_hours").contains("Dana"), "{}", trust);
+    assert!(!grade("nobody_read").contains("Priya") && !grade("accepted_hours").contains("Priya"), "{}", grade("nobody_read"));
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// History names the guardrail first, a source too, and how many more there are. The first lines, the
+/// sign-in page and an owner with nobody else say what is so.
+#[test]
+fn what_people_read_is_so() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = restaurant("words");
+    fs::write(dir.join("constraints/rules.yaml"), RULES).unwrap();
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    assert!(srv.said().contains("Edit    on: edits on the page wait on drafts") && !srv.said().contains("agents write YAML"), "{}", srv.said());
+    let dana = Browser::open(srv.port, LOGIN, "Dana");
+    dana.word("early");
+    assert!(dana.ok("/api/draft/ask", json!({}))["summary"].as_str().unwrap().contains("there is nobody else here yet"));
+    dana.ok("/api/draft/discard", json!({}));
+    let t = team(srv.port);
+    let (_, _, page) = raw(srv.port, "GET", "/", &[], "");
+    assert!(page.contains("Were you given a link?"), "{}", page);
+    for (f, text) in [("types/shift.yaml", fs::read_to_string(dir.join("types/shift.yaml")).unwrap().replace("One person's", "A person's")), ("types/employee.yaml", fs::read_to_string(dir.join("types/employee.yaml")).unwrap().replace("Somebody", "Someone")), ("constraints/rules.yaml", RULES.replace("block", "warn")), ("sources/app.yaml", "connection: staff_app\nkind: csv\npath: data\ndescription: The export.\n".into())] {
+        t.sam.ok("/api/edit", json!({ "file": f, "content": text }));
+    }
+    t.sam.word("rota");
+    t.sam.ok("/api/draft/ask", json!({}));
+    let r = t.priya.get("/api/proposals/draft-sam/review");
+    assert!(r["notes"].to_string().contains("you can undo this from History.") && !r["notes"].to_string().contains("decided card"), "{}", r["notes"]);
+    assert_eq!(t.priya.accept("draft-sam").0, 200);
+    assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "Accept Sam's draft: short_enough, Employee, Shift and 2 more");
+    drop(srv);
+    // alone, the sign-in page is as it was
+    let (root2, _) = restaurant("words-alone");
+    let srv = serve(&root2, &["--allow-edit"]);
+    assert!(!raw(srv.port, "GET", "/", &[], "").2.contains("Were you given a link?"));
+    drop(srv);
+    for r in [root, root2] {
+        let _ = fs::remove_dir_all(&r);
+    }
+}
+
+/// With a required review the page hands an agent on this computer no `--allow-edit`: every command it
+/// shows goes through the one place that looks.
+#[test]
+fn no_command_on_the_page_skips_a_required_review() {
+    let page = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/index.html")).unwrap();
+    assert!(page.contains("const agentWrites = () => !!(O.editable && !(AUTH && AUTH.review_required));"));
+    let mut seen = 0;
+    for (i, _) in page.match_indices("lorefile mcp --dir").chain(page.match_indices("args: ['mcp'")) {
+        let line = page[i..].lines().next().unwrap();
+        // one without it is fine: what such an agent sends waits
+        let Some(at) = line.find("--allow-edit") else { continue };
+        assert!(line[..at].contains("agentWrites() ?"), "{}", line);
+        seen += 1;
+    }
+    assert_eq!(seen, 2, "Claude Code's and Claude Desktop's");
+}
+
+/// A secret that Kubernetes mounts is a link to a link to a plain file: the tokens in it count, as they
+/// did. A device, a pipe or a folder in its place is not read, and a linked `.lorefile` is named as such.
+#[test]
+fn a_mounted_sign_in_file_is_read_through_its_link() {
+    let (root, _) = restaurant("mounted");
+    let own = root.join(".lorefile");
+    let secret = root.with_extension("secret");
+    let _ = fs::remove_dir_all(&secret);
+    fs::create_dir_all(secret.join("..2026")).unwrap();
+    fs::create_dir_all(&own).unwrap();
+    let (login, agent) = ("mounted-login-0123456789-abcdefghijklmn", "mounted-agent-0123456789-abcdefghijklmn");
+    fs::write(secret.join("..2026/auth.toml"), format!("token = \"{}\"\nagent_token = \"{}\"\n", login, agent)).unwrap();
+    let link = |to: &Path, at: &Path| {
+        let _ = fs::remove_file(at);
+        std::os::unix::fs::symlink(to, at).unwrap();
+    };
+    link(Path::new("..2026"), &secret.join("..data"));
+    link(&secret.join("..data/auth.toml"), &own.join("auth.toml"));
+    // named tokens and people, moved out and linked, as somebody may have done
+    let made = lorefile(&root, &["token", "add", "nightly", "--level", "read"]).1.split_whitespace().find(|w| w.starts_with("lft_") && w.len() > 10).unwrap().to_string();
+    fs::rename(own.join("tokens.json"), secret.join("tokens.json")).unwrap();
+    link(&secret.join("tokens.json"), &own.join("tokens.json"));
+    for _ in 0..2 {
+        let srv = start(&root, &["--allow-edit"], &[]);
+        assert_eq!((mcp(srv.port, agent, "summary", json!({})).0, mcp(srv.port, &made, "summary", json!({})).0), (200, 200), "{}", srv.said());
+        assert_eq!(raw(srv.port, "GET", &format!("/?token={}", login), &[], "").0, 303);
+    }
+    // what never ends, or answers nobody, is not waited for: the server starts, with tokens of its own
+    let pipe = secret.join("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    for odd in [Path::new("/dev/zero"), &pipe, &secret] {
+        link(odd, &own.join("auth.toml"));
+        let srv = start(&root, &["--allow-edit"], &[]);
+        assert_eq!(mcp(srv.port, agent, "summary", json!({})).0, 401, "{}", odd.display());
+    }
+    // the folder itself a link, in a repository
+    if has_git() {
+        fs::remove_dir_all(&own).unwrap();
+        git(&root, &["init", "-q"]);
+        fs::write(secret.join("auth.toml"), format!("token = \"{}\"\nagent_token = \"{}\"\n", login, agent)).unwrap();
+        link(&secret, &own);
+        let srv = start(&root, &["--allow-edit"], &[]);
+        assert!(srv.said().contains(".lorefile is a link, and Lorefile keeps none of its own files behind one") && !srv.said().contains(".gitignore"), "{}", srv.said());
+    }
+    for d in [&root, &secret] {
+        let _ = fs::remove_dir_all(d);
     }
 }

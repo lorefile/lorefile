@@ -476,7 +476,7 @@ pub(crate) const WRONG_TOKEN: &str = "That is not this server's token. Check for
 /// The login token sent to `/mcp` (0.3.6): it is the page's password, and agents have their own.
 const LOGIN_TOKEN_ON_MCP: &str = "That is the login token: the page's password, which agents never use since Lorefile 0.3.6. Agents connect with the agent token: the server prints it when it starts (\"Agents …\"), and saves it as agent_token in .lorefile/auth.toml in the folder it serves, or where its first lines say (or it is in LOREFILE_AGENT_TOKEN, or given with --agent-token). Send Authorization: Bearer <agent token> instead.";
 /// A person's sign-in sent to `/mcp` (#108).
-const PERSON_ON_MCP: &str = "That is a person's sign-in, which opens the page and never the AI connection. Open Lorefile in a browser with your link, go to Settings › Team › Connect my AI, and give this app the token it makes there.";
+const PERSON_ON_MCP: &str = "That is a person's sign-in, which opens the page and never the AI connection. Open Lorefile in a browser with your link, go to Settings › Connect my AI, and give this app the token it makes there.";
 /// An AI app's token sent to the page, or typed into its sign-in (#108).
 const AI_TOKEN_ON_PAGE: &str = "That is an AI app's token, which opens the AI connection (/mcp) and never the page. To sign in here, open the link the owner gave you, or the one the server printed when it started.";
 /// `SIGN_IN_FIRST` on a server that people share, where each has a link of their own.
@@ -497,9 +497,9 @@ const OWNER_ONLY: &str = "Only the owner, who signs in with the login token, can
 const AGENT_TOKEN_ON_PAGE: &str = "That is the agent token, which agents send to /mcp. The page signs in with the login token: the server prints it when it starts (the link ending in ?token=…), and saves it as token in .lorefile/auth.toml, or where its first lines say.";
 
 /// The login screen: one card, in the page's design system.
-fn login_page(next: &str, error: Option<&str>) -> Resp {
+fn login_page(ctx: &Ctx, next: &str, error: Option<&str>) -> Resp {
     let err = error.map(|e| format!("<div class=\"err\">{}</div>", html_escape(e))).unwrap_or_default();
-    let html = LOGIN_HTML.replace("{{style}}", PAGE_STYLE).replace("{{logo}}", BRAND).replace("{{error}}", &err).replace("{{next}}", &html_escape(&local_path(next)));
+    let html = LOGIN_HTML.replace("{{team}}", if ctx.one_owner() { LOGIN_TEAM } else { "" }).replace("{{style}}", PAGE_STYLE).replace("{{logo}}", BRAND).replace("{{error}}", &err).replace("{{next}}", &html_escape(&local_path(next)));
     html_response(401, html)
 }
 
@@ -510,6 +510,9 @@ pub(crate) const PAGE_STYLE: &str = include_str!("ui/pages.css");
 /// Lorefile's name as the page's header writes it: the book, then the serif wordmark.
 pub(crate) const BRAND: &str = r##"<div class="brand"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18H5z"/><path d="M9 3v18M12 8h4M12 12h4"/></svg><span class="wordmark">Lorefile</span></div>"##;
 
+/// First on the sign-in page of a server that people share: they have no terminal, and no login token.
+const LOGIN_TEAM: &str = "<p><b>Were you given a link?</b> Open it again: it signs you in as yourself. Or paste its last part, from <code>lfp_</code> on, below. The login token is for whoever runs this server: don't ask for it.</p>\n";
+
 const LOGIN_HTML: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">
 <title>Lorefile · sign in</title>
@@ -517,7 +520,7 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 <body><main>
 {{logo}}
 {{error}}
-<form method="post" action="/api/login">
+{{team}}<form method="post" action="/api/login">
 <label for="token">Paste the login token printed in the terminal</label>
 <div class="row"><input id="token" class="secret" name="token" type="password" autocomplete="current-password" spellcheck="false" autofocus required></div>
 <label for="me" class="spaced">Your name</label>
@@ -1006,7 +1009,13 @@ fn own_suggestion(req: &Asked, ctx: &Ctx, p: &proposals::Proposal) -> Option<Str
     if !ctx.require_review || p.check.is_some() {
         return None;
     }
-    let behind = review::person_behind(&p.via);
+    let behind = match review::behind(&p.via) {
+        review::Behind::Unread => return Some("This server requires a review, and Lorefile can't read whose AI app suggested this, so nobody accepts it. Set it aside and ask for it again.".into()),
+        // an app's own sign-in (`identify`) named somebody of the team: theirs, as an AI app's token is
+        review::Behind::Verified(n) => ctx.person_named(&n).map(|p| p.name),
+        review::Behind::Person(n) => Some(n),
+        review::Behind::Nobody => None,
+    };
     match &req.me {
         Me::Person(me) => behind.filter(|n| team::same_person(n, &me.name)).map(|_| "This server requires a review, and what your AI app suggests counts as yours: another person accepts it.".to_string()),
         _ => {
@@ -1023,13 +1032,19 @@ fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, builtin: bool, edit: EditC
     if builtin {
         return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }));
     }
+    if path == "/api/edit" && !moves_to_private(path, body) {
+        let now = edit::safe_rel_path(str_field(body, "file")).ok().and_then(|f| std::fs::read_to_string(st.dir.join(f)).ok());
+        if let Some(no) = saved_since(body, now.as_deref()) {
+            return no;
+        }
+    }
     // an agent's proposal is validated and queued even when edit mode is off: the same code as MCP
     if as_tool {
         let args = body.get("arguments").cloned().unwrap_or(json!({}));
         let (reply, reload, saved) = {
             // whose page it was sent from (#108), and nothing straight to main while a review is required
             let via = req.me.person().map(|p| format!("agent via API (for {})", p.name)).unwrap_or_else(|| "agent via API".to_string());
-            let edit = if ctx.require_review { EditConfig { allow: false, commit: false, ..edit } } else { edit };
+            let edit = if ctx.require_review { EditConfig { allow: false, commit: false, reviewed: true, ..edit } } else { edit };
             let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&via).with_private(st);
             let r = srv.call_tool(str_field(body, "name"), &args);
             (r, srv.reload_needed.get(), srv.saved.take())
@@ -1336,6 +1351,35 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
     }
 }
 
+/// A file as this person's draft has it: `None` when the draft leaves it alone (or there is none),
+/// `Some(None)` when the draft takes it out. An error when git can't say: main's text in its place would
+/// undo the draft with the next save.
+fn drafted_text(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, name: &str, file: &str) -> Result<Option<Option<String>>, String> {
+    let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
+    let id = crate::branch::draft_id(name);
+    let Some(repo) = repo.filter(|_| tips.contains_key(&id)) else { return Ok(None) };
+    Ok(crate::branch::draft(&repo, &id)?.and_then(|d| d.files.into_iter().find(|(f, _)| f == file).map(|(_, t)| t)))
+}
+
+/// Which text the editor opened: it comes with the text, and goes back with the save (`seen`).
+const SEEN: &str = "X-Lorefile-Seen";
+
+fn text_seen(text: &str) -> String {
+    review::fingerprint(&[(String::new(), text.to_string())])
+}
+
+fn yaml_response(text: String) -> Resp {
+    let seen = text_seen(&text);
+    text_response(200, "text/yaml; charset=utf-8", text).with_header(header(SEEN, &seen)).with_header(header("Cache-Control", "no-store"))
+}
+
+/// A save of a whole file from an editor that was opened before the file was saved again (another tab,
+/// somebody's Accept): it would undo that one, so it is refused. `now`: the text the save would replace.
+fn saved_since(body: &Json, now: Option<&str>) -> Option<Resp> {
+    let seen = str_field(body, "seen");
+    (!seen.is_empty() && now.map(text_seen).as_deref() != Some(seen)).then(|| json_response_private(409, &json!({ "error": format!("{} was saved again since you opened it here, so this save would undo that one, and nothing was saved. Copy what you changed, open the file again and put it in there.", str_field(body, "file")), "changed": true })))
+}
+
 /// What a person's edit plans: the files it writes (`None` removes one), its sentence, and what it is about.
 type Planned = (Vec<(String, Option<String>)>, String, Option<(String, String)>);
 
@@ -1391,6 +1435,14 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
             (vec![(p.file, Some(p.text))], p.summary, Some((p.kind, p.name)))
         })
     } else {
+        let file = edit::safe_rel_path(str_field(body, "file")).unwrap_or_default();
+        let now = match draft.and_then(|d| d.files.iter().find(|(f, _)| *f == file)) {
+            Some((_, t)) => t.clone(),
+            None => std::fs::read_to_string(view.dir.join(&file)).ok(),
+        };
+        if let Some(no) = saved_since(body, now.as_deref()) {
+            return no;
+        }
         Ok((vec![(str_field(body, "file").to_string(), Some(str_field(body, "content").to_string()))], String::new(), None))
     };
     let (files, summary, label) = match planned {
@@ -1507,10 +1559,9 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             });
             match asked {
                 Ok(()) => {
-                    let n = if d.changes == 1 { "1 change".to_string() } else { format!("{} changes", d.changes) };
                     // event: none (a draft is the person's own until it is accepted or published)
-                    proposals::log(&w.dir, &by, &format!("{} asked for a review of their draft ({})", who, n), "");
-                    json_response_private(200, &json!({ "ok": true, "written": true, "id": crate::asks::id_of(&id), "summary": format!("Asked for a review of {}: it waits in everybody else's Needs you", n), "draft": crate::branch::draft_json(&repo, &d) }))
+                    proposals::log(&w.dir, &by, &format!("{} asked for a review of their draft", who), "");
+                    json_response_private(200, &json!({ "ok": true, "written": true, "id": crate::asks::id_of(&id), "summary": if ctx.one_owner() && !ctx.team.any() { "Asked for a review, and there is nobody else here yet: add a person in Settings › Team, and it waits for them" } else { "Asked for a review: it waits in everybody else's Needs you" }, "draft": crate::branch::draft_json(&repo, &d) }))
                 }
                 Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
             }
@@ -2483,7 +2534,11 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             edit::CommitPolicy::Always => " and commits each change (--commit-edits)",
             edit::CommitPolicy::Never => " (changes stay uncommitted: --no-commit-edits)",
         };
-        eprintln!("Edit    on: the page and agents write YAML into the spaces{}", commits);
+        if flags.require_review {
+            eprintln!("Edit    on: edits on the page wait on drafts, and what agents suggest waits too, until another person accepts");
+        } else {
+            eprintln!("Edit    on: the page and agents write YAML into the spaces{}", commits);
+        }
     } else {
         eprintln!("Edit    off (start with --allow-edit to edit from the page)");
     }
@@ -3474,7 +3529,7 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
         if let Some(t) = params.get("token") {
             return Err(match sign_in_with(t, ctx) {
                 Ok(cookie) => redirect(full_path).with_header(cookie_header(req, ctx, Some(&cookie))),
-                Err(why) => login_page(full_path, Some(why)),
+                Err(why) => login_page(ctx, full_path, Some(why)),
             });
         }
     }
@@ -3519,7 +3574,7 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
             Some(t) if ctx.agent.as_deref().is_some_and(|a| same_token(&t, a)) => AGENT_TOKEN_TEAM,
             _ => sign_in_first(ctx),
         };
-        let resp = if is_page { login_page(&next, None) } else { json_response(401, &json!({ "error": why })).with_header(header("WWW-Authenticate", "Bearer")) };
+        let resp = if is_page { login_page(ctx, &next, None) } else { json_response(401, &json!({ "error": why })).with_header(header("WWW-Authenticate", "Bearer")) };
         return Err(resp);
     }
     Ok(Door { who, public, oauth: false })
@@ -3608,7 +3663,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     let r = if form { redirect(&next) } else { json_response_private(200, &json!({ "ok": true, "signed_in": true })) };
                     r.with_header(cookie_header(req, ctx, Some(&cookie)))
                 }
-                Some(Err(why)) => if form { login_page(&next, Some(why)) } else { json_response_private(401, &json!({ "error": why })) },
+                Some(Err(why)) => if form { login_page(ctx, &next, Some(why)) } else { json_response_private(401, &json!({ "error": why })) },
             }
         };
         return resp;
@@ -3622,7 +3677,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         } else if !write_allowed(req) {
             json_response_private(403, &json!({ "error": WRITE_REFUSED }))
         } else if req.me != Me::Owner {
-            json_response_private(403, &json!({ "error": "Only the owner sees the agent token. Your AI apps get tokens of their own: Settings › Team › Connect my AI." }))
+            json_response_private(403, &json!({ "error": "Only the owner sees the agent token. Your AI apps get tokens of their own: Settings › Connect my AI." }))
         } else {
             // the agent token (0.3.6): what a person gives an agent; the login token is never handed out
             json_response_private(200, &json!({ "required": ctx.token.is_some(), "token": ctx.agent, "agent_token": ctx.agent }))
@@ -3828,6 +3883,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     carried = e.travel.as_deref().map(edit::Travel::json);
                     e.words
                 }),
+                // a token the owner types for Push or Pull goes to this address
+                "remote" if req.me.person().is_some() => Err("Only the owner of this server sets the address it shares with: whoever pushes sends their token there. Ask them to change it in Settings › Share this space.".to_string()),
                 "remote" => edit::git_set_remote(&space.dir, &spaces_root, str_field(&body, "url")),
                 "pull" => edit::git_pull_with(&space.dir, &spaces_root, edit::NetAsk { token: body.get("token").and_then(|t| t.as_str()), anyway: None }),
                 // `{ "keep": [{ "item": "entity Invoice", "keep": "theirs" }], "seen": "…", "status": false }`:
@@ -4161,6 +4218,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && crate::branch::draft_id(&me) != a.draft).count();
                 j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0) + n as u64);
             }
+            // what one's own AI app suggested waits for somebody else (a required review)
+            if ctx.require_review && req.me.person().is_some() {
+                let own = proposals::list(&st.dir).iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_some()).count();
+                j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0).saturating_sub(own as u64));
+            }
             json_response(200, &j)
         }
         (Method::Get, "/api/summary.md") => text_response(200, "text/markdown; charset=utf-8", ont.summary_markdown()),
@@ -4271,10 +4333,31 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         }
         (Method::Get, "/api/yaml") => {
             let file = params.get("file").cloned().unwrap_or_default();
+            // the page asking for a person: their own draft's text, which a save from the editor goes back
+            // to. A script (its saves go to main) and an agent read main, as every other person does
+            let mine = header_name(req).filter(|_| from_page(req) && !space.builtin && base_edit.allow);
+            let drafted = match mine.map(|n| drafted_text(ctx, &space_id, &space.dir, &spaces_root, &n, &file)).transpose() {
+                Ok(d) => d.flatten(),
+                Err(e) => {
+                    touched();
+                    return json_response_private(409, &json!({ "error": e }));
+                }
+            };
+            match drafted {
+                Some(Some(text)) => {
+                    touched();
+                    return yaml_response(text);
+                }
+                Some(None) => {
+                    touched();
+                    return json_response_private(404, &json!({ "error": format!("Your draft takes {} out, so there is nothing to open. Agents still read it on main until your draft is.", file), "removed": true }));
+                }
+                None => {}
+            }
             let safe = !file.contains("..") && (file.ends_with(".yaml") || file.ends_with(".yml")) && ont.files.contains(&file);
             if safe {
                 match std::fs::read_to_string(ont.root.join(&file)) {
-                    Ok(s) => text_response(200, "text/yaml; charset=utf-8", s),
+                    Ok(s) => yaml_response(s),
                     Err(e) => json_response(404, &json!({ "error": e.to_string() })),
                 }
             } else {
@@ -4445,7 +4528,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 j["own"] = json!(own_draft(req, server, s, &by));
                 waiting.push(j);
             }
-            let listed: Vec<Json> = waiting.into_iter().chain(all.iter().map(|p| if review::big::large_by_shape(p) { review::big::slim(p) } else { serde_json::to_value(p).unwrap_or(Json::Null) })).collect();
+            let listed: Vec<Json> = waiting
+                .into_iter()
+                .chain(all.iter().map(|p| {
+                    let mut j = if review::big::large_by_shape(p) { review::big::slim(p) } else { serde_json::to_value(p).unwrap_or(Json::Null) };
+                    // suggested by one's own AI app: somebody else accepts it
+                    if p.status == "pending" && req.me.person().is_some() && own_suggestion(req, server, p).is_some() {
+                        j["mine"] = json!(true);
+                    }
+                    j
+                }))
+                .collect();
             json_response(200, &json!({ "proposals": listed, "cards": cards, "activity": proposals::activity(&st.dir, 50), "editable": base_edit.allow, "history_on": history_on }))
         }
         (Method::Get, p) if p.starts_with("/api/proposals/") && p.ends_with("/review") => {
@@ -4476,9 +4569,15 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     if let Some(s) = &drafted {
                         j["fingerprint"] = json!(s.seen);
                         j["draft"] = json!({ "who": prop.name, "changes": s.draft.changes });
+                        if let Some(notes) = j["notes"].as_array_mut() {
+                            notes.extend(s.said.iter().map(|t| json!({ "kind": "lined", "text": format!("{}.", t.trim_end_matches('.')) })));
+                        }
                     }
                     if let Some(why) = own.or_else(|| drafted.as_ref().and_then(|s| s.clash.clone())).filter(|_| prop.status == "pending") {
                         j["can"]["accept"] = json!(false);
+                        if j["can"].get("groups").is_some() {
+                            j["can"]["groups"] = json!(false);
+                        }
                         j["can"]["why_not"] = json!(why);
                     }
                     // Accept merges its branch into main, the branch agents read
@@ -4685,7 +4784,7 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
     // a connection set to "wait for me" never writes, whatever --allow-edit says; the owner's own agents keep the flag
     let edit = match who {
         // a required review (#108): what any agent sends waits, the owner's own too
-        _ if ctx.require_review => EditConfig { allow: false, commit: false, ..ctx.edit },
+        _ if ctx.require_review => EditConfig { allow: false, commit: false, reviewed: true, ..ctx.edit },
         Caller::Connection(g) if !g.direct => EditConfig { allow: false, commit: false, ..ctx.edit },
         // a named token writes only at `direct`, and only on a server with --allow-edit
         Caller::Token(g) if g.level != tokens::Level::Direct => EditConfig { allow: false, commit: false, ..ctx.edit },
@@ -5013,6 +5112,16 @@ fn mcp_stream(req: Request, asked: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who
 
 #[cfg(test)]
 mod tests {
+    /// A minute, and one second more for each 8 KB that arrived: a large bundle over a slow line is in time,
+    /// one byte now and then is not.
+    #[test]
+    fn a_bodys_time_grows_with_what_arrived() {
+        let ago = |s: u64| super::Instant::now().checked_sub(super::Duration::from_secs(s));
+        let (Some(short), Some(long)) = (ago(50), ago(300)) else { return };
+        assert!(super::in_time(short, 0) && !super::in_time(long, 0) && !super::in_time(long, 1_000));
+        assert!(super::in_time(long, 4 * 1024 * 1024) && !super::in_time(long, 1024 * 1024));
+    }
+
     /// #38: a server an app starts prints nothing. Only the program's start-up lines (`run`, the
     /// program's wrapper) write to stderr themselves; every other line goes through
     /// `crate::notice`, which writes only in the program. The page's accept, which lane C moved to
