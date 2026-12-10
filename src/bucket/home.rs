@@ -371,16 +371,29 @@ impl Home {
         Err(OTHERS.into())
     }
 
-    /// An app's sign-in. It goes on when the bucket doesn't answer, as reading does: what it wrote waits in
-    /// the folder and is saved with the next look.
+    /// An app's sign-in, or a Sign out. Anybody can send one, so it holds nobody up, as reading doesn't, and
+    /// it goes on when the bucket doesn't answer. If it changed who may come in, that is saved before the
+    /// answer leaves; a change the bucket can't take now waits in the folder for the next look.
     pub fn access<T>(&self, moved: &dyn Fn(Moved), run: impl FnOnce(Moved) -> T) -> T {
-        let _alone = self.gate.write().unwrap_or_else(|e| e.into_inner());
-        let mut k = locked(&self.known);
-        let news = |k: &mut Known| if self.problem().is_none() { self.settle_and_tell(k, moved).unwrap_or_default() } else { Moved::default() };
-        let seen = news(&mut k);
-        let out = run(seen);
-        news(&mut k);
+        let seen = self.look(LOOK_SOON, moved);
+        let list = || ACCESS.map(|at| place(&self.dir, at).ok().flatten().and_then(|p| std::fs::metadata(p).ok()).map(|m| (m.len(), m.modified().ok())));
+        let (out, changed) = {
+            let _shared = self.gate.read().unwrap_or_else(|e| e.into_inner());
+            let was = list();
+            let out = run(seen);
+            (out, was != list())
+        };
+        if changed {
+            self.certain(moved, |_| ());
+        }
         out
+    }
+
+    /// With the bucket as it is now, whenever it was last asked: for somebody who is about to come in.
+    pub fn certain<T>(&self, moved: &dyn Fn(Moved), run: impl FnOnce(Moved) -> T) -> T {
+        let _alone = self.gate.write().unwrap_or_else(|e| e.into_inner());
+        let seen = if self.problem().is_none() { self.settle_and_tell(&mut locked(&self.known), moved).unwrap_or_default() } else { Moved::default() };
+        run(seen)
     }
 
     fn settle_and_tell(&self, k: &mut Known, moved: &dyn Fn(Moved)) -> Result<Moved, String> {

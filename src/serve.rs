@@ -3297,7 +3297,7 @@ fn answer_again(req: &mut Asked, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
 /// servers learn who signed in. Any other answer stays as it is, so a wrong token asks the bucket nothing.
 fn sure_sign_in(req: &mut Asked, resp: Resp, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     let Some(home) = ctx.home.as_ref().filter(|_| resp.headers().iter().any(|h| h.field.equiv("Set-Cookie"))) else { return resp };
-    home.access(&|moved| folder_moved(moved, reg, ctx), |moved| if moved.access { answer_again(req, reg, ctx) } else { resp })
+    home.certain(&|moved| folder_moved(moved, reg, ctx), |moved| if moved.access { answer_again(req, reg, ctx) } else { resp })
 }
 
 /// The folder changed under the server: news from the bucket, or a save put back (#110). What is kept in

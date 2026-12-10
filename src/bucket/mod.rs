@@ -139,6 +139,10 @@ impl Home {
         match *self {}
     }
 
+    pub fn certain<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
+        match *self {}
+    }
+
     pub fn json(&self) -> serde_json::Value {
         match *self {}
     }
