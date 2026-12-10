@@ -1188,6 +1188,50 @@ tags: [clients]
 
 A piece of work with a start and an end.
 
+## A space in one file
+
+**Experimental in 0.4.8.** To give a space to someone, move it to another computer or keep a copy, you used to zip the folder. That folder also holds who may sign in (`.lorefile/`), its git data, and your private definitions. Now one command writes what makes the space, and nothing else:
+
+```
+$ lorefile export --dir spaces/acme-shop --to acme.tar
+Wrote acme.tar: 14 YAML files, 3 proposals, 220 past changes.
+Left out, private: 2 files under private/. Add --include-private to write them.
+A past change may still name something deleted from private/ since: nothing here remembers that name, so it can't be masked.
+
+$ lorefile import --from acme.tar --into spaces/acme
+Loaded acme-shop into spaces/acme: 14 YAML files, 3 proposals waiting, 220 past changes to read.
+Nobody here has approved these definitions yet: the grades and the people list in the file were not loaded (--keep-grades, only for your own export).
+```
+
+| | In the file | When it is loaded |
+|---|---|---|
+| YAML files | as written, comments too | checked together as one change; a space with an error is not loaded |
+| Who accepted a decision (`accepted_on`, `approved_by` …) | yes | only with `--keep-grades`: the decision stays, with who it says decided, and those lines are taken out |
+| Grades and `people.yaml` | yes | only with `--keep-grades`, for your own export |
+| Proposals still waiting | what each would do, why, and who sent it | wait again, as an agent's, for a person here to accept |
+| Past changes | when, who, one sentence, file names | a list to read: History › Before this copy |
+| Private definitions | only with `--include-private` | as they were |
+| Rows (`data/`), sign-in, tokens, git data | never | never |
+
+- **Writing.** `acme.tar` is always a new file, outside any space's folder. With `--include-private`, on a Mac or Linux, only your user on this computer can open it; on Windows, whoever may read the folder it is in can. The files under `private/` stay out, and so does a waiting proposal that touches or would add a private definition. A private name in a description or a comment reads `(private)`. A definition marked `private: true` inside a shared file stops the export and names the file: move it to `private/`, or ask for everything with `--include-private`. A space with errors, or in an older format, is not written.
+- **What can't be recognised.** When a definition was deleted from `private/`, nothing here remembers its name, so an old change's sentence may still say it. The export tells you so whenever the space has a `private/` folder.
+- **Loading** goes into a new or empty folder only. A file that was cut short by a copy or a download is refused, never loaded in part. The file may come from a stranger, so nothing is unpacked: a link, a path with `..`, a hidden name, or any file Lorefile doesn't write refuses the whole file, and so does one past the limits (256 MB, 20,000 files, 500 proposals, 10,000 past changes). A refused file leaves nothing behind.
+- **History.** The loaded space starts a history of its own, with one change ("Loaded acme-shop from acme.tar"), and Undo works from there. When the folder you load into lies directly in a repository of yours, that change goes into that repository instead, and the command says so. The older changes are only a list: they can't be undone, and they prove nothing, since whoever wrote the file could type them. To hand over the real history, share the space's git address ([step 11](#11-keep-the-history-and-share-it)).
+- **Into an app's own store**, load the file into a folder, then `Space::load(folder)?.copy_to(store, &Decider::person("Sam"))`. The list of past changes goes along when the store keeps one (`StateStore::put_earlier`).
+
+**What is not in the file**, even with `--include-private`. If `acme.tar` is your backup, keep the folder itself too: a copy of the whole folder has all of this, the sign-in included, so keep that copy to yourself.
+
+- **A draft nobody published.** It is on its own branch, not in the space's files. The export says whose it is: publish it first if it belongs in the file.
+- **What was decided about proposals:** the accepted ones and those set aside, the approvals a waiting one has so far, and the steps of the run it came from. The `people.yaml` part of a waiting import stays behind too.
+- **The activity log:** who reviewed what and when, and the review dates worked out from it.
+- **The real history:** older versions to undo to, branches, the Share address. Of the past changes, the newest 10,000 that touched the space's YAML are listed, each with its author and the first 300 characters of its sentence, not who accepted it.
+- **Anything that is not the space's YAML:** rows, sign-in files and tokens, a `README.md`, a `.gitignore`, a YAML file with nothing in it.
+- **Another space this one uses** (`uses: {space: base}`). Load that one beside it first.
+
+The export also says when it leaves out a waiting proposal that no longer fits the space.
+
+For other tools, use the standards above: Apache Ossie (`--ossie`) and RDF (`--rdf`).
+
 ## Fields
 
 - **project_id** (string, key): Internal id, e.g. P-001
@@ -1576,7 +1620,7 @@ Renaming or merging someone rewrites every owner field that says the old name (a
 
 **Areas have an owner and a reviewer** too ([Sub-areas](#sub-areas)); People counts both as owning ("owns 3 guardrails · 1 area · reviews 2 areas"). **Approvers are counted**: the names an action's `approvals:` give, each name in `by` exactly as written (a `by` that still reads as a sentence, moved from format 4, is read up to its condition: "Deal Desk above $250k; VP Sales above 20% discount" is Deal Desk and VP Sales; "Nobody; Sales is notified" is nobody), are on People with what they approve ("approves 14 actions", which opens Actions narrowed to them). A rename leaves `approvals:` as written, since a `by` can hold more than a name; `people.yaml`'s other spellings keep the approvals with the person.
 
-Owner names, and the `by` names on grades, go wherever the ontology goes: into the Ossie and RDF exports and into every connected agent's `summary`. Use the names you would put in a document. `people.yaml` itself never leaves the space: neither export carries it.
+Owner names, and the `by` names on grades, go wherever the ontology goes: into the Ossie and RDF exports and into every connected agent's `summary`. Use the names you would put in a document. `people.yaml` itself goes only into [a space in one file](#a-space-in-one-file), which is the whole space, and is loaded from one only with `--keep-grades`; no other export carries it.
 
 Areas are `areas:` in `ontology.yaml` (`domains:` before format 5), and an area may hold [sub-areas](#sub-areas) one level down. From Home you can add one, rename it, describe it, reorder them, move entities in (written where the entity's area is said: its file's `area:`, its area's `entities:` list, or both) and delete an empty one; agents use the ops `add_area`, `rename_area`, `describe_area`, `move_to_area`, `order_areas` and `delete_area`, each of which takes a path (`Airside / Stands`). A kind with no area of its own follows its parent's. Deleting an entity takes it off its area's list in the same save. An area can say `color:` (blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre); a sub-area has its area's colour. Lorefile writes the colour only when a reorder or a delete would otherwise recolour an area. `people.yaml` and area colours arrived in format 2.
 
@@ -2359,6 +2403,8 @@ lorefile trust accept --area <area> --by NAME [--dry-run]          you read an a
 lorefile trust check <name> --against <source> --note "…" [--kind K] [--by NAME]   you ran it against real rows and it was right
 lorefile export --ossie [--out <folder>|<file>.json]          Apache Ossie: semantic model, ontology, mapping
 lorefile export --rdf [--format turtle|jsonld|ntriples|rdfxml] [--out <file>]   OWL, SKOS and SHACL
+lorefile export --to <file.tar> [--include-private]           the whole space in one new file (experimental)
+lorefile import --from <file.tar> --into <new folder> [--keep-grades]   load it back (experimental)
 lorefile import --from-ossie <semantic model> [--ontology F] [--mapping F] --into <folder> [--report] [--keep-grades]
 lorefile import --from-rdf <file> [--into <folder>] [--only A,B] [--depth N] [--no-parents] [--report] [--keep-grades]
 lorefile import --template sheets [--into <folder>]            the empty sheets, one example row each (into ./sheets)
@@ -2369,7 +2415,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 
 `--examples` (experimental, `mcp` and `serve`) offers the built-in examples to an agent on `--tools core` too; it can't be given with `--no-examples`. `--data-dir <folder>` (any command, repeatable) lets file sources read a folder outside their space; without it they read only inside it. `--allow-host <name>` (on `serve`, repeatable) is for `--no-auth` behind a proxy or in Docker: with no login the server answers only to `localhost`, `127.0.0.1`, `[::1]`, `*.localhost` and its `--host` address, so a web page on another site cannot reach it by pointing its own name here (DNS rebinding); add the name the proxy sends. `--no-history` (on `serve` and `mcp`) leaves a space with no repository as it is; without it, a server with `--allow-edit` starts its history at start-up. `--dir` picks the folder (defaults to `./ontology`, then `.`): an ontology folder, or a folder of spaces. `--space <id>` picks a space when there are several (`@…` for a shipped example); `--no-examples` leaves the shipped ones out. `--json` switches any command to machine output.
 
-Stable in every 0.4.x release ([STABILITY.md](STABILITY.md)): `validate`, `check`, `summary`, `describe`, `search`, `where`, `rules`, `new`, `init`, `export`, `import`, `migrate`, `mcp` and `serve`, and `--json` on `validate` and `check`. Experimental: `query`, `tables`, `instances`, `neighbors`, `path`, `trust`, `examples` and `preview`, and `summary`'s `--task` and `--max-words`. [`stability/cli.txt`](stability/cli.txt) lists every command and flag.
+Stable in every 0.4.x release ([STABILITY.md](STABILITY.md)): `validate`, `check`, `summary`, `describe`, `search`, `where`, `rules`, `new`, `init`, `export`, `import`, `migrate`, `mcp` and `serve`, and `--json` on `validate` and `check`. Experimental: `query`, `tables`, `instances`, `neighbors`, `path`, `trust`, `examples` and `preview`, `summary`'s `--task` and `--max-words`, `export --to` and `import --from`. [`stability/cli.txt`](stability/cli.txt) lists every command and flag.
 
 ## Use it from Rust
 
@@ -2418,7 +2464,7 @@ let check = space.check("refund_order", &inputs)?;
 space.accept(&waiting, &Decider::person("Sam"))?; // one MyDbStore::commit, made by the save gate
 ```
 
-The files stay YAML, one per path, as in a folder. An accept still goes through the save gate (compiled on today's files, refused on an error) and reaches the store as one `Commit`, written only if the store is still at the version the change was checked on; otherwise it is refused with nothing written, and the person looks again. A proposal lives in the store's `StateStore`, never in a file. `FolderStore` is a folder as a store (`Space::open` on one is `Space::load`), `MemoryStore` keeps a space in memory for tests, and `space.copy_to(store, &Decider::person("Sam"))` moves a space into an empty store, a folder's or your own, as one change. What only a folder has: branches and drafts (a proposal waits without a branch), `uses: {space: ..}` (a space in a store uses packs only), Push and Pull. Rows in files are read from the folder `Store::rows` names, if any.
+The files stay YAML, one per path, as in a folder. An accept still goes through the save gate (compiled on today's files, refused on an error) and reaches the store as one `Commit`, written only if the store is still at the version the change was checked on; otherwise it is refused with nothing written, and the person looks again. A proposal lives in the store's `StateStore`, never in a file. `FolderStore` is a folder as a store (`Space::open` on one is `Space::load`), `MemoryStore` keeps a space in memory for tests, and `space.copy_to(store, &Decider::person("Sam"))` moves a space into an empty store, a folder's or your own, as one change (with the list of past changes it came with, when it was loaded from [one file](#a-space-in-one-file)). What only a folder has: branches and drafts (a proposal waits without a branch), `uses: {space: ..}` (a space in a store uses packs only), Push and Pull. Rows in files are read from the folder `Store::rows` names, if any.
 
 **On Rust 1.87 or 1.88**, also say which Rust your app builds with, so Cargo picks dependencies that compile on it (an app has no `Cargo.lock` of Lorefile's, and the newest `uuid` needs Rust 1.89):
 

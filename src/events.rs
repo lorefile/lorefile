@@ -202,7 +202,7 @@ impl Masker {
     /// Whether a file holds or names a private definition, today or with `text` (the file as a
     /// change writes it: a new file may make a definition private).
     fn hides_file(&self, f: &str, text: Option<&str>) -> bool {
-        crate::private::under_private(f) || !crate::private::in_file(&self.set, f).is_empty() || self.names(f) || text.is_some_and(|t| marks_private(t) || self.names(t))
+        crate::private::under_private(f) || !crate::private::in_file(&self.set, f).is_empty() || self.names(f) || text.is_some_and(|t| crate::private::marks_private(t) || self.names(t))
     }
 
     /// Read `ev` as a caller who may not see private definitions: each file that holds or names
@@ -241,30 +241,6 @@ impl Masker {
             }
             _ => {}
         }
-    }
-}
-
-/// Whether a YAML text marks a definition private, which no set read from the space before the
-/// change knows yet: a `private` key that is true, at any depth, however it is spelled (`"private":
-/// true`, `private:  true # note`, a flow map). Read as YAML, never matched as text (re-check of
-/// the 0.4.5 review, 1). A text that isn't YAML and says "private" anywhere counts as one: an event
-/// stays quiet when in doubt.
-fn marks_private(text: &str) -> bool {
-    fn walk(v: &serde_yaml::Value) -> bool {
-        match v {
-            serde_yaml::Value::Mapping(m) => m.iter().any(|(k, v)| {
-                let private = k.as_str().is_some_and(|k| k.trim().eq_ignore_ascii_case("private"));
-                let yes = v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
-                (private && yes) || walk(v)
-            }),
-            serde_yaml::Value::Sequence(s) => s.iter().any(walk),
-            serde_yaml::Value::Tagged(t) => walk(&t.value),
-            _ => false,
-        }
-    }
-    match serde_yaml::from_str::<serde_yaml::Value>(text) {
-        Ok(v) => walk(&v),
-        Err(_) => text.to_ascii_lowercase().contains("private"),
     }
 }
 
@@ -548,6 +524,7 @@ fn resolved(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::private::marks_private;
     use std::sync::Mutex;
 
     fn catch_hook(private: bool) -> (Hook, Arc<Mutex<Vec<Event>>>) {

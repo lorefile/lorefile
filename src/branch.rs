@@ -97,7 +97,7 @@ fn safe_id(id: &str) -> Result<String, String> {
 }
 
 /// Who made a branch, as History says it: "Vinay", "Claude Code", "an agent".
-fn who_words(author: &str) -> String {
+pub(crate) fn who_words(author: &str) -> String {
     if author.to_ascii_lowercase().starts_with("agent") {
         let a = crate::review::agent_label(author);
         if a == "An agent" { "an agent".into() } else { a }

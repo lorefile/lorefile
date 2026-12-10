@@ -584,7 +584,7 @@ fn text_problem(key: &str, text: &str, copies: &StepWords, web_ok: bool, max: us
 
 /// What a claim saves, in words: "guardrail on send_newsletter: Large lists need approval
 /// (block)", "description of Draft".
-fn saves(op: &Json) -> String {
+pub(crate) fn saves(op: &Json) -> String {
     let f = |k: &str| op_text(op, k);
     match f("op") {
         "set_type_description" => format!("description of {}", f("type")),

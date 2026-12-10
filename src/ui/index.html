@@ -5330,8 +5330,19 @@ async function branchShow(name){
     if (route.screen === 'history') render();
   }
 }
+// History › Before this copy: the past changes a space came with when it was loaded from a file or copied (#99).
+// To read only: no Show, no Undo
+function earlierHtml(E){
+  if (!E || !E.total) return '';
+  const row = (c) => {
+    const n = (c.files || []).length, files = (c.files || []).slice(0, 3).join(', ') + (n > 3 ? ` +${fmtN(n - 3)} more` : '');
+    return `<div class="card hist"><div class="row"><span class="when" title="${esc(c.at)}">${esc(c.at ? when(c.at) : 'no date')}</span><span class="hint">${esc(c.who)}</span></div><b class="title-s">${esc(c.text)}</b>${files ? `<div class="mono hint">${esc(files)}</div>` : ''}</div>`;
+  };
+  const more = E.total > E.changes.length ? `<div class="row"><span class="hint">The newest ${fmtN(E.changes.length)} of ${fmtN(E.total)}.</span><button class="small" onclick="ui.histEarlier=B;render()">Show all</button></div>` : '';
+  return `<section id="earlier" class="col" aria-labelledby="earlier-h"><h2 class="title-s" id="earlier-h">Before this copy</h2><div class="hint">This space was loaded from a file or copied from elsewhere, and this is the list that came with it. It is only to read: nothing here can be undone, and nobody here checked who wrote it.</div>${E.changes.map(row).join('')}${more}</section>`;
+}
 async function renderHistory(v){
-  const [L, BR] = await Promise.all([api(B + '/api/git/log?limit=100'), api(B + '/api/git/branches').catch(() => null)]);
+  const [L, BR] = await Promise.all([api(B + '/api/git/log?limit=100' + (ui.histEarlier === B ? '&earlier=all' : '')), api(B + '/api/git/branches').catch(() => null)]);
   ui.hist = L.commits || []; ui.histDiff = ui.histDiff || {};
   const head = useHead('History', 'Every change to this space, newest first: who made it (an agent or a person), when, and what it did. Show lists it line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.');
   if (L.builtin) { v.innerHTML = main(head + `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and has no history of its own. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space</a> and that space starts one.` : 'Copy it into a space and that space starts one.'}</div>`); return; }
@@ -5355,7 +5366,7 @@ async function renderHistory(v){
     return `<div class="card hist"><div class="row"><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span>${tag(c.kind === 'agent' ? 'agent' : 'person', c.kind === 'agent' ? 'warn' : 'plain', 'small')}<span class="hint">${esc(c.author)}</span><span class="push"></span><button class="small" onclick="histShow(${jq(c.hash)})">${open ? 'Hide' : 'Show'}</button>${undo}</div><b class="title-s">${esc(c.message)}</b>${merged}<div class="mono hint">${esc(c.short)}${files ? ' · ' + esc(files) : ''}</div>${diff}</div>`;
   };
   const list = ui.hist.length ? ui.hist.map(row).join('') + (L.total > ui.hist.length ? `<div class="hint">The newest ${ui.hist.length} of ${L.total} changes. The rest are in git: <code>git -C ${esc(O.dir)} log</code></div>` : '') : (state ? '' : `<div class="empty-st"><p>No changes yet. The first save from this page, or the first thing an agent saves, shows up here, like <span class="serif">Accepted metric success</span>.</p></div>`);
-  v.innerHTML = main(head + state + branchesHtml(BR) + list, '', 'reading');
+  v.innerHTML = main(head + state + branchesHtml(BR) + list + earlierHtml(L.earlier), '', 'reading');
 }
 async function histShow(hash){
   ui.histShow = ui.histShow === hash ? null : hash; render();

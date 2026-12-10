@@ -490,7 +490,7 @@ pub fn fingerprints(dirs: &[PathBuf]) -> (Fingerprint, Fingerprint) {
     (all, shown)
 }
 
-fn has_manifest(dir: &Path) -> bool {
+pub(crate) fn has_manifest(dir: &Path) -> bool {
     dir.join("ontology.yaml").is_file() || dir.join("ontology.yml").is_file()
 }
 

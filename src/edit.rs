@@ -1191,6 +1191,9 @@ pub(crate) enum Perms {
     /// This user alone (mode 0600 on Unix), and on the disk before it takes the old one's place.
     #[cfg_attr(not(feature = "serve"), allow(dead_code))] // the sign-in's files
     OwnerOnly,
+    /// As any new file here, and on the disk before it takes its name.
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))] // a space in one file (#99)
+    OnDisk,
 }
 
 /// Write a file whole: into a new file beside it, which then takes its name. Every file Lorefile
@@ -1198,13 +1201,42 @@ pub(crate) enum Perms {
 /// always one made just now, under a name nobody can guess: whatever is at a name already, a link
 /// included, is neither written through nor removed.
 pub(crate) fn write_beside(full: &Path, bytes: &[u8], perms: Perms) -> std::io::Result<()> {
-    use std::hash::BuildHasher as _;
-    let names = (0..8).map(|i| full.with_file_name(format!(".lorefile-{:016x}.tmp", std::collections::hash_map::RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now(), i)))));
-    write_by_way_of(full, bytes, perms, names)
+    write_by_way_of(full, bytes, perms, names_beside(full), |tmp, full| std::fs::rename(tmp, full))
 }
 
-/// `write_beside` through the first of `names` that nothing is at.
-fn write_by_way_of(full: &Path, bytes: &[u8], perms: Perms, names: impl Iterator<Item = PathBuf>) -> std::io::Result<()> {
+/// `write_beside` for a file that must not be there yet (#99): it appears under its name whole, or not
+/// at all, so a program stopped part way leaves nothing that looks like it. What has the name already,
+/// or took it meanwhile, stays as it is, and the error is `AlreadyExists`.
+#[cfg(feature = "cli")]
+pub(crate) fn write_new(full: &Path, bytes: &[u8], perms: Perms) -> std::io::Result<()> {
+    write_by_way_of(full, bytes, perms, names_beside(full), |tmp, full| match std::fs::hard_link(tmp, full) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(tmp);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => take_the_name(tmp, full),
+    })
+}
+
+/// `tmp` under the name `full` on a disk without hard links (a USB stick's): the name is taken first,
+/// by an empty file only made if nothing has it, and `tmp` then goes over that.
+#[cfg(feature = "cli")]
+fn take_the_name(tmp: &Path, full: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(full)?;
+    std::fs::rename(tmp, full).inspect_err(|_| {
+        let _ = std::fs::remove_file(full);
+    })
+}
+
+/// Names for a temporary file beside `full` that nobody can guess.
+fn names_beside(full: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    use std::hash::BuildHasher as _;
+    (0..8).map(|i| full.with_file_name(format!(".lorefile-{:016x}.tmp", std::collections::hash_map::RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now(), i)))))
+}
+
+/// Write by way of the first of `names` that nothing is at; `place` gives that file its own name.
+fn write_by_way_of(full: &Path, bytes: &[u8], perms: Perms, names: impl Iterator<Item = PathBuf>, place: impl Fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -1224,10 +1256,10 @@ fn write_by_way_of(full: &Path, bytes: &[u8], perms: Perms, names: impl Iterator
                 Ok(m) if m.is_file() => f.set_permissions(m.permissions()),
                 _ => Ok(()),
             },
-            Perms::OwnerOnly => f.sync_all(),
+            Perms::OwnerOnly | Perms::OnDisk => f.sync_all(),
         });
         drop(f);
-        return written.and_then(|_| std::fs::rename(&tmp, full)).inspect_err(|_| {
+        return written.and_then(|_| place(&tmp, full)).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         });
     }
@@ -2658,10 +2690,8 @@ pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -
         Home::Other(_) => return Home::Other(PathBuf::new()).word().into(),
         Home::Own(repo) => {
             if repo != canon(dir) {
-                // a new space inside the folder of spaces' repository: its rows stay out too
-                ignore_data(dir);
                 let id = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let _ = commit_all_as(dir, &format!("Start the space {}", id), via);
+                let _ = join_history(dir, via, &format!("Start the space {}", id));
             }
             return "on".into();
         }
@@ -2671,6 +2701,13 @@ pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -
         Ok(_) => "on".into(),
         Err(e) => format!("off (git could not start a repository: {})", e.lines().next().unwrap_or("")),
     }
+}
+
+/// A new space inside the folder of spaces' repository: its next commit, with this message. Its rows
+/// stay out too.
+pub(crate) fn join_history(dir: &Path, via: &str, message: &str) -> Result<Option<String>, String> {
+    ignore_data(dir);
+    commit_all_as(dir, message, via)
 }
 
 fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
@@ -3706,8 +3743,8 @@ fn unreadable_line(f: &CarriedFile) -> String {
 /// manifest is a space, at any depth (a folder of spaces, a project that keeps spaces deep inside
 /// it), and each is looked at as the push would send it:
 ///
-/// - each definition that says `private: true` in a file Share pushes (`private::pushed`), in
-///   HEAD's tree compiled through the loader: W161's first list (`private::keyed_pushed`), on what
+/// - each definition that says `private: true` in a file Share pushes, in
+///   HEAD's tree compiled through the loader: W161's first list (`private::leaving`), on what
 ///   the push sends rather than on the folder;
 /// - each such definition in an older version of a pushed file that a commit the push sends
 ///   carries, when HEAD no longer shows it (moved to `private/` or removed since; one made shared
@@ -3836,7 +3873,7 @@ fn loader_key(p: &str) -> String {
 
 /// Whether the loader reads this file of a space (its path from the space's folder): YAML, and no
 /// folder or file named `data` or `target` or starting with a dot on the way (`loader::load_with`).
-fn loader_reads(inner: &str) -> bool {
+pub(crate) fn loader_reads(inner: &str) -> bool {
     let skipped = |name: &str| name == "data" || name.starts_with('.') || name == "target";
     (inner.ends_with(".yaml") || inner.ends_with(".yml")) && !inner.split('/').any(skipped)
 }
@@ -3932,6 +3969,50 @@ fn compile_over(dir: &Path, ov: &Overrides) -> Result<Ontology, Unanswered> {
     r
 }
 
+/// Every name that some version of the repository's shared files called private and no file shows
+/// now (#99): what a list of past changes masks beside today's. Push's own look, over every commit.
+/// An error, in words, when it can't be told for this space: a version of a file that could not be
+/// read, or one that holds a file of its `private/`, whose names this look doesn't read.
+pub(crate) fn once_private(root: &Path) -> Result<Vec<String>, String> {
+    let Some(repo) = git_root(root)? else { return Ok(Vec::new()) };
+    let seen = travel_in(&repo, root, &[], std::time::Instant::now() + PUSH_CHECK_WAIT).map_err(|e| match e {
+        Unanswered::TimedOut => "it took longer than 90 seconds".to_string(),
+        Unanswered::Failed(why) => why,
+    })?;
+    // of this space's own files: a change that touched a neighbour's is never told in its words
+    if seen.files.iter().any(|f| f.here) {
+        return Err("an older version holds a file of private/".into());
+    }
+    if let Some(f) = seen.unreadable.iter().find(|f| f.here) {
+        return Err(format!("a version of {} could not be read", f.file));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for k in &seen.keyed {
+        let own = k.name.rsplit(['.', '/']).next().unwrap_or("").trim();
+        names.extend([k.name.as_str(), own].into_iter().filter(|n| n.chars().count() >= 3).map(str::to_string));
+    }
+    // the longest first: `Order.internal_note` before `internal_note`
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    names.dedup();
+    Ok(names)
+}
+
+/// Of these older versions of files, the texts that may say `private`. Every one is read, or it is an
+/// error, but a few at a time, and the others are let go: thousands of versions of a large file never
+/// fill the memory (#99's engineer review).
+fn older_that_say_private(h: &dyn history::History, repo: &Path, ids: &[String], until: std::time::Instant) -> Result<std::collections::HashMap<String, String>, Unanswered> {
+    const AT_ONCE: usize = 50;
+    let mut out = std::collections::HashMap::new();
+    for some in ids.chunks(AT_ONCE) {
+        let got = h.blob_texts(repo, some, until)?;
+        if let Some(gone) = some.iter().find(|o| !got.contains_key(*o)) {
+            return Err(Unanswered::Failed(format!("git could not read the file {}", gone)));
+        }
+        out.extend(got.into_iter().filter(|(_, t)| says_private(t)));
+    }
+    Ok(out)
+}
+
 /// `private_in_push` for the space at `root` in `repo`, stopped at `until`.
 fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Instant) -> Result<Travel, Unanswered> {
     let h = history::current();
@@ -3986,17 +4067,15 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     // address has nothing this repository holds), then what each adds or changes in these spaces
     let empty = [RemoteHas::default()];
     let mut sent: Vec<String> = Vec::new();
+    let mut once: std::collections::HashSet<String> = Default::default();
     for one in if has.is_empty() { &empty[..] } else { has } {
-        for c in h.walk_minus(repo, "HEAD", &one.tips, until)? {
-            if !sent.contains(&c) {
-                sent.push(c);
-            }
-        }
+        sent.extend(h.walk_minus(repo, "HEAD", &one.tips, until)?.into_iter().filter(|c| once.insert(c.clone())));
     }
     // the first commit's files too, whatever `log.showRoot` says (the 0.4.4 review's item 4)
     let scopes: Vec<String> = spaces.iter().map(|s| if s.is_empty() { ".".to_string() } else { s.clone() }).collect();
     let mut earlier_files: Vec<std::collections::BTreeMap<String, Vec<String>>> = vec![Default::default(); spaces.len()];
     let mut older: Vec<(usize, String, String)> = Vec::new();
+    let mut listed: std::collections::HashSet<(usize, String, String)> = Default::default();
     let changes = if sent.is_empty() { Vec::new() } else { h.added_blobs(repo, &sent, &scopes, until)? };
     for (oid, path) in changes {
         let Some((i, inner)) = inside(&path) else { continue };
@@ -4006,14 +4085,18 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
             if !tracked[i].iter().any(|(p, o)| *p == inner && *o == oid) {
                 earlier_files[i].entry(inner).or_default().push(oid);
             }
-        } else if loader_reads(&inner) && crate::private::pushed(&inner) && yaml[i].get(&inner) != Some(&oid) && !older.iter().any(|(j, p, o)| *j == i && *p == inner && *o == oid) {
+        } else if loader_reads(&inner) && yaml[i].get(&inner) != Some(&oid) && listed.insert((i, inner.clone(), oid.clone())) {
             older.push((i, inner, oid));
         }
     }
-    let mut ids: Vec<String> = yaml.iter().flat_map(|m| m.values().cloned()).chain(older.iter().map(|(_, _, o)| o.clone())).collect();
+    let mut ids: Vec<String> = yaml.iter().flat_map(|m| m.values().cloned()).collect();
     ids.sort();
     ids.dedup();
-    let texts = h.blob_texts(repo, &ids, until)?;
+    let mut texts = h.blob_texts(repo, &ids, until)?;
+    let mut past: Vec<String> = older.iter().map(|(_, _, o)| o.clone()).filter(|o| !texts.contains_key(o)).collect();
+    past.sort();
+    past.dedup();
+    texts.extend(older_that_say_private(h, repo, &past, until)?);
     let text_of = |oid: &str| texts.get(oid).cloned().ok_or_else(|| Unanswered::Failed(format!("git could not read the file {}", oid)));
     // what each address's copy of the pushed branch holds (path → blob): a blob it already has at
     // the same path has already left this computer, and is not listed again (the 0.4.4 review's
@@ -4056,11 +4139,11 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
         // in it (the 0.4.4 review's item 3): it is listed, by name
         let failed = |ont: &Ontology, key: &str| ont.failed_files.iter().any(|(f, _)| f.replace('\\', "/") == key);
         for (p, oid) in &yaml[i] {
-            if crate::private::pushed(p) && failed(&head, p) && says_private(&text_of(oid)?) && !left(&full(space, p), oid) {
+            if failed(&head, p) && says_private(&text_of(oid)?) && !left(&full(space, p), oid) {
                 out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: p.clone(), earlier: false, changed: older_there(&full(space, p), oid), ignored: false });
             }
         }
-        for (item, e) in crate::private::keyed_pushed(&head_set) {
+        for (item, e) in crate::private::leaving(&head_set, |f| yaml[i].contains_key(f)) {
             let file = e.file.replace('\\', "/");
             let oid = yaml[i].get(&file).cloned().unwrap_or_default();
             if left(&full(space, &file), &oid) {
@@ -4074,8 +4157,9 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
         // as many times as one file has such versions, not once per version
         let mut rounds: Vec<Vec<(&String, String)>> = Vec::new();
         for (_, inner, oid) in older.iter().filter(|(j, _, _)| *j == i) {
-            let text = text_of(oid)?;
-            if !says_private(&text) || left(&full(space, inner), oid) {
+            // every older version was read above; one not kept says nothing private
+            let Some(text) = texts.get(oid).filter(|t| says_private(t)).cloned() else { continue };
+            if left(&full(space, inner), oid) {
                 continue;
             }
             match rounds.iter_mut().find(|r| !r.iter().any(|(p, _)| *p == inner)) {
@@ -4097,7 +4181,7 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
                     out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: (*inner).clone(), earlier: true, changed: false, ignored: false });
                 }
             }
-            for (item, e) in crate::private::keyed_pushed(&crate::private::PrivateSet::of(&was)) {
+            for (item, e) in crate::private::leaving(&crate::private::PrivateSet::of(&was), |f| round.iter().any(|(p, _)| *p == f)) {
                 let file = e.file.replace('\\', "/");
                 if !round.iter().any(|(p, _)| **p == file) {
                     continue;
@@ -4143,7 +4227,9 @@ pub fn plan_to_private(root: &Path, file: &str) -> Result<Vec<(String, Option<St
     if crate::private::under_private(&rel) {
         return Err(format!("{} is in private/ already", rel));
     }
-    if !crate::private::pushed(&rel) || matches!(rel.as_str(), "ontology.yaml" | "ontology.yml") {
+    // `uses/<base>/…` is the name a base's file is shown by; one that lies here is the space's to move
+    let base = rel.starts_with("uses/") && !crate::store::is_file_at(&resolve_in_root(root, &rel)?);
+    if base || matches!(rel.as_str(), "ontology.yaml" | "ontology.yml") {
         return Err(format!("{} can't move to private/: only the space's own definition files do, never its manifest or a base's file", rel));
     }
     let text = crate::store::read_at(&resolve_in_root(root, &rel)?).map_err(|_| format!("{} does not exist", rel))?;
@@ -4364,6 +4450,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Push's look, and the export's, over a long history: every older version is read, and only those
+    /// that may say `private` are held, wherever in the history they are. One that can't be read is an
+    /// error, never a version that says nothing.
+    #[test]
+    fn a_long_history_is_looked_through_without_holding_it() {
+        if history::available() != Some(true) {
+            return;
+        }
+        let dir = starter("long-look");
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        let file = dir.join("types/quiet.yaml");
+        for n in 0..130 {
+            let private = if n == 3 || n == 120 { "private: true\n" } else { "" };
+            std::fs::write(&file, format!("entity: Quokka{}\ndescription: Version {}.\n{}properties:\n  id: {{ type: string, key: true }}\n", if n == 3 { "One" } else { "" }, n, private)).unwrap();
+            commit_files(&dir, &["types/quiet.yaml".into()], "A version", PAGE).unwrap();
+        }
+        std::fs::remove_file(&file).unwrap();
+        commit_files(&dir, &["types/quiet.yaml".into()], "Gone", PAGE).unwrap();
+        let (h, repo, until) = (history::current(), canon(&dir), std::time::Instant::now() + std::time::Duration::from_secs(60));
+        let commits = h.walk_minus(&repo, "HEAD", &[], until).unwrap();
+        let mut ids: Vec<String> = h.added_blobs(&repo, &commits, &[".".into()], until).unwrap().into_iter().filter(|(_, p)| p == "types/quiet.yaml").map(|(o, _)| o).collect();
+        assert_eq!(ids.len(), 130);
+        let kept = older_that_say_private(h, &repo, &ids, until).unwrap();
+        assert!(kept.len() == 2 && kept.values().all(|t| t.contains("private: true")), "{:?}", kept);
+        ids.push("0123456789012345678901234567890123456789".into());
+        assert!(older_that_say_private(h, &repo, &ids, until).is_err());
+        let seen = travel_in(&repo, &dir, &[], until).unwrap();
+        let names: std::collections::BTreeSet<&str> = seen.keyed.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["Quokka", "QuokkaOne"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Share's Move to private/ takes a file that lies in a folder of the space's called `uses/`; a base's
+    /// file, shown by such a name and not there, is refused as before.
+    #[test]
+    fn move_to_private_takes_a_file_from_the_space_s_own_uses_folder() {
+        let dir = starter("uses-to-private");
+        std::fs::create_dir_all(dir.join("uses/till")).unwrap();
+        std::fs::write(dir.join("uses/till/words.yaml"), "terms: []\n").unwrap();
+        assert_eq!(plan_to_private(&dir, "uses/till/words.yaml").unwrap(), vec![("private/uses/till/words.yaml".to_string(), Some("terms: []\n".to_string())), ("uses/till/words.yaml".to_string(), None)]);
+        assert!(plan_to_private(&dir, "uses/pack-personal/types/note.yaml").unwrap_err().contains("never its manifest or a base's file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new file takes its name whole, never from a file that has it or took it meanwhile, and leaves
+    /// no temporary file; on a disk without hard links too (#99's engineer review, S1).
+    #[cfg(feature = "cli")]
+    #[test]
+    fn a_new_file_never_takes_a_name_that_is_taken() {
+        let d = std::env::temp_dir().join(format!("lorefile-write-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let names = || std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect::<std::collections::BTreeSet<_>>();
+        let full = d.join("acme.tar");
+        write_new(&full, b"one", Perms::OnDisk).unwrap();
+        assert_eq!(write_new(&full, b"two", Perms::OnDisk).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        // the name is taken between the writing and the naming
+        let late = d.join("late.tar");
+        let placed = write_by_way_of(&late, b"mine", Perms::OnDisk, names_beside(&late), |tmp, full| {
+            assert_eq!(std::fs::read(tmp).unwrap(), b"mine", "written whole before it has its name");
+            std::fs::write(full, "theirs").unwrap();
+            take_the_name(tmp, full)
+        });
+        assert_eq!(placed.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        let other = d.join("other.tar");
+        write_by_way_of(&other, b"three", Perms::OnDisk, names_beside(&other), take_the_name).unwrap();
+        for (f, text) in [(&full, "one"), (&late, "theirs"), (&other, "three")] {
+            assert_eq!(std::fs::read_to_string(f).unwrap(), text);
+        }
+        assert_eq!(names().len(), 3, "{:?}", names());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A file replaced by way of a temporary one: what is at a name already, a link included, is
     /// neither written through nor removed; the next name is used, nothing is left beside the file, and
     /// who may read it is as asked.
@@ -4377,8 +4536,8 @@ mod tests {
         std::fs::write(&outside, "mine").unwrap();
         std::os::unix::fs::symlink(&outside, &planted).unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        write_by_way_of(&full, b"one", Perms::New, [planted.clone(), free.clone()].into_iter()).unwrap();
-        assert_eq!(write_by_way_of(&full, b"two", Perms::New, [planted.clone()].into_iter()).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        write_by_way_of(&full, b"one", Perms::New, [planted.clone(), free.clone()].into_iter(), |a, b| std::fs::rename(a, b)).unwrap();
+        assert_eq!(write_by_way_of(&full, b"two", Perms::New, [planted.clone()].into_iter(), |a, b| std::fs::rename(a, b)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!((std::fs::read(&full).unwrap(), std::fs::read(&outside).unwrap()), (b"one".to_vec(), b"mine".to_vec()));
         assert!(std::fs::symlink_metadata(&planted).unwrap().file_type().is_symlink() && !free.exists());
         // a file that is itself a link is replaced, never written through

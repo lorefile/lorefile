@@ -69,6 +69,23 @@ The file format is still 5. `stability/api.txt` gains 12 lines and `cli.txt` 4; 
 - **Windows is untested.** The built-in ships in the Windows full build, and no CI job runs it there.
 - 0.4.5's known issues stand, and 0.4.4's with them, except half of 0.4.4's line on Push: a merge commit's own changes are now looked at. A definition made shared since, whose older private text an unpushed commit still carries, is still not listed.
 
+### A space in one file (#99)
+
+To hand a space to someone you zipped its folder, with the sign-in files, the git data and the private definitions in it. Now `lorefile export --dir acme-shop --to acme.tar` writes the space alone, and `lorefile import --from acme.tar --into spaces/acme` loads it into a new folder ([README](README.md#a-space-in-one-file)). The file format is still 5, and no verdict changes.
+
+Added:
+
+- \[experimental\] `lorefile export --to <file>`: the YAML files as written, the proposals still waiting, and the past changes as a list (when, who, one sentence, file names). Never rows, sign-in files, tokens or git data. Private definitions stay out unless `--include-private` asks for them; one marked `private: true` inside a shared file stops the export and is named.
+- \[experimental\] `lorefile import --from <file> --into <folder>`, into a new or empty folder, through the save gate as one change. The file may be a stranger's: nothing is unpacked, anything Lorefile doesn't write there refuses the whole file, so does a file cut short, and a refused file leaves nothing behind. Nothing in it counts as approved here: grades, `people.yaml` and what a decision says about who accepted it load only with `--keep-grades`, and each proposal waits again as an agent's.
+- History on the page lists what a space came with under **Before this copy**: to read, with no Undo.
+- \[experimental\] `StateStore::earlier` and `StateStore::put_earlier`, both with a default that keeps nothing, so no store has to change. `Space::copy_to` carries that list into a store that keeps it.
+
+Fixed:
+
+- **A waiting proposal that would add a private definition is private while it waits.** `Space::proposals` gave its whole text, and `describe` (MCP and the command line) and the hint "… is waiting in p-…" gave its names, to a caller who may not see private definitions, most of all in a space that had nothing private yet. It is now held back like a proposal that touches a private definition: `Space::accept` takes it only from a listing made through `include_private`. Earlier releases do this too.
+- **A private definition in a folder called `uses/` does not leave with the space.** `uses/<name>/…` is how Lorefile shows a file that comes from a pack or another space, and a space can have a folder of that name: a copy made by importing a space built on packs does. Push, Sync, the Share card, W161 and a one-file export now go by the files that really lie in the space's folder, so a private definition there stops them, as in any other folder that is shared. Nothing else changes for such a space.
+- **Push's look at a long history no longer holds every older version of every file in memory.** Looking through 3,000 changes to a 440 KB word list took 1.4 GB (measured through the export, which looks the same way). It reads them a few at a time now and keeps those that may hold something private; what it finds is the same.
+
 ### Sync: two copies that both changed (#66)
 
 Pull is fast-forward only, so when the copy on a laptop and the one on a small server both changed, it stopped and said to merge the YAML with git. **Sync** lines them up: it makes each proposal a person accepted here again on top of the other copy's changes, through the save gate, with its original author, date and reason, then pushes. It asks a person only where both copies changed the same item. The file format is still 5, and no verdict changes.

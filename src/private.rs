@@ -530,11 +530,26 @@ pub fn under_private(file: &str) -> bool {
     norm(file).starts_with(FOLDER)
 }
 
-/// Share pushes the file: one of this space's own (a base's `uses/<base>/…` is not), outside
-/// `private/`.
-pub fn pushed(file: &str) -> bool {
-    let f = norm(file);
-    !f.is_empty() && !f.starts_with(FOLDER) && !f.starts_with("uses/")
+/// The private definitions that leave this computer with the files that do: Push, Sync, a one-file
+/// export. Each says `private: true` in a file outside `private/`. `uses/<base>/…` is the name a base's
+/// file is shown by, and it stays where the base is; but the space may have a folder of that name (a copy
+/// made by importing a space built on packs has one), so `has` is asked whether the file really lies there.
+/// In one that does, whatever hides a definition counts: where a file lies hides it from readers only. A
+/// part (a field, a decision, a sub-area) whose definition is listed too is left out.
+pub fn leaving(set: &PrivateSet, has: impl Fn(&str) -> bool) -> Vec<(&Item, &Entry)> {
+    let leaves = |e: &Entry| {
+        let f = norm(&e.file);
+        !f.is_empty() && !f.starts_with(FOLDER) && if f.starts_with("uses/") { !matches!(e.why, Why::With(_)) && has(&f) } else { e.why == Why::Key }
+    };
+    let all: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| leaves(e)).collect();
+    let listed: HashSet<&Item> = all.iter().map(|(i, _)| *i).collect();
+    all.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).copied().collect()
+}
+
+/// `leaving` with the files of a compiled space: `Ontology::files` are those in its folder, never a base's.
+pub fn leaving_with<'s>(ont: &Ontology, set: &'s PrivateSet) -> Vec<(&'s Item, &'s Entry)> {
+    let there: HashSet<String> = ont.files.iter().map(|f| norm(f)).filter(|f| f.starts_with("uses/")).collect();
+    leaving(set, |f| there.contains(f))
 }
 
 /// Whether `name` (as written, any case or a word) is the entity `entity`.
@@ -1946,6 +1961,47 @@ impl OpWalk<'_> {
     }
 }
 
+/// Whether a YAML text marks a definition private, which no set read from the space before the
+/// change knows yet: a `private` key that is true, at any depth, however it is spelled (`"private":
+/// true`, `private:  true # note`, a flow map). Read as YAML, never matched as text (re-check of
+/// the 0.4.5 review, 1). A text that isn't YAML and says "private" anywhere counts as one: an event
+/// stays quiet when in doubt.
+pub fn marks_private(text: &str) -> bool {
+    fn walk(v: &serde_yaml::Value) -> bool {
+        match v {
+            serde_yaml::Value::Mapping(m) => m.iter().any(|(k, v)| {
+                let private = k.as_str().is_some_and(|k| k.trim().eq_ignore_ascii_case("private"));
+                // `private: {{hide}}`, before the param is filled in, reads as a map of a map
+                let param = v.as_mapping().is_some_and(|m| m.keys().any(|k| k.is_mapping()));
+                // (or as a text with the param in it: `t{{rest}}`)
+                let yes = param || v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true") || s.contains("{{"));
+                (private && yes) || walk(v)
+            }),
+            serde_yaml::Value::Sequence(s) => s.iter().any(walk),
+            serde_yaml::Value::Tagged(t) => walk(&t.value),
+            _ => false,
+        }
+    }
+    match serde_yaml::from_str::<serde_yaml::Value>(text) {
+        Ok(v) => walk(&v),
+        Err(_) => text.to_ascii_lowercase().contains("private"),
+    }
+}
+
+/// Whether a proposal would add a private definition, read from its texts alone: what `describe` and
+/// a hint ask of each one that waits, without compiling the space for it (`would_add` does). One that
+/// is private because of what it hangs on (an action that takes a private entity) has to name that, so
+/// with `scrub`, what the space keeps private today, a text that adds a line naming one counts too.
+pub fn waits_private(p: &crate::proposals::Proposal, scrub: Option<&Scrub>) -> bool {
+    p.parts().iter().any(|(f, text, before)| {
+        let names_one = |s: &Scrub| {
+            let had: HashSet<&str> = before.lines().collect();
+            text.lines().any(|l| !had.contains(l) && s.generated(l) != l)
+        };
+        under_private(f) || marks_private(text) || scrub.is_some_and(names_one)
+    })
+}
+
 /// Whether these files, laid over the space at `root`, would make something private that
 /// is not now: a file under `private/`, or a definition marked so. Files that don't load can't be
 /// asked, so one that says `private` anywhere counts.
@@ -2297,16 +2353,14 @@ pub fn of_listed(kind: crate::ontology::Listed) -> Option<Kind> {
 /// (#34): those files are not said to stay, and are listed on their own.
 pub fn share_json(ont: &Ontology, set: &PrivateSet, carried: &crate::edit::Carried) -> serde_json::Value {
     use serde_json::json;
-    let pushed_files = ont.files.iter().filter(|f| pushed(f)).count();
+    let pushed_files = ont.files.iter().filter(|f| !under_private(f)).count();
     // a file under private/ that git tracks or doesn't ignore travels with a push (#34)
     let in_git = |f: &String| {
         let f = norm(f);
         carried.tracked.contains(&f) || carried.untracked.contains(&f)
     };
     let stay: Vec<&String> = ont.files.iter().filter(|f| under_private(f) && !in_git(f)).collect();
-    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
-    let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
-    let travel: Vec<serde_json::Value> = keyed.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).map(|(i, e)| json!({ "words": i.words(), "kind": i.kind.word(), "name": i.name, "file": e.file })).collect();
+    let travel: Vec<serde_json::Value> = leaving_with(ont, set).into_iter().map(|(i, e)| json!({ "words": i.words(), "kind": i.kind.word(), "name": i.name, "file": e.file })).collect();
     json!({ "pushed_files": pushed_files, "stay": stay, "travel": travel, "carried": { "tracked": carried.tracked, "untracked": carried.untracked } })
 }
 
@@ -2628,19 +2682,15 @@ pub fn needs_from_private(ont: &Ontology, overrides: &Overrides, first: &[Diag])
     Ok(out)
 }
 
-/// W161: the definitions that say `private: true` in a file Share pushes, for a space that has a
-/// remote (none without one). Each is hidden from agents and exports, and readable by anyone who
-/// can read the repository. A part (a field, a decision, a sub-area) whose definition is listed
-/// too is not said again.
-pub fn pushed_private(set: &PrivateSet, has_remote: bool) -> Vec<Diag> {
+/// W161: the private definitions in files Share pushes (`leaving_with`), for a space that has a remote
+/// (none without one). Each is hidden from agents and exports, and readable by anyone who can read the
+/// repository.
+pub fn pushed_private(leaving: &[(&Item, &Entry)], has_remote: bool) -> Vec<Diag> {
     if !has_remote {
         return Vec::new();
     }
-    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
-    let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
-    keyed
+    leaving
         .iter()
-        .filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o)))
         .map(|(i, e)| Diag {
             level: Level::Warning,
             code: "W161",
@@ -2650,15 +2700,6 @@ pub fn pushed_private(set: &PrivateSet, has_remote: bool) -> Vec<Diag> {
             pair: None,
         })
         .collect()
-}
-
-/// The definitions W161 names first (`pushed_private`) and the Share card lists (`share_json`): each
-/// that says `private: true` in a file Share pushes, a part (a field, a decision, a sub-area) whose
-/// definition is listed too left out. Push asks it of the files it sends (#60, `edit::private_in_push`).
-pub fn keyed_pushed(set: &PrivateSet) -> Vec<(&Item, &Entry)> {
-    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
-    let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
-    keyed.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).copied().collect()
 }
 
 /// W161 for the files under `private/` that git carries (#34), said once for the space: a tracked
@@ -2932,6 +2973,10 @@ mod tests {
         assert_eq!(why(&s, Kind::Area, "Personal"), Some(base.clone()));
         assert_eq!(why(&s, Kind::Word, "school run"), Some(base));
         assert!(s.visible(Kind::Entity, "Task", false));
+        // a base's file stays where the base is; one of that name in the space's folder leaves with it
+        let shown = "uses/space-base/types/preference.yaml";
+        let out = |has: &dyn Fn(&str) -> bool| leaving(&s, has).iter().any(|(_, e)| e.file == shown);
+        assert!(!out(&|_| false) && out(&|f| f == shown));
         assert!(s.visible(Kind::Area, "Work", false));
         // the same base used without the key: nothing is private
         write(&mine, &[("ontology.yaml", "name: mine\nformat: 5\nuses:\n  - { space: base }\nareas:\n  - name: Work\n    entities: [Task]\n")]);
@@ -2956,7 +3001,7 @@ mod tests {
         assert!(s.visible(Kind::Word, "School Run", true), "shown to a caller who may see private definitions");
         assert!(!s.visible(Kind::Field, "Note.note_id", false));
         assert!(s.visible(Kind::Entity, "Preference", false), "what the private word means stays shared");
-        assert!(under_private("private/types/note.yaml") && !pushed("private/types/note.yaml") && pushed("types/preference.yaml") && !pushed("uses/pack-personal/types/x.yaml"));
+        assert!(under_private("private/types/note.yaml") && !under_private("types/preference.yaml"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -3038,8 +3083,8 @@ mod tests {
             ("private/types/note.yaml", "entity: Note\ndescription: n\nprivate: true\nproperties:\n  note_id: { type: string, key: true, description: id }\n"),
         ]);
         let s = PrivateSet::of(&compile(&d));
-        assert!(pushed_private(&s, false).is_empty(), "no remote, nothing pushed");
-        let w161 = pushed_private(&s, true);
+        assert!(pushed_private(&leaving(&s, |_| false), false).is_empty(), "no remote, nothing pushed");
+        let w161 = pushed_private(&leaving(&s, |_| false), true);
         let lines: Vec<&str> = w161.iter().map(|x| x.message.as_str()).collect();
         assert!(lines.contains(&"Order.internal_note is private and types/order.yaml is pushed to the remote. Anyone who can read the repository can read it."), "{:?}", lines);
         assert!(lines.contains(&"Word \"school run\" is private and glossary.yaml is pushed to the remote. Anyone who can read the repository can read it."), "{:?}", lines);
@@ -3171,5 +3216,13 @@ mod tests {
         assert_eq!(j, serde_json::json!({ "message": "(private) and (private)", "rows": [["the whale song"]], "record": { "engagement_id": "whale" }, "caller": { "name": "whale" } }));
         assert_eq!(scrub.text_keeping("for: \"what is a whale\" and whale", &["what is a whale".to_string()]), "for: \"what is a whale\" and (private)");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_param_after_private_reads_as_private() {
+        assert!(marks_private("action: a\nprivate: {{hide}}\n"));
+        assert!(marks_private("action: a\nprivate: t{{rest}}\n"));
+        // a field that is called `private` marks nothing
+        assert!(!marks_private("entity: A\nproperties:\n  private: { type: boolean, description: Is it. }\n"));
     }
 }

@@ -162,8 +162,11 @@ impl Space {
     /// space they make, refused if that space would have an error, then handed to the store as one
     /// [`Commit`] by the person who decides (a folder that is its own git repository gets one
     /// commit). The grades go as they are. Then each proposal still waiting is kept in the new
-    /// store's [`StateStore`] under its id (one that waited on a branch waits without one). The
-    /// history and the activity log stay where they are. Returns the space read from the new store.
+    /// store's [`StateStore`] under its id (one that waited on a branch waits without one), and
+    /// the list of past changes this space came with, if it was loaded from a file or copied itself
+    /// ([`StateStore::earlier`]; without [`Space::include_private`], a name in it that was private here
+    /// once reads `(private)`). Its own history and its activity log stay where they are. Returns
+    /// the space read from the new store.
     ///
     /// A space with private definitions, or with a waiting proposal that would add one, is copied only
     /// through [`Space::include_private`]: a copy carries every file and every waiting proposal,
@@ -190,7 +193,7 @@ impl Space {
     /// that did not take the change. [`Error::Invalid`] when the space has an error (nothing is
     /// written). [`Error::Io`] when this space or the store can't be read: nothing is written, unless
     /// the message says the files were copied. Then the store took the files and failed on a
-    /// proposal, and the message names each one that did not come along; a second copy into that
+    /// proposal or on the list of past changes, and the message names what did not come along; a second copy into that
     /// store is refused, since it holds files.
     pub fn copy_to(&self, to: Arc<dyn Store>, decider: &Decider) -> Result<Space, Error> {
         let (by, _) = decider.by()?;
@@ -227,13 +230,20 @@ impl Space {
         // what still waits, oldest first, without a branch the new store doesn't hold. Read before
         // anything is written: a read that fails after it would leave them behind without a word
         let waiting: Vec<crate::proposals::Proposal> = crate::proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
+        let mut earlier = match &now.store {
+            Some((b, _)) => b.store.state().earlier()?,
+            None => crate::store::folder::earlier(&now.dir)?,
+        };
+        // the list as the export masks it: it may name what was private here once
+        if !self.private && !earlier.is_empty() {
+            let once = crate::edit::once_private(&now.dir).map_err(|why| Error::Refused { message: format!("The past changes this space came with could not be checked for names that were private once ({}): copy the space through include_private(), which carries the list as it is. Nothing was written.", why.trim_end_matches('.')) })?;
+            for e in earlier.iter_mut() {
+                crate::store::past::hide(&mut e.summary, &mut e.files, now.scrub(), &once);
+            }
+        }
         if !self.private {
             for p in &waiting {
-                let parts = match crate::review::prepare(&now.ont, p) {
-                    crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => files,
-                    crate::review::Prepared::Stale { .. } => p.parts().into_iter().map(|(f, t, _)| (f, t)).collect(),
-                };
-                if touches_private(&now, p, &parts) || (p.check.is_none() && crate::private::would_add(&now.dir, now.private_set(), &parts)) {
+                if private_proposal(&now, p) {
                     return Err(Error::Refused { message: format!("The waiting proposal {} would add a private definition, and a copy carries every proposal that waits: copy the space through include_private(), or decide on that one first. Nothing was written.", p.id) });
                 }
             }
@@ -279,12 +289,20 @@ impl Space {
                 why.get_or_insert(e);
             }
         }
+        let again = if left.is_empty() { "use it without that list" } else { "open it with Space::open and propose these again" };
+        let proposals = waiting.len() - left.len();
+        if !earlier.is_empty() {
+            if let Err(e) = to.state().put_earlier(&earlier) {
+                left.push("the past changes it came with");
+                why.get_or_insert(e.to_string());
+            }
+        }
         // event: space_changed, from the save (edit::apply_files)
         crate::proposals::log(&root, by, &format!("copied the space here from {} ({} files)", crate::events::folder_name(&now.dir), n), "ontology.yaml");
         drop(bound);
-        let moved = format!("The space's files ({}) were copied, and {} of its {} waiting proposals", n, waiting.len() - left.len(), waiting.len());
+        let moved = format!("The space's files ({}) were copied, and {} of its {} waiting proposals", n, proposals, waiting.len());
         if let Some(why) = why {
-            return Err(Error::Io { message: format!("{}. Not copied: {} ({}). The new store holds the files now, so a second copy into it is refused: open it with Space::open and propose these again, or empty it and copy once more.", moved, left.join(", "), why) });
+            return Err(Error::Io { message: format!("{}. Not copied: {} ({}). The new store holds the files now, so a second copy into it is refused: {}, or empty it and copy once more.", moved, left.join(", "), why, again) });
         }
         let copy = Space::open(to).map_err(|e| Error::Io { message: format!("{}, all of it, but the new store could not be read back ({}): open it with Space::open.", moved, e) })?;
         Ok(Space { private: self.private, events: self.events.clone(), events_private: self.events_private, ..copy })
@@ -712,7 +730,8 @@ impl Space {
     /// what it would write today, who proposed it and why, and whether [`Space::accept`] can take
     /// it. The folder is read again for it, whatever this `Space` holds. Without
     /// [`Space::include_private`], a file that holds or names a private definition shows no text,
-    /// as [`Space::plan`] holds it back, and such a proposal can't be accepted here. A value
+    /// as [`Space::plan`] holds it back, and such a proposal can't be accepted here; nor can one
+    /// that would add a private definition, which is held back whole. A value
     /// `validate` flags as a possible secret (W130) never shows.
     ///
     /// # Errors
@@ -816,8 +835,7 @@ impl Space {
         let (by, name) = decider.by()?;
         let dir = &self.loaded.dir;
         let (_lock, now, p) = self.decision(&waiting.id)?;
-        let parts: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
-        if touches_private(&now, &p, &parts) {
+        if private_proposal(&now, &p) {
             if !self.private {
                 return Err(Error::Refused { message: private_sentence(&p.id) });
             }
@@ -1162,14 +1180,8 @@ impl Space {
     fn waiting(&self, now: &crate::spaces::Loaded, p: &crate::proposals::Proposal, ctx: &crate::review::Ctx) -> Waiting {
         // a proposal that touches a private definition, for a caller who may not see one: held back
         // whole, before anything is reviewed (a review or a stale sentence quotes the private text)
-        if !self.private {
-            let mut parts: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
-            if let crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } = crate::review::prepare(&now.ont, p) {
-                parts.extend(files);
-            }
-            if touches_private(now, p, &parts) {
-                return held_back(now, p);
-            }
+        if !self.private && private_proposal(now, p) {
+            return held_back(now, p);
         }
         let mut blocked = now.ont.older_refusal();
         let (prepared, seen) = match &p.check {
@@ -1290,9 +1302,20 @@ fn private_sentence(id: &str) -> String {
 fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Waiting {
     let why = private_sentence(&p.id);
     // a file that holds or names a private definition goes unnamed too: its path may be one
-    let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
+    let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) || crate::private::marks_private(t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
     let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
     Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, areas: None, definitions: None, seen: String::new(), shown_private: false }
+}
+
+/// Whether a proposal is private to a caller who may not see private definitions: it touches or names
+/// one (`touches_private`), or would add one. Its files as they would be written today, and as sent.
+fn private_proposal(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> bool {
+    let sent: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
+    let today = match crate::review::prepare(&now.ont, p) {
+        crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => files,
+        crate::review::Prepared::Stale { .. } => sent.clone(),
+    };
+    touches_private(now, p, &sent) || touches_private(now, p, &today) || (p.check.is_none() && crate::private::would_add(&now.dir, now.private_set(), &today))
 }
 
 /// Whether a proposal holds or names a private definition: a file under `private/`, a file that
@@ -4315,6 +4338,19 @@ pub trait StateStore: Send + Sync {
     /// An error when it can't be had in fair time (Lorefile's own wait is 15 seconds): the call is
     /// refused with it.
     fn lock(&self, name: &str) -> Result<LockGuard, Error>;
+    /// The past changes the space brought along when it was loaded from a file (`lorefile import
+    /// --from`) or copied ([`Space::copy_to`]), newest first (#99). A list to read, apart from
+    /// [`Store::history`] and the activity log: its entries have no id, nothing can be undone, and
+    /// they prove nothing, since whoever wrote the file could type them. None by default.
+    fn earlier(&self) -> Result<Vec<HistoryEntry>, Error> {
+        Ok(Vec::new())
+    }
+    /// Keep that list, replacing what was there: [`Space::copy_to`] hands it over once, after the
+    /// files and the proposals. By default it is kept nowhere, and a copy goes without it.
+    fn put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error> {
+        let _ = changes;
+        Ok(())
+    }
 }
 
 /// \[experimental\] A store's change token for the whole space ([`Store::version`]): compared,
@@ -4520,6 +4556,12 @@ impl StateStore for FolderStore {
     fn lock(&self, name: &str) -> Result<LockGuard, Error> {
         crate::store::folder::lock(&self.dir, name)
     }
+    fn earlier(&self) -> Result<Vec<HistoryEntry>, Error> {
+        crate::store::folder::earlier(&self.dir)
+    }
+    fn put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error> {
+        crate::store::folder::put_earlier(&self.dir, changes)
+    }
 }
 
 /// \[experimental\] A space kept in memory (#72): for tests, and as the smallest [`Store`] to read
@@ -4628,5 +4670,12 @@ impl StateStore for MemoryStore {
     }
     fn lock(&self, name: &str) -> Result<LockGuard, Error> {
         self.locks.take(name)
+    }
+    fn earlier(&self) -> Result<Vec<HistoryEntry>, Error> {
+        Ok(self.inner.lock().unwrap_or_else(|e| e.into_inner()).earlier.clone())
+    }
+    fn put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).earlier = changes.to_vec();
+        Ok(())
     }
 }

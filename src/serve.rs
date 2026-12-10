@@ -3627,18 +3627,28 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         (Method::Get, "/api/git/log") => {
             let home = edit::home(&st.dir, &spaces_root);
             let limit = params.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
-            match home {
+            let (status, mut j) = match home {
                 // why history is off, for the History page (0.4.6 lane F)
-                edit::Home::Unreadable(ref why) => json_response(200, &json!({ "history": home.word(), "unreadable": why, "commits": [], "total": 0 })),
-                edit::Home::NoGit | edit::Home::Nowhere | edit::Home::Unknown => json_response(200, &json!({ "history": home.word(), "commits": [], "total": 0 })),
+                edit::Home::Unreadable(ref why) => (200, json!({ "history": home.word(), "unreadable": why, "commits": [], "total": 0 })),
+                edit::Home::NoGit | edit::Home::Nowhere | edit::Home::Unknown => (200, json!({ "history": home.word(), "commits": [], "total": 0 })),
                 _ => match edit::git_log(&st.dir, limit, params.get("file").map(|f| f.as_str())) {
                     Ok(mut j) => {
                         j["history"] = json!(home.word());
-                        json_response(200, &j)
+                        (200, j)
                     }
-                    Err(e) => json_response(400, &json!({ "error": e, "history": home.word() })),
+                    Err(e) => (400, json!({ "error": e, "history": home.word() })),
                 },
+            };
+            // the past changes the space came with (#99), to read only: the newest, or `earlier=all`
+            let mut past = if params.contains_key("file") { Vec::new() } else { crate::store::past::read(&st.dir).unwrap_or_default() };
+            if !past.is_empty() {
+                let total = past.len();
+                if params.get("earlier").map(|v| v.as_str()) != Some("all") {
+                    past.truncate(100);
+                }
+                j["earlier"] = json!({ "changes": past, "total": total });
             }
+            json_response(status, &j)
         }
         (Method::Get, "/api/git/branches") | (Method::Get, "/api/git/branch") if space.builtin => json_response(403, &json!({ "error": SHIPPED_READ_ONLY, "builtin": true, "history": SHIPPED_HISTORY })),
         (Method::Get, "/api/git/branches") => match crate::branch::Repo::of(&st.dir, &spaces_root) {

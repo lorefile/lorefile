@@ -157,6 +157,8 @@ mod extra;
 mod loader;
 mod markdown;
 mod migrate;
+#[cfg(feature = "cli")]
+mod onefile;
 mod plainyaml;
 mod preview;
 mod private;
