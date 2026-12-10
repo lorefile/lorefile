@@ -1554,15 +1554,33 @@ pub fn is_empty(book: &TrustBook) -> bool {
     Kind::ALL.iter().all(|k| entries(book, *k).is_empty()) && book.distinct.is_empty()
 }
 
+/// The "different on purpose" pairs three ways, as the grades are: a pair `now` has as `base` had it
+/// (or has not, as `base` had not) goes to what `other` says; one added, changed or taken away since
+/// stays as `now` has it. A pair is its two sides, in either order.
+fn merge_pairs(now: &TrustBook, base: &TrustBook, other: &TrustBook) -> Vec<crate::schema::Distinct> {
+    let mut out = TrustBook::default();
+    for d in now.distinct.iter().chain(&other.distinct) {
+        let (n, b, o) = (distinct_of(now, &d.a, &d.b), distinct_of(base, &d.a, &d.b), distinct_of(other, &d.a, &d.b));
+        if let Some(pick) = if n == b { o } else { n } {
+            if distinct_of(&out, &d.a, &d.b).is_none() {
+                out.distinct.push(pick.clone());
+            }
+        }
+    }
+    out.distinct
+}
+
 /// Undo of a commit that touched `trust.yaml`: the file goes back with the
-/// facts, entry by entry. `now` keeps what changed since; `theirs` (the
-/// version before the undone commit) brings back what that commit replaced.
-/// An entry both changed differently keeps `now`'s (the fingerprint check
-/// flags it if it no longer fits). `None` (file absent) is an empty book.
+/// facts, entry by entry, and pair by pair for what is different on purpose.
+/// `now` keeps what changed since; `was` (the version before the undone
+/// commit) brings back what that commit (`then`) replaced. An entry both
+/// changed differently keeps `now`'s (the fingerprint check flags it if it no
+/// longer fits). `None` (file absent) is an empty book. When one of the three
+/// can't be read there is nothing to line up, so the file stays as it is.
 pub fn merge_undo(now: Option<&str>, then: Option<&str>, was: Option<&str>) -> Option<String> {
     let book = |t: Option<&str>| t.map(parse).unwrap_or_else(|| Ok(TrustBook::default()));
-    let (o, b, t) = (book(now).ok()?, book(then).ok()?, book(was).ok()?);
-    let mut out = TrustBook::default();
+    let (Ok(o), Ok(b), Ok(t)) = (book(now), book(then), book(was)) else { return now.map(String::from) };
+    let mut out = TrustBook { distinct: merge_pairs(&o, &b, &t), ..Default::default() };
     for k in Kind::ALL {
         let (om, bm, tm) = (entries(&o, k), entries(&b, k), entries(&t, k));
         let mut names: Vec<&String> = om.keys().collect();
@@ -1632,8 +1650,8 @@ pub fn bring_grades(now: Option<&str>, base: Option<&str>, mine: Option<&str>, f
 
 /// `trust.yaml` for a draft that meets `main` again (Publish, Update my draft): main's file with
 /// the draft's own changes laid over it, entry by entry. An entry main changed too since the draft
-/// began keeps main's, the newer decision; a pair the draft said is different on purpose comes
-/// along. `Ok(None)` when nothing is left and main has no file.
+/// began keeps main's, the newer decision; what the draft said of a pair that is different on
+/// purpose comes along the same way. `Ok(None)` when nothing is left and main has no file.
 pub fn merge_draft(main: Option<&str>, base: Option<&str>, draft: Option<&str>) -> Result<Option<String>, String> {
     let book = |t: Option<&str>| t.map(parse).unwrap_or_else(|| Ok(TrustBook::default()));
     let (m, b, d) = (book(main)?, book(base)?, book(draft)?);
@@ -1660,17 +1678,7 @@ pub fn merge_draft(main: Option<&str>, base: Option<&str>, draft: Option<&str>) 
             }
         }
     }
-    let same = |x: &crate::schema::Distinct, y: &crate::schema::Distinct| (x.a == y.a && x.b == y.b) || (x.a == y.b && x.b == y.a);
-    for x in &d.distinct {
-        if !b.distinct.iter().any(|y| same(x, y)) && !out.distinct.iter().any(|y| same(x, y)) {
-            out.distinct.push(x.clone());
-        }
-    }
-    for x in &b.distinct {
-        if !d.distinct.iter().any(|y| same(x, y)) {
-            out.distinct.retain(|y| !(same(x, y) && y == x));
-        }
-    }
+    out.distinct = merge_pairs(&m, &b, &d);
     if is_empty(&out) && main.is_none() {
         return Ok(None);
     }
@@ -1883,6 +1891,41 @@ mod tests {
         let m = parse(&merged).unwrap();
         assert!(m.metrics.is_empty() && m.terms.is_empty() && m.guardrails.contains_key("EC-1"), "{}", merged);
         assert_eq!(merge_undo(Some(&text), Some(&text), None), None, "nothing left: the file goes");
+    }
+
+    /// 0.4.8: the pairs a person said are different on purpose go three ways in Undo and in a draft,
+    /// as the grades do. Undo dropped every one of them, and a draft's new word on a pair main
+    /// already had was lost.
+    #[test]
+    fn pairs_different_on_purpose_merge_as_the_grades_do() {
+        let pair = |a: &str, b: &str, why: &str| crate::schema::Distinct { a: a.into(), b: b.into(), by: "Priya via page".into(), at: "2026-12-01".into(), of_a: "1".into(), of_b: "2".into(), why: why.into() };
+        let text = |pairs: &[crate::schema::Distinct]| render(&TrustBook { distinct: pairs.to_vec(), ..Default::default() });
+        let (older, added, since) = (pair("metric:a", "metric:b", "older"), pair("term:c", "term:d", "added"), pair("entity:E", "entity:F", "since"));
+        let undone = |now: &[_], then: &[_], was: &[_]| parse(&merge_undo(Some(&text(now)), Some(&text(then)), Some(&text(was))).unwrap()).unwrap().distinct;
+        let (o, a, s) = (older.clone(), added.clone(), since.clone());
+        // the undone commit added one: it goes, and the older and the newer stay
+        assert_eq!(undone(&[o.clone(), a.clone(), s.clone()], &[o.clone(), a.clone()], std::slice::from_ref(&o)), [o.clone(), s.clone()]);
+        // it took one away: that one is back
+        assert_eq!(undone(&[o.clone(), s.clone()], std::slice::from_ref(&o), &[o.clone(), a.clone()]), [o.clone(), s.clone(), a.clone()]);
+        // it only graded something: every pair stays
+        assert_eq!(undone(&[o.clone(), s.clone()], std::slice::from_ref(&o), std::slice::from_ref(&o)), [o.clone(), s.clone()]);
+        // it said a pair again (a meaning had changed): the earlier word is back, unless someone said it once more
+        let (again, third) = (pair("metric:b", "metric:a", "again"), pair("metric:a", "metric:b", "third"));
+        assert_eq!(undone(std::slice::from_ref(&again), std::slice::from_ref(&again), std::slice::from_ref(&o)), std::slice::from_ref(&o));
+        assert_eq!(undone(std::slice::from_ref(&third), std::slice::from_ref(&again), std::slice::from_ref(&o)), std::slice::from_ref(&third));
+        // one taken away since stays away
+        assert!(undone(&[], std::slice::from_ref(&o), std::slice::from_ref(&o)).is_empty());
+        // the commit that made the file, with a pair said since: the file stays for it
+        assert_eq!(parse(&merge_undo(Some(&text(&[a.clone(), s.clone()])), Some(&text(std::slice::from_ref(&a))), None).unwrap()).unwrap().distinct, std::slice::from_ref(&s));
+        // a version that can't be read: nothing to line up, so the file stays as it is
+        let now = text(&[o.clone(), s.clone()]);
+        assert_eq!(merge_undo(Some(&now), Some(&text(std::slice::from_ref(&o))), Some("trust: [not a book")).as_deref(), Some(now.as_str()));
+
+        // a draft that meets main: its new word on a pair comes along, and main's newer word stands
+        let met = |main: &[_], base: &[_], draft: &[_]| parse(&merge_draft(Some(&text(main)), Some(&text(base)), Some(&text(draft))).unwrap().unwrap()).unwrap().distinct;
+        assert_eq!(met(&[o.clone(), s.clone()], std::slice::from_ref(&o), &[again.clone(), a.clone()]), [again.clone(), s.clone(), a.clone()]);
+        assert_eq!(met(std::slice::from_ref(&third), std::slice::from_ref(&o), std::slice::from_ref(&again)), std::slice::from_ref(&third));
+        assert_eq!(met(&[o.clone(), s.clone()], std::slice::from_ref(&o), &[]), std::slice::from_ref(&s), "the draft's removal comes along");
     }
 
     #[test]

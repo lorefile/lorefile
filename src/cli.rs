@@ -2358,6 +2358,9 @@ fn global_space_before_add(args: &[String]) -> bool {
 
 /// `lorefile token add | list | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
+    if let Some(s) = tokens::why_new(dir) {
+        eprintln!("note  {}", s);
+    }
     match op {
         TokenCmd::Add { name, level, acts_as, private, tools, space } => {
             let token = tokens::add_in(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref(), space).map_err(|e| anyhow::anyhow!(e.to_string()))?;
@@ -2374,7 +2377,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             println!();
             println!("  {}", token);
             println!();
-            println!("Shown once: Lorefile keeps only its hash, in {}.", dir.join(".lorefile").join("tokens.json").display());
+            println!("Shown once: Lorefile keeps only its hash, in {}.", tokens::file_of(dir).display());
             println!("Send it to the server's /mcp as  Authorization: Bearer {}…", tokens::PREFIX);
             println!("A server already running on this folder takes it from its next request.");
         }
@@ -2647,6 +2650,7 @@ fn examples_cmd(op: &ExamplesCmd, root: &Path, as_json: bool) -> Result<()> {
             bail!("no example called {}. `lorefile examples` lists them", id)
         }
         ExamplesCmd::Remove { id } => {
+            spaces::own_path(root, "examples")?;
             let gone = examples::remove(&here, id).map_err(|e| anyhow::anyhow!(e))?;
             eprintln!("Removed {} (the download stays in {} for other folders).", gone.display(), examples::cache_dir().display());
             Ok(())
@@ -2688,8 +2692,7 @@ fn place_example(entry: &examples::Entry, sha: &str, archive: &Path, copy_to: Op
         return own_copy(target, &entry.id);
     }
     // `<root>/.lorefile`, made with the line that hides it from git, then `examples/` inside it
-    spaces::lorefile_dir(root);
-    let dir = examples::examples_dir(root);
+    let dir = spaces::own_path(root, "examples")?;
     let added = examples::install(entry, sha, archive, &dir).map_err(|e| anyhow::anyhow!(e))?;
     let (what, folder) = match &added {
         examples::Added::New(p) => ("unpacked", p),

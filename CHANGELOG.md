@@ -95,6 +95,29 @@ Changed:
 - With the git program, a commit given an explicit author date keeps it (the built-in already did).
 - History entries carry the committer's name, so Sync's conflicts say who accepted an agent's change on the other copy.
 
+### Two older fixes
+
+- **Undo keeps what you said is different on purpose.** Say Sam accepts a metric on Monday and on Tuesday marks `success` and `blended_roas` as different on purpose. Undoing Monday's change also dropped Tuesday's mark, so the "said twice" warning came back. Undo now treats those marks as it treats grades: what was said since stays, and what the undone change itself added or removed goes back. A draft or a sync that marks the same pair again, after its meaning changed, now keeps the new mark too. When an older `trust.yaml` can't be read, Undo leaves today's file as it is instead of removing it.
+- **A space's `.lorefile/` is this computer's own.** It holds the page's login, the agents' tokens and the waiting proposals, and it hides itself from git. A repository can still hold one of its files.
+  - A sign-in file that git holds (`auth.toml`, `tokens.json`, `oauth.json`, `oauth.key`) is not used. `lorefile serve` says in one line which, why, and where the new ones are: in the repository's own git folder, `.git/lorefile/`, which git never commits, pushes or clones. Each served folder, worktree and submodule has its own. If they can't be saved there, the login lasts until the server stops, and the start says that. `lorefile token` and the library read and write the same place.
+  - The same goes for a `.lorefile` that is a submodule, or a repository of its own: its files came with it. A submodule elsewhere in the space changes nothing.
+  - And for a `.lorefile/` whose `.gitignore` is not the one Lorefile writes, or is one git tracks: git could commit the login. Comments, blank lines and `!.gitignore` beside its `*` are fine.
+  - So it is when Lorefile can't check, because it can't open the repository (SHA-256, a partial clone, a folder another user owns) or a read of it fails: there is a new login once, and the next start finds it. A git program that is only slow is asked again and given a minute for each question, and a running server keeps what it knows meanwhile.
+  - A space in no repository, or in one Lorefile can open that holds none of these files, starts as before, with the same login.
+  - Lorefile's own commits (Settings › Commit, Start history) take no file from `.lorefile/`, whatever a `.gitignore` says, and neither the page nor Sync calls one uncommitted. If your team commits something there on purpose, do it with git.
+  - When a space's policy wants several people's Accept, an approval in a proposal file that git holds no longer counts. The proposal still waits, and Accept says how to go on. While that can't be told, none counts and none is added, and Accept says so.
+  - Lorefile writes none of its own files through a link, whether `.lorefile` itself is the link or something inside it. A save, a proposal, a named token or Start history is refused with a sentence that names the link.
+  - The first proposal in a space now also writes the `.gitignore` that hides `.lorefile/` from git. Before, a commit of everything could take proposals along until a server or a save had run there.
+  - README and DEPLOY say to delete `.lorefile/` from a folder someone else sent you.
+
+Upgrading:
+
+- **If your team keeps `.lorefile/auth.toml` in git on purpose**, its login and agent token stop working. Set `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN` for the server instead; a server that clones its spaces at every boot needs both, or it has a new login at every boot.
+- **If your team keeps `.lorefile/tokens.json` in git**, its named tokens stop working. Make them again with `lorefile token add` on the server, and keep its clone on a disk that lasts. ChatGPT and Claude connect again if the OAuth files were in git.
+- **If you changed the `.gitignore` in `.lorefile/`**, or git tracks it, there is a new login once: the first line of `lorefile serve` says where it is.
+- **If Lorefile can't open the repository the served folder is in**, there is a new login once. Make named tokens again, and connect ChatGPT and Claude again. Where `.git` can't be written to either, say a folder mounted into a container that another user owns, the login lasts until the server stops and named tokens can't be kept. Set `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN`, or let git trust the folder for the server's user (`git config --global --add safe.directory <folder>`). A folder of spaces that is in no repository itself, as in the Docker image, is not affected.
+- **If you made `.lorefile` a link yourself**, say to a disk that lasts, mount that disk there instead.
+
 ## 0.4.5 (2026-12-08)
 
 An app that embeds Lorefile can now say who is asking: a name the app's own sign-in has checked is trusted in a check, and on Accept, the same way as a name a person bound to a connection, and a `lorefile::Server` asks the app's sign-in about each request to `/mcp` before Lorefile's own tokens (#73). A named token, or an OAuth connection, can reach only some of a server's spaces, and every other space is not there for it (#78). Each thing that happens (a proposal made, accepted, set aside or taken back, a check that passed or was blocked, a save, a token's use) is also a typed event an app takes by callback, as one JSON line in a file, or, in a build with the new `webhook` Cargo feature, as a POST to a URL, signed when you give it a secret; an event leaves private definitions out unless you turn them on (#74). The file format is still 5. Built-in git (#54) is not in this release: it follows in 0.4.6.

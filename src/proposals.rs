@@ -3,6 +3,7 @@
 //! log. Both live under `<ontology>/.lorefile/`, which the loader ignores.
 
 use crate::edit::Outcome;
+use crate::history::Unasked;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::io::Write;
@@ -366,7 +367,8 @@ fn count(root: &Path) -> Result<usize, String> {
     if let Some(all) = crate::store::proposal_texts(root) {
         return Ok(all.len());
     }
-    let dir = proposals_dir(root);
+    // made with the line that hides it from git: the first proposal may come before any server or save
+    let dir = crate::spaces::own_path(root, "proposals").map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {}", dir.display(), e))?;
     Ok(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0))
 }
@@ -436,7 +438,6 @@ pub fn save(root: &Path, p: &Proposal) -> Result<(), String> {
 }
 
 fn write(root: &Path, p: &Proposal) -> Result<(), String> {
-    let path = proposals_dir(root).join(format!("{}.json", p.id));
     let text = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
     // a space kept in a store (#72): its state keeps the proposal
     match crate::store::put_proposal(root, &p.id, &text, false) {
@@ -445,6 +446,10 @@ fn write(root: &Path, p: &Proposal) -> Result<(), String> {
         Some(crate::store::Put::Failed(e)) => return Err(e),
         None => {}
     }
+    if p.id.contains(['/', '\\']) || p.id.contains("..") {
+        return Err(format!("`{}` is not a proposal's id", p.id));
+    }
+    let path = crate::spaces::own_path(root, &format!("proposals/{}.json", p.id)).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| format!("writing {}: {}", path.display(), e))
 }
 
@@ -486,6 +491,8 @@ fn write_new(root: &Path, p: &mut Proposal) -> Result<(), String> {
 }
 
 /// Every proposal, newest first.
+///
+/// Approvals in a proposal git holds don't count (`approvals_given_here`).
 pub fn list(root: &Path) -> Vec<Proposal> {
     let dir = proposals_dir(root);
     let mut out: Vec<Proposal> = match crate::store::proposal_texts(root) {
@@ -495,9 +502,8 @@ pub fn list(root: &Path) -> Vec<Proposal> {
         Ok(rd) => rd
             .filter_map(|e| e.ok())
             .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-            .filter_map(|t| serde_json::from_str::<Proposal>(&t).ok())
-            .map(Proposal::normalize)
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok().map(|t| (e.path(), t)))
+            .filter_map(|(at, t)| serde_json::from_str::<Proposal>(&t).ok().map(|p| approvals_given_here(root, &at.file_name().unwrap_or_default().to_string_lossy(), p.normalize())))
             .collect(),
         Err(_) => vec![],
         },
@@ -536,11 +542,49 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
     if id.contains('/') || id.contains("..") {
         return None;
     }
-    let text = match crate::store::proposal_text(root, id) {
-        Some(t) => t,
-        None => std::fs::read_to_string(proposals_dir(root).join(format!("{}.json", id))).ok(),
-    };
-    text.and_then(|t| serde_json::from_str::<Proposal>(&t).ok()).map(Proposal::normalize)
+    let read = |t: String| serde_json::from_str::<Proposal>(&t).ok().map(Proposal::normalize);
+    match crate::store::proposal_text(root, id) {
+        Some(t) => t.and_then(read),
+        None => {
+            let file = format!("{}.json", id);
+            std::fs::read_to_string(proposals_dir(root).join(&file)).ok().and_then(read).map(|p| approvals_given_here(root, &file, p))
+        }
+    }
+}
+
+/// The proposal in the file `file`, less the approvals nobody here is known to have given (0.4.8). A
+/// space's policy may want several people's Accept (#76), and each is kept in the proposal's file. In a
+/// file git holds they may have come with the repository, so none of them counts; the proposal itself
+/// still waits. One that was accepted keeps its record.
+/// A repository that can't be asked, or gave no answer, is not a no: then none counts either.
+fn approvals_given_here(root: &Path, file: &str, mut p: Proposal) -> Proposal {
+    if !p.approvals.is_empty() && p.status != "accepted" && !matches!(crate::history::held(root, &format!(".lorefile/proposals/{}", file)), Ok(false)) {
+        p.approvals.clear();
+    }
+    p
+}
+
+/// Why one more approval can't be kept in this proposal: git tracks its file, so it would not count, or
+/// git gave no answer, so nobody knows which do (nothing is changed then). The approvals in a tracked file
+/// are taken out of it now, while it is known where they came from.
+pub fn approval_would_not_count(root: &Path, p: &Proposal) -> Option<String> {
+    if crate::store::is_bound(root) {
+        return None;
+    }
+    let rel = format!(".lorefile/proposals/{}.json", p.id);
+    match crate::history::held(root, &rel).and_then(|held| Ok(held && crate::history::is_tracked(root, &rel)?)) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(Unasked::Closed) => return Some("Lorefile can't open this folder's repository, so it can't tell whether this proposal's file came with it, and approvals kept in it don't count. Nothing was changed. While that is so, make a change that needs several people by hand and commit it with git.".into()),
+        Err(Unasked::Failed(_)) => return Some("Lorefile could not ask git whether this proposal's file came with the repository, so it can't tell which approvals count. Nothing was changed: try again in a moment.".into()),
+    }
+    if let Err(e) = write(root, &Proposal { approvals: vec![], ..p.clone() }) {
+        return Some(e);
+    }
+    if std::fs::symlink_metadata(lorefile_dir(root).join(".git")).is_ok() {
+        return Some("This space's .lorefile is a git repository of its own, so approvals kept in it don't count: they could have come with it. Make .lorefile a plain folder that git doesn't track, then approve this again.".into());
+    }
+    Some(format!("This proposal's file is in the folder's git history, so approvals kept in it don't count: they could have come with the repository. Set it aside and have it proposed again, or take the file out of git (git rm --cached .lorefile/proposals/{}.json in the space's folder, then commit) and approve it again.", p.id))
 }
 
 /// One more person's Accept of a proposal the policy wants several people for, unless they are
@@ -769,11 +813,8 @@ pub fn log(root: &Path, who: &str, text: &str, file: &str) {
     if crate::store::append_activity(root, &line.to_string()) {
         return;
     }
-    let dir = lorefile_dir(root);
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("activity.jsonl")) {
+    let Ok(path) = crate::spaces::own_path(root, "activity.jsonl") else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{}", line);
     }
 }

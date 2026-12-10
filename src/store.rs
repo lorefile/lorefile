@@ -526,10 +526,9 @@ pub(crate) mod folder {
     }
 
     pub(crate) fn put_proposal(dir: &Path, id: &str, json: &str, new: bool) -> Result<(), Error> {
-        let _ = crate::spaces::lorefile_dir(dir);
+        let path = crate::spaces::own_path(dir, &format!("proposals/{}.json", id_ok(id)?)).map_err(|e| Error::Io { message: e.to_string() })?;
         let d = proposals_dir(dir);
         std::fs::create_dir_all(&d).map_err(|e| Error::Io { message: format!("creating {}: {}", d.display(), e) })?;
-        let path = d.join(format!("{}.json", id_ok(id)?));
         if new {
             return match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut f) => std::io::Write::write_all(&mut f, json.as_bytes()).map_err(|e| Error::Io { message: format!("writing {}: {}", path.display(), e) }),
@@ -541,7 +540,7 @@ pub(crate) mod folder {
     }
 
     pub(crate) fn append_activity(dir: &Path, line: &str) -> Result<(), Error> {
-        let path = crate::spaces::lorefile_dir(dir).join("activity.jsonl");
+        let path = crate::spaces::own_path(dir, "activity.jsonl").map_err(|e| Error::Io { message: e.to_string() })?;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| Error::Io { message: format!("{}: {}", path.display(), e) })?;
         std::io::Write::write_all(&mut f, format!("{}\n", line.trim_end()).as_bytes()).map_err(|e| Error::Io { message: e.to_string() })
     }
