@@ -51,21 +51,25 @@ With unpublished edits of your own, the review of an agent's proposal was compar
 `constraints/rules.yaml` and `Constraints/Rules.yaml` are two files on Linux and one on most Macs and on Windows. The same goes for two ways to write an accent, in any script.
 
 - **Before:** on a Mac, saving the second name could replace the first file. **After:** Lorefile refuses the second name on every computer, and says which one to use. This goes for the page, agents, drafts, imports and Accept.
+- What Lorefile files by itself goes where the space keeps such things. If your folder is called `Types/`, a new entity goes there.
 - A space that already has two such files still opens, and you can still save both.
 
 ### Fixed: a review leaves nothing out
 
-- **Before:** the review screen summed a change up, and for the last detail you opened "Show the files". **After:** every key that changed has a line of its own, with the old and the new value: for entities and their fields, links, actions, functions, guardrails, metrics, words, sources, field sets, areas, people and the space itself. New definitions show all they say, too.
-- **What a change lets through stands at the top:** "Nobody has to approve Plan shift any more. It was the shift manager." Also there: a guardrail that is skipped, softened, waived or taken out, a field that is no longer restricted, a definition that is no longer private, and an AI app that may now ask for an action. Such a suggestion is marked in the list as well.
+- **Before:** the review screen summed a change up, and for the last detail you opened "Show the files". **After:** every key that changed has a line of its own, with the old and the new value: for entities and their fields, links, actions, functions, guardrails, metrics, words, sources, field sets, areas, people and the space itself. New definitions show all they say, and so do those that are taken out. Not listed are comments, the order things are in, and a value that is only written another way. A `{{param}}` is shown as the value it stands for, and a password never.
+- **Under a new name, too.** An entity that is now called something else is shown as renamed, with everything else that changed of it, also when the new name was a word for it already or the old one stays as a word.
+- **What a change lets through, or may, stands at the top:** "Nobody has to approve Plan shift any more. It was the shift manager." Also there: a guardrail that is skipped, softened, waived, taken out or on other rows, another time zone, an approval that is only sometimes needed now, a field that is no longer restricted, a definition that is no longer private, and an AI app that may now ask for an action. Such a suggestion or bundle is marked in the list as well.
+- **Accept beside one area of a bundle** writes and grades what that area's cards show, and nothing else. What is in no area, such as a function or the space's own params, comes with Accept all. A group that can't do without it says so. "Everything" can always be opened, and a bundle of a few changes opens by itself.
 - A rule, a formula or an SQL text that reads differently is shown with both texts. Lorefile doesn't say which one is stricter: it can't tell.
 - The headline says it when the space itself changes ("Sam wants to change the space itself: description") or when something becomes readable ("Sam wants to make Pay readable by AI apps: it is no longer private").
-- A long text shows the part that changed, and all of it when you ask.
+- A long text shows the part that changed, and all of it when you ask or when it changed in places far apart.
 - A guardrail that only got another number is one line, not one that goes and one that comes.
 
 ### Fixed: the YAML editor opens your own draft
 
 - **Before:** Sam changed one field in Edit YAML and saved, opened the file again and changed another. The editor had opened the version on `main`, so the second save took the first one back. **After:** it opens Sam's draft, with the first change in it.
 - With the file open in two tabs, or when somebody's change to it was accepted meanwhile, the older editor's save is refused with the reason. Nothing is lost without a word.
+- If your draft takes out a file that has changed on `main`, the editor opens it as `main` has it, and Save puts it back. The rest of your draft stays.
 
 ### Fixed: a grade stays with whoever read the definition
 
