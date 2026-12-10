@@ -111,7 +111,7 @@ impl Merged {
         let lines = |t: &str| t.lines().map(str::to_string).collect::<Vec<_>>();
         let style = YamlStyle::of(ours);
         let said = |t: &str| notes(&lines(t)).into_iter().collect::<HashSet<String>>();
-        let text = Texts { style, old: said(base), main: said(ours) }.container(&self.plan, (&lines(ours), &self.o), &lines(base), (&lines(theirs), &self.t), true).map(|ls| style.join(&ls));
+        let text = Texts { style, old: said(base), main: said(ours) }.container(&self.plan, (&lines(ours), &self.o), Some(&lines(base)), (&lines(theirs), &self.t), true).map(|ls| style.join(&ls));
         match text {
             Some(s) if self.is(&s) => Ok(s),
             _ => crate::patch::write_yaml(ours, &self.value).map_err(|_| Clash(String::new(), Has::Much)),
@@ -590,8 +590,14 @@ pub(crate) fn left_out(ours: &str, base: &str, theirs: &str, merged: &str) -> (V
         all.iter().for_each(|c| *n.entry(c.clone()).or_default() += 1);
         (n, all)
     };
-    let ((_, in_ours), (b, _), (t, in_theirs), (m, _)) = (count(ours), count(base), count(theirs), count(merged));
+    let ((o, in_ours), (b, _), (t, in_theirs), (m, _)) = (count(ours), count(base), count(theirs), count(merged));
     let of = |n: &HashMap<String, usize>, c: &String| n.get(c).copied().unwrap_or(0);
+    // the same words may stand in more than one place ("ask Dana"): by how often, not by whether. Both sides
+    // may have written them in one place, which is one comment
+    let gone = |c: &String| {
+        let (o, b, t, m) = (of(&o, c), of(&b, c), of(&t, c), of(&m, c));
+        m < if o > b && t > b { o.max(t) } else { (o + t).saturating_sub(b) }
+    };
     let once = |list: Vec<String>, keep: &dyn Fn(&String) -> bool| {
         let mut out: Vec<String> = Vec::new();
         for c in list.into_iter().filter(|c| !c.is_empty() && keep(c)) {
@@ -601,7 +607,7 @@ pub(crate) fn left_out(ours: &str, base: &str, theirs: &str, merged: &str) -> (V
         }
         out
     };
-    (once(in_theirs, &|c| of(&t, c) > of(&b, c) && of(&m, c) == 0), once(in_ours, &|c| of(&m, c) == 0 && (of(&b, c) == 0 || of(&t, c) > 0)))
+    (once(in_theirs, &|c| of(&t, c) > of(&b, c) && gone(c)), once(in_ours, &|c| gone(c) && (of(&o, c) > of(&b, c) || of(&t, c) == of(&b, c) || of(&m, c) == 0)))
 }
 
 /// Lines moved from column `from` to column `to`.
@@ -670,32 +676,51 @@ fn split(lines: &[String], list: bool, top: bool) -> Option<Block> {
     Some(out)
 }
 
+/// Whether these lines have no comment that wasn't there before, in its place: some may be gone.
+fn wrote_none(before: &[String], now: &[String]) -> bool {
+    let was = notes(before);
+    let mut was = was.iter();
+    notes(now).iter().all(|c| was.any(|w| w == c))
+}
+
 struct Texts {
     style: YamlStyle,
-    /// The comments of the whole file, before and on main: a comment that is in neither is the draft's.
+    /// The comments of the whole file, before and on main, for a place whose lines before can't be told
+    /// apart: there a comment that is in neither is the draft's.
     old: HashSet<String>,
     main: HashSet<String>,
 }
 
 impl Texts {
-    /// Comments one side added to these lines that `out` hasn't: each as a line at column `col`.
-    fn missing(&self, out: &[String], ours: &[&[String]], theirs: &[&[String]], col: usize) -> Vec<String> {
-        let there = notes(out);
+    /// Comments one side added to these lines that `out` hasn't: each as a line at column `col`. `base` is the
+    /// same lines before (`None`: not known), and each text is counted, as it may stand elsewhere in the file.
+    fn missing(&self, out: &[&[String]], base: Option<&[&[String]]>, ours: &[&[String]], theirs: &[&[String]], col: usize) -> Vec<String> {
+        let all = |l: &[&[String]]| l.iter().flat_map(|l| notes(l)).collect::<Vec<String>>();
+        let (there, was, ours, theirs) = (all(out), base.map(all), all(ours), all(theirs));
+        let n = |l: &[String], c: &String| l.iter().filter(|x| *x == c).count();
         let mut add: Vec<String> = Vec::new();
-        let ours = ours.iter().flat_map(|l| notes(l)).filter(|c| !self.old.contains(c));
-        let theirs = theirs.iter().flat_map(|l| notes(l)).filter(|c| !self.old.contains(c) && !self.main.contains(c));
-        for c in ours.chain(theirs) {
-            if !c.is_empty() && !there.contains(&c) && !add.contains(&c) {
-                add.push(c);
+        for c in ours.iter().chain(&theirs).filter(|c| !c.is_empty()) {
+            if add.contains(c) {
+                continue;
             }
+            let more = match &was {
+                Some(was) => {
+                    let b = n(was, c);
+                    n(&ours, c).max(n(&theirs, c)).saturating_sub(b).saturating_sub(n(&there, c).saturating_sub(b))
+                }
+                None => usize::from(!there.contains(c) && !self.old.contains(c) && (ours.contains(c) || !self.main.contains(c))),
+            };
+            add.extend(std::iter::repeat_n(c.clone(), more));
         }
         add.into_iter().map(|c| format!("{}# {}", " ".repeat(col), c)).collect()
     }
 
-    /// The lines of one map or list, from the two sides' own lines. `None`: written from the value.
-    fn container(&self, plan: &Plan, (o, vo): (&[String], &Yaml), b: &[String], (t, vt): (&[String], &Yaml), top: bool) -> Option<Vec<String>> {
+    /// The lines of one map or list, from the two sides' own lines. `None`: written from the value. `b`: its
+    /// lines before, `None` when there was no such thing.
+    fn container(&self, plan: &Plan, (o, vo): (&[String], &Yaml), b: Option<&[String]>, (t, vt): (&[String], &Yaml), top: bool) -> Option<Vec<String>> {
         let (list, parts) = plan.parts.as_ref()?;
-        let (ob, tb, bb) = (split(o, *list, top)?, split(t, *list, top)?, split(b, *list, top));
+        let (ob, tb, bb) = (split(o, *list, top)?, split(t, *list, top)?, b.and_then(|b| split(b, *list, top)));
+        let known = b.is_none() || bb.is_some();
         let len = |v: &Yaml| v.as_sequence().map(|s| s.len()).or_else(|| v.as_mapping().map(|m| m.len()));
         if Some(ob.chunks.len()) != len(vo) || Some(tb.chunks.len()) != len(vt) {
             return None;
@@ -704,9 +729,15 @@ impl Texts {
         let mut out = ob.head.clone();
         // a comment added to the heading goes above the blank line that ends it
         let gap = out.iter().rposition(|l| !blank(l)).map(|i| i + 1).unwrap_or(0);
-        let more = self.missing(&out, &[], &[&tb.head], ob.col);
+        // the heading and what stands above the first part are told apart by a blank line only
+        let nothing: &[String] = &[];
+        let top_of = |b: &Block| [b.head.clone(), b.chunks.first().map(|c| c.lead.clone()).unwrap_or_default()].concat();
+        let (first_was, first_ours) = (bb.as_ref().map(top_of).unwrap_or_default(), top_of(&ob));
+        let more = self.missing(&[&first_ours], known.then_some(&[first_was.as_slice()][..]), &[], &[&tb.head], ob.col);
         out.splice(gap..gap, more);
-        let mut tail = Some(ob.tail.iter().cloned().chain(self.missing(&ob.tail, &[], &[&tb.tail], ob.col)).collect::<Vec<_>>());
+        let heading = out.len();
+        let tail_was = bb.as_ref().map(|b| b.tail.as_slice()).unwrap_or(nothing);
+        let mut tail = Some(ob.tail.iter().cloned().chain(self.missing(&[&ob.tail], known.then_some(&[tail_was][..]), &[], &[&tb.tail], ob.col)).collect::<Vec<_>>());
         let last = parts.iter().rposition(|p| p.ours.is_some());
         for (n, p) in parts.iter().enumerate() {
             let te = p.theirs.map(|i| &tb.chunks[i]);
@@ -732,6 +763,9 @@ impl Texts {
             let full = |ls: Vec<String>| ls.into_iter().filter(|l| !blank(l)).collect::<Vec<_>>();
             let untouched = |ours: &[String], theirs: &[String], base: &[String], bc: usize| moved(ours, ob.col, bc) == moved(base, bc, bc) && comments(theirs) >= comments(base);
             let begins = out.len();
+            // its lines before: none when it is new on both sides
+            let here = p.base.is_none() || be.is_some();
+            let was = be.map(|(c, _)| (c.lead.as_slice(), c.body.as_slice())).unwrap_or((nothing, nothing));
             match (te, be) {
                 // a blank line that went with the item before it is no change of this one's comment
                 (Some(te), Some((be, bc))) if full(moved(&oe.lead, ob.col, bc)) == full(moved(&be.lead, bc, bc)) && comments(&te.lead) >= comments(&be.lead) => {
@@ -758,7 +792,7 @@ impl Texts {
             out.extend(match p.plan.side {
                 Some(_) if be.is_some_and(|(be, bc)| untouched(&oe.body, &te.body, &be.body, bc)) => theirs(),
                 // the draft changed no value in it, and may have written a comment
-                Some(Side::Ours) if self.missing(&oe.body, &[], &[&te.body], ob.col).is_empty() => oe.body.clone(),
+                Some(Side::Ours) if wrote_none(was.1, &te.body) => oe.body.clone(),
                 Some(Side::Ours) => inside().unwrap_or_else(|| oe.body.clone()),
                 side => match inside() {
                     Some(ls) => ls,
@@ -768,7 +802,13 @@ impl Texts {
             });
             // a comment with no line of its own in what was taken stands above it
             let own_lines = |c: &'_ Chunk| if !went_in { c.body.len() } else { usize::from(!*list).min(c.body.len()) };
-            let more = self.missing(&out[begins..], &[&oe.lead, &oe.body[..own_lines(oe)]], &[&te.lead, &te.body[..own_lines(te)]], ob.col);
+            let ends = if went_in { own + usize::from(!*list) } else { out.len() };
+            let own_was = if went_in { usize::from(!*list).min(was.1.len()) } else { was.1.len() };
+            let is_first = [p.ours, p.theirs, p.base].contains(&Some(0));
+            let h = |b: &Block| if is_first { b.head.clone() } else { vec![] };
+            let (hb, ho, ht) = (bb.as_ref().map(h).unwrap_or_default(), h(&ob), h(&tb));
+            let above = if is_first { &out[..heading] } else { nothing };
+            let more = self.missing(&[above, &out[begins..ends]], here.then_some(&[hb.as_slice(), was.0, &was.1[..own_was]][..]), &[&ho, &oe.lead, &oe.body[..own_lines(oe)]], &[&ht, &te.lead, &te.body[..own_lines(te)]], ob.col);
             out.splice(own..own, more);
         }
         out.extend(tail.unwrap_or_default());
@@ -789,8 +829,9 @@ impl Texts {
             let v = value_after_key(&first[col..])?;
             (v.is_empty() || v.starts_with('#')).then(|| c.body[1..].to_vec())
         };
-        let base = be.and_then(|(c, col)| inner(c, col)).unwrap_or_default();
-        let mut ls = self.container(&p.plan, (&inner(oe, oc)?, ov), &base, (&inner(te, tc)?, tv), false)?;
+        // new on both sides there was none; one that can't be told apart is lines that don't split
+        let base = p.base.map(|_| be.and_then(|(c, col)| inner(c, col)).unwrap_or_default());
+        let mut ls = self.container(&p.plan, (&inner(oe, oc)?, ov), base.as_deref(), (&inner(te, tc)?, tv), false)?;
         if !list {
             ls.insert(0, oe.body.first()?.clone());
             return Some(ls);
@@ -1017,6 +1058,19 @@ mod tests {
             let ((dana, by_dana), (sam, by_sam)) = (side("dana"), side("sam"));
             let Ok(got) = line_up(&dana, G, &sam) else { continue };
             merged += 1;
+            // the same changes where several comments say the same words: as many are there as when each is another
+            let same = |t: &str| ["dana", "sam"].iter().fold(t.to_string(), |t, who| t.replace(&format!("# {} 0", who), "# ask Dana").replace(&format!("# {} 1", who), "# never \"waiter\"").replace(&format!("# {} 2", who), "# todo"));
+            let again = line_up(&same(&dana), &same(G), &same(&sam)).unwrap();
+            // both wrote the same words on one word: that is one comment
+            let on = |t: &str, mark: String| -> Option<String> {
+                let ls: Vec<String> = t.lines().map(str::to_string).collect();
+                let i = ls.iter().position(|l| l.ends_with(&format!("# {}", mark)))?;
+                let at = if ls[i].starts_with("  # ") { (i..ls.len()).find(|k| starts(&ls[*k])) } else { (0..=i).rev().find(|k| starts(&ls[*k])) };
+                Some(at.map(|k| ls[k].split("term: ").nth(1).unwrap().split([',', '}']).next().unwrap().trim().to_string()).unwrap_or_default())
+            };
+            let both = (0..3).filter(|k| on(&dana, format!("dana {}", k)).is_some_and(|w| on(&sam, format!("sam {}", k)) == Some(w))).count();
+            let (full, now) = (notes(&same(&got).lines().map(str::to_string).collect::<Vec<_>>()).len(), notes(&again.lines().map(str::to_string).collect::<Vec<_>>()).len());
+            assert!(now <= full && now + both >= full, "{} comments, {} when some say the same\nDANA\n{}SAM\n{}GOT\n{}", full, now, same(&dana), same(&sam), again);
             let (mine, mains) = left_out(&dana, G, &sam, &got);
             let words: Vec<String> = serde_yaml::from_str::<Yaml>(&got).unwrap()["terms"].as_sequence().unwrap().iter().map(|t| t["term"].as_str().unwrap().to_string()).collect();
             for ((mark, word), told) in by_dana.iter().map(|w| (w, &mains)).chain(by_sam.iter().map(|w| (w, &mine))) {
