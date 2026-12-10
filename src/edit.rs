@@ -3139,6 +3139,10 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
         if n_files > LOG_FILES {
             c["files_total"] = json!(n_files);
         }
+        // a draft another person accepted (#108): written by its author, committed by who accepted it
+        if c["kind"] != "agent" && e.committer != e.author && e.author.contains(" via ") && e.committer.contains(" via ") && Who::of(&e.committer) == Who::Person {
+            c["accepted_by"] = json!(trust::who_said(&e.committer));
+        }
         // a merge says which branch it brought in: "Merged proposals/p-…", "Merged drafts/vinay"
         if e.parents.len() > 1 {
             if let Some(b) = crate::branch::merged_line(&e.body) {

@@ -415,7 +415,7 @@ pub fn lined_up(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
     if !d.behind() {
         return Ok(LinedUp { files: d.files.clone(), said: vec![] });
     }
-    let (drafted, said) = renumbered(repo, d)?;
+    let LinedUp { files: drafted, said } = renumbered(repo, d)?;
     let rels: Vec<String> = drafted.iter().map(|(f, _)| f.clone()).collect();
     let base = repo.read(&d.base, &rels)?;
     let now = repo.read(&d.head, &rels)?;
@@ -453,7 +453,7 @@ fn guardrails(text: Option<&str>) -> HashMap<String, serde_yaml::Value> {
 /// Lorefile numbers a new guardrail after the highest one there is (`HR-004`), so two drafts that each
 /// add one give both the same id. They are two guardrails: the draft's takes the next free number,
 /// in every file of the draft that names it, its grade included. An id a person chose is left alone.
-fn renumbered(repo: &Repo, d: &Draft) -> Result<(Vec<(String, Option<String>)>, Vec<String>), String> {
+fn renumbered(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
     let mut files = d.files.clone();
     let rels: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
     let base = repo.read(&d.base, &rels)?;
@@ -464,7 +464,7 @@ fn renumbered(repo: &Repo, d: &Draft) -> Result<(Vec<(String, Option<String>)>, 
         guardrails(t.as_deref()).into_iter().filter(move |(id, _)| numbered(id) && !was.contains_key(id))
     }).collect();
     if added.is_empty() {
-        return Ok((files, vec![]));
+        return Ok(LinedUp { files, said: vec![] });
     }
     added.sort_by(|a, b| a.0.cmp(&b.0));
     // `draft` lined the grades up with main's already, where the two share an id: the draft's own here
@@ -499,7 +499,7 @@ fn renumbered(repo: &Repo, d: &Draft) -> Result<(Vec<(String, Option<String>)>, 
         }
         said.push(format!("Your guardrail {} is now {}: {} has another {}.", id, new, repo.main, id));
     }
-    Ok((files, said))
+    Ok(LinedUp { files, said })
 }
 
 /// `text` with the whole word `old` (not part of a longer id) written `new`.
@@ -544,7 +544,13 @@ pub fn discard(repo: &Repo, d: &Draft) -> Result<(), String> {
 /// The draft's state for the page's header and the write answers.
 pub fn draft_json(repo: &Repo, d: &Draft) -> Json {
     let conflicts = conflicts(repo, d).unwrap_or_default();
+    // whether its author asked for a review, and what came of it (#108)
+    let review = crate::asks::get(&repo.top.join(&repo.prefix), &repo.id_of(&d.branch)).map(|a| match a.not_now {
+        None => json!({ "waiting": true, "at": a.at }),
+        Some(n) => json!({ "waiting": false, "at": n.at, "by": crate::trust::who_said(&n.by), "why": n.why }),
+    });
     json!({
+        "review": review,
         "branch": d.branch,
         "who": crate::trust::who_said(&d.author),
         "main": repo.main,

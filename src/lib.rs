@@ -135,6 +135,7 @@ mod api;
 pub use api::*;
 
 mod areas;
+mod asks;
 mod branch;
 mod bundle;
 mod compose;
@@ -197,6 +198,8 @@ mod spaces;
 mod surface;
 mod sync;
 mod task;
+#[cfg(feature = "serve")]
+mod team;
 #[cfg(feature = "serve")]
 mod tokens;
 mod trust;

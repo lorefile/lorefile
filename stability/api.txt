@@ -129,6 +129,7 @@ fn ServeOptions::oauth_redirect(self, url: &str) -> ServeOptions cfg(feature = "
 fn ServeOptions::on_event(self, f: Arc<dyn Fn (&Event) + Send + Sync>) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::port(self, port: u16) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::public_url(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::require_review(self, yes: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::tools(self, set: ToolSet) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn Server::addr(&self) -> std::net::SocketAddr cfg(feature = "serve")   [experimental]
 fn Server::agent_token(&self) -> &str cfg(feature = "serve")   [experimental]
@@ -189,6 +190,10 @@ fn SyncOptions::keep(self, conflict: &SyncConflict, side: SyncKeep) -> SyncOptio
 fn SyncOptions::new() -> SyncOptions cfg(feature = "git-builtin")   [experimental]
 fn SyncOptions::status(self) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
 fn SyncOptions::token(self, token: &str) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
+fn Team::add(&self, name: &str) -> Result<String, Error> cfg(feature = "serve")   [experimental]
+fn Team::list(&self) -> Result<Vec<TeamRow>, Error> cfg(feature = "serve")   [experimental]
+fn Team::open(dir: impl AsRef<std::path::Path>) -> Result<Team, Error> cfg(feature = "serve")   [experimental]
+fn Team::remove(&self, name: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
 fn TokenSpec::acts_as(self, name: &str) -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::direct() -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::private(self, yes: bool) -> TokenSpec cfg(feature = "serve")   [experimental]
@@ -222,6 +227,7 @@ impl std::fmt::Debug for ServeOptions cfg(feature = "serve")
 impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
 impl std::fmt::Debug for SyncOptions cfg(feature = "git-builtin")
+impl std::fmt::Debug for Team cfg(feature = "serve")
 impl std::fmt::Debug for Tokens cfg(feature = "serve")
 impl std::fmt::Debug for Verified
 impl std::fmt::Display for Error
@@ -423,12 +429,18 @@ struct Synced.summary: String   [experimental]
 struct Synced.to_get: usize   [experimental]
 struct Synced.to_send: usize   [experimental]
 struct Synced.written: bool   [experimental]
+struct Team cfg(feature = "serve")   [experimental]
+struct TeamRow [non_exhaustive] Clone, Debug, Serialize cfg(feature = "serve")   [experimental]
+struct TeamRow.created: String   [experimental]
+struct TeamRow.last_seen: Option<String>   [experimental]
+struct TeamRow.name: String   [experimental]
 struct TokenRow [non_exhaustive] Clone, Debug, Serialize cfg(feature = "serve")   [experimental]
 struct TokenRow.acts_as: Option<String>   [experimental]
 struct TokenRow.created: String   [experimental]
 struct TokenRow.last_used: Option<String>   [experimental]
 struct TokenRow.level: TokenLevel   [experimental]
 struct TokenRow.name: String   [experimental]
+struct TokenRow.person: Option<String>   [experimental]
 struct TokenRow.private: bool   [experimental]
 struct TokenRow.spaces: Option<Vec<String>>   [experimental]
 struct TokenRow.tools: Option<ToolSet>   [experimental]

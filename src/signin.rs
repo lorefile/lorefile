@@ -1,4 +1,4 @@
-//! Where the sign-in's files are kept: `auth.toml`, `tokens.json`, `oauth.json` and `oauth.key`.
+//! Where the sign-in's files are kept: `auth.toml`, `tokens.json`, `team.json`, `oauth.json` and `oauth.key`.
 //!
 //! They are in the served folder's `.lorefile/`, which hides itself from git. One that git holds all the
 //! same (it came with a clone, or a team committed it) other people may have, and one that git could
@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The files.
-const NAMES: [&str; 4] = ["auth.toml", "tokens.json", "oauth.json", "oauth.key"];
+const NAMES: [&str; 5] = ["auth.toml", "tokens.json", "team.json", "oauth.json", "oauth.key"];
 
 /// Where one of the files is, for this served folder.
 pub(crate) struct Place {
@@ -237,6 +237,9 @@ pub(crate) fn line(root: &Path, told: &[Told], first: bool, unsaved: Option<&str
         // neither can be kept where nothing can be written
         if unsaved.is_none() && all.contains(&"tokens.json") {
             out.push("Make each named token again with lorefile token add.".to_string());
+        }
+        if unsaved.is_none() && all.contains(&"team.json") {
+            out.push("Add each person again in Settings › Team.".to_string());
         }
         if unsaved.is_none() && all.iter().any(|n| n.starts_with("oauth")) {
             out.push("ChatGPT and Claude connect again.".to_string());
