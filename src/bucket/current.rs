@@ -296,7 +296,7 @@ pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
 pub(super) struct Here {
     /// Every file that is kept, by its place.
     pub files: BTreeMap<String, PathBuf>,
-    /// What is under `private/` and can't be kept, with why.
+    /// What can't be kept, under `private/` or of who may come in, with why.
     pub cant: Vec<(PathBuf, String)>,
 }
 
@@ -306,7 +306,11 @@ pub(super) fn here(dir: &Path) -> Result<Here, String> {
     let own = dir.join(".lorefile");
     let file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     for name in ACCESS {
-        out.insert(name.to_string(), if name == "sign-out" { own.join(name) } else { crate::signin::now(dir, name) });
+        let path = if name == "sign-out" { own.join(name) } else { crate::signin::now(dir, name) };
+        if path.is_symlink() {
+            cant.push((path.clone(), format!("{} is a link, and only plain files are kept: put the file itself there", path.display())));
+        }
+        out.insert(name.to_string(), path);
     }
     out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(dir, of).with_file_name(name))));
     out.insert(EARLIER.into(), own.join(EARLIER));

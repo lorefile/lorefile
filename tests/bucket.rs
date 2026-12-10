@@ -402,7 +402,7 @@ fn nothing_goes_out_that_a_new_server_would_refuse() {
         symlink("README.md", d.join("AGENTS.md")).unwrap();
     };
     // what is in the folder, the words the refusal has, and how a person puts it right
-    let cases: [(&str, Make, &[&str], Make); 8] = [
+    let cases: [(&str, Make, &[&str], Make); 9] = [
         ("link", link, &["AGENTS.md is a link or a submodule", "Put a plain file in its place"], |d| {
             fs::remove_file(d.join("AGENTS.md")).unwrap();
             fs::write(d.join("AGENTS.md"), "See README.md.\n").unwrap();
@@ -442,6 +442,12 @@ fn nothing_goes_out_that_a_new_server_would_refuse() {
             fs::create_dir_all(d.join("private/git~1")).unwrap();
             fs::write(d.join("private/git~1/x.yaml"), "terms: []\n").unwrap();
         }, &["private/git~1/x.yaml has a name that can't be kept"], |d| fs::remove_dir_all(d.join("private/git~1")).unwrap()),
+        ("linked list", |d| {
+            fs::create_dir_all(d.join(".lorefile")).unwrap();
+            let _ = fs::remove_file(d.join(".lorefile/tokens.json"));
+            fs::write(d.join("data/tokens.json"), "{\"version\":1,\"tokens\":[]}").unwrap();
+            symlink(d.join("data/tokens.json"), d.join(".lorefile/tokens.json")).unwrap();
+        }, &["tokens.json is a link", "put the file itself there"], |d| fs::remove_file(d.join(".lorefile/tokens.json")).unwrap()),
         ("private link", |d| symlink("glossary.yaml", d.join("private/same.yaml")).unwrap(), &["private/same.yaml is a link"], |d| fs::remove_file(d.join("private/same.yaml")).unwrap()),
     ];
     let s = scratch("reads-back");
