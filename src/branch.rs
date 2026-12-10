@@ -463,7 +463,7 @@ pub fn lined_up(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
                     }
                 },
                 (None, _, _) => return Err(format!("{} took {} out since your draft began, and your draft changes it. Delete it on your draft too and press Update my draft, then make it again if it should stay; or discard your draft.", repo.main, f)),
-                _ => return Err(format!("{} changed {} since your draft began, and your draft takes it out. Discard your draft, then take it out again.", repo.main, f)),
+                _ => return Err(format!("{} changed {} since your draft began, and your draft takes it out. Open {} and press Save, which puts it back as {} has it, press Update my draft, then delete it again if it should still go; or discard your draft.", repo.main, f, f, repo.main)),
             }
         };
         files.push((f.clone(), merged));

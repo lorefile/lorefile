@@ -928,6 +928,9 @@ async function draftDo(what){
   if (what === 'unask' && !r.error) r.summary = 'Nobody is asked any more; your draft stays';
   toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit });
   await loadSummary(); render();
+  // a file this draft takes out and main changed: its text is opened, so Save can put it back
+  const back = r.error && (what === 'update' || what === 'ask') && (d.files || []).find(f => f.removed && (d.conflicts || []).includes(f.file));
+  if (back) openEditor(back.file, back.file, 'file');
 }
 // --- grades: who stands behind each definition (trust.yaml) ---
 const TR = (kind, name) => ((O.trust && O.trust.items) || []).find(x => x.kind === kind && x.name === name) || (PAGED() && GRADES[kind + ':' + name]) || { grade: 'ungraded' };
@@ -6406,7 +6409,8 @@ function editorHtml(){
   const e = ui.editor;
   if (e.readOnly) return viewerHtml(e);
   const head = e.isNew ? `<h1>New ${e.kind === 'constraint' ? 'guardrail' : e.kind}</h1><div class="desc">Fill in the template and save. ${e.kind === 'constraint' ? 'The rule is appended to the chosen file; the rest of that file stays exactly as it is.' : `The file goes to <code id="new-path">${esc(kindFolder[e.kind])}/${esc(snake(e.name||'<name>'))}.yaml</code>.`}</div><div class="form"><label>Name</label><input id="new-name" value="${esc(e.name)}" oninput="newNameChanged(this.value)">${e.kind==='constraint'?`<label>File</label><select onchange="ui.editor.constraintFile=this.value">${(O.constraint_files||[]).map(f => `<option ${e.constraintFile===f?'selected':''}>${esc(f)}</option>`).join('')}<option value="">new file: constraints/&lt;id&gt;.yaml</option></select>`:''}</div>` : `<div class="row"><h1>${esc(e.name)}<small>editing ${esc(e.file)}</small></h1></div>`;
-  return head + `<div id="ed-diags"></div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" ${e.isNew?'oninput="ui.editor.touched=true"':''}>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="${e.isNew?'saveNew()':'saveEdit()'}">Save</button><button onclick="cancelEdit()">Cancel</button><span class="hint">⌘/Ctrl+S saves · the whole ontology is compiled with your text in place before anything is written</span><span class="grow"></span>${e.isNew?'':'<button class="danger" onclick="deleteFile()">Delete file</button>'}</div>`;
+  const back = String(e.seen || '').startsWith('back-');
+  return head + (back ? `<div class="banner" id="ed-back">Your draft takes this file out, and ${esc((DRAFT && DRAFT.draft && DRAFT.draft.main) || 'main')} still has it, as below. Save puts it back. To take it out after all: Save, Update my draft, then delete it again.</div>` : '') + `<div id="ed-diags"></div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" ${e.isNew?'oninput="ui.editor.touched=true"':''}>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="${e.isNew?'saveNew()':'saveEdit()'}">Save</button><button onclick="cancelEdit()">Cancel</button><span class="hint">⌘/Ctrl+S saves · the whole ontology is compiled with your text in place before anything is written</span><span class="grow"></span>${e.isNew || back ?'':'<button class="danger" onclick="deleteFile()">Delete file</button>'}</div>`;
 }
 // read-only: the same file, readonly, with no Save or Delete; Copy YAML, Open in Files and (for a shipped space) copy it into a space of your own
 function viewerHtml(e){

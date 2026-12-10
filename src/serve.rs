@@ -1041,7 +1041,7 @@ fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, builtin: bool, edit: EditC
     }
     if path == "/api/edit" && !moves_to_private(path, body) {
         let now = edit::safe_rel_path(str_field(body, "file")).ok().and_then(|f| std::fs::read_to_string(st.dir.join(f)).ok());
-        if let Some(no) = saved_since(body, now.as_deref()) {
+        if let Some(no) = saved_since(body, now.as_deref().map(text_seen)) {
             return no;
         }
     }
@@ -1375,16 +1375,26 @@ fn text_seen(text: &str) -> String {
     review::fingerprint(&[(String::new(), text.to_string())])
 }
 
+/// Main's text of a file the person's draft takes out: a save puts it back. Told from the same text opened
+/// before the draft took it out, whose save would undo that unseen.
+fn back_seen(main: &str) -> String {
+    format!("back-{}", text_seen(main))
+}
+
 fn yaml_response(text: String) -> Resp {
     let seen = text_seen(&text);
-    text_response(200, "text/yaml; charset=utf-8", text).with_header(header(SEEN, &seen)).with_header(header("Cache-Control", "no-store"))
+    yaml_seen(text, &seen)
+}
+
+fn yaml_seen(text: String, seen: &str) -> Resp {
+    text_response(200, "text/yaml; charset=utf-8", text).with_header(header(SEEN, seen)).with_header(header("Cache-Control", "no-store"))
 }
 
 /// A save of a whole file from an editor that was opened before the file was saved again (another tab,
-/// somebody's Accept): it would undo that one, so it is refused. `now`: the text the save would replace.
-fn saved_since(body: &Json, now: Option<&str>) -> Option<Resp> {
+/// somebody's Accept): it would undo that one, so it is refused. `now`: what opening it gives now.
+fn saved_since(body: &Json, now: Option<String>) -> Option<Resp> {
     let seen = str_field(body, "seen");
-    (!seen.is_empty() && now.map(text_seen).as_deref() != Some(seen)).then(|| json_response_private(409, &json!({ "error": format!("{} was saved again since you opened it here, so this save would undo that one, and nothing was saved. Copy what you changed, open the file again and put it in there.", str_field(body, "file")), "changed": true })))
+    (!seen.is_empty() && now.as_deref() != Some(seen)).then(|| json_response_private(409, &json!({ "error": format!("{} was saved again since you opened it here, so this save would undo that one, and nothing was saved. Copy what you changed, open the file again and put it in there.", str_field(body, "file")), "changed": true })))
 }
 
 /// What a person's edit plans: the files it writes (`None` removes one), its sentence, and what it is about.
@@ -1443,11 +1453,13 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
         })
     } else {
         let file = edit::safe_rel_path(str_field(body, "file")).unwrap_or_default();
+        let on_main = || std::fs::read_to_string(view.dir.join(&file)).ok();
         let now = match draft.and_then(|d| d.files.iter().find(|(f, _)| *f == file)) {
-            Some((_, t)) => t.clone(),
-            None => std::fs::read_to_string(view.dir.join(&file)).ok(),
+            Some((_, Some(t))) => Some(text_seen(t)),
+            Some((_, None)) => on_main().as_deref().map(back_seen),
+            None => on_main().as_deref().map(text_seen),
         };
-        if let Some(no) = saved_since(body, now.as_deref()) {
+        if let Some(no) = saved_since(body, now) {
             return no;
         }
         Ok((vec![(str_field(body, "file").to_string(), Some(str_field(body, "content").to_string()))], String::new(), None))
@@ -4392,7 +4404,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 }
                 Some(None) => {
                     touched();
-                    return json_response_private(404, &json!({ "error": format!("Your draft takes {} out, so there is nothing to open. Agents still read it on main until your draft is.", file), "removed": true }));
+                    if let Some(text) = edit::safe_rel_path(&file).ok().and_then(|f| std::fs::read_to_string(space.dir.join(f)).ok()) {
+                        let seen = back_seen(&text);
+                        return yaml_seen(text, &seen);
+                    }
+                    return json_response_private(404, &json!({ "error": format!("Your draft takes {} out, and it is no longer on main either, so there is nothing to open.", file), "removed": true }));
                 }
                 None => {}
             }
