@@ -30,6 +30,10 @@ pub const FORMAT: u32 = crate::schema::FORMAT;
 /// By default every answer reads the space as an agent does: private definitions (format 5) are
 /// left out, and a check holds back a private guardrail's name and words, never its result.
 /// [`Space::include_private`] gives the same space answering with them shown.
+///
+/// A folder that is the working copy of a bucket (`ServeOptions::bucket`) is read as any other, and
+/// what would change it is [`Error::Refused`]: only its server writes there, and the message says where
+/// to send the change instead.
 #[derive(Clone)]
 pub struct Space {
     loaded: Arc<crate::spaces::Loaded>,
@@ -630,6 +634,7 @@ impl Space {
     /// [`Note::from_agent`] can't take, or (without [`Space::include_private`]) an op that
     /// touches a private definition.
     pub fn propose(&self, change: &Change, note: &Note) -> Result<Queued, Error> {
+        self.may_write()?;
         let via = via_of(&note.agent)?;
         let text = self.call("propose_patch", json!({ "ops": change.ops, "reason": note.reason }), &via)?;
         let j = parse(&text)?;
@@ -692,6 +697,7 @@ impl Space {
     /// errors (nothing is queued). A single claim the tool refuses is not an error: it is in
     /// [`Learned::refused`].
     pub fn learn_run(&self, run: &Run) -> Result<Learned, Error> {
+        self.may_write()?;
         let via = via_of(&run.agent)?;
         let mut args = json!({ "run_name": run.name, "run_at": run.at, "steps": run.steps, "claims": run.claims });
         if let Some(r) = &run.reason {
@@ -1075,6 +1081,7 @@ impl Space {
         if !folder.is_dir() {
             return Err(Error::Refused { message: format!("{} is not a folder of notes", folder.display()) });
         }
+        self.may_write()?;
         let now = self.read_again()?;
         if let Some(message) = now.ont.older_refusal() {
             return Err(Error::Refused { message });
@@ -1160,9 +1167,19 @@ impl Space {
         Ok(now)
     }
 
+    /// A folder that is the working copy of a bucket (#110) is its server's alone to write: what another
+    /// hand wrote could go away again when a save of that server's is put back.
+    fn may_write(&self) -> Result<(), Error> {
+        match &self.loaded.store {
+            Some(_) => Ok(()),
+            None => crate::bucket::refuse_elsewhere(&self.loaded.dir).map_err(|message| Error::Refused { message }),
+        }
+    }
+
     /// A decision's first steps, the page's: the space's decision lock, today's files, the
     /// proposal read again.
     fn decision(&self, id: &str) -> Result<(crate::edit::SpaceLock, crate::spaces::Loaded, crate::proposals::Proposal), Error> {
+        self.may_write()?;
         let dir = &self.loaded.dir;
         let lock = crate::edit::SpaceLock::take(dir, crate::edit::DECIDE_LOCK).map_err(|message| Error::Refused { message })?;
         let now = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
@@ -2962,6 +2979,7 @@ impl Space {
     pub fn push(&self, options: &PushOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
         self.not_in_a_store("pushed")?;
+        self.may_write()?;
         crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
         // in this space's event scope, as Pull is: anything a Push emitted would reach `on_event`
         self.scoped(|| {
@@ -2979,6 +2997,7 @@ impl Space {
     pub fn pull(&self, options: &PullOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
         self.not_in_a_store("pulled")?;
+        self.may_write()?;
         // in this space's event scope, so its `on_event` hears the Pull as the page's hooks do
         self.scoped(|| {
             let said = crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|message| Error::Refused { message })?;
@@ -3018,6 +3037,9 @@ impl Space {
     pub fn sync(&self, options: &SyncOptions) -> Result<Synced, Error> {
         let dir = &self.loaded.dir;
         self.not_in_a_store("synced")?;
+        if !options.status {
+            self.may_write()?;
+        }
         crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
         self.scoped(|| {
             let keep: Vec<(String, crate::sync::Keep)> = options.keep.iter().map(|(i, k, _)| (i.clone(), k.inner())).collect();
@@ -3053,6 +3075,7 @@ impl Space {
     pub fn set_share_address(&self, address: &str) -> Result<String, Error> {
         let dir = &self.loaded.dir;
         self.not_in_a_store("shared")?;
+        self.may_write()?;
         crate::edit::git_set_remote(dir, dir, address).map_err(|message| Error::Refused { message })
     }
 }
@@ -4260,6 +4283,7 @@ impl McpOptions {
 /// mcp` is. `handle` has no access check of its own: behind a port of yours, the token, Host and
 /// Origin checks are yours to write, so start a `Server` (the `serve` feature) instead.
 pub struct McpSession {
+    dir: std::path::PathBuf,
     reg: std::sync::Mutex<crate::spaces::Registry>,
     only: String,
     options: McpOptions,
@@ -4307,18 +4331,19 @@ impl McpSession {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), tools, connection, client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
+        Ok(McpSession { dir: dir.to_path_buf(), reg: std::sync::Mutex::new(reg), only, options: options.clone(), tools, connection, client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
     }
 
     /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an
     /// app, with the options' tools and caller.
     fn hub(&self) -> crate::mcp::Hub<'_> {
+        let kept = crate::bucket::kept_in(&self.dir).is_some();
         crate::mcp::Hub {
             reg: &self.reg,
             edit: crate::edit::EditConfig::default(),
             only: Some(self.only.clone()),
-            can_propose: !self.options.read_only,
-            read_only: crate::mcp::EMBEDDED_READ_ONLY,
+            can_propose: !self.options.read_only && !kept,
+            read_only: if kept { crate::bucket::ONLY_READS } else { crate::mcp::EMBEDDED_READ_ONLY },
             tools: self.tools.clone(),
             tools_by: "this session was opened with",
             via: self.via.clone(),

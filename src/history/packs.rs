@@ -32,9 +32,12 @@ pub(crate) fn heads(repo: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(out)
 }
 
+/// The longest name of a branch.
+pub(crate) const LONGEST: usize = 200;
+
 /// Whether `name` can be a branch's: `drafts/sam`.
 pub(crate) fn branch_ok(name: &str) -> bool {
-    name.len() <= 200 && !name.starts_with('-') && git2::Reference::is_valid_name(&format!("{}{}", HEADS, name))
+    name.len() <= LONGEST && !name.starts_with('-') && git2::Reference::is_valid_name(&format!("{}{}", HEADS, name))
 }
 
 /// Point the branch `name` at `tip`, or take it away.
@@ -124,8 +127,73 @@ pub(crate) fn start(dir: &Path, main: &str) -> Result<(), String> {
 /// ones, and the new ones. Ignored files and Lorefile's own are neither.
 pub(crate) fn uncommitted(repo: &Path) -> Result<(Vec<String>, BTreeSet<String>), String> {
     let r = open(repo)?;
-    let (new, changed): (Vec<_>, Vec<_>) = changed_paths(&r, &[])?.into_iter().partition(|(_, st)| *st == Status::WT_NEW);
+    let index = |e: String| match e.contains("invalid data in index") {
+        true => format!("git's index of {} has a file whose name this Lorefile refuses, such as git~1 ({}): rename it with a git program, commit that, and start again", repo.display(), e),
+        false => e,
+    };
+    let (new, changed): (Vec<_>, Vec<_>) = changed_paths(&r, &[]).map_err(index)?.into_iter().partition(|(_, st)| *st == Status::WT_NEW);
     Ok((changed.into_iter().map(|(p, _)| p).collect(), new.into_iter().map(|(p, _)| p).collect()))
+}
+
+/// The repository has all of its history, so another one can be made from it: else an error in words.
+pub(crate) fn whole(repo: &Path) -> Result<(), String> {
+    let r = open(repo)?;
+    let cut = |how: &str, then: &str| Err(format!("the history in {} is not whole (it is from a clone made with {}), and a new server could not work with it. {}, then start again", repo.display(), how, then));
+    if r.is_shallow() {
+        return cut("--depth", "Run git fetch --unshallow there");
+    }
+    let part = std::fs::read_dir(r.path().join("objects/pack")).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "promisor"));
+    match part {
+        true => cut("--filter", "Clone it again without that"),
+        false => Ok(()),
+    }
+}
+
+/// A `.git` that was being made when its maker was killed, with nothing in it yet, goes away.
+pub(crate) fn bury(repo: &Path) {
+    let git = repo.join(".git");
+    let empty = |dir: &str| !walkdir::WalkDir::new(git.join(dir)).into_iter().flatten().any(|e| e.file_type().is_file());
+    if std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) && Repository::open(repo).is_err() && empty("objects") && empty("refs") && !git.join("packed-refs").exists() {
+        let _ = std::fs::remove_dir_all(&git);
+    }
+}
+
+/// Why git can't write in this repository, when one of its lock files is there and stays for this long.
+pub(crate) fn locked(repo: &Path, wait: std::time::Duration) -> Option<String> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        let lock = locks(repo).next()?;
+        if std::time::Instant::now() >= until {
+            return Some(format!("Git's lock file {} is there: another git is at work in this folder, or one was stopped in the middle of a step. If none is at work, delete that file, then start again.", lock.display()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn locks(repo: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+    let here = walkdir::WalkDir::new(repo.join(".git")).into_iter().filter_entry(|e| e.file_name() != "objects");
+    here.flatten().filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "lock")).map(|e| e.into_path())
+}
+
+/// The first of these files of the folder (all of them definitions) that the last commit doesn't have
+/// although git has nothing to say about it, with why; what is under `private/` aside.
+pub(crate) fn left_out(repo: &Path, files: &[String]) -> Result<Option<String>, String> {
+    let r = open(repo)?;
+    let index = r.index().map_err(words)?;
+    let out: Vec<&String> = files.iter().filter(|f| !f.starts_with("private/") && index.get_path(Path::new(f), 0).is_none()).collect();
+    if out.is_empty() {
+        return Ok(None);
+    }
+    // an accent may be written in another way in git than on the disk
+    let known: HashSet<String> = index.iter().map(|e| crate::onename::fold(&String::from_utf8_lossy(&e.path))).collect();
+    Ok(out.into_iter().find(|f| !known.contains(&crate::onename::fold(f))).map(|f| {
+        let nested = Path::new(f).ancestors().skip(1).find(|d| !d.as_os_str().is_empty() && repo.join(d).join(".git").exists());
+        match nested {
+            Some(d) => format!("{} is in the folder {}, which has a git history of its own (take {}/.git away)", f, d.display(), d.display()),
+            None if r.is_path_ignored(Path::new(f)).unwrap_or(false) => format!("{} is left out of the history by a .gitignore (change that, or move the file out of the space)", f),
+            None => format!("{} has a name that git can't keep (rename it)", f),
+        }
+    }))
 }
 
 /// Whether a server can write into its folder what the commit `to` has and `from` hasn't (`None`: all of it,
@@ -140,15 +208,23 @@ pub(crate) fn fits(repo: &Path, from: Option<&str>, to: &str) -> Result<HashSet<
     // what git is told of its files changed, and that can be about files that didn't
     let all = changed.iter().any(|(_, p)| p.rsplit('/').next() == Some(".gitattributes"));
     let new: Vec<String> = changed.into_iter().filter(|(st, _)| *st != 'D').map(|(_, p)| p).collect();
+    whole(repo)?;
     if let Some(p) = new.iter().find(|p| super::is_own_path(p)) {
-        return Err(format!("{} is in a folder that is each computer's own", p));
+        return Err(format!("{} is in a folder that is each computer's own. Take it out of the history (git rm --cached), and commit that", p));
+    }
+    if let Some(p) = plain.iter().find(|p| p.contains('\\')) {
+        return Err(format!("{} has a backslash in its name, which is a folder and a file to a Windows computer", p));
+    }
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    if let Some(p) = new.iter().find(|p| !nfc.is_normalized(p)) {
+        return Err(format!("{} has an accent in its name that is written as a sign of its own (é as e and ´), which a Mac and git take for another name. Rename it: {}", p, nfc.normalize(p)));
     }
     if let Some(p) = new.iter().find(|p| !plain.contains(*p)) {
-        return Err(format!("{} is a link or a submodule, which Lorefile doesn't write", p));
+        return Err(format!("{} is a link or a submodule, which Lorefile doesn't write. Put a plain file in its place, or take it out, and commit that with git", p));
     }
     let tree = r.find_commit(oid(to)?).and_then(|c| c.tree()).map_err(words)?;
     match first_filtered(&r, Some(&tree), &if all { plain.iter().cloned().collect() } else { new })? {
-        Some((p, filter)) => Err(format!("{} {} (`filter={}` in .gitattributes), which Lorefile {}", p, FILTERED, filter, CANT_RUN)),
+        Some((p, filter)) => Err(format!("{} {} (`filter={}` in .gitattributes), which Lorefile {}. Take the filter out for it, and commit that with git", p, FILTERED, filter, CANT_RUN)),
         None => Ok(plain),
     }
 }
@@ -197,10 +273,7 @@ pub(crate) fn lay(repo: &Path, to: &str) -> Result<(), String> {
 /// Take out git's own lock files in this repository: whoever had them was killed in the middle of a write,
 /// and git waits for them for good.
 pub(crate) fn old_locks(repo: &Path) {
-    let here = walkdir::WalkDir::new(repo.join(".git")).into_iter().filter_entry(|e| e.file_name() != "objects");
-    for e in here.flatten().filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "lock")) {
-        let _ = std::fs::remove_file(e.path());
-    }
+    locks(repo).for_each(|p| drop(std::fs::remove_file(p)));
 }
 
 /// Put the folder and the branch it has checked out back to the commit `to`, whatever was saved or written

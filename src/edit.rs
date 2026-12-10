@@ -366,6 +366,7 @@ pub fn safe_rel_path(file: &str) -> Result<String, String> {
     if parts.len() > 1 && IGNORED_TOP.contains(&parts[0].as_str()) {
         return Err(format!("the loader does not read files under {}/", parts[0]));
     }
+    crate::bucket::can_be_kept(&parts.join("/"))?;
     Ok(parts.join("/"))
 }
 
@@ -3865,7 +3866,7 @@ pub(crate) fn loader_reads(inner: &str) -> bool {
 }
 
 /// The YAML files the loader reads in `dir` (as `loader::load_with` walks it), by their key.
-fn disk_yaml(dir: &Path) -> Vec<String> {
+pub(crate) fn disk_yaml(dir: &Path) -> Vec<String> {
     let Ok(root) = dir.canonicalize() else { return Vec::new() };
     let mut out = Vec::new();
     for entry in walkdir::WalkDir::new(&root).sort_by_file_name().into_iter().filter_entry(|e| {

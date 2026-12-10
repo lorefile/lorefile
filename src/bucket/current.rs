@@ -32,6 +32,9 @@ const CARDS: [&str; 2] = ["proposals", "draft-reviews"];
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub(super) struct Current {
     pub layout: u32,
+    /// The space's own number, given with its first save: another space in the same place has another one.
+    #[serde(default)]
+    pub space: String,
     /// The branch a folder has checked out.
     pub main: String,
     pub branches: BTreeMap<String, Branch>,
@@ -53,6 +56,7 @@ pub(super) struct Current {
 
 /// Who may come in, as `current.json` says it: all that is read of one that can't be used otherwise.
 pub(super) struct Who {
+    pub space: String,
     pub files: BTreeMap<&'static str, String>,
     pub gone: Vec<String>,
 }
@@ -63,7 +67,7 @@ impl Who {
         let c: Json = serde_json::from_slice(bytes).ok()?;
         let all = c["files"].as_object()?;
         let files = ACCESS.into_iter().chain(SEEN.map(|(at, _)| at)).filter_map(|at| all.get(at)?.as_str().filter(|f| file_ok(f)).map(|f| (at, f.to_string()))).collect();
-        Some(Who { files, gone: serde_json::from_value(c["gone"].clone()).unwrap_or_default() })
+        Some(Who { space: c["space"].as_str().unwrap_or_default().to_string(), files, gone: serde_json::from_value(c["gone"].clone()).unwrap_or_default() })
     }
 }
 
@@ -94,6 +98,20 @@ pub(super) fn without(file: Vec<u8>, gone: &[String]) -> Vec<u8> {
     serde_json::to_vec_pretty(&j).map(|b| [b, b"\n".to_vec()].concat()).unwrap_or(file)
 }
 
+/// The list with nobody on it; `None` when it can't be read as one.
+pub(super) fn emptied(file: &[u8]) -> Option<Vec<u8>> {
+    let mut j = serde_json::from_slice::<Json>(file).ok()?;
+    listed(&mut j)?.clear();
+    serde_json::to_vec_pretty(&j).map(|b| [b, b"\n".to_vec()].concat()).ok()
+}
+
+/// Who is on the list `here`, not on `there` and not in `gone`, by name.
+pub(super) fn only_here(here: &[u8], there: &[u8], gone: &[String]) -> Vec<String> {
+    let all = |b: &[u8]| serde_json::from_slice::<Json>(b).ok().and_then(|mut j| listed(&mut j).cloned()).unwrap_or_default();
+    let known: Vec<String> = all(there).iter().map(number).chain(gone.iter().cloned()).collect();
+    all(here).iter().filter(|e| !known.contains(&number(e))).map(|e| e["name"].as_str().unwrap_or("somebody").escape_debug().to_string()).collect()
+}
+
 /// The people on the list `now` who can sign in with something `was` doesn't have, by name.
 pub(super) fn new_people(was: &[u8], now: &[u8]) -> Vec<String> {
     let all = |b: &[u8]| serde_json::from_slice::<Json>(b).ok().and_then(|j| j["people"].as_array().cloned()).unwrap_or_default();
@@ -122,8 +140,8 @@ pub(super) struct Saved {
 }
 
 impl Current {
-    pub fn new(main: &str) -> Current {
-        Current { layout: LAYOUT, main: main.to_string(), ..Default::default() }
+    pub fn new(space: &str, main: &str) -> Current {
+        Current { layout: LAYOUT, space: space.to_string(), main: main.to_string(), ..Default::default() }
     }
 
     pub fn read(bytes: &[u8]) -> Result<Current, String> {
@@ -133,14 +151,19 @@ impl Current {
         }
         let c: Current = serde_json::from_slice(bytes).map_err(|e| format!("its current.json can't be read ({})", e))?;
         let packs_ok = |b: &Branch| b.tip.len() == 40 && b.tip.bytes().all(|c| c.is_ascii_hexdigit()) && b.packs.iter().all(|p| file_ok(p));
+        if let Some(n) = c.branches.keys().find(|n| n.len() > crate::history::packs::LONGEST) {
+            return Err(format!("the branch {}… has a name of more than {} characters: give it a shorter one (git branch -m)", n.chars().take(60).flat_map(char::escape_debug).collect::<String>(), crate::history::packs::LONGEST));
+        }
         let branch = c.branches.iter().find(|(n, b)| !crate::history::packs::branch_ok(n) || !packs_ok(b)).map(|(n, _)| format!("the branch {}", n));
         let file = || c.files.iter().find(|(at, f)| !place_ok(at) || !file_ok(f)).map(|(at, _)| at.clone()).or_else(|| c.log.iter().map(|p| &p.file).find(|f| !file_ok(f)).cloned());
         if let Some(what) = branch.or_else(file).or_else(|| (!c.branches.contains_key(&c.main)).then(|| format!("no branch {}", c.main))) {
             return Err(format!("its current.json names {}, which can't be one of Lorefile's", what.escape_debug()));
         }
-        match crate::history::taken_for_one(c.branches.keys().chain(c.files.keys()).map(String::as_str)) {
-            None => Ok(c),
-            Some((a, b)) => Err(one_name(&a, &b)),
+        let one = |names: Vec<&String>| crate::history::taken_for_one(names.into_iter().map(String::as_str));
+        match (one(c.branches.keys().collect()), one(c.files.keys().collect())) {
+            (Some((a, b)), _) => Err(format!("the branches {} and {} are one to a Mac or a Windows computer. Rename one of them where they were made (git branch -m)", a, b)),
+            (_, Some((a, b))) => Err(one_name(&a, &b)),
+            _ => Ok(c),
         }
     }
 
@@ -316,17 +339,28 @@ pub(super) fn here(dir: &Path) -> Result<Here, String> {
     out.insert(EARLIER.into(), own.join(EARLIER));
     for folder in CARDS {
         crate::spaces::no_link(&own.join(folder)).map_err(|e| e.to_string())?;
-        for e in std::fs::read_dir(own.join(folder)).into_iter().flatten().flatten() {
-            out.insert(format!("{}/{}", folder, e.file_name().to_string_lossy()), e.path());
-        }
+        let entries = match std::fs::read_dir(own.join(folder)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            all => all.and_then(|all| all.collect::<std::io::Result<Vec<_>>>()).map_err(|e| format!("{} can't be read ({})", own.join(folder).display(), e))?,
+        };
+        out.extend(entries.into_iter().map(|e| (format!("{}/{}", folder, e.file_name().to_string_lossy()), e.path())));
     }
     let private = dir.join("private");
     crate::spaces::no_link(&private).map_err(|e| e.to_string())?;
     // the rows in a data/ folder stay here, under private/ too
     let mine = |e: &walkdir::DirEntry| !(e.file_type().is_dir() && e.file_name() == "data" || crate::spaces::litter(e.file_name()) || e.file_name().to_string_lossy().starts_with(".lorefile-"));
-    for e in walkdir::WalkDir::new(&private).into_iter().filter_entry(mine).flatten().filter(|e| !e.file_type().is_dir()) {
+    let missing = |e: &walkdir::Error| e.io_error().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    for e in walkdir::WalkDir::new(&private).into_iter().filter_entry(mine) {
+        let e = match e {
+            Ok(e) if e.file_type().is_dir() => continue,
+            Ok(e) => e,
+            // no private/, or a file that went away just now
+            Err(e) if missing(&e) => continue,
+            Err(e) => return Err(format!("{} can't be read ({})", e.path().unwrap_or(&private).display(), e.io_error().map(|e| e.to_string()).unwrap_or_default())),
+        };
         let Ok(rel) = e.path().strip_prefix(dir) else { continue };
-        let at = rel.to_str().map(|r| r.replace('\\', "/"));
+        // a name with a backslash in it would be a folder and a file on Windows
+        let at = rel.to_str().filter(|r| cfg!(windows) || !r.contains('\\')).map(|r| r.replace('\\', "/"));
         let shown: String = rel.to_string_lossy().chars().take(120).flat_map(char::escape_debug).collect();
         let why = match &at {
             _ if !e.file_type().is_file() => format!("{} is a link, and only plain files are kept: put the file itself there", shown),
@@ -334,7 +368,7 @@ pub(super) fn here(dir: &Path) -> Result<Here, String> {
                 out.insert(at.clone(), e.into_path());
                 continue;
             }
-            _ => format!("{} has a name that can't be kept: rename it (at most 400 characters with its folders, none of them a control character, and no part that a computer reads as .git or .lorefile)", shown),
+            _ => format!("{} has a name that can't be kept: rename it (at most 400 characters with its folders, no backslash or control character, and no part that a computer reads as .git or .lorefile)", shown),
         };
         cant.push((e.into_path(), why));
     }

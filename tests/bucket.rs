@@ -402,7 +402,7 @@ fn nothing_goes_out_that_a_new_server_would_refuse() {
         symlink("README.md", d.join("AGENTS.md")).unwrap();
     };
     // what is in the folder, the words the refusal has, and how a person puts it right
-    let cases: [(&str, Make, &[&str], Make); 9] = [
+    let cases: [(&str, Make, &[&str], Make); 13] = [
         ("link", link, &["AGENTS.md is a link or a submodule", "Put a plain file in its place"], |d| {
             fs::remove_file(d.join("AGENTS.md")).unwrap();
             fs::write(d.join("AGENTS.md"), "See README.md.\n").unwrap();
@@ -442,6 +442,26 @@ fn nothing_goes_out_that_a_new_server_would_refuse() {
             fs::create_dir_all(d.join("private/git~1")).unwrap();
             fs::write(d.join("private/git~1/x.yaml"), "terms: []\n").unwrap();
         }, &["private/git~1/x.yaml has a name that can't be kept"], |d| fs::remove_dir_all(d.join("private/git~1")).unwrap()),
+        ("ignored", |d| {
+            fs::write(d.join(".gitignore"), "/.lorefile/\n/private/\n/data/\nlocal_*\n").unwrap();
+            fs::write(d.join("types/local_shift.yaml"), "entity: LocalShift\n").unwrap();
+        }, &["types/local_shift.yaml is left out of the history by a .gitignore"], |d| fs::remove_file(d.join("types/local_shift.yaml")).unwrap()),
+        ("nested", |d| {
+            fs::create_dir_all(d.join("extra/types")).unwrap();
+            git(&d.join("extra"), &["init", "-q"]);
+            fs::write(d.join("extra/types/inner.yaml"), "entity: Inner\n").unwrap();
+            git(d, &["add", "-A", ":!extra"]);
+            git(d, &["rm", "-q", "--cached", "--ignore-unmatch", "extra"]);
+            fs::write(d.join(".git/info/exclude"), "extra\n").unwrap();
+        }, &["extra/types/inner.yaml is in the folder extra, which has a git history of its own"], |d| {
+            fs::write(d.join(".git/info/exclude"), "").unwrap();
+            fs::remove_dir_all(d.join("extra")).unwrap();
+        }),
+        ("backslash", |d| fs::write(d.join("a\\b.md"), "x").unwrap(), &["a\\b.md has a backslash in its name"], |d| fs::remove_file(d.join("a\\b.md")).unwrap()),
+        ("accent", |d| {
+            git(d, &["config", "core.precomposeunicode", "false"]);
+            fs::write(d.join("types/cafe\u{301}.yaml"), "entity: Cafe\ndescription: x.\nproperties:\n  id: { type: string, key: true, description: x. }\n").unwrap();
+        }, &["written as a sign of its own", "Rename it: types/caf\u{e9}.yaml"], |d| fs::remove_file(d.join("types/cafe\u{301}.yaml")).unwrap()),
         ("linked list", |d| {
             fs::create_dir_all(d.join(".lorefile")).unwrap();
             let _ = fs::remove_file(d.join(".lorefile/tokens.json"));
@@ -483,6 +503,27 @@ fn nothing_goes_out_that_a_new_server_would_refuse() {
             whole(&new.dir);
         }
     }))));
+    // a clone that has only the end of the history, or not all of its files: a new server could not save
+    let full = s.join("full/hr");
+    restaurant(&full);
+    commit_by_hand(&full, "Start");
+    fs::write(full.join("README.md"), "One.\n").unwrap();
+    commit_by_hand(&full, "One");
+    fs::write(full.join("README.md"), "Two.\n").unwrap();
+    commit_by_hand(&full, "Two");
+    git(&full, &["config", "uploadpack.allowFilter", "true"]);
+    for (how, step) in [("--depth=1", "Run git fetch --unshallow there"), ("--filter=blob:none", "Clone it again without that")] {
+        let (b, dir) = (StandIn::start(), s.join(format!("cut{}/hr", how.len())));
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        git(&s, &["clone", "-q", how, &format!("file://{}", full.display()), dir.to_str().unwrap()]);
+        let said = Server::try_start(&dir, &Place::of(&b), &[]).err().unwrap_or_else(|| panic!("{}: it started", how));
+        assert!(said.contains("is not whole") && said.contains(step) && b.files().is_empty(), "{}", said);
+        if how == "--depth=1" {
+            git(&dir, &["fetch", "-q", "--unshallow"]);
+            drop(Server::start(&dir, &Place::of(&b)));
+            assert!(Server::start(&s.join("cut-new/hr"), &Place::of(&b)).publish("Dana", "Shift"));
+        }
+    }
     // in the history only, and taken out since: a new server never writes it
     let (b, dir) = (StandIn::start(), s.join("past/hr"));
     restaurant(&dir);
@@ -695,6 +736,62 @@ fn reading_waits_a_few_seconds_at_most_for_a_save_that_gets_no_answer() {
     let _ = fs::remove_dir_all(&s);
 }
 
+/// A git that was killed left its lock, so a refused save can't be taken out of the folder yet. Whatever else
+/// comes in meanwhile, the rest of that save is nobody's change: it goes once the lock does, or the server is
+/// started again.
+#[test]
+fn a_refused_save_stays_refused_while_git_is_stuck() {
+    for restart in [false, true] {
+        let (b, s) = (StandIn::start(), scratch(&format!("stuck-git-{}", restart)));
+        let place = Place::of(&b);
+        restaurant(&s.join("a/hr"));
+        let (a, mut c) = (Server::start(&s.join("a/hr"), &place), Server::start(&s.join("c/hr"), &place));
+        let link = a.page("/api/team", "Dana", json!({ "name": "Sam" })).1["added"]["token"].as_str().unwrap().to_string();
+        c.entities();
+        assert_eq!(c.draft("Dana", "Shift").0, 200);
+        let (main, lock) = (git(&c.dir, &["rev-parse", "main"]), c.dir.join(".git/index.lock"));
+        fs::write(&lock, "").unwrap();
+        let (st, j) = c.page("/api/draft/publish", "Dana", json!({}));
+        assert!(st == 503 && j["error"].as_str().unwrap().contains("Start this server again"), "{} {}", st, j);
+        // Sam signs in on the other server, and that news comes in here
+        a.http("GET", &format!("/?token={}", link), &[], None);
+        assert!(a.publish("Priya", "Till"));
+        c.entities();
+        if restart {
+            c.kill();
+            c = Server::start(&c.dir.clone(), &place);
+        } else {
+            fs::remove_file(&lock).unwrap();
+        }
+        assert!(c.entities().contains("Till") && !c.entities().contains("Shift"));
+        assert!(c.get("/api/storage", "Dana")["problem"].is_null());
+        assert_eq!(git(&c.dir, &["status", "--porcelain"]), "");
+        assert_ne!(git(&c.dir, &["rev-parse", "main"]), main);
+        let (st, j) = c.page("/api/draft/publish", "Dana", json!({}));
+        assert!(st == 200 || j["error"].as_str().unwrap().contains("Update"), "{} {}", st, j);
+        let _ = fs::remove_dir_all(&s);
+    }
+}
+
+/// Saved from the page or by a script: what the bucket can't have is refused, and nothing is written.
+#[test]
+fn a_name_the_bucket_cannot_have_is_refused_at_the_edit() {
+    let (b, s) = (StandIn::start(), scratch("edit-names"));
+    let place = Place::of(&b);
+    restaurant(&s.join("hr"));
+    let a = Server::start(&s.join("hr"), &place);
+    for (file, words) in [("private/pay/data/x.yaml", "a folder named data"), ("words/git~1/x.yaml", "read as .git or .lorefile"), ("private/git~1/x.yaml", "read as .git or .lorefile"), ("private/Thumbs.db/y.yaml", "named like a computer's own file")] {
+        for mark in ["page", "write"] {
+            let (st, j) = a.http("POST", "/api/edit", &[("X-Lorefile", mark), ("X-Lorefile-Me", "Dana"), ("Cookie", &a.cookie())], Some(&json!({ "file": file, "content": "terms:\n  - term: night rate\n    means: Customer\n" })));
+            assert!(st != 200 && j.to_string().contains(words), "{} {}: {} {}", file, mark, st, j);
+            assert!(!a.dir.join(file).exists());
+        }
+    }
+    assert!(a.publish("Dana", "Shift"));
+    assert!(!String::from_utf8(b.files()["hr/current.json"].clone()).unwrap().contains("x.yaml"));
+    let _ = fs::remove_dir_all(&s);
+}
+
 /// The server's key in the folder it saves would go into the history, the bucket and GitHub.
 #[test]
 fn a_key_file_in_the_folder_stops_the_start() {
@@ -703,9 +800,10 @@ fn a_key_file_in_the_folder_stops_the_start() {
     restaurant(&dir);
     fs::write(dir.join("key.json"), "{\"made\": \"up\"}").unwrap();
     std::os::unix::fs::symlink(dir.join("key.json"), s.join("to-the-key")).unwrap();
-    for key in [dir.join("key.json"), s.join("to-the-key")] {
+    // (an env file with a space after the `=`: the sign-in doesn't mind it, so neither may this)
+    for key in [dir.join("key.json").display().to_string(), s.join("to-the-key").display().to_string(), format!(" {}\n", dir.join("key.json").display())] {
         let mut place = Place::of(&b);
-        place.env.push(("GOOGLE_APPLICATION_CREDENTIALS".into(), key.display().to_string()));
+        place.env.push(("GOOGLE_APPLICATION_CREDENTIALS".into(), key));
         let said = Server::try_start(&dir, &place, &[]).err().expect("it started");
         assert!(said.contains("Move the key out of the folder") && !said.contains("made"), "{}", said);
         assert!(b.files().is_empty() && !dir.join(".git").exists(), "nothing was committed or saved");

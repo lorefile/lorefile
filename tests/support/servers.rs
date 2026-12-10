@@ -81,7 +81,9 @@ impl Server {
             let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let out = fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
             let before = fs::metadata(&log).unwrap().len() as usize;
-            let mut child = command(&["serve", "--dir", dir.to_str().unwrap(), "--bucket", &place.address, "--port", &port.to_string(), "--no-examples", "--allow-edit"], place).args(extra).stdout(Stdio::null()).stderr(out).spawn().unwrap();
+            // (with no address, an ordinary server)
+            let bucket = ["--bucket", &place.address];
+            let mut child = command(&["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples", "--allow-edit"], place).args(&bucket[..if place.address.is_empty() { 0 } else { 2 }]).args(extra).stdout(Stdio::null()).stderr(out).spawn().unwrap();
             let until = Instant::now() + Duration::from_secs(60);
             let said = loop {
                 let ended = child.try_wait().unwrap().is_some();
