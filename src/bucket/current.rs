@@ -240,6 +240,7 @@ pub(super) fn here(dir: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(dir, of).with_file_name(name))));
     out.insert(EARLIER.into(), own.join(EARLIER));
     for folder in CARDS {
+        crate::spaces::no_link(&own.join(folder)).map_err(|e| e.to_string())?;
         for e in std::fs::read_dir(own.join(folder)).into_iter().flatten().flatten() {
             out.insert(format!("{}/{}", folder, e.file_name().to_string_lossy()), e.path());
         }

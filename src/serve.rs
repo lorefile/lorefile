@@ -3265,8 +3265,12 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         return sure_sign_in(req, resp, reg, ctx);
     }
     // who asks is looked up again right before each answer, with the bucket's news in: they may have been
-    // removed, here or on another server, since this request came through the door
-    let mut run = |_: crate::bucket::Moved| answer_again(req, reg, ctx);
+    // removed, here or on another server, since this request came through the door. An app's own sign-in
+    // (#73) is asked once for each request, and its word stands for every try
+    let mut run = |_: crate::bucket::Moved| match &first.who {
+        Some(Caller::Host(g)) => answer(req, Door { who: Some(Caller::Host(g.clone())), public: first.public.clone(), oauth: false }, reg, ctx),
+        _ => answer_again(req, reg, ctx),
+    };
     let told = |moved: crate::bucket::Moved| folder_moved(moved, reg, ctx);
     match does {
         Does::Read => home.read(&told, run),
