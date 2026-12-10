@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed: the built-in examples hold only what ships with Lorefile
+
+Lorefile writes its examples and packs into `.lorefile/examples/` and lists them as its own. Each start put a changed file right again, but a file added there was read with the rest.
+
+- **Before:** someone sent you a folder with one more file in `.lorefile/examples/supply-chain/`, and its words, rules and grades were shown, to you and to your agents, as part of Lorefile's example. A file that an older Lorefile shipped and a newer one doesn't stayed too. **After:** an example holds the files this Lorefile ships and nothing else.
+- What is found there besides is moved to `.lorefile/not-shipped/1/` (then `2/`, and so on), never deleted, and one line says so. If you keep a file of your own in a built-in example's folder, you find it there: copy the example into a space of yours and add it to that.
+- It holds while a server runs, and when you make a space from an example. A link in an example's folder is not followed.
+
 ## 0.4.8 (2026-12-10)
 
 This release has five new things, and they go out together: 0.4.6 and 0.4.7 were never released, so everything since 0.4.5 is here.
