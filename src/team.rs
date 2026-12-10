@@ -113,7 +113,7 @@ fn write(root: &Path, people: &[Stored]) -> Result<(), String> {
 }
 
 fn read_seen(root: &Path) -> HashMap<String, String> {
-    std::fs::read_to_string(seen_file_of(root)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::spaces::read_plain(&seen_file_of(root)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// Read the file, change it and write it back, under its lock.
@@ -238,6 +238,18 @@ impl Live {
     #[cfg_attr(not(feature = "cli"), allow(dead_code))] // the program's lines
     pub fn told(&self) -> Option<crate::signin::Told> {
         self.lock().told.clone()
+    }
+
+    /// Everybody's name, for the start-up line.
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))] // the program's lines
+    pub fn names(&self) -> Vec<String> {
+        self.lock().people.iter().map(|p| p.who.name.clone()).collect()
+    }
+
+    /// A person the page removed: gone from what this server knows, even while git gives no answer about
+    /// the file and it can't be read again.
+    pub fn forget(&self, id: &str) {
+        self.lock().people.retain(|p| p.who.id != id);
     }
 
     /// Whether anybody was added.

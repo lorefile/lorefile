@@ -786,6 +786,19 @@ fn draft_files(dir: &Path, spaces_root: &Path, who: &str) -> Vec<String> {
     draft_of(dir, spaces_root, who).files.into_iter().map(|(f, _)| f).filter(|f| f != crate::trust::FILE).collect()
 }
 
+/// The page's Ask for review, and whether the draft is shown to a reviewer.
+fn ask_review(dir: &Path, who: &str) {
+    let d = draft_of(dir, dir, who);
+    let id = crate::branch::draft_id(who);
+    crate::asks::set(dir, &id, Some(crate::asks::Ask { draft: id.clone(), by: format!("{} via page", who), tip: d.tip, at: "2026-12-10T10:00:00Z".into(), ..Default::default() })).unwrap();
+    assert!(waits(dir, who));
+}
+
+fn waits(dir: &Path, who: &str) -> bool {
+    let repo = crate::branch::Repo::of(dir, dir).unwrap().unwrap();
+    crate::asks::get(dir, &crate::branch::draft_id(who)).is_some_and(|a| crate::asks::shown(dir, &repo, &a).unwrap().is_some())
+}
+
 /// The page's Publish.
 fn publish(dir: &Path, who: &str) -> edit::Outcome {
     let repo = crate::branch::Repo::of(dir, dir).unwrap().unwrap();
@@ -830,6 +843,7 @@ fn a_draft_begun_on_a_change_left_out_keeps_only_its_own_edits_and_publishes() {
         draft_save(&p.a, &p.a, "Sam", "types/project.yaml", &PROJECT.replace("one client", "a client"));
         draft_save(&p.a, &p.a, "Sam", "types/project.yaml", SAMS_PROJECT);
         let before = draft_of(&p.a, &p.a, "Sam");
+        ask_review(&p.a, "Sam");
         accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
         push(&p.b);
         let done = sync_keeping(&p.a, &[("entity Invoice", Keep::Theirs)]).unwrap();
@@ -840,6 +854,7 @@ fn a_draft_begun_on_a_change_left_out_keeps_only_its_own_edits_and_publishes() {
         assert_eq!((after.changes, &after.author, &after.since, &after.last), (2, &before.author, &before.since, &before.last), "its saves are as they were");
         assert_eq!(after.files.iter().find(|(f, _)| f == "types/project.yaml").unwrap().1.as_deref(), Some(SAMS_PROJECT));
         assert!(!after.behind() && working(&p.a).is_empty());
+        assert!(waits(&p.a, "Sam"), "it waits for its review as before");
         assert_eq!(backups(&p.a).iter().filter(|r| r.name.ends_with("-drafts/sam") && r.id == before.tip).count(), 1, "the draft as it was is kept too");
         let out = publish(&p.a, "Sam");
         assert!(out.written, "{:?}", out.refused);
@@ -947,6 +962,7 @@ fn a_computer_that_goes_off_after_the_drafts_moved_gets_them_back() {
         draft_save(&p.a, &p.a, "Sam", "types/project.yaml", SAMS_PROJECT);
         accepted(&p.b, describe("Invoice", "A bill sent after each milestone."), "Kim");
         push(&p.b);
+        ask_review(&p.a, "Sam");
         let before = state(&p.a);
         // the answer is for what was shown before the computer went off, which is what is put back
         let (keep, seen) = (vec![("entity Invoice".to_string(), Keep::Theirs)], seen(&p.a, &p.a));
@@ -968,7 +984,7 @@ fn a_computer_that_goes_off_after_the_drafts_moved_gets_them_back() {
         // what the next sync does first: everything is back, the draft too
         put_back_stopped(&p.a, &spaces_in(&p.a, &p.a).unwrap()).unwrap();
         assert_eq!(state(&p.a), before);
-        assert!(working(&p.a).is_empty() && changed_here(&p.a).unwrap().is_empty());
+        assert!(waits(&p.a, "Sam") && working(&p.a).is_empty() && changed_here(&p.a).unwrap().is_empty());
         // off once more at the same moment, and then a sync by itself gets there
         off_at(moment);
         assert_eq!(answered().unwrap_err(), OFF);
