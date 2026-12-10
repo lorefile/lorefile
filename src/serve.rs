@@ -491,6 +491,8 @@ const AGENT_TOKEN_TEAM: &str = "That is the agent token. People share this serve
 /// A person's token sent as a bearer: it signs a browser in, and nothing else.
 const PERSON_BEARER: &str = "That is a person's sign-in: open its link in a browser (it ends in ?token=…). It is not taken in an Authorization header.";
 /// A person's link that signs nobody in any more.
+/// On a server that keeps its space in a bucket (#110): it would have to trust a list that may be old.
+const CANT_ASK: &str = "This server can't reach the bucket its space is kept in, so it can't tell whether you are still on the team. Try again in a few minutes; whoever is signed in already can go on reading.";
 const OLD_LINK: &str = "That sign-in link doesn't work (any more). Ask the owner of this server to add you again in Settings › Team; they get a new link for you.";
 const OWNER_ONLY: &str = "Only the owner, who signs in with the login token, can do this.";
 /// The agent token typed into the page's sign-in (0.3.6).
@@ -816,7 +818,7 @@ fn page_by(body: &Json) -> String {
 }
 
 /// The cookie for whoever this token signs in on the page, or why it signs in nobody.
-fn sign_in_with(token: &str, ctx: &Ctx) -> Result<String, &'static str> {
+fn sign_in_with(token: &str, req: &Asked, ctx: &Ctx) -> Result<String, &'static str> {
     let t = token.trim();
     if ctx.token.as_deref().is_some_and(|want| same_token(t, want)) {
         return ctx.page_key().ok_or(WRONG_TOKEN);
@@ -825,7 +827,12 @@ fn sign_in_with(token: &str, ctx: &Ctx) -> Result<String, &'static str> {
         return Err(AGENT_TOKEN_ON_PAGE);
     }
     if t.starts_with(team::PREFIX) {
-        return ctx.team.sign_in(t).ok_or(OLD_LINK);
+        return match (&ctx.home, req.sure) {
+            (None, _) | (_, Some(true)) => ctx.team.sign_in(t).ok_or(OLD_LINK),
+            (_, Some(false)) => Err(CANT_ASK),
+            // it writes to the list of people, so it waits for its turn with the folder (`sure_sign_in`)
+            (_, None) => Err(OLD_LINK),
+        };
     }
     Err(if t.starts_with(tokens::PREFIX) || t.starts_with("lfa_") { AI_TOKEN_ON_PAGE } else { WRONG_TOKEN })
 }
@@ -3201,17 +3208,40 @@ struct Asked {
     me: Me,
     /// The name it gave that is one of the people's and not its own: taken off the request.
     taken: Option<String>,
+    /// Once a sign-in has its turn with a bucket's folder (#110): whether the bucket could be asked who is
+    /// on the team.
+    sure: Option<bool>,
 }
 
 impl Asked {
     fn of(req: &Request) -> Asked {
         let (full_path, params) = query_params(req.url());
         let (space, path) = split_space(&full_path);
-        Asked { method: req.method().clone(), full_path, path, space, params, headers: req.headers().to_vec(), peer: req.remote_addr().map(|a| a.ip()), body: String::new(), me: Me::Nobody, taken: None }
+        Asked { method: req.method().clone(), full_path, path, space, params, headers: req.headers().to_vec(), peer: req.remote_addr().map(|a| a.ip()), body: String::new(), me: Me::Nobody, taken: None, sure: None }
     }
 
     fn is_page(&self) -> bool {
         self.method == Method::Get && (self.path == "/" || self.path == "/index.html" || self.path.is_empty())
+    }
+
+    /// The token this request signs in with: its link's, or the one typed into the form (which is here once
+    /// the body is).
+    fn signs_in_with(&self) -> Option<String> {
+        if self.is_page() {
+            return self.params.get("token").cloned();
+        }
+        (self.method == Method::Post && self.path == "/api/login").then(|| self.typed_token())
+    }
+
+    fn is_form(&self) -> bool {
+        header_value(self, "Content-Type").is_some_and(|c| c.to_ascii_lowercase().contains("application/x-www-form-urlencoded"))
+    }
+
+    fn typed_token(&self) -> String {
+        match self.is_form() {
+            true => query_params(&format!("?{}", self.body)).1.remove("token").unwrap_or_default(),
+            false => str_field(&serde_json::from_str(&self.body).unwrap_or(json!({})), "token").to_string(),
+        }
     }
 
     /// `GET /mcp` that asks for its session's notification stream (#61).
@@ -3240,7 +3270,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     // browser's next request can land on any of them
     if let (Err(resp), Some(home)) = (&let_in, &ctx.home) {
         let shows_one = asked.params.contains_key("token") || bearer(&asked).is_some() || !cookie_values(&asked, &ctx.cookie).is_empty();
-        if resp.status_code() == StatusCode(401) && shows_one && home.look_soon(&|moved| folder_moved(moved, reg, ctx)).access {
+        if resp.status_code() == StatusCode(401) && shows_one && !can_sign_in(&asked, ctx) && home.look_soon(&|moved| folder_moved(moved, reg, ctx)).access {
             settle_name(&mut asked, ctx);
             let_in = door(&asked, ctx);
         }
@@ -3289,7 +3319,9 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     let Some(home) = &ctx.home else { return answer(req, first, reg, ctx) };
     let does = does(req);
     if req.path == "/api/login" {
-        home.look_soon(&|moved| folder_moved(moved, reg, ctx));
+        if !can_sign_in(req, ctx) {
+            home.look_soon(&|moved| folder_moved(moved, reg, ctx));
+        }
         let resp = answer(req, first, reg, ctx);
         return sure_sign_in(req, resp, reg, ctx);
     }
@@ -3321,12 +3353,23 @@ fn answer_again(req: &mut Asked, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     }
 }
 
-/// A sign-in that went well, on one of a bucket's servers (#110): the bucket is asked before the browser
-/// gets its cookie, so nobody who was removed on another server a moment ago comes in here, and the other
-/// servers learn who signed in. Any other answer stays as it is, so a wrong token asks the bucket nothing.
+/// Whether the token a request signs in with is the owner's or one of the people's, as far as this server
+/// knows. Nothing is written.
+fn can_sign_in(req: &Asked, ctx: &Ctx) -> bool {
+    let Some(t) = req.signs_in_with() else { return false };
+    ctx.token.as_deref().is_some_and(|want| same_token(t.trim(), want) || ctx.team.knows(t.trim()))
+}
+
+/// A sign-in on one of a bucket's servers (#110) has the folder to itself, and the bucket is asked before
+/// the browser gets its cookie: so nobody who was removed on another server a moment ago comes in here, or
+/// goes back on the list by coming in, and the other servers learn who signed in. Any other answer stays as
+/// it is, so a wrong token holds nobody up.
 fn sure_sign_in(req: &mut Asked, resp: Resp, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
-    let Some(home) = ctx.home.as_ref().filter(|_| resp.headers().iter().any(|h| h.field.equiv("Set-Cookie"))) else { return resp };
-    home.certain(&|moved| folder_moved(moved, reg, ctx), |moved| if moved.access { answer_again(req, reg, ctx) } else { resp })
+    let Some(home) = ctx.home.as_ref().filter(|_| can_sign_in(req, ctx)) else { return resp };
+    home.sign_in(&|moved| folder_moved(moved, reg, ctx), |sure| {
+        req.sure = Some(sure);
+        answer_again(req, reg, ctx)
+    })
 }
 
 /// The folder changed under the server: news from the bucket, or a save put back (#110). What is kept in
@@ -3472,7 +3515,7 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
     // the link the terminal printed: keep the token as a cookie and take it out of the address bar
     if is_page && ctx.token.is_some() {
         if let Some(t) = params.get("token") {
-            return Err(match sign_in_with(t, ctx) {
+            return Err(match sign_in_with(t, req, ctx) {
                 Ok(cookie) => redirect(full_path).with_header(cookie_header(req, ctx, Some(&cookie))),
                 Err(why) => login_page(full_path, Some(why)),
             });
@@ -3577,7 +3620,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
 
     // sign in: the login screen's form (a redirect back), or a script's JSON (a JSON answer)
     if is_login || is_logout {
-        let form = content_type.contains("application/x-www-form-urlencoded");
+        let form = req.is_form();
         let fields = if form { query_params(&format!("?{}", body_text)).1 } else { HashMap::new() };
         let next = fields.get("next").map(|n| local_path(n)).unwrap_or_else(|| "/".to_string());
         let resp = if is_logout {
@@ -3601,8 +3644,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             let r = if form { redirect("/") } else { json_response_private(200, &json!({ "ok": true, "signed_in": false, "every_browser_signed_out": ended })) };
             r.with_header(cookie_header(req, ctx, None))
         } else {
-            let given = if form { fields.get("token").cloned().unwrap_or_default() } else { str_field(&body, "token").to_string() };
-            match ctx.token.as_ref().map(|_| sign_in_with(&given, ctx)) {
+            match ctx.token.as_ref().map(|_| sign_in_with(&req.typed_token(), req, ctx)) {
                 None => if form { redirect(&next) } else { json_response_private(200, &json!({ "ok": true, "required": false })) },
                 Some(Ok(cookie)) => {
                     let r = if form { redirect(&next) } else { json_response_private(200, &json!({ "ok": true, "signed_in": true })) };

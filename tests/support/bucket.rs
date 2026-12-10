@@ -43,6 +43,8 @@ struct State {
     generation: AtomicU64,
     rule: Mutex<Option<Arc<Rule>>>,
     calls: AtomicUsize,
+    /// What was done to calls since the rule was set.
+    acts: Mutex<Vec<Act>>,
     delay: AtomicU64,
     over: AtomicBool,
     /// Every request as it came, its head and its body.
@@ -87,7 +89,24 @@ impl StandIn {
     /// What happens to each call from now on.
     pub fn rule(&self, f: impl Fn(&Call) -> Act + Send + Sync + 'static) {
         self.at.calls.store(0, Ordering::SeqCst);
+        self.at.acts.lock().unwrap().clear();
         *self.at.rule.lock().unwrap() = Some(Arc::new(Box::new(f)));
+    }
+
+    /// The next swap goes in, its answer is lost, and the bucket is silent from then on.
+    pub fn lose_the_next_swap(&self) {
+        let swapped = AtomicBool::new(false);
+        self.rule(move |c| {
+            let swap = c.write && c.file.ends_with("current.json");
+            match swapped.load(Ordering::SeqCst) {
+                false if swap => {
+                    swapped.store(true, Ordering::SeqCst);
+                    Act::DoAndCut
+                }
+                false => Act::Do,
+                true => Act::Cut,
+            }
+        });
     }
 
     pub fn well(&self) {
@@ -97,6 +116,11 @@ impl StandIn {
     /// How many calls came since the rule was set.
     pub fn calls(&self) -> usize {
         self.at.calls.load(Ordering::SeqCst)
+    }
+
+    /// Whether this was done to a call since the rule was set, the file written and all.
+    pub fn reached(&self, act: Act) -> bool {
+        self.at.acts.lock().unwrap().contains(&act)
     }
 
     pub fn files(&self) -> BTreeMap<String, Vec<u8>> {
@@ -167,6 +191,10 @@ fn answer(s: TcpStream, at: &State) {
     let hang = || while !at.over.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(20));
     };
+    let done = |act| at.acts.lock().unwrap().push(act);
+    if matches!(act, Act::Say(_) | Act::Cut | Act::Hang) {
+        done(act);
+    }
     match act {
         Act::Say(code) => return say(s, code, "", b"{}"),
         Act::Cut => return,
@@ -196,6 +224,7 @@ fn answer(s: TcpStream, at: &State) {
             }
         }
     };
+    done(act);
     match act {
         Act::DoAndCut => {}
         Act::DoAndHang => hang(),

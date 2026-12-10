@@ -28,6 +28,8 @@ pub use home::Home;
 #[cfg(all(test, feature = "bucket"))]
 #[path = "../../tests/support/bucket.rs"]
 mod stand_in;
+#[cfg(all(test, feature = "bucket"))]
+mod tests;
 
 use std::path::Path;
 
@@ -50,6 +52,21 @@ impl std::ops::BitOrAssign for Moved {
         self.space |= m.space;
         self.access |= m.access;
     }
+}
+
+/// The most one file of the bucket may be: one that is larger is neither saved nor read. A whole history of
+/// text is far smaller. (A debug build's tests have less.)
+#[cfg(feature = "bucket")]
+fn most() -> u64 {
+    let test = if cfg!(debug_assertions) { std::env::var("LOREFILE_TEST_BUCKET_MOST").ok().and_then(|v| v.parse().ok()) } else { None };
+    test.unwrap_or(512 * 1024 * 1024)
+}
+
+/// How long so many bytes may be on their way: a few seconds for a small file, so a bucket that stopped
+/// answering holds nobody up for long, and for a large one what a slow line needs (100 KB a second).
+#[cfg(feature = "bucket")]
+fn time_for(bytes: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(5 + bytes / 100_000)
 }
 
 /// Why the bucket did not do what was asked.
@@ -78,7 +95,7 @@ enum Got {
 /// What Lorefile asks of a bucket, and all that differs from one company's to the next.
 #[cfg(feature = "bucket")]
 trait Bucket: Send + Sync {
-    /// The file, unless it is still this version.
+    /// The file, unless it is still this version. One that turns out to be long gets the time that takes.
     fn get(&self, name: &str, unless: Option<u64>, limit: std::time::Duration) -> Result<Got, Fail>;
     /// Write the file, only if it is this version (0: only if there is none). Returns the new version.
     fn put(&self, name: &str, bytes: &[u8], only_if: u64, limit: std::time::Duration) -> Result<u64, Fail>;
@@ -86,6 +103,8 @@ trait Bucket: Send + Sync {
     fn list(&self, limit: std::time::Duration) -> Result<Vec<String>, Fail>;
     /// How this server signs in, in words, with nothing of the key.
     fn signed_in(&self) -> &'static str;
+    /// Where the files really go when that isn't the company's own address.
+    fn elsewhere(&self) -> Option<String>;
 }
 
 /// The bucket this folder is a working copy of, if it is one.
@@ -103,12 +122,38 @@ pub fn refuse_elsewhere(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// `lorefile token` on a working copy, whose server brings the new list to the bucket: wait, up to ten
-/// seconds, until no save is going on that could be put back, and the list with it.
-#[cfg_attr(not(feature = "cli"), allow(dead_code))]
-pub fn wait_for_save(dir: &Path) {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while dir.join(".lorefile").join(TRYING).exists() && std::time::Instant::now() < until {
+thread_local! {
+    static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a request that has its turn with the folder: the save that is going on is its own.
+#[cfg(feature = "bucket")]
+fn inside<T>(run: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            INSIDE.set(self.0);
+        }
+    }
+    let _back = Back(INSIDE.replace(true));
+    run()
+}
+
+/// The lock of a list of who may come in, for whoever reads it, changes it and writes it back. A change
+/// from outside a working copy's server (`lorefile team` and `lorefile token` in a terminal, an app's own
+/// `Team` and `Tokens`) waits until no save is going on there: one that can't go in is put back, and the
+/// change would go back with it. The server brings the new list to the bucket.
+pub fn list_lock(dir: &Path, name: &str) -> Result<crate::edit::SpaceLock, String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+    loop {
+        let lock = crate::edit::SpaceLock::take(dir, name)?;
+        if INSIDE.get() || !dir.join(".lorefile").join(TRYING).exists() {
+            return Ok(lock);
+        }
+        drop(lock);
+        if std::time::Instant::now() > until {
+            return Err(format!("the server of {} is in the middle of a save, so nothing was changed. Try again in a moment; if that server has stopped, start it first", dir.display()));
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
@@ -139,7 +184,7 @@ impl Home {
         match *self {}
     }
 
-    pub fn certain<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
+    pub fn sign_in<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnOnce(bool) -> T) -> T {
         match *self {}
     }
 

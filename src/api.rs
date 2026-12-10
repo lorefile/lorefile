@@ -3805,7 +3805,8 @@ pub struct TokenRow {
 /// A token is returned once by [`Tokens::add`] and never kept in clear: the folder's
 /// `.lorefile/tokens.json` keeps its SHA-256 only. Every change takes the same lock as `lorefile
 /// token`, and a [`Server`] already running on the folder takes a token added or revoked here
-/// from its next request.
+/// from its next request. On the working copy of a bucket (`ServeOptions::bucket`) a change waits for a
+/// save that is going on; after 15 seconds it is an [`Error::Io`], and nothing was changed.
 ///
 /// ```no_run
 /// use lorefile::{Tokens, TokenSpec, ToolSet};
@@ -3922,7 +3923,9 @@ pub struct TeamRow {
 /// Each person signs in to the page with a link of their own, so the server knows who they are
 /// whatever the browser sends. The token in the link opens the page and never `/mcp`; each person
 /// makes the tokens of their own AI apps on the page. The folder's `.lorefile/team.json` keeps hashes
-/// only, and a [`Server`] already running takes a change from its next request.
+/// only, and a [`Server`] already running takes a change from its next request. On the working copy of a
+/// bucket (`ServeOptions::bucket`) a change waits for a save that is going on; after 15 seconds it is an
+/// [`Error::Io`], and nothing was changed.
 ///
 /// ```no_run
 /// use lorefile::Team;

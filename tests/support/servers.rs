@@ -192,6 +192,12 @@ impl Server {
         s == 200
     }
 
+    /// The same, pressed again as often as the server says that others were faster, as a person would.
+    pub fn publish_in_the_end(&self, who: &str, name: &str) {
+        in_the_end(name, || self.draft(who, name));
+        in_the_end(name, || self.page("/api/draft/publish", who, json!({})));
+    }
+
     /// The entities on `main` here, as an AI app reads them, once this server had time to look.
     pub fn entities(&self) -> BTreeSet<String> {
         std::thread::sleep(Duration::from_millis(2100));
@@ -206,6 +212,27 @@ impl Server {
     }
 }
 
+/// `press`, again for as long as the answer is that others are saving the same thing; any other is the one.
+pub fn in_the_end(what: &str, press: impl Fn() -> (u16, Json)) -> Json {
+    let until = Instant::now() + Duration::from_secs(120);
+    loop {
+        match press() {
+            (200, j) => return j,
+            (503, j) if j["written"] == false && j["error"].as_str().is_some_and(|e| e.starts_with("Others are saving the same thing")) && Instant::now() < until => println!("{}: again", what),
+            (st, j) => panic!("{}: {} {}", what, st, j),
+        }
+    }
+}
+
+/// Until it is so; a minute at most.
+pub fn wait_for(what: &str, so: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !so() {
+        assert!(Instant::now() < until, "never came: {}", what);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub fn dechunk(body: &str) -> String {
     let (mut out, mut rest) = (String::new(), body);
     while let Some((size, after)) = rest.split_once("\r\n") {
@@ -217,6 +244,16 @@ pub fn dechunk(body: &str) -> String {
         rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
     }
     out
+}
+
+/// A commit of everything in the folder, by hand, with git; the history begins with it if there is none.
+pub fn commit_by_hand(dir: &Path, words: &str) {
+    if !dir.join(".git").exists() {
+        git(dir, &["init", "-q", "-b", "main"]);
+        fs::write(dir.join(".gitignore"), "/.lorefile/\n/private/\n/data/\n").unwrap();
+    }
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=Sam", "-c", "user.email=sam@localhost", "commit", "-qm", words]);
 }
 
 /// A named token whose suggestions wait, made in a terminal on the server's folder.

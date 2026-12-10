@@ -16,7 +16,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use support::StandIn;
+use support::{Act, StandIn};
 
 /// Somebody's browser, which may land on any of the servers with its one cookie.
 #[derive(Clone)]
@@ -55,9 +55,14 @@ impl Browser {
         j
     }
 
-    /// One more entity on their own draft, and a review asked for it.
+    /// One more entity on their own draft.
+    fn make(&self, srv: &Server, name: &str) -> (u16, Json) {
+        self.post(srv, "/api/create", json!({ "kind": "type", "name": name, "content": format!("entity: {}\ndescription: One more thing.\nproperties:\n  id: {{ type: string, key: true, description: Its number. }}\n", name) }))
+    }
+
+    /// The same, and a review asked for it.
     fn ask(&self, srv: &Server, name: &str) -> (u16, Json) {
-        let (st, j) = self.post(srv, "/api/create", json!({ "kind": "type", "name": name, "content": format!("entity: {}\ndescription: One more thing.\nproperties:\n  id: {{ type: string, key: true, description: Its number. }}\n", name) }));
+        let (st, j) = self.make(srv, name);
         if st != 200 { (st, j) } else { self.post(srv, "/api/draft/ask", json!({ "says": "have a look" })) }
     }
 
@@ -266,6 +271,87 @@ fn a_person_removed_on_one_server_is_gone_from_all() {
     let _ = fs::remove_dir_all(&s);
 }
 
+/// `lorefile team remove` in a terminal while somebody's save waits for the bucket and can't go in: "Removed"
+/// is said once Sam is, and Sam stays removed. The same for a token.
+#[test]
+fn removed_in_a_terminal_during_a_save_stays_removed() {
+    let (b, s) = (StandIn::start(), scratch("team-terminal"));
+    let place = Place::of(&b);
+    let srv = three(&s, &place);
+    let t = team(&srv);
+    let sam = Browser::open(&srv[0], &t.sams_link, "").unwrap_or_else(|e| panic!("{}", e));
+    token(&srv[0].dir, "claude", &place);
+    srv[0].entities();
+    assert_eq!(t.dana.make(&srv[0], "Shift").0, 200);
+    b.rule(|c| if c.write { Act::Hang } else { Act::Do });
+    let run = |args: &[&str]| {
+        let o = command(args, &place).args(["--dir", srv[0].dir.to_str().unwrap()]).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    std::thread::scope(|x| {
+        let save = x.spawn(|| t.dana.post(&srv[0], "/api/team", json!({ "name": "Zoe" })));
+        wait_for("the save", || b.reached(Act::Hang));
+        let more = [x.spawn(|| run(&["team", "remove", "Sam"])), x.spawn(|| run(&["token", "revoke", "claude"])), x.spawn(|| run(&["token", "add", "till", "--level", "propose"]))];
+        assert_eq!(save.join().unwrap().0, 503, "Zoe was not added");
+        for m in more {
+            let (ok, said) = m.join().unwrap();
+            assert!(ok, "{}", said);
+        }
+    });
+    b.well();
+    assert_eq!(sam.get(&srv[0], "/api/draft").0, 401, "from the next request on");
+    srv.iter().for_each(|x| drop(x.entities()));
+    srv.iter().for_each(|x| drop(x.entities()));
+    let names = |j: &Json, of: &str| j[of].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!((names(&kept(&b, "team.json"), "people"), names(&kept(&b, "tokens.json"), "tokens")), (vec!["Priya".to_string()], vec!["till".to_string()]));
+    for x in &srv {
+        assert_eq!(names(&t.dana.get(x, "/api/team").1, "people"), ["Priya"]);
+        assert!(Browser::open(x, &t.sams_link, "").is_err());
+    }
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// A server that can't take what is new (somebody edited a file there by hand) still lets nobody in who was
+/// removed. One that can't ask the bucket lets those read who are in, and signs in nobody but the owner.
+#[test]
+fn a_server_that_is_stuck_or_cut_off_lets_in_nobody_who_was_removed() {
+    let (b, s) = (StandIn::start(), scratch("team-stuck"));
+    let place = Place::of(&b);
+    let srv = three(&s, &place);
+    let t = team(&srv);
+    let app = t.sam.ok(&srv[1], "/api/tokens", json!({ "app": "Claude", "level": "propose" }));
+    let token = app.to_string().split("lft_").nth(1).map(|r| format!("lft_{}", r.split('"').next().unwrap())).unwrap();
+    let asks = |x: &Server| x.tool(&token, "summary", json!({})).0;
+    fs::write(srv[1].dir.join("glossary.yaml"), "terms: [] # by hand\n").unwrap();
+    assert_eq!(asks(&srv[1]), 200);
+    // a stranger who can write to the bucket would be named in each server's log
+    let log = |i: usize| fs::read_to_string(srv[i].dir.with_extension("log")).unwrap();
+    assert!(log(2).contains("Team    Sam") && log(2).contains("can sign in to the page now") && !log(0).contains("can sign in to the page now"), "{}", log(2));
+    t.dana.ok(&srv[0], "/api/team/Sam/remove", json!({}));
+    assert!(Browser::open(&srv[1], &t.sams_link, "").is_err(), "no new sign-in, at once");
+    std::thread::sleep(Duration::from_millis(2100));
+    t.priya.get(&srv[1], "/api/draft");
+    assert_eq!((t.sam.get(&srv[1], "/api/draft").0, asks(&srv[1])), (401, 401), "and no reading, two seconds later");
+    assert!(t.priya.get(&srv[1], "/api/storage").1["problem"].as_str().unwrap().contains("glossary.yaml was changed"));
+    assert!(fs::read_to_string(srv[1].dir.join("glossary.yaml")).unwrap().contains("by hand"));
+
+    // the bucket is gone: Priya, who is in, reads; her link signs in no other browser, and says why
+    let link = t.dana.ok(&srv[0], "/api/team", json!({ "name": "Zoe" }))["added"]["token"].as_str().unwrap().to_string();
+    assert!(Browser::open(&srv[2], &link, "").is_ok());
+    b.rule(|_| Act::Cut);
+    assert_eq!(t.priya.get(&srv[2], "/api/draft").0, 200);
+    for x in [&srv[2], &srv[0]] {
+        let said = Browser::open(x, &link, "").err().expect("signed in on a list that may be old");
+        assert!(said.contains("reach the bucket its space is kept in") && said.starts_with("HTTP/1.1 401"), "{}", said);
+        let (st, j) = x.http("POST", "/api/login", &[], Some(&json!({ "token": link })));
+        assert!(st == 401 && j["error"].as_str().unwrap().contains("whether you are still on the team"), "{} {}", st, j);
+    }
+    assert!(Browser::open(&srv[2], TOKEN, "Dana").is_ok(), "the owner's token is the server's own");
+    b.well();
+    wait_for("the bucket is back", || Browser::open(&srv[2], &link, "").is_ok());
+    let _ = fs::remove_dir_all(&s);
+}
+
 /// Each of the three makes twenty changes and has each accepted by the next one, all at the same time. Whatever
 /// was said to be accepted is in main, once, with its author and the one who accepted it.
 #[test]
@@ -283,34 +369,27 @@ fn sixty_quick_changes_with_a_review_each() {
             go.wait();
             let ((id, me), (_, next), x) = (who[i], who[(i + 1) % 3], &srv[i]);
             (0..20).map(|n| {
+                // each is pressed again when others were faster
                 let name = format!("{}Thing{}", ["Dana", "Sam", "Priya"][i], n);
-                let (st, j) = me.ask(x, &name);
-                if st != 200 {
-                    println!("{}: not asked ({}): {}", name, st, j["error"]);
-                    return (name, false);
-                }
+                in_the_end(&name, || me.make(x, &name));
+                in_the_end(&name, || me.post(x, "/api/draft/ask", json!({ "says": "have a look" })));
                 let draft = format!("draft-{}", id);
                 let seen = next.review(x, &draft)["fingerprint"].clone();
-                let (st, j) = next.accept(x, &draft, &seen);
-                if st != 200 {
-                    println!("{}: not accepted ({}): {}", name, st, j["error"]);
-                }
-                (name, st == 200)
+                in_the_end(&name, || next.accept(x, &draft, &seen));
+                name
             }).collect::<Vec<_>>()
-        }) as Box<dyn FnOnce() -> Vec<(String, bool)> + Send>
+        }) as Box<dyn FnOnce() -> Vec<String> + Send>
     }).collect());
-    let all: Vec<(String, bool)> = done.into_iter().flatten().collect();
-    let said: BTreeSet<String> = all.iter().filter(|(_, ok)| *ok).map(|(n, _)| n.clone()).collect();
-    println!("{} of {} accepted", said.len(), all.len());
-    assert!(said.len() >= 54, "{} of 60", said.len());
+    let said: BTreeSet<String> = done.into_iter().flatten().collect();
+    assert_eq!(said.len(), 60);
     for x in &srv {
         let here = x.entities();
         assert!(said.is_subset(&here), "accepted and not in main: {:?}", said.difference(&here).collect::<Vec<_>>());
         whole(&x.dir);
     }
     assert!(srv.iter().all(|x| git(&x.dir, &["rev-parse", "main"]) == git(&srv[0].dir, &["rev-parse", "main"])));
-    for (i, (id, _)) in who.iter().enumerate().filter(|(i, _)| all[i * 20 + 19].1) {
-        assert!(!waiting(&b).iter().any(|(d, _)| d == id), "{}'s last one was accepted and waits still", all[i * 20].0);
+    for (id, _) in who {
+        assert!(!waiting(&b).iter().any(|(d, _)| d == id), "{}'s last one was accepted and waits still", id);
     }
     let _ = fs::remove_dir_all(&s);
 }
