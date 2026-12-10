@@ -36,6 +36,8 @@ pub struct Call {
 }
 
 type Rule = Box<dyn Fn(&Call) -> Act + Send + Sync>;
+/// Files another server puts there, and right before which call.
+type Meanwhile = Option<(usize, BTreeMap<String, Vec<u8>>)>;
 
 #[derive(Default)]
 struct State {
@@ -48,7 +50,7 @@ struct State {
     delay: AtomicU64,
     over: AtomicBool,
     /// What another server puts there right before this call since then.
-    meanwhile: Mutex<Option<(usize, BTreeMap<String, Vec<u8>>)>>,
+    meanwhile: Mutex<Meanwhile>,
     /// Every request as it came, its head and its body.
     heard: Mutex<Vec<(String, Vec<u8>)>>,
 }

@@ -382,7 +382,7 @@ fn what_cannot_be_read_is_not_deleted() {
     .unwrap();
     for folder in ["private/pay", ".lorefile/proposals"] {
         let (dir, before) = (t.dir("a").join(folder), t.current()["files"].clone());
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
         // (root reads everything)
         if std::fs::read_dir(&dir).is_err() {
             let said = t.a.write(&nothing, |_| ()).unwrap_err();

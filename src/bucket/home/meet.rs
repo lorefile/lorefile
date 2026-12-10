@@ -222,6 +222,9 @@ impl Home {
         k.current = Current::new(&theirs.space, &theirs.main);
         let before = |a: &str, b: &str| crate::history::current().is_ancestor(&self.dir, a, b);
         let mut over = BTreeSet::new();
+        // main first: when it differs, that is the reason, whatever the drafts do
+        let mut heads: Vec<(String, String)> = heads.into_iter().collect();
+        heads.sort_by_key(|(name, _)| *name != theirs.main);
         for (name, tip) in heads {
             let older = match theirs.branches.get(&name) {
                 Some(b) if before(&tip, &b.tip)? => Branch { tip, packs: Vec::new() },
@@ -264,14 +267,14 @@ impl Home {
     /// own list could be a person who was removed long ago, or a stranger in a folder somebody sent. They are
     /// not let in, and not dropped without a word either. (Whom the bucket knows to be gone, is.)
     fn nobody_new(&self, theirs: &Current) -> Result<(), String> {
-        for (at, take_off) in [("team.json", "team remove"), ("tokens.json", "token revoke")] {
-            let new = self.strangers(theirs, at)?;
-            if let Some(one) = new.first() {
-                let who = if new.len() == 1 { format!("{} is", one) } else { format!("{} are", new.join(", ")) };
-                return Err(format!("{} on this folder's own list, {}, and not on the one in {}, which says who may come in. Take them off here (lorefile {} \"{}\" --dir {}), start again, and add them again if that is right.", who, at, self.shown, take_off, one, self.dir.display()));
-            }
+        let (people, tokens) = (self.strangers(theirs, "team.json")?, self.strangers(theirs, "tokens.json")?);
+        if people.is_empty() && tokens.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let dir = quoted(&self.dir.to_string_lossy());
+        let names = people.iter().cloned().chain(tokens.iter().map(|t| format!("the token {}", t))).collect::<Vec<_>>();
+        let commands = people.iter().map(|p| ("team remove", p)).chain(tokens.iter().map(|t| ("token revoke", t))).map(|(op, n)| format!("lorefile {} {} --dir {}", op, quoted(n), dir)).collect::<Vec<_>>();
+        Err(format!("{} {} on this folder's own lists and not on the ones in {}, which say who may come in. To start, take them off here: {}  They come back by themselves if another server has them and saves them; add them again only if none does.", listed(&names), if names.len() == 1 { "is" } else { "are" }, self.shown, commands.join(" && ")))
     }
 
     /// The folder's history is its own and whole, started now if it has none.
@@ -296,6 +299,20 @@ impl Home {
         let head = crate::history::current().symbolic_head(&self.dir).ok().and_then(|h| h.strip_prefix("refs/heads/").map(str::to_string));
         head.ok_or_else(|| format!("the folder {} has no branch checked out, and the bucket keeps branches: run git switch main there (or git switch -c with a new name), then start again", self.dir.display()))
     }
+}
+
+/// `a, b and c`.
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {}", first.join(", "), last),
+    }
+}
+
+/// A word as a shell takes it whole, spaces and all.
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 /// The lists, and when somebody was last here.

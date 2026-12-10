@@ -109,7 +109,8 @@ pub(super) fn emptied(file: &[u8]) -> Option<Vec<u8>> {
 pub(super) fn only_here(here: &[u8], there: &[u8], gone: &[String]) -> Vec<String> {
     let all = |b: &[u8]| serde_json::from_slice::<Json>(b).ok().and_then(|mut j| listed(&mut j).cloned()).unwrap_or_default();
     let known: Vec<String> = all(there).iter().map(number).chain(gone.iter().cloned()).collect();
-    all(here).iter().filter(|e| !known.contains(&number(e))).map(|e| e["name"].as_str().unwrap_or("somebody").escape_debug().to_string()).collect()
+    // (a name has no control character in it; one that does could do no good in a message or a command)
+    all(here).iter().filter(|e| !known.contains(&number(e))).map(|e| e["name"].as_str().unwrap_or("somebody").chars().filter(|c| !c.is_control()).collect()).collect()
 }
 
 /// The people on the list `now` who can sign in with something `was` doesn't have, by name.

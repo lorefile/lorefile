@@ -33,7 +33,9 @@ pub const FORMAT: u32 = crate::schema::FORMAT;
 ///
 /// A folder that is the working copy of a bucket (`ServeOptions::bucket`) is read as any other, and
 /// what would change it is [`Error::Refused`]: only its server writes there, and the message says where
-/// to send the change instead.
+/// to send the change instead. An app that writes into that folder some other way, such as a store of
+/// its own wrapped around it or `FolderStore` called directly, gets past the refusal and loses its writes
+/// the same way: send them to the server's page or `/mcp`.
 #[derive(Clone)]
 pub struct Space {
     loaded: Arc<crate::spaces::Loaded>,

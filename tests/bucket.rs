@@ -736,6 +736,42 @@ fn reading_waits_a_few_seconds_at_most_for_a_save_that_gets_no_answer() {
     let _ = fs::remove_dir_all(&s);
 }
 
+/// A copy of a folder, started as a second server: who is only on its own lists is named, all in one message,
+/// with one line that takes them off, pasted as it is, also when the folder's path has a space in it. And
+/// another space is told apart by its `main` first, whatever its drafts are called.
+#[test]
+fn a_folder_with_people_of_its_own_is_told_all_of_them_at_once() {
+    let (b, s) = (StandIn::start(), scratch("own-people"));
+    let place = Place::of(&b);
+    let dir = s.join("a/hr");
+    restaurant(&dir);
+    let a = Server::start(&dir, &place);
+    assert_eq!(a.draft("Sam", "Rota").0, 200);
+    drop(a);
+    let copy = s.join("copy of it/hr");
+    copy_dir(&dir, &copy);
+    fs::remove_dir_all(copy.join(".lorefile/bucket")).unwrap();
+    for (op, name) in [("team", "Lee"), ("team", "Zoe O'Hara"), ("token", "nightly")] {
+        let o = command(&[op, "add", name, "--dir", copy.to_str().unwrap()], &place).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let said = Server::try_start(&copy, &place, &[]).err().expect("it started");
+    assert!(said.contains("Lee, Zoe O'Hara and the token nightly are on this folder's own lists") && said.contains("add them again only if none does"), "{}", said);
+    let commands = said.split_once("take them off here: ").unwrap().1.split_once("  They come back").unwrap().0;
+    let o = shell(commands, &place);
+    assert!(o.status.success(), "{}: {}", commands, String::from_utf8_lossy(&o.stderr));
+    drop(Server::start(&copy, &place));
+    // another space, with a draft of Sam's too
+    let other = s.join("other/hr");
+    restaurant(&other);
+    fs::write(other.join("glossary.yaml"), "terms:\n  - term: cook\n    means: Customer\n").unwrap();
+    commit_by_hand(&other, "Another start");
+    git(&other, &["branch", "drafts/sam"]);
+    let said = Server::try_start(&other, &place, &[]).err().expect("it started");
+    assert!(said.contains("hold two different spaces (main went two ways)"), "{}", said);
+    let _ = fs::remove_dir_all(&s);
+}
+
 /// A git that was killed left its lock, so a refused save can't be taken out of the folder yet. Whatever else
 /// comes in meanwhile, the rest of that save is nobody's change: it goes once the lock does, or the server is
 /// started again.

@@ -248,6 +248,15 @@ pub fn dechunk(body: &str) -> String {
     out
 }
 
+/// Commands a message gave, pasted into a shell as they are, with this program as `lorefile`.
+pub fn shell(commands: &str, place: &Place) -> std::process::Output {
+    let bin = Path::new(env!("CARGO_BIN_EXE_lorefile")).parent().unwrap().display().to_string();
+    let path = format!("{}:{}", bin, std::env::var("PATH").unwrap_or_default());
+    let mut c = Command::new("sh");
+    c.arg("-c").arg(commands).env("PATH", path).env("GIT_CONFIG_GLOBAL", "/dev/null").env("LOREFILE_TOKEN", TOKEN).env("LOREFILE_AGENT_TOKEN", AGENT).envs(place.env.iter().cloned());
+    c.output().unwrap()
+}
+
 /// A commit of everything in the folder, by hand, with git; the history begins with it if there is none.
 pub fn commit_by_hand(dir: &Path, words: &str) {
     if !dir.join(".git").exists() {

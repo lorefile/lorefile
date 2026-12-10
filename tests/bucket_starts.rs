@@ -294,7 +294,8 @@ enum Step {
     Commit,
     Empty,
     Delete(PathBuf),
-    Run(Vec<String>),
+    /// Commands for a shell, with `lorefile` in them.
+    Run(String),
 }
 
 fn step(said: &str) -> Step {
@@ -302,10 +303,8 @@ fn step(said: &str) -> Step {
     if let Some(p) = cut("Git's lock file ", " is there") {
         return Step::Delete(p.into());
     }
-    for (op, how) in [("team", "remove"), ("token", "revoke")] {
-        if let Some(rest) = cut(&format!("(lorefile {} {} \"", op, how), "\"") {
-            return Step::Run(vec![op.into(), how.into(), rest]);
-        }
+    if let Some(commands) = cut("To start, take them off here: ", "  They come back") {
+        return Step::Run(commands);
     }
     if said.contains("Commit the change there with git") {
         return Step::Commit;
@@ -492,7 +491,9 @@ impl Round {
 
 fn round(seed: u64) {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    (0..8).for_each(|_| drop(dice.roll(2)));
+    (0..8).for_each(|_| {
+        dice.roll(2);
+    });
     let (b, s) = (StandIn::start(), scratch(&format!("starts-{}", seed)));
     let mut r = Round { place: Place::of(&b), judge: Judge::new(&s.join("judge")), b, s: s.clone(), folders: vec![], published: BTreeSet::new(), off: BTreeMap::new(), n: 0 };
     if dice.roll(5) < 3 {
@@ -558,7 +559,7 @@ fn round(seed: u64) {
             }
             _ => {}
         }
-        let mut kill = |dice: &mut Dice| (dice.roll(3) == 0).then(|| Duration::from_millis(20 + dice.roll(900) as u64));
+        let kill = |dice: &mut Dice| (dice.roll(3) == 0).then(|| Duration::from_millis(20 + dice.roll(900) as u64));
         if dice.roll(3) == 0 && r.folders.len() > 1 {
             let mut j = pick(&r, &mut dice);
             if i == j {
@@ -610,8 +611,8 @@ fn round(seed: u64) {
                     break;
                 }
                 Step::Delete(p) => fs::remove_file(p).unwrap(),
-                Step::Run(args) => {
-                    let o = command(&args.iter().map(String::as_str).collect::<Vec<_>>(), &r.place).args(["--dir", r.folders[i].dir.to_str().unwrap()]).output().unwrap();
+                Step::Run(commands) => {
+                    let o = shell(commands, &r.place);
                     assert!(o.status.success(), "{}: {}", what(&story), String::from_utf8_lossy(&o.stderr));
                 }
                 Step::Empty => {
