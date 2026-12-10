@@ -6,7 +6,7 @@
 //! A server that starts and finds `trying.json` puts the folder back to what `known.json` says, then
 //! brings in the bucket as always: a save whose swap went in is there, one whose swap didn't never was.
 
-use super::current::{file_for, file_ok, here, is_whole, line_up, place, print, Branch, Current, Mine, Piece, Saved, ACCESS, SEEN};
+use super::current::{file_for, file_ok, here, is_whole, line_up, one_name, place, print, Branch, Current, Mine, Piece, Saved, ACCESS, SEEN};
 use super::{google, Bucket, Fail, Got, Moved, KNOWN, TRYING};
 use crate::edit;
 use crate::history::packs;
@@ -728,6 +728,9 @@ impl Home {
         if let Some((name, _)) = theirs.branches.iter().find(|(_, b)| !packs::has(&self.dir, &b.tip)) {
             return Err(format!("{} can't be used: its packs don't have the branch {}", self.shown, name));
         }
+        if let Some(tip) = theirs.main_tip() {
+            self.names_fit(tip, &theirs.files).map_err(|e| format!("{} can't be brought in: {}.", self.shown, e))?;
+        }
         let mut seen = Moved::default();
         let mut files: Vec<(PathBuf, Option<&String>)> = Vec::new();
         for at in was.files.keys().chain(theirs.files.keys().filter(|f| !was.files.contains_key(*f))).filter(|f| was.files.get(*f) != theirs.files.get(*f)) {
@@ -752,7 +755,8 @@ impl Home {
                     tip => packs::point(&self.dir, name, tip)?,
                 }
             }
-            for (path, file) in &files {
+            // what goes away first: a file whose name only changed its capitals is one file on a Mac
+            for (path, file) in files.iter().filter(|(_, f)| f.is_none()).chain(files.iter().filter(|(_, f)| f.is_some())) {
                 self.put_file(path, file.map(|f| self.read_copy(f)).transpose()?.as_deref())?;
             }
             match &log {
@@ -772,6 +776,15 @@ impl Home {
         self.remember(k)?;
         self.try_ends();
         Ok(seen)
+    }
+
+    /// No two files of the space, `main`'s and those under `private/`, are one on a Mac.
+    fn names_fit<T>(&self, main: &str, files: &BTreeMap<String, T>) -> Result<(), String> {
+        let tree = crate::history::plain_files(crate::history::current(), &self.dir, main)?;
+        match crate::history::taken_for_one(tree.iter().chain(files.keys().filter(|f| f.starts_with("private/"))).map(String::as_str)) {
+            None => Ok(()),
+            Some((a, b)) => Err(one_name(&a, &b)),
+        }
     }
 
     fn put_file(&self, path: &Path, to: Option<&[u8]>) -> Result<(), String> {
@@ -832,6 +845,10 @@ impl Home {
         let mut up: Vec<(String, Vec<u8>)> = Vec::new();
         let heads = packs::heads(&self.dir).map_err(said)?;
         let main = heads.get(&was.main).ok_or_else(|| Stop::Said(format!("this folder has no branch {} any more, so nothing is saved", was.main)))?;
+        if c.branches.contains_key(&was.main) || c.files.keys().any(|f| f.starts_with("private/")) {
+            let kept = here(&self.dir).map_err(said)?;
+            self.names_fit(main, &kept).map_err(|e| Stop::Said(format!("This was not saved: {}.", e)))?;
+        }
         for (name, tip) in c.branches {
             let Some(tip) = tip else {
                 mine.branches.insert(name, None);
@@ -981,7 +998,8 @@ impl Home {
         for name in now.branches.keys() {
             packs::point(&self.dir, name, c.tip(name))?;
         }
-        for at in now.files.keys() {
+        let (back, gone): (Vec<&String>, Vec<&String>) = now.files.keys().partition(|at| c.files.contains_key(*at));
+        for at in gone.into_iter().chain(back) {
             let Some(path) = place(&self.dir, at)? else { continue };
             self.put_file(&path, c.files.get(at).map(|f| self.read_copy(f)).transpose()?.as_deref())?;
         }
@@ -1004,4 +1022,50 @@ fn who(log: &[u8]) -> Option<String> {
     let last = log.split(|b| *b == b'\n').rfind(|l| !l.is_empty())?;
     let who = serde_json::from_slice::<Json>(last).ok()?["who"].as_str()?.to_string();
     Some(crate::branch::who_words(&who))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::stand_in::StandIn;
+    use super::*;
+    use crate::history::Ident;
+
+    /// A commit somebody made on Linux, with two files that are one on a Mac: it is brought in nowhere, and
+    /// what was there stays.
+    #[test]
+    fn two_names_that_are_one_file_on_a_mac_stop_the_news() {
+        let at = std::env::temp_dir().join(format!("lorefile-bucket-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(at.join("a/types")).unwrap();
+        std::fs::write(at.join("a/ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+        std::fs::write(at.join("a/types/shift.yaml"), "entity: Shift\n").unwrap();
+        let b = StandIn::start();
+        let open = |dir: &str| Home::with(&at.join(dir), "gs://restaurant/hr".into(), Box::new(google::Google::at(&b.url, "hr/")));
+        let a = open("a").map_err(|e| panic!("{}", e)).unwrap();
+        let dir = edit::canon(&at.join("a"));
+        let current = || serde_json::from_slice::<Json>(&b.files()["hr/current.json"]).unwrap();
+        let good = current();
+        let was = good["branches"]["main"]["tip"].as_str().unwrap().to_string();
+        let sam = Ident::new("Sam", "sam@localhost");
+        for (file, other) in [("types/Shift.yaml", "types/shift.yaml"), ("Types/rota.yaml", "types")] {
+            let tip = crate::history::current().commit_tree(&dir, &was, &[&was], &[(file.into(), Some("entity: Other\n".into()))], &sam, None, "On Linux").unwrap();
+            let pack = packs::pack(&dir, &[&tip], &[&was]).unwrap().unwrap();
+            let name = format!("main/{}.pack", print(&pack));
+            b.put(&format!("hr/{}", name), &pack);
+            let mut bad = good.clone();
+            bad["branches"]["main"]["tip"] = json!(tip);
+            bad["branches"]["main"]["packs"].as_array_mut().unwrap().push(json!(name));
+            b.put("hr/current.json", bad.to_string().as_bytes());
+            let said = open("new").err().unwrap();
+            assert!(said.contains(other) && said.contains(file.split('/').next().unwrap()) && said.contains("are one file to a Mac"), "{}", said);
+            assert!(!at.join("new/ontology.yaml").exists());
+            let said = a.write(&|_| {}, |_| ()).unwrap_err();
+            assert!(said.contains("are one file to a Mac"), "{}", said);
+            assert_eq!(std::fs::read_to_string(dir.join("types/shift.yaml")).unwrap(), "entity: Shift\n");
+            assert_eq!(packs::heads(&dir).unwrap()["main"], was);
+        }
+        b.put("hr/current.json", good.to_string().as_bytes());
+        a.write(&|_| {}, |_| ()).unwrap();
+        let _ = std::fs::remove_dir_all(&at);
+    }
 }

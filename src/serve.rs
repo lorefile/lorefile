@@ -3264,12 +3264,9 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         let resp = answer(req, first, reg, ctx);
         return sure_sign_in(req, resp, reg, ctx);
     }
-    let mut first = Some(first);
-    let mut run = |moved: crate::bucket::Moved| match first.take().filter(|_| !moved.access) {
-        Some(d) => answer(req, d, reg, ctx),
-        // who may come in may have changed since this request came through the door
-        None => answer_again(req, reg, ctx),
-    };
+    // who asks is looked up again right before each answer, with the bucket's news in: they may have been
+    // removed, here or on another server, since this request came through the door
+    let mut run = |_: crate::bucket::Moved| answer_again(req, reg, ctx);
     let told = |moved: crate::bucket::Moved| folder_moved(moved, reg, ctx);
     match does {
         Does::Read => home.read(&told, run),

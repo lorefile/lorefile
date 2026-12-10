@@ -12,6 +12,8 @@ use serde_json::{json, Value as Json};
 use servers::*;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use support::StandIn;
@@ -211,9 +213,18 @@ fn a_person_removed_on_one_server_is_gone_from_all() {
     srv.iter().for_each(|x| drop(x.entities()));
     assert!(kept(&b, "team-seen.json").as_object().is_some_and(|o| o.len() == 2), "{}", kept(&b, "team-seen.json"));
 
+    // Sam begins to send a change to his server, slowly; he is let in, and then removed on Dana's
+    let change = json!({ "op": "set_type_description", "type": "Customer", "text": "Sam was quick." }).to_string();
+    let (first, rest) = change.split_at(20);
+    let mut slow = TcpStream::connect(("127.0.0.1", srv[1].port)).unwrap();
+    write!(slow, "POST /api/patch HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nX-Lorefile: page\r\nCookie: {}\r\nContent-Length: {}\r\n\r\n{}", srv[1].port, t.sam.cookie, change.len(), first).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
     t.dana.ok(&srv[0], "/api/team/Sam/remove", json!({}));
     // nothing of Sam's is saved from that moment on, on any server: a save asks the bucket first
     let was = now(&b);
+    let mut said = String::new();
+    slow.write_all(rest.as_bytes()).and_then(|_| slow.read_to_string(&mut said)).unwrap();
+    assert!(said.starts_with("HTTP/1.1 401"), "{}", said);
     let (st, _) = t.sam.post(&srv[1], "/api/patch", json!({ "op": "set_type_description", "type": "Customer", "text": "Sam was here." }));
     assert_eq!(st, 401);
     assert_eq!(srv[2].tool(&token, "propose_patch", json!({ "op": "add_term", "term": "patron", "means": "Customer", "reason": "x" })).0, 401);

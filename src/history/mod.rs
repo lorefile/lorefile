@@ -107,6 +107,22 @@ pub(crate) fn brought(h: &dyn History, repo: &Path, from: &str, to: &str) -> Res
     Ok(listed)
 }
 
+/// Two of these paths that a Mac or a Windows computer takes for one, the folders on the way included
+/// (`types/Shift.yaml` and `types/shift.yaml`): there, the one written last would be in both places.
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+pub(crate) fn taken_for_one<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<(String, String)> {
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    for p in paths {
+        for part in p.match_indices('/').map(|(i, _)| &p[..i]).chain([p]) {
+            let before = *seen.entry(part.to_lowercase()).or_insert(part);
+            if before != part {
+                return Some((before.to_string(), part.to_string()));
+            }
+        }
+    }
+    None
+}
+
 /// The ordinary files a commit has, from the top: no links, no submodules.
 pub(crate) fn plain_files(h: &dyn History, repo: &Path, rev: &str) -> Result<std::collections::HashSet<String>, String> {
     // each as (its blob id, its path)

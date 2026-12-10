@@ -78,7 +78,11 @@ impl Current {
         let c: Current = serde_json::from_slice(bytes).map_err(|e| format!("its current.json can't be read ({})", e))?;
         let packs_ok = |b: &Branch| b.tip.len() == 40 && b.tip.bytes().all(|c| c.is_ascii_hexdigit()) && b.packs.iter().all(|p| file_ok(p));
         if c.branches.contains_key(&c.main) && c.branches.iter().all(|(n, b)| crate::history::packs::branch_ok(n) && packs_ok(b)) && c.files.iter().all(|(at, f)| place_ok(at) && file_ok(f)) && c.log.iter().all(|p| file_ok(&p.file)) {
-            return Ok(c);
+            let names = || c.branches.keys().chain(c.files.keys()).map(String::as_str);
+            return match crate::history::taken_for_one(names()) {
+                None => Ok(c),
+                Some((a, b)) => Err(one_name(&a, &b)),
+            };
         }
         Err("its current.json names something that can't be a branch or a file of Lorefile's".into())
     }
@@ -98,6 +102,11 @@ impl Current {
     pub fn log_bytes(&self) -> u64 {
         self.log.iter().fold(0, |n, p| n.saturating_add(p.bytes))
     }
+}
+
+/// Why two names can't be in one space.
+pub(super) fn one_name(a: &str, b: &str) -> String {
+    format!("{} and {} are one file to a Mac or a Windows computer, so one would be written over the other. Rename one of them where they were made", a, b)
 }
 
 /// What one save changes in `current.json`.
@@ -327,6 +336,13 @@ mod tests {
             let mut bad = good.clone();
             bad["branches"]["main"]["packs"] = json!([file]);
             assert!(Current::read(bad.to_string().as_bytes()).is_err(), "{}", file);
+        }
+        // two names for one file on a Mac
+        for (at, other) in [("private/Pay/rates.yaml", "private/pay"), ("private/pay/Rates.yaml", "private/pay/rates.yaml"), ("proposals/P-1.json", "proposals/p-1.json")] {
+            let mut bad = good.clone();
+            bad["files"][at] = json!(format!("state/{}", "c".repeat(32)));
+            let said = Current::read(bad.to_string().as_bytes()).unwrap_err();
+            assert!(said.contains(other) && said.contains("are one file to a Mac"), "{}", said);
         }
         let mut newer = good.clone();
         newer["layout"] = json!(2);

@@ -78,6 +78,12 @@ impl Google {
         Google { agent, storage, sign_in: SIGN_IN.into(), bucket: bucket.to_string(), folder: folder.to_string(), key, pass: Mutex::new(None) }
     }
 
+    /// A stand-in's, in tests: no key, and nothing read from the environment.
+    #[cfg(test)]
+    pub(super) fn at(storage: &str, folder: &str) -> Google {
+        Google { storage: storage.into(), key: Key::None, ..Google::open("restaurant", folder) }
+    }
+
     /// The pass for the next hour or what is left of this one; `None` for a stand-in.
     fn pass(&self, limit: Duration) -> Result<Option<String>, Fail> {
         let mut kept = self.pass.lock().unwrap_or_else(|e| e.into_inner());

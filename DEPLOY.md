@@ -86,8 +86,10 @@ For a real cloud deployment:
   gcloud storage buckets add-iam-policy-binding gs://restaurant --member "serviceAccount:lorefile@PROJECT.iam.gserviceaccount.com" --role roles/storage.objectUser
   gcloud run deploy lorefile-hr --image IMAGE --port 7070 --service-account lorefile@PROJECT.iam.gserviceaccount.com \
     --set-secrets LOREFILE_TOKEN=lorefile-token:latest,LOREFILE_AGENT_TOKEN=lorefile-agent-token:latest \
-    --allow-unauthenticated --args serve,--dir,/spaces/hr,--host,0.0.0.0,--allow-edit,--bucket,gs://restaurant/hr
+    --allow-unauthenticated --max-instances 1 --args serve,--dir,/spaces/hr,--host,0.0.0.0,--allow-edit,--bucket,gs://restaurant/hr
   ```
+
+  One instance at a time is plenty for a team, and an AI app's session lives in one server's memory. While a new version takes over from the old one, both use the bucket, and nothing is lost.
 
   The bucket is empty the first time, so fill it once from the computer where the space is: `lorefile serve --dir ./hr --bucket gs://restaurant/hr`, after `gcloud auth application-default login` and with `GOOGLE_APPLICATION_CREDENTIALS` set to the file it names. Anywhere else (Fly.io, a VM, Kubernetes outside Google), mount a service account's key as a secret file and set `GOOGLE_APPLICATION_CREDENTIALS` to its path. What is kept in the bucket and what isn't is in [PRODUCTION.md](PRODUCTION.md), part 2.
 - **One login for everyone.** The login token is shared (and the agent token beside it). For a login per person, put an SSO proxy in front (Cloudflare Access, IAP, Tailscale); accounts and SSO in Lorefile itself are backlog.
