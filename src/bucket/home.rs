@@ -246,6 +246,7 @@ impl Home {
         let home = Home { _mine: mine, shown: shown.clone(), bucket, dir, gate: RwLock::new(()), known: Mutex::new(Known { bucket: shown, generation: None, current: Current::default(), turn: 0, sure: None }), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default() };
         let was: Option<Known> = std::fs::read(home.own(KNOWN)?).ok().and_then(|t| serde_json::from_slice(&t).ok());
         if home.own(TRYING)?.exists() {
+            packs::old_locks(&home.dir);
             match &was {
                 Some(k) => home.go_back(k, true)?,
                 None => home.set_aside()?,
@@ -1104,7 +1105,7 @@ impl Home {
         if moves || c.files.keys().any(|f| f.starts_with("private/")) {
             // what is in the bucket was looked at when it was saved: only what is new since
             let tree = match moves {
-                true => packs::fits(&self.dir, was.main_tip(), main).map_err(|e| format!("{}. A server that takes this one's place could not read the space back, so nothing is saved to {}. Take it out of the space here, or put a plain file in its place, and commit that with git", e, self.shown)),
+                true => packs::fits(&self.dir, was.main_tip(), main).map_err(|e| format!("{}. A server that takes this one's place could not read the space back, so nothing is saved to {}. Put a plain file in its place, with no filter, or take it out, and commit that with git", e, self.shown)),
                 false => crate::history::plain_files(crate::history::current(), &self.dir, main),
             };
             tree.and_then(|t| names_fit(&t, &here(&self.dir)?.files)).map_err(|e| Stop::Said(format!("This was not saved: {}.", e)))?;

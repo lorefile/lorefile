@@ -194,6 +194,15 @@ pub(crate) fn lay(repo: &Path, to: &str) -> Result<(), String> {
     .map_err(words)
 }
 
+/// Take out git's own lock files in this repository: whoever had them was killed in the middle of a write,
+/// and git waits for them for good.
+pub(crate) fn old_locks(repo: &Path) {
+    let here = walkdir::WalkDir::new(repo.join(".git")).into_iter().filter_entry(|e| e.file_name() != "objects");
+    for e in here.flatten().filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "lock")) {
+        let _ = std::fs::remove_file(e.path());
+    }
+}
+
 /// Put the folder and the branch it has checked out back to the commit `to`, whatever was saved or written
 /// since; `had` are the new files that were there before. A file whose text git has nowhere is kept in
 /// `aside` first, when one is given. Returns what was kept.

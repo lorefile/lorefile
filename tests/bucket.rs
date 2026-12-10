@@ -226,6 +226,11 @@ fn a_server_that_dies_in_the_middle_of_a_save_leaves_nothing_half_saved() {
         b.well();
         // the folder was left with the try in it; the same folder, and a new one, both agree with the bucket
         assert!(dir_has(&a.dir, "types/shift.yaml"), "{}: the server died after it wrote the folder", tag);
+        // had it died while git wrote a file, git's locks would be there still
+        for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock", "refs/heads/drafts/sam.lock"] {
+            fs::create_dir_all(a.dir.join(".git/refs/heads/drafts")).unwrap();
+            fs::write(a.dir.join(".git").join(lock), "").unwrap();
+        }
         let (same, new) = (Server::start(&a.dir, &place), Server::start(&s.join("new/hr"), &place));
         let went_in = act == Act::DoAndHang;
         for srv in [&same, &new] {
@@ -235,6 +240,7 @@ fn a_server_that_dies_in_the_middle_of_a_save_leaves_nothing_half_saved() {
             assert_eq!(git(&srv.dir, &["for-each-ref", "refs/heads"]) == was, !went_in, "{}", tag);
         }
         assert_eq!(same.get("/api/activity", "Sam"), new.get("/api/activity", "Sam"), "{}: the log too", tag);
+        assert_eq!(same.draft("Sam", "Rota").0, 200, "{}: Sam goes on", tag);
         if !went_in {
             let (st, j) = same.page("/api/draft/publish", "Sam", json!({}));
             assert_eq!(st, 200, "{}: Sam publishes again: {}", tag, j);
@@ -397,7 +403,7 @@ fn nothing_goes_out_that_a_new_server_would_refuse() {
     };
     // what is in the folder, the words the refusal has, and how a person puts it right
     let cases: [(&str, Make, &[&str], Make); 8] = [
-        ("link", link, &["AGENTS.md is a link or a submodule", "put a plain file in its place"], |d| {
+        ("link", link, &["AGENTS.md is a link or a submodule", "Put a plain file in its place"], |d| {
             fs::remove_file(d.join("AGENTS.md")).unwrap();
             fs::write(d.join("AGENTS.md"), "See README.md.\n").unwrap();
         }),

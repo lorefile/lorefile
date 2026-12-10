@@ -76,8 +76,9 @@ fn gone(which: &Path, name: &str) {
 /// taken off it on another; the news come in; and only then the first one writes. Nobody comes back.
 #[test]
 fn whoever_was_taken_off_a_list_stays_off_however_the_steps_fall() {
+    type Off = fn(&Path);
     type Slowly = fn(&Path, &dyn Fn());
-    let cases: [(&str, &str, fn(&Path), Slowly); 2] = [
+    let cases: [(&str, &str, Off, Slowly); 2] = [
         ("team.json", "Sam", |d| gone(d, "Sam"), |d, m| team::slowly(d, m)),
         ("tokens.json", "claude", |d| tokens::revoke(d, "claude").map_err(|e| e.to_string()).unwrap(), |d, m| tokens::slowly(d, m)),
     ];
