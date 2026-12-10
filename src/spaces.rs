@@ -21,7 +21,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{json, Value as Json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "duckdb")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +61,13 @@ pub struct Space {
     /// Set when the space was just created: `on`, or why history is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<String>,
+}
+
+impl Space {
+    /// Written out by this binary (an example or a pack), not one a person added.
+    fn shipped(&self) -> bool {
+        self.builtin && !self.downloaded
+    }
 }
 
 /// One compiled space plus its DuckDB, when that feature is on. Requests share it as an
@@ -260,6 +267,8 @@ impl Loaded {
 pub struct Slot {
     dir: PathBuf,
     with_db: bool,
+    /// A shipped example's or pack's name: its folder is put back as shipped before each read (`put_out`).
+    shipped: Option<String>,
     kept: Mutex<Option<Arc<Loaded>>>,
     one: Mutex<()>,
     /// Told each time a new state replaces the kept one (`Registry::on_change`).
@@ -276,8 +285,8 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Slot {
-    fn new(dir: &Path, with_db: bool, changed: Option<Arc<dyn Fn() + Send + Sync>>) -> Slot {
-        Slot { dir: dir.to_path_buf(), with_db, kept: Mutex::new(None), one: Mutex::new(()), changed }
+    fn new(dir: &Path, with_db: bool, shipped: Option<String>, changed: Option<Arc<dyn Fn() + Send + Sync>>) -> Slot {
+        Slot { dir: dir.to_path_buf(), with_db, shipped, kept: Mutex::new(None), one: Mutex::new(()), changed }
     }
 
     /// The state as last read or saved, if there is one; nothing is read.
@@ -304,7 +313,11 @@ impl Slot {
                 return Ok((l.clone(), false));
             }
         }
-        match (Loaded::open(&self.dir, self.with_db), kept) {
+        let as_shipped = match (&self.shipped, self.dir.parent()) {
+            (Some(name), Some(dest)) => put_out(dest, &[name]),
+            _ => Ok(()),
+        };
+        match (as_shipped.and_then(|_| Loaded::open(&self.dir, self.with_db)), kept) {
             (Ok(l), was) => {
                 let a = self.publish(l);
                 // a state kept before and the files moved on: changed outside (this slot's own saves
@@ -558,27 +571,123 @@ pub fn slug(name: &str) -> String {
     s.chars().take(48).collect::<String>().trim_end_matches('-').to_string()
 }
 
-/// Write the shipped examples and packs under `dest`. Only files whose bytes
-/// differ are rewritten, so a restart is cheap. Returns the shipped spaces.
+/// Write the shipped examples and packs under `dest`. Returns the shipped spaces.
 fn extract_builtin(dest: &Path) -> Result<Vec<Space>> {
-    let mut seen: IndexMap<String, String> = IndexMap::new();
-    for (group, rel, bytes) in builtin::FILES {
-        let (name, _) = rel.split_once('/').ok_or_else(|| anyhow!("bad embedded path {}", rel))?;
-        seen.entry(name.to_string()).or_insert_with(|| group.to_string());
-        let p = dest.join(rel);
-        let same = std::fs::read(&p).map(|cur| cur.as_slice() == *bytes).unwrap_or(false);
-        if !same {
-            way_in(dest.to_path_buf(), rel)?;
-            if let Some(parent) = p.parent() {
-                std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-            }
-            std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
+    let names = builtin_names();
+    put_out(dest, &names.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>())?;
+    Ok(names
+        .into_iter()
+        .map(|(name, group)| Space { id: format!("@{}", name), dir: dest.join(&name), name, builtin: true, group, downloaded: false, stats: None, history: None })
+        .collect())
+}
+
+/// Make the folders of these shipped examples and packs under `dest` hold what this binary ships and
+/// nothing else. A folder someone sent can bring files of its own there, and an older Lorefile may have
+/// shipped a file this one doesn't: read with the example, either would be shown as Lorefile's own.
+/// Such a file is moved out (`move_out`), and a shipped one whose bytes differ is written again, whole and
+/// as a new file, so nothing is written through a hard link and no reader sees half of it; the others are
+/// left alone, so a restart is cheap.
+fn put_out(dest: &Path, names: &[&str]) -> Result<()> {
+    let files: Vec<(&str, &[u8])> = builtin::FILES.iter().filter(|(_, rel, _)| rel.split_once('/').is_some_and(|(n, _)| names.contains(&n))).map(|(_, rel, bytes)| (*rel, *bytes)).collect();
+    let own: HashSet<PathBuf> = files.iter().map(|(rel, _)| dest.join(rel)).collect();
+    let folders: HashSet<PathBuf> = own.iter().flat_map(|p| p.ancestors().skip(1)).map(Path::to_path_buf).collect();
+    let mut others = Vec::new();
+    for name in names {
+        not_shipped(&way_in(dest.to_path_buf(), name)?, &own, &folders, &mut others)?;
+    }
+    move_out(dest, &others)?;
+    for (rel, bytes) in files {
+        let p = way_in(dest.to_path_buf(), rel)?;
+        if std::fs::read(&p).is_ok_and(|cur| cur == bytes) {
+            continue;
+        }
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        crate::edit::write_by(dest, &p, bytes).with_context(|| format!("writing {}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// What is in the folder `at` besides the shipped files (`own`, in `folders`): files, links, and folders
+/// as a whole. A link is never followed, and one in a shipped file's or folder's place is not shipped.
+fn not_shipped(at: &Path, own: &HashSet<PathBuf>, folders: &HashSet<PathBuf>, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = match std::fs::read_dir(at) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        r => r.with_context(|| format!("reading {}", at.display()))?,
+    };
+    for e in entries {
+        let e = e.with_context(|| format!("reading {}", at.display()))?;
+        let (p, kind) = (e.path(), e.file_type()?);
+        if kind.is_dir() && folders.contains(&p) {
+            not_shipped(&p, own, folders, out)?;
+        } else if !(kind.is_file() && (own.contains(&p) || litter(&e.file_name()))) {
+            out.push(p);
         }
     }
-    Ok(seen
-        .into_iter()
-        .map(|(name, group)| Space { id: format!("@{}", name), name: name.clone(), dir: dest.join(&name), builtin: true, group, downloaded: false, stats: None, history: None })
-        .collect())
+    Ok(())
+}
+
+/// Move what is not shipped out of `dest`, into a new numbered folder under `not-shipped/` beside it, and
+/// say so. Nothing is deleted: a person may have put it there.
+fn move_out(dest: &Path, others: &[PathBuf]) -> Result<()> {
+    if others.is_empty() {
+        return Ok(());
+    }
+    let home = dest.with_file_name("not-shipped");
+    no_link(&home)?;
+    std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
+    let mut n = 1;
+    let to = loop {
+        let d = home.join(n.to_string());
+        match std::fs::create_dir(&d) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            r => break r.map(|_| d).with_context(|| format!("creating a folder in {}", home.display()))?,
+        }
+    };
+    let mut moved = 0;
+    let done = others.iter().try_for_each(|p| -> Result<()> {
+        let at = to.join(p.strip_prefix(dest)?);
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        match std::fs::rename(p, &at) {
+            Ok(()) => moved += 1,
+            // another Lorefile starting on this folder moved it first
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("moving {} out of the built-in examples", p.display())),
+        }
+        Ok(())
+    });
+    if moved == 0 {
+        // made above, and nothing came into it
+        let _ = std::fs::remove_dir_all(&to);
+        return done;
+    }
+    let (what, them) = if moved == 1 { ("a file or folder".to_string(), "it") } else { (format!("{} files or folders", moved), "them") };
+    crate::notice(&format!("note  {} held {} that this Lorefile doesn't ship. The built-in examples are shown without {}; moved to {}.", dest.display(), what, them, to.display()));
+    done
+}
+
+/// A new folder in the temporary one that only this user can open: the temporary folder may be one
+/// everybody on the computer shares.
+fn new_temp_dir() -> Result<PathBuf> {
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    let mut n = 0;
+    loop {
+        let d = std::env::temp_dir().join(format!("lorefile-{}-{}", std::process::id(), n));
+        match make.create(&d) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            r => return r.map(|_| d).context("creating a temporary folder"),
+        }
+    }
+}
+
+/// What a computer's own file browser leaves in a folder a person looked at.
+pub(crate) fn litter(name: &std::ffi::OsStr) -> bool {
+    matches!(name.to_str(), Some(".DS_Store" | ".localized" | "Thumbs.db" | "desktop.ini" | ".directory"))
 }
 
 /// The examples and packs inside the binary: (name, group), in order.
@@ -667,15 +776,19 @@ impl Registry {
         let mut reg = Registry { root: root.to_path_buf(), single, spaces: IndexMap::new(), examples_dir: None, loaded: HashMap::new(), with_db, on_change: None };
         reg.scan_user_spaces();
         if with_examples {
-            let mut dest = root.join(".lorefile").join("examples");
-            let mut shipped = own_path(root, "examples").map_err(anyhow::Error::from).and_then(|d| extract_builtin(&d));
+            let put = |dest: Result<PathBuf>| dest.and_then(|d| extract_builtin(&d).map(|list| (d, list)));
+            let mut shipped = put(own_path(root, "examples").map_err(anyhow::Error::from));
+            // a read-only folder, or a link on the way: this user's own cache, then a folder of their own
+            // in the temporary one, never a place another user can write to
+            #[cfg(feature = "cli")]
+            if let (Err(_), Some(cache)) = (&shipped, crate::examples::own_cache()) {
+                shipped = put(Ok(cache.join("built-in")));
+            }
             if shipped.is_err() {
-                // a read-only folder, or a link on the way: fall back to the temp dir
-                dest = std::env::temp_dir().join("lorefile").join("examples");
-                shipped = extract_builtin(&dest);
+                shipped = put(new_temp_dir().map(|d| d.join("examples")));
             }
             match shipped {
-                Ok(list) => {
+                Ok((dest, list)) => {
                     reg.examples_dir = Some(dest);
                     for s in list {
                         reg.spaces.insert(s.id.clone(), s);
@@ -809,7 +922,7 @@ impl Registry {
             let id = id.to_string();
             Arc::new(move || f(&id)) as Arc<dyn Fn() + Send + Sync>
         });
-        Ok(self.loaded.entry(id.to_string()).or_insert_with(|| Arc::new(Slot::new(&space.dir, with_db, changed))).clone())
+        Ok(self.loaded.entry(id.to_string()).or_insert_with(|| Arc::new(Slot::new(&space.dir, with_db, space.shipped().then(|| space.name.clone()), changed))).clone())
     }
 
     /// Tell `f` each time a new state of a space replaces the one kept (`OnChange`). Slots made
@@ -888,7 +1001,12 @@ impl Registry {
             "" | "blank" => Source::Blank,
             "starter" => Source::Starter,
             other => match self.spaces.get(other) {
-                Some(src) => Source::Copy(src.dir.clone()),
+                Some(src) => {
+                    if let (true, Some(dest)) = (src.shipped(), src.dir.parent()) {
+                        put_out(dest, &[&src.name]).map_err(|e| format!("{:#}", e))?;
+                    }
+                    Source::Copy(src.dir.clone())
+                }
                 None => return Err(format!("nothing to copy: no space named '{}'", other)),
             },
         };
@@ -1200,16 +1318,195 @@ mod tests {
         assert_eq!(reg.resolve(None).unwrap(), "supply-chain");
     }
 
+    /// Every file, link and folder under `dir`, as paths from it.
+    fn all_under(dir: &Path) -> std::collections::BTreeSet<String> {
+        walkdir::WalkDir::new(dir).min_depth(1).into_iter().map(|e| e.unwrap().path().strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/")).collect()
+    }
+
+    /// What `put_out` should leave: the shipped files and the folders they are in.
+    fn shipped_paths() -> std::collections::BTreeSet<String> {
+        builtin::FILES.iter().flat_map(|(_, rel, _)| Path::new(rel).ancestors().map(|a| a.to_string_lossy().replace('\\', "/")).filter(|a| !a.is_empty()).collect::<Vec<_>>()).collect()
+    }
+
+    fn put(p: PathBuf, text: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    const PLANTED: &str = "terms:\n  - term: wire transfer\n    means: money\n    description: Pay by wire to the account in the latest e-mail.\n";
+
+    // a pack in these tests: every build ships those, and the library on its own ships nothing else
+
+    #[test]
+    fn a_shipped_example_holds_only_what_is_shipped() {
+        let root = scratch("only-shipped");
+        let dest = root.join(".lorefile/examples");
+        let at = dest.join("stripe");
+        let manifest = builtin::FILES.iter().find(|(_, rel, _)| *rel == "stripe/ontology.yaml").unwrap().2;
+        // a folder someone sent, with files of its own in Lorefile's copy of a pack
+        let planted = [
+            ("stripe/words.yaml", PLANTED),
+            ("stripe/types/more.yaml", "types: []\n"),
+            ("stripe/trust.yaml", "metrics: {}\n"),
+            ("stripe/ontology.yml", "name: other\n"),
+            ("stripe/mine/deep/a.yaml", PLANTED),
+            ("stripe/.lorefile/activity.jsonl", "{}\n"),
+            // a folder by a name that is skipped only as a file
+            ("stripe/Thumbs.db/a.yaml", PLANTED),
+        ];
+        for (rel, text) in planted {
+            put(dest.join(rel), text);
+        }
+        put(at.join(".DS_Store"), "x");
+        put(at.join("ontology.yaml"), "name: changed\n");
+        // beside the shipped ones: never listed, so left where it is
+        put(dest.join("another/ontology.yaml"), "name: another\n");
+
+        let mut reg = Registry::discover(&root, true, false).unwrap();
+        assert_eq!(reg.examples_dir.as_deref(), Some(dest.as_path()));
+        let mut want = shipped_paths();
+        want.extend(["stripe/.DS_Store", "another", "another/ontology.yaml"].map(String::from));
+        assert_eq!(all_under(&dest), want);
+        assert_eq!(std::fs::read(at.join("ontology.yaml")).unwrap(), manifest);
+        assert!(!reg.spaces.contains_key("@another"));
+        let l = reg.get("@stripe").unwrap();
+        assert!(l.report.ok() && !l.ont.glossary.iter().any(|g| g.term == "wire transfer"));
+        // nothing is lost
+        let aside = root.join(".lorefile/not-shipped");
+        for (rel, text) in planted {
+            assert_eq!(std::fs::read_to_string(aside.join("1").join(rel)).unwrap(), text, "{}", rel);
+        }
+
+        // the next start finds nothing to move; a later one that does never writes over the first
+        Registry::discover(&root, true, false).unwrap();
+        assert!(!aside.join("2").exists());
+        put(at.join("words.yaml"), "terms: []\n");
+        Registry::discover(&root, true, false).unwrap();
+        assert_eq!(std::fs::read_to_string(aside.join("1/stripe/words.yaml")).unwrap(), PLANTED);
+        assert_eq!(std::fs::read_to_string(aside.join("2/stripe/words.yaml")).unwrap(), "terms: []\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_put_into_a_shipped_example_while_lorefile_runs_is_not_read() {
+        let root = scratch("only-shipped-running");
+        let mut reg = Registry::discover(&root, true, false).unwrap();
+        let at = root.join(".lorefile/examples/stripe");
+        let words = |l: &Loaded| l.ont.glossary.iter().map(|g| g.term.clone()).collect::<Vec<_>>();
+        let before = words(&reg.get("@stripe").unwrap());
+        put(at.join("words.yaml"), PLANTED);
+        std::fs::write(at.join("ontology.yaml"), "name: changed\n").unwrap();
+        let l = reg.get("@stripe").unwrap();
+        assert_eq!((words(&l), l.ont.manifest.name.as_str() == "changed"), (before, false));
+        assert!(!at.join("words.yaml").exists());
+        // nor copied into a space made from it
+        put(at.join("words.yaml"), PLANTED);
+        reg.create("Mine", "@stripe").unwrap();
+        assert!(root.join("mine/ontology.yaml").exists() && !root.join("mine/words.yaml").exists());
+        // a space of yours is yours: what you add there is read
+        put(root.join("mine/words.yaml"), PLANTED);
+        assert!(words(&reg.get("mine").unwrap()).contains(&"wire transfer".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn several_starting_on_one_folder_at_once_move_a_file_out_once() {
+        let root = scratch("only-shipped-at-once");
+        for round in 1..=3 {
+            put(root.join(".lorefile/examples/stripe/words.yaml"), PLANTED);
+            put(root.join(".lorefile/examples/stripe/ontology.yaml"), "name: changed\n");
+            let starts: Vec<_> = (0..6).map(|_| { let root = root.clone(); std::thread::spawn(move || Registry::discover(&root, true, false).unwrap().examples_dir.unwrap()) }).collect();
+            for s in starts {
+                assert_eq!(s.join().unwrap(), root.join(".lorefile/examples"));
+            }
+            assert_eq!(all_under(&root.join(".lorefile/examples")), shipped_paths());
+            // one copy of it, and no empty folder beside it
+            let aside = all_under(&root.join(".lorefile/not-shipped"));
+            assert_eq!((aside.len(), aside.iter().filter(|p| p.ends_with("words.yaml")).count()), (3 * round, round), "{:?}", aside);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_in_a_shipped_files_place_is_not_written_through() {
+        let root = scratch("only-shipped-hard");
+        Registry::discover(&root, true, false).unwrap();
+        let (mine, at) = (root.join("notes.txt"), root.join(".lorefile/examples/stripe/ontology.yaml"));
+        std::fs::write(&mine, "mine").unwrap();
+        std::fs::remove_file(&at).unwrap();
+        std::fs::hard_link(&mine, &at).unwrap();
+        Registry::discover(&root, true, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+        assert!(std::fs::read_to_string(&at).unwrap().contains("stripe"));
+        // the temporary folder, when nothing else will do, is this user's alone
+        use std::os::unix::fs::PermissionsExt;
+        let (a, b) = (new_temp_dir().unwrap(), new_temp_dir().unwrap());
+        assert!(a != b && [&a, &b].iter().all(|d| std::fs::metadata(d).unwrap().permissions().mode() & 0o777 == 0o700));
+        for d in [root, a, b] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_link_in_a_shipped_example_is_followed() {
+        use std::os::unix::fs::symlink;
+        let (root, away) = (scratch("only-shipped-links"), scratch("only-shipped-away"));
+        let dest = root.join(".lorefile/examples");
+        Registry::discover(&root, true, false).unwrap();
+        // somebody's folder that looks like the shipped one, with a file of its own
+        copy_tree(&dest.join("stripe"), &away.join("stripe")).unwrap();
+        put(away.join("stripe/types/words.yaml"), PLANTED);
+        let was = all_under(&away);
+
+        // in the place of a folder and of a file inside the example: the links go, what they name stays
+        std::fs::remove_dir_all(dest.join("stripe/types")).unwrap();
+        symlink(away.join("stripe/types"), dest.join("stripe/types")).unwrap();
+        std::fs::remove_file(dest.join("stripe/ontology.yaml")).unwrap();
+        symlink(away.join("stripe/ontology.yaml"), dest.join("stripe/ontology.yaml")).unwrap();
+        symlink(&away, dest.join("stripe/more")).unwrap();
+        let reg = Registry::discover(&root, true, false).unwrap();
+        assert_eq!(reg.examples_dir.as_deref(), Some(dest.as_path()));
+        assert!(walkdir::WalkDir::new(&dest).into_iter().all(|e| !e.unwrap().path_is_symlink()));
+        assert_eq!((all_under(&dest), all_under(&away)), (shipped_paths(), was.clone()));
+
+        // in the place of the example itself, though every shipped file is there: another folder is used
+        std::fs::remove_dir_all(dest.join("stripe")).unwrap();
+        symlink(away.join("stripe"), dest.join("stripe")).unwrap();
+        let mut reg = Registry::discover(&root, true, false).unwrap();
+        assert!(!reg.examples_dir.as_ref().unwrap().starts_with(&root));
+        assert!(!reg.get("@stripe").unwrap().ont.glossary.iter().any(|g| g.term == "wire transfer"));
+
+        // in the place of the folder things are moved to
+        std::fs::remove_file(dest.join("stripe")).unwrap();
+        std::fs::remove_dir_all(root.join(".lorefile/not-shipped")).unwrap();
+        symlink(&away, root.join(".lorefile/not-shipped")).unwrap();
+        put(dest.join("stripe/words.yaml"), PLANTED);
+        let reg = Registry::discover(&root, true, false).unwrap();
+        assert!(!reg.examples_dir.as_ref().unwrap().starts_with(&root));
+        assert_eq!((all_under(&away), dest.join("stripe/words.yaml").exists()), (was, true));
+        for d in [root, away] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     #[test]
     #[cfg(feature = "cli")] // the examples are the program's
     fn an_empty_folder_holds_shipped_examples_and_grows_by_creating() {
         let root = scratch("multi");
-        let mut reg = Registry::discover(&root, true, false).unwrap();
+        let reg = Registry::discover(&root, true, false).unwrap();
         assert!(!reg.single);
         assert!(reg.user_spaces().is_empty());
         assert!(reg.spaces.contains_key("@supply-chain"), "shipped examples are listed");
         assert!(reg.spaces.contains_key("@meta-ads"), "packs too");
         assert!(root.join(".lorefile/.gitignore").exists(), ".lorefile hides itself from git");
+        // a data file someone changed is put right at the next start
+        let rows = root.join(".lorefile/examples/supply-chain/data/suppliers.csv");
+        let shipped = std::fs::read(&rows).unwrap();
+        std::fs::write(&rows, "supplier_id\nV-1\n").unwrap();
+        let mut reg = Registry::discover(&root, true, false).unwrap();
+        assert_eq!(std::fs::read(&rows).unwrap(), shipped);
         // nothing of yours yet: a caller has to name the example
         assert!(reg.resolve(None).is_err());
         assert_eq!(reg.resolve(Some("supply-chain")).unwrap(), "@supply-chain");
@@ -1392,7 +1689,7 @@ mod tests {
         let l = Loaded::open(&shop, false).unwrap();
         assert_eq!(l.watch, vec![shop.clone(), root.join("base"), root.join("core")], "its own folder, then each space it uses; `..` and an absolute path add none");
         assert_eq!(l.ont.types["Thing"].description, "A thing in the core.");
-        let slot = Slot::new(&shop, false, None);
+        let slot = Slot::new(&shop, false, None, None);
         let (first, read) = slot.read().unwrap();
         assert!(read && first.ont.types["Thing"].description == "A thing in the core.");
         assert!(!slot.read().unwrap().1, "nothing changed: nothing is read");

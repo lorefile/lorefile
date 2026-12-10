@@ -2070,14 +2070,6 @@ pub fn present(ont: &Ontology, item: &Item) -> bool {
     }
 }
 
-/// Whether these files could make a private definition shown: one says `private`, lies under
-/// `private/`, or holds a private definition now. `edit::person_only_from` asks this before it
-/// compiles the change.
-pub fn files_may_unhide(before: &Ontology, files: &[(String, String)]) -> bool {
-    let set = PrivateSet::of(before);
-    files.iter().any(|(f, t)| t.contains("private") || under_private(f) || set.iter().any(|(_, e)| norm(&e.file) == norm(f).trim_start_matches("./")))
-}
-
 /// The private definitions of `before` that are still in `after` and shown there: what turning
 /// private off is (format 5 spec, B7 and M3), which only a person does. A definition that is
 /// private because another is, and is shown now because that one is too, is said with it, not

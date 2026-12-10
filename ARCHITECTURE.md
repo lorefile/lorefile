@@ -744,6 +744,8 @@ Built 2026-11-28 and 29 from `specs/2026-11-28-readiness-build-spec.md`, work pa
 | `resources/list` | 60 KB → 24 KB | 62 KB → 24 KB | 65 KB → 24 KB |
 | One small save, `propose_patch` with `--allow-edit` (add a word; describe an entity) | not run | 59 s; 57 s → 1.10 s; 0.94 s (1.16 s; 0.99 s when each is also a commit) | not run → 2.77 s; 2.31 s |
 
+An agent's save on a server with `--allow-edit` compiles the space once more to see whether the change waits for a person. In a space that others beside it are built on, it also compiles each of those twice, unless the change waits already: about 0.3 s more for each when the base has 2,000 entities, and next to nothing for a small one.
+
 **The page** (headless Chrome, 1440 × 900, from a cold server; *before* is a500 and g2000, *after* a500, a2000 with all its guardrails, and a5000; a screen's time is from the click until it is drawn, with the elements it put in the page)
 
 | What | a500 | a2000 (before: g2000) | a5000 |

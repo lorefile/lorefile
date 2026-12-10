@@ -500,6 +500,86 @@ fn set_approvals_and_set_callers_wait_for_a_person_even_on_a_server_that_writes_
     assert_eq!(d["approvals"][0]["words"], "Owner when amount > 1000", "{}", d);
 }
 
+/// What a blocking guardrail stops waits for a person too, whichever tool and file it comes through, and
+/// the check answers as before; a change that leaves it alone is written.
+#[test]
+fn an_agent_can_not_weaken_a_blocking_guardrail_on_a_server_that_writes_clean_changes() {
+    let rules = "constraints:\n  - { id: OR-1, name: Small ones only, applies_to: Order, rule: total <= 100.0, severity: block, rationale: r }\n  - { id: OR-2, name: Gifts are free, applies_to: Gift, rule: total == 0.0, severity: block, rationale: r }\n";
+    let sp = Space::new("weaken", &[
+        ("ontology.yaml", "name: shop\nformat: 5\n"),
+        ("types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n  total: { type: number, description: What was paid. }\n  kind: { type: string, description: gift or sale. }\ninstances:\n  - { order_id: O-1, total: 500, kind: sale }\n  - { order_id: O-2, total: 5, kind: gift }\n"),
+        ("types/gift.yaml", "entity: Gift\ndescription: A gift.\nextends: Order\nwhere: { kind: gift }\n"),
+        ("constraints/orders.yaml", rules),
+        ("actions/ship.yaml", "action: ship_order\ndescription: Send it.\ninputs: { order: Order }\n"),
+    ]);
+    let verdicts = || ["order=O-1", "order=O-2"].map(|o| cli(&sp.0, &["check", "ship_order", o])["verdict"].clone());
+    assert_eq!(verdicts(), [json!("fail"), json!("fail")]);
+    let mut a = Agent::start_with(&sp.0, &["--allow-edit", "--no-history"]);
+    for (tool, args, why) in [
+        ("propose_change", json!({ "file": "constraints/orders.yaml", "content": rules.replacen("severity: block", "severity: warn", 1), "reason": "r" }), "it turns the blocking guardrail OR-1 to warn (only a person makes one softer)"),
+        ("propose_patch", json!({ "op": "set_kind_of", "type": "Gift", "extends": "Order", "where": { "kind": "none" }, "reason": "r" }), "it changes which rows are of the kind Gift, which the blocking guardrail OR-2 is on (only a person does)"),
+    ] {
+        let (text, error) = a.call(tool, args);
+        let j = json_of(&text);
+        assert!(!error && j["written"] == false && j["queued"].is_string(), "{}", text);
+        assert_eq!(j["held"], format!("{}, so this change waits for a person", why));
+    }
+    assert_eq!(verdicts(), [json!("fail"), json!("fail")]);
+    // a file with a mistake in it is refused with its errors: it does not wait
+    let (text, _) = a.call("propose_change", json!({ "file": "constraints/orders.yaml", "content": "constraints: [", "reason": "r" }));
+    let j = json_of(&text);
+    assert!(j["written"] == false && j["queued"].is_null() && j["held"].is_null(), "{}", text);
+    let (text, _) = a.call("propose_change", json!({ "file": "constraints/orders.yaml", "content": rules.replace("Small ones only", "Only small ones"), "reason": "r" }));
+    assert_eq!(json_of(&text)["written"], true, "{}", text);
+}
+
+/// The guardrail is in `bank`, and the action it guards in `core`, which `bank` is built on: an agent's
+/// change to `core` waits when a check in `bank` would stop less for it, through a word too, and when
+/// `core` is a link to a folder kept elsewhere.
+#[test]
+fn an_agent_can_not_weaken_a_guardrail_from_the_space_it_is_built_on() {
+    let entity = |n: &str| format!("entity: {}\ndescription: One.\nproperties:\n  id: {{ type: string, key: true }}\n  balance: {{ type: number, description: Money. }}\ninstances:\n  - {{ id: X-1, balance: 50 }}\n", n);
+    let close = "action: close_account\ndescription: Close it.\ninputs: { account: Account }\n";
+    for linked in [false, true] {
+        if linked && !cfg!(unix) {
+            continue;
+        }
+        let sp = Space::new("base", &[
+            ("spaces/core/ontology.yaml", "name: core\nformat: 5\n"),
+            ("spaces/core/types/account.yaml", &entity("Account")),
+            ("spaces/core/types/customer.yaml", &entity("Customer")),
+            ("spaces/core/glossary.yaml", "terms:\n  - { term: wallet, means: Account }\n"),
+            ("spaces/core/actions/close.yaml", close),
+            ("spaces/bank/ontology.yaml", "name: bank\nformat: 5\nuses: [{ space: core }]\n"),
+            ("spaces/bank/constraints/a.yaml", "constraints:\n  - { id: AC-1, name: Empty first, applies_to: wallet, rule: balance == 0.0, severity: block, rationale: r }\n  - { id: AC-2, name: Never, applies_to: close_account, rule: account.balance < 0.0, severity: block, rationale: r }\n"),
+        ]);
+        let spaces = sp.0.join("spaces");
+        #[cfg(unix)]
+        if linked {
+            fs::create_dir_all(sp.0.join("elsewhere")).unwrap();
+            fs::rename(spaces.join("core"), sp.0.join("elsewhere/kept")).unwrap();
+            std::os::unix::fs::symlink(sp.0.join("elsewhere/kept"), spaces.join("core")).unwrap();
+        }
+        let answer = || cli(&spaces, &["check", "close_account", "account=X-1", "--space", "bank"])["summary"].clone();
+        assert_eq!(answer(), "close_account is blocked by AC-1, AC-2.");
+        let mut a = Agent::start_with(&spaces, &["--allow-edit", "--no-history"]);
+        for (file, content) in [
+            ("actions/close.yaml", close.replace("account: Account", "account: string")),
+            ("glossary.yaml", "terms:\n  - { term: wallet, means: Customer }\n".to_string()),
+            ("glossary.yaml", "terms:\n  - { term: wallet, means: Account }\n  - { term: close_account, means: Customer }\n".to_string()),
+        ] {
+            let (text, error) = a.call("propose_change", json!({ "space": "core", "file": file, "content": content, "reason": "r" }));
+            let j = json_of(&text);
+            assert!(!error && j["written"] == false, "linked {}: {}", linked, text);
+            assert_eq!(j["held"], "it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that), so this change waits for a person", "linked {}: {}", linked, content);
+        }
+        assert_eq!(answer(), "close_account is blocked by AC-1, AC-2.");
+        // what changes nothing for `bank` is written
+        let (text, _) = a.call("propose_change", json!({ "space": "core", "file": "glossary.yaml", "content": "terms:\n  - { term: wallet, means: Account }\n  - { term: client, means: Customer }\n", "reason": "r" }));
+        assert_eq!(json_of(&text)["written"], true, "linked {}: {}", linked, text);
+    }
+}
+
 #[test]
 fn set_approvals_and_set_callers_write_what_a_person_accepts() {
     let sp = editable("write");

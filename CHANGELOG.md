@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Fixed: the built-in examples hold only what ships with Lorefile
+
+Lorefile writes its examples and packs into `.lorefile/examples/` and lists them as its own. Each start put a changed file right again, but a file added there was read with the rest.
+
+- **Before:** someone sent you a folder with one more file in `.lorefile/examples/supply-chain/`, and its words, rules and grades were shown, to you and to your agents, as part of Lorefile's example. A file that an older Lorefile shipped and a newer one doesn't stayed too. **After:** an example holds the files this Lorefile ships and nothing else.
+- What is found there besides is moved to `.lorefile/not-shipped/1/` (then `2/`, and so on), never deleted, and one line says so. If you keep a file of your own in a built-in example's folder, you find it there: copy the example into a space of yours and add it to that.
+- Every file is checked at each start and when you make a space from an example. While a server runs, a YAML file added or changed there is put right before the next answer, and any other file at the next start. No link in an example's folder is followed or written through.
+- When `.lorefile/` can't be used (a read-only folder, or a link in its place), the examples go to your own cache (`~/.cache/lorefile/`), and no longer to a folder in `/tmp` that other people on the same computer can write to.
+
+### Changed: an agent can't weaken a blocking guardrail by itself
+
+On a server with `--allow-edit`, an agent's change is written straight away unless it touches something only a person may change. What a blocking guardrail stops is now one of those things.
+
+- **Before:** an agent turned "Accounts must be empty before closing" from `block` to `warn`, and it was saved at once (unless a person had accepted that guardrail). **After:** the change waits in the page, and the agent is told why: "it turns the blocking guardrail ACC-001 to warn (only a person makes one softer)".
+- These wait, for a guardrail with `severity: block`: removing or renaming it, making it softer, and changing its `rule`, its `sql` or what it applies to. A stricter rule waits too, as Lorefile can't tell stricter from weaker.
+- So do the ways around it: an action whose inputs or `checks` run it less than before, removing an action it can block, a waiver that lets a row past it, another `where:` on the kind it is on, another `time_zone:`, and a `params:` value or a `uses:` line that changes it. The guardrail may also be in a space beside this one that is built on it; the reason then names neither.
+- An agent may still add a guardrail, turn one from `warn` to `block` (only a person turns it back), and change a name, a reason or an owner. A person's edits in the page, and servers without `--allow-edit`, work as before.
+- **The data a guardrail reads is not covered.** An agent on a server with `--allow-edit` may still change a row kept in the space, or point an entity at another table, and a check then answers from that. To have every change wait, leave `--allow-edit` out.
+
+### Fixed: another website can't show Lorefile's page inside its own
+
+The page and its login screen now tell browsers not to show them in a frame (`X-Frame-Options`, `frame-ancestors 'none'`), as the window that connects ChatGPT and Claude already did. A website could otherwise lay the page under its own buttons and have you press Accept without seeing it, above all on a server with `--no-auth`. If you show Lorefile's page in a frame of your own, open it in a tab instead. Answers also carry `X-Content-Type-Options: nosniff`.
+
 ## 0.4.8 (2026-12-10)
 
 This release has five new things, and they go out together: 0.4.6 and 0.4.7 were never released, so everything since 0.4.5 is here.

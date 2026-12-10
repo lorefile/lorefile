@@ -579,7 +579,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         // 0.3.6: who approves an existing action, one claim a run may teach (#11)
         "set_approval" => (&["action", "?requires_approval_from"], &[]),
         // format 5 (#14): who approves an action by its inputs, and who may call it; a change to
-        // either on an existing definition always waits for a person (`edit::person_only_from`)
+        // either on an existing definition always waits for a person (`edit::person_only`)
         "set_approvals" => (&["action", "approvals"], &[]),
         "set_callers" => (&["may_be_called_by"], &["action", "function"]),
         // 0.3.6: a website source's page map and notes (#10); they always wait for a person

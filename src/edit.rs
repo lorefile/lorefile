@@ -13,7 +13,7 @@
 
 use crate::loader::{self, Overrides};
 use crate::ontology::{snake, Ontology};
-use crate::schema::{Grade, TrustBook, TrustRecord};
+use crate::schema::{Grade, Severity, TrustBook, TrustRecord};
 use crate::trust::{self, Kind as TKind, Who};
 use crate::validate::{self, Diag, Level, Report};
 use serde_json::{json, Value as Json};
@@ -1204,6 +1204,12 @@ pub(crate) fn write_beside(full: &Path, bytes: &[u8], perms: Perms) -> std::io::
     write_by_way_of(full, bytes, perms, names_beside(full), |tmp, full| std::fs::rename(tmp, full))
 }
 
+/// `write_beside` with the temporary file in `by`, a folder on the same disk: where another Lorefile may
+/// be looking through the file's own folder for what doesn't belong there (`spaces::put_out`).
+pub(crate) fn write_by(by: &Path, full: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_by_way_of(full, bytes, Perms::New, names_beside(&by.join("x")).collect::<Vec<_>>().into_iter(), |tmp, full| std::fs::rename(tmp, full))
+}
+
 /// `write_beside` for a file that must not be there yet (#99): it appears under its name whole, or not
 /// at all, so a program stopped part way leaves nothing that looks like it. What has the name already,
 /// or took it meanwhile, stays as it is, and the error is `AlreadyExists`.
@@ -1670,110 +1676,43 @@ fn write_stamp(root: &Path, stamp: &Stamp) -> Result<Option<PathBuf>, String> {
     Ok(Some(full))
 }
 
-/// `graded_overwrites_from` with the space read from its files.
-#[cfg(test)]
-pub fn graded_overwrites(root: &Path, files: &[(String, String)]) -> Vec<String> {
-    let Ok(raw) = loader::load(root) else { return vec![] };
-    graded_overwrites_from(root, &Ontology::from_raw(raw), files)
-}
-
-/// Decision 5: the accepted or checked things these files would change or
-/// remove, each as a sentence. An agent's write that touches one is queued
-/// for a person instead of written, even with edits on. `before` is the space
-/// as the caller has it loaded, read from the files just before.
-pub fn graded_overwrites_from(root: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
-    if !before.graded.has_file {
-        return vec![];
-    }
+/// Why an agent's change to these files waits for a person, whatever the server's edit mode, each
+/// reason as a sentence; none: the mode decides. Decided by what the files change, so `propose_patch`'s
+/// ops, `propose_change` with the whole file and every other route are held alike:
+/// * it changes or removes what a person accepted or checked (decision 5, `trust::would_overwrite_graded`);
+/// * it changes which guardrails an action skips (B2, `skips_changed`);
+/// * it changes what only a person may (`person_only`), here or in a space built on this one.
+///
+/// `before` is the space as the caller has it loaded, read from the files just before. A person's own
+/// page edits do not come through here.
+pub fn held_for_a_person(root: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
     let ov: Overrides = files.iter().filter_map(|(f, t)| safe_rel_path(f).ok().map(|r| (r, Some(t.clone())))).collect();
-    match compile_many(root, &ov) {
-        Ok(after) => trust::would_overwrite_graded(before, &after),
-        Err(_) => vec![],
+    // it does not compile, so it is refused anyway; never written as it stands
+    let Ok(after) = compile_many(root, &ov) else { return vec!["it may change what only a person may".into()] };
+    let mut out = if before.graded.has_file { trust::would_overwrite_graded(before, &after) } else { vec![] };
+    out.extend(skips_changed(before, &after));
+    out.extend(person_only(before, &after));
+    // a space built on this one may keep the guardrail for an action that is written here. Neither that
+    // space nor the guardrail is named: this caller may have no access to it. Whatever the change is: a
+    // word can give the name a guardrail is on another meaning
+    if !out.is_empty() {
+        return out;
     }
+    let weaker_there = |dir: PathBuf| -> bool {
+        let Ok(was) = compile_many(&dir, &Overrides::new()) else { return false };
+        was.constraints.values().any(blocks) && crate::compose::as_if(root, &ov, || compile_many(&dir, &Overrides::new())).map_or(true, |now| !let_through(&was, &now).is_empty())
+    };
+    if crate::compose::built_on(&before.named).into_iter().any(weaker_there) {
+        out.push("it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that)".into());
+    }
+    out
 }
 
-/// Does this YAML text say `skips` anywhere (a key, at any depth, escapes undone)? Text that does
-/// not parse is taken as yes: the compiled check then decides.
-fn says_skips(text: &str) -> bool {
-    fn walk(v: &Yaml) -> bool {
-        match v {
-            Yaml::Mapping(m) => m.iter().any(|(k, v)| k.as_str() == Some("skips") || walk(v)),
-            Yaml::Sequence(l) => l.iter().any(walk),
-            Yaml::Tagged(t) => walk(&t.value),
-            _ => false,
-        }
-    }
-    let mut any = false;
-    for doc in serde_yaml::Deserializer::from_str(text) {
-        match <Yaml as serde::Deserialize>::deserialize(doc) {
-            Ok(v) => any |= walk(&v),
-            Err(_) => return true,
-        }
-    }
-    any
-}
-
-/// The actions whose `skips:` these files would change, each as a sentence: a skip added, its
-/// reason changed, or one taken away. An agent's change that does is queued for a person, with
-/// edits on or off: a skip switches a guardrail off for an action, and an agent never does that
-/// by itself (B2). `before` is the space as the caller has it loaded. A person's own page edits
-/// do not come through here.
-pub fn skips_changed_from(root: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
-    // only a file that says `skips`, or one that holds an action with skips now, can change them:
-    // the rest are not compiled again for this
-    let touches = files.iter().any(|(f, t)| {
-        let rel = safe_rel_path(f).ok();
-        says_skips(t) || before.actions.values().any(|a| !a.skips.is_empty() && rel.as_deref().map(|r| r == a.file).unwrap_or(true))
-    });
-    if !touches {
-        return vec![];
-    }
-    let ov: Overrides = files.iter().filter_map(|(f, t)| safe_rel_path(f).ok().map(|r| (r, Some(t.clone())))).collect();
-    match compile_many(root, &ov) {
-        Ok(after) => skips_changed(before, &after),
-        // it does not compile, so it is refused anyway; never written as it stands
-        Err(_) => vec!["it may change an action's skips".into()],
-    }
-}
-
-/// What in these files only a person may change, whatever the server's edit mode (0.3.6 review, M2;
-/// format 5, amendment M3): who approves an existing action (any change to its `approvals:`), who may
-/// call an action or a function (`may_be_called_by`), the previews a space turns on, the version a
-/// person said they have seen (`checked_with:`), and a website source's address, account, pages or
-/// notes (what agents are told about a site). Decided by what the files change, so `set_approval`,
-/// `set_approvals`, `set_callers`, `add_source`, `propose_change` with the whole file and every other
-/// route are held alike. Empty when none.
-pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
-    // only a file that says one of these, or holds an action, a function, the manifest or a website
-    // source now, can change them
-    let manifest = crate::loader::manifest_rel(root, &Default::default());
-    // the files that hold a review date now (preview `review-by@1`): a change may take one out
-    let dated: Vec<String> = crate::review_dates::all(before).into_iter().map(|d| d.file).collect();
-    let touches = files.iter().any(|(f, t)| {
-        let rel = safe_rel_path(f).ok();
-        let here = |file: &str| rel.as_deref().map(|r| r == file).unwrap_or(true);
-        ["requires_approval_from", "approvals", "may_be_called_by", "checked_with", "preview", "review_by"].iter().any(|k| t.contains(k))
-            || dated.iter().any(|d| here(d))
-            || t.to_ascii_lowercase().contains("website")
-            || here(manifest)
-            || before.actions.values().any(|a| here(&a.file))
-            || before.functions.values().any(|f| !f.may_be_called_by.is_empty() && here(&f.file))
-            || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file))
-            || t.trim().is_empty()
-    });
-    // a definition losing `private: true`, a file moving out of private/ (format 5 spec, B7)
-    if !touches && !crate::private::files_may_unhide(before, files) {
-        return vec![];
-    }
-    let ov: Overrides = files.iter().filter_map(|(f, t)| safe_rel_path(f).ok().map(|r| (r, Some(t.clone())))).collect();
-    match compile_many(root, &ov) {
-        Ok(after) => person_only(before, &after),
-        // it does not compile, so it is refused anyway; never written as it stands
-        Err(_) => vec!["it may change who approves an action, who may call one, or what a website source says".into()],
-    }
-}
-
-/// `person_only_from` on two compiled spaces.
+/// What in a change only a person may do (0.3.6 review, M2; format 5, amendment M3): who approves an
+/// existing action (any change to its `approvals:`), who may call an action or a function
+/// (`may_be_called_by`), the previews a space turns on, the version a person said they have seen
+/// (`checked_with:`), a website source's address, account, pages or notes (what agents are told about a
+/// site), and what a blocking guardrail stops (`let_through`). Empty when none.
 pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     let mut out = Vec::new();
     // turning a preview on means older copies stop reading the space: a person's decision (3a)
@@ -1853,10 +1792,97 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     for i in crate::private::removed_private(before, after) {
         out.push(format!("it removes the private {} (only a person removes or renames a private definition)", i.words()));
     }
+    out.extend(let_through(before, after));
     out
 }
 
-/// `skips_changed_from` on two compiled spaces.
+fn blocks(c: &crate::schema::Constraint) -> bool {
+    c.severity == Severity::Block
+}
+
+/// What a blocking guardrail stopped and may stop no longer, each as a sentence (the 0.3.0 review's open
+/// question, decided 2026-12-10): one removed, made softer, or changed in what it checks, on which rows
+/// or by which day; an action that runs one on less than before, or is gone; a row let past one
+/// (`waivers:`). Whether another condition is weaker can't be told from its text, so any other condition
+/// counts. A new guardrail, one made `block`, a name, a reason or an owner are not held. What is private
+/// is not named: the caller may not be shown it.
+fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
+    use crate::private::Kind as P;
+    use crate::schema::{Constraint, Waiver};
+    if !before.constraints.values().any(blocks) {
+        return vec![];
+    }
+    let hidden = crate::private::PrivateSet::of(before);
+    let named = |kind: P, name: &str, shown: String, private: &str| if hidden.is_private(kind, name) { private.to_string() } else { shown };
+    let one = |c: &Constraint| named(P::Guardrail, &c.id, format!("the blocking guardrail {}", c.id), "a private blocking guardrail");
+    let ids = |list: &[&Constraint]| -> String { list.iter().map(|c| named(P::Guardrail, &c.id, c.id.clone(), "a private guardrail")).collect::<Vec<_>>().join(", ") };
+    let action = |name: &str| named(P::Action, name, format!("`{}`", name), "a private action");
+    let mut out = Vec::new();
+    let mut said: std::collections::HashSet<&str> = Default::default();
+    for was in before.constraints.values().filter(|c| blocks(c)) {
+        let same = |a: &str, b: &str| a.trim() == b.trim();
+        // which rows are of the kind it is on
+        let rows = |o: &Ontology| o.type_(&was.applies_to).map(|t| (t.where_all.clone(), t.rows_of.clone()));
+        out.push(match after.constraint(&was.id) {
+            Some(now) if now.id == was.id => {
+                if !blocks(now) {
+                    format!("it turns {} to {} (only a person makes one softer)", one(was), now.severity)
+                } else if !same(&now.rule, &was.rule) || !same(&now.applies_to, &was.applies_to) || !same(now.sql.as_deref().unwrap_or(""), was.sql.as_deref().unwrap_or("")) {
+                    format!("it changes what {} checks (only a person does)", one(was))
+                } else if before.type_(&was.applies_to).map(|t| &t.name) != after.type_(&was.applies_to).map(|t| &t.name) {
+                    format!("it changes what {} is on (only a person does)", one(was))
+                } else if rows(before) != rows(after) {
+                    let kind = before.type_(&was.applies_to).map(|t| t.name.clone()).unwrap_or_default();
+                    format!("it changes which rows are {}, which {} is on (only a person does)", named(P::Entity, &kind, format!("of the kind {}", kind), "of a private kind"), one(was))
+                } else {
+                    continue;
+                }
+            }
+            _ => format!("it removes {} (only a person removes or renames one)", one(was)),
+        });
+        said.insert(&was.id);
+    }
+    // the day `today()` gives
+    if before.manifest.time_zone != after.manifest.time_zone {
+        out.push("it changes the space's time zone, which decides what day a blocking guardrail reads (only a person does)".into());
+    }
+    let waived = |list: &[Waiver], old: &[Waiver], on: &str| -> Vec<String> {
+        list.iter().filter(|w| !old.contains(w)).filter_map(|w| before.constraint(w.rule.trim()).filter(|c| blocks(c)).map(|c| format!("it lets {} `{}` past {} (only a person waives one)", on, w.row.trim(), one(c)))).collect()
+    };
+    for (name, a) in &before.actions {
+        let runs: Vec<_> = before.check_plan(a).runs.into_iter().filter(|p| blocks(p.rule) && !said.contains(p.rule.id.as_str())).collect();
+        let Some(now) = after.actions.get(name) else {
+            // else the next save could add it back without what guarded it. One that needs approval is said above
+            if !runs.is_empty() && a.approvals.iter().all(|e| e.names().is_empty()) && a.may_be_called_by.is_empty() {
+                out.push(format!("it removes the action {}, which {} can block (only a person removes or renames it)", action(name), ids(&runs.iter().map(|p| p.rule).collect::<Vec<_>>())));
+            }
+            continue;
+        };
+        let plan = after.check_plan(now);
+        let skips = |a: &crate::schema::ActionDef, id: &str| a.skips.iter().any(|s| s.id.trim().eq_ignore_ascii_case(id));
+        let less: Vec<&Constraint> = runs
+            .iter()
+            .filter(|p| plan.planned(&p.rule.id).is_none_or(|n| p.runs_less_as(n, |i| now.input(i).is_some())))
+            .map(|p| p.rule)
+            // a new skip is said by `skips_changed`
+            .filter(|c| skips(a, &c.id) || !skips(now, &c.id))
+            .collect();
+        if !less.is_empty() {
+            out.push(format!("it checks {} against {} less than before (only a person changes what a blocking guardrail stops)", action(name), ids(&less)));
+        }
+    }
+    for (name, a) in &after.actions {
+        out.extend(waived(&a.waivers, before.actions.get(name).map(|a| a.waivers.as_slice()).unwrap_or_default(), &format!("{} take", action(name))));
+    }
+    for (name, t) in &after.types {
+        out.extend(waived(&t.waivers, before.types.get(name).map(|t| t.waivers.as_slice()).unwrap_or_default(), &named(P::Entity, name, name.clone(), "the row")));
+    }
+    out
+}
+
+/// The actions whose `skips:` a change would change, each as a sentence: a skip added, its reason
+/// changed, or one taken away. A skip switches a guardrail off for an action, and an agent never does
+/// that by itself (B2).
 pub fn skips_changed(before: &Ontology, after: &Ontology) -> Vec<String> {
     use std::collections::BTreeSet;
     let of = |a: Option<&crate::schema::ActionDef>| -> BTreeSet<(String, String)> { a.map(|a| a.skips.iter().map(|k| (k.id.trim().to_ascii_uppercase(), k.reason.trim().to_string())).collect()).unwrap_or_default() };
@@ -5600,7 +5626,194 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The 0.3.0 review's open question, decided 2026-12-10: an agent can't make a blocking guardrail
+    /// stop less by itself, whichever file it changes.
+    #[test]
+    fn a_blocking_guardrail_stops_what_it_stopped_until_a_person_says_so() {
+        let dir = scratch("blocks");
+        let rules = "constraints:\n  - { id: AC-1, name: Empty first, applies_to: Account, rule: balance == 0.0, severity: block, rationale: Money would be stranded. }\n  - { id: AC-2, name: Open, applies_to: Account, rule: open == true, severity: warn }\n  - { id: AC-3, name: Limit, applies_to: Account, rule: \"balance <= {{limit}}\", severity: block }\n";
+        let account = "entity: Account\ndescription: An account.\nproperties:\n  account_id: { type: string, key: true, description: id }\n  balance: { type: number, description: Money in it. }\n  open: { type: boolean, description: In use. }\n";
+        let close = "action: close_account\ndescription: Close it.\ninputs: { account: Account }\n";
+        let tidy = "action: tidy_up\ndescription: Tidy.\ninputs: { day: string }\nchecks: [AC-1]\n";
+        let manifest = "name: bank\nformat: 5\nparams: { limit: 100 }\n";
+        for (rel, text) in [("ontology.yaml", manifest), ("types/account.yaml", account), ("constraints/a.yaml", rules), ("actions/close.yaml", close), ("actions/tidy.yaml", tidy), ("actions/note.yaml", "action: note\ndescription: Write a note.\ninputs: { text: string }\n")] {
+            put(&dir, rel, text);
+        }
+        let ont = load(&dir);
+        assert!(validate::validate(&ont).ok(), "{:?}", validate::validate(&ont).errors());
+        assert_eq!(ont.constraint("AC-3").unwrap().rule, "balance <= 100");
+        let held = |rel: &str, text: &str| person_only_from(&dir, &ont, &[(rel.to_string(), text.to_string())]);
+        let checks = |id: &str| vec![format!("it changes what the blocking guardrail {} checks (only a person does)", id)];
+        let when = |a: &str, ids: &str| vec![format!("it checks `{}` against {} less than before (only a person changes what a blocking guardrail stops)", a, ids)];
+
+        // the guardrail itself
+        assert_eq!(held("constraints/a.yaml", &rules.replacen("severity: block", "severity: warn", 1)), vec!["it turns the blocking guardrail AC-1 to warn (only a person makes one softer)"]);
+        assert_eq!(held("constraints/a.yaml", &rules.replacen("severity: block, ", "", 1)), vec!["it turns the blocking guardrail AC-1 to warn (only a person makes one softer)"]);
+        assert_eq!(held("constraints/a.yaml", &rules.replace("balance == 0.0", "balance >= 0.0")), checks("AC-1"));
+        assert_eq!(held("constraints/a.yaml", &rules.replacen("applies_to: Account", "applies_to: note", 1)), checks("AC-1"));
+        for gone in [rules.replace("id: AC-1", "id: AC-9"), rules.lines().filter(|l| !l.contains("AC-1")).map(|l| format!("{}\n", l)).collect()] {
+            let said = held("constraints/a.yaml", &gone);
+            assert!(said.contains(&"it removes the blocking guardrail AC-1 (only a person removes or renames one)".to_string()), "{:?}", said);
+        }
+        assert_eq!(held("constraints/a.yaml", "").len(), 2, "an emptied file");
+        assert_eq!(held("constraints/a.yaml", &rules.replace("id: AC-1", "id: ac-1")), vec!["it removes the blocking guardrail AC-1 (only a person removes or renames one)"]);
+        assert_eq!(held("constraints/a.yaml", &rules.replacen("severity: block", "sql: \"balance > 5\", severity: block", 1)), checks("AC-1"));
+        // a number it reads from the manifest
+        assert_eq!(held("ontology.yaml", &manifest.replace("limit: 100", "limit: 100000")), checks("AC-3"));
+
+        // where it runs: an input that is no account, or may be left out; `checks` without it; the action gone
+        assert_eq!(held("actions/close.yaml", &close.replace("account: Account", "account: string")), when("close_account", "AC-1, AC-3"));
+        assert_eq!(held("actions/close.yaml", &close.replace("account: Account", "account: Account?")), when("close_account", "AC-1, AC-3"));
+        assert_eq!(held("actions/tidy.yaml", &tidy.replace("checks: [AC-1]\n", "")), when("tidy_up", "AC-1"));
+        assert_eq!(held("actions/close.yaml", &close.replace("close_account", "shut_account")), vec!["it removes the action `close_account`, which AC-1, AC-3 can block (only a person removes or renames it)"]);
+        // a skip is said once, by `skips_changed`
+        let skips = format!("{}skips: [{{ id: AC-1, reason: Not needed. }}]\n", close);
+        assert!(held("actions/close.yaml", &skips).is_empty());
+        assert_eq!(held_for_a_person(&dir, &ont, &[("actions/close.yaml".into(), skips)]).len(), 1);
+
+        // one row let past it, on the entity and on an action
+        let waiver = |rule: &str| format!("waivers: [{{ rule: {}, row: A-7, by: Founder, at: 2026-11-21, reason: Agreed. }}]\n", rule);
+        assert_eq!(held("types/account.yaml", &format!("{}{}", account, waiver("ac-1"))), vec!["it lets Account `A-7` past the blocking guardrail AC-1 (only a person waives one)"]);
+        assert_eq!(held("actions/close.yaml", &format!("{}{}", close, waiver("AC-1"))), vec!["it lets `close_account` take `A-7` past the blocking guardrail AC-1 (only a person waives one)"]);
+
+        // the day a rule reads
+        assert_eq!(held("ontology.yaml", &format!("{}time_zone: Pacific/Pago_Pago\n", manifest)), vec!["it changes the space's time zone, which decides what day a blocking guardrail reads (only a person does)"]);
+
+        // what makes none of them stop less follows the server's mode
+        for (rel, text) in [
+            ("actions/close.yaml", close.replace("account: Account", "acct: Account")),
+            ("actions/close.yaml", close.replace("account: Account", "account: Account, into: Account")),
+            ("constraints/a.yaml", rules.replace("Empty first", "Empty it first").replace("Money would be stranded.", "It would strand money.")),
+            ("constraints/a.yaml", rules.replace("severity: warn", "severity: block")),
+            ("constraints/a.yaml", rules.replace("open == true", "open != false")),
+            ("constraints/b.yaml", "constraints:\n  - { id: AC-4, name: Named, applies_to: Account, rule: account_id != \"\", severity: block }\n".to_string()),
+            ("actions/close.yaml", close.replace("Close it.", "Close the account.").replace("account: Account", "account: Account, why: string")),
+            ("actions/note.yaml", "action: jot\ndescription: Write a note.\ninputs: { text: string }\n".to_string()),
+            ("types/account.yaml", format!("{}{}", account, waiver("AC-2"))),
+            ("types/account.yaml", account.replace("An account.", "A bank account.")),
+        ] {
+            assert!(held(rel, &text).is_empty(), "{} {:?}", rel, held(rel, &text));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same for a guardrail that runs only on some rows or calls (review of #103, B1 and S1): on a
+    /// kind, a field set, a link, an input that may be left out.
+    #[test]
+    fn a_blocking_guardrail_keeps_the_rows_it_is_on() {
+        let dir = scratch("blocks-rows");
+        let savings = "entity: Savings\ndescription: A savings account.\nextends: Account\nwhere: { type: savings }\n";
+        let branch = "entity: Branch\ndescription: A branch.\nincludes: [dates]\nproperties: { branch_id: { type: string, key: true, description: id } }\n";
+        let close = "action: close_account\ndescription: Close it.\ninputs: { account: Account }\n";
+        let visit = "action: visit\ndescription: Visit.\ninputs: { branch: Branch? }\n";
+        let move_to = "action: move_account\ndescription: Move it.\ninputs: { account: Account, branch: Branch }\neffects: [{ create: { relationship: held_at, from: account, to: branch } }]\n";
+        for (rel, text) in [
+            ("ontology.yaml", "name: bank\nformat: 5\n"),
+            ("fields/dates.yaml", "field_set: dates\ndescription: From when.\nproperties: { opened: { type: string, description: The day. } }\n"),
+            ("types/account.yaml", "entity: Account\ndescription: An account.\nproperties:\n  account_id: { type: string, key: true, description: id }\n  balance: { type: number, description: Money in it. }\n  type: { type: string, description: What it is. }\nrelationships: { held_at: { to: Branch, description: Where it is. } }\n"),
+            ("types/savings.yaml", savings),
+            ("types/branch.yaml", branch),
+            ("constraints/a.yaml", "constraints:\n  - { id: SV-1, name: Empty first, applies_to: Savings, rule: balance == 0.0, severity: block, rationale: r }\n  - { id: FS-1, name: Opened, applies_to: dates, rule: opened != \"\", severity: block, rationale: r }\n  - { id: LK-1, name: Open branch, applies_to: Account.held_at, rule: branch.opened != \"\", severity: block, rationale: r }\n"),
+            ("actions/close.yaml", close),
+            ("actions/visit.yaml", visit),
+            ("actions/move.yaml", move_to),
+        ] {
+            put(&dir, rel, text);
+        }
+        let ont = load(&dir);
+        assert!(validate::validate(&ont).ok(), "{:?}", validate::validate(&ont).errors());
+        let held = |rel: &str, text: String| person_only_from(&dir, &ont, &[(rel.to_string(), text)]);
+        let rows = vec!["it changes which rows are of the kind Savings, which the blocking guardrail SV-1 is on (only a person does)"];
+        assert_eq!(held("types/savings.yaml", savings.replace("type: savings }", "type: nothing }")), rows);
+        assert_eq!(held("types/savings.yaml", savings.replace("where: { type: savings }\n", "")), rows);
+        let less = |a: &str, id: &str| vec![format!("it checks `{}` against {} less than before (only a person changes what a blocking guardrail stops)", a, id)];
+        assert_eq!(held("actions/close.yaml", close.replace("account: Account", "account: string")), less("close_account", "SV-1"));
+        assert_eq!(held("actions/visit.yaml", visit.replace("branch: Branch?", "branch: string")), less("visit", "FS-1"));
+        assert_eq!(held("actions/move.yaml", move_to.replace("inputs: { account: Account, branch: Branch }\neffects: [{ create: { relationship: held_at, from: account, to: branch } }]\n", "inputs: { account: Account, branch: Branch? }\n")).len(), 1);
+        // the entity moved to another input, or two inputs trading places, is no rename
+        assert_eq!(held("actions/close.yaml", close.replace("account: Account", "account: string, other: Account")), less("close_account", "SV-1"));
+        let swapped = held("actions/move.yaml", move_to.replace("account: Account, branch: Branch", "account: Branch, branch: Account").replace("from: account, to: branch", "from: branch, to: account"));
+        assert_eq!(swapped, less("move_account", "FS-1, SV-1"));
+        // the field set taken off: `visit` and `move_account` no longer run FS-1
+        assert_eq!(held("types/branch.yaml", branch.replace("includes: [dates]\n", "")).iter().filter(|w| w.contains("FS-1")).count(), 2);
+        // stricter, or the same under another name
+        for (rel, text) in [
+            ("actions/visit.yaml", visit.replace("branch: Branch?", "branch: Branch")),
+            ("actions/visit.yaml", visit.replace("branch: Branch?", "place: Branch?")),
+            ("actions/close.yaml", close.replace("account: Account", "account: Savings")),
+            ("types/savings.yaml", savings.replace("A savings account.", "Savings.")),
+        ] {
+            assert!(held(rel, text.clone()).is_empty(), "{} {:?}", text, held(rel, text.clone()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of #103: the guardrail in one space, the action in the space it is built on; and nothing
+    /// private is named to a caller who may not be shown it.
+    #[test]
+    fn a_blocking_guardrail_holds_across_spaces_and_a_private_one_is_not_named() {
+        let top = scratch("blocks-base");
+        let close = "action: close_account\ndescription: Close it.\ninputs: { account: Account }\n";
+        let rule = "constraints:\n  - { id: AC-1, name: Empty first, applies_to: Account, rule: \"balance <= {{cap}}\", severity: block, rationale: r }\n";
+        for (rel, text) in [
+            ("core/ontology.yaml", "name: core\nformat: 5\n"),
+            ("core/types/account.yaml", "entity: Account\ndescription: An account.\nproperties:\n  account_id: { type: string, key: true, description: id }\n  balance: { type: number, description: Money in it. }\n"),
+            ("core/actions/close.yaml", close),
+            ("bank/ontology.yaml", "name: bank\nformat: 5\nuses: [{ space: core }]\nparams: { cap: 0 }\n"),
+            ("bank/private/a.yaml", rule),
+            ("shop/ontology.yaml", "name: shop\nformat: 5\nuses: [{ space: bank }]\n"),
+            ("other/ontology.yaml", "name: other\nformat: 5\n"),
+        ] {
+            put(&top, rel, text);
+        }
+        let names = |d: &str| -> Vec<String> { crate::compose::built_on(&top.join(d)).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect() };
+        assert_eq!((names("core"), names("bank"), names("shop")), (vec!["bank".to_string(), "shop".into()], vec!["shop".into()], vec![]));
+        let there = vec!["it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that)"];
+        let held = |space: &str, rel: &str, text: String| held_for_a_person(&top.join(space), &load(&top.join(space)), &[(rel.to_string(), text)]);
+        assert_eq!(held("core", "actions/close.yaml", close.replace("account: Account", "account: string")), there);
+        assert!(held("core", "actions/close.yaml", close.replace("Close it.", "Close the account.")).is_empty());
+        assert!(held("core", "actions/open.yaml", close.replace("close_account", "open_account")).is_empty());
+        // read as it is on disk again after
+        assert_eq!(load(&top.join("bank")).check_plan(load(&top.join("bank")).action("close_account").unwrap()).runs.len(), 1);
+        let said = held("bank", "ontology.yaml", "name: bank\nformat: 5\nuses: [{ space: core }]\nparams: { cap: 9 }\n".into()).join("; ");
+        assert!(said.contains("it changes what a private blocking guardrail checks") && !said.contains("AC-1"), "{}", said);
+        // the base's folder is a link to one kept elsewhere
+        #[cfg(unix)]
+        {
+            let away = scratch("blocks-base-away");
+            std::fs::create_dir_all(&away).unwrap();
+            std::fs::rename(top.join("core"), away.join("real")).unwrap();
+            std::os::unix::fs::symlink(away.join("real"), top.join("core")).unwrap();
+            assert_eq!(names("core"), vec!["bank".to_string(), "shop".into()]);
+            assert_eq!(held("core", "actions/close.yaml", close.replace("account: Account", "account: string")), there);
+            std::fs::remove_file(top.join("core")).unwrap();
+            std::fs::rename(away.join("real"), top.join("core")).unwrap();
+            let _ = std::fs::remove_dir_all(&away);
+        }
+        // the base taken out: its action goes, and with it what the guardrail could stop
+        assert!(!held("bank", "ontology.yaml", "name: bank\nformat: 5\nparams: { cap: 0 }\n".into()).is_empty());
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
     // -- helpers --
+
+    fn after(dir: &Path, files: &[(String, String)]) -> Ontology {
+        compile_many(dir, &files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect()).unwrap()
+    }
+
+    fn person_only_from(dir: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
+        person_only(before, &after(dir, files))
+    }
+
+    fn graded_overwrites(dir: &Path, files: &[(String, String)]) -> Vec<String> {
+        trust::would_overwrite_graded(&load(dir), &after(dir, files))
+    }
+
+    fn put(dir: &Path, rel: &str, text: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    }
 
     static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -7302,7 +7515,7 @@ mod tests {
         o.commit("Two spaces");
         let one = top.join("brand-one");
         let e = git_push(&one, None).unwrap_err();
-        let t = *e.travel.clone().unwrap();
+        let t = *e.travel.clone().unwrap_or_else(|| panic!("{}", e.words));
         assert_eq!(t.keyed, vec![Keyed { space: "brand-two".into(), here: false, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false, changed: false }]);
         assert!(e.words.contains("\nIn brand-two: Therapist is private and types/people.yaml is a file Push sends"), "{}", e.words);
         assert_eq!(t.json()["travel"][0]["space"], "brand-two");

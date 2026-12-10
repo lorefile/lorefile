@@ -895,10 +895,10 @@ impl<'a> Server<'a> {
         let files = [(file.to_string(), content.to_string())];
         // the space's policy (preview origin-policy, #76): what it guards waits for a person, always
         let judged = crate::policy::judge_files(root, ont, &files);
-        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &files).into_iter().chain(edit::skips_changed_from(root, ont, &files)).chain(edit::person_only_from(root, ont, &files)).chain(crate::policy::held_words(&judged)).collect() } else { vec![] };
+        let held: Vec<String> = if edit.allow { edit::held_for_a_person(root, ont, &files).into_iter().chain(crate::policy::held_words(&judged)).collect() } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
         let mut out = edit::apply(root, cfg, before, file, Change::Write(content.to_string()), &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
-        if !held.is_empty() && out.refused.is_none() {
+        if !held.is_empty() && out.ok {
             out.held = Some(format!("{}, so this change waits for a person", held.join("; ")));
         }
         let why = if reason.is_empty() { String::new() } else { format!(": {}", reason) };
@@ -955,10 +955,10 @@ impl<'a> Server<'a> {
         let line = edit::agent_line(via, &summary);
         // the space's policy (preview origin-policy, #76): what it guards waits for a person, always
         let judged = crate::policy::judge_files(root, ont, &plan.files);
-        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &plan.files).into_iter().chain(edit::skips_changed_from(root, ont, &plan.files)).chain(edit::person_only_from(root, ont, &plan.files)).chain(crate::policy::held_words(&judged)).collect() } else { vec![] };
+        let held: Vec<String> = if edit.allow { edit::held_for_a_person(root, ont, &plan.files).into_iter().chain(crate::policy::held_words(&judged)).collect() } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
         let mut out = edit::apply_many(root, cfg, before, &plan.files, &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
-        if !held.is_empty() && out.refused.is_none() {
+        if !held.is_empty() && out.ok {
             out.held = Some(format!("{}, so this change waits for a person", held.join("; ")));
         }
         let why = if reason.is_empty() { String::new() } else { format!(": {}", reason) };

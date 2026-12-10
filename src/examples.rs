@@ -208,12 +208,16 @@ pub fn catalogue() -> &'static Lock {
 /// Where downloads are kept, beside the npm launcher's binary: `$XDG_CACHE_HOME/lorefile/<version>/examples`,
 /// else `~/.cache/…` (`%LOCALAPPDATA%\lorefile\…` on Windows). One download serves every spaces folder.
 pub fn cache_dir() -> PathBuf {
+    own_cache().unwrap_or_else(|| std::env::temp_dir().join("lorefile").join(env!("CARGO_PKG_VERSION"))).join("examples")
+}
+
+/// This version's folder in the user's own cache; none when the environment names no home.
+pub fn own_cache() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let root = var("XDG_CACHE_HOME")
+    var("XDG_CACHE_HOME")
         .or_else(|| if cfg!(windows) { var("LOCALAPPDATA") } else { None })
         .or_else(|| var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| h.join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    root.join("lorefile").join(env!("CARGO_PKG_VERSION")).join("examples")
+        .map(|root| root.join("lorefile").join(env!("CARGO_PKG_VERSION")))
 }
 
 /// Where a spaces folder keeps the examples added to it. Nothing is created.

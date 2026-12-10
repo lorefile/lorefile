@@ -16,6 +16,7 @@
 
 use crate::loader::Overrides;
 use crate::private::{Kind, PrivateSet, Scrub};
+use crate::spaces::litter;
 use crate::store::past::{self, clean, fit, Change};
 use crate::decisions::OWNED_EXTRA;
 use crate::{edit, proposals, review, trust};
@@ -1165,12 +1166,6 @@ fn save(into: &Path, files: &[(String, String)], space: &str, name: &str, by: &s
         return Err(format!("{} was not loaded: this disk does not keep all of its files apart", name));
     }
     Ok(())
-}
-
-/// What a computer's own file browser leaves in a folder a person made and looked at: such a folder is
-/// still an empty one.
-fn litter(name: &std::ffi::OsStr) -> bool {
-    matches!(name.to_str(), Some(".DS_Store" | ".localized" | "Thumbs.db" | "desktop.ini" | ".directory"))
 }
 
 /// The folder as it was before a load that failed: gone, with the folders made around it, or empty.
