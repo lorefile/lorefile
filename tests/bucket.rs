@@ -632,19 +632,29 @@ fn on_a_real_bucket() {
     // a server dies somewhere in a save, a few times
     step("dies", &|s, p| {
         restaurant(&s.join("hr"));
-        for (n, after) in [50, 200, 400, 700, 1100].into_iter().enumerate() {
+        for (n, after) in [50, 200, 400, 700, 850, 950, 1050, 1600].into_iter().enumerate() {
             let mut a = Server::start(&s.join("hr"), p);
             let name = format!("Thing{}", n);
             assert_eq!(a.draft("Sam", &name).0, 200);
-            std::thread::scope(|t| {
+            // signed in before the clock starts: on a real bucket that takes a while of its own
+            let cookie = a.cookie();
+            let said = std::thread::scope(|t| {
                 let (port, dir) = (a.port, a.dir.clone());
-                t.spawn(move || std::mem::ManuallyDrop::new(Server { child: Command::new("true").spawn().unwrap(), port, dir }).page("/api/draft/publish", "Sam", json!({})));
+                let asked = t.spawn(move || {
+                    let began = Instant::now();
+                    let srv = std::mem::ManuallyDrop::new(Server { child: Command::new("true").spawn().unwrap(), port, dir });
+                    let (said, _) = srv.http("POST", "/api/draft/publish", &[("X-Lorefile", "page"), ("X-Lorefile-Me", "Sam"), ("Cookie", &cookie)], Some(&json!({})));
+                    println!("  answered {} after {:?}", said, began.elapsed());
+                    said
+                });
                 std::thread::sleep(Duration::from_millis(after));
                 a.kill();
+                asked.join().unwrap()
             });
             let (same, new) = (Server::start(&a.dir, p), Server::start(&s.join(format!("new{}/hr", n)), p));
             let went_in = new.entities().contains(&name);
             println!("  killed after {} ms: {}", after, if went_in { "published" } else { "not published" });
+            assert!(went_in || said != 200, "the page was told it is published, and the bucket doesn't have it");
             assert_eq!(same.entities().contains(&name), went_in);
             for srv in [&same, &new] {
                 assert_eq!(srv.get("/api/draft", "Sam")["draft"].is_null(), went_in);
