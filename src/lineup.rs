@@ -531,13 +531,18 @@ fn comments(ls: &[String]) -> usize {
     notes(ls).len()
 }
 
-/// What each comment in these lines says, in order: a line of its own, or the end of one. A `#` inside a
-/// quoted text, a word or a block of text (`|`, `>`) is none.
+/// What each comment in these lines says, in order.
 fn notes(ls: &[String]) -> Vec<String> {
+    noted(ls).into_iter().map(|(_, c)| c).collect()
+}
+
+/// The comments in these lines, each with its line: one of its own, or the end of one. A `#` inside a
+/// quoted text, a word or a block of text (`|`, `>`) is none.
+fn noted(ls: &[String]) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     // the column of the key whose block of text these lines may be, and the quote a text is still in
     let (mut block, mut quote): (Option<usize>, Option<char>) = (None, None);
-    for l in ls {
+    for (at, l) in ls.iter().enumerate() {
         if block.is_some_and(|col| blank(l) || indent(l) > col) {
             continue;
         }
@@ -557,7 +562,7 @@ fn notes(ls: &[String]) -> Vec<String> {
                 // a text starts where a value does, so "Dana's" opens none
                 (None, '"' | '\'') if before.is_whitespace() && matches!(last, ' ' | ':' | '-' | ',' | '[' | '{' | '?') || matches!(before, '[' | '{') && matches!(c, '"' | '\'') => quote = Some(c),
                 (None, '#') if before.is_whitespace() => {
-                    out.push(l[i + 1..].trim().to_string());
+                    out.push((at, l[i + 1..].trim().to_string()));
                     end = i;
                     break;
                 }
@@ -581,6 +586,27 @@ fn notes(ls: &[String]) -> Vec<String> {
     out
 }
 
+/// Each comment with where it stands: the line it is on or above, and what that line is in.
+fn placed(t: &str) -> Vec<(String, String)> {
+    let ls: Vec<String> = t.lines().map(str::to_string).collect();
+    let mut out = Vec::new();
+    for (i, c) in noted(&ls) {
+        let Some(on) = (i..ls.len()).find(|k| says(&ls[*k])) else {
+            out.push((c, String::new()));
+            continue;
+        };
+        let (mut place, mut col) = (ls[on].split(" #").next().unwrap_or("").trim().to_string(), indent(&ls[on]));
+        for l in ls[..on].iter().rev().filter(|l| says(l)) {
+            if indent(l) < col {
+                col = indent(l);
+                place = format!("{} < {}", place, l.trim());
+            }
+        }
+        out.push((c, place));
+    }
+    out
+}
+
 /// The comments a merge left out, though nobody took them out: the draft's (`theirs`) that are new since
 /// `base`, then main's (`ours`). Their words are gone, or there was no place for them.
 pub(crate) fn left_out(ours: &str, base: &str, theirs: &str, merged: &str) -> (Vec<String>, Vec<String>) {
@@ -592,12 +618,15 @@ pub(crate) fn left_out(ours: &str, base: &str, theirs: &str, merged: &str) -> (V
     };
     let ((o, in_ours), (b, _), (t, in_theirs), (m, _)) = (count(ours), count(base), count(theirs), count(merged));
     let of = |n: &HashMap<String, usize>, c: &String| n.get(c).copied().unwrap_or(0);
-    // the same words may stand in more than one place ("ask Dana"): by how often, not by whether. Both sides
-    // may have written them in one place, which is one comment
-    let gone = |c: &String| {
-        let (o, b, t, m) = (of(&o, c), of(&b, c), of(&t, c), of(&m, c));
-        m < if o > b && t > b { o.max(t) } else { (o + t).saturating_sub(b) }
+    // the same words may stand in more than one place ("ask Dana"): by how often, not by whether. Where both
+    // sides wrote them in one place, that is one comment
+    let (by_ours, by_theirs, before) = (placed(ours), placed(theirs), placed(base));
+    let n = |l: &[(String, String)], x: &(String, String)| l.iter().filter(|y| *y == x).count();
+    let both = |c: &String| -> usize {
+        let new: HashSet<&(String, String)> = by_ours.iter().filter(|x| x.0 == *c).collect();
+        new.into_iter().map(|x| n(&by_ours, x).min(n(&by_theirs, x)).saturating_sub(n(&before, x))).sum()
     };
+    let gone = |c: &String| of(&m, c) + both(c) + of(&b, c) < of(&o, c) + of(&t, c);
     let once = |list: Vec<String>, keep: &dyn Fn(&String) -> bool| {
         let mut out: Vec<String> = Vec::new();
         for c in list.into_iter().filter(|c| !c.is_empty() && keep(c)) {
@@ -607,7 +636,12 @@ pub(crate) fn left_out(ours: &str, base: &str, theirs: &str, merged: &str) -> (V
         }
         out
     };
-    (once(in_theirs, &|c| of(&t, c) > of(&b, c) && gone(c)), once(in_ours, &|c| gone(c) && (of(&o, c) > of(&b, c) || of(&t, c) == of(&b, c) || of(&m, c) == 0)))
+    // whose: a side's comment that doesn't stand in its place in the merge (where both lost one, both)
+    let now = placed(merged);
+    let lost = |side: &[(String, String)], c: &String| side.iter().any(|x| x.0 == *c && n(&now, x) < n(side, x));
+    let mine = |c: &String| of(&t, c) > of(&b, c) && gone(c) && (lost(&by_theirs, c) || !lost(&by_ours, c));
+    let mains = |c: &String| gone(c) && lost(&by_ours, c) && (of(&o, c) > of(&b, c) || of(&t, c) == of(&b, c) || of(&m, c) == 0);
+    (once(in_theirs, &mine), once(in_ours, &mains))
 }
 
 /// Lines moved from column `from` to column `to`.
@@ -1003,6 +1037,19 @@ mod tests {
     fn a_comment_is_told_from_a_text_with_a_hash() {
         let text = "# one\na: b # two\nc: \"x # no\" # three\nd: 'it''s # no'\ne: Dana's # four\nf: a#b\ng: >\n  # no\n\n  # no\nh:\n  - i: |-   # five\n      # no\n    j: [\"k # no\", l] # six\n  - \"two\n    # no\"   # seven\n";
         assert_eq!(notes(&text.lines().map(str::to_string).collect::<Vec<_>>()), ["one", "two", "three", "four", "five", "six", "seven"]);
+    }
+
+    /// Both wrote "ask Dana": on one guardrail it is one comment; on another that is gone, it is named.
+    #[test]
+    fn the_same_words_on_something_that_is_gone_are_named() {
+        let rules = "constraints:\n  - id: HR-001\n    severity: block\n    rule: a\n  - id: HR-002\n    severity: warn\n    rule: b\n";
+        let on = |t: &str, line: &str| t.replace(line, &format!("{}   # ask Dana", line));
+        let (dana, sam) = (on(&rules[..rules.find("  - id: HR-002").unwrap()], "severity: block"), on(rules, "severity: warn"));
+        let got = line_up(&dana, rules, &sam).unwrap();
+        assert_eq!((got.as_str(), left_out(&dana, rules, &sam, &got)), (dana.as_str(), (vec!["ask Dana".to_string()], vec![])));
+        let (dana, sam) = (on(rules, "severity: warn"), on(rules, "severity: warn").replace("rule: a", "rule: c"));
+        let got = line_up(&dana, rules, &sam).unwrap();
+        assert_eq!((got.as_str(), left_out(&dana, rules, &sam, &got)), (sam.as_str(), (vec![], vec![])));
     }
 
     /// The engineer's random test, smaller: two people change a commented glossary, and write comments of
