@@ -18,6 +18,8 @@ pub(crate) mod shell;
 pub(crate) mod builtin;
 #[cfg(feature = "git-builtin")]
 pub(crate) mod wire;
+#[cfg(feature = "bucket")]
+pub(crate) mod packs;
 
 pub(crate) use shell::{Shell, Unanswered};
 

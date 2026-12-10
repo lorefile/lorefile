@@ -57,6 +57,27 @@ pub const LIBRARY_VIA: &str = "agent via library";
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
 const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"];
 
+/// The messages of a request's body: one, or a batch.
+#[cfg(feature = "serve")]
+fn messages(body: &Json) -> &[Json] {
+    body.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(body))
+}
+
+/// Whether a message, or one of a batch, calls a tool that writes.
+#[cfg(feature = "serve")]
+pub fn proposes(body: &Json) -> bool {
+    messages(body).iter().any(|m| m["params"]["name"].as_str().is_some_and(|n| PROPOSE_TOOLS.contains(&n)))
+}
+
+/// The answer to each call of a request whose space could not be saved (#110): the reason, as a tool that
+/// failed says it.
+#[cfg(feature = "serve")]
+pub fn not_saved(body: &str, why: &str) -> Json {
+    let body: Json = serde_json::from_str(body).unwrap_or(Json::Null);
+    let mut said: Vec<Json> = messages(&body).iter().filter(|m| !m["id"].is_null()).map(|m| json!({ "jsonrpc": "2.0", "id": m["id"], "result": Server::text(why, true) })).collect();
+    if body.is_array() { json!(said) } else { said.pop().unwrap_or(Json::Null) }
+}
+
 /// The tool list a client sees. With several spaces every tool takes a `space`
 /// argument naming the ontology it is about, and a `spaces` tool lists them.
 /// `reach`: the spaces a caller with a list reaches (#78): the `space` enum and the `spaces` tool name

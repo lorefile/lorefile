@@ -250,6 +250,12 @@ enum Cmd {
         /// itself on the command line.
         #[arg(long, value_name = "FILE")]
         events_secret_file: Option<PathBuf>,
+        /// [experimental] Keep the space in a Google Cloud Storage bucket, e.g. gs://restaurant/hr:
+        /// the folder becomes a working copy, and nothing is said to be saved until the bucket has
+        /// it. An empty bucket is filled from the folder, an empty folder from the bucket. The key is
+        /// the file GOOGLE_APPLICATION_CREDENTIALS names, or a Google Cloud server's own account.
+        #[arg(long, value_name = "ADDRESS", conflicts_with_all = ["no_commit_edits", "no_history"])]
+        bucket: Option<String>,
     },
     /// Who stands behind each definition: list the grades, accept, or record a check.
     Trust {
@@ -1050,6 +1056,10 @@ pub fn main() -> Result<()> {
     // says so here, never a file in the space (which an agent could propose)
     sources::set_data_dirs(&cli.data_dir).map_err(|e| anyhow::anyhow!(e))?;
 
+    // the working copy of a space kept in a bucket is its server's alone to write (#110)
+    for dir in writes_to(&cli) {
+        bucket::refuse_elsewhere(&dir).map_err(|e| anyhow::anyhow!(e))?;
+    }
     if let Cmd::Init { path } = &cli.cmd {
         let target = path.clone().unwrap_or_else(|| PathBuf::from("ontology"));
         return init(&target);
@@ -1078,6 +1088,7 @@ pub fn main() -> Result<()> {
         if !dir.exists() {
             bail!("folder not found: {}", dir.display());
         }
+        bucket::wait_for_save(&dir);
         return token_cmd(op.as_ref().unwrap_or(&TokenCmd::List), &dir, cli.json);
     }
     if let Cmd::Import { from: Some(file), into: Some(into), keep_grades, .. } = &cli.cmd {
@@ -1123,6 +1134,11 @@ pub fn main() -> Result<()> {
     if !is_server && !dir.exists() {
         bail!("folder not found: {}", dir.display());
     }
+    // the folder and its bucket made one, before anything looks at the folder (#110)
+    let home = match &cli.cmd {
+        Cmd::Serve { bucket: Some(address), .. } => Some(bucket::Home::open(&dir, address).map_err(|e| anyhow::anyhow!(e))?),
+        _ => None,
+    };
     // only the servers write out the shipped examples; a read command touches nothing
     let mut reg = Registry::discover(&dir, is_server && !cli.no_examples, is_server)?;
     if !is_server && !cli.no_examples {
@@ -1149,7 +1165,7 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events);
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events, home);
         }
         _ => {}
     }
@@ -2332,6 +2348,28 @@ fn print_table(res: &data::QueryResult) {
 /// (`git init -b main` and a first commit, by Lorefile), with one line each. A space inside another
 /// project's repository is left as it is, and so is everything with `--no-history`, on a read-only
 /// server, or with `--no-commit-edits`.
+/// The folders a command would write a space's files, history or suggestions in by itself: the space's, or
+/// every space's of the folder. `lorefile mcp` is one: an agent on it suggests.
+fn writes_to(cli: &Cli) -> Vec<PathBuf> {
+    let into = |d: &Option<PathBuf>, report: bool| d.iter().filter(|_| !report).cloned().collect();
+    let here = match &cli.cmd {
+        Cmd::Import { into: to, report, .. } => return into(to, *report),
+        Cmd::Serve { bucket: None, .. } | Cmd::Mcp { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Propose { .. } => true,
+        Cmd::Sync { status, .. } => !status,
+        Cmd::Migrate { dry_run, .. } => !dry_run,
+        Cmd::Validate { seen, .. } => *seen,
+        Cmd::Trust { op } => !matches!(op, None | Some(TrustCmd::List)),
+        Cmd::Preview { op } => !matches!(op, None | Some(PreviewCmd::List)),
+        _ => false,
+    };
+    if !here {
+        return Vec::new();
+    }
+    let dir = resolve_dir(cli.dir.clone());
+    let inside = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| cli.space.as_ref().is_none_or(|s| e.file_name().to_str() == Some(s.as_str()))).map(|e| e.path()).collect::<Vec<_>>();
+    std::iter::once(dir).chain(inside).collect()
+}
+
 fn start_histories(reg: &Registry, edit: EditConfig, no_history: bool) {
     if no_history || !edit.allow || edit.policy == edit::CommitPolicy::Never {
         return;
@@ -2643,7 +2681,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false, None)
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false, None, None)
 }
 
 /// `lorefile examples`: list, add, remove.

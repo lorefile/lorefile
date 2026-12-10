@@ -1996,12 +1996,12 @@ fn space_namer(reg: Arc<Mutex<Registry>>) -> crate::events::Namer {
 /// (#38, decisions 2 and 3). It prints nothing: the program's `run` says the start-up lines, and
 /// `lorefile::Server` is this in an app. A port that can't be bound is the error.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>) -> Result<Running> {
-    start_quiet(reg, host, port, edit, login, flags, tools, examples, identify, events, STOP_QUIET)
+pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>, home: Option<crate::bucket::Home>) -> Result<Running> {
+    start_quiet(reg, host, port, edit, login, flags, tools, examples, identify, events, home, STOP_QUIET)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>, quiet: Duration) -> Result<Running> {
+fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>, home: Option<crate::bucket::Home>, quiet: Duration) -> Result<Running> {
     let addr = format!("{}:{}", host, port);
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
@@ -2050,7 +2050,7 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
         });
         crate::events::Hook { sink, private: h.private }
     });
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, identify, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()), events, token_told: Mutex::new(HashMap::new()) });
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, identify, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()), events, home, token_told: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
@@ -2064,12 +2064,12 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
 /// picked an example); `None` is the page's root, which lands on your first space.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool, events: Option<(crate::events::Hook, String)>) -> Result<()> {
+pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool, events: Option<(crate::events::Hook, String)>, home: Option<crate::bucket::Home>) -> Result<()> {
     let (events, events_said) = match events {
         Some((sink, said)) => (Some(sink), Some(said)),
         None => (None, None),
     };
-    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples, None, events)?;
+    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples, None, events, home)?;
     let f = &running.facts;
     let (mine, fetched, shipped) = (f.mine, f.fetched, f.shipped);
     // the address to open from this machine: 0.0.0.0 listens everywhere, 127.0.0.1 reaches it
@@ -2172,6 +2172,12 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     if let Some(said) = events_said {
         eprintln!("Events  {}", said);
     }
+    if let Some(home) = &running.ctx.home {
+        eprintln!("Bucket  {}", home.line());
+        if [&login.from, &login.agent_from].iter().any(|f| !matches!(f, None | Some(TokenFrom::Env) | Some(TokenFrom::Flag))) {
+            eprintln!("        the login token and the agent token are only on this server: set {} and {}, so a server that takes its place has the same ones", TOKEN_ENV, AGENT_TOKEN_ENV);
+        }
+    }
     if edit.allow {
         let commits = match edit.policy {
             edit::CommitPolicy::Auto => " and saves each change to the space's git history (a space inside another repository stays uncommitted)",
@@ -2236,6 +2242,8 @@ struct Ctx {
     /// The host's events (#74): `ServeOptions::on_event`, `--events-log`, `--events-webhook`. Each
     /// request collects what it emits and tells it here once its answer is sent (`accept_loop`).
     events: Option<crate::events::Hook>,
+    /// The bucket the space is kept in (`--bucket`, #110): then every answer goes through `kept_answer`.
+    home: Option<crate::bucket::Home>,
     /// When `token_used` was last told for each named token or connection: at each session's
     /// first request, else at most every `tokens::USE_SAVE_EVERY` seconds.
     token_told: Mutex<HashMap<(String, String), Instant>>,
@@ -2810,10 +2818,87 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         Ok(d) if asked.wants_stream() => return mcp_stream(req, &asked, reg, ctx, d.who.as_ref().unwrap_or(&Caller::Owner)),
         Ok(d) => match read_body(&mut req, &mut asked, &d) {
             Err(resp) => resp,
-            Ok(()) => answer(&asked, d, reg, ctx),
+            Ok(()) => kept_answer(&asked, d, reg, ctx),
         },
     };
     let _ = req.respond(resp);
+}
+
+/// What a request does to what a bucket keeps (#110).
+#[derive(Debug, PartialEq)]
+enum Does {
+    Read,
+    /// An app's sign-in, or Sign out: it goes on when the bucket doesn't answer, as reading does.
+    SignIn,
+    Write,
+}
+
+/// Every request that isn't known to read may write.
+fn does(req: &Asked) -> Does {
+    if matches!(req.method, Method::Get | Method::Head) {
+        return Does::Read;
+    }
+    if oauth::is_route(&req.full_path) || req.path == "/api/logout" {
+        return Does::SignIn;
+    }
+    let body: Json = serde_json::from_str(&req.body).unwrap_or(Json::Null);
+    let reads = match req.path.as_str() {
+        "/mcp" => !crate::mcp::proposes(&body),
+        // a download into .lorefile/examples, which no bucket keeps
+        "/api/examples/add" => true,
+        path => reads_by_post(path, &body),
+    };
+    if reads { Does::Read } else { Does::Write }
+}
+
+/// `answer`, and on a server whose space is kept in a bucket (#110) only once the bucket has what it
+/// changed: an answer that leaves here was saved.
+fn kept_answer(req: &Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
+    let Some(home) = &ctx.home else { return answer(req, first, reg, ctx) };
+    let mut first = Some(first);
+    let mut run = |moved: crate::bucket::Moved| {
+        // who may come in may have changed since this request came through the door
+        match first.take().filter(|_| !moved.access).map_or_else(|| door(req, ctx), Ok) {
+            Ok(d) => answer(req, d, reg, ctx),
+            Err(resp) => resp,
+        }
+    };
+    let told = |moved: crate::bucket::Moved| folder_moved(moved, reg, ctx);
+    match does(req) {
+        Does::Read => home.read(&told, run),
+        Does::SignIn => home.access(&told, run),
+        Does::Write => match home.write(&told, &mut run) {
+            Ok(resp) => resp,
+            Err(why) if req.path == "/mcp" => json_response(200, &crate::mcp::not_saved(&req.body, &why)),
+            Err(why) => json_response_private(503, &json!({ "error": why, "written": false, "not_saved": true })),
+        },
+    }
+}
+
+/// The folder changed under the server: news from the bucket, or a save put back (#110). What is kept in
+/// memory is read again.
+fn folder_moved(moved: crate::bucket::Moved, reg: &Mutex<Registry>, ctx: &Ctx) {
+    if moved.access {
+        if let Some(o) = &ctx.oauth {
+            o.reload();
+        }
+        if let Some(login) = &ctx.token {
+            *ctx.page_key.lock().unwrap_or_else(|e| e.into_inner()) = Some(page_cookie(login, &read_sign_out(&ctx.root)));
+        }
+        ctx.changes.other();
+    }
+    if moved.space {
+        let ids: Vec<String> = lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect();
+        for id in ids {
+            forget_drafts(ctx, &id);
+            let slot = {
+                let mut r = lock(reg);
+                r.touched(&id);
+                r.slot(&id)
+            };
+            let _ = slot.and_then(|s| s.read().map(|_| ()));
+        }
+    }
 }
 
 /// Read the request's body into `asked`, or refuse one over its limit: before reading when it says
@@ -3021,6 +3106,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             json_response_private(200, &json!({ "required": ctx.token.is_some(), "token": ctx.agent, "agent_token": ctx.agent }))
         };
         return resp;
+    }
+
+    // Settings › Storage (#110): the bucket the space is kept in, and nothing of its key
+    if method == Method::Get && path == "/api/storage" {
+        return json_response(200, &ctx.home.as_ref().map(|h| h.json()).unwrap_or(json!({ "bucket": null })));
     }
 
     // Settings › Connections: named agent tokens (#43), listed and revoked; the command line makes them
@@ -3508,6 +3598,9 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             // "Move to format 5"
             j["format"] = json!(crate::schema::FORMAT);
             j["older_format"] = json!(ont.older_format);
+            if let Some(h) = &ctx.home {
+                j["storage"] = h.json();
+            }
             json_response(200, &j)
         }
         (Method::Get, "/api/summary.md") => text_response(200, "text/markdown; charset=utf-8", ont.summary_markdown()),
@@ -4354,7 +4447,7 @@ mod tests {
         let reg = crate::spaces::Registry::discover(&dir, false, false).unwrap();
         let (login, agent) = ("stop-test-login-token-0123456789abcdefghijk", "stop-test-agent-token-0123456789abcdefghijk");
         let auth = super::resolve_login_given(&dir, Some(login.into()), Some(agent.into())).unwrap();
-        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, None, None, Duration::from_millis(100)).unwrap();
+        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, None, None, None, Duration::from_millis(100)).unwrap();
         let addr = running.addr;
         // the headers, and a little of the body they promise (over 1 KB, so tiny_http hands the request
         // over before its body has come)

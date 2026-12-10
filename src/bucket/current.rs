@@ -1,0 +1,325 @@
+//! `current.json`, the one file that says what counts in a bucket: each branch's tip and its packs, the
+//! suggestions' cards, the other files kept beside the history, and the activity log's pieces. Every other
+//! file is named by what it holds and never changes. The bucket is outside: all of it is checked here
+//! before a word of it is used, and a file's place in the folder comes from `place` alone.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The layout this Lorefile reads and writes.
+const LAYOUT: u32 = 1;
+
+/// Who may come in: the people, the named tokens, the apps that signed in (hashes), and what the last Sign
+/// out changed the page's cookie to. Never the login token or the agent token (`auth.toml`).
+pub(super) const ACCESS: [&str; 5] = ["team.json", "tokens.json", "oauth.json", "oauth.key", "sign-out"];
+
+/// The past changes a space loaded from one file came with (#99).
+const EARLIER: &str = "earlier.jsonl";
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub(super) struct Current {
+    pub layout: u32,
+    /// The branch a folder has checked out.
+    pub main: String,
+    pub branches: BTreeMap<String, Branch>,
+    /// Each file kept beside the history, by its place (`proposals/p-1.json`, `private/pay.yaml`,
+    /// `tokens.json`), with the bucket's file that holds it.
+    pub files: BTreeMap<String, String>,
+    /// The activity log, in pieces: one for each save.
+    pub log: Vec<Piece>,
+    pub saved: Saved,
+    /// The last saves, each by a number nobody else has: how a server whose save was never answered
+    /// learns whether it went in.
+    pub saves: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub(super) struct Branch {
+    pub tip: String,
+    /// With `main`'s packs, everything the branch needs.
+    pub packs: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub(super) struct Piece {
+    pub file: String,
+    pub bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub(super) struct Saved {
+    pub at: String,
+    pub by: String,
+}
+
+impl Current {
+    pub fn new(main: &str) -> Current {
+        Current { layout: LAYOUT, main: main.to_string(), ..Default::default() }
+    }
+
+    pub fn read(bytes: &[u8]) -> Result<Current, String> {
+        let layout = serde_json::from_slice::<Json>(bytes).map_err(|e| format!("its current.json can't be read ({})", e))?["layout"].as_u64().unwrap_or(0);
+        if layout > LAYOUT as u64 {
+            return Err("a newer Lorefile saved it: update this server".into());
+        }
+        let c: Current = serde_json::from_slice(bytes).map_err(|e| format!("its current.json can't be read ({})", e))?;
+        let packs_ok = |b: &Branch| b.tip.len() == 40 && b.tip.bytes().all(|c| c.is_ascii_hexdigit()) && b.packs.iter().all(|p| file_ok(p));
+        if c.branches.contains_key(&c.main) && c.branches.iter().all(|(n, b)| crate::history::packs::branch_ok(n) && packs_ok(b)) && c.files.iter().all(|(at, f)| place_ok(at) && file_ok(f)) && c.log.iter().all(|p| file_ok(&p.file)) {
+            return Ok(c);
+        }
+        Err("its current.json names something that can't be a branch or a file of Lorefile's".into())
+    }
+
+    pub fn text(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).unwrap_or_default()
+    }
+
+    pub fn tip(&self, branch: &str) -> Option<&str> {
+        self.branches.get(branch).map(|b| b.tip.as_str())
+    }
+
+    pub fn main_tip(&self) -> Option<&str> {
+        self.tip(&self.main)
+    }
+
+    pub fn log_bytes(&self) -> u64 {
+        self.log.iter().map(|p| p.bytes).sum()
+    }
+}
+
+/// What one save changes in `current.json`.
+#[derive(Default)]
+pub(super) struct Mine {
+    pub branches: BTreeMap<String, Option<Branch>>,
+    pub files: BTreeMap<String, Option<String>>,
+    pub piece: Option<Piece>,
+    /// It puts many packs or pieces into one, so it counts on nothing else having moved.
+    pub whole: bool,
+    /// The piece is the whole log.
+    pub whole_log: bool,
+    /// The save gate checked it against the definitions as they were.
+    pub checked: bool,
+    /// Its packs have all it needs, whatever `main`'s have.
+    pub alone: bool,
+}
+
+/// The definitions a save is checked against: `main` and `private/`.
+fn definitions(at: &str) -> bool {
+    at.starts_with("private/")
+}
+
+impl Mine {
+    /// Whether somebody changed something this save touches, or is checked against, between `was` (what it
+    /// was made on) and `now`.
+    pub fn clashes(&self, was: &Current, now: &Current) -> bool {
+        let main = |c: &Current| c.branches.get(&c.main).cloned().unwrap_or_default();
+        let defines = self.branches.contains_key(&was.main) || self.files.keys().any(|f| definitions(f));
+        let private = |c: &Current| c.files.iter().filter(|(f, _)| definitions(f)).map(|(f, n)| (f.clone(), n.clone())).collect::<Vec<_>>();
+        (self.whole || self.whole_log) && was != now
+            || was.main != now.main
+            || self.branches.keys().any(|b| was.branches.get(b) != now.branches.get(b))
+            || self.files.keys().any(|f| was.files.get(f) != now.files.get(f))
+            // a branch's packs leave out what main's have: they must still have it
+            || !self.alone && !self.branches.is_empty() && !main(now).packs.starts_with(&main(was).packs)
+            || self.checked && defines && (main(was) != main(now) || private(was) != private(now))
+    }
+
+    /// `now` with this save on top.
+    pub fn on(&self, now: &Current, saved: &Saved, id: Option<&str>) -> Current {
+        let mut c = now.clone();
+        fn set<T: Clone>(map: &mut BTreeMap<String, T>, mine: &BTreeMap<String, Option<T>>) {
+            for (k, v) in mine {
+                match v {
+                    Some(v) => drop(map.insert(k.clone(), v.clone())),
+                    None => drop(map.remove(k)),
+                }
+            }
+        }
+        set(&mut c.branches, &self.branches);
+        set(&mut c.files, &self.files);
+        if self.whole_log {
+            c.log.clear();
+        }
+        c.log.extend(self.piece.clone());
+        c.saved = saved.clone();
+        c.saves.extend(id.map(str::to_string));
+        let old = c.saves.len().saturating_sub(50);
+        c.saves.drain(..old);
+        c
+    }
+}
+
+/// What a file in the bucket is named by: 32 letters of what it holds.
+pub(super) fn print(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().take(16).map(|b| format!("{:02x}", b)).collect()
+}
+
+/// The name in the bucket of a file kept beside the history: `proposals/p-1/<print>.json`, `state/<print>`.
+/// A name under `state/` says nothing of what is private.
+pub(super) fn file_for(at: &str, print: &str) -> String {
+    match at.strip_prefix("proposals/").and_then(|f| f.strip_suffix(".json")) {
+        Some(id) => format!("proposals/{}/{}.json", id, print),
+        None => format!("state/{}", print),
+    }
+}
+
+/// Whether a file of the bucket can be one of ours: folders, then its print, then maybe an ending.
+pub(super) fn file_ok(name: &str) -> bool {
+    let last = name.rsplit('/').next().unwrap_or("");
+    let print = last.split('.').next().unwrap_or("");
+    name.contains('/') && name.len() <= 400 && print.len() == 32 && print.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) && matches!(&last[32..], "" | ".json" | ".pack" | ".jsonl") && !name.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+}
+
+/// Whether what came for the bucket's file `name` is what its name says.
+pub(super) fn is_whole(name: &str, bytes: &[u8]) -> bool {
+    name.rsplit('/').next().is_some_and(|last| last.starts_with(&print(bytes)))
+}
+
+/// Whether `at` can be the place of a file kept beside the history. A plain name Lorefile doesn't know is a
+/// later one's: left alone, and never written to the folder (`place`).
+fn place_ok(at: &str) -> bool {
+    let plain = |n: &str| !n.is_empty() && n.len() <= 120 && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && !n.starts_with(['.', '-']) && !n.contains("..");
+    match at.split_once('/') {
+        None => plain(at),
+        Some(("proposals", f)) => plain(f) && f.ends_with(".json"),
+        Some(("private", _)) => at.len() <= 400 && !at.chars().any(char::is_control) && !crate::history::is_own_path(at),
+        _ => false,
+    }
+}
+
+/// Where the file kept at `at` is in the folder; `None` for one this Lorefile doesn't know. An error in
+/// words when a link is on the way.
+pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
+    if !place_ok(at) {
+        return Err(format!("`{}` is no place for a file of Lorefile's", at));
+    }
+    let found = match at {
+        _ if at.starts_with("proposals/") || at == EARLIER || at == "sign-out" => crate::spaces::own_path(dir, at),
+        _ if at.starts_with("private/") => crate::spaces::way_in(dir.to_path_buf(), at),
+        _ if ACCESS.contains(&at) => crate::signin::place(dir, at, true).to_write(),
+        _ => return Ok(None),
+    };
+    found.map(Some).map_err(|e| e.to_string())
+}
+
+/// Every file in the folder that is kept beside the history, by its place.
+pub(super) fn here(dir: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut out = BTreeMap::new();
+    let own = dir.join(".lorefile");
+    let file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    for name in ACCESS {
+        out.insert(name.to_string(), if name == "sign-out" { own.join(name) } else { crate::signin::now(dir, name) });
+    }
+    out.insert(EARLIER.into(), own.join(EARLIER));
+    for e in std::fs::read_dir(own.join("proposals")).into_iter().flatten().flatten() {
+        out.insert(format!("proposals/{}", e.file_name().to_string_lossy()), e.path());
+    }
+    let private = dir.join("private");
+    crate::spaces::no_link(&private).map_err(|e| e.to_string())?;
+    // the rows in a data/ folder stay here, under private/ too
+    let mine = |e: &walkdir::DirEntry| !(e.file_type().is_dir() && e.file_name() == "data" || crate::spaces::litter(e.file_name()) || e.file_name().to_string_lossy().starts_with(".lorefile-"));
+    for e in walkdir::WalkDir::new(&private).into_iter().filter_entry(mine).flatten() {
+        if let Ok(rel) = e.path().strip_prefix(dir) {
+            out.insert(rel.to_string_lossy().replace('\\', "/"), e.into_path());
+        }
+    }
+    out.retain(|at, p| file(p) && place_ok(at));
+    Ok(out)
+}
+
+/// A file of `ACCESS` changed here and in the bucket since `base`: both changes. An entry (by its `id` or
+/// `name`) one side took out is out, whatever the other did to it, so nobody who was removed comes back;
+/// of two new values the later one counts, as these files' only words that two servers change are times.
+pub(super) fn line_up(base: &[u8], ours: &[u8], theirs: &[u8]) -> Vec<u8> {
+    let read = |b: &[u8]| serde_json::from_slice::<Json>(b).ok();
+    match (read(ours), read(theirs)) {
+        (Some(o), Some(t)) => serde_json::to_vec_pretty(&both(read(base).as_ref(), &o, &t)).map(|mut b| {
+            b.push(b'\n');
+            b
+        }).unwrap_or_else(|_| theirs.to_vec()),
+        _ => theirs.to_vec(),
+    }
+}
+
+fn both(base: Option<&Json>, ours: &Json, theirs: &Json) -> Json {
+    if base == Some(ours) || ours == theirs {
+        return theirs.clone();
+    }
+    if base == Some(theirs) {
+        return ours.clone();
+    }
+    let named = |j: &Json| j.get("id").or(j.get("name")).or(j.get("hash")).and_then(Json::as_str).map(str::to_string);
+    match (ours, theirs) {
+        (Json::Object(o), Json::Object(t)) => {
+            let was = |k: &str| base.and_then(|b| b.get(k));
+            let keys = t.keys().chain(o.keys().filter(|k| !t.contains_key(*k)));
+            Json::Object(keys.filter_map(|k| match (o.get(k), t.get(k)) {
+                (Some(a), Some(b)) => Some((k.clone(), both(was(k), a, b))),
+                (one, other) => one.or(other).filter(|_| was(k).is_none()).map(|v| (k.clone(), v.clone())),
+            }).collect())
+        }
+        (Json::Array(o), Json::Array(t)) if o.iter().chain(t).all(|e| named(e).is_some()) => {
+            let find = |l: &[Json], n: &Json| l.iter().find(|e| named(e) == named(n)).cloned();
+            let was = |n: &Json| base.and_then(Json::as_array).and_then(|l| find(l, n));
+            let mut out: Vec<Json> = t.iter().filter_map(|b| match find(o, b) {
+                Some(a) => Some(both(was(b).as_ref(), &a, b)),
+                None => was(b).is_none().then(|| b.clone()),
+            }).collect();
+            out.extend(o.iter().filter(|a| find(t, a).is_none() && was(a).is_none()).cloned());
+            Json::Array(out)
+        }
+        (Json::String(o), Json::String(t)) if o > t => ours.clone(),
+        (Json::Number(o), Json::Number(t)) if o.as_f64() > t.as_f64() => ours.clone(),
+        _ => theirs.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_current_json_from_outside_names_no_place_but_lorefiles_own() {
+        let tip = "a".repeat(40);
+        let pack = format!("main/{}.pack", "b".repeat(32));
+        let good = json!({ "layout": 1, "main": "main", "branches": { "main": { "tip": tip, "packs": [pack] } }, "files": { "proposals/p-1.json": format!("proposals/p-1/{}.json", "c".repeat(32)), "private/pay/rates.yaml": format!("state/{}", "c".repeat(32)), "later.json": format!("state/{}", "c".repeat(32)) }, "log": [], "saved": { "at": "", "by": "" }, "saves": [] });
+        Current::read(good.to_string().as_bytes()).unwrap();
+        for at in ["../x.yaml", "private/../../x.yaml", "private/../types/x.yaml", "private/.git/config", "private/.GIT/hooks/x", "private\\..\\x", "private/a\\..\\..\\x", "/etc/passwd", "proposals/../auth.toml", "proposals/a/b.json", "types/shift.yaml", ".git/config", "data/rows.csv", "private/", "private//x", ".lorefile/auth.toml"] {
+            let mut bad = good.clone();
+            bad["files"][at] = json!(format!("state/{}", "c".repeat(32)));
+            assert!(Current::read(bad.to_string().as_bytes()).is_err(), "{}", at);
+            assert!(place(Path::new("/nowhere"), at).is_err(), "{}", at);
+        }
+        for branch in ["../hooks", "a..b", "x.lock", "@{", "a b"] {
+            let mut bad = good.clone();
+            bad["branches"][branch] = json!({ "tip": tip, "packs": [] });
+            assert!(Current::read(bad.to_string().as_bytes()).is_err(), "{}", branch);
+        }
+        for file in ["main/x.pack".to_string(), format!("../{}", "c".repeat(32)), "c".repeat(32), format!("state/{}.sh", "c".repeat(32)), format!("state/{}", "C".repeat(32))] {
+            let mut bad = good.clone();
+            bad["branches"]["main"]["packs"] = json!([file]);
+            assert!(Current::read(bad.to_string().as_bytes()).is_err(), "{}", file);
+        }
+        let mut newer = good.clone();
+        newer["layout"] = json!(2);
+        assert!(Current::read(newer.to_string().as_bytes()).unwrap_err().contains("newer Lorefile"));
+        // a plain name this Lorefile doesn't know is kept in the bucket and never written here
+        assert_eq!(place(Path::new("/nowhere"), "later.json").unwrap(), None);
+        assert!(place(Path::new("/nowhere"), "auth.toml").unwrap().is_none() && place(Path::new("/nowhere"), "bucket").unwrap().is_none());
+    }
+
+    #[test]
+    fn two_changes_to_who_may_come_in_both_count_and_nobody_removed_comes_back() {
+        let of = |j: Json| j.to_string().into_bytes();
+        let base = of(json!({ "version": 1, "tokens": [{ "name": "nightly", "hash": "h1" }, { "name": "old", "hash": "h2", "last": "2026-12-01" }] }));
+        let ours = of(json!({ "version": 2, "tokens": [{ "name": "nightly", "hash": "h1" }, { "name": "old", "hash": "h2", "last": "2026-12-09" }, { "name": "sam", "hash": "h3" }] }));
+        let theirs = of(json!({ "version": 1, "tokens": [{ "name": "nightly", "hash": "h1", "last": "2026-12-08" }, { "name": "priya", "hash": "h4" }] }));
+        let all: Json = serde_json::from_slice(&line_up(&base, &ours, &theirs)).unwrap();
+        assert_eq!(all, json!({ "version": 2, "tokens": [{ "name": "nightly", "hash": "h1", "last": "2026-12-08" }, { "name": "priya", "hash": "h4" }, { "name": "sam", "hash": "h3" }] }));
+        assert_eq!(line_up(b"a", b"b", b"c"), b"c", "a file that is no JSON: the bucket's");
+    }
+}

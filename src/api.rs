@@ -3392,6 +3392,7 @@ pub struct ServeOptions {
     identify: Option<HostHook>,
     events: Option<crate::events::Sink>,
     events_private: bool,
+    bucket: Option<String>,
 }
 
 /// Your app's sign-in, as [`ServeOptions::identify`] keeps it.
@@ -3416,6 +3417,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("identify", &if self.identify.is_some() { "your app's sign-in" } else { "none" })
             .field("on_event", &self.events.is_some())
             .field("events_private", &self.events_private)
+            .field("bucket", &self.bucket)
             .finish()
     }
 }
@@ -3503,6 +3505,23 @@ impl ServeOptions {
     /// may not see them reads it, whoever caused it).
     pub fn events_private(mut self, yes: bool) -> ServeOptions {
         self.events_private = yes;
+        self
+    }
+
+    /// \[experimental\] Keep the space in a Google Cloud Storage bucket, as `lorefile serve --bucket`
+    /// (#110): `gs://restaurant/hr`. The folder given to [`Server::start`], which is made when it isn't
+    /// there, is then a working copy of one space: an empty bucket is filled from it, an empty folder from
+    /// the bucket, and an answer that says something was saved leaves only once the bucket has it.
+    /// `private/`, the waiting proposals, the activity log and the hashes of the tokens are kept there too.
+    ///
+    /// This is the one place the library reads a credential, and the one option that reads the
+    /// environment: the key file `GOOGLE_APPLICATION_CREDENTIALS` names, or a Google Cloud server's own
+    /// account, signs in to this bucket and is used for nothing else (STABILITY.md, rule 11). While the
+    /// server runs, change the space through it alone: what another call writes into the folder can be
+    /// lost when a save is put back. Needs the `bucket` feature.
+    #[cfg(feature = "bucket")]
+    pub fn bucket(mut self, address: &str) -> ServeOptions {
+        self.bucket = Some(address.to_string());
         self
     }
 
@@ -3923,14 +3942,20 @@ impl Server {
     /// (`0.0.0.0`, a network address), OAuth with a login token under 32 characters, a
     /// [`ToolSet::Only`] that names no tool or one that isn't, or a space in `dir` that uses a
     /// pack this build left out (the `choose-packs` feature), with the sentence [`Space::load`]
-    /// gives; [`Error::Io`] when the port can't be bound.
+    /// gives; a bucket that can't be reached, is not Lorefile's or holds another space than `dir`, with
+    /// the program's sentence; [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let dir = dir.as_ref();
-        if !dir.is_dir() {
+        if !dir.is_dir() && options.bucket.is_none() {
             return Err(Error::NotFound { dir: dir.to_path_buf() });
         }
         let tools = options.tools.internal()?;
         let refused = |message: String| Error::Refused { message };
+        // the folder and its bucket made one, before anything looks at the folder (#110)
+        let home = match &options.bucket {
+            Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
+            None => crate::bucket::refuse_elsewhere(dir).map(|_| None).map_err(refused)?,
+        };
         let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
         let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
         let login = crate::serve::resolve_login_given(dir, options.login_token.clone(), options.agent_token.clone()).map_err(|e| refused(format!("{:#}", e)))?;
@@ -3962,7 +3987,7 @@ impl Server {
                 hook(&req).map(HostCaller::grant)
             })
         });
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, identify, options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private })).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, identify, options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private }), home).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 

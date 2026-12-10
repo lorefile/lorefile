@@ -114,6 +114,9 @@ git2 = { version = "0.21", optional = true, default-features = false, features =
 # build calls nothing on the network by itself.
 ureq = { version = "3", optional = true, default-features = false }
 hmac = { version = "0.12", optional = true }
+# `bucket` (#110): the one RS256 signature a Google service account's key signs in with. Already in
+# Cargo.lock: rustls uses it for `webhook`.
+ring = { version = "0.17", optional = true }
 
 [dev-dependencies]
 # The file format's key list (`stability/format-4.txt`), generated from the same structs and serde
@@ -130,7 +133,7 @@ native-tls = "0.2"
 [features]
 # A test that needs `cli`, `rdf`, `duckdb` or `xlsx` says so, so the smaller and library-only test sets
 # pass as the default one does (tests/README.md).
-default = ["cli", "duckdb", "rdf", "xlsx", "git-builtin"]
+default = ["cli", "duckdb", "rdf", "xlsx", "git-builtin", "bucket"]
 # The program: the command line, the MCP and web servers, OAuth sign-in, example downloads. It turns
 # `serve` on. Leave it off (`default-features = false`) for the library alone; `cargo build
 # --no-default-features --features cli` is the small CSV-only program.
@@ -150,6 +153,10 @@ xlsx = ["cli", "dep:calamine", "dep:zip"]
 # runs no hook. In `default` (so `cargo install lorefile`, the release binaries and the Docker
 # image have it), not implied by `cli` or `serve`.
 git-builtin = ["dep:git2", "dep:ureq", "ureq/native-tls-no-default"]
+# `lorefile serve --bucket gs://…` and `ServeOptions::bucket` (#110, experimental): the space's home is a
+# Google Cloud Storage bucket, and the folder a working copy of it. It calls the bucket, and Google's
+# sign-in, only on a server started with one. The history goes over as packs libgit2 writes and reads.
+bucket = ["serve", "git-builtin", "dep:ring"]
 # For Lorefile's own tests only: `history::use_for_tests` and `LOREFILE_HISTORY=shell|builtin`
 # pick the history backend. A release build has neither.
 test-history = []

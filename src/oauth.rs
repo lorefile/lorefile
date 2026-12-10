@@ -967,6 +967,15 @@ impl Server {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The file was written under the server: another server's connections, from the bucket both keep the
+    /// space in (#110). What is only in memory (a sign-in under way) stays.
+    pub fn reload(&self) {
+        let mut st = self.lock();
+        if let Some(store) = std::fs::read_to_string(&self.file).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+            st.store = store;
+        }
+    }
+
     fn save(&self, st: &State) -> Result<(), String> {
         write_store(&self.file, &st.store).map_err(|e| format!("could not save {}: {}", self.file.display(), e))
     }
