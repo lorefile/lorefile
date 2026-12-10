@@ -738,7 +738,7 @@ fn tools_core_sends_five_short_tools() {
     // the CHANGELOG gives one figure for it, twice, near what it measures at four characters a
     // token (review ont S7)
     let changelog = fs::read_to_string(env!("CARGO_MANIFEST_DIR").to_string() + "/CHANGELOG.md").unwrap();
-    let section = &changelog[changelog.find("## 0.4.2").unwrap()..changelog.find("## 0.4.1").unwrap()];
+    let section = &changelog[changelog.find("## 0.4.2 (").unwrap()..changelog.find("## 0.4.1 (").unwrap()];
     let figures: Vec<usize> = section.match_indices(" tokens").filter_map(|(i, _)| section[..i].rsplit("about ").next()?.replace(',', "").parse().ok()).collect();
     assert_eq!(figures.len(), 2, "{:?}", figures);
     assert_eq!(figures[0], figures[1], "one figure: {:?}", figures);
@@ -786,7 +786,7 @@ fn the_changelog_quotes_the_three_reworded_sentences() {
     let init = r[0]["result"]["instructions"].as_str().unwrap().to_string();
     let tools = r[1]["result"]["tools"].as_array().unwrap();
     let changelog = fs::read_to_string(env!("CARGO_MANIFEST_DIR").to_string() + "/CHANGELOG.md").unwrap();
-    let section = &changelog[changelog.find("## 0.4.2").unwrap()..changelog.find("## 0.4.1").unwrap()];
+    let section = &changelog[changelog.find("## 0.4.2 (").unwrap()..changelog.find("## 0.4.1 (").unwrap()];
     let caller = tools.iter().find(|t| t["name"] == "validate").unwrap()["inputSchema"]["properties"]["caller"]["description"].as_str().unwrap().to_string();
     let private: Vec<&str> = tools.iter().filter_map(|t| t["inputSchema"]["properties"]["include_private"]["description"].as_str()).collect();
     assert!(private.len() >= 15, "{}", private.len());
