@@ -10,8 +10,10 @@ A team can run Lorefile on its own server and needs nothing else. Dana, Sam and 
 - **Before:** only the command line made a token for an AI app, and it was nobody's. **After:** Sam makes one in Settings › Connect my AI and pastes it into Claude. What Claude suggests says "Claude, for Sam". It reads and suggests, and a person accepts.
 - **Before:** Sam published Sam's own draft, and nobody else read it first. **After:** Sam presses Ask for review, and the draft waits in Priya's and Dana's Needs you. Accept puts it on `main` as Sam's change, accepted by Priya, and History names both. Not now gives it back with a reason. Nobody accepts their own draft, and no AI app accepts anybody's.
 - **Before:** Dana added one word and Sam another, and Sam was told to start over. **After:** Update my draft keeps both, with the file's comments. When both changed the same thing, the second person is told which: "the word "rota" (its means)". Undo lines files up the same way.
-- When Dana removes Sam, Sam's sign-in and Sam's AI apps are refused from the next request. Sam's draft stays.
-- `lorefile serve --require-review` refuses everything that would put a definition on `main` without another person's Accept, on the server and not only on the page. Undo and grades are the exceptions.
+- When Dana removes Sam, Sam's sign-in and Sam's AI apps are refused from the next request, and so is what was still on its way. Sam's draft stays. If Dana adds another Sam later, she is told about it.
+- The server names everybody who can sign in when it starts.
+- `lorefile serve --require-review` refuses everything that would put a definition on `main` without another person's Accept, on the server and not only on the page. Undo and grades are the exceptions. A new space is made on the server's computer then, not on the page.
+- With a team or a required review, the agent token opens the AI connection (`/mcp`) and no longer reads the page. A script that reads the page uses the login token.
 - The command line and the library do the same: `lorefile team add`, `list` and `remove`, `lorefile::Team`, and `ServeOptions::require_review`.
 
 Working alone with the login token, you see a Team card in Settings, and the rest is as before.
@@ -21,6 +23,28 @@ Working alone with the login token, you see a Team card in Settings, and the res
 ### Fixed: a review compares with `main`, not with your own draft
 
 With unpublished edits of your own, the review of an agent's proposal was compared with your draft, so it could list your own edits as something the proposal takes out. Accept was always right. The screen now compares with `main`, which is where Accept writes.
+
+### Fixed: one name for one file
+
+`constraints/rules.yaml` and `Constraints/Rules.yaml` are two files on Linux and one on most Macs and on Windows. The same goes for two ways to write an accent.
+
+- **Before:** on a Mac, saving the second name could replace the first file. **After:** Lorefile refuses the second name on every computer, and says which one to use. This goes for the page, agents, drafts, imports and Accept.
+- A space that already has two such files still opens, and you can still save both.
+
+### Fixed: a review says what changed of the space itself
+
+- **Before:** a new description or time zone in `ontology.yaml` was shown as "a change that changes nothing in meaning". **After:** "Sam wants to change the space itself: description", with the old and the new text.
+- **Before:** when `private: true` was taken off Pay, the review said it changed in ways the screen doesn't list. **After:** "Sam wants to make Pay readable by AI apps: it is no longer private".
+
+### Fixed: Undo keeps each change on its own guardrail
+
+When later changes touched the lines nearby, Undo could put a line back under the guardrail next to it. It now goes by what each guardrail says. If two changes disagree, Undo names what they disagree about.
+
+### Fixed: smaller things
+
+- A new space's name is one line of at most 60 characters. Quotes, colons and `#` in it are kept as typed, and History says who made the space.
+- A request whose body takes far too long to arrive is refused (a minute, and more for a large one). A large bundle over a slow line still arrives.
+- Lorefile no longer reads its own files in `.lorefile/` through a link. If you linked one of them to another place, put the file itself there.
 
 ## 0.4.9 (2026-12-10)
 
