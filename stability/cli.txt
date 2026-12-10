@@ -130,6 +130,7 @@ lorefile serve --no-oauth                    flag
 lorefile serve --oauth-redirect              a value, repeatable
 lorefile serve --port                        a value
 lorefile serve --public-url                  a value
+lorefile serve --require-review              flag
 lorefile serve --token                       a value
 lorefile serve --tools                       a value
 lorefile summary                             command
@@ -141,6 +142,12 @@ lorefile sync --keep                         a value, repeatable
 lorefile sync --status                       flag
 lorefile sync --token-stdin                  flag
 lorefile tables                              command
+lorefile team                                command
+lorefile team add                            command
+lorefile team add <name>                     a value, required
+lorefile team list                           command
+lorefile team remove                         command
+lorefile team remove <name>                  a value, required
 lorefile token                               command
 lorefile token add                           command
 lorefile token add --as                      a value

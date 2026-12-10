@@ -3393,6 +3393,7 @@ pub struct ServeOptions {
     events: Option<crate::events::Sink>,
     events_private: bool,
     bucket: Option<String>,
+    require_review: bool,
 }
 
 #[cfg(feature = "bucket")]
@@ -3437,6 +3438,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("on_event", &self.events.is_some())
             .field("events_private", &self.events_private)
             .field("bucket", &self.bucket)
+            .field("require_review", &self.require_review)
             .finish()
     }
 }
@@ -3466,6 +3468,15 @@ impl ServeOptions {
     /// --allow-edit` (default off). A space with a history of its own gets one commit per change.
     pub fn allow_edit(mut self, allow: bool) -> ServeOptions {
         self.allow_edit = allow;
+        self
+    }
+
+    /// \[experimental\] No definition reaches `main` without the Accept of a person other than the one
+    /// who wrote it, as `lorefile serve --require-review` (#108, default off): Publish is refused, and
+    /// what an AI app suggests always waits. Undo and grades are the exceptions. People are told apart
+    /// by their own sign-in ([`Team`]). It binds the server's page and `/mcp`, not your app's own calls.
+    pub fn require_review(mut self, yes: bool) -> ServeOptions {
+        self.require_review = yes;
         self
     }
 
@@ -3778,6 +3789,8 @@ pub struct TokenRow {
     /// The spaces it reaches (#78), by id; `None`: every space. A space the folder no longer
     /// holds stays in the list; the token keeps the others.
     pub spaces: Option<Vec<String>>,
+    /// The person whose AI app it is (#108), when they made it on the page; `None`: the owner's.
+    pub person: Option<String>,
     /// When it was made, RFC 3339.
     pub created: String,
     /// When a server last took it, RFC 3339; `None` if never.
@@ -3870,6 +3883,7 @@ impl Tokens {
                 acts_as: r.acts_as,
                 tools: r.tools.and_then(|t| crate::mcp::ToolSet::parse(&t).ok()).map(ToolSet::from_internal),
                 spaces: r.spaces,
+                person: r.person,
                 created: r.created,
                 last_used: r.last_used,
             })
@@ -3884,6 +3898,101 @@ impl Tokens {
     /// read or saved.
     pub fn revoke(&self, name: &str) -> Result<(), Error> {
         crate::tokens::revoke(&self.root, name).map_err(token_error)
+    }
+}
+
+/// \[experimental\] One person as [`Team::list`] gives them (#108): never their token, never its hash.
+/// Needs the `serve` feature.
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct TeamRow {
+    /// Their name, as History says it.
+    pub name: String,
+    /// When they were added, RFC 3339.
+    pub created: String,
+    /// When their browser was last here, RFC 3339; `None` if never.
+    pub last_seen: Option<String>,
+}
+
+/// \[experimental\] The people who share a folder's [`Server`] (#108): what Settings › Team and
+/// `lorefile team add`, `list` and `remove` do, for an app that adds people for you. Needs the `serve`
+/// feature.
+///
+/// Each person signs in to the page with a link of their own, so the server knows who they are
+/// whatever the browser sends. The token in the link opens the page and never `/mcp`; each person
+/// makes the tokens of their own AI apps on the page. The folder's `.lorefile/team.json` keeps hashes
+/// only, and a [`Server`] already running takes a change from its next request.
+///
+/// ```no_run
+/// use lorefile::Team;
+/// let team = Team::open("hr/")?;
+/// let token = team.add("Sam")?; // show it once: Sam opens <the server's address>/?token=<token>
+/// for p in team.list()? {
+///     println!("{} {:?}", p.name, p.last_seen);
+/// }
+/// team.remove("Sam")?; // Sam's sign-in and Sam's AI apps are refused; Sam's draft stays
+/// # let _ = token;
+/// # Ok::<(), lorefile::Error>(())
+/// ```
+#[cfg(feature = "serve")]
+pub struct Team {
+    root: std::path::PathBuf,
+}
+
+/// It shows the folder only.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Team {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Team").field("dir", &self.root).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Team {
+    /// \[experimental\] The people of `dir`, the folder a [`Server`] starts on. Reads and makes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for a folder that isn't there (it is not made).
+    pub fn open(dir: impl AsRef<std::path::Path>) -> Result<Team, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        Ok(Team { root: dir.to_path_buf() })
+    }
+
+    /// \[experimental\] Add a person: the token of their sign-in link, to show once (it starts `lfp_`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name that can't stand in History, an AI app's name, a name that would
+    /// read as somebody already on the team, or a 101st person; [`Error::Io`] when `team.json` can't
+    /// be locked, read or saved.
+    pub fn add(&self, name: &str) -> Result<String, Error> {
+        crate::team::add(&self.root, name).map(|(_, token)| token).map_err(token_error)
+    }
+
+    /// \[experimental\] Everybody on the team, in the order they were added. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when `team.json` can't be read (then nobody but the owner can sign in).
+    pub fn list(&self) -> Result<Vec<TeamRow>, Error> {
+        let rows = crate::team::list(&self.root).map_err(|message| Error::Io { message })?;
+        Ok(rows.into_iter().map(|r| TeamRow { name: r.name, created: r.created, last_seen: r.last_seen }).collect())
+    }
+
+    /// \[experimental\] Remove a person: a running server refuses their sign-in, their AI apps' tokens
+    /// and their connections from its next request. Their draft stays.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name nobody on the team has; [`Error::Io`] when `team.json` can't be
+    /// locked, read or saved.
+    pub fn remove(&self, name: &str) -> Result<(), Error> {
+        crate::team::remove(&self.root, name).map(|_| ()).map_err(token_error)
     }
 }
 
@@ -3981,7 +4090,7 @@ impl Server {
             }
         }
         let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
-        let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
+        let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review };
         // your app's sign-in, asked first about each request to /mcp (#73)
         let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {
             Arc::new(move |ask: &crate::serve::HostAsk| {

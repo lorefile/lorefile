@@ -175,6 +175,11 @@ enum Cmd {
         /// Let the page create, edit and delete YAML files (default: read-only).
         #[arg(long)]
         allow_edit: bool,
+        /// [experimental] No definition reaches main without the Accept of a person other than the one
+        /// who wrote it: Publish is refused, and what an AI app suggests always waits. Undo and grades
+        /// are the exceptions. People are told apart by their own sign-in (`lorefile team add`).
+        #[arg(long, requires = "allow_edit", conflicts_with = "no_auth")]
+        require_review: bool,
         /// Commit each accepted change even when the space sits inside some other repository.
         /// (Spaces with a history of their own commit every change by default.)
         #[arg(long, requires = "allow_edit", conflicts_with = "no_commit_edits")]
@@ -366,6 +371,11 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<TokenCmd>,
     },
+    /// [experimental] The people who share this server's page: each signs in with a link of their own.
+    Team {
+        #[command(subcommand)]
+        op: Option<TeamCmd>,
+    },
     /// Write the space for other tools: `--ossie` (Apache Ossie), `--rdf` (OWL, SKOS and SHACL) or `--markdown` (notes for a notes app).
     /// Or the whole space as one file, to load elsewhere: `--to acme.tar`.
     Export {
@@ -522,6 +532,20 @@ enum TokenCmd {
     },
     /// Revoke a token: a server running on this folder refuses it from its next request.
     Revoke { name: String },
+}
+
+#[derive(Subcommand)]
+enum TeamCmd {
+    /// Everybody on the team, when they were added and last here (the default). Never a token or a hash.
+    List,
+    /// Add a person and print their sign-in link's token once. Lorefile keeps only its hash.
+    Add {
+        /// The person's name, as History will say it.
+        name: String,
+    },
+    /// Remove a person: a server running on this folder refuses their sign-in, their AI apps' tokens
+    /// and their connections from its next request. Their draft stays.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -1091,6 +1115,14 @@ pub fn main() -> Result<()> {
         bucket::wait_for_save(&dir);
         return token_cmd(op.as_ref().unwrap_or(&TokenCmd::List), &dir, cli.json);
     }
+    if let Cmd::Team { op } = &cli.cmd {
+        let dir = resolve_dir(cli.dir.clone());
+        if !dir.exists() {
+            bail!("folder not found: {}", dir.display());
+        }
+        bucket::wait_for_save(&dir);
+        return team_cmd(op.as_ref().unwrap_or(&TeamCmd::List), &dir, cli.json);
+    }
     if let Cmd::Import { from: Some(file), into: Some(into), keep_grades, .. } = &cli.cmd {
         return import_one_file(file, into, *keep_grades, cli.json);
     }
@@ -1153,13 +1185,14 @@ pub fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
+        Cmd::Serve { port, host, allow_edit, require_review, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
             let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
                 public_url: public_url.as_deref().map(oauth::pin).transpose().map_err(|e| anyhow::anyhow!(e))?,
                 redirects: oauth_redirect.iter().map(|u| oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?,
+                require_review,
             };
             let mut login = serve::resolve_login(&reg.root, token, agent_token, no_auth)?;
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
@@ -1654,7 +1687,7 @@ pub fn main() -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Team { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -2454,6 +2487,48 @@ fn global_space_before_add(args: &[String]) -> bool {
     false
 }
 
+/// `lorefile team add | list | remove` (#108, experimental).
+fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
+    match op {
+        TeamCmd::Add { name } => {
+            let (p, token) = crate::team::add(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            if json_out {
+                print_json(&json!({ "name": p.name, "token": token, "path": format!("/?token={}", token) }));
+                return Ok(());
+            }
+            println!("Added {}. Their sign-in link is your server's address and then", p.name);
+            println!();
+            println!("  /?token={}", token);
+            println!();
+            println!("Shown once: give it to {} and nobody else. Lorefile keeps only its hash, in {}.", p.name, crate::team::file_of(dir).display());
+            println!("It opens the page, never the AI connection: {} makes tokens for their own AI apps there.", p.name);
+        }
+        TeamCmd::List => {
+            let list = crate::team::list(dir).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&json!({ "people": list }));
+            } else if list.is_empty() {
+                println!("Nobody was added yet: the owner, who has the login token, is here alone. Add a person: lorefile team add <name>");
+            } else {
+                let w = list.iter().map(|p| p.name.chars().count()).max().unwrap_or(0).max(4);
+                println!("{:<w$}  {:<10}  Last here", "Name", "Added", w = w);
+                for p in &list {
+                    println!("{:<w$}  {:<10}  {}", p.name, token_day(Some(&p.created), false), token_day(p.last_seen.as_deref(), true), w = w);
+                }
+            }
+        }
+        TeamCmd::Remove { name } => {
+            let p = crate::team::remove(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            if json_out {
+                print_json(&json!({ "removed": p.name }));
+            } else {
+                println!("Removed {}. A running server refuses their sign-in and their AI apps from its next request; their draft stays.", p.name);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `lorefile token add | list | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     if let Some(s) = tokens::why_new(dir) {
@@ -2494,7 +2569,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 // a space of its list the folder no longer holds is marked; the token keeps the others (#78)
                 let spaces = t.spaces.as_ref().map(|s| s.iter().map(|x| if t.gone.contains(x) { format!("{} (gone)", x) } else { x.clone() }).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| "all".into());
                 rows.push([
-                    t.name.clone(),
+                    t.person.as_ref().map(|p| format!("{} (for {})", t.name, p)).unwrap_or_else(|| t.name.clone()),
                     t.level.words().to_string(),
                     if t.private { "on" } else { "off" }.to_string(),
                     t.acts_as.clone().unwrap_or_else(|| "-".into()),

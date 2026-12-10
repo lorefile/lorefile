@@ -16,9 +16,30 @@ lorefile serve --dir ./hr --bucket gs://restaurant/hr --allow-edit
 - **The first start** fills an empty bucket from the folder, or an empty folder from the bucket. Two different spaces stop it, with nothing changed.
 - **The key is the server's, never the space's.** Lorefile reads it where Google's own tools look: the file `GOOGLE_APPLICATION_CREDENTIALS` names, or the account a Google Cloud server has of its own. It is never copied, logged, shown or saved.
 - **`private/` and the waiting suggestions are saved in the bucket too**, as it is the space's home. The login token, the agent token and the rows in `data/` are not: give every server the same `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN`.
+- **A team is the same on every server of a bucket:** the people, their AI apps, and the drafts that wait for a review. Sam asks for a review on one server and Priya accepts on another. When Dana removes Sam, no server saves anything of Sam's from that moment, and reading ends within two seconds.
 - Settings › Storage says where the space is kept, when it was last saved and by whom, and how the server signs in. An app that starts the server itself uses `ServeOptions::bucket`.
-- While a folder is a bucket's working copy, only its server writes to it: `lorefile mcp`, `sync`, `pull`, `push`, `migrate` and the other commands that would change it say so and stop. `lorefile token` still works there.
+- While a folder is a bucket's working copy, only its server writes to it: `lorefile mcp`, `sync`, `pull`, `push`, `migrate` and the other commands that would change it say so and stop. `lorefile token` and `lorefile team` still work there.
 - Without `--bucket`, nothing changes. The file format doesn't change either way. [PRODUCTION.md](PRODUCTION.md), part 2, has the details.
+
+### New: a small team shares one space (#108, experimental)
+
+A team can run Lorefile on its own server and needs nothing else. Dana, Sam and Priya run HR at a restaurant. Sam adds the word "rota" for Shift, and Priya checks it before AI apps read it.
+
+- **Before:** the page had one login token for everybody, and people typed their own name. **After:** Dana, who has the login token, adds Sam in Settings › Team and gets a sign-in link for Sam, shown once. From then on the server knows it is Sam, whatever the browser sends.
+- **Before:** only the command line made a token for an AI app, and it was nobody's. **After:** Sam makes one in Settings › Connect my AI and pastes it into Claude. What Claude suggests says "Claude, for Sam". It reads and suggests, and a person accepts.
+- **Before:** Sam published Sam's own draft, and nobody else read it first. **After:** Sam presses Ask for review, and the draft waits in Priya's and Dana's Needs you. Accept puts it on `main` as Sam's change, accepted by Priya, and History names both. Not now gives it back with a reason. Nobody accepts their own draft, and no AI app accepts anybody's.
+- **Before:** Dana added one word and Sam another, and Sam was told to start over. **After:** Update my draft keeps both, with the file's comments. When both changed the same thing, the second person is told which: "the word "rota" (its means)". Undo lines files up the same way.
+- When Dana removes Sam, Sam's sign-in and Sam's AI apps are refused from the next request. Sam's draft stays.
+- `lorefile serve --require-review` refuses everything that would put a definition on `main` without another person's Accept, on the server and not only on the page. Undo and grades are the exceptions.
+- The command line and the library do the same: `lorefile team add`, `list` and `remove`, `lorefile::Team`, and `ServeOptions::require_review`.
+
+Working alone with the login token, you see a Team card in Settings, and the rest is as before.
+
+**Before going back to an older Lorefile,** remove the people you added. Their tokens and connections are kept in a way that 0.4.9 and older refuse, so that none is taken for the owner's.
+
+### Fixed: a review compares with `main`, not with your own draft
+
+With unpublished edits of your own, the review of an agent's proposal was compared with your draft, so it could list your own edits as something the proposal takes out. Accept was always right. The screen now compares with `main`, which is where Accept writes.
 
 ## 0.4.9 (2026-12-10)
 

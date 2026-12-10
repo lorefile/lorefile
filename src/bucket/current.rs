@@ -16,9 +16,18 @@ const LAYOUT: u32 = 1;
 /// out changed the page's cookie to. Never the login token or the agent token (`auth.toml`).
 pub(super) const ACCESS: [&str; 5] = ["team.json", "tokens.json", "oauth.json", "oauth.key", "sign-out"];
 
-/// What else of `.lorefile/` is the space's: the past changes a space loaded from one file came with (#99),
-/// and the drafts somebody asked a review for (#108).
-const BESIDE: [&str; 2] = ["earlier.jsonl", "draft-reviews.json"];
+/// When each person and each AI app's token was last here, beside the file each is about. Two servers' notes
+/// are lined up, and a save of them never stands in another one's way.
+pub(super) const SEEN: [(&str, &str); 2] = [("team-seen.json", "team.json"), ("tokens-used.json", "tokens.json")];
+
+fn is_seen(at: &str) -> Option<&'static str> {
+    SEEN.iter().find(|(name, _)| *name == at).map(|(_, of)| *of)
+}
+
+/// What else of `.lorefile/` is the space's: the past changes a space loaded from one file came with (#99), and
+/// two folders of small files, the suggestions' cards and the drafts somebody asked a review of (#108).
+const EARLIER: &str = "earlier.jsonl";
+const CARDS: [&str; 2] = ["proposals", "draft-reviews"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub(super) struct Current {
@@ -119,10 +128,14 @@ impl Mine {
         let main = |c: &Current| c.branches.get(&c.main).cloned().unwrap_or_default();
         let defines = self.branches.contains_key(&was.main) || self.files.keys().any(|f| definitions(f));
         let private = |c: &Current| c.files.iter().filter(|(f, _)| definitions(f)).map(|(f, n)| (f.clone(), n.clone())).collect::<Vec<_>>();
-        (self.whole || self.whole_log) && was != now
+        self.whole && was.branches != now.branches
+            || self.whole_log && was.log != now.log
             || was.main != now.main
             || self.branches.keys().any(|b| was.branches.get(b) != now.branches.get(b))
-            || self.files.keys().any(|f| was.files.get(f) != now.files.get(f))
+            || self.files.keys().any(|f| is_seen(f).is_none() && was.files.get(f) != now.files.get(f))
+            // whoever asked for this may have been removed on another server meanwhile: their right to it is
+            // looked at again
+            || self.checked && ACCESS.iter().any(|f| was.files.get(*f) != now.files.get(*f))
             // a branch's packs leave out what main's have: they must still have it
             || !self.alone && !self.branches.is_empty() && !main(now).packs.starts_with(&main(was).packs)
             || self.checked && defines && (main(was) != main(now) || private(was) != private(now))
@@ -185,7 +198,7 @@ fn place_ok(at: &str) -> bool {
     let plain = |n: &str| !n.is_empty() && n.len() <= 120 && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && !n.starts_with(['.', '-']) && !n.contains("..");
     match at.split_once('/') {
         None => plain(at),
-        Some(("proposals", f)) => plain(f) && f.ends_with(".json"),
+        Some((folder, f)) if CARDS.contains(&folder) => plain(f) && f.ends_with(".json"),
         Some(("private", _)) => at.len() <= 400 && !at.chars().any(char::is_control) && !crate::history::is_own_path(at),
         _ => false,
     }
@@ -198,9 +211,10 @@ pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
         return Err(format!("`{}` is no place for a file of Lorefile's", at));
     }
     let found = match at {
-        _ if at.starts_with("proposals/") || BESIDE.contains(&at) || at == "sign-out" => crate::spaces::own_path(dir, at),
+        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == "sign-out" => crate::spaces::own_path(dir, at),
         _ if at.starts_with("private/") => crate::spaces::way_in(dir.to_path_buf(), at),
         _ if ACCESS.contains(&at) => crate::signin::place(dir, at, true).to_write(),
+        _ if is_seen(at).is_some() => crate::signin::place(dir, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
         _ => return Ok(None),
     };
     found.map(Some).map_err(|e| e.to_string())
@@ -214,9 +228,12 @@ pub(super) fn here(dir: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     for name in ACCESS {
         out.insert(name.to_string(), if name == "sign-out" { own.join(name) } else { crate::signin::now(dir, name) });
     }
-    out.extend(BESIDE.iter().map(|name| (name.to_string(), own.join(name))));
-    for e in std::fs::read_dir(own.join("proposals")).into_iter().flatten().flatten() {
-        out.insert(format!("proposals/{}", e.file_name().to_string_lossy()), e.path());
+    out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(dir, of).with_file_name(name))));
+    out.insert(EARLIER.into(), own.join(EARLIER));
+    for folder in CARDS {
+        for e in std::fs::read_dir(own.join(folder)).into_iter().flatten().flatten() {
+            out.insert(format!("{}/{}", folder, e.file_name().to_string_lossy()), e.path());
+        }
     }
     let private = dir.join("private");
     crate::spaces::no_link(&private).map_err(|e| e.to_string())?;
@@ -231,18 +248,24 @@ pub(super) fn here(dir: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     Ok(out)
 }
 
-/// A file of `ACCESS` changed here and in the bucket since `base`: both changes. An entry (by its `id` or
+/// A file of `ACCESS` or `SEEN` changed here and in the bucket since `base`: both changes. An entry (by its `id` or
 /// `name`) one side took out is out, whatever the other did to it, so nobody who was removed comes back;
 /// of two new values the later one counts, as these files' only words that two servers change are times.
 pub(super) fn line_up(base: &[u8], ours: &[u8], theirs: &[u8]) -> Vec<u8> {
     let read = |b: &[u8]| serde_json::from_slice::<Json>(b).ok();
-    match (read(ours), read(theirs)) {
-        (Some(o), Some(t)) => serde_json::to_vec_pretty(&both(read(base).as_ref(), &o, &t)).map(|mut b| {
-            b.push(b'\n');
-            b
-        }).unwrap_or_else(|_| theirs.to_vec()),
-        _ => theirs.to_vec(),
+    let (Some(o), Some(t)) = (read(ours), read(theirs)) else { return theirs.to_vec() };
+    let mut all = both(read(base).as_ref(), &o, &t);
+    // two people can't have one name, so the one the bucket has stays
+    if let Some(people) = all.get_mut("people").and_then(Json::as_array_mut) {
+        let mut names: Vec<String> = Vec::new();
+        people.retain(|p| {
+            let name = p["name"].as_str().unwrap_or("").to_string();
+            let new = !names.iter().any(|n| crate::team::same_person(n, &name));
+            names.push(name);
+            new
+        });
     }
+    serde_json::to_vec_pretty(&all).map(|b| [b, b"\n".to_vec()].concat()).unwrap_or_else(|_| theirs.to_vec())
 }
 
 fn both(base: Option<&Json>, ours: &Json, theirs: &Json) -> Json {
@@ -258,8 +281,6 @@ fn both(base: Option<&Json>, ours: &Json, theirs: &Json) -> Json {
             let was = |k: &str| base.and_then(|b| b.get(k));
             let keys = t.keys().chain(o.keys().filter(|k| !t.contains_key(*k)));
             Json::Object(keys.filter_map(|k| match (o.get(k), t.get(k)) {
-                // two folders' connections met: the login they count under is read with the bucket's key
-                (Some(_), Some(b)) if k == "login" && base.is_none() => Some((k.clone(), b.clone())),
                 (Some(a), Some(b)) => Some((k.clone(), both(was(k), a, b))),
                 (one, other) => one.or(other).filter(|_| was(k).is_none()).map(|v| (k.clone(), v.clone())),
             }).collect())
@@ -291,7 +312,7 @@ mod tests {
         let pack = format!("main/{}.pack", "b".repeat(32));
         let good = json!({ "layout": 1, "main": "main", "branches": { "main": { "tip": tip, "packs": [pack] } }, "files": { "proposals/p-1.json": format!("proposals/p-1/{}.json", "c".repeat(32)), "private/pay/rates.yaml": format!("state/{}", "c".repeat(32)), "later.json": format!("state/{}", "c".repeat(32)) }, "log": [], "saved": { "at": "", "by": "" }, "saves": [] });
         Current::read(good.to_string().as_bytes()).unwrap();
-        for at in ["../x.yaml", "private/../../x.yaml", "private/../types/x.yaml", "private/.git/config", "private/.GIT/hooks/x", "private\\..\\x", "private/a\\..\\..\\x", "/etc/passwd", "proposals/../auth.toml", "proposals/a/b.json", "types/shift.yaml", ".git/config", "data/rows.csv", "private/", "private//x", ".lorefile/auth.toml"] {
+        for at in ["../x.yaml", "private/../../x.yaml", "private/../types/x.yaml", "private/.git/config", "private/.GIT/hooks/x", "private\\..\\x", "private/a\\..\\..\\x", "/etc/passwd", "proposals/../auth.toml", "draft-reviews/../tokens.json", "proposals/a/b.json", "types/shift.yaml", ".git/config", "data/rows.csv", "private/", "private//x", ".lorefile/auth.toml"] {
             let mut bad = good.clone();
             bad["files"][at] = json!(format!("state/{}", "c".repeat(32)));
             assert!(Current::read(bad.to_string().as_bytes()).is_err(), "{}", at);
@@ -320,8 +341,8 @@ mod tests {
     fn what_is_kept_beside_the_history() {
         let d = std::env::temp_dir().join(format!("lorefile-kept-beside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews.json", ".lorefile/proposals/p-1.json", "private/pay.yaml", "private/types/a b.yaml"];
-        let not = [".lorefile/auth.toml", ".lorefile/tokens-used.json", ".lorefile/team-seen.json", ".lorefile/events.jsonl", ".lorefile/bucket/known.json", ".lorefile/examples/x/ontology.yaml", "data/rows.csv", "private/data/rows.csv", "private/.DS_Store", "types/shift.yaml", "key.json"];
+        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews/sam.json", ".lorefile/team-seen.json", ".lorefile/tokens-used.json", ".lorefile/proposals/p-1.json", "private/pay.yaml", "private/types/a b.yaml"];
+        let not = [".lorefile/auth.toml", ".lorefile/events.jsonl", ".lorefile/bucket/known.json", ".lorefile/examples/x/ontology.yaml", "data/rows.csv", "private/data/rows.csv", "private/.DS_Store", "types/shift.yaml", "key.json"];
         for f in kept.iter().chain(&not) {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             std::fs::write(d.join(f), "{}").unwrap();
@@ -350,5 +371,14 @@ mod tests {
         let all: Json = serde_json::from_slice(&line_up(&base, &ours, &theirs)).unwrap();
         assert_eq!(all, json!({ "version": 2, "tokens": [{ "name": "nightly", "hash": "h1", "last": "2026-12-08" }, { "name": "priya", "hash": "h4" }, { "name": "sam", "hash": "h3" }] }));
         assert_eq!(line_up(b"a", b"b", b"c"), b"c", "a file that is no JSON: the bucket's");
+        // the same for people; a Sign out stays one, and one name stays one person's
+        let base = of(json!({ "version": 1, "people": [{ "id": "1", "name": "Sam", "page": "p", "sign_out": "" }, { "id": "2", "name": "Priya", "page": "q" }] }));
+        let ours = of(json!({ "version": 1, "people": [{ "id": "1", "name": "Sam", "sign_out": "x" }, { "id": "2", "name": "Priya", "page": "r" }, { "id": "3", "name": "Lee" }, { "id": "4", "name": "Kim" }] }));
+        let theirs = of(json!({ "version": 1, "people": [{ "id": "1", "name": "Sam", "page": "p", "sign_out": "" }, { "id": "5", "name": "lee" }] }));
+        let all: Json = serde_json::from_slice(&line_up(&base, &ours, &theirs)).unwrap();
+        assert_eq!(all["people"], json!([{ "id": "1", "name": "Sam", "sign_out": "x" }, { "id": "5", "name": "lee" }, { "id": "4", "name": "Kim" }]));
+        // last here: the later time of each
+        let all: Json = serde_json::from_slice(&line_up(b"{}", &of(json!({ "1": "2026-12-10T10:00:00Z", "2": "2026-12-10T09:00:00Z" })), &of(json!({ "1": "2026-12-10T09:30:00Z", "3": "2026-12-10T11:00:00Z" })))).unwrap();
+        assert_eq!(all, json!({ "1": "2026-12-10T10:00:00Z", "2": "2026-12-10T09:00:00Z", "3": "2026-12-10T11:00:00Z" }));
     }
 }

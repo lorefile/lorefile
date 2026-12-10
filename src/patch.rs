@@ -372,7 +372,7 @@ fn key_text(k: &Yaml) -> Option<String> {
 
 /// What follows the key on a line that starts with one (`key: value`, `"a key": value`, `key:`),
 /// trimmed; `None` when the line is not a key (a list value, a flow collection, a scalar's text).
-fn value_after_key(rest: &str) -> Option<&str> {
+pub(crate) fn value_after_key(rest: &str) -> Option<&str> {
     let after = match rest.chars().next()? {
         q @ ('"' | '\'') => {
             let body = &rest[1..];

@@ -3,240 +3,19 @@
 //! silent or gone. The last test is the same on a real bucket, when `LOREFILE_TEST_BUCKET` names one.
 #![cfg(all(unix, feature = "cli", feature = "bucket"))]
 
+#[path = "support/servers.rs"]
+mod servers;
 #[path = "support/bucket.rs"]
 mod support;
 
 use serde_json::{json, Value as Json};
+use servers::*;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use support::{Act, StandIn};
-
-const TOKEN: &str = "the-login-token-of-this-test-of-a-bucket";
-const AGENT: &str = "the-agent-token-of-this-test";
-const ADDRESS: &str = "gs://restaurant/hr";
-
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("lorefile-bucket-{}-{}", tag, std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn copy_dir(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for e in fs::read_dir(src).unwrap() {
-        let e = e.unwrap();
-        if e.path().is_dir() { copy_dir(&e.path(), &dst.join(e.file_name())); } else { fs::copy(e.path(), dst.join(e.file_name())).unwrap(); }
-    }
-}
-
-/// The restaurant's space, with rows and a private definition, and no history yet.
-fn restaurant(dir: &Path) {
-    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), dir);
-    let _ = fs::remove_dir_all(dir.join("templates"));
-    fs::create_dir_all(dir.join("private")).unwrap();
-    fs::write(dir.join("private/glossary.yaml"), "terms:\n  - term: golden handshake\n    means: Customer\n    description: The words for a manager who leaves.\n").unwrap();
-    fs::create_dir_all(dir.join("data")).unwrap();
-    fs::write(dir.join("data/wages.csv"), "name,wage\nthe-rows-stay-here,12\n").unwrap();
-}
-
-/// Where the servers of a test keep the space.
-#[derive(Clone)]
-struct Place {
-    address: String,
-    env: Vec<(String, String)>,
-}
-
-impl Place {
-    fn of(b: &StandIn) -> Place {
-        Place { address: ADDRESS.into(), env: vec![("STORAGE_EMULATOR_HOST".into(), b.url.clone())] }
-    }
-}
-
-struct Server {
-    child: Child,
-    port: u16,
-    dir: PathBuf,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
-fn command(args: &[&str], place: &Place) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_lorefile"));
-    c.args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("LOREFILE_TOKEN", TOKEN).env("LOREFILE_AGENT_TOKEN", AGENT).envs(place.env.iter().cloned());
-    c
-}
-
-impl Server {
-    /// A server on this folder and the bucket, once it answers; or what it said when it would not start.
-    fn try_start(dir: &Path, place: &Place, extra: &[&str]) -> Result<Server, String> {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let said = dir.with_extension("log");
-        fs::create_dir_all(dir.parent().unwrap()).unwrap();
-        let out = fs::OpenOptions::new().create(true).append(true).open(&said).unwrap();
-        let mut child = command(&["serve", "--dir", dir.to_str().unwrap(), "--bucket", &place.address, "--port", &port.to_string(), "--no-examples", "--allow-edit"], place).args(extra).stdout(Stdio::null()).stderr(out).spawn().unwrap();
-        let until = Instant::now() + Duration::from_secs(60);
-        loop {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return Ok(Server { child, port, dir: dir.to_path_buf() });
-            }
-            if child.try_wait().unwrap().is_some() || Instant::now() > until {
-                let _ = child.kill();
-                return Err(fs::read_to_string(&said).unwrap_or_default());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    fn start(dir: &Path, place: &Place) -> Server {
-        Server::try_start(dir, place, &[]).unwrap_or_else(|e| panic!("{}", e))
-    }
-
-    /// As a computer that loses its power: no goodbye.
-    fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-
-    fn http(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&Json>) -> (u16, Json) {
-        let Ok(mut s) = TcpStream::connect(("127.0.0.1", self.port)) else { return (0, Json::Null) };
-        s.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
-        let text = body.map(|b| b.to_string()).unwrap_or_default();
-        let mut req = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: application/json\r\n", method, path, self.port, text.len());
-        for (k, v) in headers {
-            req.push_str(&format!("{}: {}\r\n", k, v));
-        }
-        let mut raw = Vec::new();
-        let _ = s.write_all(format!("{}\r\n{}", req, text).as_bytes()).and_then(|_| s.read_to_end(&mut raw));
-        let raw = String::from_utf8_lossy(&raw).into_owned();
-        let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-        let chunked = head.to_ascii_lowercase().contains("transfer-encoding: chunked");
-        let text = if chunked { dechunk(rest) } else { rest.to_string() };
-        (head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), serde_json::from_str(&text).unwrap_or(Json::String(text)))
-    }
-
-    /// A request that came through the public address: the status, and the whole answer.
-    fn raw(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
-        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-        s.write_all(format!("{} {} HTTP/1.1\r\nConnection: close\r\n{}{}Content-Length: {}\r\n\r\n{}", method, path, PUBLIC, headers, body.len(), body).as_bytes()).unwrap();
-        let mut raw = Vec::new();
-        let _ = s.read_to_end(&mut raw);
-        let raw = String::from_utf8_lossy(&raw).into_owned();
-        (raw.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), raw)
-    }
-
-    fn cookie(&self) -> String {
-        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        s.write_all(format!("GET /?token={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", TOKEN, self.port).as_bytes()).unwrap();
-        let mut raw = String::new();
-        s.read_to_string(&mut raw).unwrap();
-        raw.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).and_then(|c| c.split(';').next()).unwrap_or_else(|| panic!("{}", raw)).to_string()
-    }
-
-    /// A write from the page, as this person.
-    fn page(&self, path: &str, who: &str, body: Json) -> (u16, Json) {
-        self.http("POST", path, &[("X-Lorefile", "page"), ("X-Lorefile-Me", who), ("Cookie", &self.cookie())], Some(&body))
-    }
-
-    fn get(&self, path: &str, who: &str) -> Json {
-        let (s, j) = self.http("GET", path, &[("X-Lorefile-Me", who), ("Cookie", &self.cookie())], None);
-        assert_eq!(s, 200, "{} {}", path, j);
-        j
-    }
-
-    fn tool(&self, bearer: &str, name: &str, args: Json) -> (u16, Json) {
-        self.http("POST", "/mcp", &[("Authorization", &format!("Bearer {}", bearer))], Some(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })))
-    }
-
-    /// A suggestion that waits, from an AI app with this named token.
-    fn suggest(&self, token: &str, word: &str) -> String {
-        let (s, r) = self.tool(token, "propose_patch", json!({ "op": "add_term", "term": word, "means": "Customer", "description": "A guest.", "reason": "They say it." }));
-        assert_eq!(s, 200, "{}", r);
-        let text = r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
-        serde_json::from_str::<Json>(&text).ok().and_then(|j| j["queued"].as_str().map(str::to_string)).unwrap_or_else(|| panic!("not queued: {}", text))
-    }
-
-    /// One more entity of `who`'s own, on their draft.
-    fn draft(&self, who: &str, name: &str) -> (u16, Json) {
-        self.page("/api/create", who, json!({ "kind": "type", "name": name, "content": format!("entity: {}\ndescription: Made by {}.\nproperties:\n  id: {{ type: string, key: true, description: Its number. }}\n", name, who) }))
-    }
-
-    /// The same, and published. Whether the server said so.
-    fn publish(&self, who: &str, name: &str) -> bool {
-        let (s, j) = self.draft(who, name);
-        if s != 200 {
-            assert!(j["written"] != true, "{}", j);
-            println!("{}: the draft was refused ({}): {}", name, s, j["error"]);
-            return false;
-        }
-        let (s, j) = self.page("/api/draft/publish", who, json!({}));
-        if s != 200 {
-            println!("{}: Publish was refused ({}): {}", name, s, j["error"]);
-        }
-        assert_eq!(s == 200, j["written"] == true, "{} {}", s, j);
-        s == 200
-    }
-
-    /// The entities on `main` here, as an AI app reads them, once this server had time to look.
-    fn entities(&self) -> BTreeSet<String> {
-        std::thread::sleep(Duration::from_millis(2100));
-        self.http("GET", "/healthz", &[], None);
-        let (s, j) = self.http("GET", "/api/list?kind=entity&limit=500", &[("Authorization", &format!("Bearer {}", AGENT))], None);
-        assert_eq!(s, 200, "{}", j);
-        ["rows", "items", "entities"].iter().find_map(|k| j[*k].as_array()).unwrap_or_else(|| panic!("{}", j)).iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect()
-    }
-
-    fn card(&self, id: &str) -> Json {
-        serde_json::from_str(&fs::read_to_string(self.dir.join(format!(".lorefile/proposals/{}.json", id))).unwrap()).unwrap()
-    }
-}
-
-fn dechunk(body: &str) -> String {
-    let (mut out, mut rest) = (String::new(), body);
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-        if n == 0 || after.len() < n {
-            break;
-        }
-        out.push_str(&after[..n]);
-        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
-    }
-    out
-}
-
-/// A named token whose suggestions wait, made in a terminal on the server's folder.
-fn token(dir: &Path, name: &str, place: &Place) -> String {
-    let o = command(&["token", "add", name, "--level", "propose", "--json", "--dir", dir.to_str().unwrap()], place).output().unwrap();
-    serde_json::from_slice::<Json>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))["token"].as_str().unwrap().to_string()
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let o = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").arg("-C").arg(dir).args(args).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).trim().to_string()
-}
-
-/// Nothing is missing from the folder's history.
-fn whole(dir: &Path) {
-    let o = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").arg("-C").arg(dir).args(["fsck", "--full", "--no-dangling"]).output().unwrap();
-    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-}
-
-fn at_once<T: Send>(f: Vec<Box<dyn FnOnce() -> T + Send + '_>>) -> Vec<T> {
-    std::thread::scope(|s| {
-        let all: Vec<_> = f.into_iter().map(|f| s.spawn(f)).collect();
-        all.into_iter().map(|t| t.join().unwrap()).collect()
-    })
-}
 
 // -------------------------------------------------------------------------------------------------
 // "Done when", each as it is run on the stand-in and on a real bucket
@@ -797,7 +576,7 @@ fn an_app_that_signed_in_and_the_events_for_a_host_count_once_for_all_servers() 
         Server::try_start(&s.join(format!("{}/hr", i)), &place, &["--events-log", log.to_str().unwrap(), "--public-url", "https://hr.restaurant.test"]).unwrap()
     }).collect();
     let (a, c) = (&servers[0], &servers[1]);
-    let access = allow(a);
+    let access = allow(a, &a.cookie());
     let ask = |srv: &Server| srv.raw("POST", "/mcp", &format!("Authorization: Bearer {}\r\nContent-Type: application/json\r\n", access), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).0;
     assert_eq!(ask(a), 200);
     c.entities();
@@ -828,25 +607,6 @@ fn an_app_that_signed_in_and_the_events_for_a_host_count_once_for_all_servers() 
         assert!(git(&third.dir, &["branch", "--contains", c]).contains("main"), "{} is in everybody's main", c);
     }
     let _ = fs::remove_dir_all(&s);
-}
-
-const PUBLIC: &str = "Host: hr.restaurant.test\r\nX-Forwarded-Proto: https\r\n";
-
-/// The whole sign-in of an app: it registers, Dana allows it on the page, and it gets its token.
-fn allow(srv: &Server) -> String {
-    let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{:02X}", b) }).collect::<String>();
-    let (back, resource) = ("http://127.0.0.1:33418/callback", "https://hr.restaurant.test/mcp");
-    let (st, body) = srv.raw("POST", "/oauth/register", "Content-Type: application/json\r\n", &json!({ "client_name": "Claude", "redirect_uris": [back], "token_endpoint_auth_method": "none" }).to_string());
-    assert_eq!(st, 201, "{}", body);
-    let client = serde_json::from_str::<Json>(body.split_once("\r\n\r\n").unwrap().1).unwrap()["client_id"].as_str().unwrap().to_string();
-    let (_, page) = srv.raw("GET", &format!("/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=s&scope={}&resource={}", client, enc(back), enc("lorefile:read lorefile:propose"), enc(resource)), "", "");
-    let id = page.split("name=\"request\" value=\"").nth(1).unwrap_or_else(|| panic!("{}", page)).split('"').next().unwrap().to_string();
-    let (st, sent) = srv.raw("POST", "/oauth/authorize", &format!("Content-Type: application/x-www-form-urlencoded\r\nOrigin: https://hr.restaurant.test\r\nCookie: {}\r\n", srv.cookie()), &format!("request={}&decision=allow&propose=on", id));
-    assert_eq!(st, 302, "{}", sent);
-    let code = sent.split("code=").nth(1).unwrap().split(['&', '\r']).next().unwrap().to_string();
-    let (st, got) = srv.raw("POST", "/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", &format!("grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk&resource={}", code, enc(back), client, enc(resource)));
-    assert_eq!(st, 200, "{}", got);
-    serde_json::from_str::<Json>(got.split_once("\r\n\r\n").unwrap().1).unwrap()["access_token"].as_str().unwrap().to_string()
 }
 
 /// All of it on a real Google Cloud Storage bucket: `LOREFILE_TEST_BUCKET=gs://<bucket>/<folder> cargo test

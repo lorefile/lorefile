@@ -951,11 +951,42 @@ pub fn agent_name(via: &str) -> String {
     if let Some(rest) = via.split("connection \"").nth(1) {
         if let Some(name) = rest.split('"').next() {
             if !name.trim().is_empty() {
-                return name.trim().to_string();
+                return theirs(name.trim(), via);
             }
         }
     }
     "An agent".into()
+}
+
+/// The person an author stands for (#108): whose AI app it is (`agent via MCP (token "Claude", made
+/// 5 Dec, for Sam)`, `agent via API (for Sam)`), or the person themselves (`Sam via page`). Only the
+/// words the server wrote count: an app's own name sits inside the quote marks, which it can't hold.
+pub fn person_behind(via: &str) -> Option<String> {
+    let label = crate::mcp::split_via(via.trim()).0;
+    if !big::is_agent(label) {
+        return Some(crate::trust::who_said(label)).filter(|n| n != "a person");
+    }
+    let own = |form: &str| label.starts_with(&format!("{} ({} \"", crate::mcp::VIA, form));
+    let tail = if own("token") || own("connection") { label.rsplit('"').next()? } else { label.strip_prefix("agent via API (").map(|_| &label["agent via API".len()..])? };
+    let name = tail.strip_suffix(')')?.rsplit_once("for ")?;
+    (name.0.ends_with(", ") || name.0 == " (").then(|| name.1.to_string()).filter(|n| !n.is_empty())
+}
+
+/// Who a review is from: the person whose draft it is (#108), a person's AI app and whose it is
+/// ("Claude, for Sam"), else as `agent_name` says.
+fn from_whom(p: &Proposal) -> String {
+    if p.kind == crate::asks::DRAFT {
+        crate::trust::who_said(&p.via)
+    } else if big::is_agent(&p.via) && person_behind(&p.via).is_some() {
+        agent_label(&p.via)
+    } else {
+        agent_name(&p.via)
+    }
+}
+
+/// "Claude", and whose it is: "Claude, for Sam".
+fn theirs(app: &str, via: &str) -> String {
+    format!("{}{}", app, crate::mcp::for_words(person_behind(via).as_deref()))
 }
 
 /// `agent_name`, plus the name an agent on the login token gave when it connected:
@@ -970,7 +1001,7 @@ pub fn agent_label(via: &str) -> String {
     for form in ["token", "host"] {
         if let Some(rest) = via.strip_prefix(&format!("{} ({} \"", crate::mcp::VIA, form)) {
             if let Some(name) = rest.split('"').next().filter(|n| !n.trim().is_empty()) {
-                return name.trim().to_string();
+                return theirs(name.trim(), via);
             }
         }
     }
@@ -1041,7 +1072,10 @@ pub fn headline(p: &Proposal, changes: &[Json]) -> String {
         let mut c = p.summary.trim().chars();
         return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
     }
-    let who = agent_name(&p.via);
+    let mut who = from_whom(p);
+    if who.contains(", for ") {
+        who.push(',');
+    }
     let suggests = if who == "An agent" { "An agent suggests".to_string() } else { format!("{} suggests", who) };
     let wants = if who == "An agent" { "An agent wants".to_string() } else { format!("{} wants", who) };
     if let Some(l) = &p.learned {
@@ -1446,7 +1480,8 @@ pub fn comments_lost(before: &str, after: &str) -> usize {
 
 /// The ontology with these texts laid over the folder (`None` deletes a file).
 pub fn overlay(root: &Path, files: &[(String, Option<String>)]) -> Option<(Ontology, Report)> {
-    let ov: Overrides = files.iter().map(|(f, t)| (f.clone(), t.clone())).collect();
+    // an empty text takes the file out (a draft may, #108): no save ever writes one
+    let ov: Overrides = files.iter().map(|(f, t)| (f.clone(), t.clone().filter(|t| !t.is_empty()))).collect();
     edit::check_many(root, &ov).ok()
 }
 
@@ -1571,11 +1606,16 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
             let mut c = w.chars();
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or(w)
         }
-        None => agent_name(&p.via),
+        None => from_whom(p),
+    };
+    let how = match &p.promote {
+        Some(o) => format!("promoted from the space {} by {}", o.space, big::from_words(&p.via)),
+        None if p.kind == crate::asks::DRAFT => "a draft from the page".to_string(),
+        None => how_words(&p.via),
     };
     let mut j = json!({
         "id": p.id, "status": p.status, "space": ctx.space,
-        "context": { "agent": who, "how": match &p.promote { Some(o) => format!("promoted from the space {} by {}", o.space, big::from_words(&p.via)), None => how_words(&p.via) }, "via": p.via, "caller": p.caller, "at": p.created_at, "file_name": p.learned.as_ref().map(|l| l.file_name.clone()), "says": p.reason },
+        "context": { "agent": who, "how": how, "via": p.via, "caller": p.caller, "at": p.created_at, "file_name": p.learned.as_ref().map(|l| l.file_name.clone()), "says": p.reason },
         "decided": { "accepted_by": p.accepted_by.as_deref().map(Proposal::who), "decided_by": p.decided_by.as_deref().map(Proposal::who), "why": p.why, "taken_back_by": p.taken_back_by.as_deref().map(Proposal::who), "replaced_by": p.replaced_by, "at": p.resolved_at, "fixes": p.fixes, "state": p.state_words() },
     });
     if let Some(o) = &p.promote {
@@ -1850,7 +1890,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     }
     // the space's policy (preview origin-policy, #76): what it asks of this proposal, on the card; a
     // denied change can't be accepted, and says why
-    if p.status == "pending" && crate::policy::guards(ont) {
+    if p.status == "pending" && p.kind != crate::asks::DRAFT && crate::policy::guards(ont) {
         if let Some((a, _)) = &after_pair {
             let judged = crate::policy::judge(ont, a, crate::policy::agent_proposed(p));
             if !judged.is_empty() {
@@ -1971,9 +2011,14 @@ pub fn object_words(p: &Proposal, changes: &[Json]) -> String {
         let who = big::from_words(&p.via);
         return format!("{}'s promote from {}: {}", who, o.space, o.name);
     }
-    let agent = agent_name(&p.via);
+    let agent = from_whom(p);
+    let (agent, whose) = match agent.split_once(", for ") {
+        Some((a, person)) => (a.to_string(), format!(" for {}", person)),
+        None => (agent, String::new()),
+    };
     let poss = if agent == "An agent" { "an agent's".to_string() } else { format!("{}'s", agent) };
     let thing = match (&p.learned, &p.check) {
+        _ if p.kind == crate::asks::DRAFT => "draft".to_string(),
         (Some(l), _) if !l.file_name.is_empty() => format!("{} file", l.file_name),
         (_, Some(c)) => format!("check of {} {}", c.kind, c.name),
         _ => "proposal".to_string(),
@@ -1984,7 +2029,7 @@ pub fn object_words(p: &Proposal, changes: &[Json]) -> String {
         1 => labels[0].clone(),
         n => format!("{} and {}", labels[..n - 1].join(", "), labels[n - 1]),
     };
-    if list.is_empty() { format!("{} {}", poss, thing) } else { format!("{} {}: {}", poss, thing, list) }
+    if list.is_empty() { format!("{} {}{}", poss, thing, whose) } else { format!("{} {}{}: {}", poss, thing, whose, list) }
 }
 
 /// What a proposal changes, from its own texts laid over today's space (any state).

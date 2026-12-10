@@ -31,6 +31,9 @@ pub struct AcceptAsk<'a> {
     /// Who verified the person who accepts (#73, the library's `Decider::verified`): kept on the
     /// record and said in the activity line. The page sends none.
     pub verified_by: Option<&'a str>,
+    /// The server requires a review (#108): a fix typed by the person who accepts would be a change of
+    /// their own that nobody else read, so none rides along.
+    pub no_fixes: bool,
 }
 
 /// " (verified by acme-sign-in)", the activity line's words for a person a host verified (#73).
@@ -178,6 +181,9 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
                     }
                     Err(e) => return answer(400, json!({ "error": format!("That fix can't ride along with Accept: {}.", e) })),
                 }
+            }
+            if ask.no_fixes && !ops.is_empty() {
+                return answer(409, json!({ "error": "This server requires a review, so a fix of your own can't ride along with Accept: another person has to read it too. Accept this as it is, then make the fix on your draft and ask for a review.", "review_required": true }));
             }
             if ops.is_empty() {
                 files
@@ -356,6 +362,67 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
         j["by"] = json!(by);
     }
     Decided { status: out.status(), body: j, written: out.written, notes }
+}
+
+/// Accept a person's draft (#108): Publish, pressed by another person. It writes what the reviewer's
+/// screen showed (`seen`: the draft's tip, lined up with main), as one merge commit written by the
+/// draft's author and accepted by the reviewer, who stands behind its definitions from then on.
+/// The caller made sure the two are two people.
+pub fn accept_draft(now: &Loaded, edit: EditConfig, repo: &crate::branch::Repo, s: &crate::asks::Shown, seen: &str, by: &str, name: &str) -> Decided {
+    let p = &s.proposal;
+    if p.status != "pending" {
+        return answer(409, json!({ "error": format!("{}'s draft is {}. They can ask again.", p.name, p.state_words()), "state": p.status }));
+    }
+    if let Some(why) = &s.clash {
+        return answer(409, json!({ "error": why, "stale": true }));
+    }
+    if seen != s.seen {
+        return answer(409, json!({ "error": format!("{}'s draft, or the space, changed while you were looking. Review it again.", p.name), "stale": true }));
+    }
+    if edit.git_silent {
+        return answer(409, json!({ "error": edit::git_silent_save() }));
+    }
+    let after = review::overlay(&now.dir, &s.files).map(|(a, _)| a);
+    let changes = after.as_ref().map(|a| review::compare(&now.ont, a)).unwrap_or_default();
+    let what = review::object_words(p, &changes);
+    let line = format!("Accept {}", what);
+    let note = Note { via: &s.ask.by, summary: &line, reason: &s.ask.says, accepted_by: Some(by), merge: Some((&s.draft.branch, &s.draft.tip)), loaded: Some(&now.ont), ..Default::default() };
+    let out = edit::apply_files(&now.dir, edit, &now.report, &s.files, &note, Some(("draft", &p.name)));
+    let mut notes = Vec::new();
+    let mut j = out.to_json();
+    j["proposal_id"] = json!(p.id);
+    if out.written {
+        if let Err(e) = crate::branch::discard(repo, &s.draft).and_then(|_| crate::asks::set(&now.dir, &s.ask.draft, None)) {
+            notes.push(format!("{}'s draft was published, but {} stays: {}", p.name, s.draft.branch, e));
+        }
+        // event: space_changed, from the save (edit::apply_files)
+        proposals::log(&now.dir, by, &format!("{} accepted {}", name, what), &out.file);
+        j["summary"] = json!(format!("Accepted {}: agents read it now", what));
+        j["git"] = Json::Null;
+        j["stats"] = Json::Null;
+        j["trust"] = Json::Null;
+        j["by"] = json!(by);
+    }
+    Decided { status: out.status(), body: j, written: out.written, notes }
+}
+
+/// "Not now" on a person's draft (#108): it goes back to its author with the reason; the draft stays.
+/// Its author's own "Not now" takes the question back.
+pub fn give_back(now: &Loaded, s: &crate::asks::Shown, by: &str, name: &str, why: &str) -> Decided {
+    let p = &s.proposal;
+    if p.status != "pending" {
+        return answer(409, json!({ "error": format!("{}'s draft is {}.", p.name, p.state_words()), "state": p.status }));
+    }
+    let why: String = why.trim().chars().take(300).collect();
+    let ask = crate::asks::Ask { not_now: Some(crate::asks::NotNow { by: by.to_string(), at: proposals::now(), why: why.clone() }), ..s.ask.clone() };
+    match crate::asks::set(&now.dir, &s.ask.draft, Some(ask)) {
+        Ok(()) => {
+            // event: none (a draft is its author's until it is accepted or published)
+            proposals::log(&now.dir, by, &format!("{} gave {}'s draft back{}", name, p.name, if why.is_empty() { String::new() } else { format!(": \"{}\"", why) }), "");
+            answer(200, json!({ "ok": true, "summary": format!("Given back to {}", p.name) }))
+        }
+        Err(e) => answer(500, json!({ "error": e })),
+    }
 }
 
 /// Set aside ("Not now"): the proposal waits no more, with the person's reason. No file of the

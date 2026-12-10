@@ -127,6 +127,10 @@ impl Home {
         match *self {}
     }
 
+    pub fn look_soon(&self, _moved: &dyn Fn(Moved)) -> Moved {
+        match *self {}
+    }
+
     pub fn write<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnMut(Moved) -> T) -> Result<T, String> {
         match *self {}
     }
@@ -136,6 +140,10 @@ impl Home {
     }
 
     pub fn json(&self) -> serde_json::Value {
+        match *self {}
+    }
+
+    pub fn mark(&self) -> String {
         match *self {}
     }
 

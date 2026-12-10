@@ -6,7 +6,7 @@
 //! A server that starts and finds `trying.json` puts the folder back to what `known.json` says, then
 //! brings in the bucket as always: a save whose swap went in is there, one whose swap didn't never was.
 
-use super::current::{file_for, file_ok, here, is_whole, line_up, place, print, Branch, Current, Mine, Piece, Saved, ACCESS};
+use super::current::{file_for, file_ok, here, is_whole, line_up, place, print, Branch, Current, Mine, Piece, Saved, ACCESS, SEEN};
 use super::{google, Bucket, Fail, Got, Moved, KNOWN, TRYING};
 use crate::edit;
 use crate::history::packs;
@@ -24,6 +24,8 @@ const LOG: &str = "activity.jsonl";
 /// Reads ask the bucket for news at most this often, and this often while it doesn't answer.
 const LOOK: Duration = Duration::from_secs(2);
 const LOOK_DOWN: Duration = Duration::from_secs(10);
+/// How often at most it is asked because somebody shows a sign-in this server doesn't know.
+const LOOK_SOON: Duration = Duration::from_millis(200);
 /// How long a read waits for the bucket before it goes on with what is here.
 const LOOK_LIMIT: Duration = Duration::from_secs(3);
 /// How long a save waits for a bucket that gives no answer, for one that is busy, and for one file.
@@ -263,6 +265,7 @@ impl Home {
             if std::fs::symlink_metadata(self.dir.join(".git")).is_ok() {
                 return Err(format!("{} has a history but no space: give --dir an empty folder, and {} is brought into it", self.dir.display(), self.shown));
             }
+            self.take_access(k, &theirs)?;
             self.try_begins()?;
             return packs::start(&self.dir, &theirs.main);
         }
@@ -288,14 +291,14 @@ impl Home {
         }
         for (at, path) in here(&self.dir)? {
             let mine = file_for(&at, &self.print(&path).map_err(|e| format!("reading {}: {}", path.display(), e))?);
-            if theirs.files.get(&at).is_some_and(|f| *f != mine) && !ACCESS.contains(&at.as_str()) {
-                return Err(differ(&at));
-            }
-            if theirs.files.contains_key(&at) && !ACCESS.contains(&at.as_str()) {
-                k.current.files.insert(at, mine);
+            let who = ACCESS.contains(&at.as_str()) || SEEN.iter().any(|(name, _)| *name == at);
+            match theirs.files.get(&at).filter(|_| !who) {
+                Some(f) if *f != mine => return Err(differ(&at)),
+                Some(_) => drop(k.current.files.insert(at, mine)),
+                None => {}
             }
         }
-        Ok(())
+        self.take_access(k, &theirs)
     }
 
     /// The folder's history is its own, started now if it has none.
@@ -320,9 +323,14 @@ impl Home {
     /// A request that only reads: on the folder with the bucket's news in it, when it is time to look.
     /// `moved` is told what changed under the server, and `run` what changed since the request came in.
     pub fn read<T>(&self, moved: &dyn Fn(Moved), run: impl FnOnce(Moved) -> T) -> T {
-        let seen = self.look(moved);
+        let seen = self.look(LOOK, moved);
         let _shared = self.gate.read().unwrap_or_else(|e| e.into_inner());
         run(seen)
+    }
+
+    /// Somebody shows a sign-in this server doesn't know: it may be one that another server made a moment ago.
+    pub fn look_soon(&self, moved: &dyn Fn(Moved)) -> Moved {
+        self.look(LOOK_SOON, moved)
     }
 
     /// A request that may write: answered on the bucket as it is now, saved, and only then given back. When
@@ -403,6 +411,12 @@ impl Home {
     pub fn line(&self) -> String {
         let problem = self.problem().map(|p| format!("\n        {}", p)).unwrap_or_default();
         format!("{}, signed in {}. It is the space's home: private/ and the suggestions still waiting are saved there too; the login token and the rows in data/ are not{}", self.shown, self.bucket.signed_in(), problem)
+    }
+
+    /// The page's cookie name ends with this: one for all the servers of a bucket, whatever port each is on,
+    /// so a browser that signed in on one is signed in on the next.
+    pub fn mark(&self) -> String {
+        print(self.shown.as_bytes())[..8].to_string()
     }
 
     fn problem(&self) -> Option<String> {
@@ -568,9 +582,9 @@ impl Home {
     // --- bringing in, saving, putting back -------------------------------------------------------
 
     /// When it is time, or something was left here unsaved: ask the bucket, and bring in what is new.
-    fn look(&self, moved: &dyn Fn(Moved)) -> Moved {
+    fn look(&self, every: Duration, moved: &dyn Fn(Moved)) -> Moved {
         let Ok(mut looked) = self.looked.try_lock() else { return Moved::default() };
-        let every = if looked.1 { LOOK } else { LOOK_DOWN };
+        let every = if looked.1 { every } else { LOOK_DOWN };
         if looked.0.is_some_and(|at| at.elapsed() < every) {
             return Moved::default();
         }
@@ -659,7 +673,7 @@ impl Home {
     /// top of the bucket's. Returns whether that was so.
     fn line_up_access(&self, k: &mut Known, theirs: &Current, left: &Changes) -> Result<bool, String> {
         let mut any = false;
-        for at in ACCESS {
+        for at in ACCESS.into_iter().chain(SEEN.map(|(name, _)| name)) {
             let (Some(Some(path)), Some(file)) = (left.files.get(at), theirs.files.get(at)) else { continue };
             if k.current.files.get(at) == Some(file) {
                 continue;
@@ -669,9 +683,25 @@ impl Home {
             let ours = std::fs::read(path).map_err(|e| format!("reading {}: {}", path.display(), e))?;
             keep(path, &line_up(&base, &ours, &self.read_copy(file)?))?;
             k.current.files.insert(at.to_string(), file.clone());
-            any = true;
+            any |= ACCESS.contains(&at);
         }
         Ok(any)
+    }
+
+    /// Who may come in is the bucket's to say when a folder comes to it, or comes back: a list of this
+    /// folder's own could bring back somebody who was removed since. It is kept aside.
+    fn take_access(&self, k: &mut Known, theirs: &Current) -> Result<(), String> {
+        for (at, file) in ACCESS.into_iter().filter_map(|at| theirs.files.get(at).map(|f| (at, f))) {
+            let Some(path) = place(&self.dir, at)? else { continue };
+            self.fetch_copies(&[file])?;
+            let (here, new) = (std::fs::read(&path).ok(), self.read_copy(file)?);
+            if let Some(old) = here.filter(|h| *h != new) {
+                keep(&self.aside()?.join(at), &old)?;
+            }
+            keep(&path, &new)?;
+            k.current.files.insert(at.to_string(), file.clone());
+        }
+        Ok(())
     }
 
     /// This folder's own copies of these files of the bucket, fetched when they aren't here yet.
@@ -707,7 +737,7 @@ impl Home {
                 return Err(format!("{} is in the folder {} already, and {} brings another one. Move it away and start again.", at, self.dir.display(), self.shown));
             }
             let who = ACCESS.contains(&at.as_str());
-            seen |= Moved { space: !who, access: who };
+            seen |= Moved { space: !who && !SEEN.iter().any(|(name, _)| name == at), access: who };
             files.push((path, file));
         }
         self.fetch_copies(&files.iter().filter_map(|(_, f)| *f).collect::<Vec<_>>())?;

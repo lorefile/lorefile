@@ -75,7 +75,7 @@ The page, the review screen, the YAML keys and what agents say all use these wor
 | **Space** | a folder of these folders | one folder under `--dir`, with its own `ontology.yaml` | One ontology per brand, business unit or client; one server holds many | brand-one, brand-two, @ecommerce |
 | **Proposal** | something an agent wants to save, waiting for you | `.lorefile/proposals/`, and a branch `proposals/<id>` or `imports/<id>` | Something an agent learned and wants to save, or an import, waiting for a person to accept | "An agent learned: added metric success" |
 | **Retired** | replaced, and kept so nothing built on it breaks | `retired:` on a definition | A definition with a successor: still there for old reports, listed last and greyed, and `describe` says what to use instead ([Retired definitions](#retired-definitions)) | gross_revenue, retired on 3 Nov: use net_revenue |
-| **Draft** | your edits from the page, not yet published | a branch `drafts/<your name>` | Your own changes, seen by you only until you press Publish; agents read `main` | "Draft · 3 changes not published" |
+| **Draft** | your edits from the page, not yet published | a branch `drafts/<your name>` | Your own changes, seen by you only until you press Publish or ask for a review; agents read `main` | "Draft · 3 changes not published" |
 
 ## Install
 
@@ -545,11 +545,29 @@ From a terminal, `lorefile push --token-stdin < token.txt` (and `lorefile pull`)
 
 **Agents always read `main`**, the branch the space's folder has checked out, and the folder never switches to another one. What is not reviewed yet waits on a branch beside it, made with git's own plumbing without touching the folder:
 
-- **Your edits from the page go to your draft**, `drafts/<your name>`, made from `main` by your first edit. You see the space with your draft laid over it; everyone else, agents included, sees `main`. The header says "Draft · 3 changes not published · **Publish** · Discard". Publish runs the same checks as any save and merges the draft into `main` as one commit ("Publish 3 changes", by you); Discard throws it away. If someone else changed one of the same files on `main` since your draft began, Publish is refused with the file named, and **Update my draft** lines the two up first.
+- **Your edits from the page go to your draft**, `drafts/<your name>`, made from `main` by your first edit. You see the space with your draft laid over it; everyone else, agents included, sees `main`. The header says "Draft · 3 changes not published · **Publish** · Discard". Publish runs the same checks as any save and merges the draft into `main` as one commit ("Publish 3 changes", by you); Discard throws it away. If someone else changed one of the same files on `main` since your draft began, Publish is refused with the file named, and **Update my draft** lines the two up first. Since 0.4.10 it matches a list's items by their own name, so two people who each add a word to `glossary.yaml` both keep it, comments included, and only what both changed, each in their own way, is refused, by name: "the word "rota" (its means)". Two guardrails that Lorefile numbered alike on two drafts get two numbers, and the answer says so. Undo lines files up the same way.
+- **With a team, another person can read it first** (0.4.10, [below](#a-small-team-on-one-server)): **Ask for review** puts your draft in everybody else's Needs you.
 - **Each agent proposal is its own branch**, `proposals/<id>`, from `main`'s tip, by the agent. **Accept** on its review screen merges it into `main` (a merge commit "Accept: …", by you); **Not now** leaves the branch set aside; **Take it back** undoes the merge on `main` and the proposal (and its branch) waits again.
 - **An import is a branch too.** `lorefile import --from-sheets` onto a space with content, and an agent's `propose_bundle`, make one proposal on `imports/<id>` ([Bringing a large model in](#bringing-a-large-model-in-sheets)); Accept merges it.
 
 The **History** page lists the changes on `main`, newest first; a merged draft or proposal is one row, "Merged proposals/p-… · Accepted by Priya". **Branches**, above the list, shows `main` ("what agents read") and every draft ("drafts/sam · draft · yours · 1 change · since today 02:47", with Show and Publish) and proposal or import branch ("imports/p-… · import · 2 files · by a person · open"), each opening its changes or its review. There is nothing to switch to: the folder always stays on `main`. **Show** opens a change line by line; **Undo** puts the files it touched back as they were just before it, through the same compiler check as a save, as a new commit "Undo: …" (so an undo can be undone). Later edits to the same file are kept; when they overlap the change being undone, nothing is written and the page says which file. Only a space whose history is its own repository gets branches; with history off, page edits are saved straight to the files as before.
+
+### A small team on one server
+
+Experimental since 0.4.10. Dana, Sam and Priya run HR at a restaurant, on a server of their own. Dana started it, so she has the login token: she is the **owner**.
+
+1. **Dana adds Sam** in Settings › Team and gets a sign-in link, shown once. Sam opens it and is Sam: the name comes from the link, so nobody types one, and nothing the browser sends makes Sam anyone else. Everybody who signs in with the login token counts as the owner, who types a name as before, but never one of the team's. Two people can't have names that read as one ("Sam" and "sam.").
+2. **Sam connects Claude** in Settings › Connect my AI: a token (`lft_…`), shown once, to paste into the app's MCP settings. It reads and suggests (or only reads), never writes by itself and never reads private definitions. What it suggests says whose it is: "Claude, for Sam". ChatGPT or Claude connected with OAuth belongs to whoever presses Allow, with the same limits. Each person sees and removes their own; the owner sees them all, and only the owner sees the agent token.
+3. **Sam adds the word "rota"** and presses **Ask for review**. It waits in Priya's and Dana's Needs you, on the review screen a proposal has. **Accept** puts it on `main`, where AI apps read it, as one commit written by Sam and accepted by Priya; History names both. It writes what the reviewer's screen showed: if Sam saved again meanwhile, they look again. **Not now** gives it back with a reason. Nobody accepts their own draft, and no token accepts anything.
+4. **Dana removes Sam:** the sign-in, the AI apps' tokens and the connections are refused from the next request. Sam's draft stays.
+
+A person's sign-in opens the page and never `/mcp`; an AI app's token opens `/mcp` and never the page. Each says what to do when it is sent to the wrong one. A person's Sign out ends their own browsers only, and their link signs them in again.
+
+**`--require-review`** (off by default, needs `--allow-edit` and a login): no definition reaches `main` without the Accept of a person other than the one who wrote it. The server refuses Publish, a script's write, a move to `private/`, a change to a file under `private/`, a rename on the People screen, Move to format 5, Pull and Sync; and what any agent sends waits, with the agent token and a `direct` token too. What Sam's AI app suggested counts as Sam's, and what came in with the login token or the agent token as the owner's, so another person accepts it. Undo and grades are the exceptions. It binds the server: someone who can write in the folder, or run `lorefile` on it, still can.
+
+The command line does the same: `lorefile team add Sam`, `lorefile team list`, `lorefile team remove Sam`. An app uses the library's `lorefile::Team` and `ServeOptions::require_review`. `.lorefile/team.json` keeps hashes only. `tokens.json` becomes version 3, and `oauth.json` version 2, once an entry belongs to a person, so Lorefile 0.4.9 and older don't take it for the owner's: before going back, remove the people.
+
+There are no passwords, e-mail invitations or roles, and one reviewer is enough.
 
 **Who you are.** The page asks your name before it opens (on the sign-in page, or once on first open with `--no-auth`), keeps it in this browser and shows it in the header ("Vinay · Change"). A write from the page without a name is refused with "Say who you are first". A script sends `X-Lorefile: write` instead of the page's header and needs no name: its writes go straight to `main`. Since 0.3.6 a write never takes a bearer token, so with a login on a script signs in the way the page does, then sends the cookie it gets back:
 
@@ -2398,11 +2416,13 @@ lorefile tables                what SQL can see: ontology tables, data views, bi
 lorefile mcp [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--as CALLER] [--tools SET] [--examples]   MCP server on stdio;
                                --allow-edit lets propose_patch and propose_change write; --as binds the caller every check
                                carries; --tools all|stable|core|names narrows the tools offered
-lorefile serve --port 7070 [--host H] [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--token T --agent-token A | --no-auth [--i-know]] [--events-log FILE] [--events-webhook URL [--events-secret-file FILE]]
+lorefile serve --port 7070 [--host H] [--allow-edit [--require-review]] [--no-history] [--commit-edits | --no-commit-edits] [--token T --agent-token A | --no-auth [--i-know]] [--events-log FILE] [--events-webhook URL [--events-secret-file FILE]]
                [--bucket gs://BUCKET/FOLDER] [--allow-host NAME] [--no-oauth] [--public-url URL] [--oauth-redirect URL] [--tools SET] [--examples]
                                web page and JSON API behind the login token, MCP over HTTP at /mcp behind the agent token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address;
                                --bucket keeps one space in a Google Cloud Storage bucket (experimental)
+lorefile team add <name>       add a person to this server's page: their sign-in link's token, printed once (experimental);
+                               `team list` shows everybody, `team remove <name>` ends their sign-in and their AI apps
 lorefile token add <name> [--level read|propose|direct] [--as CALLER] [--private] [--tools SET] [--space ID]...   a named agent token for one tool,
                                printed once; `token list` shows them, `token revoke <name>` cuts one off; `--space` limits it to those spaces
 lorefile sync [--status] [--keep ours|theirs|both ITEM]... [--forget] [--token-stdin]   Share's Sync (experimental, #66): Pull and
@@ -2671,7 +2691,19 @@ for row in t.list()? { println!("{} {:?} {:?}", row.name, row.level, row.last_us
 t.revoke("lm-studio")?;
 ```
 
-`TokenSpec::read()`, `propose()` and `direct()` are `--level`; `.private(true)`, `.acts_as("words-bot")`, `.tools(..)` and `.spaces(["acme-shop"])` are `--private`, `--as`, `--tools` and `--space`. A refusal is `Error::Refused` with the command's sentence (a name in use, a bad name, a 101st token, a bad caller). Making a token from Lorefile's own page is not in this change: the page lists and revokes.
+`TokenSpec::read()`, `propose()` and `direct()` are `--level`; `.private(true)`, `.acts_as("words-bot")`, `.tools(..)` and `.spaces(["acme-shop"])` are `--private`, `--as`, `--tools` and `--space`. A refusal is `Error::Refused` with the command's sentence (a name in use, a bad name, a 101st token, a bad caller). On Lorefile's own page each person of a team makes the tokens of their own AI apps (0.4.10); `TokenRow::person` says whose one is.
+
+**A team from your app** (0.4.10, experimental, the `serve` feature). `lorefile::Team` does what Settings › Team and `lorefile team` do, so your app can add people for you. The token is returned once; show the person the server's address with `/?token=` and the token on the end:
+
+```rust
+use lorefile::Team;
+let team = Team::open("hr/")?;
+let token = team.add("Sam")?;   // show it once
+for p in team.list()? { println!("{} {:?}", p.name, p.last_seen); }
+team.remove("Sam")?;            // the sign-in and Sam's AI apps are refused from the next request
+```
+
+`ServeOptions::require_review(true)` is `--require-review`. It binds the server's page and `/mcp`, not your app's own `Space::accept`.
 
 **Events for your app** (0.4.5, experimental). `Space::on_event`, `ServeOptions::on_event` and `McpOptions::on_event` take a callback that is told each `lorefile::Event` its calls cause, the same events `lorefile serve --events-log` writes (§ "Proposals from agents"): a proposal queued, accepted or set aside, a check, a save, a change made outside (the library notices one when `Space::refresh` reads the files again), and for a `Server`, named tokens in use. The callback runs on the caller's thread once the write or answer is complete, never inside one of Lorefile's locks (for a `Server`, once the request's answer is sent): queue the event and return. An event leaves private definitions out, even for a `Space` made with `include_private()` or a session that may read them; `events_private(true)` (`McpOptions::events_private()`) puts their names back, for an app whose callback keeps them where only their owner reads.
 

@@ -2888,9 +2888,19 @@ pub const CHANGED_OUTSIDE: &str = "Note: this space's files changed on disk sinc
 /// An agent's own name from `initialize` (`clientInfo.name`), fit to stand in history: letters,
 /// digits, spaces and `. - _ +`, at most 40 characters. `None` for anything else.
 pub fn client_name(params: &Json) -> Option<String> {
-    let n = params.get("clientInfo")?.get("name")?.as_str()?.trim();
+    app_name(params.get("clientInfo")?.get("name")?.as_str()?)
+}
+
+/// An AI app's name by the same rule, as it says it or as its person types it ("Connect my AI", #108).
+pub fn app_name(name: &str) -> Option<String> {
+    let n = name.trim();
     let ok = !n.is_empty() && n.chars().count() <= 40 && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '+')) && !n.to_lowercase().contains("connection");
     ok.then(|| n.to_string())
+}
+
+/// The end of an author's label that says whose AI app it is (#108): `, for Sam`, or nothing.
+pub fn for_words(person: Option<&str>) -> String {
+    person.map(|p| format!(", for {}", p)).unwrap_or_default()
 }
 
 /// `agent via MCP (Claude Code)`: the agent token's agent, named by what it said it is.

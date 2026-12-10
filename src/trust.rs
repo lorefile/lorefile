@@ -355,6 +355,11 @@ fn as_format_4_named(ont: &Ontology, connection: &str, v: &mut Json) {
     }
 }
 
+/// A guardrail as it is graded: everything but its file.
+fn guardrail_value(c: &crate::schema::Constraint) -> Json {
+    without(serde_json::to_value(c).unwrap_or(Json::Null), &["file"])
+}
+
 /// Everything that can carry a grade of one kind, as compiled: name → value.
 /// Loader-set fields (`file`) are left out, so moving a thing to another
 /// file is not a change.
@@ -425,7 +430,7 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
         }
         Kind::Guardrail => {
             for c in ont.constraints.values() {
-                out.insert(c.id.clone(), without(serde_json::to_value(c).unwrap_or(Json::Null), &["file"]));
+                out.insert(c.id.clone(), guardrail_value(c));
             }
         }
         // The five kinds format 5 grades. Each is the definition as compiled, with `file` and
@@ -1683,6 +1688,26 @@ pub fn merge_draft(main: Option<&str>, base: Option<&str>, draft: Option<&str>) 
         return Ok(None);
     }
     Ok(Some(render(&out)))
+}
+
+/// `trust.yaml` with a guardrail's grade under its new id (#108: two drafts numbered two guardrails
+/// alike). The grade was given for `item`, the guardrail as its file has it: a new number is no
+/// change to it, so the grade still fits. One that no longer fitted stays that way.
+pub fn renumber(text: &str, old: &str, new: &str, item: &serde_yaml::Value) -> Result<String, String> {
+    let mut book = parse(text)?;
+    let Some(mut r) = entries_mut(&mut book, Kind::Guardrail).shift_remove(old) else { return Ok(text.to_string()) };
+    let of = |id: &str| -> Option<String> {
+        let mut c: crate::schema::Constraint = serde_yaml::from_value(item.clone()).ok()?;
+        c.id = id.to_string();
+        Some(fingerprint(&guardrail_value(&c)))
+    };
+    if let (Some(was), Some(now)) = (of(old), of(new)) {
+        if r.of == was {
+            r.of = now;
+        }
+    }
+    entries_mut(&mut book, Kind::Guardrail).insert(new.to_string(), r);
+    Ok(render(&book))
 }
 
 /// The sentence an Ossie export puts in `ai_context.instructions` of a metric
