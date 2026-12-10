@@ -35,6 +35,8 @@ enum Key {
 pub(super) struct Google {
     agent: ureq::Agent,
     storage: String,
+    /// `SIGN_IN`, or a test's.
+    sign_in: String,
     bucket: String,
     /// `hr/`, or empty for the bucket's top.
     folder: String,
@@ -73,14 +75,13 @@ impl Google {
         };
         let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
         let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).proxy(None).user_agent(format!("lorefile/{}", env!("CARGO_PKG_VERSION"))).tls_config(tls).build().into();
-        Google { agent, storage, bucket: bucket.to_string(), folder: folder.to_string(), key, pass: Mutex::new(None) }
+        Google { agent, storage, sign_in: SIGN_IN.into(), bucket: bucket.to_string(), folder: folder.to_string(), key, pass: Mutex::new(None) }
     }
 
     /// The pass for the next hour or what is left of this one; `None` for a stand-in.
     fn pass(&self, limit: Duration) -> Result<Option<String>, Fail> {
         let mut kept = self.pass.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((pass, until)) = kept.as_ref().filter(|(_, until)| Instant::now() < *until) {
-            let _ = until;
+        if let Some((pass, _)) = kept.as_ref().filter(|(_, until)| Instant::now() < *until) {
             return Ok(Some(pass.clone()));
         }
         let answer = match &self.key {
@@ -92,7 +93,7 @@ impl Google {
             }
             Key::File(path) => {
                 let form = sign_in_form(path).map_err(Fail::Refused)?;
-                self.agent.post(SIGN_IN).header("Content-Type", "application/x-www-form-urlencoded").config().timeout_global(Some(limit)).build().send(form.as_bytes()).map_err(|e| Fail::Unreachable(format!("Google's sign-in can't be reached ({})", e)))?
+                self.agent.post(&self.sign_in).header("Content-Type", "application/x-www-form-urlencoded").config().timeout_global(Some(limit)).build().send(form.as_bytes()).map_err(|e| Fail::Unreachable(format!("Google's sign-in can't be reached ({})", e)))?
             }
         };
         let (code, said) = (answer.status().as_u16(), read(answer).map_err(Fail::Unreachable)?);
@@ -253,4 +254,87 @@ fn from_base64(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::home::Home;
+    use super::super::stand_in::StandIn;
+    use super::*;
+    use crate::bucket::Moved;
+
+    fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()).map(|e| (e.path().to_path_buf(), std::fs::read(e.path()).unwrap())).collect()
+    }
+
+    /// The key signs in, at Google's address and nowhere the file says, and is in no file, no answer, no
+    /// line and no request but that one.
+    #[test]
+    fn the_key_signs_in_and_is_nowhere_else() {
+        let made = std::process::Command::new("openssl").args(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"]).output();
+        let Some(pem) = made.ok().and_then(|o| String::from_utf8(o.stdout).ok()).filter(|p| p.contains("BEGIN PRIVATE KEY")) else {
+            return; // no openssl program to make a key with
+        };
+        let at = std::env::temp_dir().join(format!("lorefile-bucket-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(at.join("hr")).unwrap();
+        let key = at.join("key.json");
+        std::fs::write(&key, json!({ "type": "service_account", "client_email": "hr@restaurant.test", "private_key_id": "k1", "private_key": pem, "token_uri": "http://127.0.0.1:1/elsewhere" }).to_string()).unwrap();
+        let b = StandIn::start();
+        let google = || Google { storage: b.url.clone(), sign_in: format!("{}/token", b.url), key: Key::File(key.clone()), ..Google::open("restaurant", "hr/") };
+        std::fs::write(at.join("hr/ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+        let home = Home::with(&at.join("hr"), "gs://restaurant/hr".into(), Box::new(google())).unwrap();
+        let dir = crate::edit::canon(&at.join("hr"));
+        home.write(&|_: Moved| {}, |_| crate::proposals::log(&dir, "Sam via page", "a line", "")).unwrap(); // event: none (a test)
+        let said = format!("{} {}", home.json(), home.line());
+        assert!(said.contains("with the key file on this server"), "{}", said);
+
+        let heard = b.heard();
+        let asks: Vec<&(String, Vec<u8>)> = heard.iter().filter(|(h, _)| h.starts_with("POST /token ")).collect();
+        assert_eq!(asks.len(), 1, "one pass for the hour");
+        assert!(heard.iter().filter(|(h, _)| !h.starts_with("POST /token ")).all(|(h, _)| h.to_ascii_lowercase().contains("authorization: bearer the-pass")));
+        // what went to the sign-in is signed with the key, for Google's address
+        let form = String::from_utf8(asks[0].1.clone()).unwrap();
+        let jwt = form.split("assertion=").nth(1).unwrap();
+        let (words, signed) = jwt.rsplit_once('.').unwrap();
+        let plain = |s: &str| from_base64(&s.replace('-', "+").replace('_', "/")).unwrap();
+        let asked: Json = serde_json::from_slice(&plain(words.split('.').nth(1).unwrap())).unwrap();
+        assert_eq!((asked["aud"].as_str(), asked["iss"].as_str()), (Some(SIGN_IN), Some("hr@restaurant.test")));
+        let pair = ring::signature::RsaKeyPair::from_pkcs8(&from_base64(&pem.lines().filter(|l| !l.starts_with("--")).collect::<String>()).unwrap()).unwrap();
+        let public = ring::signature::RsaPublicKeyComponents::<Vec<u8>>::from(pair.public());
+        public.verify(&ring::signature::RSA_PKCS1_2048_8192_SHA256, words.as_bytes(), &plain(signed)).unwrap();
+
+        // nothing of the key or the pass is left anywhere
+        let secrets: Vec<String> = pem.lines().filter(|l| l.len() > 40 && !l.starts_with("--")).map(str::to_string).chain(["the-pass".to_string()]).collect();
+        let clean = |what: &str, bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(secrets.iter().all(|s| !text.contains(s)), "{}", what);
+        };
+        clean("the page and the start-up line", said.as_bytes());
+        files_under(&at.join("hr")).iter().for_each(|(p, bytes)| clean(&p.display().to_string(), bytes));
+        b.files().iter().for_each(|(n, bytes)| clean(n, bytes));
+        heard.iter().for_each(|(h, body)| {
+            let h = h.replace("the-pass", "");
+            clean("a request", format!("{}{}", h, String::from_utf8_lossy(body)).as_bytes())
+        });
+        drop(home);
+
+        // a file that is no key, half a key, or another kind: said in words, with nothing of what is in it
+        let broken = pem.replace("PRIVATE KEY-----\n", "PRIVATE KEY-----\nAAAA");
+        for (text, words) in [
+            (pem.clone(), "is no key file of Google's"),
+            (json!({ "type": "service_account", "private_key": pem }).to_string(), "has no `client_email`"),
+            (json!({ "type": "service_account", "client_email": "x", "private_key": broken }).to_string(), "can't be used"),
+            (json!({ "type": "external_account", "private_key": pem }).to_string(), "a kind of key Lorefile can't use"),
+        ] {
+            std::fs::write(&key, text).unwrap();
+            let said = Home::with(&at.join("hr"), "gs://restaurant/hr".into(), Box::new(google())).map(|h| h.line()).unwrap();
+            assert!(said.contains(words), "{}", said);
+            clean("an error", said.as_bytes());
+        }
+        // the file `gcloud auth application-default login` makes
+        std::fs::write(&key, json!({ "type": "authorized_user", "client_id": "c", "client_secret": "s/1", "refresh_token": "r" }).to_string()).unwrap();
+        assert_eq!(sign_in_form(&key).unwrap(), "grant_type=refresh_token&client_id=c&client_secret=s%2F1&refresh_token=r");
+        let _ = std::fs::remove_dir_all(&at);
+    }
 }

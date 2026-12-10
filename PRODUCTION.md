@@ -68,16 +68,50 @@ Status: built. `validate --dir ./spaces` checks every space, for CI.
 
 ## 2. Where the files live: disk, git, or a bucket
 
-An ontology is a folder of small text files. The binary reads and writes a folder; it does not talk to buckets itself. So the question is how that folder gets onto the machine and how it survives a restart. Three answers for the program, and a fourth for an app that embeds the library.
+An ontology is a folder of small text files. The binary reads and writes a folder, so the question is how that folder gets onto the machine and how it survives a restart. Three answers for the program, and a fourth for an app that embeds the library.
 
 | | How it works | Good for | Watch out for |
 |---|---|---|---|
 | **A. A persistent disk** | Docker volume, EBS, a GCE persistent disk, mounted at `/spaces`. | The simplest start. One container, one disk. | One replica only (two servers on one folder would race). Back the disk up yourself. |
 | **B. Git is the home** (recommended for teams; the default inside the app) | Every accepted change is already a commit: a new space starts its own repository, and a `/spaces` that is one repository (cloned at boot) gets one commit per change, no flag. Push from Settings, or a small loop. The disk becomes disposable. | Review, history, rollback, and the change-management evidence SOC2 wants, for free. | Pushing from a container needs a deploy key in its secret store. Pushing by itself on every commit is a backlog flag (`--push-edits`), not built. |
-| **C. A bucket is the home** (S3, GCS) | A bucket is not a filesystem, so either mount it (`gcsfuse`, AWS `mountpoint-s3`, `s3fs`) at `/spaces`, or sync a disk to it (`rclone sync` on a timer). | Backups, and the data files (Parquet) that sit next to the ontology. | Writes through FUSE are slow and sometimes surprising; the `.lorefile/` state folder works but is chatty. Use a bucket as the backup target, not as the working copy. |
+| **C. A bucket is the home** (GCS; S3 only as a mount) | `lorefile serve --bucket gs://restaurant/hr` keeps one space in a Google Cloud Storage bucket, drafts, suggestions and `private/` included, and the folder is a working copy (0.4.10, experimental; C1 below). For S3, mount the bucket (AWS `mountpoint-s3`, `s3fs`) at `/spaces`, or sync a disk to it (`rclone sync` on a timer). | A host with no disk that lasts; several servers for one space. A mount suits backups, and the data files (Parquet) that sit next to the ontology. | `--bucket`: one space for each server, and nothing is saved while the bucket can't be reached. A mount: git can't safely run on one, so use it as a backup, never as the live folder. |
 | **D. Your app's own store** (the library, 0.4.8, experimental) | An app that embeds Lorefile implements `lorefile::Store` over its database or object store and opens each space with `Space::open`: the same YAML files, one commit per accepted change (compare and swap on the store's version), proposals and locks in the store too. No folder, no copy per request. | A host app that keeps many spaces in a database. | The program (`lorefile serve`, the CLI) still reads folders; branches, drafts, Push and Pull are a folder's; `uses: {space: ..}` needs a folder beside the space. |
 
-**Recommendation.** Git for the ontology, a disk for the working copy, a bucket for data files and backups. Concretely:
+### C1. `--bucket`: Google Cloud Storage (0.4.10, experimental)
+
+```
+lorefile serve --dir ./hr --bucket gs://restaurant/hr --allow-edit
+```
+
+The folder is a working copy, where git runs as it always has. For each request the server brings in what is new in the bucket, lets Lorefile answer, saves what that changed, and only then sends the answer. So the page never says "saved" for something the bucket doesn't have.
+
+```
+gs://restaurant/hr/
+  current.json                 what counts now: each branch, each card, the other files
+  main/<name>.pack             git objects, never changed once written
+  drafts/sam/<name>.pack
+  proposals/<id>/<name>.json   a suggestion's card
+  state/<name>                 private/, the activity log, people's access
+```
+
+A save uploads its new files first, under names nobody reads yet, then swaps `current.json`, only if it is still the version it read. That one step saves everything or nothing. If somebody else was first, the server brings in their change and answers the request again on top of it, a few times, and then says that others are saving.
+
+| | |
+|---|---|
+| **Set it up** | Make a bucket, and give the server's account the role **Storage Object User** on it. One folder of the bucket holds one space: start a server for each. |
+| **The key** | The file `GOOGLE_APPLICATION_CREDENTIALS` names (a service account's key, or what `gcloud auth application-default login` makes); with none, the account a Google Cloud server has of its own, which needs no key at all. It is read when it is needed and never copied, logged, shown or saved, and it goes to Google's own addresses only. |
+| **Kept in the bucket** | `main` with its whole history, every draft and branch, the suggestions, the activity log, `private/`, the named tokens, the people and the apps that signed in (hashes of their tokens, never the tokens). Whoever can read the bucket can read the private definitions. |
+| **Not kept** | The login token and the agent token: give every server the same `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN`, or a new one makes new ones. The rows in `data/`, unless you took `data/` into the history yourself. The address Share pushes to. When a token was last used. |
+| **The first start** | An empty bucket is filled from the folder, an empty folder from the bucket, and a folder that has the same history goes on. Anything else stops with a sentence, and nothing is changed. A space that `uses:` another one beside it is refused: the bucket wouldn't have it. |
+| **Several servers** | Give each a folder of its own, with the same last name (it is the space's id), and the same bucket. A server asks for news before each save, and at most every 2 seconds for reading, so a change made on one shows on the others within seconds. |
+| **The bucket is silent** | Reading goes on with what the server has, with a line on the page. Saves are refused with the reason. If it stops answering in the very moment of a save, the page says that it can't tell, and the next look shows which it was. |
+| **A busy space** | Google takes about one change a second to one file, and every save changes `current.json`. Many quick saves wait for each other; past half a minute they are refused, not lost. |
+| **Other hands in the folder** | A file changed there and not committed is never overwritten: nothing is saved or brought in until you commit it or undo it, and the page names the file. A commit made there with git is saved like any other change. `lorefile token` works. `lorefile mcp`, `sync`, `pull`, `push`, `migrate` and the other commands that write stop and say why: use the page, or the server's `/mcp`. To make it an ordinary folder again, stop the server and delete `.lorefile/bucket`. |
+| **Old files** | Lorefile deletes nothing in the bucket in this version. The files no version uses any more are small, and `current.json` names the ones in use. Don't add a rule that deletes files by age. Turning on the bucket's own versioning gives you a way back to any earlier `current.json`. |
+
+AWS S3 is not there yet.
+
+**Recommendation.** For a team on a server of their own: git for the ontology, with a disk for the working copy, or `--bucket` where no disk lasts. A bucket also suits data files and backups. With git:
 
 ```bash
 # one-off: the repository that holds the spaces
@@ -91,7 +125,7 @@ docker run -d -p 7070:7070 -v lorefile-spaces:/spaces -e GIT_SSH_COMMAND="ssh -i
 
 **Data on S3 or GCS.** The rows a space points at can stay in a bucket: a `source:` of kind `s3` (or `httpfs`) with `path: s3://bucket/prefix` makes DuckDB read Parquet straight from there, with credentials from the environment (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, the AWS credential chain, or an HMAC key for GCS through its S3-compatible endpoint). The first use downloads DuckDB's `httpfs` extension, so the container needs outbound network once, or bake the extension into the image. Snowflake and BigQuery are never read by the binary: agents use their own connector and the user's own permissions.
 
-Status: A works today. B is the default inside the app since 2026-11-26: a space whose repository is its own folder or the folder of spaces commits every accepted change with the summary in words as the message and `agent via MCP` or `person via page` as the author, the History page shows and undoes them, and Settings › Share takes any git address with Push and Pull. The per-minute push loop above is now optional, since the Push button does the same with the person's own git login; an automatic push on every commit when a remote is set is a one-line follow-up (`--push-edits`, in [BACKLOG.md](BACKLOG.md)). Clone-at-boot is still the entrypoint's job. Since 0.4.8 history needs no git program (the built-in, `git-builtin`); the Docker image keeps `git` all the same, since Push and Pull over ssh, and with the person's own sign-in, use it. A space nested inside some other project's repository stays uncommitted unless `--commit-edits`. C works with a FUSE mount; sync is your cron job.
+Status: A works today. B is the default inside the app since 2026-11-26: a space whose repository is its own folder or the folder of spaces commits every accepted change with the summary in words as the message and `agent via MCP` or `person via page` as the author, the History page shows and undoes them, and Settings › Share takes any git address with Push and Pull. The per-minute push loop above is now optional, since the Push button does the same with the person's own git login; an automatic push on every commit when a remote is set is a one-line follow-up (`--push-edits`, in [BACKLOG.md](BACKLOG.md)). Clone-at-boot is still the entrypoint's job. Since 0.4.8 history needs no git program (the built-in, `git-builtin`); the Docker image keeps `git` all the same, since Push and Pull over ssh, and with the person's own sign-in, use it. A space nested inside some other project's repository stays uncommitted unless `--commit-edits`. C is `--bucket` since 0.4.10 for Google Cloud Storage (experimental); for S3 it is a mount or your cron job.
 
 **Hosted, later.** A hosted version may come later and would add one safe copy of each space, SSO, an audit log and GitHub sync, with any sync token held by the hosted service, never in a space and never in the open-source binary. It is not being built now; its earlier notes are in [BACKLOG.md](BACKLOG.md) under "Hosted version, later".
 
@@ -126,11 +160,11 @@ The binary is ready to be put behind the things every internal web app sits behi
 | **Edit mode** | Off by default. A write needs the page's sign-in (its cookie; never a bearer token, since 0.3.6), and still carries the page's `X-Lorefile: write` header (a custom header, so a cross-site browser request never gets past the preflight) and, when the browser sends one, an `Origin` that matches the `Host`; it must be JSON and under 4 MB. Scripts can send the header on purpose. Shipped examples never take writes. Over MCP, `--allow-edit` decides whether a proposal is written or queued, as over stdio. | Turn it on behind the token or the proxy. Add `--commit-edits` so each change is a commit with who and why. | Built. |
 | **Secrets** | By convention, YAML holds no credentials: a `source:` names an environment variable (`env: PG_URL`). This is not enforced; `add_source` refuses values that look like a password or token, nothing scans a full-file `propose_change`. | Mount from your secret manager as environment variables. Use read-only database roles. Review proposals before accepting. | Convention. |
 | **Audit** | `.lorefile/activity.jsonl` per space (every edit, proposal, accept, dismiss, with who and when); git history when committing. Since 0.4.5 (experimental), the same facts typed, plus every check and each named token or OAuth connection in use: `lorefile serve --events-log /var/log/lorefile/events.jsonl` appends one JSON line per event (`proposal_created`, `proposal_accepted`, `check_blocked`, `space_changed`, `token_used`, …), written after each answer is sent; a build with the `webhook` feature can also POST each one (`--events-webhook-file <file> --events-secret-file <file>`, signed with HMAC-SHA256 over the timestamp, a delivery id and the body, no retries, at most 1,000 waiting). Events leave private definitions out unless `--events-private` is given. The file is the record; the webhook is best effort. A Push, Push anyway included, a token made or revoked, and a check refused before it ran stay in `activity.jsonl` only. | Ship `events.jsonl` (or point the webhook at your collector) and the proxy's access log to your SIEM; alert on `check_blocked` and on `space_changed` with `outside: true`. Retain per your policy. | Built (local files, and a webhook behind a Cargo feature); shipping is yours. |
-| **Backups** | Files on disk. | Git remote (part 2B) plus disk snapshots. | Yours. |
+| **Backups** | Files on disk, or a bucket (part 2, C1). | Git remote (part 2B) plus disk snapshots, or the bucket's own versioning. | Yours. |
 | **Health** | `GET /healthz` returns `{"ok":true}` without the token. Every other route, `/api/spaces` included, needs it. | Point the load balancer's health check at `/healthz`. | Built. |
 | **Resource limits** | Request bodies are capped at 4 MB and each request runs on its own thread, so a stalled client holds a thread, not the server; writes still serialise on one lock. DuckDB caps rows at 500 and one statement; no memory cap or query timeout. | Container memory limit; a `--duckdb-memory` flag is roadmap. Rate-limit at the proxy. | Partly. |
 | **Container hardening** | Non-root user, no shell needed, one static binary. | Add `--read-only` root filesystem with `/spaces` and `/tmp` writable. | Built in the Dockerfile; image untested here (no Docker on the build machine). |
-| **Replicas** | One process owns one spaces folder. | Run one replica per spaces folder. Two replicas on one shared disk would race on writes. | By design; a hosted control plane handles this. |
+| **Replicas** | One process owns one spaces folder. | Run one replica per spaces folder: two on one shared disk would race on writes. Several servers can share one space through a bucket, each with a folder of its own (part 2, C1). | By design. |
 | **Releases** | Built locally. | CI that builds, runs `cargo test`, validates every example and pack, publishes signed binaries and an image, runs `cargo audit`, produces an SBOM. | Not built. |
 
 **The three things an auditor will ask.** Who can change the ontology (whoever holds the token, or the proxy's group, plus edit mode plus git review). Who changed what (the activity log and git). What can an agent reach (read-only, fenced DuckDB, the rows it can see are the rows its own warehouse login allows).

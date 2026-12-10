@@ -16,8 +16,9 @@ const LAYOUT: u32 = 1;
 /// out changed the page's cookie to. Never the login token or the agent token (`auth.toml`).
 pub(super) const ACCESS: [&str; 5] = ["team.json", "tokens.json", "oauth.json", "oauth.key", "sign-out"];
 
-/// The past changes a space loaded from one file came with (#99).
-const EARLIER: &str = "earlier.jsonl";
+/// What else of `.lorefile/` is the space's: the past changes a space loaded from one file came with (#99),
+/// and the drafts somebody asked a review for (#108).
+const BESIDE: [&str; 2] = ["earlier.jsonl", "draft-reviews.json"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub(super) struct Current {
@@ -86,7 +87,7 @@ impl Current {
     }
 
     pub fn log_bytes(&self) -> u64 {
-        self.log.iter().map(|p| p.bytes).sum()
+        self.log.iter().fold(0, |n, p| n.saturating_add(p.bytes))
     }
 }
 
@@ -197,7 +198,7 @@ pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
         return Err(format!("`{}` is no place for a file of Lorefile's", at));
     }
     let found = match at {
-        _ if at.starts_with("proposals/") || at == EARLIER || at == "sign-out" => crate::spaces::own_path(dir, at),
+        _ if at.starts_with("proposals/") || BESIDE.contains(&at) || at == "sign-out" => crate::spaces::own_path(dir, at),
         _ if at.starts_with("private/") => crate::spaces::way_in(dir.to_path_buf(), at),
         _ if ACCESS.contains(&at) => crate::signin::place(dir, at, true).to_write(),
         _ => return Ok(None),
@@ -213,7 +214,7 @@ pub(super) fn here(dir: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     for name in ACCESS {
         out.insert(name.to_string(), if name == "sign-out" { own.join(name) } else { crate::signin::now(dir, name) });
     }
-    out.insert(EARLIER.into(), own.join(EARLIER));
+    out.extend(BESIDE.iter().map(|name| (name.to_string(), own.join(name))));
     for e in std::fs::read_dir(own.join("proposals")).into_iter().flatten().flatten() {
         out.insert(format!("proposals/{}", e.file_name().to_string_lossy()), e.path());
     }
@@ -257,6 +258,8 @@ fn both(base: Option<&Json>, ours: &Json, theirs: &Json) -> Json {
             let was = |k: &str| base.and_then(|b| b.get(k));
             let keys = t.keys().chain(o.keys().filter(|k| !t.contains_key(*k)));
             Json::Object(keys.filter_map(|k| match (o.get(k), t.get(k)) {
+                // two folders' connections met: the login they count under is read with the bucket's key
+                (Some(_), Some(b)) if k == "login" && base.is_none() => Some((k.clone(), b.clone())),
                 (Some(a), Some(b)) => Some((k.clone(), both(was(k), a, b))),
                 (one, other) => one.or(other).filter(|_| was(k).is_none()).map(|v| (k.clone(), v.clone())),
             }).collect())
@@ -310,6 +313,32 @@ mod tests {
         // a plain name this Lorefile doesn't know is kept in the bucket and never written here
         assert_eq!(place(Path::new("/nowhere"), "later.json").unwrap(), None);
         assert!(place(Path::new("/nowhere"), "auth.toml").unwrap().is_none() && place(Path::new("/nowhere"), "bucket").unwrap().is_none());
+    }
+
+    /// Every file of the space's own that git doesn't hold, and none of the server's.
+    #[test]
+    fn what_is_kept_beside_the_history() {
+        let d = std::env::temp_dir().join(format!("lorefile-kept-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews.json", ".lorefile/proposals/p-1.json", "private/pay.yaml", "private/types/a b.yaml"];
+        let not = [".lorefile/auth.toml", ".lorefile/tokens-used.json", ".lorefile/team-seen.json", ".lorefile/events.jsonl", ".lorefile/bucket/known.json", ".lorefile/examples/x/ontology.yaml", "data/rows.csv", "private/data/rows.csv", "private/.DS_Store", "types/shift.yaml", "key.json"];
+        for f in kept.iter().chain(&not) {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), "{}").unwrap();
+        }
+        let found = here(&d).unwrap();
+        let want: BTreeMap<String, PathBuf> = kept.iter().map(|f| (f.trim_start_matches(".lorefile/").to_string(), d.join(f))).collect();
+        assert_eq!(found, want);
+        for (at, p) in &found {
+            assert_eq!(place(&d, at).unwrap().map(|x| crate::edit::canon(&x)), Some(crate::edit::canon(p)), "{} goes back where it was", at);
+        }
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(d.join("private")).unwrap();
+            std::os::unix::fs::symlink(std::env::temp_dir(), d.join("private")).unwrap();
+            assert!(here(&d).is_err() && place(&d, "private/pay.yaml").is_err(), "through no link, either way");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

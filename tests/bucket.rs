@@ -124,6 +124,17 @@ impl Server {
         (head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), serde_json::from_str(&text).unwrap_or(Json::String(text)))
     }
 
+    /// A request that came through the public address: the status, and the whole answer.
+    fn raw(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        s.write_all(format!("{} {} HTTP/1.1\r\nConnection: close\r\n{}{}Content-Length: {}\r\n\r\n{}", method, path, PUBLIC, headers, body.len(), body).as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        let _ = s.read_to_end(&mut raw);
+        let raw = String::from_utf8_lossy(&raw).into_owned();
+        (raw.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), raw)
+    }
+
     fn cookie(&self) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.write_all(format!("GET /?token={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", TOKEN, self.port).as_bytes()).unwrap();
@@ -165,9 +176,13 @@ impl Server {
         let (s, j) = self.draft(who, name);
         if s != 200 {
             assert!(j["written"] != true, "{}", j);
+            println!("{}: the draft was refused ({}): {}", name, s, j["error"]);
             return false;
         }
         let (s, j) = self.page("/api/draft/publish", who, json!({}));
+        if s != 200 {
+            println!("{}: Publish was refused ({}): {}", name, s, j["error"]);
+        }
         assert_eq!(s == 200, j["written"] == true, "{} {}", s, j);
         s == 200
     }
@@ -208,6 +223,12 @@ fn token(dir: &Path, name: &str, place: &Place) -> String {
 fn git(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").arg("-C").arg(dir).args(args).output().unwrap();
     String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// Nothing is missing from the folder's history.
+fn whole(dir: &Path) {
+    let o = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").arg("-C").arg(dir).args(["fsck", "--full", "--no-dangling"]).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }
 
 fn at_once<T: Send>(f: Vec<Box<dyn FnOnce() -> T + Send + '_>>) -> Vec<T> {
@@ -257,7 +278,7 @@ fn a_new_server_has_everything(s: &Path, place: &Place) {
     };
     assert_eq!(ago(shown(&b)), ago(before), "History, the activity log, Sam's draft and the branches");
     assert_eq!(git(&b.dir, &["for-each-ref", "refs/heads"]), refs, "every branch at the same commit");
-    assert_eq!(git(&b.dir, &["fsck", "--no-dangling"]), "", "and with everything it needs");
+    whole(&b.dir);
     assert_eq!(git(&b.dir, &["status", "--porcelain"]), "");
     let here = b.entities();
     assert!(here.contains("Shift") && !here.contains("Mistake") && !here.contains("Rota"), "{:?}", here);
@@ -304,7 +325,10 @@ fn three_people_publish_at_once(s: &Path, place: &Place, times: usize) {
     for (_, name) in all.iter().filter(|(ok, _)| *ok) {
         assert_eq!(git(&servers[0].dir, &["log", "--first-parent", "--format=%h", "--diff-filter=A", "-m", "--", &format!("types/{}.yaml", file_name(name))]).lines().count(), 1, "{} went in once", name);
     }
-    assert_eq!(git(&servers[1].dir, &["fsck", "--no-dangling"]), "");
+    whole(&servers[1].dir);
+    let late = Server::start(&s.join("late/hr"), place);
+    whole(&late.dir);
+    assert_eq!(git(&late.dir, &["rev-parse", "main"]), main[0]);
 }
 
 /// `DanaThing0` as the file Lorefile makes for it.
@@ -329,6 +353,9 @@ fn accept_against_not_now(s: &Path, place: &Place, rounds: usize) {
     for n in 0..rounds {
         let word = format!("word{}", n);
         let id = a.suggest(&claude, &word);
+        if n % 2 == 0 {
+            b.entities(); // the other server knows it already, and is the quicker one
+        }
         let seen = a.get(&format!("/api/proposals/{}/review", id), "Priya")["fingerprint"].clone();
         let go = std::sync::Barrier::new(2);
         let said = at_once(vec![
@@ -610,14 +637,18 @@ fn a_file_changed_by_hand_is_never_overwritten_and_other_commands_keep_off() {
     assert!(a.publish("Dana", "Rota"));
     assert!(a.dir.join("notes.txt").exists());
     // committed here while the bucket went another way: both stay as they are, and people are told
-    b.rule(|c| if c.write { Act::Do } else { Act::Cut });
+    b.rule(|c| if c.write { Act::Do } else { Act::Say(304) });
     fs::write(a.dir.join("glossary.yaml"), mine.replace("by hand", "by my hand")).unwrap();
     git(&a.dir, &["commit", "-qam", "By my hand"]);
+    let my = git(&a.dir, &["rev-parse", "main"]);
+    drop(a);
     b.well();
-    let before = git(&a.dir, &["rev-parse", "main"]);
-    // (c publishes first, so a's commit is on an older main)
-    assert!(c.publish("Priya", "Till") || a.entities().contains("Till"));
-    let _ = before;
+    assert!(c.publish("Priya", "Till"));
+    let a = Server::start(&s.join("a/hr"), &place);
+    let (st, j) = a.draft("Dana", "Table");
+    assert!(st == 503 && j["error"].as_str().unwrap().starts_with("main was changed in the folder"), "{} {}", st, j);
+    assert_eq!(git(&a.dir, &["rev-parse", "main"]), my);
+    assert!(c.entities().contains("Till"));
     // commands that write the folder by themselves keep off; the ones that read don't
     for args in [&["mcp"][..], &["serve"], &["sync"], &["pull"], &["push"], &["migrate"], &["trust", "accept", "client", "--by", "Dana"], &["validate", "--seen"]] {
         let o = command(args, &place).args(["--dir", a.dir.to_str().unwrap()]).stdin(Stdio::null()).output().unwrap();
@@ -627,6 +658,195 @@ fn a_file_changed_by_hand_is_never_overwritten_and_other_commands_keep_off() {
     let o = command(&["summary", "--dir", a.dir.to_str().unwrap()], &place).output().unwrap();
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Customer"));
     let _ = fs::remove_dir_all(&s);
+}
+
+/// Everything a person can press that writes: each is saved whole, with nothing left uncommitted, and another
+/// server has it.
+#[test]
+fn whatever_the_page_writes_is_saved() {
+    let (b, s) = (StandIn::start(), scratch("routes"));
+    let place = Place::of(&b);
+    restaurant(&s.join("hr"));
+    let _ = fs::remove_dir_all(s.join("hr/private"));
+    let a = Server::start(&s.join("hr"), &place);
+    let claude = token(&a.dir, "claude", &place);
+    let now = || serde_json::from_slice::<Json>(&b.files()["hr/current.json"]).unwrap();
+    let press = |what: &str, path: &str, who: &str, body: Json| {
+        let was = now();
+        let (st, j) = a.page(path, who, body);
+        assert_eq!(st, 200, "{}: {}", what, j);
+        assert_ne!(now(), was, "{}: saved", what);
+        assert_eq!(now()["branches"]["main"]["tip"], git(&a.dir, &["rev-parse", "main"]), "{}", what);
+        assert_eq!(git(&a.dir, &["status", "--porcelain"]), "", "{}", what);
+        j
+    };
+    press("a draft", "/api/patch", "Sam", json!({ "op": "set_type_description", "type": "Customer", "text": "A guest, said Sam." }));
+    assert!(a.publish("Priya", "Shift"));
+    press("Update my draft", "/api/draft/update", "Sam", json!({}));
+    press("Publish", "/api/draft/publish", "Sam", json!({}));
+    press("a grade", "/api/trust", "Sam", json!({ "op": "accept", "kind": "term", "name": "client" }));
+    press("a file moved to private/", "/api/edit", "Dana", json!({ "file": "types/shift.yaml", "to_private": true }));
+    assert!(now()["files"].get("private/types/shift.yaml").is_some() || now()["files"].as_object().unwrap().keys().any(|f| f.starts_with("private/") && f.ends_with("shift.yaml")), "{}", now()["files"]);
+    let id = a.suggest(&claude, "patron");
+    press("Not now", "/api/proposals/dismiss", "Dana", json!({ "id": id, "why": "later" }));
+    press("Look again", "/api/proposals/reopen", "Dana", json!({ "id": id }));
+    let seen = a.get(&format!("/api/proposals/{}/review", id), "Dana")["fingerprint"].clone();
+    press("Accept", "/api/proposals/accept", "Dana", json!({ "id": id, "seen": seen }));
+    press("Take it back", "/api/proposals/take_back", "Dana", json!({ "id": id }));
+    let (st, _) = a.draft("Dana", "Rota");
+    assert_eq!(st, 200);
+    press("Discard", "/api/draft/discard", "Dana", json!({}));
+    // Share, with a folder as the shared copy: Push and Sync
+    git(&s, &["init", "-q", "--bare", "shared.git"]);
+    assert_eq!(a.page("/api/git/remote", "Dana", json!({ "url": s.join("shared.git").to_str().unwrap() })).0, 200);
+    press("Push", "/api/git/push", "Dana", json!({}));
+    git(&s, &["clone", "-q", "-b", "main", "shared.git", "colleague"]);
+    fs::write(s.join("colleague/glossary.yaml"), fs::read_to_string(s.join("colleague/glossary.yaml")).unwrap() + "  - term: covers\n    means: Customer\n").unwrap();
+    git(&s.join("colleague"), &["-c", "user.name=Lee", "-c", "user.email=lee@localhost", "commit", "-qam", "Covers"]);
+    git(&s.join("colleague"), &["push", "-q", "origin", "HEAD:main"]);
+    assert!(a.publish("Priya", "Table"));
+    press("Sync, when both went on", "/api/git/sync", "Dana", json!({}));
+    assert!(fs::read_to_string(a.dir.join("glossary.yaml")).unwrap().contains("covers"));
+    press("an AI app's token revoked", "/api/tokens/claude/revoke", "Dana", json!({}));
+    // another server has all of it
+    let c = Server::start(&s.join("new/hr"), &place);
+    assert_eq!(git(&c.dir, &["for-each-ref", "refs/heads"]), git(&a.dir, &["for-each-ref", "refs/heads"]));
+    assert_eq!(c.get("/api/activity", "Dana"), a.get("/api/activity", "Dana"));
+    assert_eq!(c.tool(&claude, "search", json!({ "query": "client" })).0, 401, "revoked everywhere");
+    assert!(c.entities().contains("Table"));
+    whole(&c.dir);
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// The server's own starts and stops: the bucket silent at the start, a first start cut off half way, a second
+/// server on the same folder, a save whose end nobody saw, and a branch set back with git.
+#[test]
+fn a_server_starts_and_stops_at_any_moment() {
+    let (b, s) = (StandIn::start(), scratch("starts"));
+    let place = Place::of(&b);
+    restaurant(&s.join("hr"));
+    let mut a = Server::start(&s.join("hr"), &place);
+    assert!(a.publish("Dana", "Shift"));
+    let said = Server::try_start(&a.dir, &place, &[]).err().unwrap();
+    assert!(said.contains("another server has the folder"), "{}", said);
+
+    // the last swap went in, and then the bucket was gone: nobody can say, and the page doesn't
+    assert_eq!(a.draft("Sam", "Rota").0, 200);
+    let swapped = std::sync::atomic::AtomicBool::new(false);
+    b.rule(move |c| match (c.write && c.file.ends_with("current.json"), swapped.load(std::sync::atomic::Ordering::SeqCst)) {
+        (_, true) => Act::Cut,
+        (true, false) => {
+            swapped.store(true, std::sync::atomic::Ordering::SeqCst);
+            Act::DoAndCut
+        }
+        _ => Act::Do,
+    });
+    let (st, j) = a.page("/api/draft/publish", "Sam", json!({}));
+    assert!(st == 503 && j["error"].as_str().unwrap().contains("can't say whether it went in"), "{} {}", st, j);
+    assert!(!dir_has(&a.dir, "types/rota.yaml"));
+    b.well();
+    std::thread::sleep(Duration::from_secs(9)); // a silent bucket is asked less often
+    assert!(a.entities().contains("Rota"), "it had, and now it is here");
+
+    // the bucket is silent when the server starts: people read what is here
+    a.kill();
+    b.rule(|_| Act::Cut);
+    let mut a = Server::start(&s.join("hr"), &place);
+    assert!(a.entities().contains("Rota"));
+    assert!(a.get("/api/storage", "Sam")["problem"].as_str().unwrap().contains("can't be reached"));
+    assert!(Server::try_start(&s.join("new/hr"), &place, &[]).err().unwrap().contains("can't be reached"), "with nothing here there is nothing to read");
+    b.well();
+
+    // a first start that stopped while it brought the space in
+    b.rule(|c| if c.file.ends_with(".pack") { Act::Hang } else { Act::Do });
+    std::thread::scope(|t| {
+        let started = t.spawn(|| Server::try_start(&s.join("cut/hr"), &place, &[]).is_err());
+        let until = Instant::now() + Duration::from_secs(20);
+        while !dir_has(&s, "cut/hr/.git") && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        Command::new("pkill").args(["-9", "-f", s.join("cut/hr").to_str().unwrap()]).status().unwrap();
+        assert!(started.join().unwrap());
+    });
+    b.well();
+    let cut = Server::start(&s.join("cut/hr"), &place);
+    assert!(cut.entities().contains("Rota"));
+
+    // main set back with git, here: other people's work stays in the bucket
+    let main = git(&a.dir, &["rev-parse", "main"]);
+    git(&a.dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let (st, j) = a.draft("Sam", "Till");
+    assert!(st == 503 && j["error"].as_str().unwrap().contains(&format!("git reset --hard {}", main)), "{} {}", st, j);
+    assert!(cut.entities().contains("Rota"));
+    git(&a.dir, &["reset", "-q", "--hard", &main]);
+    assert_eq!(a.draft("Sam", "Till").0, 200);
+    a.kill();
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// ChatGPT's or Claude's connection, allowed on one server, opens the others; disconnected on one, it is
+/// refused by all. What a server tells its host is told once, and never for a save that was put back.
+#[test]
+fn an_app_that_signed_in_and_the_events_for_a_host_count_once_for_all_servers() {
+    let (b, s) = (StandIn::start(), scratch("oauth"));
+    let place = Place::of(&b);
+    restaurant(&s.join("0/hr"));
+    let servers: Vec<Server> = (0..2).map(|i| {
+        let log = s.join(format!("events-{}.jsonl", i));
+        Server::try_start(&s.join(format!("{}/hr", i)), &place, &["--events-log", log.to_str().unwrap(), "--public-url", "https://hr.restaurant.test"]).unwrap()
+    }).collect();
+    let (a, c) = (&servers[0], &servers[1]);
+    let access = allow(a);
+    let ask = |srv: &Server| srv.raw("POST", "/mcp", &format!("Authorization: Bearer {}\r\nContent-Type: application/json\r\n", access), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).0;
+    assert_eq!(ask(a), 200);
+    c.entities();
+    assert_eq!(ask(c), 200, "the other server lets it in too");
+    let third = Server::try_start(&s.join("2/hr"), &place, &["--public-url", "https://hr.restaurant.test"]).unwrap();
+    assert_eq!(ask(&third), 200, "and so does a new one");
+    let (st, j) = c.page("/api/oauth/connections/all/revoke", "Dana", json!({}));
+    assert_eq!(st, 200, "{}", j);
+    a.entities();
+    assert_eq!(ask(a), 401, "disconnected on one, refused by all");
+
+    b.delay(Duration::from_millis(10));
+    let go = std::sync::Barrier::new(2);
+    let said: usize = at_once(servers.iter().zip(["Dana", "Sam"]).map(|(srv, who)| {
+        let go = &go;
+        Box::new(move || {
+            go.wait();
+            (0..6).filter(|n| srv.publish(who, &format!("{}Thing{}", who, n))).count()
+        }) as Box<dyn FnOnce() -> usize + Send>
+    }).collect()).into_iter().sum();
+    std::thread::sleep(Duration::from_millis(200));
+    let told: Vec<Json> = (0..2).flat_map(|i| fs::read_to_string(s.join(format!("events-{}.jsonl", i))).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<Json>>()).collect();
+    let saves: Vec<&Json> = told.iter().filter(|e| e["kind"] == "space_changed" && e["outside"] != true).collect();
+    let commits: BTreeSet<&str> = saves.iter().filter_map(|e| e["commit"].as_str()).collect();
+    assert_eq!((saves.len(), commits.len()), (said, said), "one for each publish: {:?}", saves);
+    third.entities();
+    for c in commits {
+        assert!(git(&third.dir, &["branch", "--contains", c]).contains("main"), "{} is in everybody's main", c);
+    }
+    let _ = fs::remove_dir_all(&s);
+}
+
+const PUBLIC: &str = "Host: hr.restaurant.test\r\nX-Forwarded-Proto: https\r\n";
+
+/// The whole sign-in of an app: it registers, Dana allows it on the page, and it gets its token.
+fn allow(srv: &Server) -> String {
+    let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{:02X}", b) }).collect::<String>();
+    let (back, resource) = ("http://127.0.0.1:33418/callback", "https://hr.restaurant.test/mcp");
+    let (st, body) = srv.raw("POST", "/oauth/register", "Content-Type: application/json\r\n", &json!({ "client_name": "Claude", "redirect_uris": [back], "token_endpoint_auth_method": "none" }).to_string());
+    assert_eq!(st, 201, "{}", body);
+    let client = serde_json::from_str::<Json>(body.split_once("\r\n\r\n").unwrap().1).unwrap()["client_id"].as_str().unwrap().to_string();
+    let (_, page) = srv.raw("GET", &format!("/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=s&scope={}&resource={}", client, enc(back), enc("lorefile:read lorefile:propose"), enc(resource)), "", "");
+    let id = page.split("name=\"request\" value=\"").nth(1).unwrap_or_else(|| panic!("{}", page)).split('"').next().unwrap().to_string();
+    let (st, sent) = srv.raw("POST", "/oauth/authorize", &format!("Content-Type: application/x-www-form-urlencoded\r\nOrigin: https://hr.restaurant.test\r\nCookie: {}\r\n", srv.cookie()), &format!("request={}&decision=allow&propose=on", id));
+    assert_eq!(st, 302, "{}", sent);
+    let code = sent.split("code=").nth(1).unwrap().split(['&', '\r']).next().unwrap().to_string();
+    let (st, got) = srv.raw("POST", "/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", &format!("grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk&resource={}", code, enc(back), client, enc(resource)));
+    assert_eq!(st, 200, "{}", got);
+    serde_json::from_str::<Json>(got.split_once("\r\n\r\n").unwrap().1).unwrap()["access_token"].as_str().unwrap().to_string()
 }
 
 /// All of it on a real Google Cloud Storage bucket: `LOREFILE_TEST_BUCKET=gs://<bucket>/<folder> cargo test

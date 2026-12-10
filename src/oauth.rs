@@ -668,6 +668,9 @@ pub struct Config {
     /// How the `Seen` line shows the sign-in link: `None` puts the token in it (a token from
     /// the file), `Some(words)` names where the token is (from `--token` or `LOREFILE_TOKEN`).
     pub link_note: Option<String>,
+    /// Other servers have the same connections, from one bucket (#110): the file is written only for a change
+    /// to one of them, never for when it was last used, so no check of a token is a save.
+    pub shared: bool,
 }
 
 /// One connection's rights, from a valid access token.
@@ -912,6 +915,18 @@ fn clean_name(name: &str) -> String {
     if n.is_empty() { "Unnamed client".to_string() } else { n }
 }
 
+/// The key the login token's fingerprint is made with, made now if there is none: every server of a bucket
+/// (#110) needs the one key, or each would take the others' connections for ones under another login.
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+pub(crate) fn make_key(root: &Path) -> std::io::Result<()> {
+    let at = crate::signin::place(root, "oauth.key", true);
+    if at.read().ok().and_then(|t| hex_decode(&t)).is_some_and(|k| k.len() == 32) {
+        return Ok(());
+    }
+    let key = random_bytes(32).ok_or_else(|| std::io::Error::other("no random bytes"))?;
+    write_private(&at.to_write()?, &format!("{}\n", hex(&key)))
+}
+
 impl Server {
     /// Load `<root>/.lorefile/oauth.json` (or start empty), drop grants made under another
     /// login token, prune, and save.
@@ -1100,7 +1115,7 @@ impl Server {
         let stale = c.last_used.map(|t| now - t >= USE_SAVE_EVERY).unwrap_or(true);
         c.last_used = Some(now);
         let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone(), spaces: c.spaces.clone() };
-        if stale {
+        if stale && !self.cfg.shared {
             let _ = self.save(&st);
         }
         Some(grant)
@@ -1926,7 +1941,7 @@ mod tests {
     }
 
     fn server(dir: &Path, login: &str, clock: Clock) -> Server {
-        Server::open(dir, Config { login: login.into(), pinned: None, extra_redirects: vec![], edit_allowed: false, link_note: Some("test".into()) }, clock)
+        Server::open(dir, Config { login: login.into(), pinned: None, extra_redirects: vec![], edit_allowed: false, link_note: Some("test".into()), shared: false }, clock)
     }
 
     fn scratch(name: &str) -> PathBuf {

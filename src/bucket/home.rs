@@ -30,8 +30,10 @@ const LOOK_LIMIT: Duration = Duration::from_secs(3);
 const DOWN: Duration = Duration::from_secs(5);
 const BUSY: Duration = Duration::from_secs(30);
 const ONE_FILE: Duration = Duration::from_secs(90);
-/// How often a request is answered again because others saved the same thing first.
-const TRIES: u32 = 10;
+/// How often a request is answered again because others saved the same thing first, and the wait before
+/// it: short and never longer, as each time somebody else was faster.
+const TRIES: u32 = 20;
+const AGAIN: Duration = Duration::from_millis(30);
 /// After this many, a branch's packs and the log's pieces are put into one.
 const MANY: usize = 50;
 
@@ -106,6 +108,48 @@ pub struct Home {
     /// What is wrong, for the page: nothing is saved until it is settled.
     problem: Mutex<Option<String>>,
     prints: Mutex<HashMap<PathBuf, Print>>,
+    /// Held for as long as this server runs.
+    _mine: std::fs::File,
+}
+
+/// The folder for this server alone: two on one working copy would each take the other's save for something
+/// to put back. The system lets go of it when the server ends, however it ends. One that is just stopping,
+/// as when a new version takes its place, is waited for.
+fn take_folder(dir: &Path) -> Result<std::fs::File, String> {
+    let path = crate::spaces::own_path(dir, "bucket/lock").map_err(|e| e.to_string())?;
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let got = std::fs::create_dir_all(path.parent().unwrap_or(dir)).and_then(|_| open_alone(&path));
+        match got {
+            Ok(Some(f)) => return Ok(f),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => return Err(format!("another server has the folder {} as its working copy: give each server a folder of its own, and both the same bucket", dir.display())),
+            Err(e) => return Err(format!("opening {}: {}", path.display(), e)),
+        }
+    }
+}
+
+/// The file, locked; `None` while another process has it.
+#[cfg(unix)]
+fn open_alone(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    // SAFETY: `flock` takes a file descriptor and two flags, touches no memory, and `f` is open here.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(f));
+    }
+    let e = std::io::Error::last_os_error();
+    if e.kind() == std::io::ErrorKind::WouldBlock { Ok(None) } else { Err(e) }
+}
+
+#[cfg(windows)]
+fn open_alone(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // shared with nobody: a second open fails while this one lasts (32: a sharing violation)
+    match std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path) {
+        Err(e) if e.raw_os_error() == Some(32) => Ok(None),
+        done => done.map(Some),
+    }
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,7 +188,8 @@ impl Home {
         if let Some(base) = crate::compose::base_dirs(&dir).first() {
             return Err(format!("this space uses {}, a space beside it, which {} would not have: a new server could not read this one", base.display(), shown));
         }
-        let home = Home { shown: shown.clone(), bucket, dir, gate: RwLock::new(()), known: Mutex::new(Known { bucket: shown, generation: None, current: Current::default(), turn: 0 }), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default() };
+        let mine = take_folder(&dir)?;
+        let home = Home { _mine: mine, shown: shown.clone(), bucket, dir, gate: RwLock::new(()), known: Mutex::new(Known { bucket: shown, generation: None, current: Current::default(), turn: 0 }), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default() };
         let was: Option<Known> = std::fs::read(home.own(KNOWN)?).ok().and_then(|t| serde_json::from_slice(&t).ok());
         if home.own(TRYING)?.exists() {
             match &was {
@@ -160,8 +205,8 @@ impl Home {
                 Some(was) => *k = was,
                 None => home.begin(&mut k)?,
             }
-            match home.settle(&mut k) {
-                Ok(_) => {}
+            match home.settle(&mut k, &mut Moved::default()) {
+                Ok(()) => {}
                 // what is here is an earlier copy of the bucket's: people can read it meanwhile
                 Err(e) if known_here => home.say(Some(e)),
                 Err(e) => return Err(e),
@@ -206,6 +251,7 @@ impl Home {
                     return Err(format!("{} holds files that are not Lorefile's ({}): give the space a folder of its own in the bucket", self.shown, other));
                 }
                 self.own_history()?;
+                crate::oauth::make_key(&self.dir).map_err(|e| format!("writing oauth.key: {}", e))?;
                 k.current = Current::new(&self.branch()?);
                 k.generation = Some(0);
                 return Ok(());
@@ -312,7 +358,7 @@ impl Home {
             if let Stop::Said(why) = stop {
                 return Err(why);
             }
-            pause(Duration::from_millis(50 << again.min(4)));
+            pause(AGAIN);
         }
         Err(OTHERS.into())
     }
@@ -337,12 +383,9 @@ impl Home {
                 self.go_back(k, true)?;
                 seen = Moved { space: true, access: true };
             }
-            self.settle(k)
+            self.settle(k, &mut seen)
         })();
         self.say(done.as_ref().err().cloned());
-        if let Ok(news) = &done {
-            seen |= *news;
-        }
         if seen != Moved::default() {
             moved(seen);
         }
@@ -552,10 +595,9 @@ impl Home {
     }
 
     /// The folder as the bucket is now: what only this folder has is saved (a token made in a terminal, a
-    /// commit made with git, everything on the first start), and the news comes in. An error in words when
-    /// that can't be; nothing is lost then.
-    fn settle(&self, k: &mut Known) -> Result<Moved, String> {
-        let mut seen = Moved::default();
+    /// commit made with git, everything on the first start), and the news comes in, with `seen` told what
+    /// that changed. An error in words when it can't be; nothing is lost then.
+    fn settle(&self, k: &mut Known, seen: &mut Moved) -> Result<(), String> {
         for again in 0..TRIES {
             let found = self.ask_current(k.generation.filter(|g| *g > 0)).map_err(|e| self.down(e))?;
             let news = match found {
@@ -567,27 +609,32 @@ impl Home {
             let filling = k.current.main_tip().is_none() && k.generation != Some(0);
             if !filling {
                 self.all_committed()?;
+                // somebody cut the activity log here: it is the bucket's again
+                if std::fs::metadata(self.dir.join(".lorefile").join(LOG)).map(|m| m.len()).unwrap_or(0) < k.current.log_bytes() {
+                    let pieces: Vec<String> = k.current.log.iter().map(|p| p.file.clone()).collect();
+                    keep(&self.own(LOG)?, &self.fetch(&pieces)?.concat())?;
+                }
             }
             let left = self.changes(&k.current)?;
             if let Some((_, theirs)) = &news {
-                self.line_up_access(k, theirs, &left)?;
+                seen.access |= self.line_up_access(k, theirs, &left)?;
             }
             match news {
-                None if left.is_empty() => return Ok(seen),
+                None if left.is_empty() => return Ok(()),
                 Some((generation, theirs)) if left.is_empty() || filling => {
-                    seen |= self.bring(k, theirs, generation)?;
+                    *seen |= self.bring(k, theirs, generation)?;
                     if left.is_empty() {
-                        return Ok(seen);
+                        return Ok(());
                     }
                 }
-                news => match self.save(k, How::Left { alone: again > 0 }) {
+                news => match self.only_forward(&k.current, &left).map_err(Stop::Said).and_then(|_| self.save(k, How::Left { alone: again > 0 })) {
                     Ok(()) => {}
                     Err(Stop::Said(why)) => return Err(why),
                     Err(Stop::Moved) => {
                         if let Some(what) = news.and_then(|(_, t)| twice(&k.current, &t, &left)) {
                             return Err(format!("{} was changed in the folder {} outside Lorefile, and differently in {}, so nothing is saved or brought in. Keep a copy of what is here, stop this server, and start it with an empty folder.", what, self.dir.display(), self.shown));
                         }
-                        pause(Duration::from_millis(50 << again.min(4)));
+                        pause(AGAIN);
                     }
                 },
             }
@@ -595,9 +642,23 @@ impl Home {
         Err(OTHERS.into())
     }
 
+    /// What something else did to a branch here only adds to it: a branch set back or taken away in this
+    /// folder would take other people's work out of the bucket.
+    fn only_forward(&self, was: &Current, left: &Changes) -> Result<(), String> {
+        for (name, tip) in &left.branches {
+            let Some(old) = was.tip(name) else { continue };
+            let on = tip.as_ref().is_some_and(|t| crate::history::current().is_ancestor(&self.dir, old, t).unwrap_or(false));
+            if !on {
+                return Err(format!("the branch {} was set back or taken away in the folder {} outside Lorefile, so nothing is saved to {} or brought in from it. Put it back there with git: git {} {}", name, self.dir.display(), self.shown, if *name == was.main { "reset --hard".to_string() } else { format!("branch -f {}", name) }, old));
+            }
+        }
+        Ok(())
+    }
+
     /// Who may come in changed here and in the bucket: the folder gets both changes, as one of its own on
-    /// top of the bucket's.
-    fn line_up_access(&self, k: &mut Known, theirs: &Current, left: &Changes) -> Result<(), String> {
+    /// top of the bucket's. Returns whether that was so.
+    fn line_up_access(&self, k: &mut Known, theirs: &Current, left: &Changes) -> Result<bool, String> {
+        let mut any = false;
         for at in ACCESS {
             let (Some(Some(path)), Some(file)) = (left.files.get(at), theirs.files.get(at)) else { continue };
             if k.current.files.get(at) == Some(file) {
@@ -608,8 +669,9 @@ impl Home {
             let ours = std::fs::read(path).map_err(|e| format!("reading {}: {}", path.display(), e))?;
             keep(path, &line_up(&base, &ours, &self.read_copy(file)?))?;
             k.current.files.insert(at.to_string(), file.clone());
+            any = true;
         }
-        Ok(())
+        Ok(any)
     }
 
     /// This folder's own copies of these files of the bucket, fetched when they aren't here yet.
@@ -694,11 +756,10 @@ impl Home {
     /// The activity log as `theirs` has it, with what only this folder has at its end; `None` when it is that.
     fn log_as(&self, was: &Current, theirs: &Current) -> Result<Option<Vec<u8>>, String> {
         let path = self.dir.join(".lorefile").join(LOG);
-        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if was.log == theirs.log && len >= was.log_bytes() {
+        if was.log == theirs.log {
             return Ok(None);
         }
-        // the pieces that are here already are cut out of the file, unless somebody cut it
+        // the pieces that are here already are cut out of the file
         let here = std::fs::read(&path).unwrap_or_default();
         let whole = here.len() as u64 >= was.log_bytes();
         let mut at = 0;
@@ -714,7 +775,11 @@ impl Home {
         let come: HashMap<&String, Vec<u8>> = want.iter().zip(self.fetch(&want)?).collect();
         let mut out = Vec::new();
         for p in &theirs.log {
-            out.extend_from_slice(have.get(&p.file).copied().or(come.get(&p.file).map(Vec::as_slice)).unwrap_or_default());
+            let part = have.get(&p.file).copied().or(come.get(&p.file).map(Vec::as_slice)).unwrap_or_default();
+            if part.len() as u64 != p.bytes {
+                return Err(format!("{} can't be used: its current.json is wrong about {}", self.shown, p.file));
+            }
+            out.extend_from_slice(part);
         }
         out.extend_from_slice(here.get(at..).filter(|_| whole).unwrap_or_default());
         Ok(Some(out))
@@ -833,6 +898,7 @@ impl Home {
                         unsure = true;
                         why = Some(Fail::Unreachable(e));
                     }
+                    Err(Fail::Refused(_)) if unsure => return Err(Stop::Said(UNSURE.into())),
                     Err(Fail::Refused(e)) => return Err(Stop::Said(format!("This was not saved. {}", self.down(Fail::Refused(e))))),
                 }
             }

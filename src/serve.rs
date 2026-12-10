@@ -2021,7 +2021,7 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
                 Some(TokenFrom::Flag) => Some("sign in with the token given to --token".to_string()),
                 _ => None,
             };
-            let cfg = oauth::Config { login: t.clone(), pinned: flags.public_url.clone(), extra_redirects: flags.redirects.clone(), edit_allowed: edit.allow, link_note };
+            let cfg = oauth::Config { login: t.clone(), pinned: flags.public_url.clone(), extra_redirects: flags.redirects.clone(), edit_allowed: edit.allow, link_note, shared: home.is_some() };
             Some(Arc::new(oauth::Server::open(&reg.root, cfg, oauth::Clock::system())))
         }
         _ => None,
@@ -2817,7 +2817,14 @@ struct Door {
 fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     let mut asked = Asked::of(&req);
     let resp = match door(&asked, ctx) {
-        Err(resp) => resp,
+        Err(resp) => {
+            // a sign-in link that was opened may have written who is signed in: the other servers of a bucket
+            // learn it now (#110)
+            if let Some(home) = ctx.home.as_ref().filter(|_| asked.params.contains_key("token") && resp.status_code() == StatusCode(303)) {
+                home.access(&|moved| folder_moved(moved, reg, ctx), |_| ());
+            }
+            resp
+        }
         Ok(d) if asked.wants_stream() => return mcp_stream(req, &asked, reg, ctx, d.who.as_ref().unwrap_or(&Caller::Owner)),
         Ok(d) => match read_body(&mut req, &mut asked, &d) {
             Err(resp) => resp,
@@ -4521,7 +4528,7 @@ mod tests {
         assert!(unsaved());
         assert!(super::write_sign_out(&dir, "abc").unwrap_err().to_string().contains("is a link"));
         assert!(crate::tokens::add(&dir, "open-webui", crate::tokens::Level::Read, false, None, None).is_err());
-        let cfg = crate::oauth::Config { login: "a-login-token-of-some-length".into(), pinned: None, extra_redirects: vec![], edit_allowed: false, link_note: None };
+        let cfg = crate::oauth::Config { login: "a-login-token-of-some-length".into(), pinned: None, extra_redirects: vec![], edit_allowed: false, link_note: None, shared: false };
         assert!(crate::oauth::Server::open(&dir, cfg, crate::oauth::Clock::system()).load_error.is_some_and(|e| e.contains("is a link")));
         assert_eq!(std::fs::read_dir(&away).unwrap().count(), 0, "nothing where the link points");
         // a folder of its own, with a link at the file's name

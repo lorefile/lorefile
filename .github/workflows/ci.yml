@@ -83,6 +83,9 @@ jobs:
             echo "::error::the serve feature pulls in a dependency of the command line"; exit 1
           fi
           cargo test --locked --no-default-features --features serve --no-fail-fast
+      # The same with `bucket` (#110), in an app without the command line. Its tests are in the whole suite.
+      - name: the library with the bucket feature compiles
+        run: cargo clippy --lib --locked --no-default-features --features bucket -- -D warnings
       - name: every shipped folder compiles clean
         run: |
           for d in examples/* packs/*; do

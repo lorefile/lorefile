@@ -9,3 +9,5 @@ Every feature set's suite is green on its own (#62), so a test says which option
 The five sets, each `0 failed` (CI runs four and compiles `--features rdf`): `cargo test --locked` (every feature), and `cargo test --locked --no-default-features --no-fail-fast` with `--features cli` (the small CSV-only program), `--features rdf` (the program with no built-in git), nothing more (the library alone) and `--features serve` (the library with its server).
 
 What a set leaves out: `cargo test --locked <flags> -- --list 2>/dev/null | grep -c ': test$'` on each, and compare.
+
+**A space in a bucket** (#110): `tests/bucket.rs` runs several servers on a stand-in for Google Cloud Storage (`tests/support/bucket.rs`). The same on a real bucket, in new folders of its own there, with the key where Google's tools look for it: `LOREFILE_TEST_BUCKET=gs://<bucket>/<folder> cargo test --locked --test bucket -- --ignored --nocapture`.

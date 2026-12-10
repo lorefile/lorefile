@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### New: keep a space in a Google Cloud Storage bucket (experimental, #110)
+
+`lorefile serve` keeps a space in a folder on one computer. With `--bucket`, its home is a bucket, and the folder is a working copy that can be lost.
+
+```
+lorefile serve --dir ./hr --bucket gs://restaurant/hr --allow-edit
+```
+
+- **Before:** Dana hosts Lorefile for a restaurant's HR team. The server is replaced overnight, and Sam's draft, the suggestions that were waiting and the private definitions are gone: Push sends `main` only. **After:** the new server reads the bucket, and all of it is there, with History and the people's and AI apps' access.
+- **The page says "saved" only when the bucket has it.** `main`, a draft and a suggestion's card are saved together or not at all. If the bucket can't be reached, people and AI apps go on reading, and a save is refused with the reason.
+- **Several servers can share one bucket.** If two people save at the same moment, the second save is made again on top of the first. Nobody overwrites anybody.
+- **The first start** fills an empty bucket from the folder, or an empty folder from the bucket. Two different spaces stop it, with nothing changed.
+- **The key is the server's, never the space's.** Lorefile reads it where Google's own tools look: the file `GOOGLE_APPLICATION_CREDENTIALS` names, or the account a Google Cloud server has of its own. It is never copied, logged, shown or saved.
+- **`private/` and the waiting suggestions are saved in the bucket too**, as it is the space's home. The login token, the agent token and the rows in `data/` are not: give every server the same `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN`.
+- Settings › Storage says where the space is kept, when it was last saved and by whom, and how the server signs in. An app that starts the server itself uses `ServeOptions::bucket`.
+- While a folder is a bucket's working copy, only its server writes to it: `lorefile mcp`, `sync`, `pull`, `push`, `migrate` and the other commands that would change it say so and stop. `lorefile token` still works there.
+- Without `--bucket`, nothing changes. The file format doesn't change either way. [PRODUCTION.md](PRODUCTION.md), part 2, has the details.
+
 ## 0.4.9 (2026-12-10)
 
 Three things are safer. A built-in example shows only files that came with Lorefile. An agent can't soften or remove a blocking guardrail by itself. And no other website can show Lorefile's page inside its own. The file format is still 5, and no check's answer changes.

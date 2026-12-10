@@ -3395,6 +3395,25 @@ pub struct ServeOptions {
     bucket: Option<String>,
 }
 
+#[cfg(feature = "bucket")]
+impl ServeOptions {
+    /// \[experimental\] Keep the space in a Google Cloud Storage bucket, as `lorefile serve --bucket`
+    /// (#110): `gs://restaurant/hr`. The folder given to [`Server::start`], which is made when it isn't
+    /// there, is then a working copy of one space: an empty bucket is filled from it, an empty folder from
+    /// the bucket, and an answer that says something was saved leaves only once the bucket has it.
+    /// `private/`, the waiting proposals, the activity log and the hashes of the tokens are kept there too.
+    ///
+    /// This is the one place the library reads a credential, and the one option that reads the
+    /// environment: the key file `GOOGLE_APPLICATION_CREDENTIALS` names, or a Google Cloud server's own
+    /// account, signs in to this bucket and is used for nothing else (STABILITY.md, rule 11). While the
+    /// server runs, change the space through it alone: what another call writes into the folder can be
+    /// lost when a save is put back. Needs the `bucket` feature.
+    pub fn bucket(mut self, address: &str) -> ServeOptions {
+        self.bucket = Some(address.to_string());
+        self
+    }
+}
+
 /// Your app's sign-in, as [`ServeOptions::identify`] keeps it.
 #[cfg(feature = "serve")]
 type HostHook = Arc<dyn Fn(&HostRequest) -> Option<HostCaller> + Send + Sync>;
@@ -3505,23 +3524,6 @@ impl ServeOptions {
     /// may not see them reads it, whoever caused it).
     pub fn events_private(mut self, yes: bool) -> ServeOptions {
         self.events_private = yes;
-        self
-    }
-
-    /// \[experimental\] Keep the space in a Google Cloud Storage bucket, as `lorefile serve --bucket`
-    /// (#110): `gs://restaurant/hr`. The folder given to [`Server::start`], which is made when it isn't
-    /// there, is then a working copy of one space: an empty bucket is filled from it, an empty folder from
-    /// the bucket, and an answer that says something was saved leaves only once the bucket has it.
-    /// `private/`, the waiting proposals, the activity log and the hashes of the tokens are kept there too.
-    ///
-    /// This is the one place the library reads a credential, and the one option that reads the
-    /// environment: the key file `GOOGLE_APPLICATION_CREDENTIALS` names, or a Google Cloud server's own
-    /// account, signs in to this bucket and is used for nothing else (STABILITY.md, rule 11). While the
-    /// server runs, change the space through it alone: what another call writes into the folder can be
-    /// lost when a save is put back. Needs the `bucket` feature.
-    #[cfg(feature = "bucket")]
-    pub fn bucket(mut self, address: &str) -> ServeOptions {
-        self.bucket = Some(address.to_string());
         self
     }
 

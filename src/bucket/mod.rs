@@ -25,6 +25,9 @@ mod google;
 mod home;
 #[cfg(feature = "bucket")]
 pub use home::Home;
+#[cfg(all(test, feature = "bucket"))]
+#[path = "../../tests/support/bucket.rs"]
+mod stand_in;
 
 use std::path::Path;
 
