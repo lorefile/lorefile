@@ -12,6 +12,8 @@ use walkdir::WalkDir;
 #[derive(Debug, Default)]
 pub struct Raw {
     pub root: PathBuf,
+    /// The folder as the caller named it, which may be a link: the spaces beside it are beside this one.
+    pub named: PathBuf,
     pub manifest: Option<Manifest>,
     pub types: Vec<TypeDef>,
     pub relationships: Vec<RelationshipStandalone>,
@@ -112,6 +114,7 @@ pub fn load(root: &Path) -> Result<Raw> {
 /// through it: its anchor names no folder, and its files are the store's (`store::listed`).
 pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     let bound = crate::store::binding(root);
+    let named = root.to_path_buf();
     let root = match &bound {
         Some(b) => b.root.clone(),
         None => root
@@ -120,6 +123,7 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     };
     let mut raw = Raw {
         root: root.clone(),
+        named,
         applied: overrides.clone(),
         // made whole, as a folder's root is, so a row's path reads the same through a store
         rows: bound.as_ref().map(|b| b.store.rows().map(|r| r.canonicalize().unwrap_or(r)).unwrap_or_else(|| b.root.clone())),

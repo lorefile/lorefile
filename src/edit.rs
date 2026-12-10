@@ -1693,18 +1693,16 @@ pub fn held_for_a_person(root: &Path, before: &Ontology, files: &[(String, Strin
     out.extend(skips_changed(before, &after));
     out.extend(person_only(before, &after));
     // a space built on this one may keep the guardrail for an action that is written here. Neither that
-    // space nor the guardrail is named: this caller may have no access to it. Each such space is compiled
-    // twice, so not when the change waits already, nor for words, metrics and functions, which decide
-    // nothing about what a guardrail runs on
-    let beside = |t: &str| t.trim().is_empty() || serde_yaml::from_str::<serde_yaml::Mapping>(t).is_ok_and(|m| m.keys().all(|k| matches!(k.as_str(), Some("terms" | "metrics" | "functions"))));
-    if !out.is_empty() || ov.iter().all(|(f, t)| beside(t.as_deref().unwrap_or_default()) && beside(&crate::store::read(root, f).unwrap_or_default())) {
+    // space nor the guardrail is named: this caller may have no access to it. Whatever the change is: a
+    // word can give the name a guardrail is on another meaning
+    if !out.is_empty() {
         return out;
     }
     let weaker_there = |dir: PathBuf| -> bool {
         let Ok(was) = compile_many(&dir, &Overrides::new()) else { return false };
         was.constraints.values().any(blocks) && crate::compose::as_if(root, &ov, || compile_many(&dir, &Overrides::new())).map_or(true, |now| !let_through(&was, &now).is_empty())
     };
-    if crate::compose::built_on(root).into_iter().any(weaker_there) {
+    if crate::compose::built_on(&before.named).into_iter().any(weaker_there) {
         out.push("it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that)".into());
     }
     out
@@ -1831,6 +1829,8 @@ fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
                     format!("it turns {} to {} (only a person makes one softer)", one(was), now.severity)
                 } else if !same(&now.rule, &was.rule) || !same(&now.applies_to, &was.applies_to) || !same(now.sql.as_deref().unwrap_or(""), was.sql.as_deref().unwrap_or("")) {
                     format!("it changes what {} checks (only a person does)", one(was))
+                } else if before.type_(&was.applies_to).map(|t| &t.name) != after.type_(&was.applies_to).map(|t| &t.name) {
+                    format!("it changes what {} is on (only a person does)", one(was))
                 } else if rows(before) != rows(after) {
                     let kind = before.type_(&was.applies_to).map(|t| t.name.clone()).unwrap_or_default();
                     format!("it changes which rows are {}, which {} is on (only a person does)", named(P::Entity, &kind, format!("of the kind {}", kind), "of a private kind"), one(was))
@@ -5777,12 +5777,6 @@ mod tests {
         assert_eq!(load(&top.join("bank")).check_plan(load(&top.join("bank")).action("close_account").unwrap()).runs.len(), 1);
         let said = held("bank", "ontology.yaml", "name: bank\nformat: 5\nuses: [{ space: core }]\nparams: { cap: 9 }\n".into()).join("; ");
         assert!(said.contains("it changes what a private blocking guardrail checks") && !said.contains("AC-1"), "{}", said);
-        // a word or a metric in the base decides nothing there; with an action in the same change it is looked at
-        assert!(held("core", "glossary.yaml", "terms: [{ term: acct, means: Account }]\n".into()).is_empty());
-        let both = [("glossary.yaml".to_string(), "terms: [{ term: acct, means: Account }]\n".to_string()), ("actions/close.yaml".to_string(), close.replace("account: Account", "account: string"))];
-        assert_eq!(held_for_a_person(&top.join("core"), &load(&top.join("core")), &both), there);
-        // words written over the action's file, its name spelled another way
-        assert_eq!(held("core", " actions/close.yaml", "terms: [{ term: acct, means: Account }]\n".into()), there);
         // the base's folder is a link to one kept elsewhere
         #[cfg(unix)]
         {

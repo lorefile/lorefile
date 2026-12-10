@@ -533,6 +533,53 @@ fn an_agent_can_not_weaken_a_blocking_guardrail_on_a_server_that_writes_clean_ch
     assert_eq!(json_of(&text)["written"], true, "{}", text);
 }
 
+/// The guardrail is in `bank`, and the action it guards in `core`, which `bank` is built on: an agent's
+/// change to `core` waits when a check in `bank` would stop less for it, through a word too, and when
+/// `core` is a link to a folder kept elsewhere.
+#[test]
+fn an_agent_can_not_weaken_a_guardrail_from_the_space_it_is_built_on() {
+    let entity = |n: &str| format!("entity: {}\ndescription: One.\nproperties:\n  id: {{ type: string, key: true }}\n  balance: {{ type: number, description: Money. }}\ninstances:\n  - {{ id: X-1, balance: 50 }}\n", n);
+    let close = "action: close_account\ndescription: Close it.\ninputs: { account: Account }\n";
+    for linked in [false, true] {
+        if linked && !cfg!(unix) {
+            continue;
+        }
+        let sp = Space::new("base", &[
+            ("spaces/core/ontology.yaml", "name: core\nformat: 5\n"),
+            ("spaces/core/types/account.yaml", &entity("Account")),
+            ("spaces/core/types/customer.yaml", &entity("Customer")),
+            ("spaces/core/glossary.yaml", "terms:\n  - { term: wallet, means: Account }\n"),
+            ("spaces/core/actions/close.yaml", close),
+            ("spaces/bank/ontology.yaml", "name: bank\nformat: 5\nuses: [{ space: core }]\n"),
+            ("spaces/bank/constraints/a.yaml", "constraints:\n  - { id: AC-1, name: Empty first, applies_to: wallet, rule: balance == 0.0, severity: block, rationale: r }\n  - { id: AC-2, name: Never, applies_to: close_account, rule: account.balance < 0.0, severity: block, rationale: r }\n"),
+        ]);
+        let spaces = sp.0.join("spaces");
+        #[cfg(unix)]
+        if linked {
+            fs::create_dir_all(sp.0.join("elsewhere")).unwrap();
+            fs::rename(spaces.join("core"), sp.0.join("elsewhere/kept")).unwrap();
+            std::os::unix::fs::symlink(sp.0.join("elsewhere/kept"), spaces.join("core")).unwrap();
+        }
+        let answer = || cli(&spaces, &["check", "close_account", "account=X-1", "--space", "bank"])["summary"].clone();
+        assert_eq!(answer(), "close_account is blocked by AC-1, AC-2.");
+        let mut a = Agent::start_with(&spaces, &["--allow-edit", "--no-history"]);
+        for (file, content) in [
+            ("actions/close.yaml", close.replace("account: Account", "account: string")),
+            ("glossary.yaml", "terms:\n  - { term: wallet, means: Customer }\n".to_string()),
+            ("glossary.yaml", "terms:\n  - { term: wallet, means: Account }\n  - { term: close_account, means: Customer }\n".to_string()),
+        ] {
+            let (text, error) = a.call("propose_change", json!({ "space": "core", "file": file, "content": content, "reason": "r" }));
+            let j = json_of(&text);
+            assert!(!error && j["written"] == false, "linked {}: {}", linked, text);
+            assert_eq!(j["held"], "it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that), so this change waits for a person", "linked {}: {}", linked, content);
+        }
+        assert_eq!(answer(), "close_account is blocked by AC-1, AC-2.");
+        // what changes nothing for `bank` is written
+        let (text, _) = a.call("propose_change", json!({ "space": "core", "file": "glossary.yaml", "content": "terms:\n  - { term: wallet, means: Account }\n  - { term: client, means: Customer }\n", "reason": "r" }));
+        assert_eq!(json_of(&text)["written"], true, "linked {}: {}", linked, text);
+    }
+}
+
 #[test]
 fn set_approvals_and_set_callers_write_what_a_person_accepts() {
     let sp = editable("write");

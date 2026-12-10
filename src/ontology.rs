@@ -199,6 +199,8 @@ pub struct Stats {
 #[derive(Debug, Default)]
 pub struct Ontology {
     pub root: PathBuf,
+    /// The folder as the caller named it (`Raw::named`).
+    pub named: PathBuf,
     pub manifest: Manifest,
     pub types: IndexMap<String, TypeDef>,
     pub relationships: Vec<Relationship>,
@@ -575,6 +577,7 @@ impl Ontology {
     pub fn from_raw(raw: Raw) -> Ontology {
         let mut ont = Ontology {
             root: raw.root,
+            named: raw.named,
             manifest: raw.manifest.unwrap_or_else(|| Manifest {
                 name: "ontology".into(),
                 ..Default::default()
@@ -761,6 +764,7 @@ impl Ontology {
     pub fn copy_with(&self, edit: impl FnOnce(&mut Ontology)) -> Ontology {
         let mut o = Ontology {
             root: self.root.clone(),
+            named: self.named.clone(),
             manifest: self.manifest.clone(),
             types: self.types.clone(),
             relationships: self.relationships.clone(),
