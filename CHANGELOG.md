@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.4.9 (2026-12-10)
+
+Three things are safer. A built-in example shows only files that came with Lorefile. An agent can't weaken a blocking guardrail by itself. And no other website can show Lorefile's page inside its own. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.8
+
+- **If your agents save straight away** (`--allow-edit`), some of their changes now wait for a person in the page: those to what a blocking guardrail checks, or to where it runs. The agent is told why.
+- **If you added a file to a built-in example's folder** (`.lorefile/examples/`), you find it in `.lorefile/not-shipped/` after the first start. Copy the example into a space of yours and add the file there.
+- **If you show Lorefile's page in a frame** on a site of your own, open it in a tab instead.
 
 ### Fixed: the built-in examples hold only what ships with Lorefile
 
@@ -24,6 +32,14 @@ On a server with `--allow-edit`, an agent's change is written straight away unle
 ### Fixed: another website can't show Lorefile's page inside its own
 
 The page and its login screen now tell browsers not to show them in a frame (`X-Frame-Options`, `frame-ancestors 'none'`), as the window that connects ChatGPT and Claude already did. A website could otherwise lay the page under its own buttons and have you press Accept without seeing it, above all on a server with `--no-auth`. If you show Lorefile's page in a frame of your own, open it in a tab instead. Answers also carry `X-Content-Type-Options: nosniff`.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- 0.4.8's known issues stand.
 
 ## 0.4.8 (2026-12-10)
 
