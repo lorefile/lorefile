@@ -28,10 +28,12 @@ A team can run Lorefile on its own server and needs nothing else. Dana, Sam and 
 - **Before:** the page had one login token for everybody, and people typed their own name. **After:** Dana, who has the login token, adds Sam in Settings › Team and gets a sign-in link for Sam, shown once. From then on the server knows it is Sam, whatever the browser sends.
 - **Before:** only the command line made a token for an AI app, and it was nobody's. **After:** Sam makes one in Settings › Connect my AI and pastes it into Claude. What Claude suggests says "Claude, for Sam". It reads and suggests, and a person accepts.
 - **Before:** Sam published Sam's own draft, and nobody else read it first. **After:** Sam presses Ask for review, and the draft waits in Priya's and Dana's Needs you. Accept puts it on `main` as Sam's change, accepted by Priya, and History names both. Not now gives it back with a reason. Nobody accepts their own draft, and no AI app accepts anybody's.
-- **Before:** Dana added one word and Sam another, and Sam was told to start over. **After:** Update my draft keeps both, with the file's comments. When both changed the same thing, the second person is told which: "the word "rota" (its means)". Undo lines files up the same way.
+- **Before:** Dana added one word and Sam another, and Sam was told to start over. **After:** Update my draft keeps both, with the file's comments. When both changed the same thing, the second person is told which, what `main` has there, and what to do: "Set it to what main has (hours <= 10), press Update my draft, then change it." A comment whose word is gone is named: "A comment of yours was left out". Undo lines files up the same way.
 - When Dana removes Sam, Sam's sign-in and Sam's AI apps are refused from the next request, and so is what was still on its way. Sam's draft stays. If Dana adds another Sam later, she is told about it.
 - The server names everybody who can sign in when it starts.
 - `lorefile serve --require-review` refuses everything that would put a definition on `main` without another person's Accept, on the server and not only on the page. Undo and grades are the exceptions. A new space is made on the server's computer then, not on the page.
+- Only the owner sets the address a space is shared with (Settings › Share this space).
+- With a required review, the commands the page shows for an AI on the server's computer leave `--allow-edit` out, so what it sends waits as well. Sam's AI app is told that somebody other than Sam accepts, and its suggestion isn't in Sam's own Needs you.
 - With a team or a required review, the agent token opens the AI connection (`/mcp`) and no longer reads the page. A script that reads the page uses the login token.
 - The command line and the library do the same: `lorefile team add`, `list` and `remove`, `lorefile::Team`, and `ServeOptions::require_review`.
 
@@ -45,15 +47,29 @@ With unpublished edits of your own, the review of an agent's proposal was compar
 
 ### Fixed: one name for one file
 
-`constraints/rules.yaml` and `Constraints/Rules.yaml` are two files on Linux and one on most Macs and on Windows. The same goes for two ways to write an accent.
+`constraints/rules.yaml` and `Constraints/Rules.yaml` are two files on Linux and one on most Macs and on Windows. The same goes for two ways to write an accent, in any script.
 
 - **Before:** on a Mac, saving the second name could replace the first file. **After:** Lorefile refuses the second name on every computer, and says which one to use. This goes for the page, agents, drafts, imports and Accept.
 - A space that already has two such files still opens, and you can still save both.
 
-### Fixed: a review says what changed of the space itself
+### Fixed: a review leaves nothing out
 
-- **Before:** a new description or time zone in `ontology.yaml` was shown as "a change that changes nothing in meaning". **After:** "Sam wants to change the space itself: description", with the old and the new text.
-- **Before:** when `private: true` was taken off Pay, the review said it changed in ways the screen doesn't list. **After:** "Sam wants to make Pay readable by AI apps: it is no longer private".
+- **Before:** the review screen summed a change up, and for the last detail you opened "Show the files". **After:** every key that changed has a line of its own, with the old and the new value: for entities and their fields, links, actions, functions, guardrails, metrics, words, sources, field sets, areas, people and the space itself. New definitions show all they say, too.
+- **What a change lets through stands at the top:** "Nobody has to approve Plan shift any more. It was the shift manager." Also there: a guardrail that is skipped, softened, waived or taken out, a field that is no longer restricted, a definition that is no longer private, and an AI app that may now ask for an action. Such a suggestion is marked in the list as well.
+- A rule, a formula or an SQL text that reads differently is shown with both texts. Lorefile doesn't say which one is stricter: it can't tell.
+- The headline says it when the space itself changes ("Sam wants to change the space itself: description") or when something becomes readable ("Sam wants to make Pay readable by AI apps: it is no longer private").
+- A long text shows the part that changed, and all of it when you ask.
+- A guardrail that only got another number is one line, not one that goes and one that comes.
+
+### Fixed: the YAML editor opens your own draft
+
+- **Before:** Sam changed one field in Edit YAML and saved, opened the file again and changed another. The editor had opened the version on `main`, so the second save took the first one back. **After:** it opens Sam's draft, with the first change in it.
+- With the file open in two tabs, or when somebody's change to it was accepted meanwhile, the older editor's save is refused with the reason. Nothing is lost without a word.
+
+### Fixed: a grade stays with whoever read the definition
+
+- **Before:** Priya accepted a change to a source, and every metric that reads it was then "accepted by Priya", also one that nobody had ever looked at. **After:** a definition whose own text didn't change keeps the grade it had. One that was checked against the old rows is accepted, no longer checked, by the person who stood behind it.
+- **Before:** the review said that a checked metric would lose its check, and it kept it. **After:** "Hours worked is checked by Dana and stays so: only its words change."
 
 ### Fixed: Undo keeps each change on its own guardrail
 
@@ -62,8 +78,9 @@ When later changes touched the lines nearby, Undo could put a line back under th
 ### Fixed: smaller things
 
 - A new space's name is one line of at most 60 characters. Quotes, colons and `#` in it are kept as typed, and History says who made the space.
-- A request whose body takes far too long to arrive is refused (a minute, and more for a large one). A large bundle over a slow line still arrives.
-- Lorefile no longer reads its own files in `.lorefile/` through a link. If you linked one of them to another place, put the file itself there.
+- A request that arrives far too slowly is refused once the rest of it comes (a minute, and more for a large one). A large bundle over a slow line still arrives.
+- Lorefile no longer reads what it keeps in `.lorefile/` (suggestions, activity) through a link. If you linked one of those files, or the whole folder, put the file or the folder itself there. The sign-in files, such as `auth.toml`, may still be links to a plain file, as a secret mounted by Kubernetes is.
+- History names a guardrail first when a change is accepted, sources too, and says how many more there are: "Accept Sam's draft: short_enough, Shift, Headcount and 3 more".
 
 ## 0.4.9 (2026-12-10)
 
