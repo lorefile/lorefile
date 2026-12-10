@@ -157,6 +157,7 @@ mod store;
 mod approvals;
 mod changes;
 mod extra;
+mod lineup;
 mod loader;
 mod markdown;
 mod migrate;

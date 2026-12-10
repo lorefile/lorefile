@@ -3249,77 +3249,12 @@ pub(crate) fn merge3(ours: &str, base: &str, theirs: &str) -> Option<String> {
     history::current().merge3(ours, base, theirs)
 }
 
-/// When the lines clash, merge the YAML itself: a patch rewrites a whole file
-/// the first time it touches it, so a later one-line change sits inside lines
-/// the earlier change also "changed". Key by key, `ours` keeps what it changed
-/// and takes what `theirs` changed; a key both changed differently, or lists
-/// that grew or shrank on both sides, is a clash (`None`). The result is
-/// written in `ours`'s indent and list style (#63), comments dropped.
-pub(crate) fn merge_yaml(ours: &str, base: &str, theirs: &str) -> Option<String> {
-    let o: Yaml = serde_yaml::from_str(ours).ok()?;
-    let b: Yaml = serde_yaml::from_str(base).ok()?;
-    let t: Yaml = serde_yaml::from_str(theirs).ok()?;
-    crate::patch::write_yaml(ours, &merge_value(&o, &b, &t)?).ok()
-}
-
-fn merge_value(o: &Yaml, b: &Yaml, t: &Yaml) -> Option<Yaml> {
-    if o == b {
-        return Some(t.clone());
-    }
-    if t == b || o == t {
-        return Some(o.clone());
-    }
-    match (o, b, t) {
-        (Yaml::Mapping(om), Yaml::Mapping(bm), Yaml::Mapping(tm)) => {
-            let mut out = serde_yaml::Mapping::new();
-            for (k, ov) in om {
-                match (bm.get(k), tm.get(k)) {
-                    (Some(bv), Some(tv)) => {
-                        out.insert(k.clone(), merge_value(ov, bv, tv)?);
-                    }
-                    // theirs removed it: fine if ours left it alone
-                    (Some(bv), None) if ov == bv => {}
-                    (Some(_), None) => return None,
-                    // both added it
-                    (None, Some(tv)) if ov == tv => {
-                        out.insert(k.clone(), ov.clone());
-                    }
-                    (None, Some(_)) => return None,
-                    // ours added it
-                    (None, None) => {
-                        out.insert(k.clone(), ov.clone());
-                    }
-                }
-            }
-            for (k, tv) in tm {
-                if om.contains_key(k) {
-                    continue;
-                }
-                match bm.get(k) {
-                    // theirs added it
-                    None => {
-                        out.insert(k.clone(), tv.clone());
-                    }
-                    // ours removed it and theirs left it alone: stays removed
-                    Some(bv) if bv == tv => {}
-                    Some(_) => return None,
-                }
-            }
-            Some(Yaml::Mapping(out))
-        }
-        (Yaml::Sequence(os), Yaml::Sequence(bs), Yaml::Sequence(ts)) if os.len() == bs.len() && bs.len() == ts.len() => {
-            os.iter().zip(bs).zip(ts).map(|((o, b), t)| merge_value(o, b, t)).collect::<Option<Vec<_>>>().map(Yaml::Sequence)
-        }
-        _ => None,
-    }
-}
-
 /// Undo one change: every file it touched goes back to how it was just
 /// before it, through the same gate as a save (compiled with the files in
 /// place, refused on errors), committed as "Undo: <message>". A file that
-/// changed again since keeps those later edits: merged line by line, or key by
-/// key when the lines clash; when the edits really overlap, nothing is written
-/// and the reason says which file.
+/// changed again since keeps those later edits (`lineup`): merged line by line, or by
+/// value when the lines clash; when the edits really overlap, nothing is written
+/// and the reason says which file and what in it.
 pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str) -> Outcome {
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
@@ -3370,9 +3305,12 @@ pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str
             continue; // already back as it was
         } else {
             match (&now, &then, &was) {
-                (Some(n), Some(t), Some(w)) => match merge3(n, t, w).or_else(|| merge_yaml(n, t, w)) {
-                    Some(m) => Some(m),
-                    None => return Outcome::refuse(&rel, format!("{} has changed since '{}' in the same lines, so it cannot be put back by itself; undo the newer change first, or edit the file", rel, subject)),
+                (Some(n), Some(t), Some(w)) => match crate::lineup::line_up(n, t, w) {
+                    Ok(m) => Some(m),
+                    Err(c) => {
+                        let what = if c.0.is_empty() { String::new() } else { format!(" ({})", c.0) };
+                        return Outcome::refuse(&rel, format!("{} has changed since '{}' in the same lines{}, so it cannot be put back by itself; undo the newer change first, or edit the file", rel, subject, what));
+                    }
                 },
                 _ => return Outcome::refuse(&rel, format!("{} was created or removed again since '{}'; undo the newer change first", rel, subject)),
             }
