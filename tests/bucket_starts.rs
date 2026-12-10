@@ -149,6 +149,8 @@ fn read(dir: &Path) -> Has {
                 if ![".git", ".lorefile/bucket", ".lorefile/examples", "data"].contains(&rel.as_str()) {
                     walk(top, &e.path(), has);
                 }
+            } else if e.file_name().to_string_lossy().starts_with(".lorefile-") {
+                // what a write that was killed left beside its file
             } else if !rel.starts_with(".lorefile/") || rel.starts_with(".lorefile/proposals/") || rel.starts_with(".lorefile/draft-reviews/") {
                 has.files.insert(rel, String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned());
             }
