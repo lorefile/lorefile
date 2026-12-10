@@ -105,7 +105,7 @@ Three levels:
 11. **The library does less than the program, on purpose.** The `lorefile`
    crate's Rust API (since 0.4.1) never runs an action, in any release, and
    reads no credential but the sign-in of a server it starts (below), and a
-   token an app passes to one `Space::push` or `Space::pull` (0.4.6, the
+   token an app passes to one `Space::push` or `Space::pull` (0.4.8, the
    `git-builtin` feature) or `Space::sync` (0.4.8), used for that call, held in memory, written
    nowhere and never printed; `Tokens` reads and writes that same sign-in
    file, `.lorefile/tokens.json` (or its successor in the git folder, below), for a server an app will start, and nothing
@@ -114,7 +114,7 @@ Three levels:
    and `Space::copy_to` at the end of the list, go through the page's save gate (the change compiled again on today's
    files, refused if the space would have an error, written, committed as one
    commit when the space's folder has its own history, and recorded); the
-   fourth, `Space::pull` (0.4.6), brings in changes accepted elsewhere:
+   fourth, `Space::pull` (0.4.8), brings in changes accepted elsewhere:
    - `Space::accept` accepts a proposal for a named person, and is the page's
      Accept and its Accept all, the same code: refused also if the space has
      changed since the proposal was listed, and recorded with who accepted.
@@ -218,7 +218,7 @@ Three levels:
    be reverted with git (the page's Take it back works while nothing has
    changed the files since); the library never starts a history.
 
-   **With `git-builtin` (0.4.6) the library starts no process for history.**
+   **With `git-builtin` (0.4.8) the library starts no process for history.**
    A save's commit, a proposal's branch, Accept, Undo, Take it back and
    W161's three reads (the repository's top, its remote, what it carries of
    `private/`) run in libgit2, compiled in, and run no hook (`pre-commit`,
@@ -229,7 +229,7 @@ Three levels:
    is decided by `xcode-select -p` or a git other than `/usr/bin/git` first
    on `PATH`, never by running `/usr/bin/git`, which opens a dialog on a Mac
    without the developer tools. Otherwise they use libgit2's git protocol
-   over Lorefile's own https transport (since 0.4.6's lane L: ureq, through
+   over Lorefile's own https transport (0.4.8: ureq, through
    the system's TLS on macOS and Windows and the OpenSSL compiled in on
    Linux, with the system's certificates and no proxy), or libgit2's folder
    transport (on Linux, OpenSSL's `SSL_CERT_FILE` and `SSL_CERT_DIR`
@@ -429,7 +429,9 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              and `stable` hold; the global flag `--examples` (0.4.4);
              `token add --space` (0.4.5);
              `serve --events-log`, `--events-private`, `--events-webhook`,
-             `--events-webhook-file` and `--events-secret-file` (0.4.5)
+             `--events-webhook-file` and `--events-secret-file` (0.4.5);
+             `sync` and its flags, and `push` and `pull` with
+             `--token-stdin` (0.4.8)
 Events       the events for a host (0.4.5): their `kind` words
              (`proposal_created`, `proposal_accepted`,
              `proposal_approved`, `proposal_dismissed`,

@@ -113,6 +113,10 @@ fn spawn(dir: &Path, port: u16, extra: &[&str], env: &[(&str, &str)], flag_token
     while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
         std::thread::sleep(Duration::from_millis(100));
     }
+    // the port answers before the first lines are all printed: wait for the last of them, `Edit`
+    while Instant::now() < deadline && !lines.lock().unwrap().iter().any(|l: &String| l.starts_with("Edit  ")) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     Server { child, port, lines }
 }
 

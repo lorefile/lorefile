@@ -1,6 +1,6 @@
 [package]
 name = "lorefile"
-version = "0.4.5"
+version = "0.4.8"
 edition = "2021"
 description = "Lorefile: a file-based, AI-agent-first business ontology. YAML in; MCP, CLI and a web page out."
 license = "Apache-2.0"
@@ -128,7 +128,7 @@ quote = "1"
 native-tls = "0.2"
 
 [features]
-# A test that needs `cli`, `rdf`, `duckdb` or `xlsx` says so, so the slim and library-only test sets
+# A test that needs `cli`, `rdf`, `duckdb` or `xlsx` says so, so the smaller and library-only test sets
 # pass as the default one does (tests/README.md).
 default = ["cli", "duckdb", "rdf", "xlsx", "git-builtin"]
 # The program: the command line, the MCP and web servers, OAuth sign-in, example downloads. It turns
@@ -140,8 +140,7 @@ cli = ["serve", "dep:clap", "dep:flate2", "dep:tar"]
 serve = ["dep:tiny_http", "dep:getrandom"]
 # A check reads parquet and duckdb rows in the space (DuckDB compiled from source).
 duckdb = ["dep:duckdb"]
-# OWL, SKOS and SHACL export and import: commands of the program, so this turns it on. Small; the
-# slim release keeps it (`--no-default-features --features rdf`).
+# OWL, SKOS and SHACL export and import: commands of the program, so this turns it on. Small.
 rdf = ["cli", "dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
 # Sheets from an .xlsx workbook, for the program's `import --from-sheets`. Without it, a folder of CSV files only.
 xlsx = ["cli", "dep:calamine", "dep:zip"]
@@ -149,7 +148,7 @@ xlsx = ["cli", "dep:calamine", "dep:zip"]
 # branches, merge and undo, and Push and Pull over https with a token given for that one call,
 # through its own transport (`ureq`, native-tls) with one 90-second limit per network call. It
 # runs no hook. In `default` (so `cargo install lorefile`, the release binaries and the Docker
-# image have it), not implied by `cli` or `serve`: the slim release leaves it out.
+# image have it), not implied by `cli` or `serve`.
 git-builtin = ["dep:git2", "dep:ureq", "ureq/native-tls-no-default"]
 # For Lorefile's own tests only: `history::use_for_tests` and `LOREFILE_HISTORY=shell|builtin`
 # pick the history backend. A release build has neither.
