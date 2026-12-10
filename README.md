@@ -266,7 +266,7 @@ Claude Desktop, in `claude_desktop_config.json`, with absolute paths:
 }
 ```
 
-One server holds every space. With one space of your own the tools use it; with several, every tool takes `space: "brand-one"` and the tool list names the choices. Leave out `--allow-edit` and every save from an agent waits for a person in the page instead of being written. With it, some changes still wait: one to anything a person accepted, to who approves an action or may call it, and to what a blocking guardrail checks or where it runs (not to the data it reads). A `.mcp.json` in this repository does the same for any Claude Code session opened here.
+One server holds every space. With one space of your own the tools use it; with several, every tool takes `space: "brand-one"` and the tool list names the choices. Leave out `--allow-edit` and every save from an agent waits for a person in the page instead of being written. With it, some changes still wait: one to anything a person accepted, to who approves an action or may call it, and to a blocking guardrail's rule or severity, or where it runs (not to the rows, fields and links it reads). A `.mcp.json` in this repository does the same for any Claude Code session opened here.
 
 **ChatGPT and Claude (claude.ai, Desktop, mobile), from their cloud.** Their connectors reach your server from OpenAI's or Anthropic's servers, not from your laptop, so the server needs a public HTTPS address, and they sign in with OAuth. The sign-in is built into Lorefile. Before, the only way in was `--no-auth` behind a tunnel, so anyone with the URL could read everything. Now the login stays on and any HTTPS tunnel works, with no extra flag:
 
