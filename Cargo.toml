@@ -73,6 +73,9 @@ regex = "1"
 cel = "0.16"
 tiny_http = { version = "0.12", optional = true }
 chrono = "0.4"
+# Two file names that some computers take for one (`src/onename.rs`): Unicode's own normalization.
+# Already in Cargo.lock: the address parser git2 uses brings it.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # `time_zone:` in ontology.yaml (0.3.4): `today()` in the business's own zone, daylight saving included.
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # The login token's 32 random bytes, from the operating system.

@@ -729,7 +729,7 @@ fn unpack(from: impl Read, limits: &Limits) -> Result<Packed, String> {
         if !seen.insert(name.clone()) {
             return Err(format!("{} is in it twice", shown(&name)));
         }
-        if !folded.insert(name.to_lowercase()) || (!name.is_ascii() && seen.iter().any(|s| *s != name && crate::onename::alike(s, &name))) {
+        if !folded.insert(crate::onename::fold(&name)) {
             return Err(format!("{} is in it twice, but for upper and lower case or how an accent is written", shown(&name)));
         }
         let mut bytes = Vec::new();
