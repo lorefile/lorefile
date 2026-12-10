@@ -546,6 +546,26 @@ pub(crate) fn read_own(root: &Path, rel: &str) -> std::io::Result<String> {
     read_plain(&way_in(dir, rel)?)
 }
 
+/// The most a file read through a link may hold.
+const MOST_LINKED: u64 = 16 * 1024 * 1024;
+
+/// One of the sign-in files, `<root>/.lorefile/<name>`, also when it is a link to a plain file: a secret
+/// that Kubernetes mounts always is one. Never a device, a pipe or a file without end, and not when
+/// `.lorefile` itself is a link.
+pub(crate) fn read_mounted(root: &Path, name: &str) -> std::io::Result<String> {
+    use std::io::Read;
+    let dir = root.join(".lorefile");
+    no_link(&dir)?;
+    let path = dir.join(name);
+    let m = std::fs::metadata(&path)?;
+    if !m.is_file() || m.len() > MOST_LINKED {
+        return Err(std::io::Error::other(format!("{} is not a plain file of at most 16 MB, so Lorefile doesn't read it", path.display())));
+    }
+    let mut text = String::new();
+    std::fs::File::open(&path)?.take(MOST_LINKED).read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// A plain file's text, never through a link.
 pub(crate) fn read_plain(path: &Path) -> std::io::Result<String> {
     if !std::fs::symlink_metadata(path)?.is_file() {

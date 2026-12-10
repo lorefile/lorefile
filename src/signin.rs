@@ -49,6 +49,8 @@ impl Told {
 enum Why {
     /// Git holds it.
     Held,
+    /// `.lorefile` is a link, and Lorefile keeps nothing behind one.
+    Linked,
     /// Git could commit it: the `.gitignore` beside it is not Lorefile's own.
     Shown,
     /// Git could not be asked, with the reason.
@@ -109,6 +111,9 @@ fn why_not(root: &Path, name: &str, there: bool, patient: bool) -> Option<Why> {
         if if there { crate::history::held(root, &rel)? } else { crate::history::is_tracked(root, &rel)? } {
             return Ok(Some(Why::Held));
         }
+        if crate::spaces::no_link(&root.join(".lorefile")).is_err() {
+            return Ok(Some(Why::Linked));
+        }
         // the `.gitignore` that hides the folder: one a clone brought hides it or not, as its sender likes
         let own = match crate::spaces::read_own(root, ".gitignore") {
             Ok(t) => crate::spaces::hides_all(&t),
@@ -163,7 +168,7 @@ impl Place {
             // none yet: whatever is in the way there is for the write to say
             _ if self.new => Err(io::ErrorKind::NotFound.into()),
             Some((dir, inner)) => std::fs::read_to_string(crate::spaces::way_in(dir.clone(), inner)?),
-            None => crate::spaces::read_own(&self.root, &self.name),
+            None => crate::spaces::read_mounted(&self.root, &self.name),
         }
     }
 
@@ -200,6 +205,7 @@ fn reason(root: &Path, why: Why, names: &[&str]) -> String {
     let them = if many { "them" } else { "it" };
     match why {
         Why::Held => format!("This folder's git history holds {} in {}, so other people may have {}: {}.", list, own.display(), them, not_used),
+        Why::Linked => format!("{} is a link, and Lorefile keeps none of its own files behind one, so {} there {} not used. Put the folder itself in its place.", own.display(), list, if many { "are" } else { "is" }),
         Why::Shown => format!("The .gitignore in {} is not Lorefile's own, so git could commit {}: {}.", own.display(), list, not_used),
         Why::Unchecked(e) => format!("Lorefile could not check whether {} in {} came with this folder's git history ({}): {}.", list, own.display(), e, not_used),
     }
