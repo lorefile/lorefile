@@ -647,12 +647,15 @@ fn one_token_cannot_take_every_stream_or_push_out_another_callers_session() {
     drop((held, again));
 
     // 200 more `initialize` calls from the same token: past its 200 its own oldest session goes,
-    // never the owner's or another token's, though both are older than every one of its own
+    // never the owner's or another token's, though both are older than it. These three never had a
+    // stream: a stream counts as use, and a closed one does until the server's next write to it
+    // fails, so a session that had one may not be the oldest
+    let (owner, theirs, oldest) = (m.init(AGENT), m.init(&other), m.init(&ro));
     let mut newest = String::new();
     for _ in 0..200 {
         newest = m.init(&ro);
     }
-    assert_eq!(m.ping_in(&ro, &mine), 404, "the token's own oldest session is the one that went");
+    assert_eq!(m.ping_in(&ro, &oldest), 404, "the token's own oldest session is the one that went");
     assert_eq!(m.ping_in(&ro, &newest), 200);
     assert_eq!(m.ping_in(AGENT, &owner), 200, "the owner's session is untouched");
     assert_eq!(m.ping_in(&other, &theirs), 200, "and so is another token's");
