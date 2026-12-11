@@ -594,3 +594,43 @@ fn a_home_that_is_dropped_leaves_nothing_open() {
     assert!(open_now() < before + 50, "{} files open before, {} after", before, open_now());
     let _ = std::fs::remove_dir_all(&at);
 }
+
+/// A space kept in a bucket learns nothing of the folder beside it, which may be another company's: a
+/// rule or a reference names no space there, with the same words whether that space is there or not.
+/// Two plain folders still see each other.
+#[test]
+fn a_space_in_a_bucket_learns_nothing_of_the_one_beside_it() {
+    use crate::ontology::Ontology;
+    let at = scratch("neighbour");
+    let space = |dir: &Path, name: &str| {
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), format!("name: {}\nformat: 5\n", name)).unwrap();
+    };
+    for pair in ["plain", "bucket"] {
+        space(&at.join(pair).join("acme"), "acme");
+        space(&at.join(pair).join("globex"), "globex");
+        std::fs::write(at.join(pair).join("globex/types/secret_plan.yaml"), "entity: SecretPlan\ndescription: What globex plans.\nproperties:\n  id: { type: string, key: true, description: Its number. }\n").unwrap();
+    }
+    let rule = |root: &Path, text: &str| {
+        crate::rules::set_space(root);
+        crate::rules::eval(&crate::rules::compile(text).unwrap(), &indexmap::IndexMap::new())
+    };
+    let plain = at.join("plain/acme");
+    assert_eq!(rule(&plain, r#"defined("globex:entity:SecretPlan")"#), Ok(true), "plain folders see each other");
+    let bucket = StandIn::start();
+    let acme = at.join("bucket/acme");
+    let home = open(&bucket, &acme).unwrap();
+    for f in ["defined", "accepted"] {
+        let there = rule(&acme, &format!(r#"{}("globex:entity:SecretPlan")"#, f));
+        let not = rule(&acme, &format!(r#"{}("nobody:entity:SecretPlan")"#, f));
+        assert!(there.is_err() && there == not.map_err(|e| e.replace("nobody", "globex")), "{}: {:?}", f, there);
+    }
+    let ont = Ontology::from_raw(crate::loader::load(&acme).unwrap());
+    let there = crate::rules::resolve_ref(&ont, "globex:entity:SecretPlan", false);
+    assert_eq!(there, crate::rules::resolve_ref(&ont, "nobody:entity:SecretPlan", false).map_err(|e| e.replace("nobody", "globex")));
+    assert!(there.is_err());
+    // the space itself it still names
+    assert_eq!(rule(&acme, r#"defined("acme:entity:SecretPlan")"#), Ok(false));
+    drop(home);
+    let _ = std::fs::remove_dir_all(&at);
+}

@@ -918,9 +918,30 @@ pub fn parse_ref(s: &str) -> Option<(String, Option<String>, String)> {
     }
 }
 
+/// The spaces that have no space beside them: one kept in a bucket, or one a host opens among other
+/// people's spaces. What is beside such a folder is somebody else's, so a reference from it to another
+/// space names none, with the same answer whether a folder of that name is there or not, and nothing
+/// beside it is read. Plain folders on one computer keep their neighbours (format 4).
+static ALONE: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// From now on the space in `root` has no space beside it, for this process (`ALONE`).
+pub fn alone(root: &std::path::Path) {
+    let mut all = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    all.insert(root.to_path_buf());
+    if let Ok(real) = std::fs::canonicalize(root) {
+        all.insert(real);
+    }
+}
+
+/// Whether the space in `root` has no space beside it (`alone`).
+pub fn is_alone(root: &std::path::Path) -> bool {
+    let all = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    !all.is_empty() && (all.contains(root) || std::fs::canonicalize(root).is_ok_and(|real| all.contains(&real)))
+}
+
 /// The folder of the space a reference names, beside `root` on this server: a folder of that
 /// name, or one whose `ontology.yaml` says `name:` so. The space itself by either name too, which is
-/// all a space kept in a store can name.
+/// all a space kept in a store, or one with no space beside it, can name.
 fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
     let parent = root.parent()?;
     let own_name = |dir: &std::path::Path| -> Option<String> {
@@ -930,8 +951,8 @@ fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathB
     if own_name(root).map(|n| n.eq_ignore_ascii_case(space)).unwrap_or(false) || root.file_name().map(|f| f.to_string_lossy().eq_ignore_ascii_case(space)).unwrap_or(false) {
         return Some(root.to_path_buf());
     }
-    // a space kept in a store (#72) has no folder, so none beside it
-    if crate::store::is_bound(root) {
+    // a space kept in a store (#72) has no folder, so none beside it; one in a bucket or a host has none either
+    if crate::store::is_bound(root) || is_alone(root) {
         return None;
     }
     let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(parent).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("ontology.yaml").is_file()).collect();
@@ -1096,27 +1117,56 @@ pub type AppFunctions = Arc<IndexMap<String, AppFunction>>;
 /// and the call is left to finish on its own thread; its answer is not read.
 pub const APP_FUNCTION_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long all the `app(…)` calls of one request, or one call of the library, may wait in all. Past it
+/// the rest are not made, and the guardrails that need them are unknown.
+pub const APP_FUNCTIONS_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How many calls of one app function may still be running after a check gave up on them. Past it the
+/// function is not called again until one of them ends, so a function that hangs ties up no more threads.
+pub const APP_GIVEN_UP_MOST: usize = 4;
+
+/// The calls given up on that still run, by function (the address of the app's function).
+static GIVEN_UP: std::sync::Mutex<std::collections::BTreeMap<usize, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn given_up(key: usize, by: isize) -> usize {
+    let mut all = GIVEN_UP.lock().unwrap_or_else(|e| e.into_inner());
+    let n = all.entry(key).or_insert(0);
+    *n = if by < 0 { n.saturating_sub(by.unsigned_abs()) } else { *n + by as usize };
+    let now = *n;
+    if now == 0 {
+        all.remove(&key);
+    }
+    now
+}
+
 thread_local! {
     /// The functions `app(…)` may call while this thread serves one request or one library call,
     /// set by `with_app_functions`; none outside one.
     static APP: std::cell::RefCell<Option<AppFunctions>> = const { std::cell::RefCell::new(None) };
     /// The first `app(…)` call that failed in the rule `eval_expr` is evaluating, in words.
     static APP_FAILED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// How long the `app(…)` calls of this request, or this call of the library, waited so far.
+    static APP_SPENT: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
 }
 
 /// Runs `f` with `fns` as the functions `app(…)` may call (none for `None`), and puts back what
 /// was set before when `f` returns or panics. A server wraps each request in it, and the library
 /// each call of a `Space`.
 pub fn with_app_functions<T>(fns: Option<&AppFunctions>, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<AppFunctions>);
+    struct Restore(Option<AppFunctions>, Option<std::time::Duration>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
             APP.with(|a| *a.borrow_mut() = before);
+            if let Some(spent) = self.1 {
+                APP_SPENT.set(spent);
+            }
         }
     }
     let before = APP.with(|a| std::mem::replace(&mut *a.borrow_mut(), fns.cloned()));
-    let _restore = Restore(before);
+    // the outermost one starts the budget (`APP_FUNCTIONS_BUDGET`); one inside it shares it
+    let spent = before.is_none().then(|| APP_SPENT.replace(std::time::Duration::ZERO));
+    let _restore = Restore(before, spent);
     f()
 }
 
@@ -1163,8 +1213,14 @@ fn cel_to_json(v: &Value) -> Json {
 
 /// `app("name", …)`: the value the app's function `name` gives for the values after the name.
 /// A function this copy wasn't given, one that says it can't, panics or takes longer than
-/// `APP_FUNCTION_LIMIT` makes the rule unknown with a sentence that names it (`eval_expr`).
+/// `APP_FUNCTION_LIMIT` makes the rule unknown with a sentence that names it (`eval_expr`). After
+/// that, the rule's other calls are not made; nor is any once the request's `APP_FUNCTIONS_BUDGET`
+/// is spent, or while too many calls of the function are still running (`APP_GIVEN_UP_MOST`).
 fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    // the rule is unknown already: its other calls would change nothing
+    if let Some(why) = APP_FAILED.with(|f| f.borrow().clone()) {
+        return Err(cel::ExecutionError::function_error("app", why));
+    }
     let fail = |why: String| {
         APP_FAILED.with(|f| {
             let mut first = f.borrow_mut();
@@ -1182,8 +1238,16 @@ fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::
     let Some(func) = APP.with(|a| a.borrow().as_ref().and_then(|m| m.get(&name).cloned())) else {
         return fail(format!("`{}` is a function the app running Lorefile gives (app(\"{}\", …)), and this copy of Lorefile was given none by that name, so this can't be checked here", name, name));
     };
-    match call_app(&name, func, given, APP_FUNCTION_LIMIT) {
+    let left = APP_FUNCTIONS_BUDGET.saturating_sub(APP_SPENT.get());
+    if left.is_zero() {
+        return fail(format!("the app's functions had {} s in all for this request and used them, so `{}` was not called and this can't be checked here", APP_FUNCTIONS_BUDGET.as_secs(), name));
+    }
+    let began = std::time::Instant::now();
+    let out = call_app(&name, func, given, APP_FUNCTION_LIMIT.min(left));
+    APP_SPENT.set(APP_SPENT.get() + began.elapsed());
+    match out {
         Ok(v) => Ok(json_to_cel(&v)),
+        Err(_) if left < APP_FUNCTION_LIMIT && APP_SPENT.get() >= APP_FUNCTIONS_BUDGET => fail(format!("the app's functions had {} s in all for this request and used them while `{}` ran, so this can't be checked here", APP_FUNCTIONS_BUDGET.as_secs(), name)),
         Err(why) => fail(why),
     }
 }
@@ -1231,17 +1295,38 @@ pub fn app_calls(p: &Program) -> Vec<Option<String>> {
 }
 
 /// Calls an app's function on a thread of its own, so a panic stays there and a slow call is
-/// given up after `limit`.
+/// given up after `limit`. A function with `APP_GIVEN_UP_MOST` calls given up on and still running is
+/// not called.
 fn call_app(name: &str, func: AppFunction, given: Vec<Json>, limit: std::time::Duration) -> Result<Json, String> {
+    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    let key = Arc::as_ptr(&func) as *const u8 as usize;
+    let running = given_up(key, 0);
+    if running >= APP_GIVEN_UP_MOST {
+        return Err(format!("the app's function `{}` has {} calls that never came back, so it is not called again until one does, and this can't be checked here", name, running));
+    }
+    // 0: running, 1: ended, 2: given up on (and counted in GIVEN_UP until it ends)
+    let state = Arc::new(AtomicU8::new(0));
     let (tx, rx) = std::sync::mpsc::channel();
+    let ends = state.clone();
     let started = std::thread::Builder::new().name("lorefile-app-function".into()).spawn(move || {
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func(&given)));
+        if ends.compare_exchange(0, 1, SeqCst, SeqCst).is_err() {
+            given_up(key, -1);
+        }
         let _ = tx.send(out);
     });
     if let Err(e) = started {
         return Err(format!("the app's function `{}` could not be called ({}), so this can't be checked here", name, e));
     }
-    match rx.recv_timeout(limit) {
+    let answer = rx.recv_timeout(limit);
+    if matches!(answer, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+        // counted first, so that a call ending just now takes itself off again
+        given_up(key, 1);
+        if state.compare_exchange(0, 2, SeqCst, SeqCst).is_err() {
+            given_up(key, -1);
+        }
+    }
+    match answer {
         Ok(Ok(Ok(v))) => Ok(v),
         Ok(Ok(Err(why))) => Err(format!("the app's function `{}` gave no value: {}", name, why)),
         Ok(Err(panic)) => {
@@ -3254,6 +3339,97 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
 
 #[cfg(test)]
 mod tests {
+    fn app_fns(name: &str, f: impl Fn(&[Json]) -> Result<Json, String> + Send + Sync + 'static) -> AppFunctions {
+        let mut all = IndexMap::new();
+        all.insert(name.to_string(), Arc::new(f) as AppFunction);
+        Arc::new(all)
+    }
+
+    /// The review's probe: five calls of a function that hangs took 10 s and left five threads behind.
+    /// The first call that fails makes the rule unknown, and the other four are not made.
+    #[test]
+    fn after_one_app_call_fails_the_rule_makes_no_more() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = calls.clone();
+        let fns = app_fns("slow", move |_| {
+            n.fetch_add(1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            Ok(json!(1))
+        });
+        let p = compile(r#"[1, 2, 3, 4, 5].all(x, app("slow", x) > 0)"#).unwrap();
+        let began = std::time::Instant::now();
+        let out = with_app_functions(Some(&fns), || eval(&p, &IndexMap::new()));
+        assert!(matches!(&out, Err(e) if e.contains("took longer than 2 s")), "{:?}", out);
+        assert!(began.elapsed() < std::time::Duration::from_millis(2400), "{:?}", began.elapsed());
+        assert_eq!(calls.load(SeqCst), 1);
+    }
+
+    /// The calls of one request share `APP_FUNCTIONS_BUDGET`: four slow ones fit, the fifth has what is
+    /// left, and after it nothing more is called in that request. The next request has its own.
+    #[test]
+    fn the_app_calls_of_one_request_share_a_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = calls.clone();
+        let fns = app_fns("steady", move |_| {
+            n.fetch_add(1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            Ok(json!(1))
+        });
+        let (many, one) = (compile(r#"[1, 2, 3, 4, 5, 6].all(x, app("steady", x) > 0)"#).unwrap(), compile(r#"app("steady", 1) > 0"#).unwrap());
+        with_app_functions(Some(&fns), || {
+            let began = std::time::Instant::now();
+            let out = eval(&many, &IndexMap::new());
+            assert!(matches!(&out, Err(e) if e.contains("had 5 s in all for this request and used them")), "{:?}", out);
+            assert!(began.elapsed() < std::time::Duration::from_millis(5800), "{:?}", began.elapsed());
+            assert_eq!(calls.load(SeqCst), 5);
+            let out = eval(&one, &IndexMap::new());
+            assert!(matches!(&out, Err(e) if e.contains("used them, so `steady` was not called")), "{:?}", out);
+            assert_eq!(calls.load(SeqCst), 5);
+        });
+        assert_eq!(with_app_functions(Some(&fns), || eval(&one, &IndexMap::new())), Ok(true));
+    }
+
+    /// A function that never comes back ties up `APP_GIVEN_UP_MOST` threads at most: after that it is not
+    /// called, and the rule is unknown at once. When its calls come back it is called again.
+    #[test]
+    fn a_function_that_hangs_ties_up_few_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Condvar, Mutex};
+        let open = Arc::new((Mutex::new(false), Condvar::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (o, n) = (open.clone(), calls.clone());
+        let f: AppFunction = Arc::new(move |_: &[Json]| {
+            n.fetch_add(1, SeqCst);
+            let mut done = o.0.lock().unwrap();
+            while !*done {
+                done = o.1.wait(done).unwrap();
+            }
+            Ok(json!(1))
+        });
+        let short = std::time::Duration::from_millis(50);
+        for _ in 0..APP_GIVEN_UP_MOST {
+            let e = call_app("hangs", f.clone(), vec![], short).unwrap_err();
+            assert!(e.contains("took longer"), "{}", e);
+        }
+        let e = call_app("hangs", f.clone(), vec![], short).unwrap_err();
+        assert!(e.contains(&format!("has {} calls that never came back", APP_GIVEN_UP_MOST)), "{}", e);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while calls.load(SeqCst) < APP_GIVEN_UP_MOST && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(SeqCst), APP_GIVEN_UP_MOST, "the refused one was called");
+        // they come back, and it is called again
+        *open.0.lock().unwrap() = true;
+        open.1.notify_all();
+        let key = Arc::as_ptr(&f) as *const u8 as usize;
+        while given_up(key, 0) > 0 && std::time::Instant::now() < until + std::time::Duration::from_secs(3) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(call_app("hangs", f.clone(), vec![], std::time::Duration::from_secs(2)), Ok(json!(1)));
+    }
+
     #[test]
     fn shorthands_are_written_out_as_plain_cel() {
         assert_eq!(sugar(r#"count(rows(e, "D.for_e"), d, d.ok) == 0"#), r#"(rows(e, "D.for_e")).filter(d, d.ok).size() == 0"#);
