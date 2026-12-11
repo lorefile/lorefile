@@ -5780,6 +5780,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&top);
     }
 
+    /// A space with no space beside it (one in a bucket, or a host's) is held, or written, the same whether a
+    /// neighbour builds on it with a blocking guardrail or not: what another tenant builds holds nothing up
+    /// here, and its being there can't be told (security re-check of 0.4.11).
+    #[test]
+    fn a_space_alone_is_held_the_same_whether_a_neighbour_builds_on_it() {
+        let close = "action: close_account\ndescription: Close it.\ninputs: { account: Account }\n";
+        let core = |top: &Path| {
+            put(top, "core/ontology.yaml", "name: core\nformat: 5\n");
+            put(top, "core/types/account.yaml", "entity: Account\ndescription: An account.\nproperties:\n  account_id: { type: string, key: true, description: id }\n  balance: { type: number, description: Money in it. }\n");
+            put(top, "core/actions/close.yaml", close);
+        };
+        let (with, without) = (scratch("alone-with"), scratch("alone-without"));
+        core(&with);
+        core(&without);
+        put(&with, "globex/ontology.yaml", "name: globex\nformat: 5\nuses: [{ space: core }]\n");
+        put(&with, "globex/constraints/a.yaml", "constraints:\n  - { id: AC-1, name: Empty first, applies_to: Account, rule: \"balance <= 0\", severity: block, rationale: r }\n");
+        let change = close.replace("account: Account", "account: string");
+        let held = |top: &Path| held_for_a_person(&top.join("core"), &load(&top.join("core")), &[("actions/close.yaml".to_string(), change.clone())]);
+        // a plain folder: held, as before
+        assert_eq!(crate::compose::built_on(&with.join("core")), vec![with.join("globex")]);
+        assert_eq!(held(&with).len(), 1);
+        for top in [&with, &without] {
+            crate::rules::alone(&top.join("core"));
+        }
+        assert!(crate::compose::built_on(&with.join("core")).is_empty());
+        assert_eq!(held(&with), held(&without));
+        assert!(held(&with).is_empty(), "{:?}", held(&with));
+        for top in [&with, &without] {
+            crate::rules::forget_alone(&top.join("core"));
+        }
+        assert_eq!(held(&with).len(), 1, "forgotten: a plain folder again");
+        let _ = std::fs::remove_dir_all(&with);
+        let _ = std::fs::remove_dir_all(&without);
+    }
+
     // -- helpers --
 
     fn after(dir: &Path, files: &[(String, String)]) -> Ontology {

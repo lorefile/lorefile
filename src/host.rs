@@ -169,9 +169,6 @@ impl Spaces {
                     if ours(&slots) {
                         slots.remove(space);
                     }
-                    if gave.is_err() {
-                        crate::rules::forget(dir);
-                    }
                     return gave.map(|_| None);
                 }
             };
@@ -197,8 +194,17 @@ impl Spaces {
         };
         short(self.options.given_login_token())?;
         // the folders beside this one are other people's spaces: none of its rules sees them, and it uses
-        // none of them (a bucket's working copy is marked so as it opens)
+        // none of them, from before it loads (a bucket's working copy is marked so as it opens too). Marked
+        // once here, it is forgotten once: when it closes, or here when it doesn't open
         crate::rules::alone(dir);
+        let opened = self.open_alone(space, dir, address, &short);
+        if opened.is_err() {
+            crate::rules::forget_alone(dir);
+        }
+        opened
+    }
+
+    fn open_alone(&self, space: &str, dir: &Path, address: Option<&str>, short: &dyn Fn(Option<&str>) -> Result<(), Error>) -> Result<Opened, Error> {
         let options = self.options.for_space(address);
         let mut setup = crate::api::setup_opening(dir, &options, &|dir, address| crate::bucket::Home::open_with(dir, address, &self.opening))?;
         // no notification stream: it would hold one of the host's threads for as long as it is open (#116)
@@ -232,7 +238,7 @@ impl Spaces {
                     drop_deep(o);
                 }
                 if let Some((d, _)) = st.from.take() {
-                    crate::rules::forget(&d);
+                    crate::rules::forget_alone(&d);
                 }
                 count -= 1;
             }
@@ -252,7 +258,7 @@ impl Spaces {
                 Ok(o) => {
                     drop_deep(o);
                     if let Some((d, _)) = st.from.take() {
-                        crate::rules::forget(&d);
+                        crate::rules::forget_alone(&d);
                     }
                     return Ok(());
                 }

@@ -455,3 +455,24 @@ fn an_approval_or_a_step_calling_an_app_function_is_warned_about_and_said_plainl
     let c = given.check("refund", &order("O-2")).unwrap();
     assert_eq!(c.verdict, Verdict::Pass, "{}", c.summary);
 }
+
+/// One failed call stops the check's other `app(…)` calls (engineer review): two guardrails reading a
+/// function that hangs wait for it once, not once each, and both are unknown, never a pass.
+#[test]
+fn a_function_that_hangs_is_waited_for_once_a_check() {
+    let s = shop("twice", RISKY);
+    fs::write(s.0.join("constraints/more.yaml"), "constraints:\n  - id: RF-011\n    name: Not too risky either\n    applies_to: refund\n    rule: 'app(\"fraud_score\", order.order_id) <= 90'\n    severity: block\n    rationale: The fraud model again.\n").unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let n = calls.clone();
+    let space = Space::load(&s.0).unwrap().function("fraud_score", move |_| {
+        n.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        Ok(json!(10))
+    });
+    let began = std::time::Instant::now();
+    let c = space.check("refund", &order("O-2")).unwrap();
+    assert_eq!(c.verdict, Verdict::Unknown, "{}", c.summary);
+    assert!(began.elapsed() < std::time::Duration::from_millis(3500), "{:?}", began.elapsed());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(c.results.iter().any(|r| r.error.as_deref().unwrap_or("").contains("not called again in this check after `fraud_score` failed")), "{:?}", c.results);
+}
