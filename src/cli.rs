@@ -229,6 +229,16 @@ enum Cmd {
         /// --tools gets that set instead, wider or narrower.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
+        /// [experimental] /mcp hands out no session: no Mcp-Session-Id after initialize, and an id
+        /// an AI app still sends is answered as if it sent none. For several servers at one address
+        /// (a load balancer, serverless functions), where the next request may reach another one.
+        /// It turns the notification stream off too: an app calls a tool again to see a change.
+        #[arg(long)]
+        no_mcp_sessions: bool,
+        /// [experimental] GET /mcp opens no notification stream (405), so no thread is held for
+        /// one. Sessions still note a change made outside in their next tool answer.
+        #[arg(long)]
+        no_mcp_streams: bool,
         /// [experimental] Append one JSON line per event to this file (#74): proposals queued,
         /// accepted and set aside, checks, saves and changes made outside, named tokens in use.
         /// Outside the served folder, or under its .lorefile/. The activity log is kept as before.
@@ -1208,6 +1218,8 @@ pub fn main() -> Result<()> {
             // lane B: rule functions
             // lane C: bucket
             // lane E: mcp
+            no_mcp_sessions,
+            no_mcp_streams,
             // lane D: host
             ..
         } => {
@@ -1237,6 +1249,7 @@ pub fn main() -> Result<()> {
                 // lane B: rule functions
                 // lane C: bucket
                 // lane E: mcp
+                mcp: serve::McpHttp { sessions: !no_mcp_sessions, streams: !no_mcp_streams },
                 // lane D: host
                 ..serve::Setup::new(reg, edit, login)
             };

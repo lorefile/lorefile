@@ -3457,7 +3457,9 @@ pub struct ServeOptions {
     // lane A: page
     // lane B: rule functions
     // lane C: bucket
-    // lane E: mcp
+    // lane E: mcp (#116): both on by default, so they are kept as "off"
+    no_mcp_sessions: bool,
+    no_mcp_streams: bool,
     // lane D: host
 }
 
@@ -3508,6 +3510,8 @@ impl std::fmt::Debug for ServeOptions {
             // lane B: rule functions
             // lane C: bucket
             // lane E: mcp
+            .field("mcp_sessions", &!self.no_mcp_sessions)
+            .field("mcp_streams", &!self.no_mcp_streams)
             // lane D: host
             .finish()
     }
@@ -3631,6 +3635,36 @@ impl ServeOptions {
     /// ```
     pub fn identify(mut self, hook: impl std::ops::Fn(&HostRequest) -> Option<HostCaller> + std::marker::Send + std::marker::Sync + 'static) -> ServeOptions {
         self.identify = Some(Arc::new(hook));
+        self
+    }
+}
+
+// lane E: mcp (#116)
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] Hand each AI app a session on `/mcp`, as today (default on). Off, as
+    /// `lorefile serve --no-mcp-sessions`: `initialize` answers without an `Mcp-Session-Id`, and a
+    /// request that still sends one is answered as if it sent none, never refused for it. Every
+    /// request stands on its own, its caller read from its `Authorization` (or your
+    /// [`ServeOptions::identify`]) each time, so any server answers it: for an app that runs
+    /// several servers at one address, where an AI app's next request may reach another one.
+    ///
+    /// What only a session gives goes with it: the notification stream on `GET /mcp` (405, as
+    /// with [`ServeOptions::mcp_streams`] off), the note in a tool answer that the files changed
+    /// since the last call, and the name an agent on the agent token gave in `initialize` (its
+    /// suggestions read `agent via MCP`). Every tool answers as it does with sessions on.
+    pub fn mcp_sessions(mut self, on: bool) -> ServeOptions {
+        self.no_mcp_sessions = !on;
+        self
+    }
+
+    /// \[experimental\] Open a session's notification stream on `GET /mcp` (default on), which
+    /// holds a thread for as long as it is open. Off, as `lorefile serve --no-mcp-streams`:
+    /// `GET /mcp` is answered 405 and `initialize` says the server sends no
+    /// `notifications/resources/list_changed`. A session still notes a change made outside in its
+    /// next tool answer.
+    pub fn mcp_streams(mut self, on: bool) -> ServeOptions {
+        self.no_mcp_streams = !on;
         self
     }
 }
@@ -4236,6 +4270,7 @@ pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<
         // lane B: rule functions
         // lane C: bucket
         // lane E: mcp
+        mcp: crate::serve::McpHttp { sessions: !options.no_mcp_sessions, streams: !options.no_mcp_streams },
         // lane D: host
         ..crate::serve::Setup::new(reg, edit, login)
     })

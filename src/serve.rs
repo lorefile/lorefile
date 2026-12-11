@@ -2168,6 +2168,37 @@ pub struct OAuthFlags {
     pub require_review: bool,
 }
 
+/// What `/mcp` keeps in this server's memory between an AI app's requests (#116): the session
+/// `initialize` hands out, and the notification stream a session opens on `GET /mcp`. Both are on
+/// by default. An app whose requests reach many servers at one address turns sessions off, so any
+/// server answers any request; one that can't hold a thread for each stream turns streams off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct McpHttp {
+    /// Off (`--no-mcp-sessions`): `initialize` hands out no `Mcp-Session-Id`, and an id a request
+    /// still sends is not looked at, so it is answered as if it sent none.
+    pub sessions: bool,
+    /// Off (`--no-mcp-streams`): `GET /mcp` opens no notification stream (405).
+    pub streams: bool,
+}
+
+impl Default for McpHttp {
+    fn default() -> McpHttp {
+        McpHttp { sessions: true, streams: true }
+    }
+}
+
+impl McpHttp {
+    /// A notification stream is offered: it follows a session, so with sessions off there is none.
+    fn streams_on(&self) -> bool {
+        self.sessions && self.streams
+    }
+
+    /// The methods `/mcp` answers, for `Allow`.
+    fn allow(&self) -> &'static str {
+        if self.streams_on() { "GET, POST, DELETE" } else { "POST, DELETE" }
+    }
+}
+
 /// Why OAuth is off: a word for the page, and the start-up line's words.
 fn oauth_off_reason(login: &Login, flags: &OAuthFlags) -> Option<(&'static str, String)> {
     match &login.token {
@@ -2381,6 +2412,8 @@ pub struct Setup {
     // lane B: rule functions
     // lane C: bucket
     // lane E: mcp
+    /// Whether `/mcp` hands out sessions and opens notification streams (#116): both, by default.
+    pub mcp: McpHttp,
     // lane D: host
 }
 
@@ -2402,6 +2435,7 @@ impl Setup {
             // lane B: rule functions
             // lane C: bucket
             // lane E: mcp
+            mcp: McpHttp::default(),
             // lane D: host
         }
     }
@@ -2429,6 +2463,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
         // lane B: rule functions
         // lane C: bucket
         // lane E: mcp
+        mcp,
         // lane D: host
     } = setup;
     let login = &login;
@@ -2513,6 +2548,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
         // lane B: rule functions
         // lane C: bucket
         // lane E: mcp
+        mcp,
         // lane D: host
     });
     let reg = Arc::new(Mutex::new(reg));
@@ -2711,6 +2747,8 @@ struct Ctx {
     /// MCP sessions over HTTP (`Mcp-Session-Id`, #61): whose each is, the name its agent gave in
     /// `initialize`, and what it last read of each space.
     sessions: Mutex<Sessions>,
+    /// Whether `/mcp` hands out sessions and opens notification streams (#116).
+    mcp: McpHttp,
     /// What wakes the notification streams (#61), and what a host's events can wait on (#74).
     changes: Arc<Changes>,
     /// The notification streams open now: `MAX_STREAMS` in all, `MAX_STREAMS_EACH` for one token
@@ -2789,6 +2827,9 @@ const UNKNOWN_SESSION: &str = "no such MCP session here: it ended, the server re
 
 /// `GET /mcp` that does not ask for the stream (405): an old client's probe reads where the stream is.
 const NO_STREAM_ASKED: &str = "GET /mcp opens a session's notification stream: send Accept: text/event-stream with the Mcp-Session-Id that initialize gave. POST JSON-RPC messages to /mcp";
+
+/// `GET /mcp` on a server that opens no notification stream (#116): 405, as MCP says.
+const NO_STREAMS: &str = "this server opens no notification stream on GET /mcp: POST each JSON-RPC message to /mcp";
 
 /// A notification stream sends a keep-alive comment this often, so proxies keep it open, and
 /// checks that its session, token or connection still stands. It reads no file: a change reaches
@@ -3915,7 +3956,9 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 let base = public.clone().or_else(|| header_value(req, "Host").filter(|h| is_loopback(host_only(h))).map(|h| format!("http://{}", h)));
                 mcp_http(req, reg, ctx, prefix_space.as_deref(), json_body, body_text, who, base)
             }
-            Method::Get => json_response(405, &json!({ "error": NO_STREAM_ASKED })).with_header(header("Allow", "GET, POST, DELETE")),
+            Method::Get => json_response(405, &json!({ "error": if ctx.mcp.streams_on() { NO_STREAM_ASKED } else { NO_STREAMS } })).with_header(header("Allow", ctx.mcp.allow())),
+            // with sessions off (#116) there is none to end: whatever id it names, it is gone
+            Method::Delete if !ctx.mcp.sessions => Response::from_string(String::new()).with_status_code(StatusCode(204)),
             Method::Delete => match header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 // the agent ends its session: its name and what it last read are forgotten, and its stream closes
                 Some(sid) => {
@@ -3929,7 +3972,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 }
                 None => Response::from_string(String::new()).with_status_code(StatusCode(204)),
             },
-            _ => json_response(405, &json!({ "error": "method not allowed" })).with_header(header("Allow", "GET, POST, DELETE")),
+            _ => json_response(405, &json!({ "error": "method not allowed" })).with_header(header("Allow", ctx.mcp.allow())),
         };
         return resp;
     }
@@ -4957,11 +5000,13 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
     // the session this request belongs to (#61): `initialize` starts one, so an id it carries is
     // not looked at; any other request's id must be a session of this caller's, else it is unknown
     // here (404: the client starts again). No id, no session: nothing to compare with, so no note.
+    // With sessions off (#116) every request stands on its own: an id it still sends is not looked
+    // at, so another server's id, or one from before a restart, is answered as no id is
     let holder = Holder::of(who);
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
-    let session = header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !initialize);
+    let session = header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !initialize && ctx.mcp.sessions);
     let (known, seen, pending) = match &session {
-        None if initialize => (None, Some(HashMap::new()), Some(false)),
+        None if initialize && ctx.mcp.sessions => (None, Some(HashMap::new()), Some(false)),
         None => (None, None, None),
         Some(sid) => match sessions(ctx).mine(sid, &holder) {
             Some(s) => {
@@ -5045,11 +5090,18 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         // lane E: mcp
         // lane D: host
     };
-    let reply = hub.handle_body(&msg);
+    let mut reply = hub.handle_body(&msg);
+    // with no stream on offer (#116), `initialize` claims none: a session alone tells no change
+    // unasked, it only notes one in its next tool answer
+    if !ctx.mcp.streams_on() {
+        if let Some(r) = reply.as_mut() {
+            no_list_changed(r);
+        }
+    }
     // kept once the answer is built, never before: a note a failed call carries is still said once
     let (client, seen, changed) = (hub.client.take(), hub.seen.take(), hub.changed);
     let mut new_session = None;
-    if initialize && reply.is_some() {
+    if initialize && reply.is_some() && ctx.mcp.sessions {
         // a session for every caller (#61); an agent on the agent token that said its name keeps it
         if let Ok(sid) = new_token() {
             sessions(ctx).add(sid.clone(), Session { holder, client, seen: seen.unwrap_or_default(), pending: false, last: Instant::now() });
@@ -5068,6 +5120,19 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         },
         // notifications only: accepted, nothing to answer
         None => Response::from_string(String::new()).with_status_code(StatusCode(202)),
+    }
+}
+
+/// `initialize`'s answer, alone or in a batch, says the server sends no
+/// `notifications/resources/list_changed` (#116): there is no stream to send it on.
+fn no_list_changed(reply: &mut Json) {
+    match reply {
+        Json::Array(all) => all.iter_mut().for_each(no_list_changed),
+        one => {
+            if let Some(said) = one.pointer_mut("/result/capabilities/resources/listChanged") {
+                *said = Json::Bool(false);
+            }
+        }
     }
 }
 
@@ -5212,11 +5277,16 @@ impl Drop for OpenStream<'_> {
 /// not see private definitions hears of no change made only under `private/`. It ends when the
 /// client goes away, on `DELETE /mcp`, when the session's token is revoked or its connection
 /// disconnected, when the server stops, or after 24 hours. At most `MAX_STREAMS` at once and
-/// `MAX_STREAMS_EACH` for one token or connection, one thread each.
+/// `MAX_STREAMS_EACH` for one token or connection, one thread each. With streams or sessions off
+/// (#116) there is none: 405, as MCP says for a server that offers no stream.
 fn mcp_stream(req: Request, asked: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: &Caller) {
     let space = asked.space.as_deref();
     if !origin_matches(asked) {
         let _ = req.respond(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
+        return;
+    }
+    if !ctx.mcp.streams_on() {
+        let _ = req.respond(json_response(405, &json!({ "error": NO_STREAMS })).with_header(header("Allow", ctx.mcp.allow())));
         return;
     }
     // a space the caller's list doesn't name: the guest's 404, before anything else is looked at (#78)
