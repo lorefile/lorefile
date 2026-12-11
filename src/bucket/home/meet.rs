@@ -24,9 +24,14 @@ impl Home {
         let mut was: Option<Known> = std::fs::read(self.own(KNOWN)?).ok().and_then(|t| serde_json::from_slice(&t).ok());
         if self.own(TRYING)?.exists() {
             packs::old_locks(&self.dir);
-            match (self.trying(), &mut was) {
-                (Some(t), None) if t.step == Step::Fill => self.empty_again(&t.had)?,
-                (Some(t), Some(k)) if t.step != Step::Fill => self.go_back(k, true)?,
+            match (self.trying()?, &mut was) {
+                // a fill that never ended: what it wrote goes, and the folder is an empty one again, whatever it
+                // wrote down of the bucket on the way
+                (Some(t), _) if t.step == Step::Fill => {
+                    self.empty_again(&t.had).map_err(|why| format!("{} is still half filled by a start that was cut off, and could not be emptied again ({}). Start again in a moment: a start empties it first. If this comes back, give --dir an empty folder.", self.dir.display(), why))?;
+                    was = None;
+                }
+                (Some(_), Some(k)) => self.go_back(k, true)?,
                 // nothing was changed yet, or all of it was
                 _ => self.try_ends(),
             }
@@ -66,7 +71,7 @@ impl Home {
             if stays {
                 return Err(e);
             }
-            self.as_before(before)?;
+            self.as_before(before).map_err(|back| format!("{} {}", sentence(&e), back))?;
             *k = Known::new(&self.shown);
             if !e.starts_with(FILLED) {
                 return Err(e);
@@ -160,46 +165,93 @@ impl Home {
         let _ = std::fs::remove_file(self.own(KNOWN)?);
         let note = Trying { step: Step::Fill, had, left: BTreeMap::new() };
         keep(&self.own(TRYING)?, &serde_json::to_vec(&note).unwrap_or_default())?;
-        let done = packs::start(&self.dir, &theirs.main).and_then(|_| self.bring(k, theirs, generation)).and_then(|_| match crate::spaces::has_manifest(&self.dir) {
+        self.faults.filling.store(true, Relaxed);
+        let step = || self.faults.fill_step().map_err(|e| format!("filling {}: {}", self.dir.display(), e));
+        let done = step().and_then(|_| packs::start(&self.dir, &theirs.main)).and_then(|_| step()).and_then(|_| self.bring(k, theirs, generation)).and_then(|_| step()).and_then(|_| match crate::spaces::has_manifest(&self.dir) {
             true => Ok(()),
             false => Err(format!("{} holds no space: it has no ontology.yaml", self.shown)),
         });
-        match done {
-            Ok(()) => self.try_ends(),
-            Err(e) => {
-                self.empty_again(&note.had)?;
+        self.faults.filling.store(false, Relaxed);
+        let Err(e) = done else {
+            self.try_ends();
+            return Ok(());
+        };
+        // what is wrong comes first, whether or not the folder is empty again
+        match self.empty_again(&note.had) {
+            Ok(()) => {
                 let more = if note.had.iter().any(|f| f != ".lorefile" && !f.contains('/')) { " This folder has files of its own: give --dir an empty one." } else { "" };
-                return Err(format!("{}{}", e, more));
+                Err(format!("{}{}", if more.is_empty() { e } else { sentence(&e) }, more))
             }
+            Err(why) => Err(format!("{} {} could not be emptied again yet ({}): the next start empties it first.", sentence(&e), self.dir.display(), why)),
         }
-        Ok(())
     }
 
     /// The folder as it was before it was being filled: `had` is all that stays. What came is taken out; a
-    /// file is moved aside, not deleted, in case somebody put one here since.
+    /// file is moved aside, not deleted, in case somebody put one here since. A process that has run out of
+    /// open files may have some again a moment later, so it is tried three times; after that the reason, and
+    /// `trying.json` stays, so that the next start empties the folder first.
     fn empty_again(&self, had: &BTreeSet<String>) -> Result<(), String> {
-        let to = self.aside()?;
-        let done = (|| {
-            let came = here(&self.dir).map(|h| h.files).unwrap_or_default();
-            came.iter().filter(|(at, _)| !at.starts_with("private/") && !had.contains(*at)).try_for_each(|(_, path)| std::fs::remove_file(path))?;
-            let log = self.dir.join(".lorefile").join(LOG);
-            if !had.contains(LOG) && log.exists() {
-                std::fs::remove_file(log)?;
+        let mut why = String::new();
+        for wait in [0, 50, 250] {
+            std::thread::sleep(Duration::from_millis(wait));
+            match self.empty_once(had) {
+                Ok(()) => {
+                    self.try_ends();
+                    return Ok(());
+                }
+                Err(e) => why = e,
             }
-            for e in std::fs::read_dir(&self.dir)?.flatten().filter(|e| e.file_name() != ".lorefile" && !had.contains(&*e.file_name().to_string_lossy())) {
-                match e.file_name() == ".git" {
-                    true => std::fs::remove_dir_all(e.path())?,
-                    false => std::fs::create_dir_all(&to).and_then(|_| std::fs::rename(e.path(), to.join(e.file_name())))?,
+        }
+        Err(why)
+    }
+
+    /// One try. Each step is taken even when one before it failed, and the first that failed is the reason.
+    fn empty_once(&self, had: &BTreeSet<String>) -> Result<(), String> {
+        // (a test's process that can open nothing at all)
+        self.faults.empty_step().map_err(|e| format!("{}: {}", self.dir.display(), e))?;
+        let mut first: Option<String> = None;
+        let mut note = |path: &Path, done: std::io::Result<()>| {
+            if let Err(e) = done.or_else(missing) {
+                first.get_or_insert(format!("{}: {}", path.display(), e));
+            }
+        };
+        // first of all, nothing here says what the bucket has
+        let known = self.own(KNOWN)?;
+        note(&known, std::fs::remove_file(&known));
+        let to = self.aside()?;
+        let came = match here(&self.dir) {
+            Ok(h) => h.files,
+            Err(e) => {
+                note(&self.dir, Err(std::io::Error::other(e)));
+                BTreeMap::new()
+            }
+        };
+        // a private file goes with its folder below, unless the folder was here before
+        let private_stays = had.contains("private");
+        for (at, path) in came.iter().filter(|(at, _)| !had.contains(*at)) {
+            match at.starts_with("private/") {
+                true if private_stays => note(path, move_to(path, &to.join(at))),
+                true => {}
+                false => note(path, std::fs::remove_file(path)),
+            }
+        }
+        let log = self.dir.join(".lorefile").join(LOG);
+        if !had.contains(LOG) {
+            note(&log, std::fs::remove_file(&log));
+        }
+        match std::fs::read_dir(&self.dir) {
+            Err(e) => note(&self.dir, Err(e)),
+            Ok(all) => {
+                for e in all.flatten().filter(|e| e.file_name() != ".lorefile" && !had.contains(&*e.file_name().to_string_lossy())) {
+                    let done = match e.file_name() == ".git" {
+                        true => std::fs::remove_dir_all(e.path()),
+                        false => move_to(&e.path(), &to.join(e.file_name())),
+                    };
+                    note(&e.path(), done);
                 }
             }
-            match std::fs::remove_file(self.dir.join(".lorefile").join(KNOWN)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            }
-        })();
-        done.map_err(|e: std::io::Error| format!("{} could not be emptied again after a start that was cut off ({}): give --dir an empty folder", self.dir.display(), e))?;
-        self.try_ends();
-        Ok(())
+        }
+        first.map_or(Ok(()), Err)
     }
 
     fn differ(&self, what: &str) -> String {
@@ -298,6 +350,24 @@ impl Home {
     fn branch(&self) -> Result<String, String> {
         let head = crate::history::current().symbolic_head(&self.dir).ok().and_then(|h| h.strip_prefix("refs/heads/").map(str::to_string));
         head.ok_or_else(|| format!("the folder {} has no branch checked out, and the bucket keeps branches: run git switch main there (or git switch -c with a new name), then start again", self.dir.display()))
+    }
+}
+
+/// A file or folder, at its new place.
+fn move_to(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to.parent().unwrap_or(to)).and_then(|_| std::fs::rename(from, to))
+}
+
+/// What is not there any more needs no taking away.
+fn missing(e: std::io::Error) -> std::io::Result<()> {
+    if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }
+}
+
+/// An error, as a sentence that another can follow.
+fn sentence(e: &str) -> String {
+    match e.trim_end().ends_with(['.', '!', '?']) {
+        true => e.trim_end().to_string(),
+        false => format!("{}.", e.trim_end()),
     }
 }
 
