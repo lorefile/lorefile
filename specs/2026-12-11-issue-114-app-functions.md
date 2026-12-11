@@ -91,7 +91,7 @@ Add after "`filled()` and `round()` in a rule ([A rule](#a-rule));": "`app(…)`
 
 > `| W170 | A rule calls `app("name", …)`, and this copy of Lorefile was given no function by that name (the program never is), or calls `app()` without the name in quotes first: a check answers unknown for it here ([A rule](#a-rule)) |`
 
-(`surface.rs`'s `every_code_is_known_to_review_and_the_readme` fails until this row is in the README.)
+(Already in the README in this PR, the one README line a lane adds: `surface.rs`'s `every_code_is_known_to_review_and_the_readme` needs it.)
 
 ### CHANGELOG
 
