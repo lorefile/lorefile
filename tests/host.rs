@@ -516,5 +516,21 @@ fn a_space_in_a_bucket_closes_opens_again_and_two_hosts_keep_every_save() {
     }
     let last = describe(&one, &at.join("a/hr"), &cookie);
     assert!(last.contains("one 4") || last.contains("two 4"), "{}", last);
+
+    // a host whose first fill of an empty folder is cut off halfway (out of open files, made so in a debug
+    // build) says why, and leaves the folder empty, as a server's start does (#118); its next request opens it
+    let three = Host::new(&opts);
+    let cut = at.join("c/hr");
+    std::env::set_var("LOREFILE_TEST_BUCKET_FAULT", "fill:5");
+    let said = three.answer("hr", &cut, address, Ask::new("GET", "/healthz"));
+    std::env::remove_var("LOREFILE_TEST_BUCKET_FAULT");
+    match said {
+        Err(Error::Refused { message }) => assert!(message.contains("Too many open files"), "{}", message),
+        r => panic!("{:?}", r.map(|r| r.status)),
+    }
+    assert!(!cut.join("ontology.yaml").exists() && !cut.join("types.yaml").exists(), "the folder is empty again");
+    assert_eq!(three.open_spaces(), 0);
+    assert_eq!(three.answer("hr", &cut, address, Ask::new("GET", "/healthz")).unwrap().status, 200);
+    assert!(cut.join("ontology.yaml").exists());
     let _ = fs::remove_dir_all(&at);
 }
