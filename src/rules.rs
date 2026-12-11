@@ -922,21 +922,76 @@ pub fn parse_ref(s: &str) -> Option<(String, Option<String>, String)> {
 /// people's spaces. What is beside such a folder is somebody else's, so a reference from it to another
 /// space names none, with the same answer whether a folder of that name is there or not, and nothing
 /// beside it is read. Plain folders on one computer keep their neighbours (format 4).
-static ALONE: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-/// From now on the space in `root` has no space beside it, for this process (`ALONE`).
-pub fn alone(root: &std::path::Path) {
-    let mut all = ALONE.lock().unwrap_or_else(|e| e.into_inner());
-    all.insert(root.to_path_buf());
-    if let Ok(real) = std::fs::canonicalize(root) {
-        all.insert(real);
-    }
+///
+/// Each folder is kept as it was named and as its real path, worked out once when it is added, with how
+/// many times each was added: a bucket's `Home` and a host may both add one, and each forgets it when it
+/// closes (`forget_alone`).
+struct Alone {
+    /// Each name a folder is known by here, with how many additions name it.
+    names: std::collections::BTreeMap<std::path::PathBuf, usize>,
+    /// Each name it was added by, with its real path and how many times it was added so.
+    added: std::collections::BTreeMap<std::path::PathBuf, (std::path::PathBuf, usize)>,
 }
 
-/// Whether the space in `root` has no space beside it (`alone`).
+static ALONE: std::sync::RwLock<Alone> = std::sync::RwLock::new(Alone { names: std::collections::BTreeMap::new(), added: std::collections::BTreeMap::new() });
+/// Whether `ALONE` holds any folder: while it holds none, a look takes no lock.
+static ANY_ALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on the space in `root` has no space beside it, for this process, until it is forgotten as
+/// many times as it was added (`ALONE`).
+pub fn alone(root: &std::path::Path) {
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut all = ALONE.write().unwrap_or_else(|e| e.into_inner());
+    let entry = all.added.entry(root.to_path_buf()).or_insert_with(|| (real.clone(), 0));
+    entry.1 += 1;
+    let real = entry.0.clone();
+    *all.names.entry(root.to_path_buf()).or_insert(0) += 1;
+    if real != root {
+        *all.names.entry(real).or_insert(0) += 1;
+    }
+    ANY_ALONE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The space in `root` is no longer one of those `alone` added, once for each time it was: a host calls
+/// it when it closes a space or fails to open one, and a bucket's `Home` when it is dropped. A folder
+/// never added is left as it is.
+pub fn forget_alone(root: &std::path::Path) {
+    let mut all = ALONE.write().unwrap_or_else(|e| e.into_inner());
+    let Some((real, n)) = all.added.get(root).cloned() else { return };
+    if n <= 1 {
+        all.added.remove(root);
+    } else if let Some(e) = all.added.get_mut(root) {
+        e.1 -= 1;
+    }
+    let mut less = |name: &std::path::Path| {
+        if let Some(k) = all.names.get_mut(name) {
+            *k -= 1;
+            if *k == 0 {
+                all.names.remove(name);
+            }
+        }
+    };
+    less(root);
+    if real != root {
+        less(&real);
+    }
+    ANY_ALONE.store(!all.names.is_empty(), std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the space in `root` has no space beside it (`alone`). A folder named as it was added is found
+/// at once; only a name not on the list is looked up on disk, for its real path.
 pub fn is_alone(root: &std::path::Path) -> bool {
-    let all = ALONE.lock().unwrap_or_else(|e| e.into_inner());
-    !all.is_empty() && (all.contains(root) || std::fs::canonicalize(root).is_ok_and(|real| all.contains(&real)))
+    if !ANY_ALONE.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    {
+        let all = ALONE.read().unwrap_or_else(|e| e.into_inner());
+        if all.names.contains_key(root) {
+            return true;
+        }
+    }
+    let Ok(real) = std::fs::canonicalize(root) else { return false };
+    ALONE.read().unwrap_or_else(|e| e.into_inner()).names.contains_key(&real)
 }
 
 /// The folder of the space a reference names, beside `root` on this server: a folder of that
@@ -1147,6 +1202,13 @@ thread_local! {
     static APP_FAILED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     /// How long the `app(…)` calls of this request, or this call of the library, waited so far.
     static APP_SPENT: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    /// The app function whose call failed first in the check going on: no other is called in it.
+    static APP_STOPPED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A check begins: an app function that failed in the last one is called again in this one.
+pub fn app_check_begins() {
+    APP_STOPPED.with(|s| s.borrow_mut().take());
 }
 
 /// Runs `f` with `fns` as the functions `app(…)` may call (none for `None`), and puts back what
@@ -1166,6 +1228,9 @@ pub fn with_app_functions<T>(fns: Option<&AppFunctions>, f: impl FnOnce() -> T) 
     let before = APP.with(|a| std::mem::replace(&mut *a.borrow_mut(), fns.cloned()));
     // the outermost one starts the budget (`APP_FUNCTIONS_BUDGET`); one inside it shares it
     let spent = before.is_none().then(|| APP_SPENT.replace(std::time::Duration::ZERO));
+    if before.is_none() {
+        app_check_begins();
+    }
     let _restore = Restore(before, spent);
     f()
 }
@@ -1214,13 +1279,17 @@ fn cel_to_json(v: &Value) -> Json {
 /// `app("name", …)`: the value the app's function `name` gives for the values after the name.
 /// A function this copy wasn't given, one that says it can't, panics or takes longer than
 /// `APP_FUNCTION_LIMIT` makes the rule unknown with a sentence that names it (`eval_expr`). After
-/// that, the rule's other calls are not made; nor is any once the request's `APP_FUNCTIONS_BUDGET`
-/// is spent, or while too many calls of the function are still running (`APP_GIVEN_UP_MOST`).
+/// that, the rule's other calls are not made, and after a call that failed, no other call in the same
+/// check (`app_check_begins`); nor is any once the request's `APP_FUNCTIONS_BUDGET` is spent, or while
+/// too many calls of the function are still running (`APP_GIVEN_UP_MOST`).
 fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
     // the rule is unknown already: its other calls would change nothing
     if let Some(why) = APP_FAILED.with(|f| f.borrow().clone()) {
         return Err(cel::ExecutionError::function_error("app", why));
     }
+    // a call failed in this check: none is made again until the next one, so a function that hangs is
+    // waited for once a check, not once a guardrail
+    let stopped = APP_STOPPED.with(|s| s.borrow().clone());
     let fail = |why: String| {
         APP_FAILED.with(|f| {
             let mut first = f.borrow_mut();
@@ -1234,6 +1303,9 @@ fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::
         Some(Value::String(s)) => s.to_string(),
         _ => return fail("app() takes the name of the app's function in quotes first: app(\"fraud_score\", order.order_id)".to_string()),
     };
+    if let Some(first) = stopped {
+        return fail(format!("the app's functions were not called again in this check after `{}` failed, so `{}` can't be checked here", first, name));
+    }
     let given: Vec<Json> = args.iter().skip(1).map(cel_to_json).collect();
     let Some(func) = APP.with(|a| a.borrow().as_ref().and_then(|m| m.get(&name).cloned())) else {
         return fail(format!("`{}`{}\"{}\", …)), and this copy of Lorefile was given none by that name, so this can't be checked here", name, NOT_GIVEN, name));
@@ -1245,6 +1317,9 @@ fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::
     let began = std::time::Instant::now();
     let out = call_app(&name, func, given, APP_FUNCTION_LIMIT.min(left));
     APP_SPENT.set(APP_SPENT.get() + began.elapsed());
+    if out.is_err() {
+        APP_STOPPED.with(|s| *s.borrow_mut() = Some(name.clone()));
+    }
     match out {
         Ok(v) => Ok(json_to_cel(&v)),
         Err(_) if left < APP_FUNCTION_LIMIT && APP_SPENT.get() >= APP_FUNCTIONS_BUDGET => fail(format!("the app's functions had {} s in all for this request and used them while `{}` ran, so this can't be checked here", APP_FUNCTIONS_BUDGET.as_secs(), name)),
@@ -3090,6 +3165,7 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let metric_values = metric_values_read(metrics.clone());
     set_metric_values(metric_values.clone());
     set_space(&ont.root);
+    app_check_begins();
     let action = ont.action(action_name).ok_or_else(|| anyhow!("{}", unknown_action(ont, action_name)))?;
     let mut notes = Vec::new();
     // a retired action still checks, with the same verdict; the note says what replaced it (format 5, D6)
@@ -3440,11 +3516,70 @@ mod tests {
             assert!(matches!(&out, Err(e) if e.contains("had 5 s in all for this request and used them")), "{:?}", out);
             assert!(began.elapsed() < std::time::Duration::from_millis(5800), "{:?}", began.elapsed());
             assert_eq!(calls.load(SeqCst), 5);
+            // the next check of the same request
+            app_check_begins();
             let out = eval(&one, &IndexMap::new());
             assert!(matches!(&out, Err(e) if e.contains("used them, so `steady` was not called")), "{:?}", out);
             assert_eq!(calls.load(SeqCst), 5);
         });
         assert_eq!(with_app_functions(Some(&fns), || eval(&one, &IndexMap::new())), Ok(true));
+    }
+
+    /// One failed call stops the check's other `app(…)` calls, in every guardrail after it, until the next
+    /// check (engineer review): a function that hangs is waited for once a check.
+    #[test]
+    fn after_one_app_call_fails_the_check_makes_no_more() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = calls.clone();
+        let fns = app_fns("slow", move |_| {
+            n.fetch_add(1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            Ok(json!(1))
+        });
+        let (first, second) = (compile(r#"app("slow", 1) > 0"#).unwrap(), compile(r#"app("slow", 2) > 0"#).unwrap());
+        with_app_functions(Some(&fns), || {
+            app_check_begins();
+            assert!(eval(&first, &IndexMap::new()).is_err());
+            let began = std::time::Instant::now();
+            let out = eval(&second, &IndexMap::new());
+            assert!(matches!(&out, Err(e) if e.contains("not called again in this check after `slow` failed")), "{:?}", out);
+            assert!(began.elapsed() < std::time::Duration::from_millis(500), "{:?}", began.elapsed());
+            assert_eq!(calls.load(SeqCst), 1);
+            assert!(matches!(app_failure(out.as_ref().unwrap_err()), Some(AppFailure::Failed)));
+            // the next check calls it again
+            app_check_begins();
+            assert!(eval(&second, &IndexMap::new()).is_err());
+            assert_eq!(calls.load(SeqCst), 2);
+        });
+    }
+
+    /// A folder with no space beside it is found by the name it was added by and by its real path; it is
+    /// on the list until forgotten as many times as it was added, and a folder never added is left alone.
+    #[test]
+    fn a_folder_is_alone_until_forgotten_as_often_as_it_was_added() {
+        let at = std::env::temp_dir().join(format!("lorefile-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(at.join("acme")).unwrap();
+        let (acme, never) = (at.join("acme"), at.join("never"));
+        assert!(!is_alone(&acme));
+        alone(&acme);
+        alone(&acme);
+        assert!(is_alone(&acme) && !is_alone(&never));
+        assert!(is_alone(&std::fs::canonicalize(&acme).unwrap()), "by its real path");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&acme, at.join("link")).unwrap();
+            assert!(is_alone(&at.join("link")), "by another name for it");
+        }
+        forget_alone(&never);
+        forget_alone(&acme);
+        assert!(is_alone(&acme), "added twice, forgotten once");
+        forget_alone(&acme);
+        assert!(!is_alone(&acme) && !is_alone(&std::fs::canonicalize(&acme).unwrap()));
+        forget_alone(&acme);
+        assert!(!is_alone(&acme));
+        let _ = std::fs::remove_dir_all(&at);
     }
 
     /// A function that never comes back ties up `APP_GIVEN_UP_MOST` threads at most: after that it is not

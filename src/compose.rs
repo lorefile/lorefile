@@ -166,8 +166,9 @@ pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
 
 /// The spaces beside the one at `root` that are built on it, straight or through another.
 pub fn built_on(root: &Path) -> Vec<PathBuf> {
-    // a space kept in a store (#72) has no folder, so none beside it
-    if crate::store::is_bound(root) {
+    // a space kept in a store (#72) has no folder, so none beside it; nor one in a bucket or a host, whose
+    // neighbours are other people's (`rules::alone`): what they build on it holds nothing here up
+    if crate::store::is_bound(root) || crate::rules::is_alone(root) {
         return vec![];
     }
     let Ok(real) = root.canonicalize() else { return vec![] };

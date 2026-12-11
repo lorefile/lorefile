@@ -235,6 +235,12 @@ pub(super) fn out_of_files_said() -> String {
     out_of_files().to_string()
 }
 
+impl Drop for Home {
+    fn drop(&mut self) {
+        crate::rules::forget_alone(&self.dir);
+    }
+}
+
 /// The folder for this server alone: two on one working copy would each take the other's save for something
 /// to put back. The system lets go of it when the server ends, however it ends. One that is just stopping,
 /// as when a new version takes its place, is waited for.
@@ -361,8 +367,6 @@ impl Home {
             return Err(format!("{} holds several spaces, and --bucket keeps one: start a server for each, with a folder of its own (gs://restaurant/hr, gs://restaurant/kitchen)", dir.display()));
         }
         stands_alone(&dir, &shown)?;
-        // what is beside the folder is not the space's, and may be somebody else's: no rule reads it
-        crate::rules::alone(&dir);
         let mine = take_folder(&dir)?;
         old_locks(&dir, super::kept_in(&dir).is_some());
         let home = Home { _mine: mine, known: Mutex::new(Known::new(&shown)), shown, bucket, dir, gate: RwLock::new(()), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default(), faults };
@@ -387,6 +391,10 @@ impl Home {
             return Err(format!("{} has no ontology.yaml any more. Put it back (git checkout -- . there), or give --dir an empty folder, and {} is brought into it", home.dir.display(), home.shown));
         }
         home.started.store(true, Relaxed);
+        // what is beside the folder is not the space's, and may be somebody else's: no rule reads it. Added
+        // once the space is open, so a start that fails leaves nothing on the list; dropping the Home takes
+        // it off again
+        crate::rules::alone(&home.dir);
         Ok(home)
     }
 
