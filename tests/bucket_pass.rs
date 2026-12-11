@@ -9,7 +9,7 @@ mod support;
 use lorefile::{Error, ServeOptions, Server};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 fn ask(s: &Server, method: &str, path: &str, more: &str, body: &str) -> String {
     let mut c = std::net::TcpStream::connect(s.addr()).unwrap();
@@ -39,9 +39,9 @@ fn an_app_lends_a_pass_and_no_key_is_anywhere() {
     std::fs::write(at.join("not-a-key.json"), "not a key").unwrap();
     std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS", at.join("not-a-key.json"));
 
-    // the first pass is good for three seconds more than the minute Lorefile keeps in hand
+    // the first pass lasts an hour: asked for once, however slow this computer is
     b.passes(&["pass-one"]);
-    let lent: Lent = Arc::new(Mutex::new((lasting("pass-one", Duration::from_secs(63)), 0)));
+    let lent: Lent = Arc::new(Mutex::new((lasting("pass-one", Duration::from_secs(3600)), 0)));
     let given = lent.clone();
     let options = ServeOptions::new().allow_edit(true).bucket("gs://restaurant/hr").bucket_pass(move || {
         let mut l = given.lock().unwrap();
@@ -50,7 +50,6 @@ fn an_app_lends_a_pass_and_no_key_is_anywhere() {
     });
     let set = |next: Result<(String, SystemTime), String>| lent.lock().unwrap().0 = next;
     let asked = || lent.lock().unwrap().1;
-    let began = Instant::now();
     let a = Server::start(at.join("a/hr"), &options).unwrap();
     let cookie = ask(&a, "GET", a.login_url().split_once(&format!("{}", a.addr())).unwrap().1, "", "").lines().find_map(|l| l.strip_prefix("Set-Cookie: ").map(|c| c.split(';').next().unwrap().to_string())).unwrap();
     let me = |s: &Server| format!("Authorization: Bearer {}\r\nX-Lorefile-Me: Sam\r\n", s.login_url().split_once("token=").unwrap().1);
@@ -61,21 +60,27 @@ fn an_app_lends_a_pass_and_no_key_is_anywhere() {
         said
     };
     assert!(edit("A line on the rota.").starts_with("HTTP/1.1 200"));
+    assert!(edit("A line on the rota, again.").starts_with("HTTP/1.1 200"));
     assert_eq!(asked(), 1, "one pass while it lasts");
     let storage = ask(&a, "GET", "/api/storage", &me(&a), "");
     assert!(storage.contains("with a pass the app lends") && storage.contains("not at Google"), "{}", storage);
 
-    // it ends: the next pass is asked for a minute before, and no save fails on the way
-    set(lasting("pass-two", Duration::from_secs(3600)));
-    std::thread::sleep(Duration::from_secs(6).saturating_sub(began.elapsed()));
+    // Google takes it back early: another is asked for once, and the save goes in. This one ends in a
+    // minute and ten seconds, so Lorefile keeps it for ten, plenty for one save
     b.passes(&["pass-two"]);
-    assert!(edit("A line on the rota, with a new pass.").starts_with("HTTP/1.1 200"));
+    set(lasting("pass-two", Duration::from_secs(70)));
+    assert!(edit("A line on the rota, with a second pass.").starts_with("HTTP/1.1 200"));
     assert_eq!(asked(), 2);
 
-    // Google takes it back early: another is asked for once, and the save goes in
-    b.passes(&["pass-three"]);
+    // it ends within the minute: the next one is asked for while Google still takes the old one, and no
+    // save fails on the way
     set(lasting("pass-three", Duration::from_secs(3600)));
+    std::thread::sleep(Duration::from_secs(11));
+    b.passes(&["pass-two", "pass-three"]);
+    let before = b.heard().len();
     assert!(edit("A line on the rota, with a third pass.").starts_with("HTTP/1.1 200"));
+    let since = b.heard()[before..].to_vec();
+    assert!(!since.is_empty() && since.iter().all(|(h, _)| h.to_ascii_lowercase().contains("authorization: bearer pass-three")), "the old pass was still sent");
     assert_eq!(asked(), 3);
 
     // the app has no pass: a save is refused with the app's sentence, and people can still read

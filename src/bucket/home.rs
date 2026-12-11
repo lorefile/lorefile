@@ -361,6 +361,8 @@ impl Home {
             return Err(format!("{} holds several spaces, and --bucket keeps one: start a server for each, with a folder of its own (gs://restaurant/hr, gs://restaurant/kitchen)", dir.display()));
         }
         stands_alone(&dir, &shown)?;
+        // what is beside the folder is not the space's, and may be somebody else's: no rule reads it
+        crate::rules::alone(&dir);
         let mine = take_folder(&dir)?;
         old_locks(&dir, super::kept_in(&dir).is_some());
         let home = Home { _mine: mine, known: Mutex::new(Known::new(&shown)), shown, bucket, dir, gate: RwLock::new(()), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default(), faults };

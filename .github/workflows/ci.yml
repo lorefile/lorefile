@@ -136,11 +136,12 @@ jobs:
 
   # The checks by their old names, "test (1.87)" and "test (stable)": each passes when its toolchain's four
   # parts passed, so whatever waits for those names still finds them. (`needs` waits for all eight parts;
-  # GitHub's list of this run's jobs says which of them are this toolchain's.)
+  # GitHub's list of this run's jobs says which of them are this toolchain's.) It runs also when the run
+  # was cancelled, and fails then: a check that is skipped counts as passed, with no test run.
   test-summary:
     name: test (${{ matrix.toolchain }})
     needs: test
-    if: ${{ !cancelled() }}
+    if: always()
     runs-on: ubuntu-latest
     permissions:
       actions: read

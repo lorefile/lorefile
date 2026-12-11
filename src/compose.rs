@@ -131,6 +131,10 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
 /// the folder holds `ontology.yaml` or `ontology.yml`. A pack is skipped. A manifest that does
 /// not parse gives no folders (the load says why).
 pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
+    // a space in a bucket or a host reads nothing beside its folder, which may be somebody else's
+    if crate::rules::is_alone(root) {
+        return Vec::new();
+    }
     fn spaces_used(root: &Path) -> Vec<PathBuf> {
         let text = std::fs::read_to_string(root.join("ontology.yaml")).or_else(|_| std::fs::read_to_string(root.join("ontology.yml")));
         let Some(manifest) = text.ok().and_then(|t| serde_yaml::from_str::<Yaml>(&t).ok()) else { return vec![] };

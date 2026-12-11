@@ -9,11 +9,13 @@
 //!
 //! Or the app lends the pass (#115, `ServeOptions::bucket_pass`): then no key is looked for at all. The
 //! app's function is called when there is no pass or it ends within a minute, and at no other time; the
-//! pass it gives is kept in memory only, and goes to Cloud Storage (or the stand-in) only.
+//! pass it gives is kept in memory only, and goes to Cloud Storage only, or to a stand-in on this
+//! computer: never to a stand-in elsewhere, which a `STORAGE_EMULATOR_HOST` left over could name.
 
 use super::{most, time_for, Bucket, Fail, Got};
 use serde_json::{json, Value as Json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -30,13 +32,23 @@ enum Key {
     File(PathBuf),
     OwnAccount,
     /// The app lends a pass when one is needed (#115).
-    Lent(super::Pass),
+    Lent(Lender),
     /// A stand-in takes no key.
     None,
 }
 
 /// A pass while it lasts, and when to ask for the next.
 type Kept = Arc<Mutex<Option<(String, Instant)>>>;
+
+/// The app's function for a pass, as all the spaces of one `Opening` share it.
+#[derive(Clone)]
+struct Lender {
+    lend: super::Pass,
+    /// One call of the function at a time, for all of them: the others wait for its pass.
+    asking: Arc<Mutex<()>>,
+    /// A call that was given up on still runs: no other is started until it ends.
+    running: Arc<AtomicBool>,
+}
 
 /// What every space one server opens shares (#115): the pass the app lends, if it lends one, with that pass
 /// while it lasts, so that a thousand spaces ask the app once and not a thousand times; and one pool of
@@ -48,7 +60,7 @@ type Kept = Arc<Mutex<Option<(String, Instant)>>>;
 /// (`api::setup_of`), and `Home::open` one of its own, as in 0.4.10.
 #[derive(Clone)]
 pub struct Opening {
-    lent: Option<super::Pass>,
+    lent: Option<Lender>,
     agent: ureq::Agent,
     kept: Kept,
 }
@@ -57,6 +69,7 @@ impl Opening {
     pub fn new(lent: Option<super::Pass>) -> Opening {
         let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
         let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).proxy(None).user_agent(format!("lorefile/{}", env!("CARGO_PKG_VERSION"))).tls_config(tls).build().into();
+        let lent = lent.map(|lend| Lender { lend, asking: Arc::default(), running: Arc::default() });
         Opening { lent, agent, kept: Kept::default() }
     }
 
@@ -148,19 +161,17 @@ impl Google {
 
     /// The pass for the next hour or what is left of this one; `None` for a stand-in.
     fn pass(&self, limit: Duration) -> Result<Option<String>, Fail> {
+        if let Key::Lent(lender) = &self.key {
+            return self.lent_pass(lender, limit).map(Some);
+        }
         let mut kept = self.pass.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((pass, _)) = kept.as_ref().filter(|(_, until)| Instant::now() < *until) {
             return Ok(Some(pass.clone()));
         }
         let answer = match &self.key {
             Key::None => return Ok(None),
-            Key::Lent(lend) => {
-                let (pass, ends) = lent(lend)?;
-                // asked for again a minute before it ends, so none runs out on the way
-                let lasts = ends.duration_since(SystemTime::now()).unwrap_or_default().saturating_sub(Duration::from_secs(60));
-                *kept = Some((pass.clone(), Instant::now() + lasts));
-                return Ok(Some(pass));
-            }
+            // (asked for in `lent_pass`, above)
+            Key::Lent(_) => return Err(Fail::Refused("the pass the app lends is asked for on its own".into())),
             Key::OwnAccount => {
                 // it answers at once, but not in the first seconds of a server that just started; anywhere but
                 // on Google's servers nobody does
@@ -192,6 +203,49 @@ impl Google {
             (_, 500..) => Err(Fail::Unreachable(format!("Google's sign-in has a problem (HTTP {})", code))),
             // Google's own code for it (`invalid_grant`), and nothing else it said
             _ => Err(Fail::Refused(format!("Google refused this server's key ({})", said["error"].as_str().filter(|e| e.len() < 60 && e.chars().all(|c| c.is_ascii_lowercase() || c == '_')).unwrap_or("no reason given")))),
+        }
+    }
+
+    /// The pass the app lends, while it lasts; else the app's function is asked, once for all the spaces of
+    /// the `Opening`, for no longer than `limit`. A call it doesn't answer in time goes on by itself, and
+    /// keeps its pass for the next one; no other call starts meanwhile, so a function that hangs holds up
+    /// nobody and ties up one thread at most.
+    fn lent_pass(&self, lender: &Lender, limit: Duration) -> Result<String, Fail> {
+        if self.storage != STORAGE && !on_this_computer(&self.storage) {
+            return Err(Fail::Refused(format!("the pass the app lends goes only to Google Cloud Storage or to a stand-in on this computer, and {} names {}: unset it, or point it at this computer", STAND_IN, self.elsewhere().unwrap_or_default())));
+        }
+        let fresh = || self.pass.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(_, until)| Instant::now() < *until).map(|(p, _)| p.clone());
+        if let Some(pass) = fresh() {
+            return Ok(pass);
+        }
+        let _turn = lender.asking.lock().unwrap_or_else(|e| e.into_inner());
+        // whoever asked while this one waited for its turn may have it by now
+        if let Some(pass) = fresh() {
+            return Ok(pass);
+        }
+        if lender.running.load(SeqCst) {
+            return Err(Fail::Unreachable("the app's function for a pass has not answered the last time it was asked".into()));
+        }
+        lender.running.store(true, SeqCst);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (lend, kept, running) = (lender.lend.clone(), self.pass.clone(), lender.running.clone());
+        let started = std::thread::Builder::new().name("lorefile-bucket-pass".into()).spawn(move || {
+            let got = lent(&lend);
+            if let Ok((pass, ends)) = &got {
+                // asked for again a minute before it ends, so none runs out on the way
+                let lasts = ends.duration_since(SystemTime::now()).unwrap_or_default().saturating_sub(Duration::from_secs(60));
+                *kept.lock().unwrap_or_else(|e| e.into_inner()) = Some((pass.clone(), Instant::now() + lasts));
+            }
+            running.store(false, SeqCst);
+            let _ = tx.send(got);
+        });
+        if let Err(e) = started {
+            lender.running.store(false, SeqCst);
+            return Err(Fail::Unreachable(format!("the app's function for a pass could not be called ({})", e)));
+        }
+        match rx.recv_timeout(limit) {
+            Ok(got) => got.map(|(pass, _)| pass),
+            Err(_) => Err(Fail::Unreachable(format!("the app's function for a pass took longer than {} s", limit.as_secs_f64()))),
         }
     }
 
@@ -302,6 +356,18 @@ impl Bucket for Google {
         let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
         Some(format!("{}://{}", scheme, host.rsplit('@').next().unwrap_or(host)))
     }
+}
+
+/// Whether an address is this computer: 127.x.x.x, ::1 or localhost.
+fn on_this_computer(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let at = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let at = at.rsplit('@').next().unwrap_or(at);
+    let host = match at.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => at.rsplit_once(':').map_or(at, |(h, _)| h),
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// A pass from the app's function, with when it ends; the app's own sentence when it has none. A pass that has
@@ -573,6 +639,49 @@ mod tests {
             other => panic!("{:?}", other),
         }
         assert_eq!(lend(move || Ok(("ya29.a-b_c".to_string(), later))), Ok(("ya29.a-b_c".to_string(), later)));
+    }
+
+    /// A pass the app lends goes to Google, or to a stand-in on this computer, and never to a stand-in
+    /// elsewhere, which a `STORAGE_EMULATOR_HOST` left over could name: the app isn't even asked then.
+    #[test]
+    fn a_lent_pass_goes_to_no_stand_in_on_another_computer() {
+        let here = [("http://127.0.0.1:4443", true), ("http://localhost:9000/x", true), ("http://[::1]:80", true), ("http://sam:pw@127.0.0.2:1", true), ("http://files.example:4443", false), ("http://10.0.0.7", false), ("https://127.0.0.1.files.example", false), ("http://[::2]:80", false), ("http://localhost.files.example", false), ("http://127.0.0.1@files.example", false)];
+        for (url, local) in here {
+            assert_eq!(on_this_computer(url), local, "{}", url);
+        }
+        let asked = Arc::new(Mutex::new(0));
+        let n = asked.clone();
+        let opening = Opening::new(Some(Arc::new(move || {
+            *n.lock().unwrap() += 1;
+            Ok(("lent-x".to_string(), SystemTime::now() + Duration::from_secs(3600)))
+        })));
+        let elsewhere = Google { storage: "http://files.example:4443".into(), ..Google::open("restaurant", "hr/", &opening) };
+        match elsewhere.get("current.json", None, Duration::from_secs(1)) {
+            Err(Fail::Refused(why)) => assert!(why.contains("only to Google Cloud Storage or to a stand-in on this computer") && why.contains("files.example") && !why.contains("lent-x"), "{}", why),
+            other => panic!("{:?}", other.err()),
+        }
+        assert_eq!(*asked.lock().unwrap(), 0, "the app was asked for a pass");
+    }
+
+    /// The app's function for a pass that takes too long holds nobody up past the call's own time, and is
+    /// not asked again while it runs; the pass it gives in the end is kept for the next call.
+    #[test]
+    fn a_slow_pass_function_holds_nobody_up() {
+        let asked = Arc::new(Mutex::new(0));
+        let n = asked.clone();
+        let opening = Opening::new(Some(Arc::new(move || {
+            *n.lock().unwrap() += 1;
+            std::thread::sleep(Duration::from_millis(800));
+            Ok(("lent-late".to_string(), SystemTime::now() + Duration::from_secs(3600)))
+        })));
+        let g = Google { storage: "http://127.0.0.1:9".into(), ..Google::open("restaurant", "hr/", &opening) };
+        let began = Instant::now();
+        assert!(matches!(g.pass(Duration::from_millis(100)), Err(Fail::Unreachable(e)) if e.contains("took longer")));
+        assert!(matches!(g.pass(Duration::from_millis(100)), Err(Fail::Unreachable(e)) if e.contains("has not answered")));
+        assert!(began.elapsed() < Duration::from_millis(600), "{:?}", began.elapsed());
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(g.pass(Duration::from_millis(100)).unwrap().as_deref(), Some("lent-late"));
+        assert_eq!(*asked.lock().unwrap(), 1);
     }
 
     #[test]

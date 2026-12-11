@@ -1343,8 +1343,28 @@ fn ref_checks(ont: &Ontology, r: &mut Report) {
 /// W170 (#114): each `app("name", …)` in a rule whose name is not one of `known`, the functions
 /// the app running this copy of Lorefile gave it (none for the program), or whose first value is
 /// not a name in quotes. A check answers unknown for that rule here, never pass: a warning, said
-/// once per name and rule.
+/// once per name and rule. The same for an approval entry's or a step's `when:` (ontology review):
+/// a check can't work out who approves, or which function a step calls.
 pub(crate) fn app_checks(ont: &Ontology, known: &[String], r: &mut Report) {
+    for a in ont.actions.values() {
+        let approvals = a.approvals.iter().enumerate().filter_map(|(i, e)| e.when.as_deref().map(|w| (format!("approval entry {} of {}", i + 1, a.approvals.len()), w.to_string(), "who approves it")));
+        let steps = a.does_steps().unwrap_or_default().into_iter().enumerate().filter(|(_, s)| !s.when.trim().is_empty()).map(|(i, s)| (format!("step {} (`{}`)", i + 1, s.function), s.when, "which function it calls"));
+        for (place, when, what) in approvals.chain(steps) {
+            let Ok(program) = rules::compile(&when) else { continue };
+            let mut said: Vec<Option<String>> = Vec::new();
+            for name in rules::app_calls(&program) {
+                if said.contains(&name) {
+                    continue;
+                }
+                said.push(name.clone());
+                match name {
+                    Some(n) if known.contains(&n) => {}
+                    Some(n) => r.warn_on("W170", &a.file, ("action", &a.name), format!("action {}'s {} has a `when` that calls app(\"{}\", …), a function the app running Lorefile gives, and this copy of Lorefile was given none by that name, so a check here can't work out {}", a.name, place, n, what)),
+                    None => r.warn_on("W170", &a.file, ("action", &a.name), format!("action {}'s {} has a `when` that calls app() without the function's name in quotes first, so a check can't work out {}: app(\"fraud_score\", order.order_id)", a.name, place, what)),
+                }
+            }
+        }
+    }
     for c in ont.constraints.values() {
         let Ok(program) = rules::compile(&c.rule) else { continue };
         let mut said: Vec<Option<String>> = Vec::new();

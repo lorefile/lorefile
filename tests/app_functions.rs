@@ -399,7 +399,8 @@ mod server {
         let server = Server::start(&s.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).function("credit_check", |_| Ok(json!(true)))).unwrap();
         for c in [mcp_check(server.addr(), "O-2"), page_check(&server, "O-2")] {
             assert_eq!(c["verdict"], "unknown", "{}", c);
-            assert!(c["summary"].as_str().unwrap_or("").contains("`fraud_score` is a function the app running Lorefile gives"), "{}", c);
+            assert!(c["summary"].as_str().unwrap_or("").contains("reads app(\"fraud_score\"), which this copy of Lorefile wasn't given. The app that runs Lorefile must give it"), "{}", c);
+            assert!(c["results"][0]["error"].as_str().unwrap_or("").contains("`fraud_score` is a function the app running Lorefile gives"), "{}", c);
         }
         // a failing one: unknown with its sentence
         server.stop().unwrap();
@@ -408,4 +409,49 @@ mod server {
         assert!(c["verdict"] == "unknown" && c["summary"].as_str().unwrap_or("").contains("the model is down"), "{}", c);
         server.stop().unwrap();
     }
+}
+
+/// What an unknown answer says to do (ontology review): a function the app wasn't given is the app's to
+/// give, not data to fetch, so the answer says so and no longer tells the agent to fetch rows.
+#[test]
+fn an_answer_unknown_for_a_missing_function_says_the_app_must_give_it() {
+    let s = shop("words", RISKY);
+    let c = Space::load(&s.0).unwrap().check("refund", &order("O-1")).unwrap();
+    assert_eq!(c.verdict, Verdict::Unknown, "{}", c.summary);
+    assert!(c.summary.contains("RF-010 could not be evaluated, as it reads app(\"fraud_score\"), which this copy of Lorefile wasn't given. The app that runs Lorefile must give it; fetching data won't help."), "{}", c.summary);
+    assert!(!c.summary.contains("Fetch the missing rows"), "{}", c.summary);
+    // a function that is given and fails: the app's to put right, still not the data's
+    let c = Space::load(&s.0).unwrap().function("fraud_score", |_| Err("the model is down".into())).check("refund", &order("O-1")).unwrap();
+    assert!(c.summary.contains("the model is down") && c.summary.contains("is the app's to put right, not the data's") && !c.summary.contains("Fetch the missing rows"), "{}", c.summary);
+}
+
+/// W170 for an approval's or a step's `when` that calls `app(…)` (ontology review): before, it validated
+/// with no warning, and the check then said the approver could not be worked out, with "pass the fields".
+#[test]
+fn an_approval_or_a_step_calling_an_app_function_is_warned_about_and_said_plainly() {
+    let s = shop("approval", "order.order_id != \"\"");
+    fs::create_dir_all(s.0.join("functions")).unwrap();
+    for (name, how) in [("refund_card", "back to the card"), ("refund_cash", "in cash")] {
+        fs::write(s.0.join(format!("functions/{}.yaml", name)), format!("function: {}\ndescription: Pays the refund {}.\ninputs: {{ order: Order }}\nruns: {{ kind: manual }}\n", name, how)).unwrap();
+    }
+    fs::write(
+        s.0.join("actions/refund.yaml"),
+        "action: refund\ndescription: Refund an order.\ninputs:\n  order: Order\napprovals:\n  - when: 'app(\"risk_band\", order.order_id) == \"low\"'\n    by: nobody\n  - by: Store manager\ndoes:\n  - { when: 'app(\"route\", order.order_id) == \"card\"', function: refund_card }\n  - { function: refund_cash }\n",
+    )
+    .unwrap();
+    let space = Space::load(&s.0).unwrap();
+    let w = w170(&space);
+    assert!(w.iter().any(|m| m.contains("action refund's approval entry 1 of 2 has a `when` that calls app(\"risk_band\", …)") && m.contains("can't work out who approves it")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("action refund's step 1 (`refund_card`) has a `when` that calls app(\"route\", …)") && m.contains("can't work out which function it calls")), "{:?}", w);
+    assert_eq!(w.len(), 2, "{:?}", w);
+    // the check says what is missing, and not to pass fields
+    let c = space.check("refund", &order("O-2")).unwrap();
+    assert_eq!(c.verdict, Verdict::Unknown, "{}", c.summary);
+    assert!(c.summary.contains("refund's approver could not be worked out: entry 1 of 2 (`app(\"risk_band\", order.order_id) == \"low\"`) reads app(\"risk_band\"), which this copy of Lorefile wasn't given. The app that runs Lorefile must give it; fetching data won't help."), "{}", c.summary);
+    assert!(!c.summary.contains("Pass the fields it reads inline"), "{}", c.summary);
+    // given both functions: no W170, and the low-risk order needs nobody's yes
+    let given = space.function("risk_band", |_| Ok(json!("low"))).function("route", |_| Ok(json!("card")));
+    assert!(w170(&given).is_empty(), "{:?}", w170(&given));
+    let c = given.check("refund", &order("O-2")).unwrap();
+    assert_eq!(c.verdict, Verdict::Pass, "{}", c.summary);
 }

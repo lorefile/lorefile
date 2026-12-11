@@ -190,7 +190,11 @@ impl Pick {
         let quoted: Vec<String> = fields.iter().map(|f| format!("`{}`", f)).collect();
         let left_out = !fields.is_empty() && fields.iter().all(|f| optional.iter().any(|o| o == f));
         let (why, fetch) = match quoted.len() {
-            0 => ("could not be evaluated with what was given".to_string(), "Pass the fields it reads inline".to_string()),
+            // an `app(…)` the `when` calls is the app's to give, or to put right: no field helps
+            0 => match app_in_when(when) {
+                Some(why) => why,
+                None => ("could not be evaluated with what was given".to_string(), "Pass the fields it reads inline".to_string()),
+            },
             1 if left_out => (format!("reads {}, an optional input that was not given", quoted[0]), "A guardrail reads a missing optional input as null, but an approver's `when` never does, so a lesser approver is never named: pass it inline".to_string()),
             _ if left_out => (format!("reads {}, optional inputs that were not given", and_list(&quoted)), "A guardrail reads a missing optional input as null, but an approver's `when` never does, so a lesser approver is never named: pass them inline".to_string()),
             1 => (format!("reads {}, which was not given", quoted[0]), "Fetch it with your own connector and pass it inline".to_string()),
@@ -198,6 +202,19 @@ impl Pick {
         };
         Some(format!("{}'s approver could not be worked out: entry {} of {} (`{}`) {}. {}. No later entry is used in its place.", action, entry, of, when, why, fetch))
     }
+}
+
+/// Why a `when` that calls `app(…)` could not be worked out, and what fixes it: a function this copy of
+/// Lorefile wasn't given, or one that gave no value. `None` for a `when` that calls none.
+fn app_in_when(when: &str) -> Option<(String, String)> {
+    let names: Vec<String> = crate::rules::compile(when).ok().map(|p| crate::rules::app_calls(&p)).unwrap_or_default().into_iter().flatten().collect();
+    let given = crate::rules::app_function_names();
+    let call = |n: &str| format!("app(\"{}\")", n);
+    if let Some(n) = names.iter().find(|n| !given.contains(n)) {
+        return Some((format!("reads {}, which this copy of Lorefile wasn't given", call(n)), "The app that runs Lorefile must give it; fetching data won't help".to_string()));
+    }
+    let first = names.first()?;
+    Some((format!("reads {}, which gave no value", call(first)), "That is the app's function to put right, not the data: check again when it answers".to_string()))
 }
 
 // ---------------------------------------------------------------------------------------------
