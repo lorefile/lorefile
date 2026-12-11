@@ -239,6 +239,12 @@ enum Cmd {
         /// one. Sessions still note a change made outside in their next tool answer.
         #[arg(long)]
         no_mcp_streams: bool,
+        /// [experimental] One more link in the page's side menu, after Use, on every screen
+        /// (repeatable, 20 at most): LABEL=ADDRESS, or GROUP: LABEL=ADDRESS, e.g.
+        /// "Help=https://wiki.example.com/lorefile". The address is a path on this site (/account) or
+        /// an https:// address; anything else is refused. A link given without a group goes in Links.
+        #[arg(long = "menu", value_name = "LINK", value_parser = menu_arg)]
+        menu: Vec<serve::MenuLink>,
         /// [experimental] Append one JSON line per event to this file (#74): proposals queued,
         /// accepted and set aside, checks, saves and changes made outside, named tokens in use.
         /// Outside the served folder, or under its .lorefile/. The activity log is kept as before.
@@ -1215,6 +1221,7 @@ pub fn main() -> Result<()> {
             events_webhook_file,
             events_secret_file,
             // lane A: page
+            menu,
             // lane B: rule functions
             // lane C: bucket
             // lane E: mcp
@@ -1246,6 +1253,7 @@ pub fn main() -> Result<()> {
                 events,
                 home,
                 // lane A: page
+                menu,
                 // lane B: rule functions
                 // lane C: bucket
                 // lane E: mcp
@@ -2491,6 +2499,11 @@ fn start_histories(reg: &Registry, edit: EditConfig, no_history: bool) {
 /// exits 2 before anything runs.
 fn tools_arg(text: &str) -> Result<mcp::ToolSet, String> {
     mcp::ToolSet::parse(text)
+}
+
+/// `lorefile serve --menu`: one link for the page's menu (#112), checked as the library checks one.
+fn menu_arg(text: &str) -> Result<serve::MenuLink, String> {
+    serve::menu_flag(text)
 }
 
 /// `lorefile token add <name>`: a token's name (#43).

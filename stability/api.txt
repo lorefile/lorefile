@@ -126,6 +126,7 @@ fn ServeOptions::identify(self, hook: impl std::ops::Fn (&HostRequest) -> Option
 fn ServeOptions::login_token(self, token: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::mcp_sessions(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::mcp_streams(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::menu(self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::new() -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::oauth(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::oauth_redirect(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
