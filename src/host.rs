@@ -33,6 +33,9 @@ pub(crate) struct Spaces {
     /// Counts requests: a slot's `last` is the count at its latest one.
     tick: AtomicU64,
     pool: Pool,
+    /// One connection to the buckets for every space, with the pass the app lends (#115): asked once per
+    /// pass, however many spaces are open.
+    opening: crate::bucket::Opening,
 }
 
 #[derive(Default)]
@@ -70,7 +73,8 @@ fn cookie_end(space: &str) -> String {
 
 impl Spaces {
     pub(crate) fn new(options: ServeOptions) -> Spaces {
-        Spaces { options, most_open: AtomicUsize::new(MOST_OPEN), slots: Mutex::default(), tick: AtomicU64::new(0), pool: Pool::default() }
+        let opening = options.bucket_opening();
+        Spaces { options, most_open: AtomicUsize::new(MOST_OPEN), slots: Mutex::default(), tick: AtomicU64::new(0), pool: Pool::default(), opening }
     }
 
     pub(crate) fn set_most_open(&self, n: usize) {
@@ -129,7 +133,9 @@ impl Spaces {
 
     fn open(&self, space: &str, dir: &Path, address: Option<&str>) -> Result<Opened, Error> {
         let options = self.options.for_space(address);
-        let setup = crate::api::setup_opening(dir, &options, &|dir, address| crate::bucket::Home::open(dir, address))?;
+        let mut setup = crate::api::setup_opening(dir, &options, &|dir, address| crate::bucket::Home::open_with(dir, address, &self.opening))?;
+        // no notification stream: it would hold one of the host's threads for as long as it is open (#116)
+        setup.mcp.streams = false;
         // a host's requests come from wherever the app's come from: a short login token is refused, as a
         // server on an address other machines can reach refuses it
         if let Some(n) = setup.login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN) {

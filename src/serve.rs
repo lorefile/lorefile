@@ -2676,14 +2676,16 @@ impl Opened {
     }
 
     /// One request, answered as one off a connection is (`handle`), its body read only once the request is
-    /// let in. A request for the notification stream is refused: a stream holds a thread for as long as it
-    /// is open. `Err` for a method or a header HTTP can't carry.
+    /// let in. A request for the notification stream is refused as a server with streams off refuses it
+    /// (#116): a stream holds a thread for as long as it is open. `Err` for a method or a header HTTP can't
+    /// carry.
     pub(crate) fn answer(&self, method: &str, target: &str, headers: &[(String, String)], peer: Option<std::net::IpAddr>, body: &mut dyn Read, len: Option<usize>) -> std::result::Result<Answer, String> {
         let asked = Asked::handed(method, target, headers, peer)?;
         let head = asked.method == Method::Head;
         let resp = within(&self.reg, &self.ctx, || match respond(asked, body, len, &self.reg, &self.ctx) {
             Answered::Send(resp) => resp,
-            Answered::Stream(..) => no_streams(),
+            // a host turns streams off in its spaces (`host.rs`): what a server with streams off says
+            Answered::Stream(asked, _) => stream_refused(&asked, &self.ctx).unwrap_or_else(|| json_response(405, &json!({ "error": NO_STREAMS })).with_header(header("Allow", "POST, DELETE"))),
         });
         let status = resp.status_code().0;
         let headers = resp.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect();
@@ -2693,10 +2695,16 @@ impl Opened {
     }
 }
 
-/// `GET /mcp` for the notification stream where there is none: a host's space (#117). (Lane E's streams-off
-/// answer takes its place once that is in.)
-fn no_streams() -> Resp {
-    json_response(405, &json!({ "error": "this server opens no notification stream: POST JSON-RPC messages to /mcp" })).with_header(header("Allow", "POST, DELETE"))
+/// What a request for the notification stream is told before one opens: a page on another site is
+/// refused, and with streams or sessions off (#116) there is none, 405. `None`: one may open.
+fn stream_refused(asked: &Asked, ctx: &Ctx) -> Option<Resp> {
+    if !origin_matches(asked) {
+        return Some(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
+    }
+    if !ctx.mcp.streams_on() {
+        return Some(json_response(405, &json!({ "error": NO_STREAMS })).with_header(header("Allow", ctx.mcp.allow())));
+    }
+    None
 }
 
 /// The accept loop: a thread per request, as always. Once stopping, it keeps taking what the
@@ -5714,12 +5722,8 @@ impl Drop for OpenStream<'_> {
 /// (#116) there is none: 405, as MCP says for a server that offers no stream.
 fn mcp_stream(req: Request, asked: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: &Caller) {
     let space = asked.space.as_deref();
-    if !origin_matches(asked) {
-        let _ = req.respond(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
-        return;
-    }
-    if !ctx.mcp.streams_on() {
-        let _ = req.respond(json_response(405, &json!({ "error": NO_STREAMS })).with_header(header("Allow", ctx.mcp.allow())));
+    if let Some(resp) = stream_refused(asked, ctx) {
+        let _ = req.respond(resp);
         return;
     }
     // a space the caller's list doesn't name: the guest's 404, before anything else is looked at (#78)

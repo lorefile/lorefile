@@ -42,6 +42,18 @@ impl Copy {
         Copy(d, top)
     }
 }
+impl Copy {
+    /// A space `make` writes at `<a folder of its own>/shop`.
+    fn made(make: &dyn Fn(&Path)) -> Copy {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let top = std::env::temp_dir().join(format!("lorefile-host-made-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&top);
+        let d = top.join("shop");
+        fs::create_dir_all(&d).unwrap();
+        make(&d);
+        Copy(d, top)
+    }
+}
 impl Drop for Copy {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.1);
@@ -149,7 +161,10 @@ struct Pair {
 
 impl Pair {
     fn of(example: &str, options: &ServeOptions) -> Pair {
-        let (a, b) = (Copy::of(example), Copy::of(example));
+        Pair::on(Copy::of(example), Copy::of(example), options)
+    }
+
+    fn on(a: Copy, b: Copy, options: &ServeOptions) -> Pair {
         let server = Server::start(&a.0, options).unwrap();
         Pair { a, b, server, host: Host::new(options) }
     }
@@ -177,7 +192,8 @@ impl Pair {
 
 #[test]
 fn the_page_its_api_and_mcp_answer_as_a_server_answers() {
-    let pair = Pair::of("supply-chain", &options());
+    // a host opens no notification stream, so it answers as a server with streams off does
+    let pair = Pair::of("supply-chain", &options().mcp_streams(false));
     assert_eq!(pair.both("GET", "/healthz", &[], "").status, 200);
     // turned away, then signed in with the link, then the page
     assert_eq!(pair.both("GET", "/", &[], "").status, 401);
@@ -269,18 +285,82 @@ fn a_body_over_its_limit_is_refused_before_it_is_read() {
     pair.server.stop().unwrap();
 }
 
+/// A host opens no notification stream (it would hold a thread): it answers `GET /mcp` and `initialize` as
+/// a server with streams off does (#116), byte for byte, whatever the options say.
 #[test]
-fn a_host_opens_no_notification_stream() {
+fn a_host_answers_as_a_server_with_streams_off() {
+    let pair = Pair::of("supply-chain", &options().mcp_streams(false));
+    let bearer = format!("Bearer {}", AGENT);
+    let init = pair.both("POST", "/mcp", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }).to_string());
+    assert_eq!(init.status, 200);
+    assert!(!init.body.contains("listChanged\":true"), "{}", init.body);
+    let stream = |more: &[(&str, &str)]| {
+        let mut h = vec![("Authorization", bearer.as_str()), ("Accept", "text/event-stream"), ("Mcp-Session-Id", "whatever")];
+        h.extend_from_slice(more);
+        pair.both("GET", "/mcp", &h, "")
+    };
+    let refused = stream(&[]);
+    assert_eq!(refused.status, 405);
+    assert_eq!(refused.header("Allow"), Some("POST, DELETE"));
+    assert_eq!(stream(&[("Origin", "https://elsewhere.example")]).status, 403);
+    assert_eq!(pair.both("GET", "/mcp", &[("Accept", "text/event-stream")], "").status, 401);
+    pair.server.stop().unwrap();
+
+    // a host given options with streams on still opens none, and says the same
     let space = Copy::of("supply-chain");
     let host = Host::new(&options());
-    let bearer = format!("Bearer {}", AGENT);
     let ask = Ask::new("GET", "/mcp").header("Authorization", &bearer).header("Accept", "text/event-stream").header("Mcp-Session-Id", "whatever");
     let reply = host.answer("shop", &space.0, None, ask).unwrap();
     assert_eq!(reply.status, 405);
     assert!(reply.headers.iter().any(|(k, v)| k == "Allow" && v == "POST, DELETE"), "{:?}", reply.headers);
-    // still let in or turned away first: no token, no answer about streams
-    let ask = Ask::new("GET", "/mcp").header("Accept", "text/event-stream");
-    assert_eq!(host.answer("shop", &space.0, None, ask).unwrap().status, 401);
+    let mut text = String::new();
+    reply.into_reader().read_to_string(&mut text).unwrap();
+    assert_eq!(text, refused.body);
+}
+
+/// The app's upload limit (#128) reaches a host's spaces: a 13 MB message to `/mcp`, over today's 12 MB, is
+/// read and answered alike with `max_upload_mb(20)`.
+#[test]
+fn the_apps_upload_limit_reaches_a_hosts_spaces() {
+    let pair = Pair::of("supply-chain", &options().max_upload_mb(20));
+    let bearer = format!("Bearer {}", AGENT);
+    let big = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "describe", "arguments": { "name": "Supplier", "pad": "x".repeat(13 * 1024 * 1024) } } }).to_string();
+    let got = pair.both("POST", "/mcp", &[("Authorization", &bearer), ("Content-Type", "application/json")], &big);
+    assert_eq!(got.status, 200, "{}", &got.body[..got.body.len().min(300)]);
+    assert!(got.body.contains("Supplier"));
+    pair.server.stop().unwrap();
+}
+
+/// The app's functions (#114) reach a host's spaces: a guardrail that reads `app("fraud_score", …)` blocks
+/// and passes alike on a server and a host.
+#[test]
+fn the_apps_functions_reach_a_hosts_spaces() {
+    let shop = |d: &Path| {
+        for (rel, text) in [
+            ("ontology.yaml", "name: shop\nformat: 5\n"),
+            ("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\ninstances:\n  - { order_id: O-1 }\n  - { order_id: O-2 }\n"),
+            ("actions/refund.yaml", "action: refund\ndescription: Refund an order.\ninputs:\n  order: Order\n"),
+            ("constraints/refunds.yaml", "constraints:\n  - id: RF-010\n    name: No refund on a risky order\n    applies_to: refund\n    rule: 'app(\"fraud_score\", order.order_id) <= 80'\n    severity: block\n    rationale: The fraud model says this order is likely fraud.\n"),
+        ] {
+            fs::create_dir_all(d.join(rel).parent().unwrap()).unwrap();
+            fs::write(d.join(rel), text).unwrap();
+        }
+    };
+    let opts = options().function("fraud_score", |args| match args.first().and_then(|a| a.as_str()) {
+        Some("O-1") => Ok(json!(95)),
+        Some(_) => Ok(json!(10)),
+        None => Err("no order number".into()),
+    });
+    let pair = Pair::on(Copy::made(&shop), Copy::made(&shop), &opts);
+    let bearer = format!("Bearer {}", AGENT);
+    for (key, verdict) in [("O-1", "fail"), ("O-2", "pass")] {
+        let msg = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "validate", "arguments": { "action": "refund", "inputs": { "order": key } } } });
+        let got = pair.both("POST", "/mcp", &[("Authorization", &bearer), ("Content-Type", "application/json")], &msg.to_string());
+        let reply: Json = serde_json::from_str(&got.body).unwrap();
+        let answer: Json = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(answer["verdict"], verdict, "{}", answer);
+    }
+    pair.server.stop().unwrap();
 }
 
 #[test]
@@ -532,5 +612,24 @@ fn a_space_in_a_bucket_closes_opens_again_and_two_hosts_keep_every_save() {
     assert_eq!(three.open_spaces(), 0);
     assert_eq!(three.answer("hr", &cut, address, Ask::new("GET", "/healthz")).unwrap().status, 200);
     assert!(cut.join("ontology.yaml").exists());
+
+    // the app lends one pass (#115): the bucket lets in nothing else, and a host asks for it once for all
+    // its spaces, not once each
+    b.passes(&["host-pass"]);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let lending = Host::new(&opts.clone().bucket_pass(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok(("host-pass".to_string(), std::time::SystemTime::now() + Duration::from_secs(3600)))
+    }));
+    for i in 0..3 {
+        let dir = at.join(format!("p{}/hr", i));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ontology.yaml"), format!("name: hr-{}\nformat: 5\n", i)).unwrap();
+        let reply = lending.answer(&format!("hr-{}", i), &dir, Some(&format!("gs://restaurant/p{}", i)), Ask::new("GET", "/healthz")).unwrap();
+        assert_eq!(reply.status, 200);
+    }
+    assert_eq!(lending.open_spaces(), 3);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "one pass for three spaces");
     let _ = fs::remove_dir_all(&at);
 }
