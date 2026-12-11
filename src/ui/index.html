@@ -484,7 +484,7 @@ mark.hit{background:none;color:var(--accent);text-decoration:underline;text-deco
 /* Contents (the menu): one 20 px leading slot so every name starts at the same place (Part 9, lists) */
 nav .nav-scroll{flex:1 1 0;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-3)}
 nav .step{display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;column-gap:var(--sp-4);text-align:left;background:transparent;border:none;border-radius:var(--r-control);padding:0 var(--sp-3);min-height:var(--h-control);width:100%;position:relative;font-weight:var(--fw-mid);color:var(--ink)}
-nav .step:hover:not(:disabled){background:var(--tint)}nav .step.active{background:var(--accent-soft);font-weight:var(--fw-strong)}
+nav a.step{text-decoration:none}nav .step:hover:not(:disabled){background:var(--tint)}nav .step.active{background:var(--accent-soft);font-weight:var(--fw-strong)}
 nav .lead{display:flex;align-items:center;justify-content:center;color:var(--ink-2)}nav .step.active .lead{color:var(--accent)}
 nav .num{font:var(--fw-normal) var(--fs-read)/1 var(--serif)}
 nav .folded-only{display:none}
@@ -820,6 +820,10 @@ function signedOut(){
 let MEM_NAME = '';
 // Somebody the owner added (issue 108) is who their sign-in link says: the server told the page, and nobody types it.
 const PERSON = () => (AUTH && AUTH.me) || '';
+// somebody the app that runs Lorefile inside it signed in (issue 113): the app gave the name, and the sign-out is the app's too.
+// One the app lets read only sees the page as a read-only server shows it (the server refuses their writes either way)
+const BY_APP = () => !!(AUTH && AUTH.app_sign_in);
+const asApp = (x) => { if (x && AUTH && AUTH.app_sign_in && AUTH.level === 'read') x.editable = false; return x; };
 // a required review: no space is made or copied on the page
 const REVIEW_ONLY = () => !!(SPACES && SPACES.editable && !SPACES.single && !SPACES.can_create);
 const TEAM_ON = () => !!(AUTH && (AUTH.team || AUTH.review_required));
@@ -891,7 +895,7 @@ function nameSheetDone(v){ if (!NAME_SHEET) return; const s = NAME_SHEET; NAME_S
 function renderMe(){
   const b = $('h-me'); if (!b) return; const n = ME();
   b.hidden = !n || !nameOk(n);
-  if (PERSON()) { b.textContent = n; b.setAttribute('aria-label', `You are ${n}. Your AI apps and sign-out are in Settings`); b.title = 'Signed in with your own link: every change you make here says this name'; return; }
+  if (PERSON()) { b.textContent = n; b.setAttribute('aria-label', BY_APP() ? `You are ${n}, signed in through the app` : `You are ${n}. Your AI apps and sign-out are in Settings`); b.title = BY_APP() ? 'Signed in through the app that runs Lorefile: every change you make here says this name' : 'Signed in with your own link: every change you make here says this name'; return; }
   b.innerHTML = `${esc(n)} <span class="hme-act">· Change</span>`;
   b.setAttribute('aria-label', `You are ${n}. Change your name`); b.title = 'Every change you make here records this name. Change it';
 }
@@ -1193,8 +1197,8 @@ async function boot(){
   { const k = $('jump-key'); if (k) k.textContent = IS_MAC ? '⌘K' : 'Ctrl K'; }
   // a review link from a chat: /s/<space>/?review=<id> opens that review, and the address is tidied so a reload does not repeat it
   try { const rv = new URLSearchParams(location.search).get('review'); if (rv) history.replaceState(null, '', location.pathname + '#review/' + encodeURIComponent(rv)); } catch (e) {}
-  try { AUTH = await api('/api/auth'); } catch (e) { AUTH = null; }
-  try { SPACES = await api('/api/spaces'); } catch (e) { SPACES = null; }
+  try { AUTH = await api(B + '/api/auth'); } catch (e) { AUTH = null; }
+  try { SPACES = asApp(await api(B + '/api/spaces')); } catch (e) { SPACES = null; }
   // who is using the page: asked once, before it opens, wherever a change can be made (spec decision 5)
   if (SPACES && SPACES.editable && !nameReady()) await askName('first');
   renderMe();
@@ -1230,7 +1234,7 @@ function renderNoSpace(message){
   $('view').innerHTML = main(why + (SPACE ? '' : newSpaceHtml(true)));
 }
 async function loadSummary(){
-  O = await api(B + '/api/summary'); DC = {}; LISTS = {}; GRADES = {}; for (const k in ROWS) delete ROWS[k]; for (const k in GX) delete GX[k];
+  O = asApp(await api(B + '/api/summary')); DC = {}; LISTS = {}; GRADES = {}; for (const k in ROWS) delete ROWS[k]; for (const k in GX) delete GX[k];
   if (O.error) { renderNoSpace(O.error); return; }
   // the files name these by their own key (metric:, function:, action:); the page wants .name everywhere
   (O.metrics || []).forEach(m => { m.name = m.name || m.metric; });
@@ -1238,7 +1242,7 @@ async function loadSummary(){
   SUMMARY_MD = B + '/api/summary.md';
   try { PR = await api(B + '/api/proposals'); } catch (e) { PR = { proposals: [], activity: [] }; }
   // the picker counts too: every decision, edit, undo and reload passes through here. A failed fetch keeps the old one.
-  try { const sp = await api('/api/spaces'); if (sp && sp.spaces) { SPACES = sp; renderSpacePicker(); } } catch (e) {}
+  try { const sp = await api(B + '/api/spaces'); if (sp && sp.spaces) { SPACES = asApp(sp); renderSpacePicker(); } } catch (e) {}
   LOADED_AT = Date.now(); PEOPLE_AT = 0; loadPeople();
   if (O.editable && !(O.space && O.space.builtin)) await loadDraft(); else { DRAFT = null; renderDraft(); }
   renderMe(); loadNeeds();
@@ -1674,6 +1678,11 @@ window.addEventListener('resize', () => { const t = tier(); if (t !== LAST_TIER)
 
 // ---------- rail ----------
 const HOME_SCREENS = ['home', 'graph', 'list'];
+// the links the app that runs Lorefile inside it adds after Use (issue 112), from a JSON block the server writes into the page
+// only when it has some. Every part is written as text, and an address is used only as a path on this site or an https:// one
+const MENU = (() => { try { const e = document.getElementById('lf-menu'); const m = e && JSON.parse(e.textContent); return m && Array.isArray(m.groups) ? m.groups : []; } catch (x) { return []; } })();
+const menuHref = (h) => typeof h === 'string' && (/^\/(?![\/\\])/.test(h) || /^https:\/\/[^\/\\]/i.test(h)) ? h : '';
+const menuHtml = () => MENU.map(g => { const links = (Array.isArray(g.links) ? g.links : []).filter(l => l && menuHref(l.href)); return !links.length ? '' : `<h4>${esc(g.name)}</h4>` + links.map(l => `<a class="step" href="${esc(menuHref(l.href))}" title="${esc(l.label)}"><span class="lead">${icon('globe', 'ng')}</span><span class="t">${esc(l.label)}</span><span class="st"></span></a>`).join(''); }).join('');
 function renderNav(){
   ensureGlyphs(); applyPanels();
   const f = facts(); const n = $('nav');
@@ -1694,6 +1703,7 @@ function renderNav(){
   h += row('home', 'Home', 'home', 'how things are', 0, '', HOME_SCREENS.includes(route.screen), false);
   h += '<h4>Build</h4>' + build.map(([k, t, g, s, c], i) => row(k, t, g, s, c, String(i + 1), route.screen === k, true)).join('');
   h += '<h4>Use</h4>' + use.map(([k, t, g, s, b]) => row(k, t, g, s, b, '', route.screen === k || (k === 'agents' && route.screen === 'review'), false)).join('');
+  h += menuHtml();
   h += `<div class="navhint hint">Everything here is YAML files. Agents read the same files over MCP.</div></div>` + resizer('nav');
   n.setAttribute('aria-label', 'Contents');
   n.innerHTML = h;
@@ -4998,7 +5008,7 @@ async function copyCmd(kind){
   t.remove();
   note(ok ? 'Copied ' + what : 'The browser blocked the clipboard. The terminal that started the server printed the same command.', !ok);
 }
-async function signOut(){ await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); location.href = '/'; }
+async function signOut(){ await fetch(B + '/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); location.href = '/'; }
 const DESKTOP_HTTPS = `ChatGPT's and Claude's connectors (claude.ai, Desktop, mobile) reach a server from their own cloud, so they need a public HTTPS address (any HTTPS tunnel, such as ngrok or Cloudflare Tunnel, or a server behind HTTPS) and sign in with OAuth. On a laptop without a tunnel, Claude Desktop uses the stdio command.`;
 
 // --- OAuth: ChatGPT and Claude sign in to this server ---
@@ -5195,8 +5205,8 @@ async function renderSettings(v){
   const vc = await storageCard() + historyCard(g);
   const row = (k, val) => `<tr><th class="w-short">${k}</th><td>${val}</td></tr>`;
   const editRow = O.editable ? 'on' + (historyUnknown(O.history) ? ', history unknown right now' : O.commit_edits ? ', each change is saved to history' : (nested() ? ', changes stay uncommitted until you commit above' : ', history is off')) : 'off · start with <code>--allow-edit</code>';
-  const server = `<div class="card"><b>This server</b><table>${row('Version', esc(O.version || ''))}${row('Folder of spaces', `<code>${esc(O.root)}</code>${O.single ? ' (one ontology folder)' : ''}`)}${row('This space', `<code>${esc(O.dir)}</code>`)}${row('Edit mode', editRow)}${row('Shipped examples', (SPACES && SPACES.spaces.some(s => s.builtin)) ? 'shown in the picker, read-only · hide with <code>--no-examples</code>' : 'hidden')}${row('MCP for agents', PERSON() ? 'Your AI apps connect with tokens of their own: see Connect my AI above.' : `<div class="col">${O.storage ? '' : `<div class="hint">On this machine (stdio: Claude Desktop, Cursor, or a <code>.mcp.json</code> next to the code for Claude Code)</div>${cmdRow(stdioCmd(), 'stdio')}`}<div class="hint">From a container or another machine (HTTP: Claude Code)</div>${httpRow()}${connectorRow()}<div class="hint">${loginOn() ? 'The copy button copies the real token. ' : ''}${esc(DESKTOP_HTTPS)}${O.single ? '' : ` Tool calls say <code>space: "${esc(O.space.id)}"</code>.`}</div></div>`)}${row('Sign in', loginOn() ? PERSON() ? `as ${esc(PERSON())}, with your own link · <a onclick="signOut()">Sign out</a> <span class="hint">(every browser of yours; your link signs you in again)</span>` : `with the token the server printed · <a onclick="signOut()">Sign out</a> <span class="hint">(signs out every browser on this server: they share the login token)</span>` : 'off (<code>--no-auth</code>): anyone who can reach this address can open it')}${row('Export for other tools', `<div class="col"><div><b>Apache Ossie</b> · <a href="${B}/api/export?format=ossie" download>Download</a> (one JSON file)</div><div class="hint">The semantic model, ontology and mapping that Snowflake, dbt, Cube, Atlan, DataHub and NVIDIA's Auto Ontology read, in Apache Ossie's draft format. Guardrails, actions and sources ride along in a part those tools keep but do not use, so importing it back loses nothing. As YAML files: <code>lorefile export --ossie --dir ${esc(O.dir)} --out ossie</code></div>${O.rdf ? `<div><b>OWL, SKOS and SHACL</b> · <a href="${B}/api/export?format=turtle" download>Turtle</a> · <a href="${B}/api/export?format=jsonld" download>JSON-LD</a></div><div class="hint">One graph for Protégé, GraphDB, Stardog or TopBraid: entities as OWL classes, words as SKOS labels, guardrails as SHACL shapes. Actions, metrics and sources ride along as lorefile: statements, so importing it back loses nothing. Every IRI starts with <code>${esc(O.namespace || '')}</code> unless an entity sets its own. <code>lorefile export --rdf --dir ${esc(O.dir)} --out space.ttl</code></div>` : `<div class="hint">OWL, SKOS and SHACL export is not in this build (built without the <code>rdf</code> feature).</div>`}</div>`)}</table></div>`;
-  const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">Your sign-in link says so, and every change you make here does too. Your edits wait on your own draft until another person accepts them${TEAM && TEAM.review_required ? '' : ' or you publish them'}.</div></div>` + myAiCard() : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
+  const server = `<div class="card"><b>This server</b><table>${row('Version', esc(O.version || ''))}${row('Folder of spaces', `<code>${esc(O.root)}</code>${O.single ? ' (one ontology folder)' : ''}`)}${row('This space', `<code>${esc(O.dir)}</code>`)}${row('Edit mode', editRow)}${row('Shipped examples', (SPACES && SPACES.spaces.some(s => s.builtin)) ? 'shown in the picker, read-only · hide with <code>--no-examples</code>' : 'hidden')}${row('MCP for agents', PERSON() ? (BY_APP() ? 'Your AI apps connect through the app you signed in with.' : 'Your AI apps connect with tokens of their own: see Connect my AI above.') : `<div class="col">${O.storage ? '' : `<div class="hint">On this machine (stdio: Claude Desktop, Cursor, or a <code>.mcp.json</code> next to the code for Claude Code)</div>${cmdRow(stdioCmd(), 'stdio')}`}<div class="hint">From a container or another machine (HTTP: Claude Code)</div>${httpRow()}${connectorRow()}<div class="hint">${loginOn() ? 'The copy button copies the real token. ' : ''}${esc(DESKTOP_HTTPS)}${O.single ? '' : ` Tool calls say <code>space: "${esc(O.space.id)}"</code>.`}</div></div>`)}${row('Sign in', BY_APP() ? `as ${esc(PERSON())}, through the app you signed in with: sign out there` : loginOn() ? PERSON() ? `as ${esc(PERSON())}, with your own link · <a onclick="signOut()">Sign out</a> <span class="hint">(every browser of yours; your link signs you in again)</span>` : `with the token the server printed · <a onclick="signOut()">Sign out</a> <span class="hint">(signs out every browser on this server: they share the login token)</span>` : 'off (<code>--no-auth</code>): anyone who can reach this address can open it')}${row('Export for other tools', `<div class="col"><div><b>Apache Ossie</b> · <a href="${B}/api/export?format=ossie" download>Download</a> (one JSON file)</div><div class="hint">The semantic model, ontology and mapping that Snowflake, dbt, Cube, Atlan, DataHub and NVIDIA's Auto Ontology read, in Apache Ossie's draft format. Guardrails, actions and sources ride along in a part those tools keep but do not use, so importing it back loses nothing. As YAML files: <code>lorefile export --ossie --dir ${esc(O.dir)} --out ossie</code></div>${O.rdf ? `<div><b>OWL, SKOS and SHACL</b> · <a href="${B}/api/export?format=turtle" download>Turtle</a> · <a href="${B}/api/export?format=jsonld" download>JSON-LD</a></div><div class="hint">One graph for Protégé, GraphDB, Stardog or TopBraid: entities as OWL classes, words as SKOS labels, guardrails as SHACL shapes. Actions, metrics and sources ride along as lorefile: statements, so importing it back loses nothing. Every IRI starts with <code>${esc(O.namespace || '')}</code> unless an entity sets its own. <code>lorefile export --rdf --dir ${esc(O.dir)} --out space.ttl</code></div>` : `<div class="hint">OWL, SKOS and SHACL export is not in this build (built without the <code>rdf</code> feature).</div>`}</div>`)}</table></div>`;
+  const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">${BY_APP() ? 'The app you signed in with says so' : 'Your sign-in link says so'}, and every change you make here does too. Your edits wait on your own draft until another person accepts them${(TEAM && TEAM.review_required) || (AUTH && AUTH.review_required) ? '' : ' or you publish them'}.</div></div>` + (BY_APP() ? '' : myAiCard()) : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
   const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people. An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and Files lets you read what the agent reads.</div></div>`;
   v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + words + server + fromLegend() + previews + connectionsCard() + who);
