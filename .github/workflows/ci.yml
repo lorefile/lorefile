@@ -134,6 +134,36 @@ jobs:
       - run: cargo clippy --locked -- -D warnings
         if: matrix.toolchain == 'stable' && matrix.part == 4
 
+  # The checks by their old names, "test (1.87)" and "test (stable)": each passes when its toolchain's four
+  # parts passed, so whatever waits for those names still finds them. (`needs` waits for all eight parts;
+  # GitHub's list of this run's jobs says which of them are this toolchain's.)
+  test-summary:
+    name: test (${{ matrix.toolchain }})
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.87", stable]
+    steps:
+      - name: its four parts passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLCHAIN: ${{ matrix.toolchain }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest&per_page=100" \
+            --jq ".jobs[] | select(.name | startswith(\"test ($TOOLCHAIN, \")) | \"\(.name): \(.conclusion)\"" > "$RUNNER_TEMP/parts.txt"
+          cat "$RUNNER_TEMP/parts.txt"
+          if [ "$(wc -l < "$RUNNER_TEMP/parts.txt")" -ne 4 ]; then
+            echo "::error::$TOOLCHAIN should have four parts"; exit 1
+          fi
+          if grep -v ': success$' "$RUNNER_TEMP/parts.txt"; then
+            echo "::error::a part of $TOOLCHAIN did not pass"; exit 1
+          fi
+
   # History under both backends (#54). With `git-builtin` (in `default`) every local history
   # operation runs in libgit2, so the test job above already runs the whole suite on the built-in.
   # Here the history tests run under the git program as a build without the feature does, then
