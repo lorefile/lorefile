@@ -23,10 +23,9 @@ One line of `tests/serve_inprocess.rs` had to change: its last assertion said a 
 ## Sentences for the release
 
 **CHANGELOG (0.4.11, Added):**
-- The page trusts the app's sign-in (#113, experimental): `ServeOptions::identify` is asked about page requests too. A person the app names is that person on the page, with no "Your name" box: their name on every change and in History, their own draft and Needs you, whatever the browser sends. The level the app gives decides what they may do: read, propose (edits wait on their draft for somebody else's Accept) or direct (as one of the people of Settings › Team). Nobody accepts their own draft when a review is required. `None` goes on to Lorefile's own sign-in; without a hook nothing changes.
+- The page trusts the app's sign-in (#113, experimental): when your app tells Lorefile who someone is, the page opens as that person, with no name to type.
 
 **CHANGELOG (0.4.11, Changed):**
-- `ServeOptions::identify` now covers the web page too, not only `/mcp`. This changes what it does for anyone who has used it since 0.4.5: an app whose check answers `Some` for every request now lets every visitor into the page as that caller. Tell the page and `/mcp` apart with `HostRequest::path()`.
 - The page asks for `/api/auth`, `/api/spaces` and `/api/logout` under its space's `/s/<id>/` prefix, as for everything else; the paths without it still answer.
 
 **README (the library's server section):**
@@ -40,6 +39,6 @@ One line of `tests/serve_inprocess.rs` had to change: its last assertion said a 
 
 ## Open questions
 
-1. **Decided with Vinay (2026-12-11):** the same hook covers the page, as the issue says, with no opt-in: Lorefile has no users outside his own app. The CHANGELOG's Changed line still warns that a hook answering `Some` for every request now signs in the page's visitors too.
+1. **Decided with Vinay (2026-12-11):** the same hook covers the page, as the issue says, with no opt-in: Lorefile has no users outside his own app, so the release notes say only what it does.
 2. **Private definitions.** The page shows private definitions to every person it signs in (as to the people of Settings › Team today); `HostCaller::private` is about `/mcp` only, and the docs say so.
 3. Names other spaces know (the People list's suggestions, "Acts as") may still come from spaces outside a person's `HostCaller::spaces`; only spaces themselves are held back.
