@@ -41,6 +41,11 @@ type Kept = Arc<Mutex<Option<(String, Instant)>>>;
 /// What every space one server opens shares (#115): the pass the app lends, if it lends one, with that pass
 /// while it lasts, so that a thousand spaces ask the app once and not a thousand times; and one pool of
 /// connections to Google, so that each space doesn't keep its own.
+///
+/// A server of many spaces (`lorefile::Host`) makes one when it starts, from its `ServeOptions`
+/// (`Opening::new(options.bucket_pass.clone())`), and opens each space with `Home::open_with(folder,
+/// address, &opening)`. A clone shares all of it. `Server::start` makes one for its one space
+/// (`api::setup_of`), and `Home::open` one of its own, as in 0.4.10.
 #[derive(Clone)]
 pub struct Opening {
     lent: Option<super::Pass>,
