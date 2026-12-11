@@ -20,7 +20,7 @@ Lorefile page: "Your name?" ______       Lorefile page: Maya, already
 Sam types "Maya": his edits say Maya     Sam is Sam, whatever he types
 ```
 
-The people your app signs in have drafts of their own, `drafts/host--<name>`, which no name typed on the page reaches.
+The people your app signs in have drafts of their own, `drafts/host--<name>-<mark>` (the mark comes from their exact name and the app's sign-in), which no name typed on the page reaches; two people the app calls "Maya" and "maya" get one each.
 
 - When your app tells Lorefile who someone is (`ServeOptions::identify`), the page opens as that person, with no name to type. Their name is on every change and in History, and they have their own draft and their own Needs you.
 - **Your app also says what they may do:** read only (every change is refused with a sentence), suggest (their changes wait on their draft for somebody else's Accept), or everything a person added in Settings › Team does.
@@ -56,7 +56,7 @@ let reply = spaces.answer("acme-sales", dir, address, ask)?;      // the page, i
 - **Before:** about 160 spaces in one process, then "Too many open files". **After:** a space that answers nothing holds no thread and no connection. Its only open file is its bucket's lock, if it has a bucket. In one measurement by hand on one machine, 1,000 small spaces took 23 MB more and opened and answered in under 8 seconds.
 - **The same answers.** The page, its API and `/mcp` answer as a `Server` on the same space does. Sign-in, the bucket and its saves, a required review and your app's sign-in all work as there.
 - **No notification stream.** `GET /mcp` says 405, because a stream would hold a thread.
-- **Opening and closing.** A space opens on its first request and stays open. Past `most_open` (256 unless you set it), the least used one closes. `close` frees one, and its next request opens it again.
+- **Opening and closing.** A space opens on its first request and stays open. Past `most_open` (256 unless you set it), the least used one closes. `close` frees one once the requests it is answering finish, and its next request opens it again; a request that arrives during a close waits for it. If requests are still running after 30 seconds, the space stays open and `close` says so.
 - **When it is full,** with 128 requests waiting or one that waited 30 seconds for a thread, a host answers 503 at once and does nothing with the request.
 - **Which space a request is for:** `HostRequest::space()` gives your app's sign-in the name it gave `answer`, so it can refuse somebody of another tenant.
 - **No neighbours.** A host's spaces see no space beside them (below).
