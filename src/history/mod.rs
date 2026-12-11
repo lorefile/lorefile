@@ -18,6 +18,8 @@ pub(crate) mod shell;
 pub(crate) mod builtin;
 #[cfg(feature = "git-builtin")]
 pub(crate) mod wire;
+#[cfg(feature = "bucket")]
+pub(crate) mod packs;
 
 pub(crate) use shell::{Shell, Unanswered};
 
@@ -103,6 +105,28 @@ pub(crate) fn brought(h: &dyn History, repo: &Path, from: &str, to: &str) -> Res
         }
     }
     Ok(listed)
+}
+
+/// Two of these paths that a Mac or a Windows computer takes for one, the folders on the way included
+/// (`types/Shift.yaml` and `types/shift.yaml`): there, the one written last would be in both places.
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+pub(crate) fn taken_for_one<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<(String, String)> {
+    // each folder's names, by how those computers compare them
+    let mut seen: HashMap<&str, HashMap<String, &str>> = HashMap::new();
+    for p in paths {
+        for at in p.match_indices('/').map(|(i, _)| &p[..i]).chain([p]) {
+            let (folder, name) = at.rsplit_once('/').unwrap_or(("", at));
+            let names = seen.entry(folder).or_default();
+            let small = crate::onename::fold(name);
+            let other = names.get(&small).filter(|n| **n != name).copied();
+            if let Some(other) = other {
+                let whole = if folder.is_empty() { other.to_string() } else { format!("{}/{}", folder, other) };
+                return Some((whole, at.to_string()));
+            }
+            names.insert(small, name);
+        }
+    }
+    None
 }
 
 /// The ordinary files a commit has, from the top: no links, no submodules.

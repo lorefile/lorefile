@@ -477,6 +477,8 @@ pub(crate) mod past {
     }
 
     pub fn read(dir: &Path) -> io::Result<Vec<Change>> {
+        crate::spaces::no_link(&dir.join(".lorefile"))?;
+        crate::spaces::no_link(&dir.join(".lorefile").join(FILE))?;
         let f = match std::fs::File::open(dir.join(".lorefile").join(FILE)) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -596,13 +598,13 @@ pub(crate) mod folder {
 
     pub(crate) fn proposals(dir: &Path) -> Result<Vec<String>, Error> {
         Ok(match std::fs::read_dir(proposals_dir(dir)) {
-            Ok(rd) => rd.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect(),
+            Ok(rd) => rd.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| crate::spaces::read_own(dir, &format!("proposals/{}", e.file_name().to_string_lossy())).ok()).collect(),
             Err(_) => Vec::new(),
         })
     }
 
     pub(crate) fn proposal(dir: &Path, id: &str) -> Result<Option<String>, Error> {
-        Ok(std::fs::read_to_string(proposals_dir(dir).join(format!("{}.json", id_ok(id)?))).ok())
+        Ok(crate::spaces::read_own(dir, &format!("proposals/{}.json", id_ok(id)?)).ok())
     }
 
     pub(crate) fn put_proposal(dir: &Path, id: &str, json: &str, new: bool) -> Result<(), Error> {
@@ -626,7 +628,7 @@ pub(crate) mod folder {
     }
 
     pub(crate) fn activity(dir: &Path, limit: usize) -> Result<Vec<String>, Error> {
-        let text = std::fs::read_to_string(dir.join(".lorefile").join("activity.jsonl")).unwrap_or_default();
+        let text = crate::spaces::read_own(dir, "activity.jsonl").unwrap_or_default();
         let lines: Vec<String> = text.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
         Ok(lines[lines.len().saturating_sub(limit)..].to_vec())
     }

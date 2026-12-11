@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Builtin;
 
 /// git's tree with nothing in it: what a first commit is compared with.
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub(super) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// libgit2's error as a sentence. A lock another program holds says so, as git's own words would.
 pub(crate) fn words(e: git2::Error) -> String {
@@ -34,7 +34,7 @@ pub(crate) fn words(e: git2::Error) -> String {
     m
 }
 
-fn open(at: &Path) -> Result<Repository, String> {
+pub(super) fn open(at: &Path) -> Result<Repository, String> {
     Repository::discover(at).map_err(words)
 }
 
@@ -70,7 +70,7 @@ fn filter_of(r: &Repository, path: &str, flags: AttrCheckFlags) -> Result<Option
 /// attribute files), and, with `tree`, as that tree's own `.gitattributes` say (what a branch
 /// commit is built on, or what a Pull brings). The built-in runs no filter, so such a file would
 /// go into history, or onto disk, as it is (0.4.6 lane F).
-fn first_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String]) -> Result<Option<(String, String)>, String> {
+pub(super) fn first_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String]) -> Result<Option<(String, String)>, String> {
     for p in paths {
         if let Some(f) = filter_of(r, p, AttrCheckFlags::FILE_THEN_INDEX)? {
             return Ok(Some((p.clone(), f)));
@@ -102,7 +102,7 @@ fn refuse_filtered(r: &Repository, tree: Option<&Tree>, paths: &[String], end: (
 }
 
 /// The repository's working folder, made whole.
-fn work(repo: &Repository) -> Result<PathBuf, String> {
+pub(super) fn work(repo: &Repository) -> Result<PathBuf, String> {
     repo.workdir().map(canon).ok_or_else(|| "this repository has no working folder".to_string())
 }
 
@@ -225,7 +225,7 @@ fn stage(index: &mut Index, work: &Path, path: &str) -> Result<(), String> {
 
 /// The paths (from the top) under `specs` that are new, changed or gone, staged or not, ignored
 /// files and this computer's own (`stays_here`) left out and submodules never looked into.
-fn changed_paths(repo: &Repository, specs: &[String]) -> Result<Vec<(String, Status)>, String> {
+pub(super) fn changed_paths(repo: &Repository, specs: &[String]) -> Result<Vec<(String, Status)>, String> {
     let mut so = StatusOptions::new();
     so.include_untracked(true).recurse_untracked_dirs(true).exclude_submodules(true).include_ignored(false).disable_pathspec_match(true);
     for s in specs.iter().filter(|s| !s.is_empty()) {

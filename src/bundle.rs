@@ -99,6 +99,7 @@ pub fn check_paths(root: &Path, files: &[(String, String)], people_ok: bool) -> 
         }
         out.push((rel, text.clone()));
     }
+    crate::onename::check(root, &Default::default(), out.iter().map(|(f, _)| f.as_str()))?;
     Ok(out)
 }
 
@@ -165,11 +166,13 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     names.extend(after_ont.relationships.iter().filter(|r| !had.contains(&r.qualified())).map(|r| r.name.clone()));
     names.sort();
     names.dedup();
+    let loosens = !crate::review::lets_through(ont, &after_ont, &crate::review::compare_whole(ont, &after_ont)).is_empty();
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary, |p| {
         p.kind = kind.to_string();
         p.name = format!("{} files", rels.len());
         p.policy = asks;
         p.names = names;
+        p.loosens = Some(loosens);
     })?;
     if branch {
         proposals::open_branch_kind(root, spaces_root, &mut p, crate::branch::Kind::Import);
@@ -181,8 +184,9 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
-pub fn answer(q: &Queued, review: Option<String>) -> Json {
+pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Json {
     let p = &q.proposal;
+    let own = edit.reviewed && crate::review::person_behind(&p.via).is_some();
     let note = match (&p.policy, &p.branch) {
         // a change the space's policy denies: Accept can't land it, so the answer never says a person accepts it
         (Some(n), _) if !n.denied.is_empty() => {
@@ -190,6 +194,7 @@ pub fn answer(q: &Queued, review: Option<String>) -> Json {
             let on = p.branch.as_ref().map(|b| format!(", on its own branch {}", b)).unwrap_or_default();
             format!("the space's policy says so ({}): queued as one proposal, {}{}. Nothing was written, and Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page", said.join("; "), p.id, on)
         }
+        (_, b) if own => format!("queued for review as one proposal, {}{}: nothing was written to main, which is what agents read; {}", p.id, b.as_ref().map(|b| format!(", on its own branch {}", b)).unwrap_or_default(), crate::mcp::Server::who_accepts(edit, p)),
         (_, Some(b)) => format!("queued for review as one proposal, {}, on its own branch {}: nothing was written to main, which is what agents read. A person accepts it in the web page (Agents › To review, or History › Branches); Accept merges it", p.id, b),
         (_, None) => format!("queued for review as one proposal, {}: nothing was written. A person accepts it in the web page (Agents › To review)", p.id),
     };

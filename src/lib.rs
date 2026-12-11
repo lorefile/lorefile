@@ -48,7 +48,8 @@
 //!
 //! It never runs an action, and reads no credential but the sign-in of a server it starts and, with
 //! the `git-builtin` feature, a token an app passes to one `Space::push`, `Space::pull` or
-//! `Space::sync`, used for that call and kept nowhere. It
+//! `Space::sync`, used for that call and kept nowhere; a server started with `ServeOptions::bucket`
+//! (the `bucket` feature) reads that bucket's key where Google's own tools look for it. It
 //! writes a space's YAML files in these ways only, each through the page's save gate (compiled
 //! again on today's files, refused if the space would have an error, written, committed when the
 //! space has its own history, recorded): [`Space::accept`] accepts a proposal for a named person,
@@ -116,6 +117,7 @@
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
 //! | `git-builtin` | yes | history with no git program: libgit2 compiled in does a save's commit, branches, Accept and Undo, starting no process and running no hook; \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, with a token for one call. Push and Pull over https go through a transport of Lorefile's own (`ureq`, with the system's TLS through native-tls), which stops each network call at 90 seconds, a server's list of refs at 64 MB and its answer to a push at 1 MB. About 4.9 MB, most of it OpenSSL compiled in (macOS and Linux) |
+//! | `bucket` | yes | \[experimental\] `ServeOptions::bucket` and the program's `serve --bucket`: a space whose home is a Google Cloud Storage bucket. It turns `serve` and `git-builtin` on and adds `ring`, for one signature. It calls the bucket only on a server started with one |
 //! | `webhook` | no | \[experimental\] the program's `serve --events-webhook`: each [`Event`] POSTed to a URL. It turns `cli` on and adds rustls to `ureq`; without it nothing in Lorefile calls the network by itself (the built-in git's Push and Pull call only the address Share shows, when a person presses them) |
 //! | `choose-packs` | no | compile in only the packs named by a `pack-<name>` feature; for an application's own `Cargo.toml` |
 //! | `pack-<name>` | no | with `choose-packs`, keeps that pack in (`pack-personal`, `pack-stripe`, …) |
@@ -135,7 +137,9 @@ mod api;
 pub use api::*;
 
 mod areas;
+mod asks;
 mod branch;
+mod bucket;
 mod bundle;
 mod compose;
 mod data;
@@ -157,11 +161,13 @@ mod store;
 mod approvals;
 mod changes;
 mod extra;
+mod lineup;
 mod loader;
 mod markdown;
 mod migrate;
 #[cfg(feature = "cli")]
 mod onefile;
+mod onename;
 mod plainyaml;
 mod preview;
 mod private;
@@ -196,6 +202,8 @@ mod spaces;
 mod surface;
 mod sync;
 mod task;
+#[cfg(feature = "serve")]
+mod team;
 #[cfg(feature = "serve")]
 mod tokens;
 mod trust;

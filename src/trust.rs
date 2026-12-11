@@ -355,6 +355,11 @@ fn as_format_4_named(ont: &Ontology, connection: &str, v: &mut Json) {
     }
 }
 
+/// A guardrail as it is graded: everything but its file.
+fn guardrail_value(c: &crate::schema::Constraint) -> Json {
+    without(serde_json::to_value(c).unwrap_or(Json::Null), &["file"])
+}
+
 /// Everything that can carry a grade of one kind, as compiled: name → value.
 /// Loader-set fields (`file`) are left out, so moving a thing to another
 /// file is not a change.
@@ -425,7 +430,7 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
         }
         Kind::Guardrail => {
             for c in ont.constraints.values() {
-                out.insert(c.id.clone(), without(serde_json::to_value(c).unwrap_or(Json::Null), &["file"]));
+                out.insert(c.id.clone(), guardrail_value(c));
             }
         }
         // The five kinds format 5 grades. Each is the definition as compiled, with `file` and
@@ -936,10 +941,49 @@ pub fn today() -> String {
     crate::rules::clock_now().format("%Y-%m-%d").to_string()
 }
 
+/// What a person's save or Accept does to the grade of a definition that is no longer what was graded.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Regrade {
+    /// The record it has, for the new version, and why.
+    Keep(TrustRecord, &'static str),
+    /// It was checked against rows it no longer reads: whoever stood behind it still does.
+    NotChecked(TrustRecord),
+    /// It has no grade that counts, and its own text is the same: nobody reviewed it now either.
+    Leave,
+    /// Accepted, by whoever saves or accepts.
+    Accepted,
+}
+
+/// Two versions of a thing with the same text: only what it reads (its source, a parent's rows) differs.
+fn reads_only(k: Kind, old: &Json, new: &Json) -> bool {
+    // a kind that picks its parent's rows has the parent's `source:` in its value
+    let own = |v: &Json| without(v.clone(), if k == Kind::Binding && v.get("rows_of").is_some() { &[READS, "source"] } else { &[READS] });
+    fingerprint(&own(old)) == fingerprint(&own(new))
+}
+
+/// `Regrade` for one definition: `old` and `new` as graded (`things`), `st` its grade before. The review
+/// screen asks it too, so what it says about a grade is what happens.
+pub fn regrade(k: Kind, st: &Status, old: &Json, new: &Json) -> Regrade {
+    let kept = |r: &TrustRecord| TrustRecord { of: fingerprint(new), ..r.clone() };
+    match (st.grade, &st.record) {
+        // who stands behind a definition doesn't change because someone else named its owner
+        (Some(Grade::Checked | Grade::Accepted), Some(r)) if owner_only(old, new) => Regrade::Keep(kept(r), "only its owner changes"),
+        (Some(Grade::Checked), Some(r)) if reads_only(k, old, new) => {
+            let (by, at) = first_accepted(Some(r));
+            Regrade::NotChecked(TrustRecord { grade: Grade::Accepted, by: by.unwrap_or_else(|| r.by.clone()), at: at.unwrap_or_else(|| r.at.clone()), of: fingerprint(new), against: None, note: None, accepted_by: None, accepted_at: None })
+        }
+        (Some(_), Some(r)) if reads_only(k, old, new) => Regrade::Keep(kept(r), "only what it reads changes"),
+        _ if reads_only(k, old, new) => Regrade::Leave,
+        (Some(Grade::Checked), Some(r)) if fingerprint(&recipe(k, old)) == fingerprint(&recipe(k, new)) => Regrade::Keep(kept(r), "only its words change"),
+        _ => Regrade::Accepted,
+    }
+}
+
 /// The entries a change makes: compare every graded kind before and after.
 /// New or changed things get the grade for `who`; deleted ones lose their
 /// entry; a person's words-only change to a checked thing keeps the check
-/// with a fresh fingerprint. Things the change did not touch are left alone.
+/// with a fresh fingerprint. Things the change did not touch are left alone, and one that changed only
+/// through what it reads keeps the grade it had: nobody read it.
 pub fn restamp(before: &Ontology, after: &Ontology, who: Who, by: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     let at = today();
@@ -953,14 +997,12 @@ pub fn restamp(before: &Ontology, after: &Ontology, who: Who, by: &str) -> Vec<E
                 Some(old) if fingerprint(old) == of => {}
                 Some(old) => {
                     let st = before.graded.get(k, name);
-                    let rec = match who {
-                        Who::Agent => fresh(Grade::Proposed),
-                        Who::Person => match (&st.grade, &st.record) {
-                            // who stands behind a definition doesn't change because someone else named its owner
-                            (Some(Grade::Checked | Grade::Accepted), Some(r)) if owner_only(old, v) => TrustRecord { of: of.clone(), ..r.clone() },
-                            (Some(Grade::Checked), Some(r)) if fingerprint(&recipe(k, old)) == fingerprint(&recipe(k, v)) => TrustRecord { of: of.clone(), ..r.clone() },
-                            _ => fresh(Grade::Accepted),
-                        },
+                    let rec = match (who, regrade(k, &st, old, v)) {
+                        (_, Regrade::Leave) => continue,
+                        (Who::Agent, Regrade::Keep(r, _)) if r.grade == Grade::Proposed => r,
+                        (Who::Agent, _) => fresh(Grade::Proposed),
+                        (Who::Person, Regrade::Keep(r, _) | Regrade::NotChecked(r)) => r,
+                        (Who::Person, Regrade::Accepted) => fresh(Grade::Accepted),
                     };
                     out.push(Entry::Set(k, name.clone(), rec));
                 }
@@ -1683,6 +1725,26 @@ pub fn merge_draft(main: Option<&str>, base: Option<&str>, draft: Option<&str>) 
         return Ok(None);
     }
     Ok(Some(render(&out)))
+}
+
+/// `trust.yaml` with a guardrail's grade under its new id (#108: two drafts numbered two guardrails
+/// alike). The grade was given for `item`, the guardrail as its file has it: a new number is no
+/// change to it, so the grade still fits. One that no longer fitted stays that way.
+pub fn renumber(text: &str, old: &str, new: &str, item: &serde_yaml::Value) -> Result<String, String> {
+    let mut book = parse(text)?;
+    let Some(mut r) = entries_mut(&mut book, Kind::Guardrail).shift_remove(old) else { return Ok(text.to_string()) };
+    let of = |id: &str| -> Option<String> {
+        let mut c: crate::schema::Constraint = serde_yaml::from_value(item.clone()).ok()?;
+        c.id = id.to_string();
+        Some(fingerprint(&guardrail_value(&c)))
+    };
+    if let (Some(was), Some(now)) = (of(old), of(new)) {
+        if r.of == was {
+            r.of = now;
+        }
+    }
+    entries_mut(&mut book, Kind::Guardrail).insert(new.to_string(), r);
+    Ok(render(&book))
 }
 
 /// The sentence an Ossie export puts in `ai_context.instructions` of a metric

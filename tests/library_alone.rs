@@ -2059,3 +2059,31 @@ fn a_verified_decider_is_recorded_with_its_issuer() {
         other => panic!("{:?}", other),
     }
 }
+
+/// The review lists every key that changed, with both values (0.4.10). A caller who didn't ask for what
+/// is private gets none of a private definition's: of one the suggestion writes, or of one that changes
+/// with a `params:` value it writes.
+#[test]
+fn a_waiting_change_shows_no_private_value_to_a_caller_who_did_not_ask() {
+    let dir = std::env::temp_dir().join(format!("lorefile-private-lines-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::create_dir_all(dir.join(".lorefile/proposals")).unwrap();
+    let pay = "entity: Pay\nprivate: true\ndescription: What somebody earns.\nproperties:\n  pay_id: { type: string, key: true, description: Its number. }\n";
+    let manifest = "name: hr\nformat: 5\ndescription: Staff.\nparams:\n  most: 12\n";
+    fs::write(dir.join("types/shift.yaml"), "entity: Shift\ndescription: Hours on one day.\nproperties:\n  shift_id: { type: string, key: true, description: Its number. }\n  hours: { type: number, description: How long. }\n").unwrap();
+    fs::write(dir.join("rules.yaml"), "constraints:\n  - { id: HR-001, name: quiet_rule, applies_to: Shift, private: true, severity: block, rule: \"hours * 7 <= {{most}}\", description: Between us. }\n").unwrap();
+    for (n, (file, was, now)) in [("types/pay.yaml", pay, pay.replace("What somebody earns.", "The wages nobody sees.")), ("ontology.yaml", manifest, manifest.replace("12", "13").replace("Staff.", "All staff."))].into_iter().enumerate() {
+        fs::write(dir.join(file), was).unwrap();
+        let p = json!({ "id": format!("p-{}", n), "file": file, "content": now, "before": was, "created_at": "2026-12-10T00:00:00Z", "status": "pending", "ok": true, "via": "agent via MCP" });
+        fs::write(dir.join(format!(".lorefile/proposals/p-{}.json", n)), p.to_string()).unwrap();
+    }
+    let space = Space::load(&dir).unwrap();
+    let all = |s: &Space| s.proposals().unwrap().iter().map(|w| w.detail.to_string()).collect::<String>();
+    let (theirs, owners) = (all(&space), all(&space.include_private()));
+    for (text, public) in [("The wages nobody sees.", false), ("hours * 7 <= 13", false), ("hours * 7 <= 12", false), ("quiet_rule", false), ("All staff.", true)] {
+        assert!(owners.contains(text), "{} is not in {}", text, owners);
+        assert_eq!(theirs.contains(text), public, "{} in {}", text, theirs);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

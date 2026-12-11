@@ -58,6 +58,8 @@ pub struct EditConfig {
     /// The space's history is its own repository (its top is the space folder or the folder of
     /// spaces), so drafts and proposals can be branches there (`crate::branch`). Set by `for_space`.
     pub own: bool,
+    /// The server requires a review (#108): what somebody's AI app sends, another person accepts.
+    pub reviewed: bool,
 }
 
 impl EditConfig {
@@ -364,6 +366,7 @@ pub fn safe_rel_path(file: &str) -> Result<String, String> {
     if parts.len() > 1 && IGNORED_TOP.contains(&parts[0].as_str()) {
         return Err(format!("the loader does not read files under {}/", parts[0]));
     }
+    crate::bucket::can_be_kept(&parts.join("/"))?;
     Ok(parts.join("/"))
 }
 
@@ -748,6 +751,9 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         rels.push(rel);
         fulls.push(full);
     }
+    if let Err(e) = crate::onename::check(root, &Overrides::new(), rels.iter().map(String::as_str)) {
+        return Outcome::refuse(&rels[0], e);
+    }
     let (kind, name) = match label {
         Some((k, n)) if !k.is_empty() && !n.is_empty() => (k.to_string(), n.to_string()),
         _ => ("batch".to_string(), format!("{} files", rels.len())),
@@ -936,6 +942,9 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         }
         existed &= there;
         rels.push(rel);
+    }
+    if let Err(e) = crate::onename::check(root, &base, rels.iter().map(String::as_str)) {
+        return Outcome::refuse(&rels[0], e);
     }
     let (kind, name) = match label {
         Some((k, n)) if !k.is_empty() && !n.is_empty() => (k.to_string(), n.to_string()),
@@ -1295,7 +1304,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
     if is_people_file(&rel) && !(note.keep_grades || note.rename || note.people) {
         return Outcome::refuse(&rel, PEOPLE_REFUSED);
     }
-    let full = match resolve_in_root(root, &rel) {
+    let full = match resolve_in_root(root, &rel).and_then(|p| crate::onename::check(root, &Overrides::new(), [rel.as_str()]).map(|_| p)) {
         Ok(p) => p,
         Err(e) => return Outcome::refuse(&rel, e),
     };
@@ -1700,7 +1709,7 @@ pub fn held_for_a_person(root: &Path, before: &Ontology, files: &[(String, Strin
     }
     let weaker_there = |dir: PathBuf| -> bool {
         let Ok(was) = compile_many(&dir, &Overrides::new()) else { return false };
-        was.constraints.values().any(blocks) && crate::compose::as_if(root, &ov, || compile_many(&dir, &Overrides::new())).map_or(true, |now| !let_through(&was, &now).is_empty())
+        was.constraints.values().any(blocks) && crate::compose::as_if(root, &ov, || compile_many(&dir, &Overrides::new())).map_or(true, |now| !let_through(&was, &now, &str::to_string).is_empty())
     };
     if crate::compose::built_on(&before.named).into_iter().any(weaker_there) {
         out.push("it may make a blocking guardrail stop less in a space beside this one that is built on it (only a person does that)".into());
@@ -1792,8 +1801,26 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     for i in crate::private::removed_private(before, after) {
         out.push(format!("it removes the private {} (only a person removes or renames a private definition)", i.words()));
     }
-    out.extend(let_through(before, after));
+    out.extend(let_through(before, after, &str::to_string).into_iter().map(|l| l.words));
     out
+}
+
+/// One thing a blocking guardrail may stop no longer: the sentence for whoever sent the change, and what
+/// the review's box makes of it.
+pub(crate) struct Loosened {
+    pub words: String,
+    pub what: Loose,
+}
+
+pub(crate) enum Loose {
+    /// Which rows are of a kind changes, and this guardrail is on them.
+    Rows(String, String),
+    /// What this guardrail is on is another entity now.
+    On(String),
+    /// The day `today()` gives.
+    Day,
+    /// Removed, softer, another condition, run on less, waived: the review has words of its own.
+    Said,
 }
 
 fn blocks(c: &crate::schema::Constraint) -> bool {
@@ -1805,9 +1832,11 @@ fn blocks(c: &crate::schema::Constraint) -> bool {
 /// or by which day; an action that runs one on less than before, or is gone; a row let past one
 /// (`waivers:`). Whether another condition is weaker can't be told from its text, so any other condition
 /// counts. A new guardrail, one made `block`, a name, a reason or an owner are not held. What is private
-/// is not named: the caller may not be shown it.
-fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
+/// is not named: the caller may not be shown it. `now_called`: an entity's new name, where a rename is
+/// known (the review); the gate knows none, and holds every one.
+pub(crate) fn let_through(before: &Ontology, after: &Ontology, now_called: &dyn Fn(&str) -> String) -> Vec<Loosened> {
     use crate::private::Kind as P;
+    let held = |words: String| Loosened { words, what: Loose::Said };
     use crate::schema::{Constraint, Waiver};
     if !before.constraints.values().any(blocks) {
         return vec![];
@@ -1822,39 +1851,42 @@ fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
     for was in before.constraints.values().filter(|c| blocks(c)) {
         let same = |a: &str, b: &str| a.trim() == b.trim();
         // which rows are of the kind it is on
-        let rows = |o: &Ontology| o.type_(&was.applies_to).map(|t| (t.where_all.clone(), t.rows_of.clone()));
+        let kind = |o: &Ontology, on: &str| o.type_(on).map(|t| t.name.clone());
+        let rows = |o: &Ontology, on: &str| o.type_(on).map(|t| (t.where_all.clone(), t.rows_of.clone()));
         out.push(match after.constraint(&was.id) {
             Some(now) if now.id == was.id => {
+                let on = now_called(&was.applies_to);
+                let was_kind = kind(before, &was.applies_to);
                 if !blocks(now) {
-                    format!("it turns {} to {} (only a person makes one softer)", one(was), now.severity)
-                } else if !same(&now.rule, &was.rule) || !same(&now.applies_to, &was.applies_to) || !same(now.sql.as_deref().unwrap_or(""), was.sql.as_deref().unwrap_or("")) {
-                    format!("it changes what {} checks (only a person does)", one(was))
-                } else if before.type_(&was.applies_to).map(|t| &t.name) != after.type_(&was.applies_to).map(|t| &t.name) {
-                    format!("it changes what {} is on (only a person does)", one(was))
-                } else if rows(before) != rows(after) {
-                    let kind = before.type_(&was.applies_to).map(|t| t.name.clone()).unwrap_or_default();
-                    format!("it changes which rows are {}, which {} is on (only a person does)", named(P::Entity, &kind, format!("of the kind {}", kind), "of a private kind"), one(was))
+                    held(format!("it turns {} to {} (only a person makes one softer)", one(was), now.severity))
+                } else if !same(&now.rule, &was.rule) || !same(&now.applies_to, &on) || !same(now.sql.as_deref().unwrap_or(""), was.sql.as_deref().unwrap_or("")) {
+                    held(format!("it changes what {} checks (only a person does)", one(was)))
+                } else if was_kind.as_deref().map(now_called) != kind(after, &on) {
+                    Loosened { words: format!("it changes what {} is on (only a person does)", one(was)), what: Loose::On(was.id.clone()) }
+                } else if rows(before, &was.applies_to).map(|(w, of)| (w, of.as_deref().map(now_called))) != rows(after, &on) {
+                    let kind = was_kind.unwrap_or_default();
+                    Loosened { words: format!("it changes which rows are {}, which {} is on (only a person does)", named(P::Entity, &kind, format!("of the kind {}", kind), "of a private kind"), one(was)), what: Loose::Rows(now_called(&kind), was.id.clone()) }
                 } else {
                     continue;
                 }
             }
-            _ => format!("it removes {} (only a person removes or renames one)", one(was)),
+            _ => held(format!("it removes {} (only a person removes or renames one)", one(was))),
         });
         said.insert(&was.id);
     }
     // the day `today()` gives
     if before.manifest.time_zone != after.manifest.time_zone {
-        out.push("it changes the space's time zone, which decides what day a blocking guardrail reads (only a person does)".into());
+        out.push(Loosened { words: "it changes the space's time zone, which decides what day a blocking guardrail reads (only a person does)".into(), what: Loose::Day });
     }
-    let waived = |list: &[Waiver], old: &[Waiver], on: &str| -> Vec<String> {
-        list.iter().filter(|w| !old.contains(w)).filter_map(|w| before.constraint(w.rule.trim()).filter(|c| blocks(c)).map(|c| format!("it lets {} `{}` past {} (only a person waives one)", on, w.row.trim(), one(c)))).collect()
+    let waived = |list: &[Waiver], old: &[Waiver], on: &str| -> Vec<Loosened> {
+        list.iter().filter(|w| !old.contains(w)).filter_map(|w| before.constraint(w.rule.trim()).filter(|c| blocks(c)).map(|c| held(format!("it lets {} `{}` past {} (only a person waives one)", on, w.row.trim(), one(c))))).collect()
     };
     for (name, a) in &before.actions {
         let runs: Vec<_> = before.check_plan(a).runs.into_iter().filter(|p| blocks(p.rule) && !said.contains(p.rule.id.as_str())).collect();
         let Some(now) = after.actions.get(name) else {
             // else the next save could add it back without what guarded it. One that needs approval is said above
             if !runs.is_empty() && a.approvals.iter().all(|e| e.names().is_empty()) && a.may_be_called_by.is_empty() {
-                out.push(format!("it removes the action {}, which {} can block (only a person removes or renames it)", action(name), ids(&runs.iter().map(|p| p.rule).collect::<Vec<_>>())));
+                out.push(held(format!("it removes the action {}, which {} can block (only a person removes or renames it)", action(name), ids(&runs.iter().map(|p| p.rule).collect::<Vec<_>>()))));
             }
             continue;
         };
@@ -1868,7 +1900,7 @@ fn let_through(before: &Ontology, after: &Ontology) -> Vec<String> {
             .filter(|c| skips(a, &c.id) || !skips(now, &c.id))
             .collect();
         if !less.is_empty() {
-            out.push(format!("it checks {} against {} less than before (only a person changes what a blocking guardrail stops)", action(name), ids(&less)));
+            out.push(held(format!("it checks {} against {} less than before (only a person changes what a blocking guardrail stops)", action(name), ids(&less))));
         }
     }
     for (name, a) in &after.actions {
@@ -2414,6 +2446,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
         return Err(format!("`{}` has no characters usable in a file name", name));
     }
     let file = file.map(str::trim).filter(|f| !f.is_empty());
+    let made = |folder: &str| crate::onename::there(root, pending.keys(), &format!("{}/{}.yaml", folder, slug));
     let (folder, keys): (&str, &[&str]) = match kind {
         "type" => ("types", &["entity", "entities"]),
         "action" => ("actions", &["action", "actions"]),
@@ -2423,7 +2456,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
         "function" => ("logic", &["function", "functions"]),
         "field_set" => ("fields", &["field_set", "field_sets"]),
         "constraint" | "rule" => {
-            let rel = safe_rel_path(file.unwrap_or(&format!("constraints/{}.yaml", slug)))?;
+            let rel = safe_rel_path(&file.map(str::to_string).unwrap_or_else(|| made("constraints")))?;
             let full = resolve_in_root(root, &rel)?;
             let items = constraint_items(content)?;
             let text = if let Some(existing) = pending.get(&rel) {
@@ -2440,7 +2473,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
     };
     let v = top_level(content)?;
     expect_key(&v, keys, kind)?;
-    let rel = safe_rel_path(file.unwrap_or(&format!("{}/{}.yaml", folder, slug)))?;
+    let rel = safe_rel_path(&file.map(str::to_string).unwrap_or_else(|| made(folder)))?;
     let full = resolve_in_root(root, &rel)?;
     if (full.exists() || crate::store::is_file_at(&full)) || pending.contains_key(&rel) {
         return Err(format!("{} already exists; edit it instead", rel));
@@ -3139,6 +3172,10 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
         if n_files > LOG_FILES {
             c["files_total"] = json!(n_files);
         }
+        // a draft another person accepted (#108): written by its author, committed by who accepted it
+        if c["kind"] != "agent" && e.committer != e.author && e.author.contains(" via ") && e.committer.contains(" via ") && Who::of(&e.committer) == Who::Person {
+            c["accepted_by"] = json!(trust::who_said(&e.committer));
+        }
         // a merge says which branch it brought in: "Merged proposals/p-…", "Merged drafts/vinay"
         if e.parents.len() > 1 {
             if let Some(b) = crate::branch::merged_line(&e.body) {
@@ -3249,77 +3286,22 @@ pub(crate) fn merge3(ours: &str, base: &str, theirs: &str) -> Option<String> {
     history::current().merge3(ours, base, theirs)
 }
 
-/// When the lines clash, merge the YAML itself: a patch rewrites a whole file
-/// the first time it touches it, so a later one-line change sits inside lines
-/// the earlier change also "changed". Key by key, `ours` keeps what it changed
-/// and takes what `theirs` changed; a key both changed differently, or lists
-/// that grew or shrank on both sides, is a clash (`None`). The result is
-/// written in `ours`'s indent and list style (#63), comments dropped.
-pub(crate) fn merge_yaml(ours: &str, base: &str, theirs: &str) -> Option<String> {
-    let o: Yaml = serde_yaml::from_str(ours).ok()?;
-    let b: Yaml = serde_yaml::from_str(base).ok()?;
-    let t: Yaml = serde_yaml::from_str(theirs).ok()?;
-    crate::patch::write_yaml(ours, &merge_value(&o, &b, &t)?).ok()
-}
-
-fn merge_value(o: &Yaml, b: &Yaml, t: &Yaml) -> Option<Yaml> {
-    if o == b {
-        return Some(t.clone());
-    }
-    if t == b || o == t {
-        return Some(o.clone());
-    }
-    match (o, b, t) {
-        (Yaml::Mapping(om), Yaml::Mapping(bm), Yaml::Mapping(tm)) => {
-            let mut out = serde_yaml::Mapping::new();
-            for (k, ov) in om {
-                match (bm.get(k), tm.get(k)) {
-                    (Some(bv), Some(tv)) => {
-                        out.insert(k.clone(), merge_value(ov, bv, tv)?);
-                    }
-                    // theirs removed it: fine if ours left it alone
-                    (Some(bv), None) if ov == bv => {}
-                    (Some(_), None) => return None,
-                    // both added it
-                    (None, Some(tv)) if ov == tv => {
-                        out.insert(k.clone(), ov.clone());
-                    }
-                    (None, Some(_)) => return None,
-                    // ours added it
-                    (None, None) => {
-                        out.insert(k.clone(), ov.clone());
-                    }
-                }
-            }
-            for (k, tv) in tm {
-                if om.contains_key(k) {
-                    continue;
-                }
-                match bm.get(k) {
-                    // theirs added it
-                    None => {
-                        out.insert(k.clone(), tv.clone());
-                    }
-                    // ours removed it and theirs left it alone: stays removed
-                    Some(bv) if bv == tv => {}
-                    Some(_) => return None,
-                }
-            }
-            Some(Yaml::Mapping(out))
-        }
-        (Yaml::Sequence(os), Yaml::Sequence(bs), Yaml::Sequence(ts)) if os.len() == bs.len() && bs.len() == ts.len() => {
-            os.iter().zip(bs).zip(ts).map(|((o, b), t)| merge_value(o, b, t)).collect::<Option<Vec<_>>>().map(Yaml::Sequence)
-        }
-        _ => None,
-    }
+/// Whether `hash` is one of the changes History lists: on main's own line, not a commit of a draft or a
+/// proposal, merged or not. A server that requires a review undoes only these (#108): undoing a
+/// commit of a draft could write to main what nobody accepted.
+pub fn on_main(root: &Path, hash: &str) -> Result<bool, String> {
+    let repo = git_root(root).map_err(|e| root_error(e, git_silent_save))?.ok_or_else(|| "this space has no history to undo from".to_string())?;
+    let full = resolve_commit(&repo, hash, How::Plain)?;
+    let line = history::current().log(&repo, &LogAsk { rev: "HEAD", first_parent: true, ..Default::default() }, How::Plain)?;
+    Ok(line.iter().any(|e| e.id == full))
 }
 
 /// Undo one change: every file it touched goes back to how it was just
 /// before it, through the same gate as a save (compiled with the files in
 /// place, refused on errors), committed as "Undo: <message>". A file that
-/// changed again since keeps those later edits: merged line by line, or key by
-/// key when the lines clash; when the edits really overlap, nothing is written
-/// and the reason says which file.
+/// changed again since keeps those later edits (`lineup`): merged line by line, or by
+/// value when the lines clash; when the edits really overlap, nothing is written
+/// and the reason says which file and what in it.
 pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str) -> Outcome {
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
@@ -3370,9 +3352,12 @@ pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str
             continue; // already back as it was
         } else {
             match (&now, &then, &was) {
-                (Some(n), Some(t), Some(w)) => match merge3(n, t, w).or_else(|| merge_yaml(n, t, w)) {
-                    Some(m) => Some(m),
-                    None => return Outcome::refuse(&rel, format!("{} has changed since '{}' in the same lines, so it cannot be put back by itself; undo the newer change first, or edit the file", rel, subject)),
+                (Some(n), Some(t), Some(w)) => match crate::lineup::line_up(n, t, w) {
+                    Ok(m) => Some(m),
+                    Err(c) => {
+                        let what = if c.0.is_empty() { String::new() } else { format!(" ({})", c.0) };
+                        return Outcome::refuse(&rel, format!("{} has changed since '{}' in the same lines{}, so it cannot be put back by itself; undo the newer change first, or edit the file", rel, subject, what));
+                    }
                 },
                 _ => return Outcome::refuse(&rel, format!("{} was created or removed again since '{}'; undo the newer change first", rel, subject)),
             }
@@ -3905,7 +3890,7 @@ pub(crate) fn loader_reads(inner: &str) -> bool {
 }
 
 /// The YAML files the loader reads in `dir` (as `loader::load_with` walks it), by their key.
-fn disk_yaml(dir: &Path) -> Vec<String> {
+pub(crate) fn disk_yaml(dir: &Path) -> Vec<String> {
     let Ok(root) = dir.canonicalize() else { return Vec::new() };
     let mut out = Vec::new();
     for entry in walkdir::WalkDir::new(&root).sort_by_file_name().into_iter().filter_entry(|e| {

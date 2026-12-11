@@ -121,6 +121,33 @@ fn the_search_underlines_the_letters_it_matched_whatever_folding_does_to_their_l
     assert_eq!(got, vec!["한국 <mark class=\"hit\">Gate</mark> desk", "<mark class=\"hit\">Café</mark> gate", "İİ <mark class=\"hit\">Gate</mark>", "a 😀 <mark class=\"hit\">Gate</mark>"]);
 }
 
+/// A long text that changed in two places, run in node when there is one: what is shown is the part from the
+/// first difference on, and when that doesn't reach the last one, both whole texts are open under it. And the
+/// box at the top of a review keeps to a dozen lines.
+#[test]
+fn a_long_rule_changed_in_two_places_is_shown_whole() {
+    let has_node = std::process::Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_node {
+        return;
+    }
+    let script = format!(
+        "{}\n{}\nconst fmtN = (n) => String(n);\n{}\nconst mid = ' && status != \"left\"'.repeat(16), rule = (a, b) => 'hours' + a + '<= 12' + mid + ' && break_minutes >= ' + b;\nconst two = diffLine({{ what: 'the rule', before: rule('  ', 20), after: rule(' ', 0) }}), one = diffLine({{ what: 'the rule', before: rule(' ', 20), after: rule(' ', 0) }});\nconst box = (n) => throughHtml({{ lets_through: Array.from({{ length: n }}, (_, i) => 'line ' + i + '.') }});\nconsole.log(JSON.stringify([two, one, box(0), box(12), box(800)]));\n",
+        page_snippet("const esc = (s)", "}[c]));"),
+        page_snippet("const LONG = 280;", "</details></div>`;\n}"),
+        page_snippet("const throughHtml = (r) =>", "</span></div>`;\n};"),
+    );
+    let out = std::process::Command::new("node").arg("-e").arg(&script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let got: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+    let (two, one) = (&got[0], &got[1]);
+    assert!(two.contains("<details open>") && two.matches("break_minutes &gt;= 20").count() == 1 && two.contains("break_minutes &gt;= 0"), "{}", two);
+    let part = one.split("<details").next().unwrap();
+    assert!(one.contains("<details >") && part.contains("break_minutes &gt;= 20") && part.contains("break_minutes &gt;= 0"), "one difference is all in the part: {}", one);
+    assert!(got[2].is_empty() && !got[3].contains("<details>") && got[3].contains("line 11."), "{}", got[3]);
+    let (first, rest) = got[4].split_once("<details>").unwrap();
+    assert!(first.contains("line 11.") && !first.contains("line 12.") && rest.contains("Show all 800") && rest.contains("line 799."), "{}", first);
+}
+
 /// Try it: a check the server could not run (an input left out, a value that is not what the input
 /// takes) answers `isError`; the page shows "Can't tell" with the server's sentence and no sign-off
 /// clause, never "Blocked" (it used to dress the refusal up as a failed verdict and drop the sentence).

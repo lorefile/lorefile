@@ -71,7 +71,7 @@ A server that clones its spaces at every boot needs both set: a login kept in th
 
 Data files a source reads (csv, parquet, duckdb) must be inside the space's folder; a `path` outside it, or a link out of it, is not read. If the container keeps them elsewhere, mount that folder and name it: `--data-dir /data` (repeatable).
 
-Runs anywhere a container runs: Cloud Run, Fly.io, ECS, Kubernetes, a $5 VPS (Fly.io config and commands are in §3). State is files, so it restarts in a second; run one replica per spaces folder. The folder comes from a volume, a `git clone` at boot, or a bucket mount (S3 or GCS through a FUSE mount, or synced with `rclone`); the trade-offs and the recommended pattern are in [PRODUCTION.md](PRODUCTION.md). Warehouse credentials come from environment variables or your secret manager, never from the folder.
+Runs anywhere a container runs: Cloud Run, Fly.io, ECS, Kubernetes, a $5 VPS (Fly.io config and commands are in §3). State is files, so it restarts in a second; run one replica per spaces folder. The folder comes from a volume, a `git clone` at boot, or a Google Cloud Storage bucket (`--bucket`, below); the trade-offs and the recommended pattern are in [PRODUCTION.md](PRODUCTION.md). Warehouse credentials come from environment variables or your secret manager, never from the folder.
 
 For a real cloud deployment:
 
@@ -79,7 +79,20 @@ For a real cloud deployment:
 - **MCP over HTTP.** Built: `POST /mcp` speaks MCP's Streamable HTTP transport behind the agent token, so Claude Code, and any agent that can send a header, reaches the container. It refuses the login token, which is for people on the page. `initialize` starts a session (`Mcp-Session-Id`) for every caller; `GET /mcp` with `Accept: text/event-stream` and that id opens the session's notification stream (`notifications/resources/list_changed` once a request for that space has read the changed files, since nothing watches them; a `:` keep-alive comment every 15 seconds; at most 32 streams, 4 for one named token or OAuth connection; each closed after 24 hours). A proxy in front must not buffer it: nginx needs `proxy_buffering off;` (the stream also sends `X-Accel-Buffering: no`) and a `proxy_read_timeout` above 15 seconds. Sessions are kept in memory, so run one replica per spaces folder, as above.
 - **ChatGPT and Claude connectors.** They connect from their vendor's cloud and sign in with OAuth, which Lorefile now runs itself. Behind the platform's HTTPS it is on with no flag: give them `https://<your address>/mcp` and choose OAuth. Add `--public-url https://<your address>` to answer sign-ins on that one name only. Behind your own nginx, pass the name and HTTPS (`proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto $scheme;`) or use `--public-url`. The login token must be 32 characters or more (`openssl rand -hex 32` makes 64), or OAuth stays off. Details in [PRODUCTION.md](PRODUCTION.md#connectors-with-oauth). ChatGPT plain chats add a server on the web (chatgpt.com/plugins › + › *Add custom MCP server*); as of November 2026 the desktop app's MCP settings are for Codex only. Checks with Claude's connector are still to do (§8).
 - **Events for your own systems** (0.4.5, experimental). `--events-log /spaces/.lorefile/events.jsonl` (or any path outside the folder) appends one JSON line per proposal, accept, check, save, outside edit and named token in use, for a log shipper to collect; the file Lorefile makes is readable by this user only, and a log that can't be opened stops the start. Events leave private definitions out unless you add `--events-private`. A webhook needs an image built with the feature (`cargo build --release --features webhook`, or `--features webhook` added to the Dockerfile's build): then `--events-webhook-file /run/secrets/lorefile-hook-url --events-secret-file /run/secrets/lorefile-hook` POSTs each event, signed over its timestamp, delivery id and body (`X-Lorefile-Signature: sha256=…`, beside `X-Lorefile-Timestamp` and `X-Lorefile-Delivery`), from a thread of its own, with no retries. Prefer `--events-webhook-file` to `--events-webhook <url>` when the address holds a secret (a Slack-style hook): a command line shows in `ps` and in the container's spec. Both files must not be writable by anyone but their owner (`chmod 600`). The receiver should refuse a timestamp more than five minutes old and a delivery id it has already seen. The default image calls nothing on the network.
-- **One login for everyone.** The login token is shared (and the agent token beside it). For a login per person, put an SSO proxy in front (Cloudflare Access, IAP, Tailscale); accounts and SSO in Lorefile itself are backlog.
+- **A host with no disk that lasts** (0.4.10, experimental): keep the space in a Google Cloud Storage bucket. On Cloud Run the service's own account signs in, so there is no key file anywhere: give that account the role Storage Object User on the bucket, put the two tokens in Secret Manager, and deploy the image:
+
+  ```bash
+  gcloud storage buckets create gs://restaurant --uniform-bucket-level-access
+  gcloud storage buckets add-iam-policy-binding gs://restaurant --member "serviceAccount:lorefile@PROJECT.iam.gserviceaccount.com" --role roles/storage.objectUser
+  gcloud run deploy lorefile-hr --image IMAGE --port 7070 --service-account lorefile@PROJECT.iam.gserviceaccount.com \
+    --set-secrets LOREFILE_TOKEN=lorefile-token:latest,LOREFILE_AGENT_TOKEN=lorefile-agent-token:latest \
+    --allow-unauthenticated --max-instances 1 --args serve,--dir,/spaces/hr,--host,0.0.0.0,--allow-edit,--bucket,gs://restaurant/hr
+  ```
+
+  One instance at a time is plenty for a team, and an AI app's session lives in one server's memory. While a new version takes over from the old one, both use the bucket, and nothing is lost.
+
+  The bucket is empty the first time, so fill it once from the computer where the space is: `lorefile serve --dir ./hr --bucket gs://restaurant/hr`, after `gcloud auth application-default login` and with `GOOGLE_APPLICATION_CREDENTIALS` set to the file it names. Anywhere else (Fly.io, a VM, Kubernetes outside Google), mount a service account's key as a secret file and set `GOOGLE_APPLICATION_CREDENTIALS` to its path. What is kept in the bucket and what isn't is in [PRODUCTION.md](PRODUCTION.md), part 2.
+- **A sign-in link for each person, and no passwords.** The owner adds people in Settings › Team (experimental), and each gets a link of their own. The login token is the owner's, and the agent token is for the owner's AI apps. For single sign-on, put an SSO proxy in front (Cloudflare Access, IAP, Tailscale); Lorefile has none of its own yet.
 
 ### C. Hosted, later
 
@@ -185,6 +198,7 @@ Meta Ads, Google Ads, Shopify, Stripe, HubSpot and similar MCP servers return da
 | DuckDB fenced to each space's data folders | Built, tested |
 | Docker image | Dockerfile written (non-root, volume at `/spaces`), not yet built on our side (no Docker on the build machine) |
 | `--host 0.0.0.0` for containers | Built |
+| A space in a Google Cloud Storage bucket (`--bucket`, §2B) | Built, tested with several servers on a stand-in bucket; `tests/bucket.rs` has the same test for a real one. The Cloud Run commands are written, not run on our side |
 | Docs on Vercel: `vercel.json`, `.vercelignore`, `docs/index.html` (§3) | Files written, deploy not run on our side |
 | App on Fly.io: `fly.toml`, `.dockerignore`, one machine, a volume at `/spaces` (§3) | Files written, deploy not run on our side. fly.toml's health check still asks `/api/spaces`, which now needs the token: change its `path` to `/healthz` |
 | App on Vercel | Binned (§3): no disk that survives, no long-running process |

@@ -1,5 +1,115 @@
 # Changelog
 
+## 0.4.10 (2026-12-11)
+
+Two new things, both experimental. A small team can share one space on its own server: everybody signs in as themselves, their AI apps get tokens of their own, and a draft can wait for somebody else's review before it goes on `main`. And a space can be kept in a Google Cloud Storage bucket, so that a server and its disk can be lost. The review screen now lists every key that changed. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.9
+
+- **Without `--bucket`, `--require-review` or people added in Settings › Team,** Lorefile works as before, apart from the fixes below.
+- **If you linked a file in `.lorefile/`** (suggestions, activity), or the whole folder, put the file or the folder itself there: Lorefile no longer reads those through a link. Sign-in files such as `auth.toml` may still be links to a plain file.
+- **A space with two files whose names differ only in capitals**, or in how an accent is written, still opens and saves both. A new name like that is refused, on every computer.
+- **A new space's name** is one line of at most 60 characters.
+- **With people added or `--require-review`,** the agent token opens the AI connection (`/mcp`) only. A script that reads the page uses the login token.
+- **Before going back to 0.4.9 or older,** remove the people you added in Settings › Team.
+
+### New: keep a space in a Google Cloud Storage bucket (experimental, #110)
+
+`lorefile serve` keeps a space in a folder on one computer. With `--bucket`, its home is a bucket, and the folder is a working copy that can be lost.
+
+```
+lorefile serve --dir ./hr --bucket gs://restaurant/hr --allow-edit
+```
+
+- **Before:** Dana hosts Lorefile for a restaurant's HR team. The server is replaced overnight, and Sam's draft, the suggestions that were waiting and the private definitions are gone: Push sends `main` only. **After:** the new server reads the bucket, and all of it is there, with History and the people's and AI apps' access.
+- **The page says "saved" only when the bucket has it.** `main`, a draft and a suggestion's card are saved together or not at all. If the bucket can't be reached, people and AI apps go on reading, and a save is refused with the reason.
+- **Several servers can share one bucket.** If two people save at the same moment, the second save is made again on top of the first. Nobody overwrites anybody.
+- **The first start** fills an empty bucket from the folder, or an empty folder from the bucket. Two different spaces stop it, with nothing changed. So does somebody who is only on the folder's own list of people or tokens: the bucket says who may come in.
+- **Whatever the bucket takes, a new server can read back.** What one couldn't is refused right away, and the file is named: a link such as `AGENTS.md` that points to `README.md`, a file kept with Git LFS, a clone made with `--depth`, a definition that a `.gitignore` leaves out, a history over 512 MB.
+- **The key is the server's, never the space's.** Lorefile reads it where Google's own tools look: the file `GOOGLE_APPLICATION_CREDENTIALS` names, or the account a Google Cloud server has of its own. It is never copied, logged, shown or saved, and the server doesn't start when the key file is inside the folder it serves.
+- **`private/` and the waiting suggestions are saved in the bucket too**, as it is the space's home. The login token, the agent token and the rows in `data/` are not: give every server the same `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN`.
+- **A team is the same on every server of a bucket:** the people, their AI apps, and the drafts that wait for a review. Sam asks for a review on one server and Priya accepts on another. When Dana removes Sam, no server saves anything of Sam's from that moment or signs Sam in, and reading ends within a few seconds. A server that can't reach the bucket lets those who are signed in go on reading until it can, and signs in nobody new but the owner.
+- Settings › Storage says where the space is kept, when it was last saved and by whom, and how the server signs in. An app that starts the server itself uses `ServeOptions::bucket`.
+- While a folder is a bucket's working copy, only its server writes to it: `lorefile mcp`, `sync`, `pull`, `push`, `migrate` and the other commands that would change it say so and stop. `lorefile token` and `lorefile team` still work there: they wait for a save that is going on. An app's own `lorefile::Space` on such a folder reads it and refuses to change it.
+- Without `--bucket`, nothing changes. The file format doesn't change either way. [PRODUCTION.md](PRODUCTION.md), part 2, has the details.
+
+### New: a small team shares one space (#108, experimental)
+
+A team can run Lorefile on its own server and needs nothing else. Dana, Sam and Priya run HR at a restaurant. Sam adds the word "rota" for Shift, and Priya checks it before AI apps read it.
+
+- **Before:** the page had one login token for everybody, and people typed their own name. **After:** Dana, who has the login token, adds Sam in Settings › Team and gets a sign-in link for Sam, shown once. From then on the server knows it is Sam, whatever the browser sends.
+- **Before:** only the command line made a token for an AI app, and it was nobody's. **After:** Sam makes one in Settings › Connect my AI and pastes it into Claude. What Claude suggests says "Claude, for Sam". It reads and suggests, and a person accepts.
+- **Before:** Sam published Sam's own draft, and nobody else read it first. **After:** Sam presses Ask for review, and the draft waits in Priya's and Dana's Needs you. Accept puts it on `main` as Sam's change, accepted by Priya, and History names both. Not now gives it back with a reason. Nobody accepts their own draft, and no AI app accepts anybody's.
+- **Before:** Dana added one word and Sam another, and Sam was told to start over. **After:** Update my draft keeps both, with the file's comments. When both changed the same thing, the second person is told which, what `main` has there, and what to do: "Set it to what main has (hours <= 10), press Update my draft, then change it." A comment whose word is gone is named: "A comment of yours was left out". Undo lines files up the same way.
+- When Dana removes Sam, Sam's sign-in and Sam's AI apps are refused from the next request, and so is what was still on its way. Sam's draft stays. If Dana adds another Sam later, she is told about it.
+- The server names everybody who can sign in when it starts.
+- `lorefile serve --require-review` refuses everything that would put a definition on `main` without another person's Accept, on the server and not only on the page. Undo and grades are the exceptions. A new space is made on the server's computer then, not on the page.
+- Only the owner sets the address a space is shared with (Settings › Share this space).
+- With a required review, the commands the page shows for an AI on the server's computer leave `--allow-edit` out, so what it sends waits as well. Sam's AI app is told that somebody other than Sam accepts, and its suggestion isn't in Sam's own Needs you.
+- With a team or a required review, the agent token opens the AI connection (`/mcp`) and no longer reads the page. A script that reads the page uses the login token.
+- The command line and the library do the same: `lorefile team add`, `list` and `remove`, `lorefile::Team`, and `ServeOptions::require_review`.
+
+Working alone with the login token, you see a Team card in Settings, and the rest is as before.
+
+**Before going back to an older Lorefile,** remove the people you added. Their tokens and connections are kept in a way that 0.4.9 and older refuse, so that none is taken for the owner's.
+
+### Fixed: a review compares with `main`, not with your own draft
+
+With unpublished edits of your own, the review of an agent's proposal was compared with your draft, so it could list your own edits as something the proposal takes out. Accept was always right. The screen now compares with `main`, which is where Accept writes.
+
+### Fixed: one name for one file
+
+`constraints/rules.yaml` and `Constraints/Rules.yaml` are two files on Linux and one on most Macs and on Windows. The same goes for two ways to write an accent, in any script.
+
+- **Before:** on a Mac, saving the second name could replace the first file. **After:** Lorefile refuses the second name on every computer, and says which one to use. This goes for the page, agents, drafts, imports and Accept.
+- What Lorefile files by itself goes where the space keeps such things. If your folder is called `Types/`, a new entity goes there.
+- A space that already has two such files still opens, and you can still save both.
+
+### Fixed: a review leaves nothing out
+
+- **Before:** the review screen summed a change up, and for the last detail you opened "Show the files". **After:** every key that changed has a line of its own, with the old and the new value: for entities and their fields, links, actions, functions, guardrails, metrics, words, sources, field sets, areas, people and the space itself. New definitions show all they say, and so do those that are taken out. Not listed are comments, the order things are in, and a value that is only written another way. A `{{param}}` is shown as the value it stands for, and a password never.
+- **Under a new name, too.** An entity that is now called something else is shown as renamed, with everything else that changed of it, also when the new name was a word for it already or the old one stays as a word.
+- **What a change lets through, or may, stands at the top:** "Nobody has to approve Plan shift any more. It was the shift manager." Also there: a guardrail that is skipped, softened, waived, taken out or on other rows, another time zone, an approval that is only sometimes needed now, a field that is no longer restricted, a definition that is no longer private, and an AI app that may now ask for an action. Such a suggestion or bundle is marked in the list as well.
+- **The box at the top goes by names.** When a name stays but now reads other rows or another table, or a second field reads a column that is restricted, the cards say so and the box doesn't. Read the cards, too.
+- **Accept beside one area of a bundle** writes and grades what that area's cards show, and nothing else. What is in no area, such as a function or the space's own params, comes with Accept all. A group that can't do without it says so. "Everything" can always be opened, and a bundle of a few changes opens by itself.
+- A rule, a formula or an SQL text that reads differently is shown with both texts. Lorefile doesn't say which one is stricter: it can't tell.
+- The headline says it when the space itself changes ("Sam wants to change the space itself: description") or when something becomes readable ("Sam wants to make Pay readable by AI apps: it is no longer private").
+- A long text shows the part that changed, and all of it when you ask or when it changed in places far apart.
+- A guardrail that only got another number is one line, not one that goes and one that comes.
+
+### Fixed: the YAML editor opens your own draft
+
+- **Before:** Sam changed one field in Edit YAML and saved, opened the file again and changed another. The editor had opened the version on `main`, so the second save took the first one back. **After:** it opens Sam's draft, with the first change in it.
+- With the file open in two tabs, or when somebody's change to it was accepted meanwhile, the older editor's save is refused with the reason. Nothing is lost without a word.
+- If your draft takes out a file that has changed on `main`, the editor opens it as `main` has it, and Save puts it back. The rest of your draft stays.
+
+### Fixed: a grade stays with whoever read the definition
+
+- **Before:** Priya accepted a change to a source, and every metric that reads it was then "accepted by Priya", also one that nobody had ever looked at. **After:** a definition whose own text didn't change keeps the grade it had. One that was checked against the old rows is accepted, no longer checked, by the person who stood behind it.
+- **Before:** the review said that a checked metric would lose its check, and it kept it. **After:** "Hours worked is checked by Dana and stays so: only its words change."
+
+### Fixed: Undo keeps each change on its own guardrail
+
+When later changes touched the lines nearby, Undo could put a line back under the guardrail next to it. It now goes by what each guardrail says. If two changes disagree, Undo names what they disagree about.
+
+### Fixed: smaller things
+
+- A new space's name is one line of at most 60 characters. Quotes, colons and `#` in it are kept as typed, and History says who made the space.
+- A request that arrives far too slowly is refused once the rest of it comes (a minute, and more for a large one). A large bundle over a slow line still arrives.
+- Lorefile no longer reads what it keeps in `.lorefile/` (suggestions, activity) through a link. If you linked one of those files, or the whole folder, put the file or the folder itself there. The sign-in files, such as `auth.toml`, may still be links to a plain file, as a secret mounted by Kubernetes is.
+- History names a guardrail first when a change is accepted, sources too, and says how many more there are: "Accept Sam's draft: short_enough, Shift, Headcount and 3 more".
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- Both new features are experimental: try them on a copy of a space first. [PRODUCTION.md](PRODUCTION.md), part 2, says what a bucket doesn't keep (git tags, for one) and how long a save waits when the bucket is slow.
+- A bucket is a Google Cloud Storage bucket (`gs://`). No other kind is read yet.
+- The box at the top of a review goes by names (above): read the cards too.
+- 0.4.9's known issues stand.
+
 ## 0.4.9 (2026-12-10)
 
 Three things are safer. A built-in example shows only files that came with Lorefile. An agent can't soften or remove a blocking guardrail by itself. And no other website can show Lorefile's page inside its own. The file format is still 5, and no check's answer changes.

@@ -154,7 +154,7 @@ impl Repo {
     }
 
     /// The id inside a branch name: `drafts/brand/vinay` → `vinay` (this repo's scope dropped).
-    fn id_of(&self, short: &str) -> String {
+    pub(crate) fn id_of(&self, short: &str) -> String {
         let rest = short.split_once('/').map(|(_, r)| r).unwrap_or(short);
         rest.strip_prefix(self.scope.as_str()).unwrap_or(rest).to_string()
     }
@@ -348,6 +348,15 @@ pub fn draft(repo: &Repo, id: &str) -> Result<Option<Draft>, String> {
     Ok(Some(Draft { branch: Repo::short(&refname), refname, tip, base, head, files, changes: rows.len(), since, last, author }))
 }
 
+/// The spaces that hold a draft under this name: whoever is given the name is given the draft.
+pub fn drafts_of(spaces_root: &Path, spaces: &[(String, PathBuf)], name: &str) -> Vec<String> {
+    let there = |dir: &Path| -> Option<bool> {
+        let repo = Repo::of(dir, spaces_root).ok()??;
+        Some(repo.tip(&repo.refname(Kind::Draft, &draft_id(name)).ok()?).ok()?.is_some())
+    };
+    spaces.iter().filter(|(_, dir)| there(dir) == Some(true)).map(|(id, _)| id.clone()).collect()
+}
+
 /// The files a draft changes that `main` also changed since the draft began, so Publish would
 /// overwrite someone else's change: they need Update my draft first. `trust.yaml` is never one:
 /// grades are lined up entry by entry.
@@ -377,14 +386,10 @@ fn already_has(mine: Option<&str>, base: Option<&str>, now: Option<&str>) -> boo
     if edit::merge3(m, b, n).as_deref() == Some(m) {
         return true;
     }
-    // a text nested past what the parser reads in fair time is never parsed (0.4.0 review, S7)
-    if [m, b, n].iter().any(|t| crate::plainyaml::too_deep("", t).is_some()) {
-        return false;
-    }
     let value = |t: &str| serde_yaml::from_str::<serde_yaml::Value>(t).ok();
-    match edit::merge_yaml(m, b, n) {
-        Some(merged) => value(&merged).is_some() && value(&merged) == value(m),
-        None => false,
+    match crate::lineup::by_value(m, b, n) {
+        Ok(merged) => value(&merged).is_some() && value(&merged) == value(m),
+        Err(_) => false,
     }
 }
 
@@ -405,20 +410,27 @@ pub fn publish_files(repo: &Repo, d: &Draft, main_trust: Option<String>) -> Resu
     Ok(out)
 }
 
-/// Update my draft: bring in what `main` gained since the draft began, as a merge on the draft
-/// branch (the draft's own saves keep their count). A file both changed is merged line by line,
-/// else key by key; when the two really overlap, nothing changes and the answer names the file.
-pub fn update(repo: &Repo, d: &Draft, by: &str) -> Result<String, String> {
+/// A draft on top of `main` as it is now: what Update my draft commits and the review of a draft shows.
+pub struct LinedUp {
+    /// The draft's files, each with what `main` gained in it.
+    pub files: Vec<(String, Option<String>)>,
+    /// What had to change besides, in words: "Your guardrail HR-003 is now HR-004: …".
+    pub said: Vec<String>,
+}
+
+/// The draft's files lined up with `main` (`crate::lineup`): a file both changed is merged line by
+/// line, else by value. When both changed the same thing, the error names it and its file.
+pub fn lined_up(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
     if !d.behind() {
-        return Ok("Your draft already has everything on main".into());
+        return Ok(LinedUp { files: d.files.clone(), said: vec![] });
     }
-    let lock = edit::repo_lock(&repo.top);
-    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let rels: Vec<String> = d.files.iter().map(|(f, _)| f.clone()).collect();
+    let LinedUp { files: drafted, mut said } = renumbered(repo, d)?;
+    let mut left: Vec<String> = Vec::new();
+    let rels: Vec<String> = drafted.iter().map(|(f, _)| f.clone()).collect();
     let base = repo.read(&d.base, &rels)?;
     let now = repo.read(&d.head, &rels)?;
     let mut files: Vec<(String, Option<String>)> = Vec::new();
-    for (f, mine) in &d.files {
+    for (f, mine) in &drafted {
         let (b, n) = (base.get(f).cloned().flatten(), now.get(f).cloned().flatten());
         let merged = if n == b || n == *mine {
             mine.clone()
@@ -426,20 +438,132 @@ pub fn update(repo: &Repo, d: &Draft, by: &str) -> Result<String, String> {
             crate::trust::merge_draft(n.as_deref(), b.as_deref(), mine.as_deref())?
         } else {
             match (&n, &b, mine) {
-                (Some(n), Some(b), Some(m)) => match edit::merge3(n, b, m).or_else(|| edit::merge_yaml(n, b, m)) {
+                // a file both made since (each the first guardrail on one entity) began empty
+                (Some(n), b, Some(m)) => match b.as_ref().map(|b| crate::lineup::line_up(n, b, m)).unwrap_or_else(|| crate::lineup::by_value(n, "{}\n", m)) {
                     // the merge read as YAML is written with LF: it keeps main's line ends
-                    Some(t) => Some(edit::keep_line_ends(Some(n), &t)),
-                    None => return Err(format!("{} was changed on main in the same lines as your draft, so the two can't be lined up by themselves. Discard your draft, or open {} and make your change again.", f, f)),
+                    Ok(t) => {
+                        let (mine, mains) = crate::lineup::left_out(n, b.as_deref().unwrap_or(""), m, &t);
+                        for (whose, list) in [("of yours".to_string(), mine), (format!("on {}", repo.main), mains)] {
+                            if !list.is_empty() {
+                                left.push(format!("{} {} left out of {}: {}", if list.len() == 1 { format!("A comment {}", whose) } else { format!("{} comments {}", list.len(), whose) }, if list.len() == 1 { "was" } else { "were" }, f, list.iter().map(|c| format!("\u{201c}{}\u{201d}", c)).collect::<Vec<_>>().join(", ")));
+                            }
+                        }
+                        Some(edit::keep_line_ends(Some(n), &t))
+                    }
+                    Err(c) if c.0.is_empty() => return Err(format!("{} was changed on {} in the same lines as your draft, so the two can't be lined up by themselves. Put back what {} has there, press Update my draft, then make your change again; or discard your draft.", f, repo.main, repo.main)),
+                    Err(c) => {
+                        use crate::lineup::Has;
+                        // both sides alike there is no clash: what works, with the value to type
+                        let how = match &c.1 {
+                            Has::Value(v) => format!("Set it to what {} has ({}), press Update my draft, then change it.", repo.main, v),
+                            Has::Nothing => format!("{} took it out: take it out of your draft too, press Update my draft, then add it again if it should stay.", repo.main),
+                            Has::Much => format!("Make it what {} has, press Update my draft, then change it.", repo.main),
+                        };
+                        return Err(format!("In {}, {} was changed on {} and in your draft, each in its own way. {} Or discard your draft.", f, c.0, repo.main, how));
+                    }
                 },
-                _ => return Err(format!("{} was created or removed on one side and changed on the other since your draft began. Discard your draft, or make your change again.", f)),
+                (None, _, _) => return Err(format!("{} took {} out since your draft began, and your draft changes it. Delete it on your draft too and press Update my draft, then make it again if it should stay; or discard your draft.", repo.main, f)),
+                _ => return Err(format!("{} changed {} since your draft began, and your draft takes it out. Open {} and press Save, which puts it back as {} has it, press Update my draft, then delete it again if it should still go; or discard your draft.", repo.main, f, f, repo.main)),
             }
         };
         files.push((f.clone(), merged));
     }
+    said.extend(left);
+    Ok(LinedUp { files, said })
+}
+
+/// The guardrails one text of a `constraints:` list holds, by id.
+fn guardrails(text: Option<&str>) -> HashMap<String, serde_yaml::Value> {
+    let Some(text) = text.filter(|t| t.contains("constraints") && crate::plainyaml::too_deep("", t).is_none()) else { return HashMap::new() };
+    let doc: serde_yaml::Value = serde_yaml::from_str(text).unwrap_or_default();
+    doc.get("constraints").and_then(|c| c.as_sequence()).into_iter().flatten().filter_map(|c| Some((c.get("id")?.as_str()?.to_string(), c.clone()))).collect()
+}
+
+/// Lorefile numbers a new guardrail after the highest one there is (`HR-004`), so two drafts that each
+/// add one give both the same id. They are two guardrails: the draft's takes the next free number,
+/// in every file of the draft that names it, its grade included. An id a person chose is left alone.
+fn renumbered(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
+    let mut files = d.files.clone();
+    let rels: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
+    let base = repo.read(&d.base, &rels)?;
+    let text_at = |f: &String| base.get(f).and_then(|t| t.as_deref());
+    let numbered = |id: &str| id.rsplit_once('-').is_some_and(|(p, n)| !p.is_empty() && p.chars().all(|c| c.is_ascii_uppercase()) && n.len() >= 3 && n.chars().all(|c| c.is_ascii_digit()));
+    let mut added: Vec<(String, serde_yaml::Value)> = files.iter().flat_map(|(f, t)| {
+        let was = guardrails(text_at(f));
+        guardrails(t.as_deref()).into_iter().filter(move |(id, _)| numbered(id) && !was.contains_key(id))
+    }).collect();
+    if added.is_empty() {
+        return Ok(LinedUp { files, said: vec![] });
+    }
+    added.sort_by(|a, b| a.0.cmp(&b.0));
+    // `draft` lined the grades up with main's already, where the two share an id: the draft's own here
+    for (f, t) in files.iter_mut().filter(|(f, _)| edit::is_trust_file(f)) {
+        *t = repo.read(&d.tip, std::slice::from_ref(f))?.remove(f).flatten();
+    }
+    let root = repo.top.join(&repo.prefix);
+    let main = edit::compile_many(&root, &Overrides::new()).map_err(|e| format!("{:#}", e))?;
+    let mut taken: std::collections::HashSet<String> = main.constraints.keys().cloned().chain(files.iter().flat_map(|(_, t)| guardrails(t.as_deref()).into_keys())).collect();
+    let mut said = Vec::new();
+    for (id, mine) in added {
+        let Some(theirs) = main.constraints.get(&id).filter(|c| main.layer_of(&c.file).is_none()) else { continue };
+        let file = vec![theirs.file.clone()];
+        let on = |rev: &str| -> Result<HashMap<String, serde_yaml::Value>, String> { Ok(guardrails(repo.read(rev, &file)?.remove(&file[0]).flatten().as_deref())) };
+        // the same one on both sides, or one the draft moved from another file
+        if on(&d.head)?.get(&id) == Some(&mine) || on(&d.base)?.contains_key(&id) {
+            continue;
+        }
+        let (prefix, n) = id.rsplit_once('-').unwrap_or((&id, "0"));
+        let Some(new) = (n.parse::<usize>().unwrap_or(0) + 1..).take(10_000).map(|i| format!("{}-{:0w$}", prefix, i, w = n.len())).find(|i| !taken.contains(i)) else { continue };
+        taken.insert(new.clone());
+        // the draft wrote every mention of it, as the id wasn't there before. A file that named it all
+        // the same could mean either now, and nobody but its author knows which
+        let names = |t: Option<&str>| t.is_some_and(|t| swap_word(t, &id, &new) != t);
+        if let Some((f, _)) = files.iter().find(|(f, t)| !edit::is_trust_file(f) && names(t.as_deref()) && names(text_at(f))) {
+            return Err(format!("Your draft and {} each have a new guardrail {}, and {} named {} before either was there, so Lorefile can't tell which one it means. Give yours another id on your draft, then try again.", repo.main, id, f, id));
+        }
+        for (_, t) in files.iter_mut().filter(|(f, _)| !edit::is_trust_file(f)) {
+            if let Some(text) = t.as_mut() {
+                *text = swap_word(text, &id, &new);
+            }
+        }
+        if let Some((_, Some(text))) = files.iter_mut().find(|(f, _)| edit::is_trust_file(f)) {
+            *text = crate::trust::renumber(text, &id, &new, &mine)?;
+        }
+        said.push(format!("Your guardrail {} is now {}: {} has another {}.", id, new, repo.main, id));
+    }
+    Ok(LinedUp { files, said })
+}
+
+/// `text` with the whole word `old` (not part of a longer id) written `new`.
+fn swap_word(text: &str, old: &str, new: &str) -> String {
+    let part = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(old) {
+        let whole = !rest[..i].chars().next_back().or_else(|| out.chars().next_back()).is_some_and(part) && !rest[i + old.len()..].chars().next().is_some_and(part);
+        out.push_str(&rest[..i]);
+        out.push_str(if whole { new } else { old });
+        rest = &rest[i + old.len()..];
+    }
+    out + rest
+}
+
+/// Update my draft: bring in what `main` gained since the draft began (`lined_up`), as a merge on the
+/// draft branch (the draft's own saves keep their count). When the two really overlap, nothing
+/// changes and the answer names what both changed.
+pub fn update(repo: &Repo, d: &Draft, by: &str) -> Result<String, String> {
+    if !d.behind() {
+        return Ok("Your draft already has everything on main".into());
+    }
+    let lock = edit::repo_lock(&repo.top);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let LinedUp { files, said } = lined_up(repo, d)?;
     let message = format!("Update the draft with {}", repo.main);
     let commit = repo.commit(&d.head, &[&d.tip, &d.head], &files, by, None, &message)?;
     repo.set(&d.refname, &commit, Some(&d.tip))?;
-    Ok(format!("Your draft now has everything on {} as well", repo.main))
+    let mut words = vec![format!("Your draft now has everything on {} as well", repo.main)];
+    words.extend(said);
+    Ok(words.join(". "))
 }
 
 /// Discard: the draft branch goes; nothing else changes.
@@ -452,7 +576,13 @@ pub fn discard(repo: &Repo, d: &Draft) -> Result<(), String> {
 /// The draft's state for the page's header and the write answers.
 pub fn draft_json(repo: &Repo, d: &Draft) -> Json {
     let conflicts = conflicts(repo, d).unwrap_or_default();
+    // whether its author asked for a review, and what came of it (#108)
+    let review = crate::asks::get(&repo.top.join(&repo.prefix), &repo.id_of(&d.branch)).filter(|a| crate::asks::about(repo, a, &d.tip)).map(|a| match a.not_now {
+        None => json!({ "waiting": true, "at": a.at }),
+        Some(n) => json!({ "waiting": false, "at": n.at, "by": crate::trust::who_said(&n.by), "why": n.why }),
+    });
     json!({
+        "review": review,
         "branch": d.branch,
         "who": crate::trust::who_said(&d.author),
         "main": repo.main,
@@ -719,6 +849,72 @@ mod tests {
         assert_eq!(log["commits"][0]["files"], json!(["trust.yaml", "types/gate.yaml", "types/stand.yaml"]), "the merge lists what it brought in");
         assert_eq!(log["commits"].as_array().unwrap().len(), 2, "main's own line: the merge and the start, not the branch's commit");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #108: Dana and Sam each add a word and a guardrail on drafts of their own. Once Dana's are on
+    /// main, Update lines Sam's up: both words, the comments, and Sam's guardrail under the next number.
+    #[test]
+    fn two_drafts_that_add_to_the_same_lists_both_reach_main() {
+        if !edit::git_available() {
+            return;
+        }
+        let dir = space("two-drafts");
+        let words = "# what the team says\nterms:\n  - term: client\n    means: Customer   # since 2019\n";
+        let cfg = edit::EditConfig { allow: true, ..Default::default() }.for_space(&dir, &dir);
+        let (_, before) = crate::load_ontology(&dir).unwrap();
+        assert!(edit::apply_many(&dir, cfg, &before, &[("glossary.yaml".into(), words.into())], &edit::Note::via("Dana via page"), None).written);
+        let repo = Repo::of(&dir, &dir).unwrap().unwrap();
+        let edits = |who: &str, term: &str, rule: &str| {
+            let by = format!("{} via page", who);
+            for op in [json!({ "op": "add_term", "term": term, "means": "Customer" }), json!({ "op": "add_constraint", "applies_to": "Customer", "name": rule, "rule": "customer_id != ''" })] {
+                let d = draft(&repo, &draft_id(who)).unwrap();
+                let base = d.as_ref().map(|d| d.overrides()).unwrap_or_default();
+                let (ont, report) = edit::check_many(&dir, &base).unwrap();
+                let pending = d.as_ref().map(|d| d.pending()).unwrap_or_default();
+                let p = crate::patch::plan_in(&crate::patch::Workspace { ont: &ont, pending: &pending }, &op).unwrap();
+                let out = edit::apply_draft(&dir, cfg, &repo, &draft_id(who), d.as_ref(), &report, &[(p.file, Some(p.text))], &edit::Note { via: &by, summary: &p.summary, loaded: Some(&ont), ..Default::default() }, None);
+                assert!(out.written, "{:?}", out);
+            }
+        };
+        edits("Dana", "guest", "dana_rule");
+        edits("Sam", "patron", "sam_rule");
+        let publish = |who: &str| {
+            let (ont, report) = crate::load_ontology(&dir).unwrap();
+            edit::publish_draft(&dir, cfg, &repo, &draft(&repo, &draft_id(who)).unwrap().unwrap(), &report, &format!("{} via page", who), &ont)
+        };
+        assert!(publish("Dana").written);
+        assert!(!publish("Sam").written, "main moved in the same files");
+        let said = update(&repo, &draft(&repo, "sam").unwrap().unwrap(), "Sam via page").unwrap();
+        let (ont, _) = crate::load_ontology(&dir).unwrap();
+        let first = ont.constraints.values().find(|c| c.name == "dana_rule").unwrap().id.clone();
+        assert!(said.contains(&format!("Your guardrail {} is now ", first)), "{}", said);
+        let out = publish("Sam");
+        assert!(out.written, "{:?}", out);
+        let (ont, report) = crate::load_ontology(&dir).unwrap();
+        assert!(report.ok(), "{:?}", report.diags);
+        let sams = ont.constraints.values().find(|c| c.name == "sam_rule").unwrap();
+        assert_ne!(sams.id, first);
+        assert_eq!(ont.grade_of(crate::trust::Kind::Guardrail, &sams.id).grade, Some(crate::schema::Grade::Accepted), "its grade came along");
+        assert!(!ont.grade_of(crate::trust::Kind::Guardrail, &sams.id).changed);
+        let text = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap();
+        assert_eq!(text, format!("{}  - term: guest\n    means: Customer\n  - term: patron\n    means: Customer\n", words));
+        // both give one word another meaning: the second is told which
+        let reword = |who: &str, d: &str| {
+            let (ont, report) = crate::load_ontology(&dir).unwrap();
+            let t = text.replace("means: Customer   # since 2019", &format!("means: Customer   # since 2019\n    description: {}", d));
+            assert!(edit::apply_draft(&dir, cfg, &repo, &draft_id(who), None, &report, &[("glossary.yaml".into(), Some(t))], &edit::Note { via: &format!("{} via page", who), loaded: Some(&ont), ..Default::default() }, None).written);
+        };
+        reword("Dana", "Who pays.");
+        reword("Sam", "Who eats.");
+        assert!(publish("Dana").written);
+        let e = update(&repo, &draft(&repo, "sam").unwrap().unwrap(), "Sam via page").unwrap_err();
+        assert!(e.starts_with("In glossary.yaml, the word \"client\" (its description) was changed on main and in your draft"), "{}", e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_whole_id_is_swapped() {
+        assert_eq!(swap_word("HR-003 HR-0031 XHR-003 (HR-003), HR-003-b", "HR-003", "HR-004"), "HR-004 HR-0031 XHR-003 (HR-004), HR-003-b");
     }
 
     #[test]

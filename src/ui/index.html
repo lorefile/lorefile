@@ -461,6 +461,8 @@ mark.hit{background:none;color:var(--accent);text-decoration:underline;text-deco
   .spacepick{padding:0 var(--sp-2);background:transparent}
   .hpill,.jump-key{display:none}
   .hme,.hdraft .short{display:none}.hdraft{padding:0 var(--sp-2)}
+  /* a draft's button needs the name's place, or the menu is off the screen */
+  header:has(.hdraft:not([hidden])) .wordmark{display:none}
   .hneeds .long{display:none}.hneeds{padding:0 var(--sp-2)}
   .jump{display:none}
   .hbtn{height:var(--h-touch);min-width:var(--h-touch)}
@@ -541,6 +543,7 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .rv-fields td{padding:var(--sp-2) var(--sp-2)}
 .rv-field{display:flex;gap:var(--sp-2);flex-wrap:wrap;align-items:baseline}.rv-field.rv-add .rv-sym{color:var(--ok)}.rv-field.rv-remove{color:var(--stop)}.rv-field.rv-remove .mono{text-decoration:line-through}
 .rv-before{text-decoration:line-through;color:var(--ink-2)}
+.rv-diff{overflow-wrap:anywhere;min-width:0}.rv-field .rv-diff{flex-basis:100%;padding-left:var(--sp-5)}.rv-all{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto;background:var(--tint);border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-2)}
 .rv-uses{font-size:var(--fs-small);color:var(--stop);flex-basis:100%}
 .rv-qs{display:flex;flex-direction:column;gap:var(--sp-4)}.rv-q{display:flex;flex-direction:column;gap:var(--sp-2)}
 .rv-actions{position:sticky;bottom:calc(-1 * var(--page-pad));background:var(--paper);padding:var(--sp-4) 0;display:flex;gap:var(--sp-4);align-items:center;flex-wrap:wrap;border-top:var(--hair) solid var(--rule)}
@@ -803,7 +806,7 @@ const viaLabel = (v) => { v = (v || '').trim(); const m = /^(agent via .*\)) as 
 // every request carries the name kept in this browser (percent-encoded: a header takes no other letters), so the server
 // lays this person's draft over the space for them, and knows who a write is by
 const withMe = (opt) => { const n = ME(); if (!n) return opt; const o = Object.assign({}, opt || {}); o.headers = Object.assign({}, o.headers || {}, { 'X-Lorefile-Me': encodeURIComponent(n) }); return o; };
-const api = async (p, opt) => { const r = await fetch(p, withMe(opt)); if (r.status === 401) { signedOut(); return new Promise(() => {}); } const j = await r.json(); if (r.status === 400 && j && j.name_needed) askName('write'); return j; };
+const api = async (p, opt) => { const r = await fetch(p, withMe(opt)); if (r.status === 401) { signedOut(); return new Promise(() => {}); } const j = await r.json(); if ((r.status === 400 || j && j.name_taken) && j && j.name_needed) askName('write'); return j; };
 // the sign-in went away (a new token, signed out elsewhere, a tunnel's session ended): say so and let the person choose when
 let SIGNED_OUT = false;
 function signedOut(){
@@ -815,7 +818,12 @@ function signedOut(){
 // the name, kept in this browser (Settings › Your name, the sign-in page, or the first decision), rides along with every
 // write: "Priya via page" in history and trust.yaml. Where the browser keeps nothing, it lives in memory for the tab.
 let MEM_NAME = '';
-const ME = () => { try { return localStorage.getItem('lorefile-name') || MEM_NAME; } catch (e) { return MEM_NAME; } };
+// Somebody the owner added (issue 108) is who their sign-in link says: the server told the page, and nobody types it.
+const PERSON = () => (AUTH && AUTH.me) || '';
+// a required review: no space is made or copied on the page
+const REVIEW_ONLY = () => !!(SPACES && SPACES.editable && !SPACES.single && !SPACES.can_create);
+const TEAM_ON = () => !!(AUTH && (AUTH.team || AUTH.review_required));
+const ME = () => { if (PERSON()) return PERSON(); try { return localStorage.getItem('lorefile-name') || MEM_NAME; } catch (e) { return MEM_NAME; } };
 function setMe(v){ MEM_NAME = v || ''; try { if (v) localStorage.setItem('lorefile-name', v); else localStorage.removeItem('lorefile-name'); } catch (e) {} }
 // every decision from the page waits for a name (the server still takes none, from scripts and older pages)
 const nameReady = () => { const n = ME(); return !!n && nameOk(n); };
@@ -827,6 +835,7 @@ const nameBtn = (label, wait, js, cls, off) => { const ok = nameReady(); return 
 function syncNameButtons(){ const ok = nameReady(); document.querySelectorAll('[data-needs-name]').forEach(b => { b.disabled = !ok || b.hasAttribute('data-off'); b.textContent = nameLabel(b.dataset.label, ok); }); document.querySelectorAll('[data-name-hint]').forEach(e => { e.hidden = ok; }); document.querySelectorAll('[data-me]').forEach(e => { e.textContent = ok ? ME() : 'you'; }); }
 function nameBoxHtml(id){
   const me = ME();
+  if (PERSON()) return '';
   return `<div class="rv-q namebox"><label for="${id}"><b>Your name</b> <span class="hint">kept in this browser, recorded with every decision</span></label><div class="row"><input id="${id}" value="${esc(me)}" placeholder="e.g. Vinay" class="w-name" autocomplete="name" list="people-names" oninput="nameTyped(this)">${peopleDatalist()}${me ? `<button type="button" class="lnk" onclick="notMe(${jq(id)})">not you?</button>` : ''}</div><div class="name-err"></div>${AUTH && !AUTH.required ? '<div class="hint">This server runs with --no-auth: anyone who can reach it can type any name.</div>' : ''}</div>`;
 }
 // this space's people, as suggestions for "Your name": persons who haven't left
@@ -858,6 +867,7 @@ const post = (p, body) => api(p, { method:'POST', headers:{'Content-Type':'appli
 let NAME_SHEET = null;
 function askName(mode){
   if (NAME_SHEET) return NAME_SHEET.done;
+  if (PERSON()) { if (mode === 'change') go('settings'); return Promise.resolve(ME()); }
   const first = mode === 'first', open = AUTH && !AUTH.required;
   const el = document.createElement('div'); el.className = 'sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'an-title');
   const title = first && open ? 'Who’s using Lorefile on this computer?' : (mode === 'write' ? 'Say who you are first' : 'Your name');
@@ -881,6 +891,7 @@ function nameSheetDone(v){ if (!NAME_SHEET) return; const s = NAME_SHEET; NAME_S
 function renderMe(){
   const b = $('h-me'); if (!b) return; const n = ME();
   b.hidden = !n || !nameOk(n);
+  if (PERSON()) { b.textContent = n; b.setAttribute('aria-label', `You are ${n}. Your AI apps and sign-out are in Settings`); b.title = 'Signed in with your own link: every change you make here says this name'; return; }
   b.innerHTML = `${esc(n)} <span class="hme-act">· Change</span>`;
   b.setAttribute('aria-label', `You are ${n}. Change your name`); b.title = 'Every change you make here records this name. Change it';
 }
@@ -896,18 +907,30 @@ function renderDraft(){
   el.hidden = false;
   const n = plural(d.changes || 0, 'change');
   if ((d.conflicts || []).length) {
-    el.innerHTML = `<span class="long">Draft · ${esc(d.main || 'main')} moved since you began ·</span><span class="short">Draft ·</span><button type="button" class="lnk" onclick="draftDo('update')" title="${esc('Changed on ' + (d.main || 'main') + ' too: ' + d.conflicts.join(', '))}">Update my draft</button>`;
+    el.innerHTML = `<span class="long">Draft · ${esc(d.main || 'main')} moved ·</span><span class="short">Draft ·</span><button type="button" class="lnk" onclick="draftDo('update')" title="${esc('Changed on ' + (d.main || 'main') + ' too: ' + d.conflicts.join(', '))}">Update my draft</button><span class="long">·</span><button type="button" class="lnk long" onclick="draftDo('discard')" title="Throw your draft away">Discard</button>`;
+  } else if (TEAM_ON()) {
+    // a team's drafts (issue 108): ask another person to read it, and Publish where the server doesn't require that
+    const rv = d.review || null, c = String(d.changes || 0);
+    const btn = (what, label, title, long) => `<button type="button" class="lnk${long ? ' long' : ''}" onclick="draftDo('${what}')" title="${esc(title)}">${label}</button>`;
+    const publish = DRAFT.review_required ? '' : `<span class="long">·</span>${btn('publish', 'Publish', `Merge your draft into ${d.main || 'main'} yourself, without a review`, true)}`;
+    const discard = `<span class="long">·</span>${btn('discard', 'Discard', 'Throw your draft away', true)}`;
+    if (rv && rv.waiting) el.innerHTML = `<span class="long">Draft · ${esc(n)} waiting for another person</span><span class="short">Waiting · ${esc(c)} ·</span><span class="long">·</span>${btn('unask', 'Stop asking', 'Take it out of everybody’s Needs you; your draft stays')}${publish}`;
+    else el.innerHTML = `<span class="long">${rv ? `<button type="button" class="lnk" onclick="go('needs')" title="What ${esc(rv.by)} said, in Needs you">${esc(rv.by)} said not now</button> ·` : `Draft · ${esc(n)} ·`}</span><span class="short">${rv ? `<button type="button" class="lnk" onclick="go('needs')">Not now</button>` : 'Draft'} · ${esc(c)} ·</span>${btn('ask', rv ? 'Ask again' : 'Ask for review', 'Put it in everybody else’s Needs you: when one of them accepts, it is on ' + (d.main || 'main'))}${publish}${discard}`;
   } else {
     el.innerHTML = `<span class="long">Draft · ${esc(n)} not published ·</span><span class="short">Draft · ${esc(String(d.changes || 0))} ·</span><button type="button" class="lnk" onclick="draftDo('publish')" title="Merge your draft into ${esc(d.main || 'main')}, which agents read">Publish</button><span class="long">·</span><button type="button" class="lnk long" onclick="draftDo('discard')">Discard</button>`;
   }
-  el.title = `Your edits wait on ${d.branch}: only you see them until you publish. Agents read ${d.main || 'main'}.`;
+  el.title = d.review && d.review.waiting ? `Your edits wait on ${d.branch} for another person to accept. Agents read ${d.main || 'main'}.` : `Your edits wait on ${d.branch}: only you see them until you ${TEAM_ON() ? 'ask for a review or publish' : 'publish'}. Agents read ${d.main || 'main'}.`;
 }
 async function draftDo(what){
   const d = DRAFT && DRAFT.draft; if (!d) return;
   if (what === 'discard' && !confirm(`Throw away your draft?\n\n${plural(d.changes || 0, 'change')} on ${d.branch} that nobody else has seen. This can't be undone.`)) return;
-  const r = await post(B + '/api/draft/' + what, {});
+  const r = what === 'unask' ? await post(B + '/api/proposals/dismiss', { id: 'draft-' + d.branch.split('/').pop(), why: '' }) : await post(B + '/api/draft/' + what, {});
+  if (what === 'unask' && !r.error) r.summary = 'Nobody is asked any more; your draft stays';
   toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit });
   await loadSummary(); render();
+  // a file this draft takes out and main changed: its text is opened, so Save can put it back
+  const back = r.error && (what === 'update' || what === 'ask') && (d.files || []).find(f => f.removed && (d.conflicts || []).includes(f.file));
+  if (back) openEditor(back.file, back.file, 'file');
 }
 // --- grades: who stands behind each definition (trust.yaml) ---
 const TR = (kind, name) => ((O.trust && O.trust.items) || []).find(x => x.kind === kind && x.name === name) || (PAGED() && GRADES[kind + ':' + name]) || { grade: 'ungraded' };
@@ -1191,7 +1214,7 @@ function renderSpacePicker(){
   const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(s.name)} · ${esc(state(s))}</option>`;
   const grp = (label, list) => list.length ? `<optgroup label="${label}">${list.map(opt).join('')}</optgroup>` : '';
   const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
-  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single ? `<option value="__new">＋ New space…</option>` : '');
+  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
 }
 function switchSpace(v){
   if (v === '__new') { $('h-space').value = SPACE || ''; go('new-space'); return; }
@@ -1259,7 +1282,7 @@ async function afterWrite(r){
 }
 function toast(r){
   const el = document.createElement('div'); el.className = 'toast' + (r.written ? '' : ' bad');
-  const git = r.draft && r.written ? ' · in your draft: only you see it until you publish' : (r.commit ? ` · saved to history (${r.commit})` : (r.git_error ? ` · git: ${r.git_error}` : (r.written && nested() ? ' · uncommitted, review with git diff' : '')));
+  const git = r.draft && r.written ? (AUTH && AUTH.review_required ? ' · in your draft, until another person accepts it' : TEAM_ON() ? ' · in your draft, until you ask for a review or publish' : ' · in your draft: only you see it until you publish') : (r.commit ? ` · saved to history (${r.commit})` : (r.git_error ? ` · git: ${r.git_error}` : (r.written && nested() ? ' · uncommitted, review with git diff' : '')));
   let h = r.written ? `✓ ${esc(r.summary || ('Saved ' + r.file))}${esc(git)}` : (r.error ? `✗ ${esc(r.error)}` : (r.refused ? `✗ ${esc(r.refused)}` : `✗ Not saved: ${r.errors || 0} error(s). Nothing was written.`));
   for (const d of (r.diagnostics || []).slice(0, 4)) h += `<div class="d ${d.level}">${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)}</div>`;
   el.innerHTML = h; document.body.appendChild(el); setTimeout(() => el.remove(), r.written ? 4500 : 9000);
@@ -1281,10 +1304,12 @@ const shippedWords = () => O.space && O.space.downloaded ? 'was downloaded on re
 // (format 5 spec, E8). The move itself is on Needs you.
 const older = () => !!(O && O.older_format);
 const olderBanner = () => !older() || route.screen === 'needs' ? '' : `<div class="banner">This space is format ${esc(O.older_format)}. Lorefile ${esc(O.version || '')} reads it and will not save to it until it is moved. <button type="button" class="lnk" onclick="go('needs')">Move it to format ${esc(O.format || 5)}</button></div>`;
-const roBanner = () => olderBanner() + (!ro() ? '' : shipped()
-  ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only: browse it to see how things are done. ${SPACES && SPACES.editable && !SPACES.single ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
+// the space's home is a bucket (issue 110): a line on every screen while nothing can be saved to it
+const storageBanner = () => O.storage && O.storage.problem ? `<div class="banner">${esc(O.storage.problem)} You can go on reading what this server has.</div>` : '';
+const roBanner = () => storageBanner() + olderBanner() + (!ro() ? '' : shipped()
+  ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only: browse it to see how things are done. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
   : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things from this page. Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.</div>`);
-const canCopySpace = () => !!(SPACES && SPACES.editable && !SPACES.single);
+const canCopySpace = () => !!(SPACES && SPACES.can_create);
 // read-only never hides a file: where Edit YAML would be greyed out, View YAML opens the same file to read and copy
 const yamlBtn = (file, name, kind, editLabel, viewLabel) => `<button class="small" onclick="openEditor(${jq(file)},${jq(name)},'${kind}')">${esc(ro() ? (viewLabel || 'View YAML') : (editLabel || 'Edit YAML'))}</button>`;
 function note(text, bad){ const el = document.createElement('div'); el.className = 'toast' + (bad ? ' bad' : ''); el.textContent = text; document.body.appendChild(el); setTimeout(() => el.remove(), bad ? 9000 : 3500); }
@@ -1428,7 +1453,7 @@ function setMode(long, short){ MODE = [long, short]; const el = $('h-mode'); if 
 function headerMenu(open){
   const m = $('h-menu'), b = $('h-more'); if (!m || !b) return;
   const on = open === undefined ? m.hidden : open;
-  if (on) m.innerHTML = `<div class="mi-note phone-only">${esc(MODE[0])}</div>${ME() ? `<button type="button" class="mi phone-only" role="menuitem" onclick="headerMenu(false);askName('change')">${icon('people')}${esc(ME())} · Change</button>` : ''}<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);reload()">${icon('reload')}Reload</button><a class="mi" role="menuitem" href="${esc(SUMMARY_MD)}" target="_blank" rel="noopener" onclick="headerMenu(false)">${icon('document')}Summary.md</a><button type="button" class="mi" role="menuitem" ${O ? '' : 'disabled'} onclick="headerMenu(false);connectPop(true)">${icon('plug')}Connect an agent</button>`;
+  if (on) m.innerHTML = `<div class="mi-note phone-only">${esc(MODE[0])}</div>${ME() ? `<button type="button" class="mi phone-only" role="menuitem" onclick="headerMenu(false);askName('change')">${icon('people')}${esc(ME())}${PERSON() ? '' : ' · Change'}</button>` : ''}<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);reload()">${icon('reload')}Reload</button><a class="mi" role="menuitem" href="${esc(SUMMARY_MD)}" target="_blank" rel="noopener" onclick="headerMenu(false)">${icon('document')}Summary.md</a><button type="button" class="mi" role="menuitem" ${O ? '' : 'disabled'} onclick="headerMenu(false);connectPop(true)">${icon('plug')}Connect an agent</button>`;
   m.hidden = !on; b.setAttribute('aria-expanded', String(on));
   if (on) { const first = m.querySelector('.mi:not([disabled])'); if (first) first.focus(); }
 }
@@ -1742,7 +1767,7 @@ function connectPop(open){
   if (!on) { if (el) el.hidden = true; if (b) b.setAttribute('aria-expanded', 'false'); return; }
   if (!el) { el = document.createElement('div'); el.id = 'ft-pop'; el.className = 'ft-pop'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Connect an agent'); document.body.appendChild(el); }
   const cmd = stdioCmd().replace(shq(O.root), shortPath(O.root));
-  el.innerHTML = `<b>Connect an agent</b><div class="hint">Add this MCP server where your agent runs (Claude Code, Cursor, any MCP client). Copy gives the full command, folder included.</div><div class="cmd"><code class="block">${esc(cmd)}</code><button class="small" onclick="copyCmd('stdio')">Copy</button></div>${O.single ? '' : `<div class="hint">In tool calls, this space is <code>space: "${esc(O.space.id)}"</code>.</div>`}<div><button type="button" class="lnk" onclick="connectPop(false);go('agents')">Every way to connect, and what agents may do</button></div>`;
+  el.innerHTML = PERSON() ? `<b>Connect my AI</b><div class="hint">Each of your AI apps gets a token of its own, made in Settings.</div><div><button type="button" class="lnk" onclick="connectPop(false);go('settings')">Open Settings</button></div>` : `<b>Connect an agent</b><div class="hint">Add this MCP server where your agent runs (Claude Code, Cursor, any MCP client). Copy gives the full command, ${O.storage ? 'token' : 'folder'} included.</div>${O.storage ? httpRow() : `<div class="cmd"><code class="block">${esc(cmd)}</code><button class="small" onclick="copyCmd('stdio')">Copy</button></div>`}${O.single ? '' : `<div class="hint">In tool calls, this space is <code>space: "${esc(O.space.id)}"</code>.</div>`}<div><button type="button" class="lnk" onclick="connectPop(false);go('agents')">Every way to connect, and what agents may do</button></div>`;
   el.hidden = false; if (b) b.setAttribute('aria-expanded', 'true');
 }
 document.addEventListener('click', (ev) => { const el = $('ft-pop'); if (el && !el.hidden && !ev.target.closest('#ft-pop,#ft-connect,#h-menu')) connectPop(false); });
@@ -1785,7 +1810,7 @@ function nextSteps(){
   if (tc.changed) nudges.push([`${plural(tc.changed, 'definition')} changed since a person graded ${tc.changed === 1 ? 'it' : 'them'}`, 'Edited outside Lorefile (by hand, a merge, another tool), so the grade no longer counts.', 'Review', "go('agents')"]);
   if (ungraded > 0 && !shipped()) nudges.push([`${plural(ungraded, 'definition')} ${ungraded === 1 ? 'is' : 'are'} ungraded`, 'Metrics, source choices, also-called words and guardrails nobody has stood behind yet. If you know them, vouch for them.', ro() ? '' : 'Vouch for all', ro() ? '' : 'vouchAll()']);
   if (!f.types.length) nudges.push(['No entities yet', 'Start with the nouns of the business: Customer, Order, Campaign. Each becomes a small YAML file that agents read.', 'Add the first entity', "go('entities')"]);
-  if (shipped()) nudges.push([`A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group}, read-only`, 'Browse it to see how things are described, linked and guarded. Copy it to make it yours.', 'Copy into a new space', `ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')`]);
+  if (shipped() && !REVIEW_ONLY()) nudges.push([`A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group}, read-only`, 'Browse it to see how things are described, linked and guarded. Copy it to make it yours.', 'Copy into a new space', `ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')`]);
   if (f.pending) nudges.push([`${plural(f.pending, 'change')} waiting for review`, 'Something an agent learned while answering your team, or a definition promoted from a space built on this one. Review it so the next person gets the same answer.', 'Review', "go('agents')"]);
   if (f.metricsNoOwner.length) nudges.push([`${plural(f.metricsNoOwner.length, 'metric')} ${f.metricsNoOwner.length === 1 ? 'has' : 'have'} no owner`, f.metricsNoOwner.slice(0, 4).map(m => labelOf(m.name)).join(', ') + (f.metricsNoOwner.length > 4 ? '…' : '') + ': nobody is named to decide what ' + (f.metricsNoOwner.length === 1 ? 'it means' : 'they mean') + '.', ro() ? '' : 'Name an owner', `ui.focusOwner=true;go('logic')`]);
   if (f.gapTypes.length) nudges.push([`${plural(f.gapTypes.length, 'entity', 'entities')} ${f.gapTypes.length === 1 ? 'has' : 'have'} fields without plain words`, f.gapTypes.slice(0, 4).map(t => `${t.name} (${t.fields - t.described})`).join(', ') + (f.gapTypes.length > 4 ? '…' : ''), 'Add words', `ui.typeTab='fields';go('entities',${jq(f.gapTypes[0].name)})`]);
@@ -3050,7 +3075,7 @@ function planeAside(){
     const a = agOf(key.slice(2));
     if (a) {
       const lines = ((PR && PR.activity) || []).filter(x => a.seen === 'connection' ? (x.who || '').includes(`connection "${a.name}"`) : viaLabel(x.who) === String(a.id).replace(/^activity:/, '')).slice(0, 5);
-      const ws = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && (a.seen === 'connection' ? agentOf(p.via) === a.name : viaLabel(p.via) === String(a.id).replace(/^activity:/, '')));
+      const ws = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && (a.seen === 'connection' ? appOf(p.via) === a.name : viaLabel(p.via) === String(a.id).replace(/^activity:/, '')));
       h = `<div class="pl-card"><div class="row"><span class="monob" aria-hidden="true">${esc(a.monogram)}</span><h2>${esc(a.name)}</h2><span class="hint">(${a.seen === 'connection' ? 'connection' : 'seen in activity'})</span></div>${a.seen === 'connection' ? `<div class="hint">A connection's name is chosen by the app that connected.</div><div class="drow"><span class="hint">Approved</span><span>${esc(localWhen(a.approved) || '')}</span></div><div class="drow"><span class="hint">Last used</span><span>${esc(a.last_used ? localWhen(a.last_used) : 'not yet')}</span></div><div class="drow"><span class="hint">Suggestions</span><span>${a.writes === 'direct' ? 'go in straight away, marked unverified' : 'wait for you to accept'}</span></div>` : '<div class="hint">An agent that wrote here over MCP or the page’s tool runner, without a connection of its own.</div>'}${ws.length ? `<h4>Waiting</h4>${ws.slice(0, 5).map(p => `<div class="row"><span>${esc((PR.cards && PR.cards[p.id] && PR.cards[p.id].headline) || p.summary || p.id)}</span><button class="small" onclick="go('review',${jq(p.id)})">Review</button></div>`).join('')}${ws.length > 5 ? `<div class="hint">+${ws.length - 5} more waiting · <button type="button" class="lnk" onclick="go('agents')">Agents</button></div>` : ''}` : ''}${lines.length ? `<h4>Lately</h4>${lines.map(x => `<div class="hint">${esc(x.text)} · ${esc(localWhen(x.at))}</div>`).join('')}` : ''}<div class="row">${a.seen === 'connection' ? `<button class="primary small" onclick="go('settings')">Open in Settings › Connections</button>` : `<button class="primary small" onclick="go('agents')">Open Agents</button>`}${close}</div></div>`;
     }
   } else if (key && key.startsWith('g:')) {
@@ -4148,6 +4173,7 @@ function newSpaceHtml(first){
   if (!SPACES) return `<div class="failed">The server did not answer, so the list of spaces is missing. <button class="small" onclick="location.reload()">Retry</button></div>`;
   const intro = `${pageHead({ eyebrow: '<span class="caps">Spaces</span>', title: first ? 'Your first space' : 'New space', desc: `A space is one ontology: one brand, one business unit, one client. The page shows one at a time; agents say which one they mean in every tool call. It becomes a folder under <code>${esc(SPACES.root)}</code>.` })}`;
   if (SPACES.single) return intro + `<div class="banner">This server was started on one ontology folder (<code>${esc(SPACES.root)}</code>), so it holds just that space. To keep several brands side by side, start it on a folder that contains them:</div><code class="block">lorefile serve --dir ./spaces --allow-edit</code><div class="desc">Each brand is a sub-folder there. The shipped examples stay in the picker to look at.</div>`;
+  if (REVIEW_ONLY()) return intro + `<div class="banner">This server requires a review, and AI apps read a new space at once, so none is made on the page. Make it on the server’s computer, in <code>${esc(SPACES.root)}</code>:</div><code class="block">lorefile init my-space</code><div class="hint">Then reload this page. This server shows it, so it needs no server of its own.</div>`;
   if (!SPACES.editable) return intro + `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to create spaces from this page, or make a sub-folder with an <code>ontology.yaml</code> under <code>${esc(SPACES.root)}</code> and press Reload.</div>`;
   const opts = [['blank', 'Blank', 'Just a name and one empty domain. You add entities, links and guardrails yourself.'], ['starter', 'Starter', 'A tiny Customer example with one guardrail and one action, to edit into shape.']]
     .concat(SPACES.spaces.map(s => [s.id, `Copy of ${s.name}${s.builtin ? ` (${s.downloaded ? 'downloaded' : 'shipped'} ${s.group})` : ''}`, `${(s.description || '').trim().replace(/\s+/g, ' ').slice(0, 150)} · ${s.types} entities, ${s.rules} guardrails`]));
@@ -4455,13 +4481,13 @@ function privateShare(g){
   const p = g.private, tracked = p ? ((p.carried || {}).tracked || []) : [], untracked = p ? ((p.carried || {}).untracked || []) : [];
   if (!p || (!(p.stay || []).length && !(p.travel || []).length && !tracked.length && !untracked.length)) return '';
   const dis = ro() ? 'disabled' : '';
-  const stay = `<div>${plural(p.pushed_files || 0, 'file')} ${(p.pushed_files || 0) === 1 ? 'goes' : 'go'} with a push${(p.stay || []).length ? ` · ${plural(p.stay.length, 'file')} ${p.stay.length === 1 ? 'stays' : 'stay'} on this computer (<code>private/</code>)` : ''}</div>`;
+  const stay = `<div>${plural(p.pushed_files || 0, 'file')} ${(p.pushed_files || 0) === 1 ? 'goes' : 'go'} with a push${(p.stay || []).length ? ` · ${plural(p.stay.length, 'file')} ${p.stay.length === 1 ? 'stays' : 'stay'} ${O.storage ? 'in the bucket and on its servers' : 'on this computer'} (<code>private/</code>)` : ''}</div>`;
   // a refused Push lists the same rows under Push: they show once
   if (PUSH_REFUSED) return `<div class="label mt-1">Private definitions</div>${stay}<div class="hint">Push was refused: what it would send that is meant to stay here is listed under Push.</div>`;
   // #34 and #60: a file under private/ that git tracks is refused by Push unless the remote has it as it is
   const inGit = tracked.length ? `<div class="need-line"><b>${plural(tracked.length, 'file')} in <code>private/</code> ${tracked.length === 1 ? 'is' : 'are'} tracked by git. Push refuses to send ${tracked.length === 1 ? 'it' : 'them'} until you stop tracking ${tracked.length === 1 ? 'it' : 'them'} or push anyway, unless the remote already has ${tracked.length === 1 ? 'it' : 'them'} as ${tracked.length === 1 ? 'it is' : 'they are'}:</b>${tracked.map(f => `<div class="row"><span class="mono">${esc(f)}</span><button class="small" onclick="STOP_SHOWN=!STOP_SHOWN;render()">Stop tracking it</button></div>`).join('')}${STOP_SHOWN && !PUSH_REFUSED ? stopCmds(false, null, false, false) : ''}</div>` : '';
   const notIgnored = untracked.length ? `<div class="need-line"><b>${plural(untracked.length, 'file')} in <code>private/</code> ${untracked.length === 1 ? 'is' : 'are'} not ignored by git, so the next commit would take ${untracked.length === 1 ? 'it' : 'them'} in:</b>${untracked.map(f => `<div class="row"><span class="mono">${esc(f)}</span></div>`).join('')}<div class="hint">Add <code>/private/</code> to <code>.gitignore</code> in this space's folder.</div></div>` : '';
-  const travel = (p.travel || []).length ? `<div class="need-line"><b>${plural(p.travel.length, 'private definition')} ${p.travel.length === 1 ? 'is' : 'are'} in files Push sends. Push refuses to send ${p.travel.length === 1 ? 'it' : 'them'} until you fix ${p.travel.length === 1 ? 'it' : 'them'} or push anyway, unless the remote already has ${p.travel.length === 1 ? 'it' : 'them'} as ${p.travel.length === 1 ? 'it is' : 'they are'}:</b>${p.travel.map(t => `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint mono">${esc(t.file)}</span><button class="small" ${dis} onclick="moveToPrivate(${jq(t.file)}, -1)">Move to private/</button>${shareOp(t) ? `<button class="small" ${dis} onclick="turnPrivateOff(${jq(t.kind)}, ${jq(t.name)}, ${jq(t.words)})">Turn private off</button>` : ''}</div>`).join('')}<div class="hint">They stay hidden from agents and exports. Anyone who can read the repository can read them.</div></div>` : '';
+  const travel = (p.travel || []).length ? `<div class="need-line"><b>${plural(p.travel.length, 'private definition')} ${p.travel.length === 1 ? 'is' : 'are'} in files Push sends. Push refuses to send ${p.travel.length === 1 ? 'it' : 'them'} until you fix ${p.travel.length === 1 ? 'it' : 'them'} or push anyway, unless the remote already has ${p.travel.length === 1 ? 'it' : 'them'} as ${p.travel.length === 1 ? 'it is' : 'they are'}:</b>${p.travel.map(t => `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint mono">${esc(t.file)}</span>${AUTH && AUTH.review_required ? '' : `<button class="small" ${dis} onclick="moveToPrivate(${jq(t.file)}, -1)">Move to private/</button>`}${shareOp(t) ? `<button class="small" ${dis} onclick="turnPrivateOff(${jq(t.kind)}, ${jq(t.name)}, ${jq(t.words)})">Turn private off</button>` : ''}</div>`).join('')}<div class="hint">They stay hidden from agents and exports. Anyone who can read the repository can read them.</div></div>` : '';
   const late = g.remote ? `<div class="hint">Something already pushed can't be unshared. Marking it private later hides it from agents and exports from now on.</div>` : '';
   return `<div class="label mt-1">Private definitions</div>${stay}${inGit}${notIgnored}${travel}${late}`;
 }
@@ -4522,7 +4548,7 @@ async function setSections(d){
     const how = (d.includes || []).filter(i => (typeof i === 'string' ? i : i.set) === set).map(i => typeof i === 'string' ? '' : `prefix ${i.prefix}`).filter(Boolean);
     const users = fs && fs.included_by ? fs.included_by.filter(n => n !== d.name) : [];
     h += `<h4 class="lg-h">From the field set ${esc(set)}${how.length ? ` <span class="hint">(${esc(how.join(', '))})</span>` : ''} <span class="hint">· shared fields, written once${file ? ' in ' + esc(file) : ''}${users.length ? `; ${esc(plural(users.length, 'other entity', 'other entities'))} ${users.length === 1 ? 'includes' : 'include'} it` : ''}</span></h4><div class="lg-rows">${ps.map(setRow).join('')}</div>`;
-    if (file) h += `<details class="lg-after"><summary>The set's file</summary><pre>${esc(await fetch(B + '/api/yaml?file=' + encodeURIComponent(file)).then(r => r.text()).catch(() => ''))}</pre></details>`;
+    if (file) h += `<details class="lg-after"><summary>The set's file</summary><pre>${esc(yamlText(await yamlOf(file).catch(() => ({ text: '' }))))}</pre></details>`;
   }
   return h;
 }
@@ -4613,7 +4639,7 @@ async function thingsBody(d, own, inh){
   } else if (ui.typeTab === 'data') {
     body = await dataTab(d);
   } else {
-    const y = await fetch(B + '/api/yaml?file=' + encodeURIComponent(d.file)).then(r => r.text());
+    const y = yamlText(await yamlOf(d.file));
     body = `<p class="hint lg-intro">This is the file an agent reads. Everything on the other tabs is a friendlier view of it.</p><div class="row"><span class="mono hint">${esc(d.file)}</span>${yamlBtn(d.file, d.name, 'type')}</div><pre>${esc(y)}</pre>`;
   }
   return body;
@@ -4746,7 +4772,7 @@ const runsText = (r) => !r ? 'nowhere declared yet' : r.kind === 'mcp' ? `calls 
 const ioText = (m) => Object.entries(m || {}).map(([k, t]) => `${k}: ${t}`).join(', ') || 'nothing';
 const srcOf = (m) => m.source ? m.source.connection : ((m.variants || []).map(x => x.source.connection).join(' and ') || 'sql');
 // the kinds in the page's words, with the plain hint a screen shows the first time it names one
-const HINTS = { entity: ['Entity', 'a kind of thing in your business'], field: ['Field', 'one fact about an entity, like a column'], link: ['Link', 'how two entities connect'], metric: ['Metric', 'a number every agent computes the same way'], function: ['Function', 'an operation an agent can run with its own tools'], guardrail: ['Guardrail', 'a rule an action must not break'], action: ['Action', 'something agents may do'], source: ['Source', 'where an entity’s rows come from'], word: ['Also called', 'another word people use for an entity'], kind: ['A kind of', 'an entity that is a narrower version of another, with all its fields'], person: ['Person', 'someone who owns or decides something: a name, nothing more'], team: ['Team', 'a group that owns things, like Growth team'], area: ['Area', 'a group of entities, like Pipeline'], graph: ['Graph', 'one entity in the middle, everything it touches around it'] };
+const HINTS = { entity: ['Entity', 'a kind of thing in your business'], field: ['Field', 'one fact about an entity, like a column'], link: ['Link', 'how two entities connect'], metric: ['Metric', 'a number every agent computes the same way'], function: ['Function', 'an operation an agent can run with its own tools'], guardrail: ['Guardrail', 'a rule an action must not break'], action: ['Action', 'something agents may do'], source: ['Source', 'where an entity’s rows come from'], word: ['Also called', 'another word people use for an entity'], kind: ['A kind of', 'an entity that is a narrower version of another, with all its fields'], person: ['Person', 'someone who owns or decides something: a name, nothing more (who can sign in: Settings › Team)'], team: ['Team', 'a group that owns things, like Growth team (not the people who sign in here)'], area: ['Area', 'a group of entities, like Pipeline'], graph: ['Graph', 'one entity in the middle, everything it touches around it'] };
 const hintLine = (kinds) => { const ks = [...new Set(kinds)].filter(k => HINTS[k]); return ks.length ? `<div class="hint kinds-hint">${ks.map(k => `${HINTS[k][0]}: ${esc(HINTS[k][1])}`).join(' · ')}</div>` : ''; };
 const SOURCE_WORDS = { from_user: 'files people give agents', mcp: 'tools on an MCP server', bigquery: 'a BigQuery dataset', snowflake: 'a Snowflake database', postgres: 'a Postgres database', duckdb: 'a DuckDB database', csv: 'CSV files', parquet: 'Parquet files', s3: 'files in S3', http: 'an HTTP API' };
 const sourceWords = (conn) => { const s = (O.sources || []).find(x => x.connection === conn); return s ? (SOURCE_WORDS[s.kind] || s.kind) : 'not under sources/'; };
@@ -4937,14 +4963,16 @@ async function renderFiles(v){
   const g = ui.file && ui.file.includes('/') ? ui.file.split('/')[0] + '/' : '(root)';
   const isTrust = ui.file === 'trust.yaml';
   v.innerHTML = listCol(list, ui.filePicked ? 'item' : 'list', 'Files') + main(phoneBack('Files', 'ui.filePicked=false;render()') + (isTrust ? `<div>${pageHead({ eyebrow: '<span class="caps">Files</span>', title: 'trust.yaml', desc: `Who stands behind what. Written by Lorefile when a person accepts or checks something, one line per graded thing; agents cannot change it, and the page does not edit it by hand. A line whose definition changed since stops counting until a person looks again.` })}</div><pre id="file-view" class="yaml pre-tall">…</pre>` : `<div>${pageHead({ eyebrow: '<span class="caps">Files</span>', title: esc(ui.file || 'No files'), desc: `${esc(FOLDER_NOTES[g] || '')} Everything the agent knows is in files like this one; the other pages are friendlier views of them. You rarely write one by hand: the builders and <span class="mono">propose_patch</span> do, and you read and accept.` })}</div><pre id="file-view" class="yaml pre-tall">…</pre><div class="row">${ui.file ? yamlBtn(ui.file, ui.file, 'file', 'Edit this file') : ''}</div>`));
-  if (ui.file) { const y = await fetch(B + '/api/yaml?file=' + encodeURIComponent(ui.file)).then(r => r.text()); const el = $('file-view'); if (el) el.textContent = y; }
+  if (ui.file) { const y = yamlText(await yamlOf(ui.file)); const el = $('file-view'); if (el) el.textContent = y; }
 }
 
 // --- connecting agents: stdio on this machine, HTTP for a container or a server ---
 const shq = (s) => /^[\w@%+=:,./-]+$/.test(String(s)) ? String(s) : `'${String(s).replace(/'/g, `'\\''`)}'`;
 const MASK = '••••••••';
 const loginOn = () => !!(AUTH && AUTH.required);
-const stdioCmd = () => `lorefile mcp --dir ${shq(O.root)}${O.editable ? ' --allow-edit' : ''}`;
+// with a required review an agent on this computer gets no --allow-edit: what it sends waits, as everybody's does
+const agentWrites = () => !!(O.editable && !(AUTH && AUTH.review_required));
+const stdioCmd = () => `lorefile mcp --dir ${shq(O.root)}${agentWrites() ? ' --allow-edit' : ''}`;
 const httpCmd = (secret) => `claude mcp add --transport http lorefile ${location.origin}/mcp` + (loginOn() ? ` --header "Authorization: Bearer ${secret}"` : '');
 function cmdRow(text, kind){ return `<div class="cmd"><code class="block">${esc(text)}</code><button class="small" onclick="copyCmd('${kind}')">Copy</button></div>`; }
 // the agent token (0.3.6: agents have their own, which can't sign in to this page) is never in a read
@@ -5022,25 +5050,74 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 const levelWords = (l) => l === 'direct' ? 'direct (writes straight in when the server allows edits)' : l === 'propose' ? 'propose (may suggest)' : 'read (read only)';
 function tokensCard(){
   const list = (NAMED_TOKENS && NAMED_TOKENS.tokens) || [];
-  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b><span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span>${spacesWords(t.spaces, t.gone)}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
+  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b>${t.person ? `<span class="hint">for ${esc(t.person)}</span>` : ''}<span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span>${spacesWords(t.spaces, t.gone)}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
   const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
   const why = NAMED_TOKENS && NAMED_TOKENS.error ? `<div class="hint">${esc(NAMED_TOKENS.error)}</div>` : '';
   const off = NAMED_TOKENS && NAMED_TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';
   return `<div class="card"><b>Named tokens <span class="hint normal">for tools that send a bearer token</span></b>${why}${off}${list.length ? rows : none}<div class="hint">To change one, revoke it and make it again. The agent token (Agents › Connect) is yours: full rights.</div></div>`;
 }
 async function revokeToken(name){
-  if (!confirm(`Revoke ${name}? The tool that uses it gets a 401 on its next request.`)) return;
+  if (!confirm(PERSON() ? `Remove ${name}? That app stops working at once.` : `Revoke ${name}? The tool that uses it gets a 401 on its next request.`)) return;
+  AI_SHOWN = null;
   const r = await post('/api/tokens/' + encodeURIComponent(name) + '/revoke', {});
   if (r.error) { note(r.error, true); return; }
   NAMED_TOKENS = r; note(`Revoked ${name}: the tool that uses it gets a 401 on its next request`); render();
 }
-function connectionsCard(){ return oauthCard() + tokensCard(); }
+function connectionsCard(){ return oauthCard() + (PERSON() ? '' : tokensCard()); }
+// --- Settings › Team (issue 108): the owner adds and removes people; each gets a sign-in link, shown once ---
+let TEAM = null, LINK_SHOWN = null, AI_SHOWN = null;
+async function loadTeam(){ try { TEAM = await api('/api/team'); } catch (e) { TEAM = null; } }
+const hereWords = (at) => at ? usedWords(at).replace(/^used/, 'last here') : 'not here yet';
+function teamCard(){
+  if (!TEAM || TEAM.error && !TEAM.people) return '';
+  const list = TEAM.people || [], own = TEAM.owner;
+  const head = `<b>Team</b>`;
+  if (!TEAM.used) return `<div class="card">${head}<div class="hint">This server runs with --no-auth, so everybody who reaches it is the owner. Start it with a login to add people.</div></div>`;
+  const ownerRow = own ? `<div class="row"><b>${esc(nameReady() ? ME() : 'You')}</b><span class="hint">owner</span></div>` : '';
+  const rows = ownerRow + list.map(p => `<div class="row"><b>${esc(p.name)}</b><span class="hint">${own ? esc(hereWords(p.last_seen)) : p.name === TEAM.me ? 'you' : ''}</span><span class="push"></span>${own ? `<button class="small danger" onclick="removePerson(${jq(p.name)})">Remove</button>` : ''}</div>`).join('');
+  const link = LINK_SHOWN ? `<div class="need-line" role="status"><b>${esc(LINK_SHOWN.name)}’s sign-in link</b><div class="cmd"><code class="block">${esc(LINK_SHOWN.link)}</code><button class="small" onclick="copyText(LINK_SHOWN.link)">Copy</button></div><div class="hint">Shown once. Give it to ${esc(LINK_SHOWN.name)} and nobody else: whoever opens it is ${esc(LINK_SHOWN.name)} here.</div>${onThisComputer() ? `<div class="hint warnc">This link works on this computer only, as you opened the page at <code>${esc(location.host)}</code>. For another computer, put the address people reach this server by in its place.</div>` : ''}${LINK_SHOWN.drafts.length ? `<div class="hint warnc">There is a draft under this name already, in ${LINK_SHOWN.drafts.map(esc).join(', ')}: it is ${esc(LINK_SHOWN.name)}’s now. If it was somebody else’s, remove ${esc(LINK_SHOWN.name)} and add them under another name.</div>` : ''}</div>` : '';
+  const add = own ? `<div class="row"><input id="team-name" class="w-name" placeholder="e.g. Sam" aria-label="The person’s name" autocomplete="off" onkeydown="if(event.key==='Enter')addPerson()"><button class="small" onclick="addPerson()">Add a person</button></div><div class="hint">Each person signs in with a link of their own, so every change says who made it. Removing one ends their sign-in and their AI apps at once; their draft stays. A lost link can't be shown again: remove the person and add them again, and they connect their AI apps anew.</div>` : `<div class="hint">The owner of this server adds and removes people.</div>`;
+  const review = TEAM.review_required ? `<div class="hint">This server requires a review: another person accepts every change before AI apps read it.</div>` : '';
+  return `<div class="card" id="team">${head}${TEAM.error ? `<div class="d error">${esc(TEAM.error)}</div>` : ''}${rows}${link}${add}${review}</div>`;
+}
+// the page is open at this computer's own address, which means another computer to anybody else
+const onThisComputer = () => /^(localhost|.*\.localhost|127\.[\d.]+|\[::1\])$/.test(location.hostname);
+async function addPerson(){
+  const name = (($('team-name') || {}).value || '').trim(); if (!name) { note('Type the person’s name.', true); return; }
+  const r = await post('/api/team', { name });
+  if (r.error) { note(r.error, true); return; }
+  TEAM = r; LINK_SHOWN = { name: r.added.name, link: location.origin + r.added.path, drafts: r.drafts || [] }; AUTH.team = true;
+  note(`Added ${r.added.name}: copy their link now, it is shown once`); render(); renderDraft();
+}
+async function removePerson(name){
+  if (!confirm(`Remove ${name}? Their sign-in and their AI apps stop working at once. Their draft stays.`)) return;
+  const r = await post('/api/team/' + encodeURIComponent(name) + '/remove', {});
+  if (r.error) { note(r.error, true); return; }
+  TEAM = r; AUTH.team = (r.people || []).length > 0; if (LINK_SHOWN && LINK_SHOWN.name === name) LINK_SHOWN = null;
+  note(`Removed ${name}`); render(); renderDraft();
+}
+// "Connect my AI" (issue 108): a token for one of this person's own AI apps, shown once
+function myAiCard(){
+  const list = (NAMED_TOKENS && NAMED_TOKENS.tokens) || [];
+  const rows = list.map(t => `<div class="row"><b>${esc(t.app || t.name)}</b><span class="hint">${t.level === 'read' ? 'reads' : 'reads and suggests'} · made ${esc(shortDate(t.created))} · ${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Remove</button></div>`).join('');
+  const cmd = AI_SHOWN && `claude mcp add --transport http lorefile ${location.origin}/mcp --header "Authorization: Bearer ${AI_SHOWN.token}"`;
+  const shown = AI_SHOWN ? `<div class="need-line" role="status"><b>${esc(ME())}’s ${esc(AI_SHOWN.app)}</b><div class="cmd"><code class="block">${esc(AI_SHOWN.token)}</code><button class="small" onclick="copyText(AI_SHOWN.token)">Copy</button></div><div class="hint">Shown once. Paste it into the app’s MCP settings, as the bearer token for <code>${esc(location.origin)}/mcp</code>. For Claude Code:</div><div class="cmd"><code class="block">${esc(cmd)}</code><button class="small" onclick="copyText(AI_SHOWN.cmd)">Copy</button></div></div>` : '';
+  if (AI_SHOWN) AI_SHOWN.cmd = cmd;
+  return `<div class="card" id="my-ai"><b>Connect my AI</b>${rows}${shown}<div class="row"><input id="ai-app" class="w-name" placeholder="e.g. Claude" aria-label="The app’s name" autocomplete="off" onkeydown="if(event.key==='Enter')connectAi()"><label class="chk"><input type="checkbox" id="ai-suggest" checked> it may suggest</label><button class="small" onclick="connectAi()">Make a token</button></div><div class="hint">It may suggest, in your name. A person accepts. It never opens this page, and it reads no private definition.</div>${oauthOn() && connectorUrl() ? `<div class="hint">ChatGPT and Claude (claude.ai, Desktop, mobile) sign in instead: add a connector with <code>${esc(connectorUrl())}</code>, choose OAuth, and press Allow in this browser.</div>` : `<div class="hint">ChatGPT and Claude’s own apps (claude.ai, Desktop, mobile) take no token. They sign in over an HTTPS address, which this server hasn’t here: ask whoever runs it. Claude Code and most editors take the token.</div>`}</div>`;
+}
+async function connectAi(){
+  const app = (($('ai-app') || {}).value || '').trim(); if (!app) { note('Name the app, like Claude.', true); return; }
+  const r = await post('/api/tokens', { app, level: ($('ai-suggest') || {}).checked ? 'propose' : 'read' });
+  if (r.error) { note(r.error, true); return; }
+  NAMED_TOKENS = r; AI_SHOWN = { app, token: r.made.token };
+  note('Copy the token now: it is shown once'); render();
+}
 // the spaces a token or a connection reaches (#78): all, or its list, a space no longer here marked
 function spacesWords(list, gone){ return !list ? 'all spaces' : !list.length ? 'no space (connect it again)' : list.map(s => esc(s) + ((gone || []).includes(s) ? ' (gone)' : '')).join(', '); }
 function oauthCard(){
   if (!oauthOn()) return `<div class="card"><b>Connections</b><div class="hint">${esc(oauthOffWords())}</div></div>`;
   const list = OAUTH.connections || [];
-  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : spacesWords(c.spaces)}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${writesCtl(c)}${privateCtl(c)}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
+  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : spacesWords(c.spaces)}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${c.person ? `<span class="hint">${PERSON() ? 'yours' : 'for ' + esc(c.person)}: what it suggests waits for a person</span>` : writesCtl(c) + privateCtl(c)}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
   const none = '<div class="hint">None yet. When ChatGPT or Claude connects and someone presses Allow, it shows up here.</div>';
   const all = list.length ? `<div class="row center"><button class="small danger" onclick="disconnect('all')">Disconnect all</button><span class="hint">Changing the login token also disconnects every one.</span></div>` : '<div class="hint">Changing the login token disconnects every connection.</div>';
   const callers = `<datalist id="oauth-callers">${CALLERS.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
@@ -5099,22 +5176,30 @@ async function previewsCard(){
 }
 async function setPreview(name, on){ if (!decideName()) return; await patch({ op: 'set_preview', name, on }); }
 
+// --- Settings › Storage (issue 110): where the space is kept, the last save and how the server signs in; nothing of its key ---
+async function storageCard(){
+  if (!O.storage) return '';
+  const s = await api(B + '/api/storage'); if (!s || !s.bucket) return '';
+  O.storage = s;
+  const row = (k, val) => `<tr><th class="w-short">${k}</th><td>${val}</td></tr>`, last = s.last_save || {};
+  return `<div class="card${s.problem ? ' need' : ''}" id="storage"><b>Storage</b><table>${row('Saved in', `<code>${esc(s.bucket)}</code>`)}${row('Last save', last.at ? `${esc(localWhen(last.at))}, by ${esc(last.by)}` : 'none yet')}${row('Signed in', esc(s.signed_in))}</table>${s.problem ? `<div class="warnc">${esc(s.problem)}</div>` : ''}<div class="hint">The bucket is this space's home: drafts, waiting suggestions, history and <code>private/</code> are saved there before the page says so. The login token and the rows in <code>data/</code> stay on this server.</div></div>`;
+}
 // --- settings ---
 function saveMe(){ const v = $('me-name').value.trim(); if (!v) { note('Type your name: every change you make here records it.', true); return; } if (!nameOk(v)) { note('That name cannot be used. ' + NAME_RULE, true); return; } const changed = v !== ME(); setMe(v); renderMe(); note(`Saved: every change you make here says ${v}`); if (changed) loadSummary().then(() => render()); }
 async function renderSettings(v){
   await loadPeople();
   const g = await api(B + '/api/git');
   if (g.own) { try { const br = await api(B + '/api/git/branches'); if (br && br.on) g.branches = br.counts; } catch (e) {} }
-  await loadOAuth();
+  await loadOAuth(); await loadTeam();
   const previews = await previewsCard();
-  const vc = historyCard(g);
+  const vc = await storageCard() + historyCard(g);
   const row = (k, val) => `<tr><th class="w-short">${k}</th><td>${val}</td></tr>`;
   const editRow = O.editable ? 'on' + (historyUnknown(O.history) ? ', history unknown right now' : O.commit_edits ? ', each change is saved to history' : (nested() ? ', changes stay uncommitted until you commit above' : ', history is off')) : 'off · start with <code>--allow-edit</code>';
-  const server = `<div class="card"><b>This server</b><table>${row('Version', esc(O.version || ''))}${row('Folder of spaces', `<code>${esc(O.root)}</code>${O.single ? ' (one ontology folder)' : ''}`)}${row('This space', `<code>${esc(O.dir)}</code>`)}${row('Edit mode', editRow)}${row('Shipped examples', (SPACES && SPACES.spaces.some(s => s.builtin)) ? 'shown in the picker, read-only · hide with <code>--no-examples</code>' : 'hidden')}${row('MCP for agents', `<div class="col"><div class="hint">On this machine (stdio: Claude Desktop, Cursor, or a <code>.mcp.json</code> next to the code for Claude Code)</div>${cmdRow(stdioCmd(), 'stdio')}<div class="hint">From a container or another machine (HTTP: Claude Code)</div>${httpRow()}${connectorRow()}<div class="hint">${loginOn() ? 'The copy button copies the real token. ' : ''}${esc(DESKTOP_HTTPS)}${O.single ? '' : ` Tool calls say <code>space: "${esc(O.space.id)}"</code>.`}</div></div>`)}${row('Sign in', loginOn() ? `with the token the server printed · <a onclick="signOut()">Sign out</a> <span class="hint">(signs out every browser on this server: they share the login token)</span>` : 'off (<code>--no-auth</code>): anyone who can reach this address can open it')}${row('Export for other tools', `<div class="col"><div><b>Apache Ossie</b> · <a href="${B}/api/export?format=ossie" download>Download</a> (one JSON file)</div><div class="hint">The semantic model, ontology and mapping that Snowflake, dbt, Cube, Atlan, DataHub and NVIDIA's Auto Ontology read, in Apache Ossie's draft format. Guardrails, actions and sources ride along in a part those tools keep but do not use, so importing it back loses nothing. As YAML files: <code>lorefile export --ossie --dir ${esc(O.dir)} --out ossie</code></div>${O.rdf ? `<div><b>OWL, SKOS and SHACL</b> · <a href="${B}/api/export?format=turtle" download>Turtle</a> · <a href="${B}/api/export?format=jsonld" download>JSON-LD</a></div><div class="hint">One graph for Protégé, GraphDB, Stardog or TopBraid: entities as OWL classes, words as SKOS labels, guardrails as SHACL shapes. Actions, metrics and sources ride along as lorefile: statements, so importing it back loses nothing. Every IRI starts with <code>${esc(O.namespace || '')}</code> unless an entity sets its own. <code>lorefile export --rdf --dir ${esc(O.dir)} --out space.ttl</code></div>` : `<div class="hint">OWL, SKOS and SHACL export is not in this build (built without the <code>rdf</code> feature).</div>`}</div>`)}</table></div>`;
-  const me = `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login can type any name. Per-person logins come with the hosted service.</div></div>`;
+  const server = `<div class="card"><b>This server</b><table>${row('Version', esc(O.version || ''))}${row('Folder of spaces', `<code>${esc(O.root)}</code>${O.single ? ' (one ontology folder)' : ''}`)}${row('This space', `<code>${esc(O.dir)}</code>`)}${row('Edit mode', editRow)}${row('Shipped examples', (SPACES && SPACES.spaces.some(s => s.builtin)) ? 'shown in the picker, read-only · hide with <code>--no-examples</code>' : 'hidden')}${row('MCP for agents', PERSON() ? 'Your AI apps connect with tokens of their own: see Connect my AI above.' : `<div class="col">${O.storage ? '' : `<div class="hint">On this machine (stdio: Claude Desktop, Cursor, or a <code>.mcp.json</code> next to the code for Claude Code)</div>${cmdRow(stdioCmd(), 'stdio')}`}<div class="hint">From a container or another machine (HTTP: Claude Code)</div>${httpRow()}${connectorRow()}<div class="hint">${loginOn() ? 'The copy button copies the real token. ' : ''}${esc(DESKTOP_HTTPS)}${O.single ? '' : ` Tool calls say <code>space: "${esc(O.space.id)}"</code>.`}</div></div>`)}${row('Sign in', loginOn() ? PERSON() ? `as ${esc(PERSON())}, with your own link · <a onclick="signOut()">Sign out</a> <span class="hint">(every browser of yours; your link signs you in again)</span>` : `with the token the server printed · <a onclick="signOut()">Sign out</a> <span class="hint">(signs out every browser on this server: they share the login token)</span>` : 'off (<code>--no-auth</code>): anyone who can reach this address can open it')}${row('Export for other tools', `<div class="col"><div><b>Apache Ossie</b> · <a href="${B}/api/export?format=ossie" download>Download</a> (one JSON file)</div><div class="hint">The semantic model, ontology and mapping that Snowflake, dbt, Cube, Atlan, DataHub and NVIDIA's Auto Ontology read, in Apache Ossie's draft format. Guardrails, actions and sources ride along in a part those tools keep but do not use, so importing it back loses nothing. As YAML files: <code>lorefile export --ossie --dir ${esc(O.dir)} --out ossie</code></div>${O.rdf ? `<div><b>OWL, SKOS and SHACL</b> · <a href="${B}/api/export?format=turtle" download>Turtle</a> · <a href="${B}/api/export?format=jsonld" download>JSON-LD</a></div><div class="hint">One graph for Protégé, GraphDB, Stardog or TopBraid: entities as OWL classes, words as SKOS labels, guardrails as SHACL shapes. Actions, metrics and sources ride along as lorefile: statements, so importing it back loses nothing. Every IRI starts with <code>${esc(O.namespace || '')}</code> unless an entity sets its own. <code>lorefile export --rdf --dir ${esc(O.dir)} --out space.ttl</code></div>` : `<div class="hint">OWL, SKOS and SHACL export is not in this build (built without the <code>rdf</code> feature).</div>`}</div>`)}</table></div>`;
+  const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">Your sign-in link says so, and every change you make here does too. Your edits wait on your own draft until another person accepts them${TEAM && TEAM.review_required ? '' : ' or you publish them'}.</div></div>` + myAiCard() : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
   const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people. An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and Files lets you read what the agent reads.</div></div>`;
-  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + words + server + fromLegend() + previews + connectionsCard() + who);
+  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + words + server + fromLegend() + previews + connectionsCard() + who);
 }
 const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
 // a count where none reads as words: "no links", "1 link", "3 links"
@@ -5147,12 +5232,12 @@ function historyCard(g){
   // where Push really sends, when this folder's git settings send it elsewhere (#54, item 1 of the
   // second security review): the git program follows `insteadOf` and `pushurl`
   const sendsTo = (g.sends_to || []).length ? `<div class="need-line">Push sends this space's history to <code>${g.sends_to.map(esc).join('</code> and <code>')}</code>, not to the address above: this folder's git settings send it there (<code>insteadOf</code> or <code>pushurl</code>). Change those settings, or the address, if that is not where it should go.</div>` : '';
-  const share = `<div class="label mt-1">${g.remote ? 'Shared with' : 'Share this space'}</div><div class="row"><input id="share-url" class="mono" placeholder="${esc(example)}" value="${esc(g.remote || '')}" class="grow-input" ${ro()?'disabled':''}><button class="${g.remote ? '' : 'primary '}small" ${ro()?'disabled':''} onclick="gitRemote()">${g.remote ? 'Change address' : 'Connect'}</button></div>${sendsTo}<div class="hint">${shareHint}</div>`;
+  const share = `<div class="label mt-1">${g.remote ? 'Shared with' : 'Share this space'}</div><div class="row"><input id="share-url" class="mono" placeholder="${esc(example)}" value="${esc(g.remote || '')}" class="grow-input" ${ro() || PERSON() ?'disabled':''}>${PERSON() ? '' : `<button class="${g.remote ? '' : 'primary '}small" ${ro()?'disabled':''} onclick="gitRemote()">${g.remote ? 'Change address' : 'Connect'}</button>`}</div>${PERSON() ? '<div class="hint">Only the owner of this server sets the address.</div>' : ''}${sendsTo}<div class="hint">${shareHint}</div>`;
   // no git program here and an https address: a token for this one press, never kept (#54)
   const tokenRow = g.remote && g.token ? `<div class="row"><input id="push-token" type="password" autocomplete="off" class="grow-input" placeholder="Token for this push or pull" ${ro()?'disabled':''}><span class="hint">used once, never kept</span></div>` : '';
   const pushPull = g.remote ? `${tokenRow}<div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('push')">Push</button><button class="small" ${ro()?'disabled':''} onclick="gitDo('pull')">Pull</button><button class="small" ${ro()?'disabled':''} onclick="syncDo()" title="Pull and push in one: when both copies changed, your accepted changes are made again on top of the shared copy's, and you are asked only where both changed the same thing">Sync</button><span class="hint">${counts}</span></div>` : '';
   const bc = g.branches ? `<div>Agents read <b>${esc(g.branch)}</b>. Waiting to join it: ${esc(countOr(g.branches.drafts, 'draft'))} · ${esc(countOr(g.branches.proposals, 'proposal'))} · ${esc(countOr(g.branches.imports, 'import'))}. <a onclick="go('history')">See the branches</a></div>` : '';
-  return `<div class="card" id="vc"><b>History and sharing</b><div>${state}. ${g.last_commit ? 'Last: ' + esc(g.last_commit) + '. ' : ''}<a onclick="go('history')">See every change</a></div>${bc}${uncommittedBox(g, n => `${plural(n, 'file')} changed outside the page and not in history yet:`)}${share}${privateShare(g)}${pushPull}${pushRefusedHtml()}${syncConflictsHtml()}<div class="hint">Push, Pull and Sync move ${esc(g.branch)} only: drafts and proposals stay on this computer until they are merged. Sync never force-pushes, and keeps the state before it for 30 days.</div></div>`;
+  return `<div class="card" id="vc"><b>History and sharing</b><div>${state}. ${g.last_commit ? 'Last: ' + esc(g.last_commit) + '. ' : ''}<a onclick="go('history')">See every change</a></div>${bc}${uncommittedBox(g, n => `${plural(n, 'file')} changed outside the page and not in history yet:`)}${share}${privateShare(g)}${pushPull}${pushRefusedHtml()}${syncConflictsHtml()}<div class="hint">Push, Pull and Sync move ${esc(g.branch)} only: drafts and proposals stay ${O.storage ? 'in the bucket' : 'on this computer'} until they are merged. Sync never force-pushes, and keeps the state before it for 30 days.</div></div>`;
 }
 async function gitDo(what, extra){
   const card = $('vc'); if (card) card.querySelectorAll('button').forEach(b => b.disabled = true);
@@ -5224,7 +5309,7 @@ function pushRefusedHtml(){
   const p = R.p || {}, c = p.carried || {}, dis = ro() ? 'disabled' : '';
   const rows = (p.travel || []).map((t, i) => {
     const elsewhere = t.space !== undefined;
-    const btns = elsewhere || t.earlier ? '' : `<button class="small" ${dis} onclick="moveToPrivate(${jq(t.file)}, ${i})">Move to private/</button>${shareOp(t) ? `<button class="small" ${dis} onclick="turnPrivateOff(${jq(t.kind)}, ${jq(t.name)}, ${jq(t.words)})">Turn private off</button>` : ''}`;
+    const btns = elsewhere || t.earlier ? '' : `${AUTH && AUTH.review_required ? '' : `<button class="small" ${dis} onclick="moveToPrivate(${jq(t.file)}, ${i})">Move to private/</button>`}${shareOp(t) ? `<button class="small" ${dis} onclick="turnPrivateOff(${jq(t.kind)}, ${jq(t.name)}, ${jq(t.words)})">Turn private off</button>` : ''}`;
     const where = t.earlier ? 'a commit this push sends has it in' : t.changed ? 'changed since the remote got it, in' : 'in';
     return `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint">${where} <span class="mono">${esc(t.file)}</span>${elsewhere ? ' · space ' + esc(t.space || '(the top folder)') : ''}</span>${btns}</div>${t.earlier && !elsewhere ? rewriteCmds(p.base, p.remote_empty) : elsewhere ? '<div class="hint">Open that space to fix it there.</div>' : ''}`;
   });
@@ -5310,7 +5395,7 @@ function branchesHtml(BR){
       act = `<button class="small" onclick="go('review',${jq(b.id)})">Review</button>`;
     } else if (b.kind === 'draft') {
       what = `${tag('draft', 'plain', 'small')}<span>${esc(b.mine ? 'yours' : b.who || '')}</span><span class="hint">${esc(plural(b.changes || 0, 'change'))}${b.since ? ' · since ' + esc(when(b.since)) : ''}${b.behind ? ' · ' + esc(BR.main.name) + ' moved since' : ''}</span>`;
-      act = show(b) + (b.mine ? `<button class="small" onclick="draftDo('publish')">Publish</button>` : '');
+      act = show(b) + (!b.mine ? '' : !(AUTH && AUTH.review_required) ? `<button class="small" onclick="draftDo('publish')">Publish</button>` : DRAFT && DRAFT.draft && DRAFT.draft.review && DRAFT.draft.review.waiting ? '<span class="hint">waiting for another person</span>' : `<button class="small" onclick="draftDo('ask')">Ask for review</button>`);
     } else {
       what = `${tag('import', 'warn', 'small')}<span class="hint">${esc(pluralN(b.files || 0, 'file'))} · by ${esc(b.who || 'an agent')}</span>${tag(b.state || 'open', 'warn', 'small')}`;
       act = show(b);
@@ -5320,7 +5405,7 @@ function branchesHtml(BR){
   };
   const main = `<div class="br-row"><span class="mono">${esc(BR.main.name)}</span>${tag('what agents read', 'plain', 'small')}<span class="hint">${esc(BR.main.message || '')}${BR.main.at ? ' · ' + esc(when(BR.main.at)) : ''}</span></div>`;
   const none = rows.length ? '' : `<div class="hint">Nothing waiting: every change is on ${esc(BR.main.name)}.</div>`;
-  return `<div class="card"><b>Branches</b><div class="hint">${esc(BR.main.name)} is what agents read. Your edits from this page wait on your draft until you publish them; each agent proposal waits on its own branch until someone accepts it. The folder always stays on ${esc(BR.main.name)}.</div><div class="br-list">${main}${rows.map(line).join('')}${none}</div></div>`;
+  return `<div class="card"><b>Branches</b><div class="hint">${esc(BR.main.name)} is what agents read. Your edits from this page wait on your draft until ${AUTH && AUTH.review_required ? 'another person accepts them' : TEAM_ON() ? 'another person accepts them or you publish them' : 'you publish them'}; each agent proposal waits on its own branch until someone accepts it. The folder always stays on ${esc(BR.main.name)}.</div><div class="br-list">${main}${rows.map(line).join('')}${none}</div></div>`;
 }
 async function branchShow(name){
   ui.brShow = ui.brShow === name ? null : name; ui.brDiff = ui.brDiff || {}; render();
@@ -5362,7 +5447,7 @@ async function renderHistory(v){
     // a commit of many files (readiness WP 10): its files first, a page at a time, each file's diff on click
     const diff = !open ? '' : dv === undefined ? '<div class="diff">…</div>' : typeof dv === 'object' ? histFilesHtml(c.hash, dv) : `<div class="diff">${gitDiffHtml(dv)}</div>`;
     const undo = c.first ? '' : `<button class="small" ${ro()?'disabled':''} title="${ro()?'start with --allow-edit':'Put these files back as they were before this change'}" onclick="histUndo(${jq(c.hash)})">Undo</button>`;
-    const merged = c.merged ? `<div class="hint">Merged <span class="mono">${esc(c.merged)}</span> · ${c.merged.startsWith('drafts/') ? 'Published' : 'Accepted'} by ${esc(whoSaid(c.author))}</div>` : '';
+    const merged = c.merged ? `<div class="hint">Merged <span class="mono">${esc(c.merged)}</span> · ${c.accepted_by ? `Written by ${esc(whoSaid(c.author))} · Accepted by ${esc(c.accepted_by)}` : `${c.merged.startsWith('drafts/') ? 'Published' : 'Accepted'} by ${esc(whoSaid(c.author))}`}</div>` : '';
     return `<div class="card hist"><div class="row"><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span>${tag(c.kind === 'agent' ? 'agent' : 'person', c.kind === 'agent' ? 'warn' : 'plain', 'small')}<span class="hint">${esc(c.author)}</span><span class="push"></span><button class="small" onclick="histShow(${jq(c.hash)})">${open ? 'Hide' : 'Show'}</button>${undo}</div><b class="title-s">${esc(c.message)}</b>${merged}<div class="mono hint">${esc(c.short)}${files ? ' · ' + esc(files) : ''}</div>${diff}</div>`;
   };
   const list = ui.hist.length ? ui.hist.map(row).join('') + (L.total > ui.hist.length ? `<div class="hint">The newest ${ui.hist.length} of ${L.total} changes. The rest are in git: <code>git -C ${esc(O.dir)} log</code></div>` : '') : (state ? '' : `<div class="empty-st"><p>No changes yet. The first save from this page, or the first thing an agent saves, shows up here, like <span class="serif">Accepted metric success</span>.</p></div>`);
@@ -5721,12 +5806,14 @@ async function hubBody(d, own, inh){
 
 // --- Needs you: everything that waits for a person, counted once per load and listed on one page
 // (landscape spec 2026-12-01, Part 3, item 4) ---
+// one's own draft that another person gave back (issue 108)
+const cameBack = () => { const v = DRAFT && DRAFT.draft && DRAFT.draft.review; return v && !v.waiting && v.by ? v : null; };
 async function loadNeeds(){
   if (!O || O.error) { NEEDS = null; renderNeedsPill(); return; }
   const f = facts(), diag = (c) => (O.diagnostics || []).filter(d => d.code === c).length;
   // move: a space in an older format, which nothing saves to until a person moves it (format 5 spec, E8);
   // seen: W156, checks that answer differently since a person last said they had read the changes (format freeze 2b)
-  const g = { move: older() ? 1 : 0, seen: 0, proposals: f.pending || 0, metrics: f.metricsNoOwner.length, rules: f.noOwner.length, two: diag('W117'), nocol: diag('W133'), inUse: 0, unreached: 0 };
+  const g = { move: older() ? 1 : 0, back: cameBack() ? 1 : 0, seen: 0, proposals: f.pending || 0, metrics: f.metricsNoOwner.length, rules: f.noOwner.length, two: diag('W117'), nocol: diag('W133'), inUse: 0, unreached: 0 };
   const items = (O.trust && O.trust.items) || null;
   const [iu, un, sn] = await Promise.all([
     !PAGED() && items ? Promise.resolve({ total: items.filter(x => x.grade === 'proposed' || x.changed_since).length }) : api(listUrl('graded', { review: 1, limit: 1 })).catch(() => ({})),
@@ -5734,7 +5821,7 @@ async function loadNeeds(){
     PAGED() ? api(listUrl('diagnostic', { code: 'W156', limit: 1 })).catch(() => ({})) : Promise.resolve({ total: diag('W156') }),
   ]);
   g.inUse = (iu && iu.total) || 0; g.unreached = (un && un.total) || 0; g.seen = (sn && sn.total) || 0;
-  g.total = g.move + g.seen + g.proposals + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
+  g.total = g.move + g.back + g.seen + g.proposals + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
   NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
@@ -5749,9 +5836,10 @@ async function renderNeeds(v){
   const g = NEEDS || { total: 0 }, f = facts();
   const sec = (title, n, body, more) => n ? `<section class="hub-sec"><h3 class="hub-h"><span>${esc(title)} · ${grouped(n)}</span>${more || ''}</h3>${body}</section>` : '';
   const link = (screen, arg, label) => `<button type="button" class="lnk" onclick="go(${jq(screen)}${arg ? ',' + jq(arg) : ''})">${esc(label)}</button>`;
-  const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending');
-  let h = (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
-  h += sec('Proposals waiting', g.proposals, pending.slice(0, 10).map(p => `<div class="nt-look"><span>${esc(cap(p.summary || p.file))} <span class="hint">· ${esc(senderOf(p.via))} · ${esc(localWhen(p.created_at))}</span></span><button class="small" onclick="go('review',${jq(p.id)})">Review</button></div>`).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
+  const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && !p.mine), said = (p) => ((PR.cards || {})[p.id] || {}).headline;
+  const back = cameBack();
+  let h = (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your draft came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your draft is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('history')">See your draft</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
+  h += sec('Proposals waiting', g.proposals, pending.slice(0, 10).map(p => `<div class="nt-look"><span>${esc(p.kind === 'draft' ? said(p) || p.file : cap(p.summary || p.file))} <span class="hint">· ${esc(senderOf(p.via))} · ${esc(localWhen(p.created_at))}</span></span><button class="small" onclick="go('review',${jq(p.id)})">Review</button></div>`).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
   if (g.inUse) {
     let iu = await inUseHtml();
     if (iu === null) { let rows = []; if (PAGED()) { try { rows = ((await api(listUrl('graded', { review: 1, limit: 10 }))).rows) || []; } catch (e) { rows = []; } } else rows = ((O.trust && O.trust.items) || []).filter(x => x.grade === 'proposed' || x.changed_since).slice(0, 10); iu = rows.map(iuRow).join('') + (g.inUse > rows.length ? `<div class="hint">${grouped(g.inUse - rows.length)} more on Agents.</div>` : ''); }
@@ -5843,7 +5931,9 @@ function localWhen(iso){
   if (diff === 1) return 'yesterday ' + time;
   return t.toLocaleDateString([], { day: 'numeric', month: 'short', year: t.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) + ', ' + time;
 }
-const agentOf = (via) => { const m = /connection "([^"]+)"/.exec(via || ''); return m ? m[1] : 'An agent'; };
+const appOf = (via) => { const m = /connection "([^"]+)"/.exec(via || ''); return m ? m[1] : 'An agent'; };
+// a person's AI app says whose it is (issue 108): agent via MCP (token "Claude", made 5 Dec, for Sam) → Claude, for Sam
+const agentOf = (via) => { const m = /^agent via MCP \((?:token|connection) "([^"]+)", [^"]*, for ([^")]+)\)/.exec(via || ''); return m ? `${m[1]}, for ${m[2]}` : appOf(via); };
 // what the space's policy asks of a proposal (preview origin-policy, #76): "Policy 1: … needs 2 approvers. 1 of 2: Sam."
 // A denied one says so in why_not already
 const policyLine = (r) => r.policy && !(r.policy.denied || []).length ? `<div class="hint warnc">${esc(r.policy.words)}</div>` : '';
@@ -5853,19 +5943,19 @@ async function renderAgents(v){
   await loadOAuth();
   PR = await api(B + '/api/proposals');
   const cards = PR.cards || {};
-  const pending = PR.proposals.filter(p => p.status === 'pending'), done = PR.proposals.filter(p => p.status !== 'pending').slice(0, 10);
+  const pending = PR.proposals.filter(p => p.status === 'pending' && !(p.mine && p.kind === 'draft')), done = PR.proposals.filter(p => p.status !== 'pending').slice(0, 10);
   // the short card: who wants what, what it adds, how many questions, and one Review button
   const card = (p) => {
     if (p.check) return checkCard(p);
     const c = cards[p.id] || {};
     const chips = (c.chips || []).map(x => `<span class="chip ${x === 'removes' || x === "can't accept" ? 'bad' : ''}">${esc(x)}</span>`).join('');
     const asks = c.questions ? ` · ${plural(c.questions, 'question')}` : '';
-    return `<div class="card need rv-card"><div class="row"><b>${esc(c.headline || p.summary || p.file)}</b>${chips}<span class="hint push">${esc(localWhen(p.created_at))}</span></div><div class="row"><span>${esc(c.line || 'Nothing changes in meaning.')}${esc(asks)}</span><span class="push"></span><button class="primary small" onclick="go('review',${jq(p.id)})">Review</button></div></div>`;
+    return `<div class="card need rv-card"><div class="row"><b>${esc(c.headline || p.summary || p.file)}</b>${p.kind === 'draft' ? tag('a draft', 'plain', 'small') : ''}${chips}<span class="hint push">${esc(localWhen(p.created_at))}</span></div><div class="row"><span>${esc(c.line || 'Nothing changes in meaning.')}${esc(asks)}</span><span class="push"></span><button class="primary small" onclick="go('review',${jq(p.id)})">Review</button></div></div>`;
   };
   const doneCard = (p) => {
     const words = decidedWords(p);
     const act = p.status === 'set_aside' && !p.replaced_by && !ro() ? nameBtn('Look again', 'Type your name first', `reopenP(${jq(p.id)})`) : '';
-    return `<div class="card rv-card"><div class="row"><span>${p.status === 'accepted' ? '✓' : p.status === 'replaced' ? '↷' : '–'}</span><b class="strong grow">${esc(p.check ? `A check of ${p.check.kind} ${p.check.name}` : (p.summary ? (p.summary.charAt(0).toUpperCase() + p.summary.slice(1)).replace(/^(.{140}).+$/s, '$1…') : p.file))}</b><span class="hint push">${esc(localWhen(p.resolved_at || p.created_at))}</span></div><div class="row"><span class="hint">${esc(senderOf(p.via))}${p.caller ? ` · checks ran as ${esc(p.caller)}` : ''} · ${esc(words)}</span><span class="push"></span>${act}${p.check ? '' : `<button class="small" onclick="go('review',${jq(p.id)})">Open</button>`}</div></div>`;
+    return `<div class="card rv-card"><div class="row"><span>${p.status === 'accepted' ? '✓' : p.status === 'replaced' ? '↷' : '–'}</span><b class="strong grow">${esc(p.kind === 'draft' ? `${p.name}’s draft` : p.check ? `A check of ${p.check.kind} ${p.check.name}` : (p.summary ? (p.summary.charAt(0).toUpperCase() + p.summary.slice(1)).replace(/^(.{140}).+$/s, '$1…') : p.file))}</b><span class="hint push">${esc(localWhen(p.resolved_at || p.created_at))}</span></div><div class="row"><span class="hint">${esc(senderOf(p.via))}${p.caller ? ` · checks ran as ${esc(p.caller)}` : ''} · ${esc(words)}</span><span class="push"></span>${act}${p.check ? '' : `<button class="small" onclick="go('review',${jq(p.id)})">Open</button>`}</div></div>`;
   };
   // more than five waiting: grouped under the agent that sent them
   let waiting;
@@ -5884,7 +5974,7 @@ async function renderAgents(v){
   }
   const tools = `<div class="card"><b>What an agent can ask</b>${TOOLS.map(t => `<div class="kv"><span class="mono kv-k">${esc(t.name)}</span><span class="muted">${esc(t.description.split('.')[0])}.</span></div>`).join('')}<div class="row mt-1"><select id="tool-name" onchange="toolTemplate()">${TOOLS.map(t => `<option>${esc(t.name)}</option>`).join('')}</select><button class="small" onclick="runTool()">Call it from here</button></div><textarea id="tool-args" class="autogrow mono" rows="3" spellcheck="false">{"query": "lead time"}</textarea><pre id="tool-out" class="is-hidden"></pre></div>`;
   const spaceNote = O.single ? '' : `<div class="hint">One server holds every space here. Agents pass <code>space: "${esc(O.space.id)}"</code> in each tool call (the tool list names the spaces); add <code>--space ${esc(O.space.id)}</code> to the command instead for a server that only ever sees this one.</div>`;
-  const connect = `<div class="card"><b>Connect</b><div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(O.editable ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div><div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">${esc(DESKTOP_HTTPS)}</div>${connectorRecipes()}</div>`;
+  const connect = PERSON() ? myAiCard() : `<div class="card"><b>Connect</b>${O.storage ? '' : `<div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(agentWrites() ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div>`}<div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">${esc(DESKTOP_HTTPS)}</div>${connectorRecipes()}</div>`;
   const activity = (PR.activity||[]).length ? PR.activity.slice(0, 30).map(a => `<div class="kv"><i class="act-dot ${/agent/.test(a.who) ? 'agent' : 'person'}"></i><span>${esc(a.text)} <span class="muted">· ${esc(whoSaid(a.who) === 'a person' || /agent/.test(a.who) ? a.who : whoSaid(a.who))} · ${esc(localWhen(a.at))}</span></span></div>`).join('') : '<div class="muted">No activity recorded yet.</div>';
   const roNote = ro() ? `<div class="banner">This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. You can still read each review.</div>` : '';
   v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pending.length || items.length || (IU && IU.total) || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);
@@ -5894,7 +5984,7 @@ async function reopenP(id){ if (!decideName()) return; const r = await post(B + 
 
 // --- the review screen: one proposal, by meaning ---
 const SYM = { add: '+', change: '~', remove: '−', rename: '↷' };
-const KIND_WORD = { entity: 'entity', metric: 'metric', source: 'source', link: 'link', rule: 'guardrail', word: 'also called', function: 'function', action: 'action' };
+const KIND_WORD = { space: 'the space', private: 'private', policy: 'policy', people: 'people', field_set: 'field set', area: 'area', entity: 'entity', metric: 'metric', source: 'source', link: 'link', rule: 'guardrail', word: 'also called', function: 'function', action: 'action' };
 const KIND_HINT = { entity: 'entity', metric: 'metric', source: 'source', link: 'link', rule: 'guardrail', word: 'word', function: 'function', action: 'action' };
 let RV = null;
 async function renderReview(v){
@@ -5906,38 +5996,63 @@ async function renderReview(v){
   const fresh = !(ui.rv && ui.rv.id === r.id);
   RV = r; ui.rv = fresh ? { id: r.id, all: {}, files: false, why: null, fixes: {}, confirmRemove: false } : ui.rv;
   // a bundle, an import, or anything over about 50 changes: the summary first (readiness WP 10)
-  if (r.large) { if (fresh || !ui.bg || ui.bg.id !== r.id) ui.bg = { id: r.id, open: null, offset: 0, page: null, files: null, file: {}, needs: null, warn: false }; v.innerHTML = main(bigHtml(r)); if (ui.bg.open) bgLoad(); return; }
+  if (r.large) { if (fresh || !ui.bg || ui.bg.id !== r.id) ui.bg = { id: r.id, open: r.total && r.total <= 12 ? 'all' : null, offset: 0, page: null, files: null, file: {}, needs: null, warn: false }; v.innerHTML = main(bigHtml(r)); if (ui.bg.open) bgLoad(); return; }
   // who owns a new metric: a picker, never filled in for you (Part 1, decision 7)
   if (fresh) loadPeople();
   v.innerHTML = main(reviewHtml(r));
 }
+// one thing that differs. A long text shows the part around the difference; all of it is one press away
+const LONG = 280;
+function diffLine(d){
+  const b = String(d.before || ''), a = String(d.after || ''), what = `<span class="hint">${esc(d.what)}:</span> `;
+  const both = (x, y) => `${b ? `<span class="rv-before">${esc(x)}</span> → ` : ''}<span>${a ? esc(y) : '<i>taken out</i>'}</span>`;
+  if (b.length <= LONG && a.length <= LONG) return `<div class="rv-diff">${what}${both(b, a)}</div>`;
+  let i = 0, j = 0; const n = Math.min(a.length, b.length);
+  while (i < n && a[i] === b[i]) i++;
+  while (j < n - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  // from the first difference to the last is more than is shown: there may be another one in it, so all is open
+  const long = [a, b].some(t => t.length - j - i > LONG - 100);
+  const part = (t) => { const from = Math.max(0, i - 50), to = Math.min(t.length, from + LONG, t.length - j + 50); return (from ? '…' : '') + t.slice(from, to) + (to < t.length ? '…' : ''); };
+  return `<div class="rv-diff">${what}${both(part(b), part(a))}<details ${long ? 'open' : ''}><summary class="lnk">Show all of it</summary>${b ? `<div class="hint">Before</div><div class="rv-all">${esc(b)}</div>` : ''}${a ? `<div class="hint">After</div><div class="rv-all">${esc(a)}</div>` : ''}</details></div>`;
+}
+// what was stopped, asked about or hidden before and isn't after this: first on the screen
+const throughHtml = (r) => {
+  const l = r.lets_through || [], row = (t) => `<div>${esc(t)}</div>`; if (!l.length) return '';
+  return `<div class="rv-note bad" id="rv-through"><span aria-hidden="true">!</span> <span><b>More may get through</b>${l.slice(0, 12).map(row).join('')}${l.length > 12 ? `<details><summary class="lnk">Show all ${fmtN(l.length)}</summary>${l.slice(12).map(row).join('')}</details>` : ''}</span></div>`;
+};
 function changeHtml(c){
   const sym = SYM[c.op] || '~', cls = c.op === 'remove' ? 'rv-op-remove' : c.op === 'add' ? 'rv-op-add' : 'rv-op-change';
   const head = (title, extra) => `<div class="rv-head"><span class="rv-sym" aria-hidden="true">${sym}</span><b>${title}</b><span class="hint">${esc(KIND_WORD[c.kind] || c.kind)}${c.op === 'remove' ? ' · removed' : c.op === 'rename' ? ' · renamed' : c.op === 'add' ? ' · new' : ' · changed'}</span>${extra || ''}</div>`;
-  const diffs = (list) => (list || []).map(d => `<div class="rv-diff"><span class="hint">${esc(d.what)}:</span> ${d.before ? `<span class="rv-before">${esc(d.before)}</span> → ` : ''}<span>${esc(d.after)}</span></div>`).join('');
+  const diffs = (list) => { const l = list || []; return l.slice(0, 20).map(diffLine).join('') + (l.length > 20 ? `<details class="rv-diff"><summary class="lnk">Show all ${fmtN(l.length)}</summary>${l.slice(20).map(diffLine).join('')}</details>` : ''); };
   const uses = (list) => (list && list.length) ? `<div class="rv-uses"><b>Still uses it:</b> ${list.map(esc).join(', ')}</div>` : '';
   let body = '';
+  const fieldRows = (list) => (list || c.fields || []).map(x => `<div class="rv-field${x.op === 'change' ? '' : ' rv-' + x.op}"><span class="rv-sym" aria-hidden="true">${SYM[x.op] || '~'}</span><span class="mono">${esc(x.name)}</span> <span>${esc(x.type || '')}</span> ${x.op === 'rename' ? `<span class="hint">${esc(x.sentence)}</span>` : x.op === 'change' ? '' : `<span class="hint">${esc(x.description || '')}</span>`}${diffs(x.diffs)}${x.op === 'remove' ? ` <span class="hint">(removed)</span>${uses(x.uses)}` : ''}</div>`).join('');
   if (c.kind === 'entity' && c.op === 'add') {
     const all = ui.rv.all[c.name], fields = c.fields || [], shown = all ? fields : fields.slice(0, 3);
     const inh = c.inherited ? `<div class="hint rv-inherited">+ ${plural(c.inherited.count, 'field')} from ${esc(c.inherited.from)} (${esc(c.inherited.names.slice(0, 3).join(', '))}${c.inherited.count > 3 ? ', …' : ''})</div>` : '';
-    body = `${c.description ? `<div>${esc(c.description)}</div>` : ''}${c.rows ? `<div class="hint">Rows: ${esc(c.rows)}</div>` : `<div class="hint">${esc(c.grain || 'no column identifies one row yet')}${c.binding ? ' · ' + esc(c.binding) : ''}</div>`}<table class="rv-fields"><tbody>${shown.map(f => `<tr><td class="mono">${esc(f.name)}${f.key ? ' <span class="chip">key</span>' : ''}</td><td>${esc(f.type)}</td><td>${f.description ? esc(f.description) : '<span class="hint">Not described.</span>'}</td></tr>`).join('')}</tbody></table>${fields.length > 3 ? `<button type="button" class="lnk small" onclick="ui.rv.all[${jq(c.name)}]=!ui.rv.all[${jq(c.name)}];renderReviewAgain()">${all ? 'Show fewer' : `+ ${fields.length - 3} more fields · show all`}</button>` : ''}${inh}`;
+    body = `${c.description ? `<div>${esc(c.description)}</div>` : ''}${c.rows ? `<div class="hint">Rows: ${esc(c.rows)}</div>` : `<div class="hint">${esc(c.grain || 'no column identifies one row yet')}${c.binding ? ' · ' + esc(c.binding) : ''}</div>`}<table class="rv-fields"><tbody>${shown.map(f => `<tr><td class="mono">${esc(f.name)}${f.key ? ' <span class="chip">key</span>' : ''}</td><td>${esc(f.type)}</td><td>${f.description ? esc(f.description) : '<span class="hint">Not described.</span>'}${diffs(f.diffs)}</td></tr>`).join('')}</tbody></table>${fields.length > 3 ? `<button type="button" class="lnk small" onclick="ui.rv.all[${jq(c.name)}]=!ui.rv.all[${jq(c.name)}];renderReviewAgain()">${all ? 'Show fewer' : `+ ${fields.length - 3} more fields · show all`}</button>` : ''}${inh}${diffs(c.diffs)}`;
     return `<div class="rv-change ${cls}">${head(esc(c.label) + (c.label !== c.name ? ` <span class="mono hint">${esc(c.name)}</span>` : ''), c.kind_of ? `<span class="hint">· a kind of ${esc(c.kind_of)}</span>` : '')}${body}</div>`;
   }
   if (c.kind === 'entity' && c.op === 'change') {
-    const f = (c.fields || []).map(x => `<div class="rv-field rv-${x.op}"><span class="rv-sym" aria-hidden="true">${SYM[x.op] || '~'}</span><span class="mono">${esc(x.name)}</span> <span>${esc(x.type || '')}</span> ${x.op === 'rename' ? `<span class="hint">${esc(x.sentence)}</span>` : x.op === 'change' ? diffs(x.diffs) : `<span class="hint">${esc(x.description || '')}</span>`}${x.op === 'remove' ? ` <span class="hint">(removed)</span>${uses(x.uses)}` : ''}</div>`).join('');
+    const f = fieldRows();
     return `<div class="rv-change ${cls}">${head(esc(c.label) + (c.label !== c.name ? ` <span class="mono hint">${esc(c.name)}</span>` : ''), `<span class="hint">· ${esc(c.summary || '')}</span>`)}${f}${diffs(c.diffs)}</div>`;
   }
   if (c.kind === 'metric' && c.op === 'add') {
-    body = `<div><b>${esc(c.label)}</b> = ${esc(c.sentence)}</div>${c.as_written ? `<div class="hint">As written: <code>${esc(c.as_written)}</code></div>` : ''}${c.preview ? `<div class="hint">${esc(c.preview)}</div>` : ''}<div class="hint">${[c.from ? 'from ' + c.from : '', c.grain ? 'per ' + c.grain : '', c.basis ? c.basis : '', c.owner ? 'owner ' + c.owner : 'no owner yet'].filter(Boolean).map(esc).join(' · ')}</div>${c.caveats ? `<div class="hint">${esc(c.caveats)}</div>` : ''}`;
+    body = `<div><b>${esc(c.label)}</b> = ${esc(c.sentence)}</div>${c.as_written ? `<div class="hint">As written: <code>${esc(c.as_written)}</code></div>` : ''}${c.preview ? `<div class="hint">${esc(c.preview)}</div>` : ''}<div class="hint">${[c.from ? 'from ' + c.from : '', c.grain ? 'per ' + c.grain : '', c.basis ? c.basis : '', c.owner ? 'owner ' + c.owner : 'no owner yet'].filter(Boolean).map(esc).join(' · ')}</div>${c.caveats ? `<div class="hint">${esc(c.caveats)}</div>` : ''}${c.description ? `<div class="hint">${esc(c.description)}</div>` : ''}${diffs(c.diffs)}`;
     return `<div class="rv-change ${cls}">${head(esc(c.label || c.name) + (c.label && c.label !== c.name ? ` <span class="mono hint">${esc(c.name)}</span>` : ''))}${body}</div>`;
   }
   if (c.op === 'add') {
     const extra = c.kind === 'rule' ? `<div>${c.sentence ? esc(c.sentence) : `<code>${esc(c.as_written)}</code>`} <span class="hint">· applies to ${esc(c.applies_to)} · ${esc(c.severity)}</span></div>${c.rationale ? `<div class="hint">Why: ${esc(c.rationale)}</div>` : ''}` : c.kind === 'link' ? `<div>${esc(c.from)} → ${esc(c.to)} (${esc(c.cardinality || '')})</div>${c.description ? `<div class="hint">${esc(c.description)}</div>` : ''}` : `<div>${esc(c.sentence || c.description || '')}</div>${c.description && c.sentence && c.description !== c.sentence ? `<div class="hint">${esc(c.description)}</div>` : ''}`;
-    return `<div class="rv-change ${cls}">${head(esc(c.label))}${extra}</div>`;
+    return `<div class="rv-change ${cls}">${head(esc(c.label))}${extra}${c.kind === 'field_set' ? fieldRows() : ''}${diffs(c.diffs)}</div>`;
   }
-  if (c.op === 'remove') return `<div class="rv-change ${cls}">${head(esc(c.label))}${c.sentence ? `<div>${esc(c.sentence)}</div>` : ''}${uses(c.uses)}</div>`;
-  if (c.op === 'rename') return `<div class="rv-change ${cls}">${head(esc(c.label))}<div>${esc(c.sentence)}${c.updated ? ` · and ${plural(c.updated, 'place')} that said ${esc(c.from)}` : ''}</div></div>`;
-  return `<div class="rv-change ${cls}">${head(esc(c.label), c.sentence ? `<span class="hint">· ${esc(c.sentence)}</span>` : '')}${diffs(c.diffs)}${c.depends && c.depends.length ? `<div class="hint">Grades that depend on it: ${c.depends.map(esc).join(', ')}</div>` : ''}</div>`;
+  if (c.op === 'remove') {
+    // what decided something stays in sight (who approved it, what was restricted); the rest of what it said folds
+    const held = (f) => (f.diffs || []).some(d => ['sensitivity', 'private'].includes(d.at)), all = c.fields || [];
+    const rest = fieldRows(all.filter(f => !held(f))) + diffs(c.said);
+    return `<div class="rv-change ${cls}">${head(esc(c.label))}${c.sentence ? `<div>${esc(c.sentence)}</div>` : ''}${uses(c.uses)}${fieldRows(all.filter(held))}${diffs(c.diffs)}${rest ? `<details class="rv-diff"><summary class="lnk">All it said</summary>${rest}</details>` : ''}</div>`;
+  }
+  if (c.op === 'rename') return `<div class="rv-change ${cls}">${head(esc(c.label))}<div>${esc(c.sentence)}${c.updated ? ` · and ${plural(c.updated, 'place')} that said ${esc(c.from)}` : ''}</div>${fieldRows()}${diffs(c.diffs)}</div>`;
+  return `<div class="rv-change ${cls}">${head(esc(c.label), c.sentence ? `<span class="hint">· ${esc(c.sentence)}</span>` : '')}${c.kind === 'field_set' ? fieldRows() : ''}${diffs(c.diffs)}${c.depends && c.depends.length ? `<div class="hint">Grades that depend on it: ${c.depends.map(esc).join(', ')}</div>` : ''}</div>`;
 }
 function questionHtml(q, i, editable){
   if (!q.ask) return `<div class="rv-q"><span aria-hidden="true">⚠</span> ${esc(q.text)}</div>`;
@@ -5980,7 +6095,7 @@ function bigHtml(r){
   const notes = (r.notes || []).map(n => `<div class="rv-note ${n.kind === 'stale' ? 'bad' : ''}"><span aria-hidden="true">${n.kind === 'stale' ? '✗' : '⟳'}</span> <span>${esc(n.text)}${n.copy ? `<div class="row mt-1"><code class="block grow">${esc(n.copy)}</code><button class="small" onclick="copyText(${jq(n.copy)})">Copy</button></div>` : ''}</span></div>`).join('');
   // the counts: one line, errors and warnings at its right
   const warnBtn = r.warnings ? `<button type="button" class="lnk" aria-expanded="${b.warn}" onclick="ui.bg.warn=!ui.bg.warn;renderReviewAgain()">${esc(pluralN(r.warnings, 'warning'))}</button>` : '0 warnings';
-  const stats = `<div class="bg-stats"><span class="bg-line">${esc(r.line || 'Nothing changes in meaning')}</span><span class="push"></span><span class="hint">${esc(pluralN(r.errors_count || 0, 'error'))} · ${warnBtn}</span></div>`;
+  const stats = `<div class="bg-stats"><span class="bg-line">${esc(r.total ? r.line || pluralN(r.total, 'change') : 'Nothing changes in meaning')}</span><span class="push"></span><span class="hint">${esc(pluralN(r.errors_count || 0, 'error'))} · ${warnBtn}</span></div>`;
   const warns = b.warn ? `<div class="bg-sect">${(r.warnings_by_code || []).map(w => `<div class="hint"><b class="mono">${esc(w.code)}</b> × ${fmtN(w.count)}: ${esc((w.first || [])[0] || '')}${w.count > 1 ? ' …' : ''}</div>`).join('')}${r.other_warnings ? `<div class="hint">The space has ${plural(r.other_warnings, 'other warning')} this proposal did not cause (see Problems).</div>` : ''}</div>` : '';
   const errors = (r.errors || []).length ? `<div class="rv-note bad"><span aria-hidden="true">✗</span> <span><b>This can't be accepted as it is</b>${r.errors.map(e => `<div>${esc(e.text)}</div>`).join('')}${r.errors_count > r.errors.length ? `<div>… and ${fmtN(r.errors_count - r.errors.length)} more</div>` : ''}</span></div>` : '';
   // a group by the name the summary gives it: "Runways", "Entities and their links"
@@ -5989,10 +6104,11 @@ function bigHtml(r){
   const groupRow = (g) => {
     const open = b.open === g.key, key = g.key;
     const need = (g.needs || []).length ? `<div class="bg-need">Needs ${esc(g.needs.map(n => n.name).join(', '))}: ${esc(g.needs.map(n => n.why).join('; '))}.</div>` : '';
-    const accept = pending && can.groups ? nameBtn(takeWords(g), 'Type your name to accept', `bgAccept(${jq(JSON.stringify(g.take && g.take.length ? g.take : [key]))})`) : '';
+    // what it needs and no group has comes with Accept all only
+    const accept = pending && can.groups && !(g.needs || []).some(n => !n.key) ? nameBtn(takeWords(g), 'Type your name to accept', `bgAccept(${jq(JSON.stringify(g.take && g.take.length ? g.take : [key]))})`) : '';
     return `<div class="bg-row${open ? ' open' : ''}"><span class="bg-name">${esc(g.name)}</span><span class="hint">${g.entities ? esc(pluralN(g.entities, 'entity', 'entities')) + ' · ' : ''}${esc(pluralN(g.things, 'change'))}</span><span class="bg-btns"><button type="button" class="small" id="bg-open-${esc(key.replace(/[^A-Za-z0-9]/g, '_'))}" aria-expanded="${open}" onclick="bgOpen(${jq(key)})">${open ? 'Close' : 'Open'}</button>${accept}</span>${need}</div>`;
   };
-  const areas = (r.areas || []).length ? `<div class="bg-sect"><span class="caps">By area</span>${r.areas.map(groupRow).join('')}<div class="bg-row${b.open === 'all' ? ' open' : ''}"><span class="bg-name">Everything</span><span class="hint">${esc(pluralN(r.total, 'change'))}</span><span class="bg-btns"><button type="button" class="small" id="bg-open-all" aria-expanded="${b.open === 'all'}" onclick="bgOpen('all')">${b.open === 'all' ? 'Close' : 'Open'}</button></span></div></div>` : '';
+  const areas = r.total ? `<div class="bg-sect">${(r.areas || []).length ? '<span class="caps">By area</span>' : ''}${(r.areas || []).map(groupRow).join('')}<div class="bg-row${b.open === 'all' ? ' open' : ''}"><span class="bg-name">Everything</span><span class="hint">${esc(pluralN(r.total, 'change'))}</span><span class="bg-btns"><button type="button" class="small" id="bg-open-all" aria-expanded="${b.open === 'all'}" onclick="bgOpen('all')">${b.open === 'all' ? 'Close' : 'Open'}</button></span></div></div>` : '';
   const kinds = (r.kinds || []).length > 1 ? `<details class="bg-sect" ${b.kinds ? 'open' : ''} ontoggle="ui.bg.kinds=this.open"><summary class="caps">Or by kind of thing</summary>${r.kinds.map(groupRow).join('')}</details>` : '';
   const first = (r.first || []).length ? `<div class="bg-sect"><span class="caps">Look at these first</span><ul class="bg-first">${r.first.map(f => `<li><b>${esc(f.text)}</b>${(f.names || []).length ? `: <span class="hint">${esc(f.names.join(', '))}${f.count > f.names.length ? ', …' : ''}</span>` : ''}</li>`).join('')}</ul></div>` : (pending ? `<div class="hint">Nothing stands out: no blocking guardrail without a rationale, no entity without a key, no name close to an existing one.</div>` : '');
   // what a group needs, when the server said so on Accept
@@ -6014,7 +6130,7 @@ function bigHtml(r){
   const top = (r.areas || []).find(g => g.entities > 0);
   let actions = '';
   if (pending) {
-    const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
+    const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; ${r.draft ? esc(r.draft.who) + ' sees this' : 'kept with the suggestion'})</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" ${r.draft ? 'maxlength="300"' : ''} oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn(r.draft ? 'Give it back' : 'Set aside', 'Type your name to set aside', `dismissP(${jq(id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const topBtn = top && can.groups ? nameBtn(`Accept ${top.name} (${pluralN(top.entities, 'entity', 'entities')} and what belongs to them)${(top.take || []).length > 1 ? ' with ' + top.take.slice(1).map(gname).join(', ') : ''}`, 'Type your name to accept', `bgAccept(${jq(JSON.stringify(top.take && top.take.length ? top.take : [top.key]))})`, 'small') : '';
     const topSlot = topBtn ? `<span class="bg-top">${topBtn}</span>` : '';
     actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.branch ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.</div>` : ''}`;
@@ -6022,7 +6138,7 @@ function bigHtml(r){
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>`;
   }
   const nameBox = (pending && (can.accept || can.dismiss)) || (r.status === 'set_aside' && can.reopen) ? nameBoxHtml('rv-name') : '';
-  return `<div class="rv bg-summary"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.title || r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${notes}${done}${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}${nameBox}${files}${actions}</div>`;
+  return `<div class="rv bg-summary"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.title || r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${notes}${done}${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}${nameBox}${files}${actions}</div>`;
 }
 // draw again, keeping the focus on the control that had it (a whole-screen redraw would drop it)
 function bgDraw(focusId){
@@ -6081,7 +6197,7 @@ async function bgAcceptAll(id){
   if (gone && !confirm(`Accepting all of it also removes ${gone}. Accept all ${fmtN(r.total)} changes?`)) return;
   if (!decideName()) return;
   const res = await post(B + '/api/proposals/accept', { id, seen: r.fingerprint || '', fixes: [] });
-  if (res.written) { toast(res); ui.bg = null; ui.rv = null; await loadSummary(); renderReview($('view')); return; }
+  if (res.written) { toast(res); ui.bg = null; ui.rv = null; await loadSummary(); if (r.draft) go('needs'); else renderReview($('view')); return; }
   if (res.approved) { toast(res); ui.rv = null; renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   if (res.stale) renderReview($('view'));
@@ -6115,7 +6231,8 @@ function reviewHtml(r){
   const countRow = (label, list) => (list && list.length) ? `<div class="rv-count"><span class="rv-count-l">${label}</span><span>${list.map(esc).join(' · ')}</span></div>` : '';
   const kindsHint = hintLine((r.changes || []).map(x => KIND_HINT[x.kind]));
   const changes = (r.changes || []).length ? (r.changes || []).map(changeHtml).join('') : `<div class="hint">Nothing changes in meaning: only how the files are laid out.</div>`;
-  const editable = r.status === 'pending' && !!can.accept;
+  // a draft is accepted as its author wrote it; where a review is required, so is everything (issue 108)
+  const editable = r.status === 'pending' && !!can.accept && !r.draft && !(AUTH && AUTH.review_required);
   const qs = (r.questions || []), asks = qs.filter(q => q.ask);
   const questions = qs.length ? `<div class="rv-qs">${qs.map((q, i) => questionHtml(q, i, editable)).join('')}</div>` : '';
   const errors = (r.errors || []).length ? `<div class="rv-note bad"><span aria-hidden="true">✗</span> <span><b>This can't be accepted as it is</b>${r.errors.map(e => `<div>${esc(e.text)}</div>`).join('')}</span></div>` : '';
@@ -6128,14 +6245,14 @@ function reviewHtml(r){
   const nameBox = decidable ? nameBoxHtml('rv-name') : '';
   let actions = '';
   if (r.status === 'pending') {
-    const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(r.id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
+    const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; ${r.draft ? esc(r.draft.who) + ' sees this' : 'kept with the suggestion'})</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" ${r.draft ? 'maxlength="300"' : ''} oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn(r.draft ? 'Give it back' : 'Set aside', r.draft ? 'Type your name to give it back' : 'Type your name to set aside', `dismissP(${jq(r.id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const confirmRm = removes.length && ui.rv.confirmRemove ? `<div class="rv-note bad"><span aria-hidden="true">−</span> <span>Accepting removes ${removes.map(x => esc(x.label)).join(', ')}. Press again to confirm.</span></div>` : '';
-    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runKept(r) < ((r.run || {}).claims || []).length ? `Accept ${runKept(r)} of ${r.run.claims.length} as {n}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
+    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runKept(r) < ((r.run || {}).claims || []).length ? `Accept ${runKept(r)} of ${r.run.claims.length} as {n}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.draft ? `<div class="hint">It is ${esc(r.draft.who)}’s draft, <span class="mono">${esc(r.branch)}</span>. Accept puts it on main, which AI apps read, and History names you both; Not now gives it back.</div>` : r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
   } else {
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/map')})">Show on the map</button>` : ''}</div>`;
   }
   const files = ui.rv.files ? (r.files || []).map(f => `<div class="small mt-1"><b class="mono">${esc(f.file)}</b> <span class="hint">${esc((f.summaries || []).join('; '))}${f.comments_lost ? ` · loses ${plural(f.comments_lost, 'comment')}` : ''}</span></div><div class="diff">${diffHtml(f.before, f.after)}</div>`).join('') : '';
-  return `<div class="rv"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.run ? r.run.headline : r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${r.status !== 'pending' ? nameBox : ''}${notes}${r.run ? runHtml(r) : ''}<div class="rv-counts">${countRow('Adds', counts.adds)}${countRow('Changes', counts.changes)}${countRow('Removes', counts.removes)}${kindsHint}</div><div class="rv-changes">${changes}</div>${errors}${questions}${asks.length ? '' : ''}${others}${advice}${undo && r.status === 'pending' ? `<div class="hint">${esc(undo.text)}</div>` : ''}${r.status === 'pending' ? nameBox : ''}${files}${actions}</div>`;
+  return `<div class="rv"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.run ? r.run.headline : r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${r.status !== 'pending' ? nameBox : ''}${notes}${r.run ? runHtml(r) : ''}<div class="rv-counts">${countRow('Adds', counts.adds)}${countRow('Changes', counts.changes)}${countRow('Removes', counts.removes)}${kindsHint}</div><div class="rv-changes">${changes}</div>${errors}${questions}${asks.length ? '' : ''}${others}${advice}${undo && r.status === 'pending' ? `<div class="hint">${esc(undo.text)}</div>` : ''}${r.status === 'pending' ? nameBox : ''}${files}${actions}</div>`;
 }
 function copyText(t){ try { navigator.clipboard.writeText(t); note('Copied'); } catch (e) { note('Copy did not work here; select the text instead', true); } }
 // a run's proposal (learn_run): each claim beside the step that showed it, with Keep / Leave out before Accept.
@@ -6183,7 +6300,7 @@ async function acceptP(id){
   });
   const left = runLeft(r);
   const res = await post(B + '/api/proposals/accept', left.length ? { id, seen: r.fingerprint || '', fixes, leave_out: left } : { id, seen: r.fingerprint || '', fixes });
-  if (res.written) { toast(res); ui.rv = null; await loadSummary(); renderReview($('view')); return; }
+  if (res.written) { toast(res); ui.rv = null; await loadSummary(); if (r.draft) go('needs'); else renderReview($('view')); return; }
   if (res.approved) { toast(res); ui.rv = null; renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   renderReview($('view'));
@@ -6199,7 +6316,7 @@ async function dismissP(id){
   if (!decideName()) return;
   const res = await post(B + '/api/proposals/dismiss', { id, why: (ui.rv && ui.rv.why) || '' });
   if (res.error) { note(res.error, true); return; }
-  note('Set aside'); ui.rv = null; await loadSummary(); renderReview($('view'));
+  note(res.summary || 'Set aside'); ui.rv = null; await loadSummary(); renderReview($('view'));
 }
 async function takeBack(id){
   if (!decideName()) return;
@@ -6275,9 +6392,18 @@ async function renderDiagnostics(v){
 }
 
 // --- YAML editor (whole file) and template-based creation ---
+// a file's text as this person has it: on their draft when the draft has it, else main's; and which text that was,
+// so a save from an editor left open can't undo a later one
+async function yamlOf(file){
+  const r = await fetch(B + '/api/yaml?file=' + encodeURIComponent(file), withMe({ headers: { 'X-Lorefile': 'page' } }));
+  if (r.status === 401) { signedOut(); return new Promise(() => {}); }
+  if (r.ok) return { text: await r.text(), seen: r.headers.get('X-Lorefile-Seen') || '' };
+  return { error: (await r.json().catch(() => ({}))).error || 'The server did not answer.' };
+}
+const yamlText = (y) => y.error ? y.error : y.text;
 async function openEditor(file, name, kind){
-  const text = await fetch(B + '/api/yaml?file=' + encodeURIComponent(file)).then(r => r.text());
-  ui.editor = { file, name, kind, text, isNew: false, readOnly: ro() };
+  const y = await yamlOf(file); if (y.error) { note(y.error, true); return; }
+  ui.editor = { file, name, kind, text: y.text, seen: y.seen, isNew: false, readOnly: ro() };
   if (route.screen !== 'entities' && route.screen !== 'actions') { $('view').innerHTML = main(editorHtml()); wireEditor(); } else render();
 }
 async function startNew(kind){
@@ -6294,7 +6420,8 @@ function editorHtml(){
   const e = ui.editor;
   if (e.readOnly) return viewerHtml(e);
   const head = e.isNew ? `<h1>New ${e.kind === 'constraint' ? 'guardrail' : e.kind}</h1><div class="desc">Fill in the template and save. ${e.kind === 'constraint' ? 'The rule is appended to the chosen file; the rest of that file stays exactly as it is.' : `The file goes to <code id="new-path">${esc(kindFolder[e.kind])}/${esc(snake(e.name||'<name>'))}.yaml</code>.`}</div><div class="form"><label>Name</label><input id="new-name" value="${esc(e.name)}" oninput="newNameChanged(this.value)">${e.kind==='constraint'?`<label>File</label><select onchange="ui.editor.constraintFile=this.value">${(O.constraint_files||[]).map(f => `<option ${e.constraintFile===f?'selected':''}>${esc(f)}</option>`).join('')}<option value="">new file: constraints/&lt;id&gt;.yaml</option></select>`:''}</div>` : `<div class="row"><h1>${esc(e.name)}<small>editing ${esc(e.file)}</small></h1></div>`;
-  return head + `<div id="ed-diags"></div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" ${e.isNew?'oninput="ui.editor.touched=true"':''}>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="${e.isNew?'saveNew()':'saveEdit()'}">Save</button><button onclick="cancelEdit()">Cancel</button><span class="hint">⌘/Ctrl+S saves · the whole ontology is compiled with your text in place before anything is written</span><span class="grow"></span>${e.isNew?'':'<button class="danger" onclick="deleteFile()">Delete file</button>'}</div>`;
+  const back = String(e.seen || '').startsWith('back-');
+  return head + (back ? `<div class="banner" id="ed-back">Your draft takes this file out, and ${esc((DRAFT && DRAFT.draft && DRAFT.draft.main) || 'main')} still has it, as below. Save puts it back. To take it out after all: Save, Update my draft, then delete it again.</div>` : '') + `<div id="ed-diags"></div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" ${e.isNew?'oninput="ui.editor.touched=true"':''}>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="${e.isNew?'saveNew()':'saveEdit()'}">Save</button><button onclick="cancelEdit()">Cancel</button><span class="hint">⌘/Ctrl+S saves · the whole ontology is compiled with your text in place before anything is written</span><span class="grow"></span>${e.isNew || back ?'':'<button class="danger" onclick="deleteFile()">Delete file</button>'}</div>`;
 }
 // read-only: the same file, readonly, with no Save or Delete; Copy YAML, Open in Files and (for a shipped space) copy it into a space of your own
 function viewerHtml(e){
@@ -6314,7 +6441,7 @@ async function copyYaml(){
 function wireEditor(){ const t = $('ed-text'); if (!t || ui.editor.readOnly) return; t.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); ui.editor.isNew ? saveNew() : saveEdit(); } if (e.key === 'Tab') { e.preventDefault(); const s = t.selectionStart, en = t.selectionEnd; t.value = t.value.slice(0, s) + '  ' + t.value.slice(en); t.selectionStart = t.selectionEnd = s + 2; ui.editor.touched = true; } }); }
 function newNameChanged(v){ ui.editor.name = v.trim(); if (!ui.editor.touched) { fillTemplate(); $('ed-text').value = ui.editor.text; } const p = $('new-path'); if (p) p.textContent = `${kindFolder[ui.editor.kind]}/${snake(ui.editor.name||'<name>')}.yaml`; }
 function showDiags(r){ const el = $('ed-diags'); if (!el) return; let h = r.error ? `<div class="d error">✗ ${esc(r.error)}</div>` : (!r.ok ? `<div class="d error">✗ Not saved: fix the ${r.errors} error${r.errors===1?'':'s'} below. Nothing was written.</div>` : ''); for (const d of (r.diagnostics||[])) h += `<div class="d ${d.level}">${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)}${d.file?` <span class="muted">[${esc(d.file)}]</span>`:''}</div>`; el.innerHTML = h; }
-async function saveEdit(){ const r = await post(B + '/api/edit', { file: ui.editor.file, content: $('ed-text').value }); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite(r); }
+async function saveEdit(){ const r = await post(B + '/api/edit', { file: ui.editor.file, content: $('ed-text').value, seen: ui.editor.seen }); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite(r); }
 async function saveNew(){ const e = ui.editor; if (!e.name) { showDiags({ error: 'Give it a name first.' }); return; } const body = { kind: e.kind, name: e.name, content: $('ed-text').value }; if (e.kind === 'constraint' && e.constraintFile) body.file = e.constraintFile; const r = await post(B + '/api/create', body); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite(r); const dest = { type: ['entities', r.name || e.name], constraint: ['rules', r.name || e.name], action: ['actions', r.name || e.name], relationship: ['links', ''], source: ['sources', ''], metric: ['logic', r.name || e.name], function: ['logic', ''] }[e.kind]; if (dest) go(dest[0], dest[1]); }
 function cancelEdit(){ ui.editor = null; render(); }
 async function deleteFile(){ const file = ui.editor.file; if (!confirm(`Delete ${file}?\n\nThe ontology is compiled without it first: anything that still refers to what it declares blocks the delete.`)) return; const r = await api(B + '/api/file?file=' + encodeURIComponent(file), { method: 'DELETE', headers: { 'X-Lorefile': 'page' } }); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite({ ...r, summary: 'Deleted ' + file }); go(route.screen); }

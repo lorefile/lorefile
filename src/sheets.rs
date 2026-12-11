@@ -1050,11 +1050,10 @@ impl<'a> Ctx<'a> {
     /// `rel`, or the first free sibling (`-2`, `-3`, …): an import never writes over a file it
     /// did not mean to replace.
     fn free(&self, rel: &str) -> String {
-        if !self.taken(rel) {
-            return rel.to_string();
-        }
+        // in the folders as the space spells them
+        let made = |rel: &str| self.existing.map(|o| crate::onename::there(&o.root, self.files.keys(), rel)).unwrap_or_else(|| rel.to_string());
         let stem = rel.trim_end_matches(".yaml");
-        (2..).map(|n| format!("{}-{}.yaml", stem, n)).find(|p| !self.taken(p)).unwrap_or_else(|| rel.to_string())
+        std::iter::once(rel.to_string()).chain((2..).map(|n| format!("{}-{}.yaml", stem, n))).map(|p| made(&p)).find(|p| !self.taken(p)).unwrap_or_else(|| rel.to_string())
     }
 
     /// One thing in a file of its own: an entity, an action, a source, a field set. In a space

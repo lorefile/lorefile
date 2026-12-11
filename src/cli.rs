@@ -175,6 +175,11 @@ enum Cmd {
         /// Let the page create, edit and delete YAML files (default: read-only).
         #[arg(long)]
         allow_edit: bool,
+        /// [experimental] No definition reaches main without the Accept of a person other than the one
+        /// who wrote it: Publish is refused, and what an AI app suggests always waits. Undo and grades
+        /// are the exceptions. People are told apart by their own sign-in (`lorefile team add`).
+        #[arg(long, requires = "allow_edit", conflicts_with = "no_auth")]
+        require_review: bool,
         /// Commit each accepted change even when the space sits inside some other repository.
         /// (Spaces with a history of their own commit every change by default.)
         #[arg(long, requires = "allow_edit", conflicts_with = "no_commit_edits")]
@@ -250,6 +255,12 @@ enum Cmd {
         /// itself on the command line.
         #[arg(long, value_name = "FILE")]
         events_secret_file: Option<PathBuf>,
+        /// [experimental] Keep the space in a Google Cloud Storage bucket, e.g. gs://restaurant/hr:
+        /// the folder becomes a working copy, and nothing is said to be saved until the bucket has
+        /// it. An empty bucket is filled from the folder, an empty folder from the bucket. The key is
+        /// the file GOOGLE_APPLICATION_CREDENTIALS names, or a Google Cloud server's own account.
+        #[arg(long, value_name = "ADDRESS", conflicts_with_all = ["no_commit_edits", "no_history"])]
+        bucket: Option<String>,
     },
     /// Who stands behind each definition: list the grades, accept, or record a check.
     Trust {
@@ -359,6 +370,11 @@ enum Cmd {
     Token {
         #[command(subcommand)]
         op: Option<TokenCmd>,
+    },
+    /// [experimental] The people who share this server's page: each signs in with a link of their own.
+    Team {
+        #[command(subcommand)]
+        op: Option<TeamCmd>,
     },
     /// Write the space for other tools: `--ossie` (Apache Ossie), `--rdf` (OWL, SKOS and SHACL) or `--markdown` (notes for a notes app).
     /// Or the whole space as one file, to load elsewhere: `--to acme.tar`.
@@ -516,6 +532,20 @@ enum TokenCmd {
     },
     /// Revoke a token: a server running on this folder refuses it from its next request.
     Revoke { name: String },
+}
+
+#[derive(Subcommand)]
+enum TeamCmd {
+    /// Everybody on the team, when they were added and last here (the default). Never a token or a hash.
+    List,
+    /// Add a person and print their sign-in link's token once. Lorefile keeps only its hash.
+    Add {
+        /// The person's name, as History will say it.
+        name: String,
+    },
+    /// Remove a person: a server running on this folder refuses their sign-in, their AI apps' tokens
+    /// and their connections from its next request. Their draft stays.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -888,7 +918,7 @@ fn preview_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_roo
     let rel = loader::manifest_rel(dir, &Default::default());
     let text = std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
     let new = preview::set_in_manifest(&text, &on);
-    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(dir, spaces_root);
     let summary = format!("Turned preview {} {}", name, if turn_on { "on" } else { "off" });
     let out = edit::apply_many(dir, cfg, report, &[(rel.to_string(), new)], &edit::Note { via: "person via CLI", summary: &summary, ..Default::default() }, None);
     if as_json {
@@ -1050,6 +1080,10 @@ pub fn main() -> Result<()> {
     // says so here, never a file in the space (which an agent could propose)
     sources::set_data_dirs(&cli.data_dir).map_err(|e| anyhow::anyhow!(e))?;
 
+    // the working copy of a space kept in a bucket is its server's alone to write (#110)
+    for dir in writes_to(&cli) {
+        bucket::refuse_elsewhere(&dir).map_err(|e| anyhow::anyhow!(e))?;
+    }
     if let Cmd::Init { path } = &cli.cmd {
         let target = path.clone().unwrap_or_else(|| PathBuf::from("ontology"));
         return init(&target);
@@ -1079,6 +1113,13 @@ pub fn main() -> Result<()> {
             bail!("folder not found: {}", dir.display());
         }
         return token_cmd(op.as_ref().unwrap_or(&TokenCmd::List), &dir, cli.json);
+    }
+    if let Cmd::Team { op } = &cli.cmd {
+        let dir = resolve_dir(cli.dir.clone());
+        if !dir.exists() {
+            bail!("folder not found: {}", dir.display());
+        }
+        return team_cmd(op.as_ref().unwrap_or(&TeamCmd::List), &dir, cli.json);
     }
     if let Cmd::Import { from: Some(file), into: Some(into), keep_grades, .. } = &cli.cmd {
         return import_one_file(file, into, *keep_grades, cli.json);
@@ -1123,6 +1164,11 @@ pub fn main() -> Result<()> {
     if !is_server && !dir.exists() {
         bail!("folder not found: {}", dir.display());
     }
+    // the folder and its bucket made one, before anything looks at the folder (#110)
+    let home = match &cli.cmd {
+        Cmd::Serve { bucket: Some(address), .. } => Some(bucket::Home::open(&dir, address).map_err(|e| anyhow::anyhow!(e))?),
+        _ => None,
+    };
     // only the servers write out the shipped examples; a read command touches nothing
     let mut reg = Registry::discover(&dir, is_server && !cli.no_examples, is_server)?;
     if !is_server && !cli.no_examples {
@@ -1137,19 +1183,20 @@ pub fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
+        Cmd::Serve { port, host, allow_edit, require_review, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
             let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
                 public_url: public_url.as_deref().map(oauth::pin).transpose().map_err(|e| anyhow::anyhow!(e))?,
                 redirects: oauth_redirect.iter().map(|u| oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?,
+                require_review,
             };
             let mut login = serve::resolve_login(&reg.root, token, agent_token, no_auth)?;
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events);
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events, home);
         }
         _ => {}
     }
@@ -1638,7 +1685,7 @@ pub fn main() -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Team { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -1660,7 +1707,7 @@ fn seen_cmd(report: &validate::Report, dir: &std::path::Path, spaces_root: &std:
     if new == text {
         return Ok(format!("checked_with: {} was already set", running));
     }
-    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(dir, spaces_root);
     let summary = format!("Seen every announced check change up to Lorefile {}", running);
     let out = edit::apply_many(dir, cfg, report, &[(rel.to_string(), new)], &edit::Note { via: "person via CLI", summary: &summary, ..Default::default() }, None);
     if let Some(r) = &out.refused {
@@ -1762,7 +1809,7 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
     if builtin {
         bail!("this is a shipped example and stays read-only; copy it into a space of your own to grade it");
     }
-    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(dir, spaces_root);
     let out = edit::grade(dir, cfg, report, &gop, &by);
     if as_json {
         print_json(&out.to_json());
@@ -2327,6 +2374,28 @@ fn print_table(res: &data::QueryResult) {
     }
 }
 
+/// The folders a command would write a space's files, history or suggestions in by itself: the space's, or
+/// every space's of the folder. `lorefile mcp` is one: an agent on it suggests.
+fn writes_to(cli: &Cli) -> Vec<PathBuf> {
+    let into = |d: &Option<PathBuf>, report: bool| d.iter().filter(|_| !report).cloned().collect();
+    let here = match &cli.cmd {
+        Cmd::Import { into: to, report, .. } => return into(to, *report),
+        Cmd::Serve { bucket: None, .. } | Cmd::Mcp { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Propose { .. } => true,
+        Cmd::Sync { status, .. } => !status,
+        Cmd::Migrate { dry_run, .. } => !dry_run,
+        Cmd::Validate { seen, .. } => *seen,
+        Cmd::Trust { op } => !matches!(op, None | Some(TrustCmd::List)),
+        Cmd::Preview { op } => !matches!(op, None | Some(PreviewCmd::List)),
+        _ => false,
+    };
+    if !here {
+        return Vec::new();
+    }
+    let dir = resolve_dir(cli.dir.clone());
+    let inside = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| cli.space.as_ref().is_none_or(|s| e.file_name().to_str() == Some(s.as_str()))).map(|e| e.path()).collect::<Vec<_>>();
+    std::iter::once(dir).chain(inside).collect()
+}
+
 /// History on by default (specs/2026-11-28-history-branches-identity.md, decision 1): before a
 /// server that may write answers anything, each space of yours with no repository yet gets one
 /// (`git init -b main` and a first commit, by Lorefile), with one line each. A space inside another
@@ -2416,6 +2485,55 @@ fn global_space_before_add(args: &[String]) -> bool {
     false
 }
 
+/// `lorefile team add | list | remove` (#108, experimental).
+fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
+    match op {
+        TeamCmd::Add { name } => {
+            let (p, token) = crate::team::add(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            // a draft is kept by its author's name: one that is there becomes this person's
+            let spaces: Vec<(String, PathBuf)> = Registry::discover(dir, false, false).map(|r| r.user_spaces().iter().map(|s| (s.id.clone(), s.dir.clone())).collect()).unwrap_or_default();
+            let drafts = crate::branch::drafts_of(dir, &spaces, &p.name);
+            if json_out {
+                print_json(&json!({ "name": p.name, "token": token, "path": format!("/?token={}", token), "drafts": drafts }));
+                return Ok(());
+            }
+            if !drafts.is_empty() {
+                println!("There is a draft under this name already, in {}: it is {}'s now. If it was somebody else's, remove {} and add them under another name.", drafts.join(", "), p.name, p.name);
+                println!();
+            }
+            println!("Added {}. Their sign-in link is your server's address and then", p.name);
+            println!();
+            println!("  /?token={}", token);
+            println!();
+            println!("Shown once: give it to {} and nobody else. Lorefile keeps only its hash, in {}.", p.name, crate::team::file_of(dir).display());
+            println!("It opens the page, never the AI connection: {} makes tokens for their own AI apps there.", p.name);
+        }
+        TeamCmd::List => {
+            let list = crate::team::list(dir).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&json!({ "people": list }));
+            } else if list.is_empty() {
+                println!("Nobody was added yet: the owner, who has the login token, is here alone. Add a person: lorefile team add <name>");
+            } else {
+                let w = list.iter().map(|p| p.name.chars().count()).max().unwrap_or(0).max(4);
+                println!("{:<w$}  {:<10}  Last here", "Name", "Added", w = w);
+                for p in &list {
+                    println!("{:<w$}  {:<10}  {}", p.name, token_day(Some(&p.created), false), token_day(p.last_seen.as_deref(), true), w = w);
+                }
+            }
+        }
+        TeamCmd::Remove { name } => {
+            let p = crate::team::remove(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            if json_out {
+                print_json(&json!({ "removed": p.name }));
+            } else {
+                println!("Removed {}. A running server refuses their sign-in and their AI apps from its next request; their draft stays.", p.name);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `lorefile token add | list | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     if let Some(s) = tokens::why_new(dir) {
@@ -2456,7 +2574,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 // a space of its list the folder no longer holds is marked; the token keeps the others (#78)
                 let spaces = t.spaces.as_ref().map(|s| s.iter().map(|x| if t.gone.contains(x) { format!("{} (gone)", x) } else { x.clone() }).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| "all".into());
                 rows.push([
-                    t.name.clone(),
+                    t.person.as_ref().map(|p| format!("{} (for {})", t.name, p)).unwrap_or_else(|| t.name.clone()),
                     t.level.words().to_string(),
                     if t.private { "on" } else { "off" }.to_string(),
                     t.acts_as.clone().unwrap_or_else(|| "-".into()),
@@ -2553,7 +2671,7 @@ fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
     } else {
         edit::CommitPolicy::Auto
     };
-    EditConfig { allow, commit: false, policy, git_silent: false, own: false }
+    EditConfig { allow, commit: false, policy, git_silent: false, own: false, reviewed: false }
 }
 
 fn init(target: &Path) -> Result<()> {
@@ -2643,7 +2761,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false, None)
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false, None, None)
 }
 
 /// `lorefile examples`: list, add, remove.

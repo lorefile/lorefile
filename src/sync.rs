@@ -316,6 +316,9 @@ fn compared(before: &Ontology, after: &Ontology) -> BTreeMap<String, String> {
                 }
             }
             "rename" => {
+                for f in c["fields"].as_array().into_iter().flatten() {
+                    add(format!("field {}.{}", name, s(&f["name"])), if s(&f["op"]) == "remove" { "removed".into() } else { diffs_words(f) });
+                }
                 add(format!("{} {}", kind, s(&c["from"])), format!("renamed to {}", name));
                 add(format!("{} {}", kind, name), format!("renamed from {}", s(&c["from"])));
             }
@@ -861,6 +864,7 @@ fn restore(repo: &Path, spaces: &[PathBuf], head: &str, tip: &str, touched: &BTr
     }
     for (refname, was, now) in drafts {
         h.update_ref(repo, &refname, &was, Some(&now), "lorefile: sync stopped, draft put back")?;
+        asked_moved(repo, spaces, &crate::branch::Repo::short(&refname), &now, &was);
     }
     stop_working(repo);
     Ok(())
@@ -1235,7 +1239,7 @@ fn answer(keep: &[(String, Keep)], item: &str) -> Option<Keep> {
 
 /// The save gate as sync uses it: edits on, each change its own commit, in the space's own history.
 fn gate() -> EditConfig {
-    EditConfig { allow: true, commit: true, policy: edit::CommitPolicy::Auto, git_silent: false, own: true }
+    EditConfig { allow: true, commit: true, policy: edit::CommitPolicy::Auto, git_silent: false, own: true, reviewed: false }
 }
 
 /// The words a refused save gives.
@@ -1691,8 +1695,18 @@ fn move_drafts(repo: &Path, spaces: &[PathBuf], drafts: &[OpenDraft]) -> Result<
     }
     for (d, new) in drafts.iter().zip(&made) {
         h.update_ref(repo, &format!("refs/heads/{}", d.short), new, Some(&d.tip), "lorefile: sync, moved along").map_err(|_| format!("{} changed while sync worked: sync again", d.words))?;
+        asked_moved(repo, &spaces[d.space..=d.space], &d.short, &d.tip, new);
     }
     Ok(())
+}
+
+/// A moved draft that waits for a review (#108) goes on waiting.
+fn asked_moved(repo: &Path, spaces: &[PathBuf], short: &str, was: &str, now: &str) {
+    for dir in spaces {
+        if let Ok(Some(r)) = crate::branch::Repo::of(dir, repo) {
+            crate::asks::moved(dir, &r, short, was, now);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -12,10 +12,11 @@
 //! that holds things of several groups (a glossary, `ontology.yaml`'s areas) goes as main's text
 //! with only that group's items laid in. What a group points at that sits in another group (a
 //! link from Stands to an entity in Runways) is named, and the person can take both. What
-//! belongs to no group (a function, a source nobody binds) rides along with the first group.
+//! belongs to no group (by area, a function; always, the space's own keys) waits for Accept all:
+//! Accept beside a group writes what that group's cards show and nothing else (`only_shown`).
 //! Nothing here writes: the caller merges the plan through the save gate.
 
-use super::{agent_label, compare, fingerprint, headline, how_words, own_texts, overlay, plural, prepare, questions, Ctx, Prepared, READ_ONLY};
+use super::{agent_label, compare_whole, fingerprint, headline, how_words, lets_through, own_texts, overlay, plural, prepare, questions, Ctx, Prepared, READ_ONLY};
 use crate::ontology::Ontology;
 use crate::proposals::Proposal;
 use crate::validate::{Level, Report};
@@ -70,9 +71,9 @@ struct Item {
     name: String,
     /// The list it sits in (`terms`), or `None` when the file is the thing.
     list: Option<&'static str>,
-    /// Area groups (`area:Stands`); empty: it rides along with the first group.
+    /// Area groups (`area:Stands`); empty: it belongs to none, and waits for Accept all.
     area: Vec<String>,
-    /// Kind groups (`kind:rule`); empty: it rides along with the first group.
+    /// Kind groups (`kind:rule`).
     kinds: Vec<String>,
     /// New things of the proposal it points at: (kind, name, how).
     needs: Vec<(&'static str, String, &'static str)>,
@@ -84,6 +85,8 @@ struct Item {
 struct FileItems {
     file: String,
     items: Vec<Item>,
+    /// Its other keys differ from main's (`params:`, `time_zone:`): they are no group's.
+    own: bool,
 }
 
 /// One group a person can accept: an area, or a kind of thing.
@@ -117,6 +120,8 @@ pub struct Big {
     pub warnings: usize,
     pub other_warnings: usize,
     pub first: Vec<Json>,
+    /// What it lets through that was stopped, asked about or hidden before.
+    pub lets_through: Vec<String>,
     pub areas: Vec<Group>,
     pub kinds: Vec<Group>,
     pub headline: String,
@@ -228,9 +233,11 @@ fn groups_of(o: &Ontology, kind: &str, name: &str) -> (Vec<String>, Vec<String>)
             if o.metrics.values().any(|m| m.source.iter().chain(m.variants.iter().map(|v| &v.source)).any(|s| s.connection == name)) {
                 k.push("kind:metric".into());
             }
+            if k.is_empty() {
+                k.push("kind:source".into());
+            }
             k
         }
-        "function" => vec![],
         _ => vec![kind_group(kind).to_string()],
     };
     (area, kinds)
@@ -370,7 +377,7 @@ fn items_of(rel: &str, theirs: &str, base: Option<&str>, a: &Ontology, m: &Ontol
         Item { kind, name, list, area, kinds, needs, removed }
     };
     if rel.ends_with("ontology.yaml") || rel.ends_with("ontology.yml") {
-        // `ontology.yaml`: its areas are items; the rest of it rides along
+        // `ontology.yaml`: its areas are items; the rest of it is no group's (`own_keys`)
     } else if let Some((key, kind)) = SINGLE.iter().find(|(k, _)| tv.get(*k).is_some()) {
         return key_str(&tv, key).map(|n| vec![make(kind, n, None, false)]).unwrap_or_default();
     }
@@ -393,8 +400,22 @@ fn items_of(rel: &str, theirs: &str, base: Option<&str>, a: &Ontology, m: &Ontol
     out
 }
 
+/// Whether a file's keys that are no list of things differ from main's: `ontology.yaml`'s own, people. A
+/// file that is one definition has none, and one that only moves lines or comments neither.
+fn own_keys(rel: &str, theirs: &str, base: Option<&str>) -> bool {
+    let parse = |t: &str| serde_yaml::from_str::<Yaml>(t).ok();
+    let Some(tv) = parse(theirs) else { return true };
+    let manifest = rel.ends_with("ontology.yaml") || rel.ends_with("ontology.yml");
+    if !manifest && SINGLE.iter().any(|(k, _)| tv.get(*k).is_some()) {
+        return false;
+    }
+    let rest = |v: Option<Yaml>| -> serde_yaml::Mapping { v.and_then(|v| v.as_mapping().cloned()).unwrap_or_default().into_iter().filter(|(k, _)| !LISTS.iter().any(|(l, _, _)| k.as_str() == Some(l))).collect() };
+    rest(Some(tv)) != rest(base.and_then(parse))
+}
+
 /// One file with only the items `takes` says laid over main's text (`base`): items of other
-/// groups stay as main has them, and what is not an item (a name, the format) is the proposal's.
+/// groups, and the keys that are no item (a param, the time zone), stay as main has them. A file main
+/// doesn't have brings its own.
 fn merge_partial(base: Option<&str>, theirs: &str, takes: &dyn Fn(&str, &str) -> bool) -> Result<String, String> {
     let parse = |t: &str| serde_yaml::from_str::<Yaml>(t).map_err(|e| e.to_string());
     let tv = parse(theirs)?;
@@ -437,8 +458,13 @@ fn merge_partial(base: Option<&str>, theirs: &str, takes: &dyn Fn(&str, &str) ->
             Some((list, key)) => {
                 out.insert(k.clone(), merged_list(list, key, bm.get(k), Some(v)));
             }
-            None => {
+            None if bm.is_empty() => {
                 out.insert(k.clone(), v.clone());
+            }
+            None => {
+                if let Some(v) = bm.get(k) {
+                    out.insert(k.clone(), v.clone());
+                }
             }
         }
     }
@@ -446,10 +472,15 @@ fn merge_partial(base: Option<&str>, theirs: &str, takes: &dyn Fn(&str, &str) ->
         if tm.contains_key(k) {
             continue;
         }
-        if let Some((list, key)) = list_of(k) {
-            let l = merged_list(list, key, Some(v), None);
-            if l.as_sequence().map(|s| !s.is_empty()).unwrap_or(false) {
-                out.insert(k.clone(), l);
+        match list_of(k) {
+            Some((list, key)) => {
+                let l = merged_list(list, key, Some(v), None);
+                if l.as_sequence().map(|s| !s.is_empty()).unwrap_or(false) {
+                    out.insert(k.clone(), l);
+                }
+            }
+            None => {
+                out.insert(k.clone(), v.clone());
             }
         }
     }
@@ -530,6 +561,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         warnings: 0,
         other_warnings: report.diags.iter().filter(|d| d.level == Level::Warning).count(),
         first: vec![],
+        lets_through: vec![],
         areas: vec![],
         kinds: vec![],
         headline: String::new(),
@@ -572,21 +604,27 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
             return big;
         }
     };
-    let mut changes = compare(m, a);
+    let mut changes = compare_whole(m, a);
+    big.lets_through = lets_through(m, a, &changes);
     // each change: the entity it belongs to, and its groups
     for c in changes.iter_mut() {
         let kind = c["kind"].as_str().unwrap_or("").to_string();
         let name = c["name"].as_str().unwrap_or("").to_string();
         let gone = c["op"] == "remove";
         let o = if gone { m } else { a };
-        let (mut area, mut kinds) = groups_of(o, &kind, &name);
-        if kind == "area" {
+        // what stops being private goes with the definition it is about
+        let about = if kind == "private" { c["of_kind"].as_str().unwrap_or("").to_string() } else { kind.clone() };
+        let (mut area, mut kinds) = groups_of(o, &about, &name);
+        if matches!(kind.as_str(), "space" | "policy" | "people") {
+            (area, kinds) = (vec![], vec![]);
+        }
+        if about == "area" {
             // an area goes with what sits in it (a top area with each of its sub-areas): settled below
             area = vec![];
             kinds = vec!["kind:entity".into()];
         }
         // what serves many (a source, a field set) or none (an area, a function) sits across the space
-        let of = if matches!(kind.as_str(), "source" | "field_set" | "area" | "function") { None } else { owners(o, &kind, &name).into_iter().next() };
+        let of = if matches!(kind.as_str(), "source" | "field_set" | "area" | "function" | "space" | "policy" | "people") { None } else { owners(o, &about, &name).into_iter().next() };
         c["of"] = json!(of);
         c["area"] = json!(area);
         c["kinds"] = json!(kinds);
@@ -622,7 +660,8 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         for (f, t) in files {
             let base = crate::store::read(&ont.root, f).ok();
             let items = items_of(f, t, base.as_deref(), a_ont, m);
-            big.items.push(FileItems { file: f.clone(), items });
+            let own = own_keys(f, t, base.as_deref());
+            big.items.push(FileItems { file: f.clone(), items, own });
         }
         // an area item (`ontology.yaml`'s list) goes with every group inside it
         let area_groups: Vec<String> = big.items.iter().flat_map(|fi| fi.items.iter()).filter(|i| i.kind != "area").flat_map(|i| i.area.clone()).collect::<HashSet<_>>().into_iter().collect();
@@ -733,7 +772,7 @@ pub fn thousands(n: usize) -> String {
 }
 
 /// The kinds of thing, in the summary's order, with their words.
-const KINDS: [(&str, &str, &str); 9] = [
+const KINDS: [(&str, &str, &str); 10] = [
     ("entity", "entity", "entities"),
     ("link", "link", "links"),
     ("rule", "guardrail", "guardrails"),
@@ -743,6 +782,7 @@ const KINDS: [(&str, &str, &str); 9] = [
     ("word", "word", "words"),
     ("source", "source", "sources"),
     ("area", "area", "areas"),
+    ("field_set", "field set", "field sets"),
 ];
 
 /// The kind groups' names.
@@ -787,7 +827,7 @@ impl Big {
     fn takes(&self, it: &Item, sel: &HashSet<String>) -> bool {
         let by_area = sel.iter().any(|g| g.starts_with("area:"));
         let by_kind = sel.iter().any(|g| g.starts_with("kind:"));
-        (by_area && (it.area.is_empty() || it.area.iter().any(|g| sel.contains(g)))) || (by_kind && (it.kinds.is_empty() || it.kinds.iter().any(|g| sel.contains(g))))
+        (by_area && it.area.iter().any(|g| sel.contains(g))) || (by_kind && it.kinds.iter().any(|g| sel.contains(g)))
     }
 
     fn group_name(&self, key: &str) -> String {
@@ -798,15 +838,7 @@ impl Big {
     }
 
     fn change_in(&self, c: &Json, sel: &HashSet<String>) -> bool {
-        let by_area = sel.iter().any(|g| g.starts_with("area:"));
-        let by_kind = sel.iter().any(|g| g.starts_with("kind:"));
-        let has = |k: &str| -> (bool, bool) {
-            let a = c[k].as_array().cloned().unwrap_or_default();
-            (a.is_empty(), a.iter().any(|g| g.as_str().map(|g| sel.contains(g)).unwrap_or(false)))
-        };
-        let (ae, ai) = has("area");
-        let (ke, ki) = has("kinds");
-        (by_area && (ae || ai)) || (by_kind && (ke || ki))
+        ["area", "kinds"].iter().any(|k| c[*k].as_array().into_iter().flatten().any(|g| g.as_str().is_some_and(|g| sel.contains(g))))
     }
 
     /// What these groups need from groups not among them, and the groups that closes over.
@@ -815,6 +847,8 @@ impl Big {
         let by_area = sel.iter().any(|g| g.starts_with("area:"));
         let mut direct: Vec<(String, String, String)> = Vec::new();
         let mut first = true;
+        // needed, and in no group: only Accept all takes it
+        let mut alone: Vec<String> = Vec::new();
         loop {
             // needed group → how → count
             let mut wanted: BTreeMap<String, BTreeMap<&'static str, usize>> = BTreeMap::new();
@@ -827,6 +861,9 @@ impl Big {
                             continue;
                         }
                         let gs = if by_area { &other.area } else { &other.kinds };
+                        if gs.is_empty() && !alone.contains(n) {
+                            alone.push(n.clone());
+                        }
                         for g in gs.iter().filter(|g| !sel.contains(*g)) {
                             *wanted.entry(g.clone()).or_default().entry(how).or_insert(0) += 1;
                         }
@@ -863,6 +900,9 @@ impl Big {
             }
             sel.extend(wanted.into_keys());
         }
+        if !alone.is_empty() {
+            return Needs { direct: alone.into_iter().map(|n| (String::new(), n, NO_GROUP.to_string())).collect(), closure: vec![] };
+        }
         let mut closure: Vec<String> = groups.to_vec();
         let mut rest: Vec<String> = sel.into_iter().filter(|g| !groups.contains(g)).collect();
         rest.sort();
@@ -879,6 +919,9 @@ impl Big {
         let mut wanted: BTreeMap<String, String> = BTreeMap::new();
         for f in &self.items {
             for it in f.items.iter().filter(|i| !i.removed && named.contains(i.name.as_str()) && !self.takes(i, &sel)) {
+                if (if by_area { &it.area } else { &it.kinds }).is_empty() {
+                    return Some(Needs { direct: vec![(String::new(), it.name.clone(), NO_GROUP.into())], closure: vec![] });
+                }
                 for g in (if by_area { &it.area } else { &it.kinds }).iter().filter(|g| !sel.contains(*g)) {
                     let why = messages.iter().find(|m| m.contains(&format!("`{}`", it.name))).cloned().unwrap_or_default();
                     wanted.entry(g.clone()).or_insert(why);
@@ -897,7 +940,7 @@ impl Big {
 
     /// Accept these groups: the files to merge (whole or with only their items laid in), or what
     /// they need from other groups first. `base` gives main's text of a file now.
-    pub fn plan(&self, groups: &[String], base: &dyn Fn(&str) -> Option<String>) -> Result<Plan, Needs> {
+    pub fn plan(&self, main: &Ontology, groups: &[String], base: &dyn Fn(&str) -> Option<String>) -> Result<Plan, Needs> {
         let needs = self.needs(groups);
         if !needs.direct.is_empty() {
             return Err(needs);
@@ -908,7 +951,11 @@ impl Big {
         for f in &self.items {
             let Some(text) = theirs.get(f.file.as_str()) else { continue };
             let taken: Vec<bool> = f.items.iter().map(|i| self.takes(i, &sel)).collect();
-            if f.items.is_empty() || taken.iter().all(|t| *t) {
+            if f.items.is_empty() && f.own {
+                continue;
+            }
+            // with nothing but other lines or comments in it, a file goes along
+            if !f.own && taken.iter().all(|t| *t) {
                 plan.files.push((f.file.clone(), text.to_string()));
                 plan.done.push(f.file.clone());
             } else if taken.iter().any(|t| *t) {
@@ -925,20 +972,55 @@ impl Big {
                 }
             }
         }
-        plan.entities = self.changes.iter().filter(|c| c["kind"] == "entity" && c["op"] == "add" && self.change_in(c, &sel)).count();
-        plan.things = self.changes.iter().filter(|c| self.change_in(c, &sel)).count();
+        let landed = self.only_shown(main, &sel, &plan.files)?;
+        plan.entities = landed.iter().filter(|c| c["kind"] == "entity" && c["op"] == "add").count();
+        plan.things = landed.len();
         let names: Vec<String> = groups.iter().map(|g| self.group_name(g)).collect();
         let list = match names.len() {
             0 => String::new(),
             1 => names[0].clone(),
             n => format!("{} and {}", names[..n - 1].join(", "), names[n - 1]),
         };
-        plan.words = if groups.iter().all(|g| g.starts_with("area:")) {
+        plan.words = if plan.entities > 0 && groups.iter().all(|g| g.starts_with("area:")) {
             format!("{} ({} and what belongs to them)", list, plural_words(plan.entities, "entity", "entities"))
         } else {
             format!("{} ({})", list, plural_words(plan.things, "change", "changes"))
         };
         Ok(plan)
+    }
+
+    /// What these files change on main, each of it on a card of these groups: or what isn't, as something to
+    /// take with them. Whoever presses Accept beside a group read its cards and no others, so this asks the
+    /// compiled space, not how the files were cut.
+    fn only_shown(&self, main: &Ontology, sel: &HashSet<String>, files: &[(String, String)]) -> Result<Vec<Json>, Needs> {
+        let refuse = |direct: Vec<(String, String, String)>, closure: Vec<String>| Err(Needs { direct, closure });
+        let Some(after) = overlay(&main.root, &files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect::<Vec<_>>()).map(|(a, _)| a) else {
+            return refuse(vec![(String::new(), "it".into(), "its files do not load by themselves; accept all of it instead".into())], vec![]);
+        };
+        let landed = compare_whole(main, &after);
+        let (shown, others): (Vec<&Json>, Vec<&Json>) = self.changes.iter().partition(|c| self.change_in(c, sel));
+        let shown: HashSet<String> = shown.iter().flat_map(|c| said(c)).collect();
+        let mut direct: Vec<(String, String, String)> = Vec::new();
+        let by_area = sel.iter().any(|g| g.starts_with("area:"));
+        for c in landed.iter().filter(|c| !said(c).iter().all(|l| shown.contains(l))) {
+            let name = c["label"].as_str().unwrap_or("").to_string();
+            let theirs = others.iter().find(|o| o["kind"] == c["kind"] && o["name"] == c["name"]).and_then(|o| o[if by_area { "area" } else { "kinds" }].as_array()?.first()?.as_str().map(str::to_string));
+            match theirs {
+                Some(g) => direct.push((g.clone(), self.group_name(&g), format!("{} changes with it, and its card is there", name))),
+                None => direct.push((String::new(), name, NO_GROUP.to_string())),
+            }
+        }
+        if direct.is_empty() {
+            return Ok(landed);
+        }
+        direct.dedup();
+        if direct.iter().any(|(g, _, _)| g.is_empty()) {
+            direct.retain(|(g, _, _)| g.is_empty());
+            return refuse(direct, vec![]);
+        }
+        let more: Vec<String> = sel.iter().cloned().chain(direct.iter().map(|d| d.0.clone())).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let closure = self.needs(&more).closure;
+        refuse(direct, closure)
     }
 
     fn group_list(&self, by_area: bool) -> Vec<Group> {
@@ -980,6 +1062,34 @@ impl Big {
     pub fn knows_group(&self, key: &str) -> bool {
         self.areas.iter().chain(self.kinds.iter()).any(|g| g.key == key)
     }
+}
+
+/// Why something a group needs can't come with it.
+const NO_GROUP: &str = "it belongs to no group, so it comes with Accept all";
+
+/// What a card says, line by line, without what depends on the rest of the proposal (how many places use
+/// it, what depends on it) or on where the card is shown.
+fn said(c: &Json) -> Vec<String> {
+    let id = format!("{} {} {}", c["kind"], c["op"], c["name"]);
+    let mut out = vec![];
+    for (k, v) in c.as_object().into_iter().flatten() {
+        match k.as_str() {
+            "updated" | "uses" | "depends" | "of" | "area" | "kinds" | "summary" | "preview" | "structural" => {}
+            // of something new it is its description; of anything else it sums the lines up
+            "sentence" if c["op"] != "add" => {}
+            "diffs" | "said" | "fields" => {
+                for d in v.as_array().into_iter().flatten() {
+                    let mut d = d.clone();
+                    if let Some(o) = d.as_object_mut() {
+                        o.shift_remove("uses");
+                    }
+                    out.push(format!("{} {} {}", id, k, d));
+                }
+            }
+            _ => out.push(format!("{} {}={}", id, k, v)),
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1041,6 +1151,16 @@ fn count_json(changes: &[Json]) -> (Json, String) {
             }
         }
     }
+    // what is no thing of a kind: the space's own keys, the policy, the people, what AI apps read now
+    for (k, words) in [("space", "~the space itself"), ("policy", "~the space's policy"), ("people", "~the list of people")] {
+        if changes.iter().any(|c| c["kind"] == k) {
+            line.push(words.to_string());
+        }
+    }
+    match changes.iter().filter(|c| c["kind"] == "private").count() {
+        0 => {}
+        n => line.push(format!("{} no longer private", thousands(n))),
+    }
     (json!(by), line.join(" \u{b7} "))
 }
 
@@ -1091,11 +1211,12 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
         "warnings_by_code": warnings_by_code(&b.questions),
         "other_warnings": b.other_warnings,
         "first": b.first,
+        "lets_through": b.lets_through,
         "areas": b.areas.iter().map(group_json).collect::<Vec<_>>(),
         "kinds": b.kinds.iter().map(group_json).collect::<Vec<_>>(),
         "notes": notes,
         "accepted_groups": p.accepted_groups,
-        "can": { "accept": can_accept, "groups": can_accept && !b.items.is_empty() && !b.replayed, "dismiss": editable, "reopen": ctx.editable && p.status == "set_aside", "why_not": why_not },
+        "can": { "accept": can_accept, "groups": can_accept && !b.items.is_empty() && !b.replayed && p.kind != crate::asks::DRAFT, "dismiss": editable, "reopen": ctx.editable && p.status == "set_aside", "why_not": why_not },
         "cards_per_page": CARDS,
     });
     if let Some(judged) = &b.policy {
@@ -1232,8 +1353,29 @@ pub fn slim(p: &Proposal) -> Json {
     j
 }
 
+/// Whether a large proposal may let more through, for its mark in the list: from its record, else (a draft,
+/// a bundle an older Lorefile took in) worked out once for each state of it.
+pub fn loosens(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> bool {
+    static KEPT: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    if let Some(l) = p.loosens {
+        return l;
+    }
+    let kept = || KEPT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let key = format!("{}|{}|{}", ont.root.display(), p.id, proposal_version(p));
+    if let Some(l) = kept().get(&key) {
+        return *l;
+    }
+    let l = !get(ont, report, version, p).lets_through.is_empty();
+    let mut k = kept();
+    if k.len() > 1_000 {
+        k.clear();
+    }
+    k.insert(key, l);
+    l
+}
+
 /// The short card on Agents for a large proposal, without compiling it: who, what, how big.
-pub fn card(p: &Proposal) -> Json {
+pub fn card(p: &Proposal, loosens: bool) -> Json {
     let who = from_words(&p.via);
     let n = if p.files.is_empty() { usize::from(!p.file.is_empty()) } else { p.files.len() };
     let t = title(p);
@@ -1245,6 +1387,9 @@ pub fn card(p: &Proposal) -> Json {
     let mut chips = vec![if p.kind == crate::bundle::IMPORT { "import" } else { "bundle" }];
     if !p.accepted_groups.is_empty() {
         chips.push("partly accepted");
+    }
+    if loosens {
+        chips.push(super::THROUGH);
     }
     json!({ "headline": head, "line": line, "questions": 0, "chips": chips, "agent": who, "large": true })
 }
@@ -1311,14 +1456,14 @@ mod tests {
         assert_eq!(s["can"]["accept"], false, "{}", s);
         assert!(s["can"]["why_not"].as_str().unwrap_or("").contains("Policy 1: a change from a web origin may not land in this space by Accept"), "{}", s["can"]);
         assert!(s["policy"]["words"].as_str().unwrap_or("").contains("Policy 1"), "{}", s["policy"]);
-        let note = crate::bundle::answer(&q, None)["note"].as_str().unwrap_or("").to_string();
+        let note = crate::bundle::answer(&q, None, Default::default())["note"].as_str().unwrap_or("").to_string();
         assert!(note.contains("Policy 1: a change from a web origin may not land in this space by Accept") && note.contains("Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page"), "{}", note);
         assert!(!note.contains("A person accepts it"), "{}", note);
         // a guarded field: two approvers, shown on the card and in the answer
         let q = bundle(&[("types/supplier.yaml", &supplier.replace("Where Acme pays them.", "Where Acme pays them per their bank page."))]);
         let s = summary(&compute(&ont, &report, &q.proposal), &q.proposal, &ctx);
         assert_eq!((s["can"]["accept"].clone(), s["policy"]["need"].clone()), (serde_json::json!(true), serde_json::json!(2)), "{}", s);
-        assert!(crate::bundle::answer(&q, None)["note"].as_str().unwrap_or("").ends_with("Policy 2: a change to Supplier.bank_account needs 2 approvers"), "{}", crate::bundle::answer(&q, None));
+        assert!(crate::bundle::answer(&q, None, Default::default())["note"].as_str().unwrap_or("").ends_with("Policy 2: a change to Supplier.bank_account needs 2 approvers"), "{}", crate::bundle::answer(&q, None, Default::default()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -71,6 +71,24 @@ pub fn emit(root: &Path, ev: Event) {
     });
 }
 
+/// How much the innermost scope has collected: where to go back to (`back_to`).
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+pub fn mark() -> usize {
+    SCOPES.with(|s| s.borrow().last().map_or(0, |top| top.pending.len()))
+}
+
+/// Forget what was collected since `mark`: it was put back (a save a bucket did not take, #110). That a
+/// token was used stays true.
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+pub fn back_to(mark: usize) {
+    SCOPES.with(|s| {
+        if let Some(top) = s.borrow_mut().last_mut() {
+            let since = top.pending.split_off(mark.min(top.pending.len()));
+            top.pending.extend(since.into_iter().filter(|(_, e)| matches!(e, Event::TokenUsed { .. })));
+        }
+    });
+}
+
 /// Whether a scope is open on this thread: building an event that costs something (a check's,
 /// read back from its answer) is skipped when nobody would be told.
 pub fn listening() -> bool {
@@ -265,7 +283,7 @@ pub fn actor(who: &str) -> Actor {
         ("connection", quoted("(connection \""))
     } else if label.starts_with(&format!("{} (host \"", crate::mcp::VIA)) {
         ("host", quoted("(host \""))
-    } else if label == "agent via API" {
+    } else if label.starts_with("agent via API") {
         ("api", None)
     } else if label.starts_with(crate::mcp::VIA) {
         ("client", None)

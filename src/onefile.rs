@@ -729,8 +729,8 @@ fn unpack(from: impl Read, limits: &Limits) -> Result<Packed, String> {
         if !seen.insert(name.clone()) {
             return Err(format!("{} is in it twice", shown(&name)));
         }
-        if !folded.insert(name.to_lowercase()) {
-            return Err(format!("{} is in it twice, but for upper and lower case", shown(&name)));
+        if !folded.insert(crate::onename::fold(&name)) {
+            return Err(format!("{} is in it twice, but for upper and lower case or how an accent is written", shown(&name)));
         }
         let mut bytes = Vec::new();
         let says = e.size();
@@ -1148,7 +1148,7 @@ fn without_empty_extra(text: &str) -> String {
 /// The space's files through the save gate, as one change; then the folder holds exactly them.
 fn save(into: &Path, files: &[(String, String)], space: &str, name: &str, by: &str) -> Result<(), String> {
     let set: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
-    let cfg = edit::EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Never, git_silent: false, own: false };
+    let cfg = edit::EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Never, git_silent: false, own: false, reviewed: false };
     let summary = format!("Loaded {} from {}", space, name);
     // `keep_grades`: the gate stamps nothing, so loading a definition is never accepting it
     let note = edit::Note { via: by, summary: &summary, keep_grades: true, ..Default::default() };

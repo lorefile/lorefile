@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value as Json};
 use std::sync::Arc;
 
-/// The version of this copy of Lorefile (`"0.4.9"`), and so of the packs compiled into it.
+/// The version of this copy of Lorefile (`"0.4.10"`), and so of the packs compiled into it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The file format this copy reads and writes: 5 in every 0.4.x release.
@@ -30,6 +30,12 @@ pub const FORMAT: u32 = crate::schema::FORMAT;
 /// By default every answer reads the space as an agent does: private definitions (format 5) are
 /// left out, and a check holds back a private guardrail's name and words, never its result.
 /// [`Space::include_private`] gives the same space answering with them shown.
+///
+/// A folder that is the working copy of a bucket (`ServeOptions::bucket`) is read as any other, and
+/// what would change it is [`Error::Refused`]: only its server writes there, and the message says where
+/// to send the change instead. An app that writes into that folder some other way, such as a store of
+/// its own wrapped around it or `FolderStore` called directly, gets past the refusal and loses its writes
+/// the same way: send them to the server's page or `/mcp`.
 #[derive(Clone)]
 pub struct Space {
     loaded: Arc<crate::spaces::Loaded>,
@@ -630,6 +636,7 @@ impl Space {
     /// [`Note::from_agent`] can't take, or (without [`Space::include_private`]) an op that
     /// touches a private definition.
     pub fn propose(&self, change: &Change, note: &Note) -> Result<Queued, Error> {
+        self.may_write()?;
         let via = via_of(&note.agent)?;
         let text = self.call("propose_patch", json!({ "ops": change.ops, "reason": note.reason }), &via)?;
         let j = parse(&text)?;
@@ -692,6 +699,7 @@ impl Space {
     /// errors (nothing is queued). A single claim the tool refuses is not an error: it is in
     /// [`Learned::refused`].
     pub fn learn_run(&self, run: &Run) -> Result<Learned, Error> {
+        self.may_write()?;
         let via = via_of(&run.agent)?;
         let mut args = json!({ "run_name": run.name, "run_at": run.at, "steps": run.steps, "claims": run.claims });
         if let Some(r) = &run.reason {
@@ -1075,6 +1083,7 @@ impl Space {
         if !folder.is_dir() {
             return Err(Error::Refused { message: format!("{} is not a folder of notes", folder.display()) });
         }
+        self.may_write()?;
         let now = self.read_again()?;
         if let Some(message) = now.ont.older_refusal() {
             return Err(Error::Refused { message });
@@ -1160,9 +1169,19 @@ impl Space {
         Ok(now)
     }
 
+    /// A folder that is the working copy of a bucket (#110) is its server's alone to write: what another
+    /// hand wrote could go away again when a save of that server's is put back.
+    fn may_write(&self) -> Result<(), Error> {
+        match &self.loaded.store {
+            Some(_) => Ok(()),
+            None => crate::bucket::refuse_elsewhere(&self.loaded.dir).map_err(|message| Error::Refused { message }),
+        }
+    }
+
     /// A decision's first steps, the page's: the space's decision lock, today's files, the
     /// proposal read again.
     fn decision(&self, id: &str) -> Result<(crate::edit::SpaceLock, crate::spaces::Loaded, crate::proposals::Proposal), Error> {
+        self.may_write()?;
         let dir = &self.loaded.dir;
         let lock = crate::edit::SpaceLock::take(dir, crate::edit::DECIDE_LOCK).map_err(|message| Error::Refused { message })?;
         let now = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
@@ -1247,6 +1266,41 @@ impl Space {
                 f["file"] = json!(now.scrub().text(f["file"].as_str().unwrap_or("")));
             }
         }
+        // a caller who may not read what is private: none of its values, the names go below
+        if !self.private {
+            let set = now.private_set();
+            let hidden = |kind: &str, name: &str| {
+                use crate::private::Kind as P;
+                let k = match kind {
+                    "entity" => P::Entity,
+                    "field" => P::Field,
+                    "link" => P::Link,
+                    "rule" => P::Guardrail,
+                    "word" => P::Word,
+                    other => match P::of_hit_word(other) {
+                        Some(k) => k,
+                        None => return false,
+                    },
+                };
+                set.is_private(k, name)
+            };
+            for c in detail.get_mut("changes").and_then(|v| v.as_array_mut()).into_iter().flatten() {
+                let (kind, name) = (c["kind"].as_str().unwrap_or("").to_string(), c["name"].as_str().unwrap_or("").to_string());
+                if hidden(&kind, &name) || hidden(&kind, c["from"].as_str().unwrap_or("")) {
+                    for k in ["diffs", "fields", "said"] {
+                        if c.get(k).is_some() {
+                            c[k] = json!([]);
+                        }
+                    }
+                    c["held_back"] = json!(true);
+                }
+                // under the name its entity has now, or had
+                let was = c["from"].as_str().unwrap_or(&name).to_string();
+                if let Some(f) = c.get_mut("fields").and_then(|v| v.as_array_mut()) {
+                    f.retain(|f| !["name", "from"].iter().any(|k| f[*k].as_str().is_some_and(|n| [&name, &was].iter().any(|e| hidden("field", &format!("{}.{}", e, n))))));
+                }
+            }
+        }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
         Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, definitions, seen, shown_private: self.private }
@@ -1286,9 +1340,9 @@ impl Space {
 fn accept_edit(dir: &std::path::Path) -> crate::edit::EditConfig {
     // a space kept in a store (#72): written through its commit, never into a git history
     if crate::store::is_bound(dir) {
-        return crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Never, git_silent: false, own: false };
+        return crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Never, git_silent: false, own: false, reviewed: false };
     }
-    crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, dir)
+    crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(dir, dir)
 }
 
 /// The refusal for a proposal that touches a private definition, asked without `include_private()`.
@@ -1346,7 +1400,7 @@ fn unwritable(root: &std::path::Path, path: &str, text: &str, people: bool) -> O
         Err(why) => why,
         Ok(rel) if crate::edit::is_trust_file(&rel) => crate::trust::REFUSED.to_string(),
         Ok(rel) if crate::edit::is_people_file(&rel) && !people => crate::edit::PEOPLE_REFUSED.to_string(),
-        Ok(rel) => match crate::edit::resolve_in_root(root, &rel) {
+        Ok(rel) => match crate::edit::resolve_in_root(root, &rel).and_then(|_| crate::onename::check(root, &Default::default(), [rel.as_str()])) {
             Err(why) => why,
             Ok(_) if text.trim().is_empty() => "content is empty; to remove a file use delete".to_string(),
             Ok(_) => return None,
@@ -2929,6 +2983,7 @@ impl Space {
     pub fn push(&self, options: &PushOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
         self.not_in_a_store("pushed")?;
+        self.may_write()?;
         crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
         // in this space's event scope, as Pull is: anything a Push emitted would reach `on_event`
         self.scoped(|| {
@@ -2946,6 +3001,7 @@ impl Space {
     pub fn pull(&self, options: &PullOptions) -> Result<String, Error> {
         let dir = &self.loaded.dir;
         self.not_in_a_store("pulled")?;
+        self.may_write()?;
         // in this space's event scope, so its `on_event` hears the Pull as the page's hooks do
         self.scoped(|| {
             let said = crate::edit::git_pull_with(dir, dir, crate::edit::NetAsk { token: options.token.as_deref(), anyway: None }).map_err(|message| Error::Refused { message })?;
@@ -2985,6 +3041,9 @@ impl Space {
     pub fn sync(&self, options: &SyncOptions) -> Result<Synced, Error> {
         let dir = &self.loaded.dir;
         self.not_in_a_store("synced")?;
+        if !options.status {
+            self.may_write()?;
+        }
         crate::edit::own_repo(dir, dir).map_err(|message| Error::Refused { message })?;
         self.scoped(|| {
             let keep: Vec<(String, crate::sync::Keep)> = options.keep.iter().map(|(i, k, _)| (i.clone(), k.inner())).collect();
@@ -3020,6 +3079,7 @@ impl Space {
     pub fn set_share_address(&self, address: &str) -> Result<String, Error> {
         let dir = &self.loaded.dir;
         self.not_in_a_store("shared")?;
+        self.may_write()?;
         crate::edit::git_set_remote(dir, dir, address).map_err(|message| Error::Refused { message })
     }
 }
@@ -3392,6 +3452,27 @@ pub struct ServeOptions {
     identify: Option<HostHook>,
     events: Option<crate::events::Sink>,
     events_private: bool,
+    bucket: Option<String>,
+    require_review: bool,
+}
+
+#[cfg(feature = "bucket")]
+impl ServeOptions {
+    /// \[experimental\] Keep the space in a Google Cloud Storage bucket, as `lorefile serve --bucket`
+    /// (#110): `gs://restaurant/hr`. The folder given to [`Server::start`], which is made when it isn't
+    /// there, is then a working copy of one space: an empty bucket is filled from it, an empty folder from
+    /// the bucket, and an answer that says something was saved leaves only once the bucket has it.
+    /// `private/`, the waiting proposals, the activity log and the hashes of the tokens are kept there too.
+    ///
+    /// This is the one place the library reads a credential, and the one option that reads the
+    /// environment: the key file `GOOGLE_APPLICATION_CREDENTIALS` names, or a Google Cloud server's own
+    /// account, signs in to this bucket and is used for nothing else (STABILITY.md, rule 11). While the
+    /// server runs, change the space through it alone: what another call writes into the folder can be
+    /// lost when a save is put back. Needs the `bucket` feature.
+    pub fn bucket(mut self, address: &str) -> ServeOptions {
+        self.bucket = Some(address.to_string());
+        self
+    }
 }
 
 /// Your app's sign-in, as [`ServeOptions::identify`] keeps it.
@@ -3416,6 +3497,8 @@ impl std::fmt::Debug for ServeOptions {
             .field("identify", &if self.identify.is_some() { "your app's sign-in" } else { "none" })
             .field("on_event", &self.events.is_some())
             .field("events_private", &self.events_private)
+            .field("bucket", &self.bucket)
+            .field("require_review", &self.require_review)
             .finish()
     }
 }
@@ -3445,6 +3528,15 @@ impl ServeOptions {
     /// --allow-edit` (default off). A space with a history of its own gets one commit per change.
     pub fn allow_edit(mut self, allow: bool) -> ServeOptions {
         self.allow_edit = allow;
+        self
+    }
+
+    /// \[experimental\] No definition reaches `main` without the Accept of a person other than the one
+    /// who wrote it, as `lorefile serve --require-review` (#108, default off): Publish is refused, and
+    /// what an AI app suggests always waits. Undo and grades are the exceptions. People are told apart
+    /// by their own sign-in ([`Team`]). It binds the server's page and `/mcp`, not your app's own calls.
+    pub fn require_review(mut self, yes: bool) -> ServeOptions {
+        self.require_review = yes;
         self
     }
 
@@ -3757,6 +3849,8 @@ pub struct TokenRow {
     /// The spaces it reaches (#78), by id; `None`: every space. A space the folder no longer
     /// holds stays in the list; the token keeps the others.
     pub spaces: Option<Vec<String>>,
+    /// The person whose AI app it is (#108), when they made it on the page; `None`: the owner's.
+    pub person: Option<String>,
     /// When it was made, RFC 3339.
     pub created: String,
     /// When a server last took it, RFC 3339; `None` if never.
@@ -3771,7 +3865,8 @@ pub struct TokenRow {
 /// A token is returned once by [`Tokens::add`] and never kept in clear: the folder's
 /// `.lorefile/tokens.json` keeps its SHA-256 only. Every change takes the same lock as `lorefile
 /// token`, and a [`Server`] already running on the folder takes a token added or revoked here
-/// from its next request.
+/// from its next request. On the working copy of a bucket (`ServeOptions::bucket`) a change waits for a
+/// save that is going on; after 15 seconds it is an [`Error::Io`], and nothing was changed.
 ///
 /// ```no_run
 /// use lorefile::{Tokens, TokenSpec, ToolSet};
@@ -3849,6 +3944,7 @@ impl Tokens {
                 acts_as: r.acts_as,
                 tools: r.tools.and_then(|t| crate::mcp::ToolSet::parse(&t).ok()).map(ToolSet::from_internal),
                 spaces: r.spaces,
+                person: r.person,
                 created: r.created,
                 last_used: r.last_used,
             })
@@ -3863,6 +3959,103 @@ impl Tokens {
     /// read or saved.
     pub fn revoke(&self, name: &str) -> Result<(), Error> {
         crate::tokens::revoke(&self.root, name).map_err(token_error)
+    }
+}
+
+/// \[experimental\] One person as [`Team::list`] gives them (#108): never their token, never its hash.
+/// Needs the `serve` feature.
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct TeamRow {
+    /// Their name, as History says it.
+    pub name: String,
+    /// When they were added, RFC 3339.
+    pub created: String,
+    /// When their browser was last here, RFC 3339; `None` if never.
+    pub last_seen: Option<String>,
+}
+
+/// \[experimental\] The people who share a folder's [`Server`] (#108): what Settings › Team and
+/// `lorefile team add`, `list` and `remove` do, for an app that adds people for you. Needs the `serve`
+/// feature.
+///
+/// Each person signs in to the page with a link of their own, so the server knows who they are
+/// whatever the browser sends. The token in the link opens the page and never `/mcp`; each person
+/// makes the tokens of their own AI apps on the page. The folder's `.lorefile/team.json` keeps hashes
+/// only, and a [`Server`] already running takes a change from its next request. On the working copy of a
+/// bucket (`ServeOptions::bucket`) a change waits for a save that is going on; after 15 seconds it is an
+/// [`Error::Io`], and nothing was changed.
+///
+/// ```no_run
+/// use lorefile::Team;
+/// let team = Team::open("hr/")?;
+/// let token = team.add("Sam")?; // show it once: Sam opens <the server's address>/?token=<token>
+/// for p in team.list()? {
+///     println!("{} {:?}", p.name, p.last_seen);
+/// }
+/// team.remove("Sam")?; // Sam's sign-in and Sam's AI apps are refused; Sam's draft stays
+/// # let _ = token;
+/// # Ok::<(), lorefile::Error>(())
+/// ```
+#[cfg(feature = "serve")]
+pub struct Team {
+    root: std::path::PathBuf,
+}
+
+/// It shows the folder only.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Team {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Team").field("dir", &self.root).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Team {
+    /// \[experimental\] The people of `dir`, the folder a [`Server`] starts on. Reads and makes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for a folder that isn't there (it is not made).
+    pub fn open(dir: impl AsRef<std::path::Path>) -> Result<Team, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        Ok(Team { root: dir.to_path_buf() })
+    }
+
+    /// \[experimental\] Add a person: the token of their sign-in link, to show once (it starts `lfp_`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name that can't stand in History, an AI app's name, a name that would
+    /// read as somebody already on the team, or a 101st person; [`Error::Io`] when `team.json` can't
+    /// be locked, read or saved.
+    pub fn add(&self, name: &str) -> Result<String, Error> {
+        crate::team::add(&self.root, name).map(|(_, token)| token).map_err(token_error)
+    }
+
+    /// \[experimental\] Everybody on the team, in the order they were added. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when `team.json` can't be read (then nobody but the owner can sign in).
+    pub fn list(&self) -> Result<Vec<TeamRow>, Error> {
+        let rows = crate::team::list(&self.root).map_err(|message| Error::Io { message })?;
+        Ok(rows.into_iter().map(|r| TeamRow { name: r.name, created: r.created, last_seen: r.last_seen }).collect())
+    }
+
+    /// \[experimental\] Remove a person: a running server refuses their sign-in, their AI apps' tokens
+    /// and their connections from its next request. Their draft stays.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name nobody on the team has; [`Error::Io`] when `team.json` can't be
+    /// locked, read or saved.
+    pub fn remove(&self, name: &str) -> Result<(), Error> {
+        crate::team::remove(&self.root, name).map(|_| ()).map_err(token_error)
     }
 }
 
@@ -3923,14 +4116,20 @@ impl Server {
     /// (`0.0.0.0`, a network address), OAuth with a login token under 32 characters, a
     /// [`ToolSet::Only`] that names no tool or one that isn't, or a space in `dir` that uses a
     /// pack this build left out (the `choose-packs` feature), with the sentence [`Space::load`]
-    /// gives; [`Error::Io`] when the port can't be bound.
+    /// gives; a bucket that can't be reached, is not Lorefile's or holds another space than `dir`, with
+    /// the program's sentence; [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let dir = dir.as_ref();
-        if !dir.is_dir() {
+        if !dir.is_dir() && options.bucket.is_none() {
             return Err(Error::NotFound { dir: dir.to_path_buf() });
         }
         let tools = options.tools.internal()?;
         let refused = |message: String| Error::Refused { message };
+        // the folder and its bucket made one, before anything looks at the folder (#110)
+        let home = match &options.bucket {
+            Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
+            None => crate::bucket::refuse_elsewhere(dir).map(|_| None).map_err(refused)?,
+        };
         let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
         let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
         let login = crate::serve::resolve_login_given(dir, options.login_token.clone(), options.agent_token.clone()).map_err(|e| refused(format!("{:#}", e)))?;
@@ -3953,8 +4152,8 @@ impl Server {
                 return Err(e);
             }
         }
-        let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
-        let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
+        let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false };
+        let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review };
         // your app's sign-in, asked first about each request to /mcp (#73)
         let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {
             Arc::new(move |ask: &crate::serve::HostAsk| {
@@ -3962,7 +4161,7 @@ impl Server {
                 hook(&req).map(HostCaller::grant)
             })
         });
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, identify, options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private })).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, identify, options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private }), home).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 
@@ -4088,6 +4287,7 @@ impl McpOptions {
 /// mcp` is. `handle` has no access check of its own: behind a port of yours, the token, Host and
 /// Origin checks are yours to write, so start a `Server` (the `serve` feature) instead.
 pub struct McpSession {
+    dir: std::path::PathBuf,
     reg: std::sync::Mutex<crate::spaces::Registry>,
     only: String,
     options: McpOptions,
@@ -4135,18 +4335,19 @@ impl McpSession {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), tools, connection, client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
+        Ok(McpSession { dir: dir.to_path_buf(), reg: std::sync::Mutex::new(reg), only, options: options.clone(), tools, connection, client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
     }
 
     /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an
     /// app, with the options' tools and caller.
     fn hub(&self) -> crate::mcp::Hub<'_> {
+        let kept = crate::bucket::kept_in(&self.dir).is_some();
         crate::mcp::Hub {
             reg: &self.reg,
             edit: crate::edit::EditConfig::default(),
             only: Some(self.only.clone()),
-            can_propose: !self.options.read_only,
-            read_only: crate::mcp::EMBEDDED_READ_ONLY,
+            can_propose: !self.options.read_only && !kept,
+            read_only: if kept { crate::bucket::ONLY_READS } else { crate::mcp::EMBEDDED_READ_ONLY },
             tools: self.tools.clone(),
             tools_by: "this session was opened with",
             via: self.via.clone(),

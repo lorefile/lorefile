@@ -18,6 +18,7 @@
 //! never logs a token or a code.
 
 use crate::serve::{base64url, html_escape, is_loopback, query_params, same_token, url_token};
+use crate::team::Person;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
@@ -569,7 +570,20 @@ struct Connection {
     /// it rather than giving it every space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spaces: Option<Vec<String>>,
+    /// The person who allowed it (#108); `None`: the owner. It ends when they leave the team, and its
+    /// `resource` ends with `PERSON_MARK`, for the same reason a list of spaces has its mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person: Option<Person>,
 }
+
+/// `oauth.json`'s version, and its version once a connection is a person's (#108).
+const VERSION: u32 = 1;
+const VERSION_PEOPLE: u32 = 2;
+
+/// What a person's connection adds to its stored `resource` (#108). Lorefile 0.4.9 and earlier read
+/// `oauth.json` whatever its version says, so the number alone would not stop one from taking the
+/// connection for the owner's: the address it then compares matches none.
+const PERSON_MARK: &str = "#person";
 
 /// What a connection with a list of spaces adds to its stored `resource` (#78): the client's
 /// address stays `/mcp` (decision 2); an older Lorefile compares the whole stored text and so
@@ -581,16 +595,21 @@ const SPACES_MARK: &str = "#spaces";
 /// rewrote keeps the mark and drops the list, and that connection then matches no address and is
 /// refused, never read as every space (0.4.5 review, security 1).
 fn base_resource(c: &Connection) -> &str {
-    match c.spaces {
-        Some(_) => c.resource.strip_suffix(SPACES_MARK).unwrap_or(&c.resource),
+    let r = match c.person {
+        Some(_) => c.resource.strip_suffix(PERSON_MARK).unwrap_or(&c.resource),
         None => &c.resource,
+    };
+    match c.spaces {
+        Some(_) => r.strip_suffix(SPACES_MARK).unwrap_or(r),
+        None => r,
     }
 }
 
-/// A connection approved with a list of spaces whose list is gone (an older Lorefile rewrote the
-/// file): it reaches nothing, and its refresh is refused, until a person connects it again.
+/// A connection whose list of spaces, or whose person, is gone (an older Lorefile rewrote the file):
+/// it reaches nothing, and its refresh is refused, until a person connects it again.
 fn lost_its_list(c: &Connection) -> bool {
-    c.spaces.is_none() && c.resource.ends_with(SPACES_MARK)
+    let person = c.resource.ends_with(PERSON_MARK);
+    (c.person.is_none() && person) || (c.spaces.is_none() && c.resource.trim_end_matches(PERSON_MARK).ends_with(SPACES_MARK))
 }
 
 pub const WAIT: &str = "wait";
@@ -641,8 +660,9 @@ impl Store {
 }
 
 /// Written to a temporary file with mode 0600, then renamed into place.
-fn write_store(file: &Path, store: &Store) -> std::io::Result<()> {
-    let text = serde_json::to_string_pretty(store).map_err(std::io::Error::other)? + "\n";
+fn write_store(file: &Path, store: &mut Store) -> std::io::Result<()> {
+    store.version = if store.connections.iter().any(|c| c.person.is_some()) { VERSION_PEOPLE } else { VERSION };
+    let text = serde_json::to_string_pretty(&*store).map_err(std::io::Error::other)? + "\n";
     write_private(file, &text)
 }
 
@@ -668,6 +688,11 @@ pub struct Config {
     /// How the `Seen` line shows the sign-in link: `None` puts the token in it (a token from
     /// the file), `Some(words)` names where the token is (from `--token` or `LOREFILE_TOKEN`).
     pub link_note: Option<String>,
+    /// Other servers have the same connections, from one bucket (#110): the file is written only for a change
+    /// to one of them, never for when it was last used, so no check of a token is a save.
+    pub shared: bool,
+    /// The people (#108): a connection ends with the person who allowed it.
+    pub team: Arc<crate::team::Live>,
 }
 
 /// One connection's rights, from a valid access token.
@@ -688,6 +713,8 @@ pub struct Grant {
     pub acts_as: Option<String>,
     /// The spaces a person ticked for it (#78), by id; `None`: every space.
     pub spaces: Option<Vec<String>>,
+    /// The person who allowed it (#108); `None`: the owner.
+    pub person: Option<Person>,
 }
 
 impl Grant {
@@ -696,10 +723,10 @@ impl Grant {
     }
 
     /// `agent via MCP (connection "ChatGPT", approved 27 Nov)`: the author in proposals,
-    /// the activity log, commits and trust.yaml.
+    /// the activity log, commits and trust.yaml. One a person allowed ends `, for Sam)`.
     pub fn label(&self) -> String {
         let day = chrono::DateTime::from_timestamp(self.approved, 0).map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
-        format!("agent via MCP (connection \"{}\", approved {})", self.name, day)
+        format!("agent via MCP (connection \"{}\", approved {}{})", self.name, day, crate::mcp::for_words(self.person.as_ref().map(|p| p.name.as_str())))
     }
 }
 
@@ -737,6 +764,8 @@ struct Code {
     acts_as: Option<String>,
     /// The spaces ticked on the approval page (#78); `None`: every space.
     spaces: Option<Vec<String>>,
+    /// The person who pressed Allow (#108); `None`: the owner.
+    person: Option<Person>,
 }
 
 #[derive(Default)]
@@ -802,6 +831,8 @@ pub struct Req<'a> {
     /// The request carries the page's sign-in (its cookie, no bearer): the Allow page may name the
     /// spaces. Approving still needs `approver`.
     pub signed_in: bool,
+    /// Who is signed in, when it is one of the people (#108); `None`: the owner, or nobody.
+    pub person: Option<&'a Person>,
 }
 
 /// What `serve` sends back.
@@ -912,6 +943,18 @@ fn clean_name(name: &str) -> String {
     if n.is_empty() { "Unnamed client".to_string() } else { n }
 }
 
+/// The key the login token's fingerprint is made with, made now if there is none: every server of a bucket
+/// (#110) needs the one key, or each would take the others' connections for ones under another login.
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+pub(crate) fn make_key(root: &Path) -> std::io::Result<()> {
+    let at = crate::signin::place(root, "oauth.key", true);
+    if at.read().ok().and_then(|t| hex_decode(&t)).is_some_and(|k| k.len() == 32) {
+        return Ok(());
+    }
+    let key = random_bytes(32).ok_or_else(|| std::io::Error::other("no random bytes"))?;
+    write_private(&at.to_write()?, &format!("{}\n", hex(&key)))
+}
+
 impl Server {
     /// Load `<root>/.lorefile/oauth.json` (or start empty), drop grants made under another
     /// login token, prune, and save.
@@ -932,7 +975,7 @@ impl Server {
             let _ = key_at.to_write().and_then(|p| write_private(&p, &format!("{}\n", hex(&key))));
         }
         let mut store = match at.read() {
-            Ok(text) => match serde_json::from_str::<Store>(&text) {
+            Ok(text) => match serde_json::from_str::<Store>(&text).map_err(|e| e.to_string()).and_then(|s| if s.version <= VERSION_PEOPLE { Ok(s) } else { Err(format!("it is version {}, and this Lorefile reads versions {} and {}", s.version, VERSION, VERSION_PEOPLE)) }) {
                 Ok(s) => s,
                 Err(e) => {
                     said.push(format!("{} could not be read ({}); starting with no connections", file.display(), e));
@@ -941,9 +984,12 @@ impl Server {
             },
             Err(_) => Store::default(),
         };
-        store.version = 1;
         let mut dropped = 0;
         let mut changed = false;
+        // a person removed while the server was down (`lorefile team remove`)
+        let all = store.connections.len();
+        store.connections.retain(|c| c.person.as_ref().is_none_or(|p| cfg.team.has(&p.id)));
+        changed |= store.connections.len() != all;
         let want = fingerprint(&cfg.login, &key);
         if !had_key || !same_token(&store.login, &want) {
             if !store.login.is_empty() {
@@ -957,8 +1003,8 @@ impl Server {
         let load_error = (!said.is_empty()).then(|| said.join("\n        "));
         let srv = Server { file, cfg, clock, state: Mutex::new(State { store, ..Default::default() }), log: Mutex::new(Log::default()), dropped, load_error, told };
         if changed {
-            let st = srv.lock();
-            let _ = srv.save(&st);
+            let mut st = srv.lock();
+            let _ = srv.save(&mut st);
         }
         srv
     }
@@ -967,8 +1013,22 @@ impl Server {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn save(&self, st: &State) -> Result<(), String> {
-        write_store(&self.file, &st.store).map_err(|e| format!("could not save {}: {}", self.file.display(), e))
+    /// The file was written under the server: another server's connections, from the bucket both keep the
+    /// space in (#110). What is only in memory (a sign-in under way) stays.
+    pub fn reload(&self) {
+        let mut st = self.lock();
+        if let Some(store) = std::fs::read_to_string(&self.file).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+            st.store = store;
+        }
+    }
+
+    /// Whoever allowed it is still on the team; the owner always is.
+    fn held(&self, c: &Connection) -> bool {
+        c.person.as_ref().is_none_or(|p| self.cfg.team.has(&p.id))
+    }
+
+    fn save(&self, st: &mut State) -> Result<(), String> {
+        write_store(&self.file, &mut st.store).map_err(|e| format!("could not save {}: {}", self.file.display(), e))
     }
 
     pub fn pinned(&self) -> Option<&str> {
@@ -1080,7 +1140,7 @@ impl Server {
         let now = self.clock.now();
         let (h, want) = (hash(bearer), resource.url(origin));
         let mut st = self.lock();
-        let c = st.store.connections.iter_mut().find(|c| c.access.iter().any(|a| a.hash == h && a.expires > now))?;
+        let c = st.store.connections.iter_mut().find(|c| c.access.iter().any(|a| a.hash == h && a.expires > now) && self.held(c))?;
         // a connection with a list of spaces (#78) was approved for `/mcp` and opens `/s/<id>/mcp`
         // too: `serve` answers a space outside its list with the guest's 404
         let base = base_resource(c);
@@ -1090,9 +1150,9 @@ impl Server {
         }
         let stale = c.last_used.map(|t| now - t >= USE_SAVE_EVERY).unwrap_or(true);
         c.last_used = Some(now);
-        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone(), spaces: c.spaces.clone() };
-        if stale {
-            let _ = self.save(&st);
+        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone(), spaces: c.spaces.clone(), person: c.person.clone() };
+        if stale && !self.cfg.shared {
+            let _ = self.save(&mut st);
         }
         Some(grant)
     }
@@ -1101,17 +1161,19 @@ impl Server {
     /// session opened with it ends once a person disconnects it (#61).
     pub fn alive(&self, id: &str) -> bool {
         let now = self.clock.now();
-        self.lock().store.connections.iter().any(|c| c.id == id && c.refresh.expires > now)
+        self.lock().store.connections.iter().any(|c| c.id == id && c.refresh.expires > now && self.held(c))
     }
 
     // --- Settings › Connections -------------------------------------------
 
-    pub fn connections_json(&self) -> Json {
+    /// `of`: one person's own.
+    pub fn connections_json(&self, of: Option<&str>) -> Json {
         let st = self.lock();
         let list: Vec<Json> = st
             .store
             .connections
             .iter()
+            .filter(|c| self.held(c) && of.is_none_or(|id| c.person.as_ref().is_some_and(|p| p.id == id)))
             .map(|c| {
                 let resource = base_resource(c).strip_suffix(SPACES_MARK).unwrap_or(base_resource(c));
                 let issuer = issuer_of(resource);
@@ -1119,14 +1181,18 @@ impl Server {
                     Resource::Space(id) => Some(id),
                     Resource::All => None,
                 });
-                json!({
+                let mut j = json!({
                     "id": c.id, "name": c.name, "address": issuer, "resource": resource, "space": space,
                     // a connection whose list an older Lorefile dropped reaches no space (it is refused)
                     "spaces": if lost_its_list(c) { Some(Vec::new()) } else { c.spaces.clone() },
                     "scopes": c.scopes, "approved": stamp(c.approved), "approved_with": c.approved_with,
                     "last_used": c.last_used.map(stamp), "writes": c.writes, "private": c.private,
                     "acts_as": c.acts_as,
-                })
+                });
+                if let Some(p) = &c.person {
+                    j["person"] = json!(p.name);
+                }
+                j
             })
             .collect();
         json!({ "on": true, "pinned": self.cfg.pinned, "edit_allowed": self.cfg.edit_allowed, "connections": list })
@@ -1142,16 +1208,22 @@ impl Server {
         if writes == DIRECT && !c.scopes.iter().any(|s| s == PROPOSE) {
             return Err("this connection may only read, so it suggests nothing".into());
         }
+        if let Some(p) = c.person.as_ref().filter(|_| writes == DIRECT) {
+            return Err(format!("this is {}'s AI app: what it suggests waits for a person to accept", p.name));
+        }
         c.writes = writes.to_string();
-        self.save(&st)
+        self.save(&mut st)
     }
 
     /// Settings › Connections: "May read private definitions", on or off (format 5 spec, M2).
     pub fn set_private(&self, id: &str, on: bool) -> Result<(), String> {
         let mut st = self.lock();
         let c = st.store.connections.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no connection {}", id))?;
+        if let Some(p) = c.person.as_ref().filter(|_| on) {
+            return Err(format!("this is {}'s AI app, and a person's AI app never reads private definitions", p.name));
+        }
         c.private = on;
-        self.save(&st)
+        self.save(&mut st)
     }
 
     /// Settings › Connections: "Acts as", the caller name its checks carry (#42). Empty is none.
@@ -1160,23 +1232,28 @@ impl Server {
         let mut st = self.lock();
         let c = st.store.connections.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no connection {}", id))?;
         c.acts_as = name;
-        self.save(&st)
+        self.save(&mut st)
     }
 
-    /// Disconnect one connection, or `all`. Returns how many went.
-    pub fn disconnect(&self, id: &str) -> Result<usize, String> {
+    /// Whether the connection `id` is the person `of`'s own: what a person may change.
+    pub fn is_theirs(&self, id: &str, of: &str) -> bool {
+        self.lock().store.connections.iter().any(|c| c.id == id && c.person.as_ref().is_some_and(|p| p.id == of))
+    }
+
+    /// Disconnect one connection, or `all` (`of`: a person's own). Returns how many went.
+    pub fn disconnect(&self, id: &str, of: Option<&str>) -> Result<usize, String> {
         let mut st = self.lock();
         let before = st.store.connections.len();
-        if id == "all" {
-            st.store.connections.clear();
-        } else {
-            st.store.connections.retain(|c| c.id != id);
+        st.store.connections.retain(|c| !((id == "all" || c.id == id) && of.is_none_or(|of| c.person.as_ref().is_some_and(|p| p.id == of))));
+        // a sign-in they allowed and the app has not finished yet goes too
+        if let Some(of) = of.filter(|_| id == "all") {
+            st.codes.retain(|_, c| c.person.as_ref().is_none_or(|p| p.id != of));
         }
         let gone = before - st.store.connections.len();
         if gone == 0 && id != "all" {
             return Err(format!("no connection {}", id));
         }
-        self.save(&st)?;
+        self.save(&mut st)?;
         Ok(gone)
     }
 
@@ -1386,7 +1463,7 @@ impl Server {
             origin: r.origin.to_string(),
             created: now,
         };
-        let page = self.approval_page(&pending, &id, &client.name, None, "", now, (r.spaces, r.signed_in));
+        let page = self.approval_page(&pending, &id, &client.name, None, "", now, (r.spaces, r.signed_in, r.person.is_some()));
         st.pending.insert(id, pending);
         page
     }
@@ -1394,7 +1471,7 @@ impl Server {
     /// The approval page; `error` comes back with its status (401 not signed in, 400 a bad "Acts
     /// as"), and `acts_as` is what was typed, shown again escaped.
     #[allow(clippy::too_many_arguments)] // the request, what to say again, and the spaces to offer
-    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64, (spaces, signed_in): (&[String], bool)) -> Reply {
+    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64, (spaces, signed_in, person): (&[String], bool, bool)) -> Reply {
         let what = match &p.space {
             // the client asked for /mcp on a server of two or more spaces: one box each, all
             // ticked, as `/mcp` means today (#78)
@@ -1408,7 +1485,9 @@ impl Server {
             Some(s) => format!("read only the space <b>{}</b>", html_escape(s)),
         };
         let propose = if p.scopes.iter().any(|s| s == PROPOSE) {
-            if self.cfg.edit_allowed {
+            if person {
+                "<li><label><input type=\"checkbox\" name=\"propose\" value=\"on\" checked> suggest changes, in your name (a person accepts them)</label></li>".to_string()
+            } else if self.cfg.edit_allowed {
                 // the person approving decides how far they trust it; waiting is the default
                 "<li class=\"choice\"><label><input type=\"checkbox\" name=\"propose\" value=\"on\" checked> suggest changes</label>\
 <div class=\"choices\">\
@@ -1473,19 +1552,19 @@ impl Server {
         // and an Origin that matches; a token typed into the form or sent in a header never does
         // nor does it give back an "Acts as" it was sent: only the signed-in page's own form keeps it
         let Some(approved_with) = r.approver else {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now, (r.spaces, r.signed_in));
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now, (r.spaces, r.signed_in, r.person.is_some()));
         };
         // "Acts as" (#42): only the person approving names the caller; a bad name keeps the request
         let acts_as = match crate::approvals::acts_as(f("acts_as")) {
             Ok(a) => a,
-            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now, (r.spaces, r.signed_in)),
+            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now, (r.spaces, r.signed_in, r.person.is_some())),
         };
         // the spaces ticked (#78): only boxes the page showed, of spaces the server holds now; every
         // box ticked is every space, as `/mcp` means today; none ticked asks again
         let shown: Vec<String> = numbered(&form, "shown_").into_iter().filter(|s| r.spaces.contains(s)).collect();
         let ticked: Vec<String> = numbered(&form, "space_").into_iter().filter(|s| shown.contains(s)).collect();
         if !shown.is_empty() && ticked.is_empty() {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, NO_SPACE_TICKED)), f("acts_as"), now, (r.spaces, r.signed_in));
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, NO_SPACE_TICKED)), f("acts_as"), now, (r.spaces, r.signed_in, r.person.is_some()));
         }
         let spaces = (st.pending[&id].space.is_none() && shown.iter().any(|s| !ticked.contains(s))).then_some(ticked);
         let p = st.pending.remove(&id).expect("checked above");
@@ -1494,7 +1573,7 @@ impl Server {
             scopes.push(PROPOSE.to_string());
         }
         // straight away only when it may suggest at all, and the server takes writes
-        let writes = if scopes.iter().any(|s| s == PROPOSE) && self.cfg.edit_allowed && f("writes") == DIRECT { DIRECT } else { WAIT };
+        let writes = if scopes.iter().any(|s| s == PROPOSE) && self.cfg.edit_allowed && r.person.is_none() && f("writes") == DIRECT { DIRECT } else { WAIT };
         let Some(code) = random(32) else { return error_page(500, "The operating system gave no random bytes. Try again.") };
         st.codes.retain(|_, c| now - c.created < CODE_MEMORY);
         if st.codes.len() >= MAX_CODES {
@@ -1502,7 +1581,7 @@ impl Server {
                 st.codes.remove(&oldest);
             }
         }
-        st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string(), acts_as, spaces });
+        st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string(), acts_as, spaces, person: r.person.cloned() });
         let reply = Reply::redirect(back(&p, &mut vec![("code", code)]));
         drop(st);
         self.approved_on(r.origin);
@@ -1574,7 +1653,7 @@ impl Server {
                     // with the right verifier: anyone else replaying a code just gets invalid_grant
                     if code.client == client.id && pkce_ok(f("code_verifier"), &code.challenge) {
                         st.store.connections.retain(|c| c.id != conn);
-                        let _ = self.save(&st);
+                        let _ = self.save(&mut st);
                     }
                     return grant();
                 }
@@ -1591,9 +1670,13 @@ impl Server {
                 if !fresh || code.client != client.id || !redirect_ok || code.origin != r.origin || !resource_ok || !pkce_ok(f("code_verifier"), &code.challenge) {
                     return grant();
                 }
+                // allowed by somebody removed since
+                if code.person.as_ref().is_some_and(|p| !self.cfg.team.has(&p.id)) {
+                    return grant();
+                }
                 let (Some(cid), Some(a), Some(rt)) = (random(6), random(32), random(32)) else { return Reply::error(500, "server_error", "no random bytes") };
                 let (access, refresh) = (format!("lfa_{}", a), format!("lfr_{}", rt));
-                let resource = if code.spaces.is_some() { format!("{}{}", code.resource, SPACES_MARK) } else { code.resource.clone() };
+                let resource = format!("{}{}{}", code.resource, if code.spaces.is_some() { SPACES_MARK } else { "" }, if code.person.is_some() { PERSON_MARK } else { "" });
                 let conn = Connection {
                     id: format!("c{}", cid),
                     client: client.id.clone(),
@@ -1609,6 +1692,7 @@ impl Server {
                     private: false,
                     acts_as: code.acts_as.clone(),
                     spaces: code.spaces.clone(),
+                    person: code.person.clone(),
                 };
                 if let Some(c) = st.codes.get_mut(&h) {
                     c.used_by = Some(conn.id.clone());
@@ -1620,7 +1704,7 @@ impl Server {
                 }
                 let scopes = conn.scopes.clone();
                 st.store.connections.push(conn);
-                if let Err(e) = self.save(&st) {
+                if let Err(e) = self.save(&mut st) {
                     return Reply::error(500, "server_error", &e);
                 }
                 Self::tokens_reply(&access, &refresh, &scopes)
@@ -1633,7 +1717,7 @@ impl Server {
                     None => true,
                     Some(s) => parse_resource(r.origin, s).map(|res| res.url(r.origin) == base_resource(c)).unwrap_or(false),
                 };
-                if c.client != client.id || issuer_of(&c.resource) != r.origin || !resource_ok || lost_its_list(c) {
+                if c.client != client.id || issuer_of(&c.resource) != r.origin || !resource_ok || lost_its_list(c) || !self.held(c) {
                     return grant();
                 }
                 let current = c.refresh.hash == h;
@@ -1641,7 +1725,7 @@ impl Server {
                 if dead {
                     // idle too long, or an old refresh token used again: the connection goes
                     st.store.connections.remove(i);
-                    let _ = self.save(&st);
+                    let _ = self.save(&mut st);
                     return grant();
                 }
                 let (Some(a), Some(rt)) = (random(32), random(32)) else { return Reply::error(500, "server_error", "no random bytes") };
@@ -1662,7 +1746,7 @@ impl Server {
                 }
                 c.last_used = Some(now);
                 let scopes = c.scopes.clone();
-                if let Err(e) = self.save(&st) {
+                if let Err(e) = self.save(&mut st) {
                     return Reply::error(500, "server_error", &e);
                 }
                 Self::tokens_reply(&access, &refresh, &scopes)
@@ -1694,7 +1778,7 @@ impl Server {
             }
         }
         if serde_json::to_string(&st.store.connections).unwrap_or_default() != before {
-            let _ = self.save(&st);
+            let _ = self.save(&mut st);
         }
         Reply::new(200, "application/json; charset=utf-8", String::new())
     }
@@ -1917,7 +2001,7 @@ mod tests {
     }
 
     fn server(dir: &Path, login: &str, clock: Clock) -> Server {
-        Server::open(dir, Config { login: login.into(), pinned: None, extra_redirects: vec![], edit_allowed: false, link_note: Some("test".into()) }, clock)
+        Server::open(dir, Config { login: login.into(), pinned: None, extra_redirects: vec![], edit_allowed: false, link_note: Some("test".into()), shared: false, team: Arc::new(crate::team::Live::open(dir)) }, clock)
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -1940,7 +2024,7 @@ mod tests {
         fn run_from(&self, peer: &str, method: &str, path: &str, query: &[(&str, &str)], hdrs: &[(&'static str, &str)], body: &str, signed_in: bool) -> Reply {
             let q: HashMap<String, String> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             let get = headers(hdrs);
-            self.srv.handle(&Req { method, path, query: &q, header: &get, body, origin: ORIGIN, approver: if signed_in { Some("signed-in browser") } else { None }, peer, spaces: &[], signed_in })
+            self.srv.handle(&Req { method, path, query: &q, header: &get, body, origin: ORIGIN, approver: if signed_in { Some("signed-in browser") } else { None }, peer, spaces: &[], signed_in, person: None })
         }
 
         fn register_from(&self, peer: &str) -> Reply {

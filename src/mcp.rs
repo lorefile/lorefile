@@ -57,6 +57,27 @@ pub const LIBRARY_VIA: &str = "agent via library";
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
 const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"];
 
+/// The messages of a request's body: one, or a batch.
+#[cfg(feature = "serve")]
+fn messages(body: &Json) -> &[Json] {
+    body.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(body))
+}
+
+/// Whether a message, or one of a batch, calls a tool that writes.
+#[cfg(feature = "serve")]
+pub fn proposes(body: &Json) -> bool {
+    messages(body).iter().any(|m| m["params"]["name"].as_str().is_some_and(|n| PROPOSE_TOOLS.contains(&n)))
+}
+
+/// The answer to each call of a request whose space could not be saved (#110): the reason, as a tool that
+/// failed says it.
+#[cfg(feature = "serve")]
+pub fn not_saved(body: &str, why: &str) -> Json {
+    let body: Json = serde_json::from_str(body).unwrap_or(Json::Null);
+    let mut said: Vec<Json> = messages(&body).iter().filter(|m| !m["id"].is_null()).map(|m| json!({ "jsonrpc": "2.0", "id": m["id"], "result": Server::text(why, true) })).collect();
+    if body.is_array() { json!(said) } else { said.pop().unwrap_or(Json::Null) }
+}
+
 /// The tool list a client sees. With several spaces every tool takes a `space`
 /// argument naming the ontology it is about, and a `spaces` tool lists them.
 /// `reach`: the spaces a caller with a list reaches (#78): the `space` enum and the `spaces` tool name
@@ -824,6 +845,15 @@ impl<'a> Server<'a> {
         crate::review::waiting_hint(self.ont, &text.join("\n"), self.sees.get(), self.veiled())
     }
 
+    /// Who accepts what was queued: with a required review (#108) not the person whose AI app sent it, so
+    /// the AI doesn't send them to a page where they can't.
+    pub fn who_accepts(edit: EditConfig, p: &Proposal) -> String {
+        match crate::review::person_behind(&p.via).filter(|_| edit.reviewed && crate::review::big::is_agent(&p.via)) {
+            Some(n) => format!("this server requires a review, so somebody other than {} accepts it in the web page (it waits in their Needs you)", n),
+            None => "a person can accept it in the web page (Agents › To review)".to_string(),
+        }
+    }
+
     /// What happened to a proposed change, in a sentence: written, queued (and why), or refused.
     pub fn outcome_note(out: &Outcome, edit: EditConfig, queued: Option<&Proposal>) -> String {
         // a change the space's policy denies can't be accepted: say what will work (0.4.4 review, S3)
@@ -835,12 +865,12 @@ impl<'a> Server<'a> {
             });
             format!("{}: queued as {}. Nothing was written, and Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page", why.trim_end_matches('.'), p.id)
         } else if let (Some(p), Some(held)) = (queued, &out.held) {
-            format!("{}: queued as {}. Nothing was written; a person can accept it in the web page (Agents › To review), and on Accept its grade becomes accepted", held, p.id)
+            format!("{}: queued as {}. Nothing was written; {}, and on Accept its grade becomes accepted", held, p.id, Self::who_accepts(edit, p))
         } else if let Some(p) = queued {
             if out.ok && p.branch.is_some() {
-                format!("queued for review as {}, on its own branch {}: nothing was written to main, which is what agents read; a person can accept it in the web page (Agents › To review), and Accept merges it", p.id, p.branch.as_deref().unwrap_or(""))
+                format!("queued for review as {}, on its own branch {}: nothing was written to main, which is what agents read; {}, and Accept merges it", p.id, p.branch.as_deref().unwrap_or(""), Self::who_accepts(edit, p))
             } else if out.ok {
-                format!("queued for review as {}: nothing was written; a person can accept it in the web page (Agents › To review)", p.id)
+                format!("queued for review as {}: nothing was written; {}", p.id, Self::who_accepts(edit, p))
             } else {
                 format!("queued as {} but it has {} error(s), so it cannot be accepted until they are fixed; nothing was written", p.id, out.errors())
             }
@@ -1033,7 +1063,7 @@ impl<'a> Server<'a> {
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
         let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
         match crate::bundle::queue(ont, &before, &spaces_root, &files, &reason, &self.via, "", crate::bundle::BUNDLE, branch) {
-            Ok(q) => Self::text(Self::pretty(&crate::bundle::answer(&q, self.review_link(&q.proposal.id))), false),
+            Ok(q) => Self::text(Self::pretty(&crate::bundle::answer(&q, self.review_link(&q.proposal.id), self.edit)), false),
             Err(e) => Self::text(e, true),
         }
     }
@@ -2867,9 +2897,19 @@ pub const CHANGED_OUTSIDE: &str = "Note: this space's files changed on disk sinc
 /// An agent's own name from `initialize` (`clientInfo.name`), fit to stand in history: letters,
 /// digits, spaces and `. - _ +`, at most 40 characters. `None` for anything else.
 pub fn client_name(params: &Json) -> Option<String> {
-    let n = params.get("clientInfo")?.get("name")?.as_str()?.trim();
+    app_name(params.get("clientInfo")?.get("name")?.as_str()?)
+}
+
+/// An AI app's name by the same rule, as it says it or as its person types it ("Connect my AI", #108).
+pub fn app_name(name: &str) -> Option<String> {
+    let n = name.trim();
     let ok = !n.is_empty() && n.chars().count() <= 40 && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '+')) && !n.to_lowercase().contains("connection");
     ok.then(|| n.to_string())
+}
+
+/// The end of an author's label that says whose AI app it is (#108): `, for Sam`, or nothing.
+pub fn for_words(person: Option<&str>) -> String {
+    person.map(|p| format!(", for {}", p)).unwrap_or_default()
 }
 
 /// `agent via MCP (Claude Code)`: the agent token's agent, named by what it said it is.

@@ -15,11 +15,12 @@
 use crate::mcp::ToolSet;
 use crate::oauth::{hash, random, stamp, write_private};
 use crate::serve::same_token;
+use crate::team::Person;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 /// What every named token starts with: the server takes no other bearer as one.
@@ -38,6 +39,11 @@ const VERSION: u32 = 1;
 /// version it doesn't know and turns every named token off, rather than reading the file without
 /// the lists and giving a token every space.
 const VERSION_SPACES: u32 = 2;
+/// The file's version once a token belongs to a person (#108), for the same reason: read without its
+/// owner it would outlive them.
+const VERSION_PEOPLE: u32 = 3;
+/// The most tokens one person keeps for their AI apps, so nobody uses up the folder's.
+pub const MAX_THEIRS: usize = 20;
 
 /// What a token may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,14 +94,18 @@ pub struct Grant {
     pub tools: Option<ToolSet>,
     /// The spaces it reaches (`--space`, #78), by id; `None`: every space.
     pub spaces: Option<Vec<String>>,
+    /// Whose AI app it is, and what they call the app (#108); `None`: the owner's, made on the command line.
+    pub person: Option<(Person, String)>,
 }
 
 impl Grant {
     /// `agent via MCP (token "nightly", made 5 Dec)`: the author in proposals, the activity log,
     /// commits and trust.yaml. The quote marks can't come from `initialize`, whose name refuses them.
+    /// A person's AI app says whose it is: `agent via MCP (token "Claude", made 5 Dec, for Sam)`.
     pub fn label(&self) -> String {
         let day = chrono::DateTime::from_timestamp(self.created, 0).map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
-        format!("{} (token \"{}\", made {})", crate::mcp::VIA, self.name, day)
+        let name = self.person.as_ref().map(|(_, app)| app).unwrap_or(&self.name);
+        format!("{} (token \"{}\", made {}{})", crate::mcp::VIA, name, day, crate::mcp::for_words(self.person.as_ref().map(|(p, _)| p.name.as_str())))
     }
 }
 
@@ -117,6 +127,12 @@ struct Stored {
     /// is written as version 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spaces: Option<Vec<String>>,
+    /// The person whose AI app it is (#108), and what they call the app. A file that holds one is
+    /// written as version 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person: Option<Person>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
 }
 
 impl Stored {
@@ -131,14 +147,14 @@ impl Stored {
             Some(t) => Some(ToolSet::parse(t)?),
             None => None,
         };
-        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools, spaces: self.spaces.clone() })
+        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools, spaces: self.spaces.clone(), person: self.person.clone().map(|p| (p, self.app.clone().unwrap_or_else(|| self.name.clone()))) })
     }
 
     /// The fields a list shows: never the hash. `here`: the spaces the folder holds now, so a
     /// space of its list that is gone is marked (#78, decision 3).
     fn listed(&self, last_used: Option<&String>, here: &[String]) -> Row {
         let gone = self.spaces.iter().flatten().filter(|s| !here.contains(s)).cloned().collect();
-        Row { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), tools: self.tools.clone(), spaces: self.spaces.clone(), gone, created: self.created.clone(), last_used: last_used.cloned() }
+        Row { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), tools: self.tools.clone(), spaces: self.spaces.clone(), gone, person: self.person.as_ref().map(|p| p.name.clone()), app: self.app.clone(), created: self.created.clone(), last_used: last_used.cloned() }
     }
 }
 
@@ -160,6 +176,11 @@ pub struct Row {
     /// Spaces of its list the folder no longer holds: it keeps the others (#78, decision 3).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<String>,
+    /// The person whose AI app it is (#108), and what they call the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// When it was made, RFC 3339.
     pub created: String,
     /// When it was last used, RFC 3339, from `tokens-used.json`.
@@ -225,11 +246,15 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
         Err(e) => return Err(e.to_string()),
     };
     let f: File = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if f.version != VERSION && f.version != VERSION_SPACES {
-        return Err(format!("it is version {}, and this Lorefile reads versions {} and {}", f.version, VERSION, VERSION_SPACES));
+    if !(VERSION..=VERSION_PEOPLE).contains(&f.version) {
+        return Err(format!("it is version {}, and this Lorefile reads versions {} to {}", f.version, VERSION, VERSION_PEOPLE));
     }
     if let Some(t) = f.tokens.iter().find(|t| name_ok(&t.name).is_err() || !hash_ok(&t.hash)) {
         return Err(format!("the entry `{}` has a name or a hash Lorefile doesn't write", t.name.chars().take(40).collect::<String>()));
+    }
+    // a person's AI app only ever reads or suggests (#108)
+    if let Some(t) = f.tokens.iter().find(|t| t.person.is_some() && (t.level == Level::Direct || t.private)) {
+        return Err(format!("the entry `{}` belongs to a person and may do more than suggest, which Lorefile doesn't write", t.name));
     }
     Ok(f.tokens)
 }
@@ -237,8 +262,15 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
 fn write(root: &Path, tokens: &[Stored]) -> Result<(), String> {
     let at = crate::signin::place(root, NAME, true);
     let path = at.to_write().map_err(|e| format!("could not save {}: {}", at.path.display(), e))?;
-    // version 2 once a token names its spaces, so an older Lorefile turns them all off (#78)
-    let version = if tokens.iter().any(|t| t.spaces.is_some()) { VERSION_SPACES } else { VERSION };
+    // version 2 once a token names its spaces (#78), 3 once one is a person's (#108), so an older
+    // Lorefile turns them all off
+    let version = if tokens.iter().any(|t| t.person.is_some()) {
+        VERSION_PEOPLE
+    } else if tokens.iter().any(|t| t.spaces.is_some()) {
+        VERSION_SPACES
+    } else {
+        VERSION
+    };
     let body = File { version, tokens: tokens.to_vec() };
     let text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())? + "\n";
     write_private(&path, &text).map_err(|e| format!("could not save {}: {}", path.display(), e))
@@ -246,7 +278,7 @@ fn write(root: &Path, tokens: &[Stored]) -> Result<(), String> {
 
 /// `tokens-used.json`: each token's last use, as RFC 3339. One that doesn't parse is empty.
 fn read_used(root: &Path) -> HashMap<String, String> {
-    std::fs::read_to_string(used_file_of(root)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::spaces::read_plain(&used_file_of(root)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// A token's name: 1 to 40 of `a-z`, `0-9`, `-`, `_` and `.`, starting with a letter or a digit.
@@ -263,7 +295,7 @@ pub fn name_ok(name: &str) -> Result<(), String> {
 
 /// The lock file around a change to `tokens.json` (`lorefile token add` and `revoke`, the page's
 /// revoke): two at once would each read the file and the second write would lose the first's token.
-const LOCK: &str = "tokens.lock";
+pub(crate) const LOCK: &str = "tokens.lock";
 
 /// The tokens' file, and each one's last use.
 const NAME: &str = "tokens.json";
@@ -271,7 +303,7 @@ const USED: &str = "tokens-used.json";
 
 /// Read `tokens.json`, change it and write it back, under `tokens.lock`.
 fn change<T>(root: &Path, how: impl FnOnce(&mut Vec<Stored>) -> Result<T, Fail>) -> Result<T, Fail> {
-    let _lock = crate::edit::SpaceLock::take(root, LOCK).map_err(Fail::Io)?;
+    let _lock = crate::bucket::list_lock(root, LOCK).map_err(Fail::Io)?;
     let mut tokens = read(root).map_err(|why| Fail::Io(format!("{} could not be read ({}): fix or delete it first", file_of(root).display(), why)))?;
     let out = how(&mut tokens)?;
     write(root, &tokens).map_err(Fail::Io)?;
@@ -329,9 +361,50 @@ pub fn add_in(root: &Path, name: &str, level: Level, private: bool, acts_as: Opt
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
-        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()), spaces });
+        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()), spaces, person: None, app: None });
         Ok(token)
     })
+}
+
+/// "Connect my AI" (#108): a token for one of a person's AI apps, which reads, and suggests unless
+/// `level` says only read. It never writes by itself and never reads private definitions. Gives the
+/// name it is listed and revoked by (`sam-claude`), and the token, to be shown once.
+pub fn add_theirs(root: &Path, person: &Person, app: &str, level: Level) -> Result<(String, String), Fail> {
+    let app = crate::mcp::app_name(app).ok_or_else(|| Fail::Refused("name the app, like Claude: up to 40 letters, digits, spaces and . - _ +".into()))?;
+    if level == Level::Direct {
+        return Err(Fail::Refused("an AI app may read, or suggest: a person accepts what it suggests".into()));
+    }
+    change(root, |tokens| {
+        if tokens.iter().filter(|t| t.person.as_ref().is_some_and(|p| p.id == person.id)).count() >= MAX_THEIRS {
+            return Err(Fail::Refused(format!("{} AI apps is the most for one person. Remove one first.", MAX_THEIRS)));
+        }
+        if tokens.len() >= MAX {
+            return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
+        }
+        let base: String = format!("{}-{}", crate::branch::draft_id(&person.name), crate::spaces::slug(&app)).chars().take(34).collect();
+        let base = base.trim_end_matches('-');
+        let name = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{}-{}", base, n))).find(|n| !tokens.iter().any(|t| &t.name == n)).unwrap_or_default();
+        name_ok(&name).map_err(Fail::Refused)?;
+        let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
+        tokens.push(Stored { name: name.clone(), hash: hash(&token), level, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: None, spaces: None, person: Some(person.clone()), app: Some(app) });
+        Ok((name, token))
+    })
+}
+
+/// Take out every token of the person `id`.
+pub fn revoke_theirs(root: &Path, id: &str) -> Result<(), Fail> {
+    if !list_of(root, id) {
+        return Ok(());
+    }
+    change(root, |tokens| {
+        tokens.retain(|t| t.person.as_ref().is_none_or(|p| p.id != id));
+        Ok(())
+    })
+}
+
+/// Whether the person `id` has a token: asked first, so removing somebody without one makes no file.
+fn list_of(root: &Path, id: &str) -> bool {
+    read(root).is_ok_and(|t| t.iter().any(|t| t.person.as_ref().is_some_and(|p| p.id == id)))
 }
 
 /// Every token, as a list shows it (`GET /api/tokens`, `lorefile token list`, `Tokens::list`):
@@ -379,13 +452,15 @@ struct State {
 /// through `add`, `list` and `revoke` below, with the same lock).
 pub struct Live {
     root: PathBuf,
+    /// Whose AI apps the tokens are: one whose person was removed is refused (#108).
+    team: Arc<crate::team::Live>,
     state: Mutex<State>,
 }
 
 impl Live {
     /// Read the file on the folder the server runs on.
-    pub fn open(root: &Path) -> Live {
-        let t = Live { root: root.to_path_buf(), state: Mutex::new(State::default()) };
+    pub fn open(root: &Path, team: Arc<crate::team::Live>) -> Live {
+        let t = Live { root: root.to_path_buf(), team, state: Mutex::new(State::default()) };
         {
             let mut st = t.lock();
             t.reload(&mut st);
@@ -452,7 +527,7 @@ impl Live {
             return None;
         }
         let h = hash(bearer);
-        let found = st.tokens.iter().find(|t| hash_ok(&t.hash) && same_token(&h, &t.hash))?.clone();
+        let found = st.tokens.iter().find(|t| hash_ok(&t.hash) && same_token(&h, &t.hash) && self.held(t))?.clone();
         let grant = match found.grant() {
             Ok(g) => g,
             Err(why) => {
@@ -471,6 +546,11 @@ impl Live {
         Some(grant)
     }
 
+    /// Whoever it belongs to is still on the team; the owner's always is.
+    fn held(&self, t: &Stored) -> bool {
+        t.person.as_ref().is_none_or(|p| self.team.has(&p.id))
+    }
+
     /// Write `tokens-used.json`: what it held, with this server's uses on top, for the tokens there are.
     fn save_used(&self, st: &State) {
         let mut used = read_used(&self.root);
@@ -483,8 +563,8 @@ impl Live {
         }
     }
 
-    /// The list Settings › Connections shows: `{"tokens": [...]}`, never a hash.
-    pub fn json(&self) -> Json {
+    /// The list Settings › Connections shows: `{"tokens": [...]}`, never a hash. `of`: one person's own.
+    pub fn json(&self, of: Option<&str>) -> Json {
         let mut st = self.lock();
         self.reload(&mut st);
         let mut used = read_used(&self.root);
@@ -492,7 +572,7 @@ impl Live {
             used.insert(name.clone(), stamp(*at));
         }
         let here = if st.tokens.iter().any(|t| t.spaces.is_some()) { spaces_here(&self.root) } else { Vec::new() };
-        let list: Vec<Row> = st.tokens.iter().map(|t| t.listed(used.get(&t.name), &here)).collect();
+        let list: Vec<Row> = st.tokens.iter().filter(|t| self.held(t) && of.is_none_or(|id| t.person.as_ref().is_some_and(|p| p.id == id))).map(|t| t.listed(used.get(&t.name), &here)).collect();
         let mut j = json!({ "tokens": list });
         if let Some(why) = &st.broken {
             j["error"] = json!(format!("{} could not be read ({}): no named token works until it is fixed or deleted", file_of(&self.root).display(), why));
@@ -507,16 +587,33 @@ impl Live {
     pub fn has(&self, name: &str, created: i64) -> bool {
         let mut st = self.lock();
         self.reload(&mut st);
-        st.broken.is_none() && st.tokens.iter().any(|t| t.name == name && t.created_at() == created)
+        st.broken.is_none() && st.tokens.iter().any(|t| t.name == name && t.created_at() == created && self.held(t))
     }
 
-    /// The page's Revoke: the file read fresh, the name taken out, written.
-    pub fn revoke(&self, name: &str) -> Result<(), String> {
+    /// The page's Revoke: the file read fresh, the name taken out, written. `of`: a person takes out
+    /// only their own, and another's is one that isn't there.
+    pub fn revoke(&self, name: &str, of: Option<&str>) -> Result<(), String> {
         let mut st = self.lock();
+        self.reload(&mut st);
+        if of.is_some_and(|id| !st.tokens.iter().any(|t| t.name == name && t.person.as_ref().is_some_and(|p| p.id == id))) {
+            return Err(format!("you have no AI app named {}", name));
+        }
         revoke(&self.root, name).map_err(|f| f.to_string())?;
         self.reload(&mut st);
         Ok(())
     }
+}
+
+/// Tests only: a change to the list, with a moment between reading the file and writing it.
+#[cfg(all(test, feature = "bucket"))]
+pub(crate) fn slowly(root: &Path, moment: impl FnOnce()) {
+    change(root, |tokens| {
+        moment();
+        tokens.iter_mut().for_each(|t| t.acts_as = Some("somebody".into()));
+        Ok(())
+    })
+    .map_err(|e| e.to_string())
+    .unwrap();
 }
 
 #[cfg(test)]
@@ -530,6 +627,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    fn live(d: &Path) -> Live {
+        Live::open(d, Arc::new(crate::team::Live::open(d)))
+    }
+
+    /// #108: a person's AI app says whose it is, makes the file version 3, and ends with the person.
+    #[test]
+    fn a_persons_token_is_theirs_and_goes_with_them() {
+        let d = folder("theirs");
+        let ((sam, _), (priya, _)) = (crate::team::add(&d, "Sam").unwrap(), crate::team::add(&d, "Priya").unwrap());
+        let nightly = add(&d, "nightly", Level::Read, false, None, None).unwrap();
+        let version = || serde_json::from_str::<Json>(&std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap()).unwrap()["version"].clone();
+        assert_eq!(version(), 1);
+        let (name, token) = add_theirs(&d, &sam, "Claude", Level::Propose).unwrap();
+        let (second, _) = add_theirs(&d, &sam, "Claude", Level::Read).unwrap();
+        let (hers, hers_token) = add_theirs(&d, &priya, "Claude", Level::Read).unwrap();
+        assert_eq!((name.as_str(), second.as_str(), hers.as_str(), version()), ("sam-claude", "sam-claude-2", "priya-claude", json!(3)));
+        for (app, level) in [("", Level::Read), ("a\"b", Level::Read), ("x, for Priya)", Level::Read), ("Claude", Level::Direct)] {
+            assert!(matches!(add_theirs(&d, &sam, app, level), Err(Fail::Refused(_))), "{} {:?}", app, level);
+        }
+        let tokens = live(&d);
+        let g = tokens.check(&token).unwrap();
+        assert!(!g.private && g.level == Level::Propose && g.label().starts_with("agent via MCP (token \"Claude\", made ") && g.label().ends_with(", for Sam)"), "{}", g.label());
+        assert_eq!(crate::review::agent_label(&g.label()), "Claude, for Sam");
+        // each sees and revokes their own
+        let names = |of: Option<&str>| tokens.json(of)["tokens"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!((names(Some(&sam.id)), names(None).len()), (vec!["sam-claude".to_string(), "sam-claude-2".to_string()], 4));
+        assert!(tokens.revoke("priya-claude", Some(&sam.id)).is_err() && tokens.revoke("nightly", Some(&sam.id)).is_err());
+        tokens.revoke("sam-claude-2", Some(&sam.id)).unwrap();
+        // Sam is removed, even where tokens.json could not be tidied: refused at once
+        let kept = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
+        crate::team::remove(&d, "Sam").unwrap();
+        assert!(!std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap().contains("sam-claude"));
+        std::fs::write(d.join(".lorefile/tokens.json"), &kept).unwrap();
+        assert!(tokens.check(&token).is_none() && !tokens.has(&name, g.created) && names(None) == ["nightly", "priya-claude"]);
+        assert!(tokens.check(&hers_token).is_some() && tokens.check(&nightly).is_some());
+        // a file that says a person's app may write is nobody's
+        std::fs::write(d.join(".lorefile/tokens.json"), kept.replace("\"propose\"", "\"direct\"")).unwrap();
+        assert!(tokens.check(&hers_token).is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -559,7 +697,7 @@ mod tests {
             assert!(t.starts_with(PREFIX) && t[4..].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'), "{}", t);
         }
         assert_ne!(a, b);
-        let tokens = Live::open(&d);
+        let tokens = live(&d);
         assert_eq!((tokens.check(&a).unwrap().name, tokens.check(&b).unwrap().name), ("a".to_string(), "b".to_string()));
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -593,7 +731,7 @@ mod tests {
     fn check_takes_only_a_whole_token_of_ours() {
         let d = folder("check");
         let t = add(&d, "open-webui", Level::Read, false, None, None).unwrap();
-        let tokens = Live::open(&d);
+        let tokens = live(&d);
         let g = tokens.check(&t).unwrap();
         assert_eq!((g.name.as_str(), g.level, g.private, g.acts_as), ("open-webui", Level::Read, false, None));
         let mut wrong = t.clone();
@@ -610,16 +748,16 @@ mod tests {
         let d = folder("broken");
         let t = add(&d, "nightly", Level::Propose, false, None, None).unwrap();
         let good = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
-        let tokens = Live::open(&d);
+        let tokens = live(&d);
         assert!(tokens.check(&t).is_some());
         let no_hash = good.replace(&format!("\"hash\": \"{}\",", hash(&t)), "");
         let empty_hash = good.replace(&hash(&t), "");
-        for broken in ["", "{", "not json", "{\"version\": 1}", "{\"version\": 3, \"tokens\": []}", no_hash.as_str(), empty_hash.as_str(), &good[..good.len() / 2]] {
+        for broken in ["", "{", "not json", "{\"version\": 1}", "{\"version\": 4, \"tokens\": []}", no_hash.as_str(), empty_hash.as_str(), &good[..good.len() / 2]] {
             // a different size each time, so the server sees the change
             std::fs::write(d.join(".lorefile/tokens.json"), broken).unwrap();
             assert!(tokens.check(&t).is_none(), "{:?}", broken);
             assert_eq!(tokens.count(), 0);
-            assert!(tokens.json()["error"].is_string());
+            assert!(tokens.json(None)["error"].is_string());
             assert!(list(&d).is_err() && matches!(add(&d, "other", Level::Read, false, None, None), Err(Fail::Io(_))), "nothing writes over a broken file");
         }
         assert!(tokens.check("lft_").is_none() && tokens.check("").is_none(), "an empty hash never matches");
@@ -644,7 +782,7 @@ mod tests {
         std::fs::write(d.join("ontology.yaml"), "name: acme\n").unwrap();
         crate::history::current().init(&d, &crate::history::Ident::new("Sam", "sam@example.invalid"), "Start").unwrap();
         let old = add(&d, "old", Level::Read, false, None, None).unwrap();
-        let live = Live::open(&d);
+        let live = live(&d);
         assert!(live.check(&old).is_some() && live.told().is_none());
         // the file changes, and git is silent when the server looks again
         let text = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
@@ -662,7 +800,7 @@ mod tests {
         let d = folder("revoke");
         let a = add(&d, "a", Level::Read, false, None, None).unwrap();
         let b = add(&d, "b", Level::Read, false, None, None).unwrap();
-        let tokens = Live::open(&d);
+        let tokens = live(&d);
         assert!(tokens.check(&a).is_some());
         revoke(&d, "a").unwrap();
         assert!(tokens.check(&a).is_none());
@@ -671,7 +809,7 @@ mod tests {
         // and one made since the server opened the file works at once
         let c = add(&d, "c", Level::Read, false, None, None).unwrap();
         assert!(tokens.check(&c).is_some());
-        tokens.revoke("c").unwrap();
+        tokens.revoke("c", None).unwrap();
         assert!(tokens.check(&c).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -681,7 +819,7 @@ mod tests {
         let d = folder("used");
         let t = add(&d, "open-webui", Level::Read, false, None, None).unwrap();
         let before = std::fs::read(d.join(".lorefile/tokens.json")).unwrap();
-        let tokens = Live::open(&d);
+        let tokens = live(&d);
         for _ in 0..20 {
             assert!(tokens.check(&t).is_some());
         }
@@ -689,7 +827,7 @@ mod tests {
         let used: HashMap<String, String> = serde_json::from_str(&std::fs::read_to_string(d.join(".lorefile/tokens-used.json")).unwrap()).unwrap();
         assert!(used.contains_key("open-webui"), "{:?}", used);
         assert!(list(&d).unwrap()[0].last_used.is_some());
-        let listed = serde_json::to_string(&tokens.json()).unwrap();
+        let listed = serde_json::to_string(&tokens.json(None)).unwrap();
         assert!(!listed.contains("sha256") && !listed.contains(PREFIX), "{}", listed);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -703,7 +841,7 @@ mod tests {
         let text = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
         assert!(text.contains("\"tools\": \"core\"") && text.contains("\"tools\": \"summary,validate\""), "{}", text);
         assert_eq!(text.matches("\"tools\"").count(), 2, "left out when not given: {}", text);
-        let tokens = Live::open(&d);
+        let tokens = live(&d);
         assert_eq!(tokens.check(&small).unwrap().tools, Some(ToolSet::Core));
         assert_eq!(tokens.check(&picked).unwrap().tools, Some(ToolSet::Only(vec!["summary".into(), "validate".into()])));
         assert_eq!(tokens.check(&plain).unwrap().tools, None);
@@ -731,7 +869,7 @@ mod tests {
         assert_eq!(add_in(&d, "blank", Level::Read, false, None, None, &[" ".into()]), Err(Fail::Refused("a space is named by its id, like acme-shop".into())));
         let shop = add_in(&d, "shop", Level::Read, false, None, None, &["ACME-SHOP".into(), "acme-shop".into()]).unwrap();
         assert_eq!(version(), 2);
-        let tokens = Live::open(&d);
+        let tokens = live(&d);
         assert_eq!((tokens.check(&shop).unwrap().spaces, tokens.check(&all).unwrap().spaces), (Some(vec!["acme-shop".to_string()]), None));
         let rows = list(&d).unwrap();
         assert_eq!((rows[1].spaces.clone(), rows[1].gone.clone()), (Some(vec!["acme-shop".to_string()]), Vec::<String>::new()));
@@ -746,7 +884,7 @@ mod tests {
 
     #[test]
     fn the_label_names_the_token_and_its_day() {
-        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None, spaces: None };
+        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None, spaces: None, person: None };
         assert_eq!(g.label(), "agent via MCP (token \"nightly\", made 5 Dec)");
     }
 }
