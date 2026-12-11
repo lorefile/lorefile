@@ -319,8 +319,17 @@ impl Pool {
     }
 
     fn grow(&self) {
-        if self.threads.fetch_update(SeqCst, SeqCst, |n| (n < THREADS).then_some(n + 1)).is_err() {
-            return;
+        // one thread more, unless there are `THREADS` already (a loop, as `fetch_update` is named otherwise
+        // on newer Rust)
+        let mut n = self.threads.load(SeqCst);
+        loop {
+            if n >= THREADS {
+                return;
+            }
+            match self.threads.compare_exchange_weak(n, n + 1, SeqCst, SeqCst) {
+                Ok(_) => break,
+                Err(now) => n = now,
+            }
         }
         let (take, idle, waiting, running) = (Arc::clone(&self.take), Arc::clone(&self.idle), Arc::clone(&self.waiting), Arc::clone(&self.running));
         let made = std::thread::Builder::new().name("lorefile-host".into()).stack_size(REQUEST_STACK).spawn(move || loop {

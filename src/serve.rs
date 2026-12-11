@@ -4216,11 +4216,18 @@ struct Held(usize);
 impl Held {
     /// `n` bytes more, if they fit.
     fn more(&mut self, n: usize) -> bool {
-        let fits = BODIES.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |now| now.checked_add(n).filter(|t| *t <= BODIES_AT_ONCE)).is_ok();
-        if fits {
-            self.0 += n;
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut now = BODIES.load(SeqCst);
+        loop {
+            let Some(then) = now.checked_add(n).filter(|t| *t <= BODIES_AT_ONCE) else { return false };
+            match BODIES.compare_exchange_weak(now, then, SeqCst, SeqCst) {
+                Ok(_) => {
+                    self.0 += n;
+                    return true;
+                }
+                Err(seen) => now = seen,
+            }
         }
-        fits
     }
 }
 

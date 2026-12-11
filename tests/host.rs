@@ -26,7 +26,14 @@ fn copy_dir(src: &Path, dst: &Path) {
         if name.starts_with('.') {
             continue;
         }
-        if e.path().is_dir() { copy_dir(&e.path(), &dst.join(&name)); } else { fs::copy(e.path(), dst.join(&name)).unwrap(); }
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &dst.join(&name));
+        } else {
+            fs::copy(e.path(), dst.join(&name)).unwrap();
+            // with the source's time, as macOS's copy keeps it and Linux's doesn't: a space's version reads it
+            let when = fs::metadata(e.path()).unwrap().modified().unwrap();
+            fs::File::options().write(true).open(dst.join(&name)).unwrap().set_modified(when).unwrap();
+        }
     }
 }
 
@@ -131,9 +138,12 @@ fn to_host(host: &Host, space: &str, dir: &Path, method: &str, path: &str, heade
     Got { status, headers, body }
 }
 
-/// What differs between two copies and two transports and nothing else: the folders' paths, and the name
-/// of the page's cookie (a server's ends with its port, a host's with a mark of the space).
+/// What differs between two copies and two transports and nothing else: the folders' paths, the name of
+/// the page's cookie (a server's ends with its port, a host's with a mark of the space), and a space's
+/// version, a fingerprint that reads its files' times, which two copies share on some systems only.
 fn same_words(mut g: Got, dir: &Path, cookie: &str) -> Got {
+    let version = regex::Regex::new(r#""version":"[0-9a-f]{8,}""#).unwrap();
+    g.body = version.replace_all(&g.body, r#""version":"<version>""#).into_owned();
     let shown = |p: &Path| [p.display().to_string(), fs::canonicalize(p).map(|c| c.display().to_string()).unwrap_or_default()];
     for p in shown(dir).into_iter().chain(shown(dir.parent().unwrap())).filter(|p| !p.is_empty()) {
         g.body = g.body.replace(&p, "<dir>");
