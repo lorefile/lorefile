@@ -1236,7 +1236,7 @@ fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::
     };
     let given: Vec<Json> = args.iter().skip(1).map(cel_to_json).collect();
     let Some(func) = APP.with(|a| a.borrow().as_ref().and_then(|m| m.get(&name).cloned())) else {
-        return fail(format!("`{}` is a function the app running Lorefile gives (app(\"{}\", …)), and this copy of Lorefile was given none by that name, so this can't be checked here", name, name));
+        return fail(format!("`{}`{}\"{}\", …)), and this copy of Lorefile was given none by that name, so this can't be checked here", name, NOT_GIVEN, name));
     };
     let left = APP_FUNCTIONS_BUDGET.saturating_sub(APP_SPENT.get());
     if left.is_zero() {
@@ -1250,6 +1250,44 @@ fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::
         Err(_) if left < APP_FUNCTION_LIMIT && APP_SPENT.get() >= APP_FUNCTIONS_BUDGET => fail(format!("the app's functions had {} s in all for this request and used them while `{}` ran, so this can't be checked here", APP_FUNCTIONS_BUDGET.as_secs(), name)),
         Err(why) => fail(why),
     }
+}
+
+/// What made a rule unknown when it was an `app(…)` call, read back from `fn_app`'s sentence: a function
+/// this copy of Lorefile wasn't given (by name), or one that failed, was slow or wasn't called. Neither is
+/// fixed by fetching data, so the answer says what does (ontology review).
+#[derive(Debug, PartialEq)]
+pub enum AppFailure {
+    NotGiven(String),
+    Failed,
+}
+
+/// `fn_app`'s words for a function it wasn't given, after the name in backquotes.
+const NOT_GIVEN: &str = " is a function the app running Lorefile gives (app(";
+
+/// The `app(…)` failure an error of a rule is, if it is one (`AppFailure`).
+pub fn app_failure(error: &str) -> Option<AppFailure> {
+    let not_given = error.strip_prefix('`').and_then(|rest| rest.split_once('`')).filter(|(_, tail)| tail.starts_with(NOT_GIVEN));
+    match not_given {
+        Some((name, _)) => Some(AppFailure::NotGiven(name.to_string())),
+        None if error.starts_with("the app's function") || error.starts_with("app() takes") => Some(AppFailure::Failed),
+        None => None,
+    }
+}
+
+/// What fixes a check that is unknown for these causes, a sentence each: data that was missing, app
+/// functions this copy wasn't given, app functions that failed or were slow.
+pub fn what_fixes_it(data: bool, not_given: usize, app_failed: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if data {
+        out.push("Fetch the missing rows or fields with your own connector and pass them inline.".to_string());
+    }
+    if not_given > 0 {
+        out.push(format!("The app that runs Lorefile must give {}; fetching data won't help.", if not_given == 1 { "it" } else { "them" }));
+    }
+    if app_failed {
+        out.push("An app function that failed or was slow is the app's to put right, not the data's: check again when it answers.".to_string());
+    }
+    out
 }
 
 /// The names each `app(…)` call in a rule gives first, as written in quotes; `None` for a call
@@ -3253,10 +3291,28 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let summary = match rules_verdict {
         "unknown" => {
             let mut parts: Vec<String> = missing.iter().map(|m| format!("`{}` = {} was not found in {} data", m.name, m.key, m.type_name)).collect();
+            // what fixes it: data the agent can fetch, or the app's functions, which no data replaces
+            let (mut data, mut not_given, mut app_failed) = (!missing.is_empty(), Vec::<String>::new(), false);
             for r in results.iter().filter(|r| !r.passed && r.error.is_some() && r.severity != Severity::Info) {
-                parts.push(format!("{} could not be evaluated ({})", r.id, r.error.clone().unwrap_or_default()));
+                let error = r.error.clone().unwrap_or_default();
+                match app_failure(&error) {
+                    Some(AppFailure::NotGiven(name)) => {
+                        parts.push(format!("{} could not be evaluated, as it reads app(\"{}\"), which this copy of Lorefile wasn't given", r.id, name));
+                        if !not_given.contains(&name) {
+                            not_given.push(name);
+                        }
+                    }
+                    Some(AppFailure::Failed) => {
+                        app_failed = true;
+                        parts.push(format!("{} could not be evaluated ({})", r.id, error));
+                    }
+                    None => {
+                        data = true;
+                        parts.push(format!("{} could not be evaluated ({})", r.id, error));
+                    }
+                }
             }
-            format!("{} could not be checked: {}. Fetch the missing rows or fields with your own connector and pass them inline.", action.name, parts.join("; "))
+            format!("{} could not be checked: {}. {}", action.name, parts.join("; "), what_fixes_it(data || parts.is_empty(), not_given.len(), app_failed).join(" "))
         }
         "pass" if infos.is_empty() => format!("{} may proceed: all {} rules hold.", action.name, results.len()),
         "pass" => format!("{} may proceed{}.", action.name, tail("note", &infos)),
