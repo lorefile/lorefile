@@ -136,6 +136,7 @@ fn ServeOptions::function(self, name: &str, f: impl Fn (&[serde_json::Value]) ->
 fn ServeOptions::host(self, host: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::identify(self, hook: impl std::ops::Fn (&HostRequest) -> Option<HostCaller> + std::marker::Send + std::marker::Sync + 'static) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::login_token(self, token: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::max_upload_mb(self, mb: u32) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::mcp_sessions(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::mcp_streams(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::menu(self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions cfg(feature = "serve")   [experimental]
