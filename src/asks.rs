@@ -81,7 +81,7 @@ pub fn moved(root: &Path, repo: &Repo, branch: &str, was: &str, now: &str) {
 
 pub fn get(root: &Path, draft: &str) -> Option<Ask> {
     let plain = !draft.is_empty() && draft.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
-    let text = Some(format!("{}/{}.json", FOLDER, draft)).filter(|_| plain).and_then(|rel| crate::spaces::read_own(root, &rel).ok())?;
+    let text = plain.then(|| format!("{}/{}.json", FOLDER, draft)).and_then(|rel| crate::spaces::read_own(root, &rel).ok())?;
     // one that says another author than its branch has is none Lorefile wrote
     serde_json::from_str::<Ask>(&text).ok().filter(|a| a.draft == draft && branch::draft_id(&a.by) == draft)
 }
