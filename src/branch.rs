@@ -86,6 +86,13 @@ pub fn draft_id(name: &str) -> String {
     format!("person-{:08x}", h as u32)
 }
 
+/// The draft of somebody the app that runs Lorefile inside it signed in (#113): `host--` and their name's
+/// draft, which no name's draft can be (a name's never has two `-` in a row), so an app's "Maya" never
+/// writes on the draft of the team's Maya, whatever names the app gives.
+pub fn host_draft_id(name: &str) -> String {
+    format!("host--{}", draft_id(name))
+}
+
 /// A branch id as git accepts it in a ref name: letters, digits, `-`, `_`, `.`.
 fn safe_id(id: &str) -> Result<String, String> {
     let ok = !id.is_empty() && id.len() <= 100 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && !id.starts_with(['-', '.']) && !id.ends_with(".lock") && !id.contains("..");

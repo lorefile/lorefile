@@ -82,6 +82,7 @@ fn HostCaller::tools(self, set: ToolSet) -> HostCaller cfg(feature = "serve")   
 fn HostRequest<'_>::header(&self, name: &str) -> Option<&str> cfg(feature = "serve")   [experimental]
 fn HostRequest<'_>::method(&self) -> &str cfg(feature = "serve")   [experimental]
 fn HostRequest<'_>::path(&self) -> &str cfg(feature = "serve")   [experimental]
+fn HostRequest<'_>::space(&self) -> Option<&str> cfg(feature = "serve")   [experimental]
 fn Import::app(self, name: &str) -> Import   [experimental]
 fn Import::by(name: &str) -> Import   [experimental]
 fn Import::reason(self, why: &str) -> Import   [experimental]

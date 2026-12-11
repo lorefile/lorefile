@@ -687,6 +687,17 @@ fn settle_by(req: &Asked, ctx: &Ctx, body: &mut Json) -> Result<(), String> {
     Ok(())
 }
 
+/// The draft a person's writes go on (#108): the one of the name they write by; for somebody the app that
+/// runs Lorefile inside it signed in (#113), one of their own (`branch::host_draft_id`), which none of the
+/// people's names can reach, so the app's "Maya" never writes on the draft of the team's Maya. Their name
+/// is shown as it is.
+fn draft_key(req: &Asked, by: &str) -> String {
+    match req.me.host() {
+        Some(h) => crate::branch::host_draft_id(&h.person.name),
+        None => crate::branch::draft_id(by),
+    }
+}
+
 /// A name as the page's header carries it (`encodeURIComponent`).
 fn percent_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect()
@@ -701,7 +712,8 @@ pub fn peer_of(remote: Option<std::net::IpAddr>, forwarded_for: Option<String>) 
         std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     });
-    if local.unwrap_or(true) {
+    // with no address at all (a request an app handed a host without one), nobody vouches for the header
+    if local.unwrap_or(false) {
         if let Some(hop) = forwarded_for.and_then(|v| v.rsplit(',').next().map(|s| s.trim().to_string())).filter(|s| !s.is_empty() && s.len() <= 64) {
             return hop;
         }
@@ -1189,8 +1201,9 @@ pub struct Uploads {
 }
 
 impl Uploads {
-    /// The most `--max-upload-mb` allows: a body is held whole in memory while it is answered.
-    pub const MAX_MB: u32 = 1024;
+    /// The most `--max-upload-mb` allows: a body is held whole in memory while it is answered, and read
+    /// as JSON besides (`BODIES_AT_ONCE`).
+    pub const MAX_MB: u32 = 100;
 
     /// `--max-upload-mb`: none, the defaults; else 1 to `MAX_MB` megabytes.
     pub fn of_mb(mb: Option<u32>) -> Result<Uploads, String> {
@@ -1307,7 +1320,7 @@ fn own_draft(req: &Asked, ctx: &Ctx, s: &crate::asks::Shown, by: &str) -> Option
     let own = "This is your own draft: another person accepts it.";
     if let Some(p) = req.me.person() {
         // by the branch, which only its author writes to, never by what a file says of it alone
-        return (crate::branch::draft_id(&p.name) == s.ask.draft || team::same_person(&p.name, author)).then(|| own.to_string());
+        return (draft_key(req, &p.name) == s.ask.draft || team::same_person(&p.name, author)).then(|| own.to_string());
     }
     // asked by somebody the app that runs Lorefile inside it signed in (#113): anybody else accepts it
     if s.ask.person.as_deref().is_some_and(|id| id.starts_with(HOST_ID)) {
@@ -1652,9 +1665,9 @@ fn keep_view(ctx: &Ctx, space_id: &str, id: &str, tip: &str, main: &Loaded, kept
 }
 
 /// The space as this person sees it: their draft laid over main, or main when they have none.
-fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc<Loaded>, name: &str) -> Arc<Loaded> {
+fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc<Loaded>, draft: &str) -> Arc<Loaded> {
     let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
-    let id = crate::branch::draft_id(name);
+    let id = draft.to_string();
     let (Some(repo), Some(tip)) = (repo, tips.get(&id)) else { return main };
     {
         let d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
@@ -1675,7 +1688,7 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
             view
         }
         Err(e) => {
-            crate::notice(&format!("warn  {}'s draft in {} could not be laid over the space ({}); showing main", name, space_id, e));
+            crate::notice(&format!("warn  the draft {} in {} could not be laid over the space ({}); showing main", draft, space_id, e));
             main
         }
     }
@@ -1684,9 +1697,9 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
 /// A file as this person's draft has it: `None` when the draft leaves it alone (or there is none),
 /// `Some(None)` when the draft takes it out. An error when git can't say: main's text in its place would
 /// undo the draft with the next save.
-fn drafted_text(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, name: &str, file: &str) -> Result<Option<Option<String>>, String> {
+fn drafted_text(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, draft: &str, file: &str) -> Result<Option<Option<String>>, String> {
     let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
-    let id = crate::branch::draft_id(name);
+    let id = draft.to_string();
     let Some(repo) = repo.filter(|_| tips.contains_key(&id)) else { return Ok(None) };
     Ok(crate::branch::draft(&repo, &id)?.and_then(|d| d.files.into_iter().find(|(f, _)| f == file).map(|(_, t)| t)))
 }
@@ -1739,8 +1752,8 @@ fn is_edit(method: &Method, path: &str) -> bool {
 /// they see it (their draft laid over main) and saved on their draft branch. main, the folder and
 /// what agents read stay as they are.
 #[allow(clippy::too_many_arguments)] // the request's parts and the person's branch; a struct would only rename them
-fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &crate::branch::Repo, draft: Option<&crate::branch::Draft>, cfg: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, by: &str) -> Resp {
-    let id = crate::branch::draft_id(by);
+fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &crate::branch::Repo, draft: Option<&crate::branch::Draft>, cfg: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, by: &str, id: &str) -> Resp {
+    let id = id.to_string();
     let pending = draft.map(|d| d.pending()).unwrap_or_default();
     let ws = patch::Workspace { ont: &view.ont, pending: &pending };
     let mut extra = json!({});
@@ -1849,8 +1862,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             Ok(None) => return json_response(200, &json!({ "on": false, "draft": null })),
             Err(e) => return json_response(200, &json!({ "on": true, "unknown": true, "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": null })),
         };
-        return match crate::branch::draft(&repo, &crate::branch::draft_id(&by)) {
-            Ok(d) => json_response(200, &json!({ "on": true, "review_required": ctx.require_review, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", crate::branch::draft_id(&by)), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
+        return match crate::branch::draft(&repo, &draft_key(req, &by)) {
+            Ok(d) => json_response(200, &json!({ "on": true, "review_required": ctx.require_review, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", draft_key(req, &by)), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
             Err(e) => json_response(200, &json!({ "on": true, "unknown": true, "error": e, "draft": null })),
         };
     }
@@ -1882,7 +1895,7 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
         Ok(None) => return json_response_private(409, &json!({ "error": "this space has no history of its own, so there are no drafts: page edits are saved straight away" })),
         Err(e) => return json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
     };
-    let id = crate::branch::draft_id(&by);
+    let id = draft_key(req, &by);
     let d = match crate::branch::draft(&repo, &id) {
         Ok(Some(d)) => d,
         Ok(None) => return json_response_private(409, &json!({ "error": "you have no draft here: there is nothing to publish", "draft": null })),
@@ -2675,25 +2688,67 @@ impl Opened {
         Ok(Opened { reg: Arc::new(Mutex::new(reg)), ctx: Arc::new(ctx) })
     }
 
-    /// One request, answered as one off a connection is (`handle`), its body read only once the request is
-    /// let in. A request for the notification stream is refused as a server with streams off refuses it
-    /// (#116): a stream holds a thread for as long as it is open. `Err` for a method or a header HTTP can't
-    /// carry.
-    pub(crate) fn answer(&self, method: &str, target: &str, headers: &[(String, String)], peer: Option<std::net::IpAddr>, body: &mut dyn Read, len: Option<usize>) -> std::result::Result<Answer, String> {
+    /// A request's first half, on one of the host's threads: who sends it, and whether they come in. `Begun::Done`
+    /// is the answer already (turned away, or no body to read); `Begun::Body` a request let in, whose body
+    /// the app's own thread reads (`Pending::read`), so a slow sender holds none of the host's threads, and
+    /// `finish` answers. A request for the notification stream is refused as a server with streams off
+    /// refuses it (#116). `Err` for a method or a header HTTP can't carry.
+    pub(crate) fn begin(&self, method: &str, target: &str, headers: &[(String, String)], peer: Option<std::net::IpAddr>) -> std::result::Result<Begun, String> {
         let asked = Asked::handed(method, target, headers, peer)?;
         let head = asked.method == Method::Head;
-        let resp = within(&self.reg, &self.ctx, || match respond(asked, body, len, &self.reg, &self.ctx) {
-            Answered::Send(resp) => resp,
+        Ok(within(&self.reg, &self.ctx, || match let_in(asked, &self.reg, &self.ctx) {
+            Entry::Answered(Answered::Send(resp)) => Begun::Done(answer_of(resp, head)),
             // a host turns streams off in its spaces (`host.rs`): what a server with streams off says
-            Answered::Stream(asked, _) => stream_refused(&asked, &self.ctx).unwrap_or_else(|| json_response(405, &json!({ "error": NO_STREAMS })).with_header(header("Allow", "POST, DELETE"))),
-        });
-        let status = resp.status_code().0;
-        let headers = resp.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect();
-        // as a connection is answered: a HEAD's answer has no body
-        let bytes = if head { Vec::new() } else { resp.into_reader().into_inner() };
-        Ok((status, headers, bytes))
+            Entry::Answered(Answered::Stream(asked, _)) => Begun::Done(answer_of(stream_refused(&asked, &self.ctx).unwrap_or_else(|| json_response(405, &json!({ "error": NO_STREAMS })).with_header(header("Allow", "POST, DELETE"))), head)),
+            Entry::In(l) if !reads_body(&l.asked, &l.door) => Begun::Done(answer_of(answer_in(l, &self.reg, &self.ctx), head)),
+            Entry::In(l) => Begun::Body(Box::new(Pending { l: *l, uploads: self.ctx.uploads, head })),
+        }))
+    }
+
+    /// The request's second half, on one of the host's threads, once its body is read: the answer.
+    pub(crate) fn finish(&self, p: Pending) -> Answer {
+        let Pending { l, head, .. } = p;
+        within(&self.reg, &self.ctx, || answer_of(answer_in(Box::new(l), &self.reg, &self.ctx), head))
     }
 }
+
+/// What `Opened::begin` found.
+pub(crate) enum Begun {
+    Done(Answer),
+    Body(Box<Pending>),
+}
+
+/// A request a host let in, whose body is read on the app's own thread (`read`), then answered (`finish`).
+pub(crate) struct Pending {
+    l: LetIn,
+    uploads: Uploads,
+    head: bool,
+}
+
+impl Pending {
+    /// Read the body: within its limit, its time (`in_time`) and what bodies may hold at once
+    /// (`BODIES_AT_ONCE`). `Err` is the answer to one that is refused.
+    pub(crate) fn read(&mut self, from: &mut dyn Read, len: Option<usize>) -> std::result::Result<(), Answer> {
+        read_body(from, len, &mut self.l.asked, &self.l.door, self.uploads).map_err(|resp| answer_of(resp, self.head))
+    }
+}
+
+/// An answer as a host hands it back: as a connection is answered, a HEAD's has no body.
+fn answer_of(resp: Resp, head: bool) -> Answer {
+    let status = resp.status_code().0;
+    let headers = resp.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect();
+    let bytes = if head { Vec::new() } else { resp.into_reader().into_inner() };
+    (status, headers, bytes)
+}
+
+/// What a host says when its threads are all taken and its queue is full, or a request waited too long
+/// for one (#117): nothing was done, send it again.
+pub(crate) fn host_busy() -> Answer {
+    answer_of(json_response_private(503, &json!({ "error": "This server is answering as many requests as it can just now, so this one was not answered. Send it again in a moment." })).with_header(header("Retry-After", "2")), false)
+}
+
+/// The most JSON-RPC messages one POST to `/mcp` may hold.
+const MAX_BATCH: usize = 100;
 
 /// What a request for the notification stream is told before one opens: a page on another site is
 /// refused, and with streams or sessions off (#116) there is none, 405. `None`: one may open.
@@ -2795,6 +2850,9 @@ pub struct Setup {
     /// How large an upload may be (#128): today's limits, by default.
     pub uploads: Uploads,
     // lane D: host
+    /// The name the app that runs Lorefile inside it gave this space, when a host opened it (#117): what
+    /// its sign-in sees as `HostRequest::space`.
+    pub host_space: Option<String>,
 }
 
 impl Setup {
@@ -2820,6 +2878,7 @@ impl Setup {
             mcp: McpHttp::default(),
             uploads: Uploads::default(),
             // lane D: host
+            host_space: None,
         }
     }
 }
@@ -2873,6 +2932,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         mcp,
         uploads,
         // lane D: host
+        host_space,
     } = setup;
     let login = &login;
     let flags = &flags;
@@ -2956,6 +3016,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         mcp,
         uploads,
         // lane D: host
+        host_space,
     };
     Ok((reg, ctx, facts))
 }
@@ -3152,6 +3213,8 @@ struct Ctx {
     mcp: McpHttp,
     /// How large an upload may be (#128).
     uploads: Uploads,
+    /// The app's name for this space, when a host opened it (#117): `HostRequest::space`.
+    host_space: Option<String>,
     /// What wakes the notification streams (#61), and what a host's events can wait on (#74).
     changes: Arc<Changes>,
     /// The notification streams open now: `MAX_STREAMS` in all, `MAX_STREAMS_EACH` for one token
@@ -3427,6 +3490,8 @@ pub struct HostAsk<'a> {
     pub method: &'a str,
     pub path: &'a str,
     pub headers: Vec<(String, String)>,
+    /// The space a host was asked for, by the app's name for it (#117); `None` on a server.
+    pub space: Option<&'a str>,
 }
 
 /// A caller a host's sign-in verified (#73): its name, who verified it and when, and what it may
@@ -3480,7 +3545,7 @@ fn lorefile_bearer(given: &str, ctx: &Ctx) -> bool {
 
 /// The request as a host's hook sees it (`HostAsk`): every header but an `Authorization` that
 /// carries one of Lorefile's own tokens, and the page's cookie taken out of `Cookie`.
-fn host_ask<'a>(req: &Asked, ctx: &Ctx, method: &'a str, path: &'a str) -> HostAsk<'a> {
+fn host_ask<'a>(req: &Asked, ctx: &'a Ctx, method: &'a str, path: &'a str) -> HostAsk<'a> {
     let mut headers = Vec::new();
     for h in &req.headers {
         let (name, value) = (h.field.as_str().as_str().to_string(), h.value.as_str().to_string());
@@ -3499,7 +3564,7 @@ fn host_ask<'a>(req: &Asked, ctx: &Ctx, method: &'a str, path: &'a str) -> HostA
         }
         headers.push((name, value));
     }
-    HostAsk { method, path, headers }
+    HostAsk { method, path, headers, space: ctx.host_space.as_deref() }
 }
 
 /// The host's sign-in first (#73), then the agent token, a named token, and an OAuth access token
@@ -3828,6 +3893,9 @@ struct Asked {
     /// Once a sign-in has its turn with a bucket's folder (#110): whether the bucket could be asked who is
     /// on the team.
     sure: Option<bool>,
+    /// The body's share of what bodies may hold in memory at once (`BODIES_AT_ONCE`), for as long as the
+    /// request is answered.
+    held: Held,
     /// What the app's own sign-in said about it (#113, `ask_host`): asked once, kept for every later look.
     host: HostSaid,
 }
@@ -3851,12 +3919,12 @@ impl Asked {
     fn from_parts(method: Method, url: &str, headers: Vec<Header>, peer: Option<std::net::IpAddr>) -> Asked {
         let (full_path, params) = query_params(url);
         let (space, path) = split_space(&full_path);
-        Asked { method, full_path, path, space, params, headers, peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked }
+        Asked { method, full_path, path, space, params, headers, peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked, held: Held::default() }
     }
 
     /// The request as it came, before anything settled who sends it or read its body: what `of` gave.
     fn unsettled(&self) -> Asked {
-        Asked { method: self.method.clone(), full_path: self.full_path.clone(), path: self.path.clone(), space: self.space.clone(), params: self.params.clone(), headers: self.headers.clone(), peer: self.peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked }
+        Asked { method: self.method.clone(), full_path: self.full_path.clone(), path: self.path.clone(), space: self.space.clone(), params: self.params.clone(), headers: self.headers.clone(), peer: self.peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked, held: Held::default() }
     }
 
     fn is_page(&self) -> bool {
@@ -3934,7 +4002,32 @@ enum Answered {
 /// One request: let in or turned away, its body read and answered. Nothing here touches a
 /// connection: `body` is the request's body, read only once the request is let in, and `len` the
 /// length its headers say, if they say one.
-fn respond(mut asked: Asked, body: &mut dyn Read, len: Option<usize>, reg: &Mutex<Registry>, ctx: &Ctx) -> Answered {
+fn respond(asked: Asked, body: &mut dyn Read, len: Option<usize>, reg: &Mutex<Registry>, ctx: &Ctx) -> Answered {
+    match let_in(asked, reg, ctx) {
+        Entry::Answered(a) => a,
+        Entry::In(mut l) => Answered::Send(match read_body(body, len, &mut l.asked, &l.door, ctx.uploads) {
+            Err(resp) => resp,
+            Ok(()) => answer_in(l, reg, ctx),
+        }),
+    }
+}
+
+/// A request let in, its body not read yet.
+struct LetIn {
+    asked: Asked,
+    /// The request as it came (`Asked::unsettled`), for `settle_again`.
+    first: Asked,
+    door: Door,
+}
+
+/// What `let_in` found: the answer already, or a request let in.
+enum Entry {
+    Answered(Answered),
+    In(Box<LetIn>),
+}
+
+/// The request's first half, before its body: who sends it, and whether they come in.
+fn let_in(mut asked: Asked, reg: &Mutex<Registry>, ctx: &Ctx) -> Entry {
     let first = asked.unsettled();
     settle_name(&mut asked, ctx);
     let mut let_in = door(&asked, ctx);
@@ -3947,15 +4040,20 @@ fn respond(mut asked: Asked, body: &mut dyn Read, len: Option<usize>, reg: &Mute
             let_in = door(&asked, ctx);
         }
     }
-    let resp = match let_in {
-        Err(resp) => sure_sign_in(&mut asked, resp, reg, ctx),
-        Ok(d) if asked.wants_stream() => return Answered::Stream(Box::new(asked), d.who.unwrap_or(Caller::Owner)),
-        Ok(d) => match read_body(body, len, &mut asked, &d, ctx.uploads).and_then(|()| settle_again(&first, &mut asked, d, ctx)) {
-            Err(resp) => resp,
-            Ok(d) => kept_answer(&mut asked, d, reg, ctx),
-        },
-    };
-    Answered::Send(resp)
+    match let_in {
+        Err(resp) => Entry::Answered(Answered::Send(sure_sign_in(&mut asked, resp, reg, ctx))),
+        Ok(d) if asked.wants_stream() => Entry::Answered(Answered::Stream(Box::new(asked), d.who.unwrap_or(Caller::Owner))),
+        Ok(d) => Entry::In(Box::new(LetIn { asked, first, door: d })),
+    }
+}
+
+/// The request's second half, once its body is read: who sends it settled again, then the answer.
+fn answer_in(l: Box<LetIn>, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
+    let LetIn { mut asked, first, door } = *l;
+    match settle_again(&first, &mut asked, door, ctx) {
+        Err(resp) => resp,
+        Ok(d) => kept_answer(&mut asked, d, reg, ctx),
+    }
 }
 
 /// What a request does to what a bucket keeps (#110).
@@ -4078,8 +4176,8 @@ fn settle_again(first: &Asked, asked: &mut Asked, d: Door, ctx: &Ctx) -> Result<
     if !matches!(asked.method, Method::Post | Method::Delete | Method::Put) || matches!(d.who, Some(Caller::Host(_))) || matches!(asked.host, HostSaid::Caller(_)) {
         return Ok(d);
     }
-    let (body, host) = (std::mem::take(&mut asked.body), std::mem::replace(&mut asked.host, HostSaid::Unasked));
-    *asked = Asked { body, host, ..first.unsettled() };
+    let (body, host, held) = (std::mem::take(&mut asked.body), std::mem::replace(&mut asked.host, HostSaid::Unasked), std::mem::take(&mut asked.held));
+    *asked = Asked { body, host, held, ..first.unsettled() };
     settle_name(asked, ctx);
     door(asked, ctx)
 }
@@ -4091,32 +4189,93 @@ fn signed_out_since(req: &Asked, ctx: &Ctx) -> Option<Resp> {
 }
 
 /// How long a body may take: a minute, and for a long one as long as 8 KB a second needs, so a large
-/// bundle over a slow line arrives, and a request nobody finishes is worth nothing later.
+/// bundle over a slow line arrives, and a request nobody finishes is worth nothing later. Never more
+/// than ten minutes, however long it says it is: a body that trickles in holds a thread all along.
 const BODY_WAIT: Duration = Duration::from_secs(60);
 const BODY_PER_SEC: u64 = 8 * 1024;
+const BODY_MOST_WAIT: Duration = Duration::from_secs(10 * 60);
 const BODY_TOO_SLOW: &str = "The request's body took too long to arrive, so nothing was done with it. Send it again.";
 
 /// Whether `got` bytes after `since` is in time. (A debug build's tests wait less.)
 fn in_time(since: Instant, got: usize) -> bool {
     let wait = if cfg!(debug_assertions) { std::env::var("LOREFILE_TEST_BODY_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(BODY_WAIT) } else { BODY_WAIT };
-    since.elapsed() <= wait + Duration::from_secs(got as u64 / BODY_PER_SEC)
+    since.elapsed() <= (wait + Duration::from_secs(got as u64 / BODY_PER_SEC)).min(BODY_MOST_WAIT.max(wait))
+}
+
+/// What the request bodies being answered may hold in memory at once, in this process, whichever server
+/// or host answers them: the bytes read, and what reading them as JSON makes of them (`json_cost`). A
+/// body that would go past it is refused, 503 while others hold it, 413 when it could never fit.
+const BODIES_AT_ONCE: usize = 512 * 1024 * 1024;
+static BODIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const BODIES_BUSY: &str = "Other uploads fill this server's memory just now, so this one was not read. Send it again in a moment.";
+
+/// A request body's share of `BODIES_AT_ONCE`, given back when the request is done.
+#[derive(Debug, Default)]
+struct Held(usize);
+
+impl Held {
+    /// `n` bytes more, if they fit.
+    fn more(&mut self, n: usize) -> bool {
+        let fits = BODIES.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |now| now.checked_add(n).filter(|t| *t <= BODIES_AT_ONCE)).is_ok();
+        if fits {
+            self.0 += n;
+        }
+        fits
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        BODIES.fetch_sub(self.0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// What reading `bytes` as JSON may take in memory besides the bytes themselves: its text once more,
+/// and each value (a number, a string, an array's or an object's entry) about 80 bytes. `[0,0,0,…]` makes
+/// forty times its size of values; a bundle, which is mostly text, about once.
+fn json_cost(bytes: &[u8]) -> usize {
+    let (mut values, mut in_string, mut escaped) = (1usize, false, false);
+    for b in bytes {
+        match (in_string, escaped, b) {
+            (true, true, _) => escaped = false,
+            (true, false, b'\\') => escaped = true,
+            (true, false, b'"') => in_string = false,
+            (true, false, _) => {}
+            (false, _, b'"') => in_string = true,
+            (false, _, b',' | b':' | b'[' | b'{') => values += 1,
+            _ => {}
+        }
+    }
+    bytes.len().saturating_add(values.saturating_mul(80))
+}
+
+/// Whether a request let in has a body that is read.
+fn reads_body(asked: &Asked, door: &Door) -> bool {
+    if door.oauth { asked.method == Method::Post } else { matches!(asked.method, Method::Post | Method::Delete | Method::Put) }
 }
 
 /// Read the request's body into `asked`, or refuse one over its limit (before reading when it says its
 /// length, `len`, else as soon as it passes the limit) or past its time (`in_time`).
 fn read_body(from: &mut dyn Read, len: Option<usize>, asked: &mut Asked, door: &Door, uploads: Uploads) -> Result<(), Resp> {
-    let reads = if door.oauth { asked.method == Method::Post } else { matches!(asked.method, Method::Post | Method::Delete | Method::Put) };
-    if !reads {
+    if !reads_body(asked, door) {
         return Ok(());
     }
     let (cap, words) = uploads.body_cap(door.oauth, &asked.path);
+    let busy = || json_response_private(503, &json!({ "error": BODIES_BUSY })).with_header(header("Retry-After", "5"));
     let long = len.is_some_and(|n| n > cap) || {
         let (since, mut bytes, mut part) = (Instant::now(), Vec::new(), [0u8; 16 * 1024]);
+        let mut held = Held::default();
         let mut from = from.take(cap as u64 + 1);
         loop {
             match from.read(&mut part) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Ok(n @ 1..) => bytes.extend_from_slice(&part[..n]),
+                Ok(n @ 1..) => {
+                    // what arrives counts as it arrives: a slow body holds its bytes too
+                    if !held.more(n) {
+                        return Err(busy());
+                    }
+                    bytes.extend_from_slice(&part[..n]);
+                }
                 _ => break,
             }
             if !in_time(since, bytes.len()) {
@@ -4125,7 +4284,18 @@ fn read_body(from: &mut dyn Read, len: Option<usize>, asked: &mut Asked, door: &
         }
         // counted before it is read as text: one cut at the limit may end inside a character
         let long = bytes.len() > cap;
+        if !long {
+            // and what reading it as JSON will make of it, before anything does
+            let cost = json_cost(&bytes);
+            if bytes.len().saturating_add(cost) > BODIES_AT_ONCE {
+                return Err(json_response(413, &json!({ "error": format!("the request body holds too many values to be read: {} of text is read as {} at most", crate::bundle::size_words(bytes.len()), crate::bundle::size_words(BODIES_AT_ONCE)) })));
+            }
+            if !held.more(cost) {
+                return Err(busy());
+            }
+        }
         asked.body = String::from_utf8(bytes).unwrap_or_default();
+        asked.held = held;
         long
     };
     match long {
@@ -4391,6 +4561,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             Method::Post => {
                 // where a person opens the page from here: the public address, else this machine's own
                 let base = public.clone().or_else(|| header_value(req, "Host").filter(|h| is_loopback(host_only(h))).map(|h| format!("http://{}", h)));
+                // the message is read again as JSON-RPC: one copy of it in memory at a time (`json_cost`)
+                drop(body);
                 mcp_http(req, reg, ctx, prefix_space.as_deref(), json_body, body_text, who, base)
             }
             Method::Get => json_response(405, &json!({ "error": if ctx.mcp.streams_on() { NO_STREAM_ASKED } else { NO_STREAMS } })).with_header(header("Allow", ctx.mcp.allow())),
@@ -4759,11 +4931,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 (Ok(w), Some(by)) => match crate::branch::Repo::of(&space.dir, &spaces_root) {
                     Ok(Some(repo)) => {
                         let main = w.shared();
-                        let id = crate::branch::draft_id(&by);
+                        let id = draft_key(req, &by);
                         match crate::branch::draft(&repo, &id) {
                             Ok(d) => {
-                                let view = if d.is_some() { view_for(ctx, &space_id, &space.dir, &spaces_root, main.clone(), &by) } else { main.clone() };
-                                draft_write(ctx, &space_id, &main, &view, &repo, d.as_ref(), cfg, &method, &path, params, &body, &by)
+                                let view = if d.is_some() { view_for(ctx, &space_id, &space.dir, &spaces_root, main.clone(), &id) } else { main.clone() };
+                                draft_write(ctx, &space_id, &main, &view, &repo, d.as_ref(), cfg, &method, &path, params, &body, &by, &id)
                             }
                             Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
                         }
@@ -4812,7 +4984,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // draft is never read through one's own (#108).
     let reviewing = path == "/api/proposals" || path.starts_with("/api/proposals/") || (path == "/api/graph" && params.contains_key("proposal"));
     let st = match (header_name(req).filter(|_| !reviewing), space.builtin || !base_edit.allow) {
-        (Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &n),
+        (Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &draft_key(req, &n)),
         _ => st,
     };
 
@@ -4893,7 +5065,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             if !asks.is_empty() {
                 let tips = space_drafts(ctx, &space_id, &space.dir, &spaces_root).1;
                 let me = header_name(req).unwrap_or_default();
-                let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && crate::branch::draft_id(&me) != a.draft).count();
+                let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && draft_key(req, &me) != a.draft).count();
                 j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0) + n as u64);
             }
             // what one's own AI app suggested waits for somebody else (a required review)
@@ -5014,7 +5186,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             // the page asking for a person: their own draft's text, which a save from the editor goes back
             // to. A script (its saves go to main) and an agent read main, as every other person does
             let mine = header_name(req).filter(|_| from_page(req) && !space.builtin && base_edit.allow);
-            let drafted = match mine.map(|n| drafted_text(ctx, &space_id, &space.dir, &spaces_root, &n, &file)).transpose() {
+            let drafted = match mine.map(|n| drafted_text(ctx, &space_id, &space.dir, &spaces_root, &draft_key(req, &n), &file)).transpose() {
                 Ok(d) => d.flatten(),
                 Err(e) => {
                     touched();
@@ -5209,7 +5381,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     cards.insert(p.id.clone(), c);
                 }
                 let mut j = if review::big::large_by_shape(p) { review::big::slim(p) } else { serde_json::to_value(p).unwrap_or(Json::Null) };
-                j["mine"] = json!(crate::branch::draft_id(&by) == s.ask.draft);
+                j["mine"] = json!(draft_key(req, &by) == s.ask.draft);
                 j["own"] = json!(own_draft(req, server, s, &by));
                 waiting.push(j);
             }
@@ -5406,6 +5578,10 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         Ok(m) => m,
         Err(e) => return json_response(400, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } })),
     };
+    // a batch is answered message by message on this request's thread: so many and no more
+    if msg.as_array().is_some_and(|a| a.len() > MAX_BATCH) {
+        return json_response(400, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": format!("invalid request: a batch holds at most {} messages; send the rest in another", MAX_BATCH) } }));
+    }
     // a named token is a connection without the sign-in (#43): a guest, like an OAuth one
     let guest = matches!(who, Caller::Connection(_) | Caller::Token(_) | Caller::Host(_));
     let only = match space {
@@ -5857,6 +6033,27 @@ mod tests {
         assert!(super::in_time(long, 4 * 1024 * 1024) && !super::in_time(long, 1024 * 1024));
     }
 
+    /// Never more than ten minutes (security review S1): a gigabyte that trickles in at 8 KB a second would
+    /// have had a day and a half.
+    #[test]
+    fn a_bodys_time_ends_at_ten_minutes_however_long_it_is() {
+        let ago = |s: u64| super::Instant::now().checked_sub(super::Duration::from_secs(s));
+        let (Some(nine), Some(eleven)) = (ago(9 * 60), ago(11 * 60)) else { return };
+        let gigabyte = 1024 * 1024 * 1024;
+        assert!(super::in_time(nine, gigabyte) && !super::in_time(eleven, gigabyte));
+    }
+
+    /// What reading a body as JSON takes (security review S1): `[0,0,0,…]` about forty times its size, a
+    /// body of text about twice, and a quote or a comma inside a string counts for nothing.
+    #[test]
+    fn a_bodys_json_cost_follows_its_values_not_its_size() {
+        let zeros = format!("[{}0]", "0,".repeat(1_000_000));
+        assert!(super::json_cost(zeros.as_bytes()) > 40 * zeros.len());
+        let text = serde_json::json!({ "sql": "select 1", "note": "x, y: [z] \"q\"".repeat(100_000) }).to_string();
+        assert!(super::json_cost(text.as_bytes()) < 2 * text.len());
+        assert_eq!(super::json_cost(br#""a,b:[c{d""#), 10 + 80);
+    }
+
     /// #38: a server an app starts prints nothing. Only the program's start-up lines (`run`, the
     /// program's wrapper) write to stderr themselves; every other line goes through
     /// `crate::notice`, which writes only in the program. The page's accept, which lane C moved to
@@ -5917,6 +6114,7 @@ mod tests {
         assert_eq!(super::peer_of(Some(far), None), "198.51.100.20");
         assert_eq!(super::peer_of(Some(lo), None), "127.0.0.1");
         assert_eq!(super::peer_of(None, None), "");
+        assert_eq!(super::peer_of(None, Some("203.0.113.9".into())), "", "with no address, the header is not believed either");
     }
 
     use super::{base64url, is_loopback, local_path, same_token, split_space, token_ok};

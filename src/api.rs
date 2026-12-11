@@ -3799,8 +3799,10 @@ impl ServeOptions {
     /// a request body on the page and the text of one bundle (`propose_bundle`), which are 4 MB and
     /// 5 MB without it. `/mcp` then takes twice that and 2 MB more, as JSON escaping can nearly double
     /// a bundle's text. A body over its limit is still refused by its declared length, before it is
-    /// read. 1 to 1024: a body is held whole in memory while it is answered; [`Server::start`]
-    /// refuses any other number.
+    /// read. 1 to 100: a body is held whole in memory while it is answered, and read as JSON besides;
+    /// [`Server::start`] refuses any other number. However many servers or hosts it runs, a process
+    /// holds at most 512 MB of request bodies at once, counting what reading them as JSON takes: past
+    /// that, a body is refused, 503 while others hold it and 413 when it could never fit.
     pub fn max_upload_mb(mut self, mb: u32) -> ServeOptions {
         self.max_upload_mb = Some(mb);
         self
@@ -3890,6 +3892,13 @@ impl HostRequest<'_> {
     /// `DELETE`; on the page (#113), `GET`, `POST`, `PUT` or `DELETE` too.
     pub fn method(&self) -> &str {
         self.ask.method
+    }
+
+    /// \[experimental\] The space this request is for, by the name your app gave [`Host::answer`]
+    /// (#117); `None` on a [`Server`]. A host answers for whatever space your app names, so check here,
+    /// or before `answer`, that the person may use it: answer `None` for somebody of another tenant.
+    pub fn space(&self) -> Option<&str> {
+        self.ask.space
     }
 }
 
@@ -4442,7 +4451,14 @@ impl Host {
     /// \[experimental\] Answer `ask` for the space your app calls `space`, kept in the folder `dir`,
     /// and in the bucket at `address` (`gs://restaurant/hr`) when it has one. The space opens first
     /// when it isn't open: as [`Server::start`] opens it, which fills an empty folder from the
-    /// bucket. Every answer Lorefile gives is `Ok`, a 401 or a 404 too.
+    /// bucket. Every answer Lorefile gives is `Ok`, a 401 or a 404 too, and a 503 when the host's
+    /// threads are all taken and others wait already, or none was free for 30 seconds.
+    ///
+    /// The host answers for whatever space your app names: your app checks that whoever sends `ask`
+    /// may use `space`, before it calls `answer`, or in [`ServeOptions::identify`], which sees it as
+    /// [`HostRequest::space`]. Who comes in, and whether, is worked out on one of the host's threads;
+    /// the body is read on this thread, so a slow sender holds up nobody else; the answer is worked
+    /// out on one of the host's threads again.
     ///
     /// # Errors
     ///
@@ -4510,7 +4526,9 @@ impl Ask {
     }
 
     /// \[experimental\] The address the request came from, as a server sees its connection's (a
-    /// proxy on the same machine forwards its own). Without one, there is none.
+    /// proxy on the same machine forwards its own). Without one, there is none: `X-Forwarded-For` is
+    /// not believed, and every request without one counts as the same sender for OAuth's sign-up
+    /// limit.
     pub fn peer(mut self, ip: std::net::IpAddr) -> Ask {
         self.peer = Some(ip);
         self

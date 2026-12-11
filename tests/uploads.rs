@@ -145,16 +145,16 @@ fn past_the_setting_it_is_refused_in_words() {
 fn a_number_out_of_range_is_refused() {
     let dir = scratch("uploads-zero").join("hr");
     restaurant(&dir);
-    for n in ["0", "2000"] {
+    for n in ["0", "101", "2000"] {
         let e = Server::try_start(&dir, &plain(), &["--max-upload-mb", n]).err().unwrap_or_else(|| panic!("{} was taken", n));
-        assert!(e.contains("--max-upload-mb") && e.contains("1 to 1024"), "{}", e);
+        assert!(e.contains("--max-upload-mb") && e.contains("1 to 100"), "{}", e);
     }
 
     use lorefile::{Error, ServeOptions, Server as Lib};
     let base = ServeOptions::new().login_token(TOKEN).agent_token(AGENT);
     assert!(format!("{:?}", base.clone().max_upload_mb(50)).contains("max_upload_mb: Some(50)"));
     match Lib::start(&dir, &base.clone().max_upload_mb(0)) {
-        Err(Error::Refused { message }) => assert!(message.contains("max_upload_mb is 1 to 1024"), "{}", message),
+        Err(Error::Refused { message }) => assert!(message.contains("max_upload_mb is 1 to 100"), "{}", message),
         other => panic!("{:?}", other.map(|s| s.addr())),
     }
     // and with a good one, the library's server takes the larger bundle

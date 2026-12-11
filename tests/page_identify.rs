@@ -206,7 +206,7 @@ fn the_page_opens_as_the_person_the_app_says_and_their_edit_says_so_in_history()
     assert_eq!((auth["signed_in"].as_bool(), auth["me"].as_str(), auth["owner"].as_bool(), auth["app_sign_in"].as_bool(), auth["level"].as_str()), (Some(true), Some("Maya"), Some(false), Some(true), Some("direct")), "{}", auth);
     // her word goes on her draft, whatever name the request carries
     let (s, r) = maya.send("POST", "/api/patch", &[("X-Lorefile-Me", "Sam")], Some(&json!({ "op": "add_term", "term": "rota", "means": "Shift", "by": "Sam" })));
-    assert_eq!((s, r["draft"]["branch"].as_str(), r["by"].as_str()), (200, Some("drafts/maya"), Some("Maya via page")), "{}", r);
+    assert_eq!((s, r["draft"]["branch"].as_str(), r["by"].as_str()), (200, Some("drafts/host--maya"), Some("Maya via page")), "{}", r);
     let r = maya.ok("/api/draft/publish", json!({}));
     assert_eq!(r["by"].as_str(), Some("Maya via page"), "{}", r);
     assert_eq!(git(&dir, &["log", "-1", "--format=%an"]), "Maya via page");
@@ -236,9 +236,10 @@ fn sam_cannot_make_a_change_in_mayas_name_whatever_he_types_or_sends() {
         (vec![("X-Lorefile-Me", "Maya")], json!({ "op": "add_term", "term": "three", "means": "Shift", "by": "Maya" })),
     ] {
         let (s, r) = sam.send("POST", "/api/patch", &more, Some(&body));
-        assert_eq!((s, r["draft"]["branch"].as_str(), r["by"].as_str()), (200, Some("drafts/sam"), Some("Sam via page")), "{}", r);
+        assert_eq!((s, r["draft"]["branch"].as_str(), r["by"].as_str()), (200, Some("drafts/host--sam"), Some("Sam via page")), "{}", r);
     }
     assert_eq!(git(&dir, &["rev-parse", "--verify", "-q", "drafts/maya"]), "", "Maya has no draft");
+    assert_eq!(git(&dir, &["rev-parse", "--verify", "-q", "drafts/host--maya"]), "", "Maya has no draft");
     // even holding the page's own login cookie, Sam is who the app says
     let owner = owner_cookie(&server);
     let both = Browser { addr, cookie: format!("{}; acme_session=Sam:direct", owner) };
@@ -312,21 +313,21 @@ fn with_a_required_review_mayas_change_waits_for_sams_accept_and_maya_cannot_acc
     let (maya, sam) = (Browser::of(addr, "Maya:direct"), Browser::of(addr, "Sam:direct"));
     assert_eq!(maya.get("/api/auth")["review_required"].as_bool(), Some(true));
     let (s, r) = maya.word("rota");
-    assert_eq!((s, r["draft"]["branch"].as_str()), (200, Some("drafts/maya")), "{}", r);
+    assert_eq!((s, r["draft"]["branch"].as_str()), (200, Some("drafts/host--maya")), "{}", r);
     let (s, r) = maya.post("/api/draft/publish", json!({}));
     assert_eq!((s, r["review_required"].as_bool()), (403, Some(true)), "{}", r);
     let asked = maya.ok("/api/draft/ask", json!({ "says": "What the rota app calls a shift." }));
-    assert_eq!(asked["id"].as_str(), Some("draft-maya"), "{}", asked);
+    assert_eq!(asked["id"].as_str(), Some("draft-host--maya"), "{}", asked);
     assert!(!asked["summary"].as_str().unwrap_or("").contains("Settings › Team"), "{}", asked);
     // not Maya, however she dresses the request
-    let seen = maya.get("/api/proposals/draft-maya/review")["fingerprint"].clone();
+    let seen = maya.get("/api/proposals/draft-host--maya/review")["fingerprint"].clone();
     for more in [vec![], vec![("X-Lorefile-Me", "Sam")]] {
-        let (s, r) = maya.send("POST", "/api/proposals/accept", &more, Some(&json!({ "id": "draft-maya", "seen": seen, "by": "Sam" })));
+        let (s, r) = maya.send("POST", "/api/proposals/accept", &more, Some(&json!({ "id": "draft-host--maya", "seen": seen, "by": "Sam" })));
         assert_eq!((s, r["own"].as_bool()), (403, Some(true)), "{}", r);
     }
     assert!(!fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("rota"));
     // Sam accepts it: main has it, by Maya, accepted by Sam
-    let (s, r) = sam.accept("draft-maya");
+    let (s, r) = sam.accept("draft-host--maya");
     assert_eq!(s, 200, "{}", r);
     assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("term: rota"));
     assert_eq!(git(&dir, &["log", "-1", "--format=%an|%cn"]), "Maya via page|Sam via page");
@@ -334,8 +335,8 @@ fn with_a_required_review_mayas_change_waits_for_sams_accept_and_maya_cannot_acc
     maya.word("tronc");
     maya.ok("/api/draft/ask", json!({}));
     let owner = Browser { addr, cookie: owner_cookie(&server) };
-    let seen = owner.send("GET", "/api/proposals/draft-maya/review", &[("X-Lorefile-Me", "Dana")], None).1["fingerprint"].clone();
-    let (s, r) = owner.send("POST", "/api/proposals/accept", &[("X-Lorefile-Me", "Dana")], Some(&json!({ "id": "draft-maya", "seen": seen })));
+    let seen = owner.send("GET", "/api/proposals/draft-host--maya/review", &[("X-Lorefile-Me", "Dana")], None).1["fingerprint"].clone();
+    let (s, r) = owner.send("POST", "/api/proposals/accept", &[("X-Lorefile-Me", "Dana")], Some(&json!({ "id": "draft-host--maya", "seen": seen })));
     assert_eq!(s, 200, "{}", r);
     server.stop().unwrap();
 }
@@ -353,7 +354,7 @@ fn a_person_who_may_suggest_only_edits_on_a_draft_and_accepts_nothing() {
     let auth = lee.get("/api/auth");
     assert_eq!((auth["level"].as_str(), auth["review_required"].as_bool()), (Some("propose"), Some(true)), "the page shows Ask for review, not Publish: {}", auth);
     let (s, r) = lee.word("rota");
-    assert_eq!((s, r["draft"]["branch"].as_str()), (200, Some("drafts/lee")), "{}", r);
+    assert_eq!((s, r["draft"]["branch"].as_str()), (200, Some("drafts/host--lee")), "{}", r);
     for (path, body) in [("/api/draft/publish", json!({})), ("/api/edit", json!({ "file": "types/shift.yaml", "to_private": true })), ("/api/seen", json!({})), ("/api/tool", json!({ "name": "propose_patch", "arguments": { "op": "add_term", "term": "x", "means": "Shift", "reason": "x" } }))] {
         let (s, r) = lee.post(path, body);
         assert_eq!((s, r["app_sign_in"].as_bool()), (403, Some(true)), "{}: {}", path, r);
@@ -362,11 +363,11 @@ fn a_person_who_may_suggest_only_edits_on_a_draft_and_accepts_nothing() {
     // Sam's draft waits too; Lee accepts nothing
     sam.word("tronc");
     sam.ok("/api/draft/ask", json!({}));
-    let (s, r) = lee.accept("draft-sam");
+    let (s, r) = lee.accept("draft-host--sam");
     assert_eq!((s, r["app_sign_in"].as_bool()), (403, Some(true)), "{}", r);
     assert!(!fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("tronc"));
     // Sam accepts Lee's
-    let (s, r) = sam.accept("draft-lee");
+    let (s, r) = sam.accept("draft-host--lee");
     assert_eq!(s, 200, "{}", r);
     assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("term: rota"));
     server.stop().unwrap();

@@ -239,7 +239,7 @@ enum Cmd {
         /// one. Sessions still note a change made outside in their next tool answer.
         #[arg(long)]
         no_mcp_streams: bool,
-        /// [experimental] The largest upload, in megabytes (1 to 1024): a request body on the page
+        /// [experimental] The largest upload, in megabytes (1 to 100): a request body on the page
         /// and the text of one bundle, 4 MB and 5 MB without it. /mcp then takes twice that and 2 MB
         /// more. A body over its limit is refused by its declared length, before it is read.
         #[arg(long, value_name = "MB")]

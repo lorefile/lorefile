@@ -517,6 +517,160 @@ fn the_apps_menu_and_its_sign_in_on_the_page_reach_a_hosts_spaces() {
     pair.server.stop().unwrap();
 }
 
+/// A slow sender holds up nobody else (security review S4): a host reads a request's body on the app's own
+/// thread, so seventeen requests whose bodies take two seconds each, more than the host has threads, don't
+/// keep another space's request waiting.
+#[test]
+fn slow_senders_hold_up_no_other_space() {
+    struct Slow(Option<std::io::Cursor<Vec<u8>>>);
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(c) = self.0.as_mut() {
+                if c.position() == 0 {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                return c.read(buf);
+            }
+            Ok(0)
+        }
+    }
+    let (a, b) = (Copy::of("supply-chain"), Copy::of("supply-chain"));
+    let host = Arc::new(Host::new(&options()));
+    assert_eq!(host.answer("b", &b.0, None, Ask::new("GET", "/healthz")).unwrap().status, 200);
+    let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+    let bearer = format!("Bearer {}", AGENT);
+    std::thread::scope(|s| {
+        let slow: Vec<_> = (0..17)
+            .map(|_| {
+                let (host, dir, msg, bearer) = (Arc::clone(&host), a.0.clone(), msg.clone(), bearer.clone());
+                s.spawn(move || {
+                    let ask = Ask::new("POST", "/mcp").header("Authorization", &bearer).header("Content-Type", "application/json").body(Some(msg.len() as u64), Slow(Some(std::io::Cursor::new(msg.into_bytes()))));
+                    host.answer("a", &dir, None, ask).unwrap().status
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = std::time::Instant::now();
+        assert_eq!(host.answer("b", &b.0, None, Ask::new("GET", "/healthz")).unwrap().status, 200);
+        assert!(asked.elapsed() < Duration::from_secs(1), "another space waited {:?}", asked.elapsed());
+        for w in slow {
+            assert_eq!(w.join().unwrap(), 200);
+        }
+    });
+}
+
+/// Uploads (security review S1): a body that reading as JSON would blow up (`[0,0,0,…]`, forty times its
+/// size) is refused before it is read as JSON, even under a large upload setting; a body of text that size
+/// is read; a batch of more than 100 messages to `/mcp` is refused.
+#[test]
+fn a_body_too_costly_to_read_and_a_batch_too_long_are_refused() {
+    let space = Copy::of("supply-chain");
+    let host = Host::new(&options().max_upload_mb(50));
+    let login = format!("Bearer {}", LOGIN);
+    let send = |path: &str, bearer: &str, body: String| {
+        let ask = Ask::new("POST", path).header("Authorization", bearer).header("Content-Type", "application/json").body(Some(body.len() as u64), std::io::Cursor::new(body.into_bytes()));
+        let reply = host.answer("shop", &space.0, None, ask).unwrap();
+        let status = reply.status;
+        let mut text = String::new();
+        reply.into_reader().read_to_string(&mut text).unwrap();
+        (status, text)
+    };
+    let zeros = format!("[{}0]", "0,".repeat(10 * 1024 * 1024));
+    let (status, text) = send("/api/query", &login, zeros);
+    assert_eq!(status, 413, "{}", &text[..text.len().min(300)]);
+    assert!(text.contains("too many values"), "{}", text);
+    // twenty megabytes of text is no trouble
+    let (status, text) = send("/api/query", &login, json!({ "sql": "select 1", "note": "x".repeat(20 * 1024 * 1024) }).to_string());
+    assert_ne!(status, 413, "{}", &text[..text.len().min(300)]);
+    assert_ne!(status, 503);
+    let bearer = format!("Bearer {}", AGENT);
+    let batch = |n: usize| json!((0..n).map(|i| json!({ "jsonrpc": "2.0", "id": i, "method": "tools/list" })).collect::<Vec<_>>()).to_string();
+    let (status, text) = send("/mcp", &bearer, batch(101));
+    assert_eq!(status, 400);
+    assert!(text.contains("at most 100"), "{}", text);
+    assert_eq!(send("/mcp", &bearer, batch(100)).0, 200);
+}
+
+/// The app checks the tenant (security review, notes): its sign-in sees which space a request is for
+/// (`HostRequest::space`), so a person of one tenant is nobody in another's space.
+#[test]
+fn the_apps_sign_in_sees_which_space_a_request_is_for() {
+    let (acme, globex) = (Copy::of("supply-chain"), Copy::of("supply-chain"));
+    // the app's session cookie names the person and their tenant
+    let opts = options().identify(|req| {
+        let session = req.header("Cookie")?.split(';').map(str::trim).find_map(|p| p.strip_prefix("acme_session=").map(str::to_string))?;
+        let (name, tenant) = session.split_once('@')?;
+        if req.space() != Some(tenant) {
+            return None;
+        }
+        Some(HostCaller::new(Verified::new(name, "acme-sign-in").ok()?, TokenLevel::Read))
+    });
+    let host = Host::new(&opts);
+    let as_sam = |space: &str, dir: &Path| host.answer(space, dir, None, Ask::new("GET", "/api/spaces").header("Cookie", "acme_session=Sam@acme")).unwrap().status;
+    assert_eq!(as_sam("acme", &acme.0), 200);
+    assert_eq!(as_sam("globex", &globex.0), 401, "Sam is nobody in another tenant's space");
+}
+
+/// A request handed to a host with no address (security review, notes): `X-Forwarded-For` is not believed
+/// for OAuth's sign-up limit, so a sender can't dodge it by naming a new address each time.
+#[test]
+fn with_no_address_a_forwarded_one_is_not_believed() {
+    let space = Copy::of("supply-chain");
+    let host = Host::new(&options().oauth(true));
+    let register = |forwarded: &str| {
+        let body = json!({ "client_name": "Robot", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"] }).to_string();
+        let ask = Ask::new("POST", "/oauth/register").header("Host", "lore.example.com").header("X-Forwarded-Proto", "https").header("X-Forwarded-For", forwarded).header("Content-Type", "application/json").body(Some(body.len() as u64), std::io::Cursor::new(body.into_bytes()));
+        host.answer("shop", &space.0, None, ask).unwrap().status
+    };
+    // a new address each time: with no address of its own, every one is the same sender, and the limit comes
+    let statuses: Vec<u16> = (0..12).map(|i| register(&format!("203.0.113.{}", i))).collect();
+    assert_eq!(statuses.iter().filter(|s| **s == 201).count(), 10, "{:?}", statuses);
+    assert_eq!(statuses[10..], [429, 429], "{:?}", statuses);
+}
+
+/// The app's "Maya" is not the team's Maya (security review S3): her page edits go on a draft of her own,
+/// `drafts/host--maya`, never on the team member's `drafts/maya`, and she is still shown as Maya.
+#[test]
+fn an_app_user_never_writes_on_a_team_members_draft() {
+    let git = |dir: &Path, args: &[&str]| -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    if std::process::Command::new("git").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        return;
+    }
+    let space = Copy::made(&|d: &Path| {
+        fs::create_dir_all(d.join("types")).unwrap();
+        fs::write(d.join("ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+        fs::write(d.join("types/shift.yaml"), "entity: Shift\ndescription: One person's hours on one day.\nproperties:\n  shift_id: { type: string, key: true, description: Its number. }\n").unwrap();
+    });
+    git(&space.0, &["init", "-q", "-b", "main"]);
+    fs::write(space.0.join(".gitignore"), ".lorefile/\n").unwrap();
+    git(&space.0, &["add", "-A"]);
+    git(&space.0, &["commit", "-q", "-m", "first"]);
+    lorefile::Team::open(&space.0).unwrap().add("Maya").unwrap();
+    let opts = options().allow_edit(true).identify(|req| {
+        let name = req.header("Cookie")?.split(';').map(str::trim).find_map(|p| p.strip_prefix("acme_session=").map(str::to_string))?;
+        Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, TokenLevel::Propose))
+    });
+    let host = Host::new(&opts);
+    let edit = json!({ "op": "set_type_description", "type": "Shift", "text": "A line on the rota." }).to_string();
+    let ask = Ask::new("POST", "/api/patch").header("Cookie", "acme_session=Maya").header("X-Lorefile", "page").header("Content-Type", "application/json").body(Some(edit.len() as u64), std::io::Cursor::new(edit.into_bytes()));
+    let reply = host.answer("hr", &space.0, None, ask).unwrap();
+    let status = reply.status;
+    let mut text = String::new();
+    reply.into_reader().read_to_string(&mut text).unwrap();
+    assert_eq!(status, 200, "{}", text);
+    let branches = git(&space.0, &["branch", "--list"]);
+    assert!(branches.contains("drafts/host--maya") && !branches.contains("drafts/maya\n") && !branches.ends_with("drafts/maya"), "{}", branches);
+    // she is still Maya, on her own draft
+    let reply = host.answer("hr", &space.0, None, Ask::new("GET", "/api/draft").header("Cookie", "acme_session=Maya")).unwrap();
+    let mut text = String::new();
+    reply.into_reader().read_to_string(&mut text).unwrap();
+    let draft: Json = serde_json::from_str(&text).unwrap();
+    assert_eq!((draft["name"].as_str(), draft["branch"].as_str()), (Some("Maya"), Some("drafts/host--maya")), "{}", text);
+}
+
 /// A space kept in a bucket (#110), through a host: closing it lets go of its folder, opening it again
 /// reads the bucket, and two hosts (two processes, each with a folder of its own) on one bucket keep every
 /// save. The bucket is the stand-in of tests/support/bucket.rs, which this process is pointed at.
