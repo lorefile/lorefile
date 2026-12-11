@@ -575,3 +575,22 @@ fn a_folder_of_another_space_is_still_refused() {
     assert_eq!(mine(&k), before);
     let _ = std::fs::remove_dir_all(&at);
 }
+
+/// A `Home` that is dropped closes what it opened (#115): opened and dropped a hundred times, no more files
+/// are open than before, and each next start has the folder at once (a lock still held would keep it out).
+#[cfg(unix)]
+#[test]
+fn a_home_that_is_dropped_leaves_nothing_open() {
+    let at = scratch("dropped");
+    let bucket = filled(&at);
+    let c = at.join("c");
+    drop(open(&bucket, &c).unwrap());
+    let open_now = || std::fs::read_dir("/dev/fd").unwrap().count();
+    let before = open_now();
+    for n in 0..100 {
+        drop(open(&bucket, &c).unwrap_or_else(|e| panic!("{}: {}", n, e)));
+    }
+    // (other tests open files meanwhile; one left open by each start would be a hundred)
+    assert!(open_now() < before + 50, "{} files open before, {} after", before, open_now());
+    let _ = std::fs::remove_dir_all(&at);
+}

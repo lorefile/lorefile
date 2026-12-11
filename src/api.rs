@@ -3510,6 +3510,7 @@ pub struct ServeOptions {
     // lane B: rule functions
     functions: crate::rules::AppFunctions,
     // lane C: bucket
+    bucket_pass: Option<crate::bucket::Pass>,
     // lane E: mcp (#116): both on by default, so they are kept as "off"
     no_mcp_sessions: bool,
     no_mcp_streams: bool,
@@ -3532,6 +3533,22 @@ impl ServeOptions {
     /// lost when a save is put back. Needs the `bucket` feature.
     pub fn bucket(mut self, address: &str) -> ServeOptions {
         self.bucket = Some(address.to_string());
+        self
+    }
+
+    /// \[experimental\] Sign in to the bucket with a pass your app lends, and no key anywhere (#115): a
+    /// function that returns a short-lived Google access token and the time it ends, such as one your app
+    /// gets from Google with workload identity federation on a serverless host. Lorefile calls it when it
+    /// has no pass or its pass ends within a minute, and at no other time, on the thread of the request
+    /// that needs it, so keep it quick. The pass is kept in memory only, sent to Cloud Storage only, and
+    /// never written, logged or shown: your app lends a short-lived pass, and Lorefile keeps no credential
+    /// (STABILITY.md, rule 11). With it, no key file is read and no Google server is asked for its account.
+    ///
+    /// An `Err` is your app's sentence: a save is refused with it, and people can go on reading, as when
+    /// the bucket can't be reached. Without `bucket_pass`, the key file and a Google Cloud server's own
+    /// account sign in as before. Needs the `bucket` feature.
+    pub fn bucket_pass(mut self, pass: impl Fn() -> Result<(String, std::time::SystemTime), String> + Send + Sync + 'static) -> ServeOptions {
+        self.bucket_pass = Some(Arc::new(pass));
         self
     }
 }
@@ -3565,6 +3582,7 @@ impl std::fmt::Debug for ServeOptions {
             // lane B: rule functions
             .field("functions", &self.functions.keys().collect::<Vec<_>>())
             // lane C: bucket
+            .field("bucket_pass", &if self.bucket_pass.is_some() { "your app's pass" } else { "none" })
             // lane E: mcp
             .field("mcp_sessions", &!self.no_mcp_sessions)
             .field("mcp_streams", &!self.no_mcp_streams)
@@ -4383,8 +4401,9 @@ impl Server {
 /// ```
 ///
 /// The page, its API and `/mcp` answer as a [`Server`] started on the same folder with the same
-/// options answers, but `GET /mcp` opens no notification stream (one would hold a thread for as long
-/// as it is open): it says 405. A space opens on its first request, with [`Server::start`]'s steps and
+/// options answers, with [`ServeOptions::mcp_streams`] off: `GET /mcp` opens no notification stream
+/// (one would hold a thread for as long as it is open) and says 405. An app whose requests for one
+/// space may reach several processes also turns [`ServeOptions::mcp_sessions`] off. A space opens on its first request, with [`Server::start`]'s steps and
 /// errors, and stays open; once more than [`Host::most_open`] are open, the least used close.
 /// [`Host::close`] closes one. Requests are answered on the host's own threads, at most 16 at once;
 /// [`Host::answer`] waits for its reply.
@@ -4499,7 +4518,8 @@ impl Ask {
 
     /// \[experimental\] The body, and its length when the request says it (`Content-Length`).
     /// Lorefile reads it only once the request is let in, and no more than its limit and one byte
-    /// (4 MB, 12 MB for `/mcp`): a longer one is refused with 413, as a server refuses it.
+    /// ([`ServeOptions::max_upload_mb`]; 4 MB, 12 MB for `/mcp` unless set): a longer one is refused
+    /// with 413, as a server refuses it.
     pub fn body(mut self, length: Option<u64>, body: impl std::io::Read + Send + 'static) -> Ask {
         self.body = Some((length, Box::new(body)));
         self
@@ -4548,13 +4568,20 @@ impl ServeOptions {
     pub(crate) fn for_space(&self, address: Option<&str>) -> ServeOptions {
         ServeOptions { bucket: address.map(str::to_string), ..self.clone() }
     }
+
+    /// A connection to the bucket with the pass the app lends, if it lends one (#115): a server makes its
+    /// own, and a host one for all its spaces.
+    pub(crate) fn bucket_opening(&self) -> crate::bucket::Opening {
+        crate::bucket::Opening::new(self.bucket_pass.clone())
+    }
 }
 
 /// What a space runs with, worked out from `dir` and `options` with `Server::start`'s checks, in
 /// their order: what `Server` starts, and what a host opens a space with.
 #[cfg(feature = "serve")]
 pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<crate::serve::Setup, Error> {
-    setup_opening(dir, options, &|dir, address| crate::bucket::Home::open(dir, address))
+    // a server's own connection to its bucket, with the pass the app lends (#115)
+    setup_opening(dir, options, &|dir, address| crate::bucket::Home::open_with(dir, address, &options.bucket_opening()))
 }
 
 /// `setup_of`, with the bucket's working copy opened by `open_home`: a host opens all its spaces' alike.
