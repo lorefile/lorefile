@@ -135,7 +135,7 @@ impl Spaces {
         if let Some(n) = setup.login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN) {
             return Err(Error::Refused { message: format!("the login token is {} characters, and a host's spaces are reached from wherever your app is: it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, crate::serve::MIN_AGENT_TOKEN) });
         }
-        Ok(Opened::new(setup, cookie_end(space)))
+        Opened::new(setup, cookie_end(space)).map_err(|message| Error::Refused { message })
     }
 
     /// Past `most_open`, close the least used spaces that answer nothing, other than `keep`. A space opening

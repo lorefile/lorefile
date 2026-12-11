@@ -408,6 +408,35 @@ fn the_apps_sign_in_and_its_events_reach_a_hosts_spaces() {
     assert!(kinds.contains(&"token_used".to_string()) && kinds.contains(&"proposal_created".to_string()), "{:?}", kinds);
 }
 
+/// The app's menu links (#112) and the page trusting the app's sign-in (#113) reach a host's spaces: the
+/// page, signed in only by the app's own session cookie, is the same bytes from a server and a host, with
+/// the app's links in it, and each person gets the level the app gave them.
+#[test]
+fn the_apps_menu_and_its_sign_in_on_the_page_reach_a_hosts_spaces() {
+    let opts = options().allow_edit(true).menu("Your account", [("Workspaces", "/account/workspaces"), ("Billing", "https://billing.example.com/acme")]).identify(|req| {
+        if req.path().ends_with("/mcp") {
+            return None;
+        }
+        let session = req.header("Cookie")?.split(';').map(str::trim).find_map(|p| p.strip_prefix("acme_session=").map(str::to_string))?;
+        let (name, level) = session.split_once(':')?;
+        let level = if level == "read" { TokenLevel::Read } else { TokenLevel::Direct };
+        Some(HostCaller::new(Verified::new(name, "acme-sign-in").ok()?, level))
+    });
+    let pair = Pair::of("supply-chain", &opts);
+    // Sam, signed in to the app, opens the page: no Lorefile token anywhere
+    let page = pair.both("GET", "/", &[("Cookie", "theme=dark; acme_session=Sam:direct")], "");
+    assert_eq!(page.status, 200, "{:?}", page.headers);
+    assert!(page.body.contains("/account/workspaces") && page.body.contains("Billing"), "the app's links are on the page");
+    assert_eq!(pair.both("GET", "/api/spaces", &[("Cookie", "acme_session=Sam:direct")], "").status, 200);
+    // Rita may only read: an edit is refused alike
+    let edit = r#"{"op":"set_type_description","type":"Supplier","text":"Who sells us parts."}"#;
+    let refused = pair.both("POST", "/api/patch", &[("Cookie", "acme_session=Rita:read"), ("X-Lorefile", "page"), ("Content-Type", "application/json")], edit);
+    assert!(refused.status >= 400, "{:?}", refused);
+    // nobody the app signed in is turned away alike
+    assert_eq!(pair.both("GET", "/api/spaces", &[("Cookie", "theme=dark")], "").status, 401);
+    pair.server.stop().unwrap();
+}
+
 /// A space kept in a bucket (#110), through a host: closing it lets go of its folder, opening it again
 /// reads the bucket, and two hosts (two processes, each with a folder of its own) on one bucket keep every
 /// save. The bucket is the stand-in of tests/support/bucket.rs, which this process is pointed at.
