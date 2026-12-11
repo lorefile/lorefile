@@ -1,7 +1,7 @@
 //! Two working copies of one bucket in one process, with the moments between two steps held open: what
 //! tests/bucket.rs, with whole servers, could only meet by luck.
 
-use super::home::Home;
+use super::home::{Faults, Home};
 use super::stand_in::{Act, StandIn};
 use super::{google, Moved};
 use crate::{team, tokens};
@@ -427,4 +427,151 @@ fn a_private_folder_with_other_capitals_settles() {
     t.a.write(&nothing, |_| ()).unwrap();
     t.b.write(&nothing, |_| ()).unwrap();
     assert_eq!(std::fs::read_to_string(b.join("pay")).unwrap(), "a note\n");
+}
+
+// --- a start that is cut off halfway through filling a folder (#118) -----------------------------------------
+
+/// A start of `dir` that runs out of open files at the `fill`th step of filling it, and in the first `empty`
+/// tries to empty it again.
+fn open_faulty(bucket: &StandIn, dir: &Path, fill: usize, empty: usize) -> Result<Home, String> {
+    let faults = Faults::default();
+    faults.fill.store(fill, std::sync::atomic::Ordering::Relaxed);
+    faults.empty.store(empty, std::sync::atomic::Ordering::Relaxed);
+    Home::with_faults(dir, "gs://restaurant/hr".into(), Box::new(google::Google::at(&bucket.url, "hr/")), faults)
+}
+
+/// Every file in the folder that isn't Lorefile's own note of the bucket (its lock, its copies of the bucket's
+/// files, and what it moved aside) or the line that keeps git out of `.lorefile/`, with its text.
+fn left(dir: &Path) -> Vec<(String, String)> {
+    let own = dir.join(".lorefile/bucket");
+    let mut all: Vec<(String, String)> = walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file() && !e.path().starts_with(&own) && e.path() != dir.join(".lorefile/.gitignore")).map(|e| (e.path().strip_prefix(dir).unwrap().to_string_lossy().into_owned(), String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned())).collect();
+    all.sort();
+    all
+}
+
+/// A bucket with a space in it, made from the folder `a`: a definition, a private file, two people and a token.
+fn filled(at: &Path) -> StandIn {
+    let a = at.join("a");
+    std::fs::create_dir_all(a.join("private")).unwrap();
+    std::fs::write(a.join("ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+    std::fs::write(a.join("private/pay.yaml"), "terms:\n  - term: tronc\n    means: Shift\n").unwrap();
+    for name in ["Sam", "Priya"] {
+        team::add(&a, name).map_err(|e| e.to_string()).unwrap();
+    }
+    tokens::add(&a, "claude", tokens::Level::Propose, false, None, None).map_err(|e| e.to_string()).unwrap();
+    let bucket = StandIn::start();
+    drop(open(&bucket, &a).unwrap());
+    bucket
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let at = std::env::temp_dir().join(format!("lorefile-bucket-{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::create_dir_all(&at).unwrap();
+    crate::edit::canon(&at)
+}
+
+/// The process runs out of open files at each step of filling an empty folder in turn. Each time the folder is
+/// empty again after the start, the error says why, and the next start opens the space.
+#[test]
+fn a_fill_cut_off_at_any_step_leaves_the_folder_empty() {
+    let at = scratch("cut-fill");
+    let bucket = filled(&at);
+    let names = |d: &Path| left(d).into_iter().map(|(f, _)| f).filter(|f| !f.starts_with(".git/")).collect::<Vec<_>>();
+    // what a start that isn't cut off brings
+    drop(open(&bucket, &at.join("whole")).unwrap());
+    let whole = names(&at.join("whole"));
+    assert!(whole.contains(&"ontology.yaml".to_string()) && whole.contains(&".lorefile/team.json".to_string()), "{:?}", whole);
+    let mut cut = 0;
+    for step in 1.. {
+        let c = at.join(format!("c-{}", step));
+        match open_faulty(&bucket, &c, step, 0) {
+            Ok(_) => break,
+            Err(said) => {
+                cut += 1;
+                assert!(said.contains(&super::home::out_of_files_said()), "{}: the reason is missing: {}", step, said);
+                assert!(!said.contains("could not be emptied"), "{}: {}", step, said);
+                assert_eq!(left(&c), vec![], "{}: the folder isn't empty: {}", step, said);
+                assert!(!c.join(".git").exists() && !c.join(".lorefile/bucket/trying.json").exists() && !c.join(".lorefile/bucket/known.json").exists(), "{}", step);
+            }
+        }
+        drop(open(&bucket, &c).unwrap_or_else(|e| panic!("{}: the next start: {}", step, e)));
+        assert_eq!(names(&c), whole, "{}: the next start", step);
+        assert!(step < 50, "the fill never got through");
+    }
+    // before the history, after it, before its files are laid, between them, and after
+    assert!(cut >= 5, "only {} steps", cut);
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+/// The process is still out of open files when it empties the folder again: the error says why the start
+/// failed, and the folder stays marked as half filled. The next start that can't empty it either says so; the
+/// one after it empties the folder first, and opens the space.
+#[test]
+fn a_folder_that_could_not_be_emptied_is_emptied_by_the_next_start() {
+    let at = scratch("cut-empty");
+    let bucket = filled(&at);
+    let c = at.join("c");
+    // the definitions are there, and some of the lists
+    let said = open_faulty(&bucket, &c, 5, 99).err().expect("it opened");
+    assert!(said.starts_with("writing ") && said.contains(&super::home::out_of_files_said()), "the reason comes first: {}", said);
+    assert!(said.contains("could not be emptied again yet") && said.contains("the next start empties it first"), "{}", said);
+    assert!(c.join("ontology.yaml").exists() && c.join(".lorefile/bucket/trying.json").exists(), "{}", said);
+    let said = open_faulty(&bucket, &c, 0, 99).err().expect("it opened");
+    assert!(said.contains("is still half filled by a start that was cut off") && said.contains(&super::home::out_of_files_said()), "{}", said);
+    assert!(c.join(".lorefile/bucket/trying.json").exists(), "{}", said);
+    // a whole fill that only couldn't say it was over is filled again too
+    let home = open(&bucket, &c).unwrap();
+    assert!(!c.join(".lorefile/bucket/trying.json").exists());
+    let lists = |d: &Path| ["team.json", "tokens.json"].map(|f| std::fs::read_to_string(d.join(".lorefile").join(f)).unwrap());
+    assert_eq!(lists(&c), lists(&at.join("a")));
+    assert_eq!(std::fs::read_to_string(c.join("private/pay.yaml")).unwrap(), std::fs::read_to_string(at.join("a/private/pay.yaml")).unwrap());
+    home.write(&nothing, |_| team::add(&c, "Lee").map_err(|e| e.to_string()).unwrap()).unwrap();
+    drop(home);
+    std::fs::write(c.join(".lorefile/bucket/trying.json"), serde_json::to_vec(&json!({ "step": "Fill", "had": [], "left": {} })).unwrap()).unwrap();
+    drop(open(&bucket, &c).unwrap());
+    assert!(std::fs::read_to_string(c.join(".lorefile/team.json")).unwrap().contains("Lee"));
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+/// What a person had in the folder before the start stays, word for word: a note of their own, and rows in
+/// private/data/. What the fill brought into private/ is moved aside, as the folder was there before.
+#[test]
+fn a_fill_cut_off_keeps_what_was_there() {
+    let at = scratch("cut-own");
+    let bucket = filled(&at);
+    let c = at.join("c");
+    std::fs::create_dir_all(c.join("private/data")).unwrap();
+    std::fs::write(c.join("notes.txt"), "mine\n").unwrap();
+    std::fs::write(c.join("private/data/rows.csv"), "a,b\n").unwrap();
+    let before = left(&c);
+    for step in 1..50 {
+        match open_faulty(&bucket, &c, step, 0) {
+            Ok(_) => break,
+            Err(said) => {
+                assert!(said.contains("This folder has files of its own"), "{}: {}", step, said);
+                assert_eq!(left(&c), before, "{}: {}", step, said);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+/// A folder that holds another space is still refused, and stays as it was.
+#[test]
+fn a_folder_of_another_space_is_still_refused() {
+    let at = scratch("cut-other");
+    let bucket = filled(&at);
+    let k = at.join("kitchen");
+    std::fs::create_dir_all(&k).unwrap();
+    std::fs::write(k.join("ontology.yaml"), "name: kitchen\nformat: 5\n").unwrap();
+    let other = StandIn::start();
+    drop(Home::with(&k, "gs://restaurant/kitchen".into(), Box::new(google::Google::at(&other.url, "kitchen/"))).unwrap());
+    // (the bucket's packs may be fetched to compare the two histories)
+    let mine = |d: &Path| left(d).into_iter().filter(|(f, _)| !f.starts_with(".git/objects/") && !f.starts_with(".git/logs/")).collect::<Vec<_>>();
+    let before = mine(&k);
+    let said = open(&bucket, &k).err().expect("it opened");
+    assert!(said.contains("hold two different spaces"), "{}", said);
+    assert_eq!(mine(&k), before);
+    let _ = std::fs::remove_dir_all(&at);
 }

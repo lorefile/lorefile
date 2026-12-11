@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -161,8 +161,78 @@ pub struct Home {
     started: AtomicBool,
     /// The whole history is too large for one file of the bucket, so its packs are not put into one.
     apart: AtomicBool,
+    faults: Faults,
     /// Held for as long as this server runs.
     _mine: std::fs::File,
+}
+
+/// What a test makes go wrong where no bucket can (#118): a process that runs out of open files halfway
+/// through filling a folder, and again while it empties the folder. Set by src/bucket/tests.rs, or in a debug
+/// build by `LOREFILE_TEST_BUCKET_FAULT=fill:3,empty:9`: the third step of a fill fails, and the next nine
+/// tries to empty the folder. Nothing in a release build.
+#[derive(Default)]
+pub(super) struct Faults {
+    /// Steps of a fill until one fails; 0: none does.
+    pub(super) fill: AtomicUsize,
+    /// How many tries to empty the folder fail.
+    pub(super) empty: AtomicUsize,
+    /// A fill is going on: the steps of one count.
+    filling: AtomicBool,
+}
+
+impl Faults {
+    fn from_env() -> Faults {
+        let f = Faults::default();
+        let said = if cfg!(debug_assertions) { std::env::var("LOREFILE_TEST_BUCKET_FAULT").unwrap_or_default() } else { String::new() };
+        for (what, n) in said.split(',').filter_map(|p| p.split_once(':')) {
+            let n = n.trim().parse().unwrap_or(0);
+            match what.trim() {
+                "fill" => f.fill.store(n, Relaxed),
+                "empty" => f.empty.store(n, Relaxed),
+                _ => {}
+            }
+        }
+        f
+    }
+
+    /// One step of a fill: the error of a process out of open files, when it is the one to fail.
+    fn fill_step(&self) -> std::io::Result<()> {
+        if !self.filling.load(Relaxed) {
+            return Ok(());
+        }
+        match self.fill.load(Relaxed) {
+            0 => Ok(()),
+            1 => {
+                self.fill.store(0, Relaxed);
+                Err(out_of_files())
+            }
+            n => {
+                self.fill.store(n - 1, Relaxed);
+                Ok(())
+            }
+        }
+    }
+
+    /// One try to empty the folder.
+    fn empty_step(&self) -> std::io::Result<()> {
+        match self.empty.load(Relaxed) {
+            0 => Ok(()),
+            n => {
+                self.empty.store(n - 1, Relaxed);
+                Err(out_of_files())
+            }
+        }
+    }
+}
+
+/// What the system says to a process that has run out of open files.
+fn out_of_files() -> std::io::Error {
+    std::io::Error::from_raw_os_error(if cfg!(windows) { 4 } else { 24 })
+}
+
+#[cfg(test)]
+pub(super) fn out_of_files_said() -> String {
+    out_of_files().to_string()
 }
 
 /// The folder for this server alone: two on one working copy would each take the other's save for something
@@ -271,6 +341,10 @@ impl Home {
     }
 
     pub(super) fn with(dir: &Path, shown: String, bucket: Box<dyn Bucket>) -> Result<Home, String> {
+        Home::with_faults(dir, shown, bucket, Faults::from_env())
+    }
+
+    pub(super) fn with_faults(dir: &Path, shown: String, bucket: Box<dyn Bucket>, faults: Faults) -> Result<Home, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {}", dir.display(), e))?;
         let dir = edit::canon(dir);
         if !crate::spaces::has_manifest(&dir) && std::fs::read_dir(&dir).into_iter().flatten().flatten().any(|e| crate::spaces::has_manifest(&e.path()) && !e.file_name().to_string_lossy().starts_with('.')) {
@@ -279,7 +353,7 @@ impl Home {
         stands_alone(&dir, &shown)?;
         let mine = take_folder(&dir)?;
         old_locks(&dir, super::kept_in(&dir).is_some());
-        let home = Home { _mine: mine, known: Mutex::new(Known::new(&shown)), shown, bucket, dir, gate: RwLock::new(()), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default() };
+        let home = Home { _mine: mine, known: Mutex::new(Known::new(&shown)), shown, bucket, dir, gate: RwLock::new(()), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default(), faults };
         {
             let mut k = locked(&home.known);
             match home.recall()? {
@@ -304,8 +378,20 @@ impl Home {
         Ok(home)
     }
 
+    /// A new folder for what is moved aside now: never one that another try in the same second has used.
     fn aside(&self) -> Result<PathBuf, String> {
-        self.own(&format!("bucket/kept-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S")))
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+        let mut n = 1;
+        loop {
+            let path = self.own(&match n {
+                1 => format!("bucket/kept-{}", stamp),
+                n => format!("bucket/kept-{}-{}", stamp, n),
+            })?;
+            if std::fs::symlink_metadata(&path).is_err() {
+                return Ok(path);
+            }
+            n += 1;
+        }
     }
 
     /// The file `at` is the bucket's `file` here too: noted, with the copy a save that can't go in needs.
@@ -442,7 +528,7 @@ impl Home {
             if t.exists() {
                 seen = Moved { space: true, access: true };
                 // the lists can be the bucket's again even while the rest can't be put back
-                self.lists_back(k, self.trying().as_ref())?;
+                self.lists_back(k, self.trying()?.as_ref())?;
                 back = self.go_back(k, true);
             }
             self.settle(k, &mut seen, back)
@@ -584,9 +670,15 @@ impl Home {
         std::fs::symlink_metadata(self.dir.join(".lorefile").join(LOG)).ok().filter(|m| m.is_file()).map(|m| m.len()).unwrap_or(0)
     }
 
-    /// What the step that was going on here does; `None` when it had changed nothing yet.
-    fn trying(&self) -> Option<Trying> {
-        self.own(TRYING).ok().and_then(|p| std::fs::read(p).ok()).and_then(|t| serde_json::from_slice(&t).ok())
+    /// What the step that was going on here does; `None` when it had changed nothing yet. A note that is
+    /// there and can't be read (a process out of open files) is an error, never a step that is forgotten.
+    fn trying(&self) -> Result<Option<Trying>, String> {
+        let path = self.own(TRYING)?;
+        match std::fs::read(&path) {
+            Ok(t) => Ok(serde_json::from_slice(&t).ok()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("reading {}: {}", path.display(), e)),
+        }
     }
 
     /// The folder is as `c`, and is about to change. Returns whether this step is the one that says when that
@@ -971,8 +1063,10 @@ impl Home {
         self.fetch_copies(&files.iter().filter_map(|(_, _, f)| *f).collect::<Vec<_>>())?;
         let log = self.log_as(was, &theirs)?;
         let mine = self.begins(was, Step::All)?;
+        let step = |what: &Path| self.faults.fill_step().map_err(|e| format!("writing {}: {}", what.display(), e));
         let done = (|| {
             let _writing = edit::Writing::start(&self.dir);
+            step(&self.dir)?;
             for name in std::iter::once(&was.main).chain(was.branches.keys()).chain(theirs.branches.keys()).filter(|n| was.tip(n) != theirs.tip(n)) {
                 seen.space = true;
                 match theirs.tip(name) {
@@ -982,8 +1076,10 @@ impl Home {
             }
             // what goes away first: a file whose name only changed its capitals is one file on a Mac
             for (at, path, file) in files.iter().filter(|(_, _, f)| f.is_none()).chain(files.iter().filter(|(_, _, f)| f.is_some())) {
+                step(path)?;
                 self.put_file(at, path, file.map(|f| self.read_copy(f)).transpose()?)?;
             }
+            step(&self.own(LOG)?)?;
             match &log {
                 Some(log) => keep(&self.own(LOG)?, log),
                 None => Ok(()),
@@ -1280,10 +1376,12 @@ impl Home {
     /// Put the folder back to what `k` says it has: a save that did not go in, or a step a server died in.
     /// `found`: nobody knows who was here since, so a text git doesn't have is kept aside first.
     fn go_back(&self, k: &mut Known, found: bool) -> Result<(), String> {
-        let trying = self.trying();
-        let done = self.lists_back(k, trying.as_ref()).and_then(|_| match &trying {
-            Some(t) if t.step == Step::All => self.rest_back(k, t, found),
-            _ => Ok(()),
+        let done = self.trying().and_then(|trying| {
+            self.lists_back(k, trying.as_ref())?;
+            match &trying {
+                Some(t) if t.step == Step::All => self.rest_back(k, t, found),
+                _ => Ok(()),
+            }
         });
         done.map_err(|e| format!("The last save did not go in, and the folder {} can't be put back to how it was before ({}), so nothing is saved now, and nobody can be taken off a list here. Start this server again: that also takes away a lock that a git which was stopped left behind. If it stays like this: everything that was saved is in {}, so stop this server, move the folder away, and start again with an empty one.", self.dir.display(), e.trim_end_matches('.'), self.shown))?;
         self.try_ends();
