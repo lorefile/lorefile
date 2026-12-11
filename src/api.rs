@@ -3455,6 +3455,8 @@ pub struct ServeOptions {
     bucket: Option<String>,
     require_review: bool,
     // lane A: page
+    /// The page's menu links (#112), as given: (group, label, address), checked by [`Server::start`].
+    menu: Vec<(String, String, String)>,
     // lane B: rule functions
     // lane C: bucket
     // lane E: mcp
@@ -3505,6 +3507,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("bucket", &self.bucket)
             .field("require_review", &self.require_review)
             // lane A: page
+            .field("menu", &self.menu)
             // lane B: rule functions
             // lane C: bucket
             // lane E: mcp
@@ -3608,24 +3611,51 @@ impl ServeOptions {
         self
     }
 
-    /// \[experimental\] Your app's own sign-in, asked first about every request to `/mcp` (#73):
-    /// before the agent token, the named tokens and OAuth. Return a [`HostCaller`] for a caller
-    /// your sign-in verified: the request is answered as that caller, with the level, private
-    /// definitions and tools you give it, and every check answers for its [`Verified::name`] with
-    /// `known_by: connection`, [`Caller::verified_by`] and [`Caller::verified_at`]. What it proposes
-    /// reads `agent via MCP (host "acme-sign-in") as support-agent`. Return `None` and the request
-    /// goes on to Lorefile's own tokens, as without a hook.
+    /// \[experimental\] Your app's own sign-in, asked first about every request to `/mcp` (#73)
+    /// and about every request of the page (#113): before the agent token, the named tokens, OAuth
+    /// and the page's own sign-in. It is asked once for each request. Return `None` and the request
+    /// goes on to Lorefile's own sign-in, as without a hook.
+    ///
+    /// On `/mcp`, return a [`HostCaller`] for a caller your sign-in verified: the request is
+    /// answered as that caller, with the level, private definitions and tools you give it, and
+    /// every check answers for its [`Verified::name`] with `known_by: connection`,
+    /// [`Caller::verified_by`] and [`Caller::verified_at`]. What it proposes reads
+    /// `agent via MCP (host "acme-sign-in") as support-agent`.
+    ///
+    /// On the page (any other path: `/`, `/api/…`, `/s/acme-sales/…`), a [`HostCaller`] is the
+    /// person using it. The page shows no "Your name" box: every change they make, their draft,
+    /// History and Needs you go by [`Verified::name`], whatever the browser sends (`X-Lorefile-Me`
+    /// or a typed `by` change nothing). The level decides what they may do there:
+    /// [`TokenLevel::Read`] reads, and every change is refused with a sentence;
+    /// [`TokenLevel::Propose`] edits on their own draft and asks for a review, and accepts nothing;
+    /// [`TokenLevel::Direct`] does what one of the people of [`Team`] does: accepts, and publishes
+    /// their draft unless [`ServeOptions::require_review`] is on. Under a required review nobody
+    /// accepts their own draft. [`HostCaller::spaces`] holds on the page too; private definitions
+    /// and tools are about `/mcp`. Their sign-out is your app's: Lorefile's Sign out ends only its
+    /// own cookie.
+    ///
+    /// Writes from the page keep their protections whoever is signed in: the page's
+    /// `X-Lorefile` header, an `Origin` that matches the `Host`, and no `Authorization: Bearer`
+    /// at all, so an AI app holding the token your app gave it for `/mcp` can't accept on the page.
+    /// Sign people in to the page with a cookie of your app's, and tell the two apart by
+    /// [`HostRequest::path`].
     ///
     /// The hook sees the request's method, path and up to three headers ([`HostRequest`]), never
-    /// its body, and never one of Lorefile's own tokens. A host caller reaches `/mcp` only, never
-    /// the page. Lorefile checks no token and keeps none: what the hook says is your app's word.
+    /// its body, and never one of Lorefile's own tokens or its cookie. Lorefile checks no token and
+    /// keeps none: what the hook says is your app's word.
     ///
     /// ```no_run
     /// use lorefile::{HostCaller, ServeOptions, TokenLevel, Verified};
     /// # fn acme_user(_bearer: Option<&str>) -> Option<String> { None }
+    /// # fn acme_person(_cookie: Option<&str>) -> Option<(String, TokenLevel)> { None }
     /// let options = ServeOptions::new().identify(|req| {
-    ///     let name = acme_user(req.header("Authorization"))?; // your app's own check
-    ///     Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, TokenLevel::Propose))
+    ///     if req.path().ends_with("/mcp") {
+    ///         let name = acme_user(req.header("Authorization"))?; // your app's own check
+    ///         return Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, TokenLevel::Propose));
+    ///     }
+    ///     // the page: the person your app signed in, by its own session cookie
+    ///     let (name, level) = acme_person(req.header("Cookie"))?;
+    ///     Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, level))
     /// });
     /// # let _ = options;
     /// ```
@@ -3635,8 +3665,37 @@ impl ServeOptions {
     }
 }
 
-/// \[experimental\] A request to `/mcp`, as your app's sign-in ([`ServeOptions::identify`]) sees it
-/// (#73): its method, its path and its headers by name, never its body. Needs the `serve` feature.
+// lane A: page
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] One more group of links in the page's side menu, after Use, on every
+    /// screen (#112), as `lorefile serve --menu`: the pages of your app that runs Lorefile inside it.
+    /// Each link is a label and an address: a path on the same site (`/account/billing`) or an
+    /// `https://` address. Called again with another group, another group; with the same one, more
+    /// links in it. Without it, the page is exactly as it is.
+    ///
+    /// Labels and group names are 1 to 40 characters and are shown as text: no HTML, script or
+    /// style gets into the page through them. [`Server::start`] refuses any other address
+    /// (`javascript:`, `data:`, `http:`, `//elsewhere`), and more than 20 links, with a sentence
+    /// that says why. The links are shown to everybody who can open the page, and change nothing
+    /// in a space, a check or `/mcp`.
+    ///
+    /// ```no_run
+    /// use lorefile::ServeOptions;
+    /// let options = ServeOptions::new().menu("Your account", [("Workspaces", "/account/workspaces"), ("Billing", "/account/billing")]);
+    /// # let _ = options;
+    /// ```
+    pub fn menu(mut self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions {
+        for (label, address) in links {
+            self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string()));
+        }
+        self
+    }
+}
+
+/// \[experimental\] A request to `/mcp` or the page, as your app's sign-in
+/// ([`ServeOptions::identify`]) sees it (#73, #113): its method, its path and its headers by name,
+/// never its body. Needs the `serve` feature.
 ///
 /// An `Authorization` header that carries one of Lorefile's own tokens (the agent token, the login
 /// token, a named token, an OAuth token) is not shown, nor is the page's cookie: your sign-in sees
@@ -3679,12 +3738,14 @@ impl HostRequest<'_> {
         self.ask.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key)).map(|(_, v)| v.as_str())
     }
 
-    /// \[experimental\] The path, without the query: `/mcp`, or `/s/acme-shop/mcp` for one space.
+    /// \[experimental\] The path, without the query: `/mcp`, or `/s/acme-shop/mcp` for one space;
+    /// on the page (#113) any other, such as `/`, `/api/auth` or `/s/acme-shop/api/summary`.
     pub fn path(&self) -> &str {
         self.ask.path
     }
 
-    /// \[experimental\] The method: `POST`, `GET` (a session's notification stream) or `DELETE`.
+    /// \[experimental\] The method: on `/mcp`, `POST`, `GET` (a session's notification stream) or
+    /// `DELETE`; on the page (#113), `GET`, `POST`, `PUT` or `DELETE` too.
     pub fn method(&self) -> &str {
         self.ask.method
     }
@@ -4127,7 +4188,9 @@ impl Server {
     /// [`ToolSet::Only`] that names no tool or one that isn't, or a space in `dir` that uses a
     /// pack this build left out (the `choose-packs` feature), with the sentence [`Space::load`]
     /// gives; a bucket that can't be reached, is not Lorefile's or holds another space than `dir`, with
-    /// the program's sentence; [`Error::Io`] when the port can't be bound.
+    /// the program's sentence; a menu link ([`ServeOptions::menu`]) with an address that is not a path
+    /// on the same site or an `https://` address, a label it can't take, or more than 20 links (#112);
+    /// [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let setup = setup_of(dir.as_ref(), options)?;
         let host = options.host.as_deref().unwrap_or("127.0.0.1");
@@ -4189,6 +4252,8 @@ pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<
     }
     let tools = options.tools.internal()?;
     let refused = |message: String| Error::Refused { message };
+    // lane A: page
+    let menu = crate::serve::menu_links(&options.menu).map_err(refused)?;
     // the folder and its bucket made one, before anything looks at the folder (#110)
     let home = match &options.bucket {
         Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
@@ -4233,6 +4298,7 @@ pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<
         events: options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private }),
         home,
         // lane A: page
+        menu,
         // lane B: rule functions
         // lane C: bucket
         // lane E: mcp
