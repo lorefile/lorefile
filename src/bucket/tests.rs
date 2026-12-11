@@ -634,3 +634,27 @@ fn a_space_in_a_bucket_learns_nothing_of_the_one_beside_it() {
     drop(home);
     let _ = std::fs::remove_dir_all(&at);
 }
+
+/// A `uses:` written into a space kept in a bucket after it started reads nothing beside it, which may
+/// be another company's space. A plain folder still uses the space beside it.
+#[test]
+fn a_space_in_a_bucket_uses_nothing_beside_it() {
+    let at = scratch("uses");
+    for name in ["acme", "globex"] {
+        std::fs::create_dir_all(at.join("plain").join(name)).unwrap();
+        std::fs::create_dir_all(at.join("bucket").join(name)).unwrap();
+        for pair in ["plain", "bucket"] {
+            std::fs::write(at.join(pair).join(name).join("ontology.yaml"), format!("name: {}\nformat: 5\n", name)).unwrap();
+        }
+    }
+    let bucket = StandIn::start();
+    let acme = at.join("bucket/acme");
+    let home = open(&bucket, &acme).unwrap();
+    let uses = "name: acme\nformat: 5\nuses:\n  - space: globex\n";
+    std::fs::write(acme.join("ontology.yaml"), uses).unwrap();
+    std::fs::write(at.join("plain/acme/ontology.yaml"), uses).unwrap();
+    assert!(crate::compose::base_dirs(&acme).is_empty());
+    assert_eq!(crate::compose::base_dirs(&at.join("plain/acme")), vec![at.join("plain/globex")]);
+    drop(home);
+    let _ = std::fs::remove_dir_all(&at);
+}
