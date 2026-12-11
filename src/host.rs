@@ -103,33 +103,38 @@ impl Spaces {
     /// is worked out on one of the host's threads again. This one waits for each.
     pub(crate) fn answer(self: &Arc<Self>, space: &str, dir: &Path, address: Option<&str>, ask: Ask) -> Result<Reply, Error> {
         let Ask { method, target, headers, peer, body } = ask;
-        let (me, space, dir, address) = (Arc::clone(self), space.to_string(), dir.to_path_buf(), address.map(str::to_string));
-        let begun = self.pool.wait(move || {
-            let opened = me.opened(&space, &dir, address.as_deref())?;
-            let begun = opened.begin(&method, &target, &headers, peer).map_err(|message| Error::Refused { message })?;
-            Ok((opened, begun))
-        })?;
-        let (opened, mut pending) = match begun {
+        // the space, open: waited for here, on the app's own thread, never on one of the host's
+        let opened = match self.opened(space, dir, address)? {
+            Some(o) => o,
             None => return Ok(reply(crate::serve::host_busy())),
-            Some((_, Begun::Done(a))) => return Ok(reply(a)),
-            Some((opened, Begun::Body(p))) => (opened, p),
         };
-        let (len, mut body): (Option<usize>, Box<dyn Read + Send>) = match body {
-            Some((len, body)) => (len.map(|n| usize::try_from(n).unwrap_or(usize::MAX)), body),
-            None => (None, Box::new(std::io::empty())),
+        let o = Arc::clone(&opened);
+        let begun = match self.pool.wait(move || o.begin(&method, &target, &headers, peer).map_err(|message| Error::Refused { message }))? {
+            None => return Ok(reply(crate::serve::host_busy())),
+            Some(b) => b,
         };
-        if let Err(a) = pending.read(&mut body, len) {
+        let mut pending = match begun {
+            Begun::Done(a) => return Ok(reply(a)),
+            Begun::Body(p) => p,
+        };
+        let read = match body {
+            // read on a thread of its own: past the idle time with no byte, it is given up (`Timed`)
+            Some((len, body)) => pending.read(&mut Timed::new(body, crate::serve::body_idle()), len.map(|n| usize::try_from(n).unwrap_or(usize::MAX))),
+            None => pending.read(&mut std::io::empty(), None),
+        };
+        if let Err(a) = read {
             return Ok(reply(a));
         }
-        drop(body);
         match self.pool.wait(move || Ok(opened.finish(*pending)))? {
             None => Ok(reply(crate::serve::host_busy())),
             Some(a) => Ok(reply(a)),
         }
     }
 
-    /// The space, opened first when it isn't open.
-    fn opened(&self, space: &str, dir: &Path, address: Option<&str>) -> Result<Arc<Opened>, Error> {
+    /// The space, opened first when it isn't open: `None` when the host's threads are too busy to open it.
+    /// Its name is held here, on the app's thread, while one of the host's threads opens it: its other
+    /// requests wait for it on their own threads, other spaces' don't wait at all.
+    fn opened(self: &Arc<Self>, space: &str, dir: &Path, address: Option<&str>) -> Result<Option<Arc<Opened>>, Error> {
         let from = (dir.to_path_buf(), address.map(str::to_string));
         loop {
             let slot = {
@@ -141,10 +146,9 @@ impl Spaces {
                 Arc::clone(slots.entry(space.to_string()).or_default())
             };
             slot.last.store(self.tick.fetch_add(1, Relaxed) + 1, Relaxed);
-            // held while the space opens: its other requests wait for it, other spaces' don't
             let mut st = locked(&slot.state);
             match (&st.open, &st.from) {
-                (Some(o), Some(f)) if *f == from => return Ok(Arc::clone(o)),
+                (Some(o), Some(f)) if *f == from => return Ok(Some(Arc::clone(o))),
                 (Some(_), Some((d, a))) => {
                     return Err(Error::Refused { message: format!("the space {} is open from {}{}: close it before it opens from another folder or bucket", space, d.display(), a.as_deref().map(|a| format!(" and {}", a)).unwrap_or_default()) });
                 }
@@ -155,22 +159,27 @@ impl Spaces {
             if !ours(&locked(&self.slots)) {
                 continue;
             }
-            let o = match self.open(space, dir, address) {
-                Ok(o) => Arc::new(o),
-                Err(e) => {
-                    // a name that didn't open keeps nothing: an app asking for one name after another keeps no memory
+            let (me, name, folder, bucket) = (Arc::clone(self), space.to_string(), dir.to_path_buf(), address.map(str::to_string));
+            let o = match self.pool.wait(move || me.open(&name, &folder, bucket.as_deref())) {
+                Ok(Some(o)) => Arc::new(o),
+                // not opened (the host's threads are busy, or it failed): a name that didn't open keeps
+                // nothing, so an app asking for one name after another keeps no memory
+                gave => {
                     let mut slots = locked(&self.slots);
                     if ours(&slots) {
                         slots.remove(space);
                     }
-                    return Err(e);
+                    if gave.is_err() {
+                        crate::rules::forget(dir);
+                    }
+                    return gave.map(|_| None);
                 }
             };
             st.from = Some(from);
             st.open = Some(Arc::clone(&o));
             drop(st);
             self.close_least_used(space);
-            return Ok(o);
+            return Ok(Some(o));
         }
     }
 
@@ -219,31 +228,32 @@ impl Spaces {
             let Some(mut st) = locked_now(&slot.state) else { continue };
             if st.open.as_ref().is_some_and(|o| Arc::strong_count(o) == 1) {
                 // dropped with its name held, as `close` does: it lets go of what it holds open first
-                drop(st.open.take());
-                st.from = None;
+                if let Some(o) = st.open.take().and_then(|o| Arc::try_unwrap(o).ok()) {
+                    drop_deep(o);
+                }
+                if let Some((d, _)) = st.from.take() {
+                    crate::rules::forget(&d);
+                }
                 count -= 1;
             }
         }
     }
 
-    pub(crate) fn close(self: &Arc<Self>, space: &str) -> Result<(), Error> {
-        let (me, name) = (Arc::clone(self), space.to_string());
-        // on the host's threads: a space's rules are dropped as deep as they were read
-        self.pool.wait(move || me.close_here(&name))?.ok_or_else(|| Error::Io { message: format!("the host is answering as many requests as it can, so {} was not closed; try again in a moment", space) })
-    }
-
-    fn close_here(&self, space: &str) -> Result<(), Error> {
+    /// Close `space` once the requests it is answering are done. All of it happens on the app's thread: the
+    /// name is held here until the space is closed, so a request for it meanwhile waits on its own thread,
+    /// then opens it anew, and none of the host's threads waits for the close.
+    pub(crate) fn close(&self, space: &str) -> Result<(), Error> {
         let Some(slot) = locked(&self.slots).get(space).cloned() else { return Ok(()) };
-        // the name is held until the space is closed: a request for it meanwhile waits here, and then opens it
-        // anew, rather than open a second copy on the same folder while the first still answers
         let mut st = locked(&slot.state);
         let Some(mut open) = st.open.take() else { return Ok(()) };
         let until = Instant::now() + CLOSE_WAIT;
         loop {
             match Arc::try_unwrap(open) {
                 Ok(o) => {
-                    drop(o);
-                    st.from = None;
+                    drop_deep(o);
+                    if let Some((d, _)) = st.from.take() {
+                        crate::rules::forget(&d);
+                    }
                     return Ok(());
                 }
                 Err(back) if Instant::now() < until => {
@@ -258,6 +268,74 @@ impl Spaces {
                 }
             }
         }
+    }
+}
+
+/// Drop a space on a thread with a request's stack (`REQUEST_STACK`), as its rules are dropped as deep as
+/// they were read, and wait for it; on this thread when no thread can be made.
+fn drop_deep(o: Opened) {
+    if let Ok(t) = std::thread::Builder::new().name("lorefile-close".into()).stack_size(REQUEST_STACK).spawn(move || drop(o)) {
+        let _ = t.join();
+    }
+}
+
+/// A request's body as the app hands it, read on a thread of its own: past `idle` with no byte, a read
+/// gives up (`TimedOut`), so a reader that stops giving bytes holds neither the app's thread nor what was
+/// read. The thread ends when the app's reader returns, or once this is dropped.
+struct Timed {
+    rx: mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    chunk: Vec<u8>,
+    at: usize,
+    idle: Duration,
+    ended: bool,
+}
+
+impl Timed {
+    fn new(mut from: Box<dyn Read + Send>, idle: Duration) -> Timed {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let _ = std::thread::Builder::new().name("lorefile-body".into()).spawn(move || loop {
+            let mut part = vec![0u8; 64 * 1024];
+            let got = match from.read(&mut part) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(n) => {
+                    part.truncate(n);
+                    Ok(part)
+                }
+                Err(e) => Err(e),
+            };
+            let last = !matches!(&got, Ok(p) if !p.is_empty());
+            if tx.send(got).is_err() || last {
+                break;
+            }
+        });
+        Timed { rx, chunk: Vec::new(), at: 0, idle, ended: false }
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.at >= self.chunk.len() {
+            if self.ended {
+                return Ok(0);
+            }
+            match self.rx.recv_timeout(self.idle) {
+                Ok(Ok(c)) if c.is_empty() => {
+                    self.ended = true;
+                    return Ok(0);
+                }
+                Ok(Ok(c)) => {
+                    self.chunk = c;
+                    self.at = 0;
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "no byte of the body came in time")),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(std::io::Error::other("the body could not be read")),
+            }
+        }
+        let n = (self.chunk.len() - self.at).min(buf.len());
+        buf[..n].copy_from_slice(&self.chunk[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
     }
 }
 
@@ -436,6 +514,34 @@ mod tests {
             assert!(matches!(r, Err(Error::NotFound { .. })), "{:?}", r.map(|r| r.status));
         }
         assert_eq!(locked(&spaces.slots).len(), 0);
+    }
+
+    /// The folders marked alone (`rules::alone`) are those open now (security re-check D): one that
+    /// failed to open, closed or was closed to make room is forgotten.
+    #[test]
+    fn a_folder_is_alone_only_while_it_is_open() {
+        let at = std::env::temp_dir().join(format!("lorefile-host-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        let dirs: Vec<PathBuf> = (0..2).map(|i| at.join(i.to_string()).join("hr")).collect();
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+        }
+        let spaces = Arc::new(Spaces::new(options()));
+        let health = |name: &str, dir: &Path| spaces.answer(name, dir, None, Ask::new("GET", "/healthz")).map(|r| r.status);
+        assert_eq!(health("a", &dirs[0]).unwrap(), 200);
+        assert!(crate::rules::is_alone(&dirs[0]));
+        spaces.close("a").unwrap();
+        assert!(!crate::rules::is_alone(&dirs[0]), "closed");
+        let missing = at.join("missing/hr");
+        assert!(health("m", &missing).is_err());
+        assert!(!crate::rules::is_alone(&missing), "never opened");
+        // one space open at most: opening the second closes the first
+        spaces.set_most_open(1);
+        assert_eq!(health("a", &dirs[0]).unwrap(), 200);
+        assert_eq!(health("b", &dirs[1]).unwrap(), 200);
+        assert!(!crate::rules::is_alone(&dirs[0]) && crate::rules::is_alone(&dirs[1]), "made room");
+        let _ = std::fs::remove_dir_all(&at);
     }
 
     /// The names of closed spaces go once there are many: with one space open at a time, a hundred names

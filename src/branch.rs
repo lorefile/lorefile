@@ -87,12 +87,13 @@ pub fn draft_id(name: &str) -> String {
 }
 
 /// The draft of somebody the app that runs Lorefile inside it signed in (#113): `host--`, their name's
-/// draft, and a mark of their exact name and the sign-in that vouched for it (`host--maya-1a2b3c4d`). No
+/// draft, and a mark of their exact name and the sign-in that vouched for it, 64 bits (`host--maya-` and
+/// 16 hex digits), so no name is found to match another's by trying names one after another. No
 /// typed name's draft can be one (a name's never has two `-` in a row), so nobody types their way onto
 /// it, and two people the app names "Maya" and "maya", or two sign-ins' "Maya", have one each.
 pub fn host_draft_id(name: &str, verified_by: &str) -> String {
     use sha2::Digest;
-    let mark: String = sha2::Sha256::digest(format!("{}\n{}", verified_by, name).as_bytes()).iter().take(4).map(|b| format!("{:02x}", b)).collect();
+    let mark: String = sha2::Sha256::digest(format!("{}\n{}", verified_by, name).as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect();
     format!("host--{}-{}", draft_id(name), mark)
 }
 
@@ -932,6 +933,12 @@ mod tests {
         assert_eq!(draft_id("Vinay K"), "vinay-k");
         assert_eq!(draft_id("Vinay via page"), "vinay");
         assert!(draft_id("李").starts_with("person-"));
+        // an app person's draft: 64 bits of mark, a draft of their own for each exact name and sign-in
+        let maya = host_draft_id("Maya", "acme-sign-in");
+        assert!(maya.starts_with("host--maya-") && maya.len() == "host--maya-".len() + 16 && safe_id(&maya).is_ok(), "{}", maya);
+        assert_ne!(maya, host_draft_id("maya", "acme-sign-in"));
+        assert_ne!(maya, host_draft_id("Maya", "other-sign-in"));
+        assert_eq!(maya, host_draft_id("Maya", "acme-sign-in"));
         assert!(safe_id("p-20261128-120000-1").is_ok());
         assert!(safe_id("../x").is_err() && safe_id("-x").is_err() && safe_id("x.lock").is_err() && safe_id("a b").is_err());
         assert_eq!(merged_line("Why.\n\nMerged proposals/p-1"), Some("proposals/p-1".into()));

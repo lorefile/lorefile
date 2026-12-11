@@ -933,6 +933,16 @@ pub fn alone(root: &std::path::Path) {
     }
 }
 
+/// The space in `root` is closed: it is no longer in `ALONE`, which holds the spaces open now, not every
+/// one ever opened.
+pub fn forget(root: &std::path::Path) {
+    let mut all = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    all.remove(root);
+    if let Ok(real) = std::fs::canonicalize(root) {
+        all.remove(&real);
+    }
+}
+
 /// Whether the space in `root` has no space beside it (`alone`).
 pub fn is_alone(root: &std::path::Path) -> bool {
     let all = ALONE.lock().unwrap_or_else(|e| e.into_inner());

@@ -798,3 +798,95 @@ fn a_hosts_space_learns_nothing_of_the_one_beside_it() {
     let ask = Ask::new("GET", "/api/describe?name=SecretPlan").header("Authorization", &format!("Bearer {}", LOGIN));
     assert_eq!(host.answer("three", at.join("three/acme"), None, ask).unwrap().status, 404);
 }
+
+/// A close on a busy space holds none of the host's threads (security re-check B): while a slow upload to
+/// `a` finishes and `close("a")` waits for it, twenty more requests for `a` wait on their own threads, and
+/// a request for `b` is answered at once. Then `a` opens again.
+#[test]
+fn closing_a_busy_space_holds_up_no_other_space() {
+    struct Slow(std::io::Cursor<Vec<u8>>);
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.position() == 0 {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            self.0.read(buf)
+        }
+    }
+    let (a, b) = (Copy::of("supply-chain"), Copy::of("supply-chain"));
+    let host = Host::new(&options());
+    let health = |name: &str, dir: &Path| host.answer(name, dir, None, Ask::new("GET", "/healthz")).unwrap().status;
+    assert_eq!((health("a", &a.0), health("b", &b.0)), (200, 200));
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+    let bearer = format!("Bearer {}", AGENT);
+    std::thread::scope(|s| {
+        let upload = s.spawn(|| {
+            let ask = Ask::new("POST", "/mcp").header("Authorization", &bearer).header("Content-Type", "application/json").body(Some(list.len() as u64), Slow(std::io::Cursor::new(list.clone().into_bytes())));
+            host.answer("a", &a.0, None, ask).unwrap().status
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let close = s.spawn(|| host.close("a"));
+        std::thread::sleep(Duration::from_millis(300));
+        let waiting: Vec<_> = (0..20).map(|_| s.spawn(|| health("a", &a.0))).collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = std::time::Instant::now();
+        assert_eq!(health("b", &b.0), 200);
+        assert!(asked.elapsed() < Duration::from_secs(1), "another space waited {:?}", asked.elapsed());
+        assert_eq!(upload.join().unwrap(), 200, "the upload finishes");
+        close.join().unwrap().unwrap();
+        for w in waiting {
+            assert_eq!(w.join().unwrap(), 200, "and the requests that waited open it anew");
+        }
+    });
+    assert_eq!(host.open_spaces(), 2);
+}
+
+/// Nobody without a token fills what request bodies may hold (security re-check A): before signing in, a
+/// body is a few kilobytes at most, so 128 senders who start a sign-in of 4 MB, or of a body that never
+/// ends, and then send nothing more, don't stop the owner's request or an AI app's.
+#[test]
+fn stalled_senders_with_no_token_stop_nobody() {
+    let space = Copy::of("supply-chain");
+    let server = Server::start(&space.0, &options()).unwrap();
+    let addr = server.addr();
+    let mut stalled = Vec::new();
+    for i in 0..128 {
+        let mut c = TcpStream::connect(addr).unwrap();
+        if i % 2 == 0 {
+            // says 4 MB, sends a little
+            write!(c, "POST /api/login HTTP/1.1\r\nHost: {}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\ntoken=", addr, 4 * 1024 * 1024 - 1).unwrap();
+        } else {
+            // says no length, sends 15 KB in a chunk, then nothing
+            write!(c, "POST /api/login HTTP/1.1\r\nHost: {}\r\nContent-Type: application/x-www-form-urlencoded\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n", addr, 15_000, "x".repeat(15_000)).unwrap();
+        }
+        stalled.push(c);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    // the 4 MB ones were refused by their length at once
+    let mut first = stalled.remove(0);
+    first.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut head = [0u8; 12];
+    first.read_exact(&mut head).unwrap();
+    assert_eq!(&head, b"HTTP/1.1 413");
+    drop(first);
+    // an AI app's call and the owner's sign-in are answered as ever
+    let host_name = format!("127.0.0.1:{}", addr.port());
+    let bearer = format!("Bearer {}", AGENT);
+    let listed = to_server(addr, "POST", "/mcp", &[("Host", &host_name), ("Authorization", &bearer), ("Content-Type", "application/json")], r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    assert_eq!(listed.status, 200, "{:?}", &listed.body[..listed.body.len().min(200)]);
+    let signed = to_server(addr, "POST", "/api/login", &[("Host", &host_name), ("Content-Type", "application/x-www-form-urlencoded")], &format!("token={}", LOGIN));
+    assert!(signed.status == 303 || signed.status == 200, "{:?}", signed);
+    // a host's space the same: a sign-in of 4 MB is refused before a byte of it is read
+    let host = Host::new(&options());
+    struct Never;
+    impl Read for Never {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("a sign-in's body over its limit was read");
+        }
+    }
+    let ask = Ask::new("POST", "/api/login").header("Content-Type", "application/x-www-form-urlencoded").body(Some(4 * 1024 * 1024 - 1), Never);
+    assert_eq!(host.answer("shop", &space.0, None, ask).unwrap().status, 413);
+    drop(stalled);
+    server.stop().unwrap();
+}
+

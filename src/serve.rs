@@ -1187,6 +1187,10 @@ const SHIPPED_HISTORY: &str = "off (shipped example, read-only)";
 
 const WRITE_REFUSED: &str = "writes need the `X-Lorefile: write` header the page sends, an Origin that matches the Host, and the page's own sign-in, never a bearer token (an agent proposes with its token over /mcp, and a person accepts on the page); cross-site requests are refused";
 
+/// What a request may carry before anybody signs in (the sign-in form, Sign out): a few kilobytes, so
+/// senders with no token can't fill what bodies may hold at once (`BODIES_AT_ONCE`).
+const SIGN_IN_BODY: usize = 16 * 1024;
+
 /// Bodies larger than this are refused before they are read, unless the server allows more (`Uploads`).
 const MAX_BODY: usize = 4 * 1024 * 1024;
 /// An MCP request may carry a bundle (`propose_bundle`: up to 5 MB of text, which JSON escaping
@@ -1238,6 +1242,8 @@ impl Uploads {
     pub fn body_cap(&self, oauth: bool, path: &str) -> (usize, String) {
         let cap = match oauth {
             true => oauth::MAX_BODY,
+            // what anybody may send before signing in is small, whatever the setting
+            false if matches!(path, "/api/login" | "/api/logout" | "/api/auth/reveal") => SIGN_IN_BODY,
             false if path == "/mcp" => self.mcp(),
             false => self.page(),
         };
@@ -2771,6 +2777,8 @@ fn stream_refused(asked: &Asked, ctx: &Ctx) -> Option<Resp> {
 /// `quiet`, or the wait runs out.
 fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, draining: Arc<Draining>) {
     let mut last = Instant::now();
+    // the port connections come in on, to find a connection by (`time_out_reads`)
+    let port = server.server_addr().to_ip().map(|a| a.port());
     loop {
         let stopping = *draining.stopping.lock().unwrap_or_else(|e| e.into_inner());
         let got = match stopping {
@@ -2791,7 +2799,7 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
                 // a thread per request: a slow or stalled client holds its own thread, not the server
                 let _ = std::thread::Builder::new().stack_size(REQUEST_STACK).spawn(move || {
                     let _busy = busy;
-                    within(&reg, &ctx, || handle(req, &reg, &ctx));
+                    within(&reg, &ctx, || handle(req, &reg, &ctx, port));
                 });
             }
             Ok(None) => {}
@@ -3973,7 +3981,11 @@ struct Door {
 
 /// One request off its connection: `respond` answers it, and only then is the answer sent. The
 /// notification stream is the exception: it writes to the connection for as long as it is open.
-fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
+fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx, port: Option<u16>) {
+    // a body that stops coming is given up after `body_idle`, not held for as long as its sender likes
+    if let (Some(port), Some(peer), true) = (port, req.remote_addr().copied(), matches!(req.method(), Method::Post | Method::Put | Method::Delete)) {
+        time_out_reads(port, peer, body_idle());
+    }
     let asked = Asked::of(&req);
     let len = req.body_length();
     let answered = respond(asked, &mut Later(&mut req), len, reg, ctx);
@@ -4198,13 +4210,50 @@ fn signed_out_since(req: &Asked, ctx: &Ctx) -> Option<Resp> {
 const BODY_WAIT: Duration = Duration::from_secs(60);
 const BODY_PER_SEC: u64 = 8 * 1024;
 const BODY_MOST_WAIT: Duration = Duration::from_secs(10 * 60);
+const BODY_IDLE: Duration = Duration::from_secs(30);
+const BODY_BROKEN: &str = "The request's body could not be read to its end, so nothing was done with it. Send it again.";
 const BODY_TOO_SLOW: &str = "The request's body took too long to arrive, so nothing was done with it. Send it again.";
 
-/// Whether `got` bytes after `since` is in time. (A debug build's tests wait less.)
+/// A minute, or less in a debug build's tests.
+fn body_wait() -> Duration {
+    if cfg!(debug_assertions) { std::env::var("LOREFILE_TEST_BODY_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(BODY_WAIT) } else { BODY_WAIT }
+}
+
+/// The longest a body may go without a byte (`BODY_IDLE`, less in a debug build's tests): then the request
+/// is answered 408, and what it read is let go.
+pub(crate) fn body_idle() -> Duration {
+    BODY_IDLE.min(body_wait())
+}
+
+/// Whether `got` bytes after `since` is in time.
 fn in_time(since: Instant, got: usize) -> bool {
-    let wait = if cfg!(debug_assertions) { std::env::var("LOREFILE_TEST_BODY_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(BODY_WAIT) } else { BODY_WAIT };
+    let wait = body_wait();
     since.elapsed() <= (wait + Duration::from_secs(got as u64 / BODY_PER_SEC)).min(BODY_MOST_WAIT.max(wait))
 }
+
+/// Give the connection a request came on a read timeout (`body_idle`): tiny_http sets none, so a body that
+/// stops coming would hold its thread, and what it holds of the bodies' memory, for as long as its sender
+/// keeps the connection open. The connection is found among this process's open files by its two
+/// addresses, the port it came in on and the sender's. (Elsewhere than Unix, nothing is done.)
+#[cfg(unix)]
+fn time_out_reads(port: u16, peer: std::net::SocketAddr, after: Duration) {
+    use std::os::fd::{FromRawFd, RawFd};
+    let listed = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+    let Ok(rd) = std::fs::read_dir(listed) else { return };
+    let fds: Vec<RawFd> = rd.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+    for fd in fds {
+        // SAFETY: the descriptor is looked at, never taken: `ManuallyDrop` never closes it, and one that is
+        // no socket, or was closed meanwhile, only makes the calls below fail
+        let s = std::mem::ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(fd) });
+        if s.peer_addr().ok() == Some(peer) && s.local_addr().is_ok_and(|a| a.port() == port) {
+            let _ = s.set_read_timeout(Some(after));
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn time_out_reads(_port: u16, _peer: std::net::SocketAddr, _after: Duration) {}
 
 /// What the request bodies being answered may hold in memory at once, in this process, whichever server
 /// or host answers them: the bytes read, and what reading them as JSON makes of them (`json_cost`). A
@@ -4287,7 +4336,10 @@ fn read_body(from: &mut dyn Read, len: Option<usize>, asked: &mut Asked, door: &
                     }
                     bytes.extend_from_slice(&part[..n]);
                 }
-                _ => break,
+                Ok(_) => break,
+                // no byte within `body_idle`, or a connection that broke: half a body is never taken for one
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Err(json_response(408, &json!({ "error": BODY_TOO_SLOW }))),
+                Err(_) => return Err(json_response(400, &json!({ "error": BODY_BROKEN }))),
             }
             if !in_time(since, bytes.len()) {
                 return Err(json_response(408, &json!({ "error": BODY_TOO_SLOW })));
