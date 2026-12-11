@@ -47,11 +47,15 @@ pub struct Space {
     /// The files as this space's own last accept left them, shared by its clones: `refresh` tells
     /// no outside change for what it wrote itself.
     own: Arc<std::sync::Mutex<Option<crate::spaces::Fingerprint>>>,
+    // lane B: rule functions
+    /// The functions a guardrail reads with `app("name", …)` ([`Space::function`], #114), kept
+    /// through `include_private` and `refresh`.
+    functions: crate::rules::AppFunctions,
 }
 
 impl std::fmt::Debug for Space {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Space").field("dir", &self.loaded.dir).field("includes_private", &self.private).field("on_event", &self.events.is_some()).field("events_private", &self.events_private).finish()
+        f.debug_struct("Space").field("dir", &self.loaded.dir).field("includes_private", &self.private).field("on_event", &self.events.is_some()).field("events_private", &self.events_private).field("functions", &self.functions.keys().collect::<Vec<_>>()).finish()
     }
 }
 
@@ -87,7 +91,7 @@ impl Space {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default(), functions: Arc::default() })
     }
 
     /// \[experimental\] Read and compile a space kept in a [`Store`] (#72): your app's database, an
@@ -139,7 +143,7 @@ impl Space {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default(), functions: Arc::default() })
     }
 
     /// \[experimental\] The space's past changes, newest first, at most `limit` (#72): a folder's
@@ -311,7 +315,7 @@ impl Space {
             return Err(Error::Io { message: format!("{}. Not copied: {} ({}). The new store holds the files now, so a second copy into it is refused: {}, or empty it and copy once more.", moved, left.join(", "), why, again) });
         }
         let copy = Space::open(to).map_err(|e| Error::Io { message: format!("{}, all of it, but the new store could not be read back ({}): open it with Space::open.", moved, e) })?;
-        Ok(Space { private: self.private, events: self.events.clone(), events_private: self.events_private, ..copy })
+        Ok(Space { private: self.private, events: self.events.clone(), events_private: self.events_private, functions: self.functions.clone(), ..copy })
     }
 
     /// The same space, answering with its private definitions shown and tagged, as MCP answers a
@@ -450,13 +454,14 @@ impl Space {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default(), functions: Arc::default() })
     }
 
     /// Run `f` with this space's callback collecting what it emits, told once `f` is done.
     fn scoped<T>(&self, f: impl FnOnce() -> T) -> T {
         let hook = self.events.as_ref().map(|sink| crate::events::Hook { sink: sink.clone(), private: self.events_private });
-        crate::events::scoped(hook.as_ref(), None, f)
+        // lane B: rule functions (the ones `app(…)` may call during this call)
+        crate::events::scoped(hook.as_ref(), None, || crate::rules::with_app_functions(Some(&self.functions), f))
     }
 
     /// Run one call that reads this space again: for a space kept in a store (#72), a store call that
@@ -474,7 +479,8 @@ impl Space {
     /// level and holds back its words.
     pub fn validate(&self) -> Report {
         let l = &*self.loaded;
-        let mut j = json!({ "diagnostics": l.report.diags });
+        // lane B: rule functions (no W170 for a function this space was given)
+        let mut j = json!({ "diagnostics": crate::validate::without_known_app_functions(&l.ont, &l.report.diags, &self.function_names()) });
         hold_back_private_files(&mut j, self.private, true);
         if !self.private {
             crate::private::hold_back_diags(&mut j, l.private_set(), l.scrub());
@@ -1332,6 +1338,50 @@ impl Space {
             return Err(Error::Refused { message: text });
         }
         Ok(text)
+    }
+}
+
+// lane B: rule functions
+impl Space {
+    /// The same space, with `f` as the function a guardrail reads by `name` (#114): a rule calls it
+    /// as `app("fraud_score", order.order_id)`, and `f` gets the values after the name as JSON and
+    /// gives back one value. Given again under one name, the later `f` is used. Every check and
+    /// validate of this space (and of its clones made after) can call it.
+    ///
+    /// The function only computes a value from what it is given: it is your app's own code, in
+    /// your app's process. Lorefile hands it no file, no credential and no way to write, and runs
+    /// no action for it (STABILITY.md, rule 11). It runs on a thread of its own.
+    ///
+    /// A guardrail whose function says `Err`, panics, or takes longer than 2 seconds answers
+    /// unknown, with a sentence that names the function, and never passes. So does one that calls
+    /// a function this space wasn't given, and `validate` warns about it (W170).
+    ///
+    /// ```
+    /// use lorefile::{Inputs, MemoryStore, Space, Verdict};
+    /// use serde_json::json;
+    /// use std::sync::Arc;
+    /// let store = MemoryStore::new()
+    ///     .with_file("ontology.yaml", "name: shop\nformat: 5\n")
+    ///     .with_file("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n")
+    ///     .with_file("actions/refund.yaml", "action: refund\ndescription: Refund an order.\ninputs:\n  order: Order\n")
+    ///     .with_file("constraints/refunds.yaml", "constraints:\n  - id: RF-010\n    name: No refund on a risky order\n    applies_to: refund\n    rule: app(\"fraud_score\", order.order_id) <= 80\n    severity: block\n    rationale: The fraud model says this order is likely fraud.\n");
+    /// let space = Space::open(Arc::new(store))?;
+    /// let risky = Inputs::new().set("order", json!({ "order_id": "O-1" }));
+    /// // without the function the guardrail can't be checked here
+    /// assert_eq!(space.check("refund", &risky)?.verdict, Verdict::Unknown);
+    /// let space = space.function("fraud_score", |args| Ok(json!(if args[0] == "O-1" { 95 } else { 10 })));
+    /// assert_eq!(space.check("refund", &risky)?.verdict, Verdict::Fail);
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    pub fn function(&self, name: &str, f: impl Fn(&[serde_json::Value]) -> Result<serde_json::Value, String> + Send + Sync + 'static) -> Space {
+        let mut functions = (*self.functions).clone();
+        functions.insert(name.to_string(), Arc::new(f));
+        Space { functions: Arc::new(functions), ..self.clone() }
+    }
+
+    /// The names [`Space::function`] gave this space, in the order given.
+    fn function_names(&self) -> Vec<String> {
+        self.functions.keys().cloned().collect()
     }
 }
 

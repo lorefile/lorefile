@@ -13,3 +13,9 @@ constraints:
     rule: round(invoice.amount, 2) == invoice.amount
     severity: info
     rationale: Totals after arithmetic compare as money.
+  - id: SU-003
+    name: An invoice the app's risk model doubts is looked at
+    applies_to: Invoice
+    rule: app("invoice_risk", invoice.amount) <= 80
+    severity: warn
+    rationale: The app running Lorefile scores each invoice with its own model (app(), format 5 from 0.4.11).

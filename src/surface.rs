@@ -438,7 +438,17 @@ pub fn format_lines() -> Vec<String> {
     }
     for f in crate::rules::KNOWN_FUNCTIONS {
         let own = crate::rules::OWN_FUNCTIONS.contains(&f);
-        kv.push((format!("rule fn {}", f), if crate::rules::FORMAT_5_FUNCTIONS.contains(&f) { "Lorefile's own (format 5)".into() } else if own { "Lorefile's own (format 4)".into() } else { "the rule language's (CEL)".into() }));
+        // `app` (#114): the one rule function a 0.4.x release adds, by the maintainer's decision
+        let words = if f == "app" {
+            "a function the app running Lorefile gives, by name (format 5, from 0.4.11)".into()
+        } else if crate::rules::FORMAT_5_FUNCTIONS.contains(&f) {
+            "Lorefile's own (format 5)".into()
+        } else if own {
+            "Lorefile's own (format 4)".into()
+        } else {
+            "the rule language's (CEL)".into()
+        };
+        kv.push((format!("rule fn {}", f), words));
     }
     for f in crate::rules::SHORTHANDS {
         kv.push((format!("rule shorthand {}(xs, x, P)", f), "written out as CEL (format 4)".into()));

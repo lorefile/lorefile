@@ -1,0 +1,314 @@
+//! Rule functions an app gives (#114): a guardrail reads `app("name", …)`, a function the app
+//! running Lorefile gives by name. With the function given, the check passes or blocks as it says;
+//! without it, or when it fails, panics or is slow, the guardrail is unknown and never passes, and
+//! `validate` warns once (W170). `app` is a normal part of format 5 from 0.4.11 (the maintainer's
+//! decision), so the format guard allows that one line in `stability/format-5.txt` and nothing else.
+
+use lorefile::{Inputs, Space, Verdict};
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// A scratch folder of its own, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!("lorefile-app-fn-{}-{}-{}", name, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        Scratch(d)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A shop whose refund is guarded by `rule`, with two orders written in: O-1 and O-2.
+fn shop(name: &str, rule: &str) -> Scratch {
+    let s = Scratch::new(name);
+    let files = [
+        ("ontology.yaml", "name: shop\nformat: 5\n".to_string()),
+        ("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\ninstances:\n  - { order_id: O-1 }\n  - { order_id: O-2 }\n".to_string()),
+        ("actions/refund.yaml", "action: refund\ndescription: Refund an order.\ninputs:\n  order: Order\n".to_string()),
+        (
+            "constraints/refunds.yaml",
+            format!("constraints:\n  - id: RF-010\n    name: No refund on a risky order\n    applies_to: refund\n    rule: '{}'\n    severity: block\n    rationale: The fraud model says this order is likely fraud.\n", rule.replace('\'', "''")),
+        ),
+    ];
+    for (rel, text) in files {
+        let p = s.0.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    s
+}
+
+const RISKY: &str = r#"app("fraud_score", order.order_id) <= 80"#;
+
+/// The app's own model: O-1 is likely fraud, every other order isn't.
+fn fraud_score(args: &[Json]) -> Result<Json, String> {
+    match args.first().and_then(|a| a.as_str()) {
+        Some("O-1") => Ok(json!(95)),
+        Some(_) => Ok(json!(10)),
+        None => Err("no order number".into()),
+    }
+}
+
+fn order(key: &str) -> Inputs {
+    Inputs::new().set("order", json!({ "order_id": key }))
+}
+
+fn w170(space: &Space) -> Vec<String> {
+    space.validate().diagnostics().iter().filter(|d| d.code == "W170").map(|d| d.message.clone()).collect()
+}
+
+#[test]
+fn a_guardrail_reading_an_app_function_passes_and_blocks_as_it_says() {
+    let s = shop("given", RISKY);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let space = Space::load(&s.0).unwrap().function("fraud_score", move |args| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        fraud_score(args)
+    });
+    let risky = space.check("refund", &order("O-1")).unwrap();
+    assert_eq!(risky.verdict, Verdict::Fail, "{}", risky.summary);
+    let r = risky.results.iter().find(|r| r.id == "RF-010").unwrap();
+    assert!(!r.passed && r.error.is_none(), "{:?}", r);
+    let fine = space.check("refund", &order("O-2")).unwrap();
+    assert_eq!(fine.verdict, Verdict::Pass, "{}", fine.summary);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "one call per check");
+    // a clone made after keeps it; `include_private` too
+    assert_eq!(space.include_private().check("refund", &order("O-1")).unwrap().verdict, Verdict::Fail);
+    // given, the name is known: no W170
+    assert!(w170(&space).is_empty(), "{:?}", w170(&space));
+    // the value comes back as the rule reads it: a list, text, a map
+    let s = shop("values", r#"app("lines", order.order_id).size() == 2 && app("echo", {"k": order.order_id}).k == order.order_id"#);
+    let space = Space::load(&s.0).unwrap().function("lines", |_| Ok(json!(["a", "b"]))).function("echo", |args| Ok(args[0].clone()));
+    assert_eq!(space.check("refund", &order("O-2")).unwrap().verdict, Verdict::Pass);
+}
+
+#[test]
+fn without_the_function_the_guardrail_is_unknown_names_it_and_validate_warns_once() {
+    // called twice in one rule: one warning
+    let s = shop("missing", r#"app("fraud_score", order.order_id) <= 80 && app("fraud_score", order.order_id) >= 0"#);
+    let space = Space::load(&s.0).unwrap();
+    let c = space.check("refund", &order("O-1")).unwrap();
+    assert_eq!(c.verdict, Verdict::Unknown, "{}", c.summary);
+    let r = c.results.iter().find(|r| r.id == "RF-010").unwrap();
+    assert!(!r.passed && r.error.as_deref().unwrap_or("").contains("`fraud_score` is a function the app running Lorefile gives"), "{:?}", r);
+    assert!(c.summary.contains("RF-010 could not be evaluated") && c.summary.contains("fraud_score"), "the summary names the function: {}", c.summary);
+    let w = w170(&space);
+    assert!(w.len() == 1 && w[0].contains("rule RF-010 calls app(\"fraud_score\", …)"), "{:?}", w);
+    assert!(space.validate().errors().next().is_none(), "a warning, not an error");
+    // another name given is not this one
+    let other = space.function("credit_check", |_| Ok(json!(true)));
+    assert_eq!(other.check("refund", &order("O-1")).unwrap().verdict, Verdict::Unknown);
+    assert_eq!(w170(&other).len(), 1);
+    // a name not in quotes: unknown, and W170 says how to write it
+    let s = shop("no-name", "app(order.order_id) <= 80");
+    let space = Space::load(&s.0).unwrap().function("fraud_score", fraud_score);
+    assert_eq!(space.check("refund", &order("O-1")).unwrap().verdict, Verdict::Unknown);
+    assert!(w170(&space).iter().any(|m| m.contains("without the function's name in quotes")), "{:?}", w170(&space));
+    // `app` is a rule function this copy knows: no W104
+    assert!(!space.validate().diagnostics().iter().any(|d| d.code == "W104"), "{:?}", space.validate().diagnostics());
+}
+
+#[test]
+fn a_failing_panicking_or_slow_function_is_unknown_and_never_a_pass() {
+    let s = shop("fails", RISKY);
+    let base = Space::load(&s.0).unwrap();
+    let unknown = |space: &Space, words: &str| {
+        let c = space.check("refund", &order("O-2")).unwrap();
+        assert_eq!(c.verdict, Verdict::Unknown, "{}", c.summary);
+        let r = c.results.iter().find(|r| r.id == "RF-010").unwrap();
+        assert!(!r.passed && r.error.as_deref().unwrap_or("").contains(words), "{:?}", r);
+    };
+    // it says it can't: the app's sentence
+    unknown(&base.function("fraud_score", |_| Err("the model is down".into())), "the app's function `fraud_score` gave no value: the model is down");
+    // it panics: contained on its own thread; this thread and the next check go on
+    unknown(&base.function("fraud_score", |_| panic!("index out of range")), "the app's function `fraud_score` failed (index out of range)");
+    assert_eq!(base.function("fraud_score", fraud_score).check("refund", &order("O-1")).unwrap().verdict, Verdict::Fail);
+    // it is slow: given up after 2 seconds
+    let started = std::time::Instant::now();
+    unknown(
+        &base.function("fraud_score", |_| {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            Ok(json!(10))
+        }),
+        "took longer than 2 s",
+    );
+    assert!(started.elapsed() < std::time::Duration::from_millis(3500), "{:?}", started.elapsed());
+    // CEL's `||` would let the rest of the rule decide without the failed call: never a pass
+    let s = shop("or", r#"app("fraud_score", order.order_id) <= 80 || order.order_id == "O-2""#);
+    let space = Space::load(&s.0).unwrap();
+    let c = space.check("refund", &order("O-2")).unwrap();
+    assert_eq!(c.verdict, Verdict::Unknown, "{}", c.summary);
+    let failing = space.function("fraud_score", |_| Err("the model is down".into()));
+    assert_eq!(failing.check("refund", &order("O-2")).unwrap().verdict, Verdict::Unknown);
+    // and with the function working, the rule reads as written
+    assert_eq!(space.function("fraud_score", fraud_score).check("refund", &order("O-2")).unwrap().verdict, Verdict::Pass);
+}
+
+/// The program is given no app function: `lorefile check` answers unknown for the guardrail, and
+/// `lorefile validate` warns.
+#[cfg(feature = "cli")]
+#[test]
+fn the_program_answers_unknown_and_warns() {
+    let s = shop("cli", RISKY);
+    let run = |args: &[&str]| -> Json {
+        let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).arg("--json").args(args).arg("--no-examples").arg("--dir").arg(&s.0).output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let c = run(&["check", "refund", "order=O-1"]);
+    assert_eq!(c["verdict"], "unknown", "{}", c);
+    let v = run(&["validate"]);
+    let w: Vec<&Json> = v["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W170").collect();
+    assert_eq!(w.len(), 1, "{}", v);
+}
+
+// ---------------- the format guard allows the one line ----------------
+
+/// `ALLOWED_5` as scripts/format-guard.sh sets it.
+fn allowed_line() -> String {
+    let script = fs::read_to_string(root().join("scripts/format-guard.sh")).unwrap();
+    let l = script.lines().find(|l| l.starts_with("ALLOWED_5=")).expect("format-guard.sh sets ALLOWED_5");
+    l.strip_prefix("ALLOWED_5='").and_then(|r| r.strip_suffix('\'')).unwrap_or_else(|| panic!("ALLOWED_5 is one quoted line: {}", l)).to_string()
+}
+
+fn has_git() -> bool {
+    Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// The allowed line is the one `stability/format-5.txt` has for `app`, there once, and the list is
+/// format 5's first frozen copy (f02fedc, the v0.4.0 commit) plus that line, when the history is here.
+#[test]
+fn the_allowed_line_is_the_one_the_list_adds_for_app() {
+    let line = allowed_line();
+    assert!(line.starts_with("rule fn app ") && line.contains("format 5, from 0.4.11"), "{}", line);
+    let list = fs::read_to_string(root().join("stability/format-5.txt")).unwrap();
+    assert_eq!(list.lines().filter(|l| *l == line).count(), 1, "stability/format-5.txt has the line once");
+    assert!(!list.lines().any(|l| l.starts_with("rule fn app ") && l != line), "one app line");
+    if !has_git() {
+        return;
+    }
+    let first = Command::new("git").arg("-C").arg(root()).args(["show", "f02fedcec0fca6bee1d8c0f5156e4cdee598d018:stability/format-5.txt"]).output().unwrap();
+    if !first.status.success() {
+        // a clone without that history (CI's test jobs are shallow): the guard's own job checks it
+        return;
+    }
+    let without: String = list.lines().filter(|l| *l != line).map(|l| format!("{}\n", l)).collect();
+    assert_eq!(without, String::from_utf8_lossy(&first.stdout), "stability/format-5.txt is its first frozen copy plus the one line");
+}
+
+/// A scratch git repository for scripts/format-guard.sh (as tests/format_guard.rs's `GuardRepo`):
+/// its own folder, `git -C`, and the guard told not to fetch.
+struct GuardRepo(Scratch);
+
+impl GuardRepo {
+    fn new(name: &str) -> GuardRepo {
+        let r = GuardRepo(Scratch::new(name));
+        r.git(&["init", "-q"]);
+        r.git(&["checkout", "-q", "-b", "main"]);
+        r
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let o = Command::new("git").arg("-C").arg(&self.0 .0).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    fn commit(&self, files: &[(&str, &str)], message: &str) -> String {
+        for (rel, text) in files {
+            let p = self.0 .0.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// The guard on the working folder, with `frozen` as FROZEN and the tags and `main` already here.
+    fn guard(&self, frozen: &str) -> (bool, String) {
+        let o = Command::new("sh").arg(root().join("scripts/format-guard.sh")).current_dir(&self.0 .0).env("FORMAT_GUARD_NO_FETCH", "1").env("FORMAT_GUARD_FROZEN", frozen).env("FORMAT_GUARD_MAIN", "refs/heads/main").output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    }
+
+    /// Write files into the working folder, uncommitted, as a pull request's checkout has them.
+    fn write(&self, rel: &str, text: &str) {
+        fs::write(self.0 .0.join(rel), text).unwrap();
+    }
+}
+
+#[test]
+fn the_guard_allows_the_app_line_in_format_5_and_still_refuses_any_other_change() {
+    if !has_git() {
+        return;
+    }
+    let line = allowed_line();
+    let four = "action.name  text\n";
+    let five = "entity.name  text\nrule fn accepted  Lorefile's own (format 4)\nrule fn all  the rule language's (CEL)\n";
+    let r = GuardRepo::new("guard");
+    let first = r.commit(&[("stability/format-4.txt", four), ("stability/format-5.txt", five)], "the first frozen copies");
+    let frozen = format!("4:{} 5:{}", first, first);
+    r.git(&["tag", "-a", "v0.4.10", "-m", "0.4.10"]);
+    r.commit(&[("README.md", "after the release\n")], "later");
+    assert!(r.guard(&frozen).0, "{}", r.guard(&frozen).1);
+    // the line, in its sorted place: compared with the first frozen copy and with v0.4.10, it passes
+    let with = |extra: &[&str]| -> String {
+        let mut lines: Vec<String> = five.lines().map(String::from).collect();
+        lines.extend(extra.iter().map(|l| l.to_string()));
+        lines.sort();
+        lines.iter().map(|l| format!("{}\n", l)).collect()
+    };
+    r.write("stability/format-5.txt", &with(&[&line]));
+    let (passed, said) = r.guard(&frozen);
+    assert!(passed && said.contains("format-5.txt is as first frozen") && said.contains("plus the one line #114 allows") && said.contains("as released in v0.4.10"), "{}", said);
+    // committed, the same
+    r.git(&["commit", "-qam", "the app line"]);
+    assert!(r.guard(&frozen).0, "{}", r.guard(&frozen).1);
+    // anything else, beside it or in its place, fails
+    let other = "rule fn score  a function the app running Lorefile gives, by name (format 5, from 0.4.11)";
+    let near = line.replace("0.4.11", "0.4.12");
+    for (what, text) in [
+        ("the line and another", with(&[&line, other])),
+        ("the line twice", with(&[&line, &line])),
+        ("another line alone", with(&[other])),
+        ("the line, changed", with(&[&near])),
+        ("the line, and a line gone", with(&[&line]).replacen("rule fn all  the rule language's (CEL)\n", "", 1)),
+        ("the line, and a line changed", with(&[&line]).replacen("entity.name  text", "entity.name  list of text", 1)),
+        ("the line with a space after it", with(&[&format!("{} ", line)])),
+    ] {
+        r.write("stability/format-5.txt", &text);
+        let (passed, said) = r.guard(&frozen);
+        assert!(!passed && said.contains("differs from"), "{}: {}", what, said);
+    }
+    // the line in another list fails: only format-5.txt may have it
+    r.write("stability/format-5.txt", &with(&[&line]));
+    r.write("stability/format-4.txt", &format!("{}{}\n", four, line));
+    let (passed, said) = r.guard(&frozen);
+    assert!(!passed && said.contains("format-4.txt differs from"), "{}", said);
+    r.write("stability/format-4.txt", four);
+    assert!(r.guard(&frozen).0, "{}", r.guard(&frozen).1);
+    // once a release has it, taking it out again fails against that release
+    r.git(&["tag", "-a", "v0.4.11", "-m", "0.4.11"]);
+    r.commit(&[("README.md", "after 0.4.11\n")], "later still");
+    assert!(r.guard(&frozen).0, "{}", r.guard(&frozen).1);
+    r.write("stability/format-5.txt", five);
+    let (passed, said) = r.guard(&frozen);
+    assert!(!passed && said.contains("differs from the one released in v0.4.11"), "{}", said);
+}
