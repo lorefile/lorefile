@@ -52,6 +52,7 @@ pub const TOKEN_ENV: &str = "LOREFILE_TOKEN";
 pub const AGENT_TOKEN_ENV: &str = "LOREFILE_AGENT_TOKEN";
 
 /// Where the server's token came from, for the start-up lines.
+#[derive(Clone)]
 pub enum TokenFrom {
     Flag,
     Env,
@@ -63,6 +64,7 @@ pub enum TokenFrom {
 }
 
 /// The login the server runs with. `token: None` is `--no-auth`.
+#[derive(Clone)]
 pub struct Login {
     /// The login token: the person's password for the page (its sign-in and its cookie).
     pub token: Option<String>,
@@ -2154,7 +2156,7 @@ pub(crate) fn url_token(t: &str) -> String {
 }
 
 /// What the command line said about OAuth for connectors.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct OAuthFlags {
     /// `--no-oauth`
     pub off: bool,
@@ -2326,11 +2328,7 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
                 // a thread per request: a slow or stalled client holds its own thread, not the server
                 let _ = std::thread::Builder::new().stack_size(REQUEST_STACK).spawn(move || {
                     let _busy = busy;
-                    // what the request emits is told to the host once it is answered (#74)
-                    match &ctx.events {
-                        Some(hook) => crate::events::scoped(Some(hook), Some(space_namer(Arc::clone(&reg))), || handle(req, &reg, &ctx)),
-                        None => handle(req, &reg, &ctx),
-                    }
+                    within(&reg, &ctx, || handle(req, &reg, &ctx));
                 });
             }
             Ok(None) => {}
@@ -2338,6 +2336,16 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
             Err(_) if draining.stopping.lock().unwrap_or_else(|e| e.into_inner()).is_some() => {}
             Err(_) => break,
         }
+    }
+}
+
+/// What one request runs inside, however it came, from its first byte to its answer sent: what it
+/// emits is told to the host once it is answered (#74).
+fn within<T>(reg: &Arc<Mutex<Registry>>, ctx: &Ctx, f: impl FnOnce() -> T) -> T {
+    // lane B: rule functions
+    match &ctx.events {
+        Some(hook) => crate::events::scoped(Some(hook), Some(space_namer(Arc::clone(reg))), f),
+        None => f(),
     }
 }
 
@@ -2354,16 +2362,77 @@ fn space_namer(reg: Arc<Mutex<Registry>>) -> crate::events::Namer {
     })
 }
 
+/// What a running space is made of, apart from how its requests reach it: the program's
+/// `lorefile serve`, the library's `Server` (`api::setup_of`) and a host's spaces start from one.
+pub struct Setup {
+    pub reg: Registry,
+    pub edit: EditConfig,
+    pub login: Login,
+    pub flags: OAuthFlags,
+    pub tools: crate::mcp::ToolSet,
+    /// `--examples` (#57).
+    pub examples: bool,
+    /// A host's own sign-in (#73); the program sets none.
+    pub identify: Option<Identify>,
+    pub events: Option<crate::events::Hook>,
+    /// The bucket the space is kept in (#110).
+    pub home: Option<crate::bucket::Home>,
+    // lane A: page
+    // lane B: rule functions
+    // lane C: bucket
+    // lane E: mcp
+    // lane D: host
+}
+
+impl Setup {
+    /// The spaces, edit mode and login, with everything else as the program's defaults: OAuth on,
+    /// every tool, no examples, no host sign-in, no events, no bucket.
+    pub fn new(reg: Registry, edit: EditConfig, login: Login) -> Setup {
+        Setup {
+            reg,
+            edit,
+            login,
+            flags: OAuthFlags::default(),
+            tools: crate::mcp::ToolSet::All,
+            examples: false,
+            identify: None,
+            events: None,
+            home: None,
+            // lane A: page
+            // lane B: rule functions
+            // lane C: bucket
+            // lane E: mcp
+            // lane D: host
+        }
+    }
+}
+
 /// Start the server: bind, build what every request reads, and answer on threads of its own
 /// (#38, decisions 2 and 3). It prints nothing: the program's `run` says the start-up lines, and
 /// `lorefile::Server` is this in an app. A port that can't be bound is the error.
-#[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>, home: Option<crate::bucket::Home>) -> Result<Running> {
-    start_quiet(reg, host, port, edit, login, flags, tools, examples, identify, events, home, STOP_QUIET)
+pub fn start(setup: Setup, host: &str, port: u16) -> Result<Running> {
+    start_quiet(setup, host, port, STOP_QUIET)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>, home: Option<crate::bucket::Home>, quiet: Duration) -> Result<Running> {
+fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<Running> {
+    let Setup {
+        mut reg,
+        edit,
+        login,
+        flags,
+        tools,
+        examples,
+        identify,
+        events,
+        home,
+        // lane A: page
+        // lane B: rule functions
+        // lane C: bucket
+        // lane E: mcp
+        // lane D: host
+    } = setup;
+    let login = &login;
+    let flags = &flags;
     let addr = format!("{}:{}", host, port);
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
@@ -2413,7 +2482,39 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
         });
         crate::events::Hook { sink, private: h.private }
     });
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", home.as_ref().map(|h| h.mark()).unwrap_or_else(|| bound.port().to_string())), oauth: oauth_srv, oauth_off, tokens: named, team, require_review: flags.require_review, tools, examples, identify, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()), events, home, token_told: Mutex::new(HashMap::new()) });
+    let ctx = Arc::new(Ctx {
+        edit,
+        root: reg.root.clone(),
+        root_s,
+        single,
+        token: login.token.clone(),
+        agent: login.agent.clone(),
+        page_key,
+        hosts,
+        cookie: format!("lorefile-{}", home.as_ref().map(|h| h.mark()).unwrap_or_else(|| bound.port().to_string())),
+        oauth: oauth_srv,
+        oauth_off,
+        tokens: named,
+        team,
+        require_review: flags.require_review,
+        tools,
+        examples,
+        identify,
+        ghosts: Mutex::new(HashMap::new()),
+        drafts: Mutex::new(Drafts::default()),
+        sessions: Mutex::new(Sessions::default()),
+        changes,
+        streams: Default::default(),
+        planes: Mutex::new(HashMap::new()),
+        events,
+        home,
+        token_told: Mutex::new(HashMap::new()),
+        // lane A: page
+        // lane B: rule functions
+        // lane C: bucket
+        // lane E: mcp
+        // lane D: host
+    });
     let reg = Arc::new(Mutex::new(reg));
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
@@ -2425,14 +2526,12 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
 }
 
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
-/// picked an example); `None` is the page's root, which lands on your first space.
-#[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool, events: Option<(crate::events::Hook, String)>, home: Option<crate::bucket::Home>) -> Result<()> {
-    let (events, events_said) = match events {
-        Some((sink, said)) => (Some(sink), Some(said)),
-        None => (None, None),
-    };
-    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples, None, events, home)?;
+/// picked an example); `None` is the page's root, which lands on your first space. `events_said`:
+/// the start-up line's words for the host's events.
+pub fn run(setup: Setup, host: &str, port: u16, open: Option<String>, events_said: Option<String>) -> Result<()> {
+    // what the start-up lines say, kept before the server takes its setup
+    let (edit, login, flags, tools) = (setup.edit, setup.login.clone(), setup.flags.clone(), setup.tools.clone());
+    let running = start(setup, host, port)?;
     let f = &running.facts;
     let (mine, fetched, shipped) = (f.mine, f.fetched, f.shipped);
     // the address to open from this machine: 0.0.0.0 listens everywhere, 127.0.0.1 reaches it
@@ -3291,6 +3390,11 @@ impl Asked {
         Asked { method: req.method().clone(), full_path, path, space, params, headers: req.headers().to_vec(), peer: req.remote_addr().map(|a| a.ip()), body: String::new(), me: Me::Nobody, taken: None, sure: None }
     }
 
+    /// The request as it came, before anything settled who sends it or read its body: what `of` gave.
+    fn unsettled(&self) -> Asked {
+        Asked { method: self.method.clone(), full_path: self.full_path.clone(), path: self.path.clone(), space: self.space.clone(), params: self.params.clone(), headers: self.headers.clone(), peer: self.peer, body: String::new(), me: Me::Nobody, taken: None, sure: None }
+    }
+
     fn is_page(&self) -> bool {
         self.method == Method::Get && (self.path == "/" || self.path == "/index.html" || self.path.is_empty())
     }
@@ -3331,10 +3435,43 @@ struct Door {
     oauth: bool,
 }
 
-/// One request: let in or turned away, its body read, answered, and only then is the answer sent. The
+/// One request off its connection: `respond` answers it, and only then is the answer sent. The
 /// notification stream is the exception: it writes to the connection for as long as it is open.
 fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
-    let mut asked = Asked::of(&req);
+    let asked = Asked::of(&req);
+    let len = req.body_length();
+    let answered = respond(asked, &mut Later(&mut req), len, reg, ctx);
+    match answered {
+        Answered::Send(resp) => {
+            let _ = req.respond(resp);
+        }
+        Answered::Stream(asked, who) => mcp_stream(req, &asked, reg, ctx, &who),
+    }
+}
+
+/// A request's body, taken from its connection only once something reads it: tiny_http says
+/// `100 Continue` to `Expect: 100-continue` when the body is first asked for, so a request turned
+/// away is never told to send it.
+struct Later<'a>(&'a mut Request);
+
+impl Read for Later<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.as_reader().read(buf)
+    }
+}
+
+/// What `respond` worked out: the answer to send, or the notification stream the request asked for,
+/// which keeps its connection.
+enum Answered {
+    Send(Resp),
+    Stream(Box<Asked>, Caller),
+}
+
+/// One request: let in or turned away, its body read and answered. Nothing here touches a
+/// connection: `body` is the request's body, read only once the request is let in, and `len` the
+/// length its headers say, if they say one.
+fn respond(mut asked: Asked, body: &mut dyn Read, len: Option<usize>, reg: &Mutex<Registry>, ctx: &Ctx) -> Answered {
+    let first = asked.unsettled();
     settle_name(&mut asked, ctx);
     let mut let_in = door(&asked, ctx);
     // a sign-in nobody here knows may be one another server of the bucket made a moment ago (#110): a
@@ -3348,13 +3485,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     }
     let resp = match let_in {
         Err(resp) => sure_sign_in(&mut asked, resp, reg, ctx),
-        Ok(d) if asked.wants_stream() => return mcp_stream(req, &asked, reg, ctx, d.who.as_ref().unwrap_or(&Caller::Owner)),
-        Ok(d) => match read_body(&mut req, &mut asked, &d).and_then(|()| settle_again(&req, &mut asked, d, ctx)) {
+        Ok(d) if asked.wants_stream() => return Answered::Stream(Box::new(asked), d.who.unwrap_or(Caller::Owner)),
+        Ok(d) => match read_body(body, len, &mut asked, &d).and_then(|()| settle_again(&first, &mut asked, d, ctx)) {
             Err(resp) => resp,
             Ok(d) => kept_answer(&mut asked, d, reg, ctx),
         },
     };
-    let _ = req.respond(resp);
+    Answered::Send(resp)
 }
 
 /// What a request does to what a bucket keeps (#110).
@@ -3472,12 +3609,12 @@ fn folder_moved(moved: crate::bucket::Moved, reg: &Mutex<Registry>, ctx: &Ctx) {
 /// Once the body is here: who is asking, settled anew. A body can take its time, and its sender may have
 /// been removed, signed out or had a token revoked meanwhile: then the request is turned away as a new
 /// one would be. A caller an app's own sign-in vouched for is not asked about twice.
-fn settle_again(req: &Request, asked: &mut Asked, d: Door, ctx: &Ctx) -> Result<Door, Resp> {
+fn settle_again(first: &Asked, asked: &mut Asked, d: Door, ctx: &Ctx) -> Result<Door, Resp> {
     if !matches!(asked.method, Method::Post | Method::Delete | Method::Put) || matches!(d.who, Some(Caller::Host(_))) {
         return Ok(d);
     }
     let body = std::mem::take(&mut asked.body);
-    *asked = Asked { body, ..Asked::of(req) };
+    *asked = Asked { body, ..first.unsettled() };
     settle_name(asked, ctx);
     door(asked, ctx)
 }
@@ -3501,8 +3638,8 @@ fn in_time(since: Instant, got: usize) -> bool {
 }
 
 /// Read the request's body into `asked`, or refuse one over its limit (before reading when it says its
-/// length, else as soon as it passes the limit) or past its time (`in_time`).
-fn read_body(req: &mut Request, asked: &mut Asked, door: &Door) -> Result<(), Resp> {
+/// length, `len`, else as soon as it passes the limit) or past its time (`in_time`).
+fn read_body(from: &mut dyn Read, len: Option<usize>, asked: &mut Asked, door: &Door) -> Result<(), Resp> {
     let reads = if door.oauth { asked.method == Method::Post } else { matches!(asked.method, Method::Post | Method::Delete | Method::Put) };
     if !reads {
         return Ok(());
@@ -3512,9 +3649,9 @@ fn read_body(req: &mut Request, asked: &mut Asked, door: &Door) -> Result<(), Re
         false if asked.path == "/mcp" => (MAX_MCP_BODY, "12 MB"),
         false => (MAX_BODY, "4 MB"),
     };
-    let long = req.body_length().is_some_and(|n| n > cap) || {
+    let long = len.is_some_and(|n| n > cap) || {
         let (since, mut bytes, mut part) = (Instant::now(), Vec::new(), [0u8; 16 * 1024]);
-        let mut from = req.as_reader().take(cap as u64 + 1);
+        let mut from = from.take(cap as u64 + 1);
         loop {
             match from.read(&mut part) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -4881,7 +5018,33 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         _ => (ctx.tools.clone(), "this server was started with"),
     };
     token_used(ctx, who, initialize);
-    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, verified, may_private, show_examples: ctx.examples, embedded: false, changed: pending, seen, spaces: reach };
+    let mut hub = Hub {
+        reg,
+        edit,
+        only,
+        can_propose,
+        read_only,
+        tools,
+        tools_by,
+        via,
+        guest,
+        link_base,
+        client: known,
+        connection,
+        unnamed,
+        verified,
+        may_private,
+        show_examples: ctx.examples,
+        embedded: false,
+        changed: pending,
+        seen,
+        spaces: reach,
+        // lane A: page
+        // lane B: rule functions
+        // lane C: bucket
+        // lane E: mcp
+        // lane D: host
+    };
     let reply = hub.handle_body(&msg);
     // kept once the answer is built, never before: a note a failed call carries is still said once
     let (client, seen, changed) = (hub.client.take(), hub.seen.take(), hub.changed);
@@ -5216,7 +5379,8 @@ mod tests {
         let reg = crate::spaces::Registry::discover(&dir, false, false).unwrap();
         let (login, agent) = ("stop-test-login-token-0123456789abcdefghijk", "stop-test-agent-token-0123456789abcdefghijk");
         let auth = super::resolve_login_given(&dir, Some(login.into()), Some(agent.into())).unwrap();
-        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, None, None, None, Duration::from_millis(100)).unwrap();
+        let setup = super::Setup { flags: super::OAuthFlags { off: true, ..Default::default() }, ..super::Setup::new(reg, Default::default(), auth) };
+        let running = super::start_quiet(setup, "127.0.0.1", 0, Duration::from_millis(100)).unwrap();
         let addr = running.addr;
         // the headers, and a little of the body they promise (over 1 KB, so tiny_http hands the request
         // over before its body has come)

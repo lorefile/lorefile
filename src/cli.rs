@@ -1183,7 +1183,34 @@ pub fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
-        Cmd::Serve { port, host, allow_edit, require_review, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
+        Cmd::Serve {
+            port,
+            host,
+            allow_edit,
+            require_review,
+            commit_edits,
+            no_commit_edits,
+            no_history,
+            token,
+            agent_token,
+            no_auth,
+            no_oauth,
+            public_url,
+            oauth_redirect,
+            allow_host,
+            tools,
+            events_log,
+            events_private,
+            events_webhook,
+            events_webhook_file,
+            events_secret_file,
+            // lane A: page
+            // lane B: rule functions
+            // lane C: bucket
+            // lane E: mcp
+            // lane D: host
+            ..
+        } => {
             let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
@@ -1196,7 +1223,24 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events, home);
+            let (events, events_said) = match events {
+                Some((hook, said)) => (Some(hook), Some(said)),
+                None => (None, None),
+            };
+            let setup = serve::Setup {
+                flags,
+                tools: tools.unwrap_or_default(),
+                examples: cli.examples,
+                events,
+                home,
+                // lane A: page
+                // lane B: rule functions
+                // lane C: bucket
+                // lane E: mcp
+                // lane D: host
+                ..serve::Setup::new(reg, edit, login)
+            };
+            return serve::run(setup, &host, port, None, events_said);
         }
         _ => {}
     }
@@ -2761,7 +2805,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false, None, None)
+    serve::run(serve::Setup::new(reg, edit_config(true, false, false), login), "127.0.0.1", first_run_port(), Some(open), None)
 }
 
 /// `lorefile examples`: list, add, remove.

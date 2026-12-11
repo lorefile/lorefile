@@ -3454,6 +3454,11 @@ pub struct ServeOptions {
     events_private: bool,
     bucket: Option<String>,
     require_review: bool,
+    // lane A: page
+    // lane B: rule functions
+    // lane C: bucket
+    // lane E: mcp
+    // lane D: host
 }
 
 #[cfg(feature = "bucket")]
@@ -3499,6 +3504,11 @@ impl std::fmt::Debug for ServeOptions {
             .field("events_private", &self.events_private)
             .field("bucket", &self.bucket)
             .field("require_review", &self.require_review)
+            // lane A: page
+            // lane B: rule functions
+            // lane C: bucket
+            // lane E: mcp
+            // lane D: host
             .finish()
     }
 }
@@ -4119,49 +4129,9 @@ impl Server {
     /// gives; a bucket that can't be reached, is not Lorefile's or holds another space than `dir`, with
     /// the program's sentence; [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
-        let dir = dir.as_ref();
-        if !dir.is_dir() && options.bucket.is_none() {
-            return Err(Error::NotFound { dir: dir.to_path_buf() });
-        }
-        let tools = options.tools.internal()?;
-        let refused = |message: String| Error::Refused { message };
-        // the folder and its bucket made one, before anything looks at the folder (#110)
-        let home = match &options.bucket {
-            Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
-            None => crate::bucket::refuse_elsewhere(dir).map(|_| None).map_err(refused)?,
-        };
-        let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
-        let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
-        let login = crate::serve::resolve_login_given(dir, options.login_token.clone(), options.agent_token.clone()).map_err(|e| refused(format!("{:#}", e)))?;
-        if options.oauth && login.token.as_deref().is_some_and(|t| t.len() < crate::oauth::MIN_LOGIN) {
-            return Err(refused(format!("OAuth is off: the login token is shorter than {} characters, too easy to guess on an approval page the internet can reach (`openssl rand -base64 32` makes a good one)", crate::oauth::MIN_LOGIN)));
-        }
+        let setup = setup_of(dir.as_ref(), options)?;
         let host = options.host.as_deref().unwrap_or("127.0.0.1");
-        // the program warns about a short login token on stderr; the library prints nothing, so on
-        // an address other machines can reach it refuses one instead (review sec S3)
-        let short = login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN);
-        if let (Some(n), false) = (short, crate::serve::is_loopback(host)) {
-            return Err(refused(format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, host, crate::serve::MIN_AGENT_TOKEN)));
-        }
-        let mut reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
-        // a space is never read without a pack it uses (#33): a space here that uses one this
-        // build left out stops the start, as `Space::load` refuses it
-        let ids: Vec<String> = reg.spaces.keys().cloned().collect();
-        for id in ids {
-            if let Some(e) = reg.get(&id).ok().and_then(|l| pack_left_out(&l)) {
-                return Err(e);
-            }
-        }
-        let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false };
-        let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review };
-        // your app's sign-in, asked first about each request to /mcp (#73)
-        let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {
-            Arc::new(move |ask: &crate::serve::HostAsk| {
-                let req = HostRequest { ask, asked: std::cell::RefCell::new(Vec::new()) };
-                hook(&req).map(HostCaller::grant)
-            })
-        });
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, identify, options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private }), home).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let running = crate::serve::start(setup, host, options.port).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 
@@ -4208,6 +4178,67 @@ impl Server {
     pub fn stop(self) -> Result<(), Error> {
         self.running.stop(std::time::Duration::from_secs(30)).map_err(|n| Error::Io { message: format!("{} request{} still being answered after 30 seconds; the server stopped listening", n, if n == 1 { " was" } else { "s were" }) })
     }
+}
+
+/// What a space runs with, worked out from `dir` and `options` with `Server::start`'s checks, in
+/// their order: what `Server` starts, and what a host opens a space with.
+#[cfg(feature = "serve")]
+pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<crate::serve::Setup, Error> {
+    if !dir.is_dir() && options.bucket.is_none() {
+        return Err(Error::NotFound { dir: dir.to_path_buf() });
+    }
+    let tools = options.tools.internal()?;
+    let refused = |message: String| Error::Refused { message };
+    // the folder and its bucket made one, before anything looks at the folder (#110)
+    let home = match &options.bucket {
+        Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
+        None => crate::bucket::refuse_elsewhere(dir).map(|_| None).map_err(refused)?,
+    };
+    let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
+    let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
+    let login = crate::serve::resolve_login_given(dir, options.login_token.clone(), options.agent_token.clone()).map_err(|e| refused(format!("{:#}", e)))?;
+    if options.oauth && login.token.as_deref().is_some_and(|t| t.len() < crate::oauth::MIN_LOGIN) {
+        return Err(refused(format!("OAuth is off: the login token is shorter than {} characters, too easy to guess on an approval page the internet can reach (`openssl rand -base64 32` makes a good one)", crate::oauth::MIN_LOGIN)));
+    }
+    let host = options.host.as_deref().unwrap_or("127.0.0.1");
+    // the program warns about a short login token on stderr; the library prints nothing, so on
+    // an address other machines can reach it refuses one instead (review sec S3)
+    let short = login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN);
+    if let (Some(n), false) = (short, crate::serve::is_loopback(host)) {
+        return Err(refused(format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, host, crate::serve::MIN_AGENT_TOKEN)));
+    }
+    let mut reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+    // a space is never read without a pack it uses (#33): a space here that uses one this
+    // build left out stops the start, as `Space::load` refuses it
+    let ids: Vec<String> = reg.spaces.keys().cloned().collect();
+    for id in ids {
+        if let Some(e) = reg.get(&id).ok().and_then(|l| pack_left_out(&l)) {
+            return Err(e);
+        }
+    }
+    let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false };
+    let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review };
+    // your app's sign-in, asked first about each request to /mcp (#73)
+    let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {
+        Arc::new(move |ask: &crate::serve::HostAsk| {
+            let req = HostRequest { ask, asked: std::cell::RefCell::new(Vec::new()) };
+            hook(&req).map(HostCaller::grant)
+        })
+    });
+    Ok(crate::serve::Setup {
+        flags,
+        tools,
+        examples: false,
+        identify,
+        events: options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private }),
+        home,
+        // lane A: page
+        // lane B: rule functions
+        // lane C: bucket
+        // lane E: mcp
+        // lane D: host
+        ..crate::serve::Setup::new(reg, edit, login)
+    })
 }
 
 /// \[experimental\] What an [`McpSession`]'s client may do. Needs no feature.
