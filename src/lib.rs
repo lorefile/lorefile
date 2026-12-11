@@ -44,12 +44,19 @@
 //! [`Check::requires_approval_from`], empty when nobody does. A `Pass` with a name there is not a
 //! go-ahead until that person or team agrees.
 //!
+//! A guardrail can read a function of your app's own: [`Space::function`] gives it by name, and a
+//! rule calls it as `app("fraud_score", order.order_id)`. Without it, or when it fails, the
+//! guardrail is unknown, never a pass.
+//!
 //! # What the library never does
 //!
 //! It never runs an action, and reads no credential but the sign-in of a server it starts and, with
 //! the `git-builtin` feature, a token an app passes to one `Space::push`, `Space::pull` or
 //! `Space::sync`, used for that call and kept nowhere; a server started with `ServeOptions::bucket`
-//! (the `bucket` feature) reads that bucket's key where Google's own tools look for it. It
+//! (the `bucket` feature) reads that bucket's key where Google's own tools look for it, and one with
+//! `ServeOptions::bucket_pass` reads no key and holds the short-lived pass your app lends in memory
+//! only; a function your app gives ([`Space::function`]) runs in your process and is handed no
+//! file, no credential and no way to write. It
 //! writes a space's YAML files in these ways only, each through the page's save gate (compiled
 //! again on today's files, refused if the space would have an error, written, committed when the
 //! space has its own history, recorded): [`Space::accept`] accepts a proposal for a named person,
@@ -96,6 +103,8 @@
 //! and writer, so your program can be a helper command an MCP client starts. A session queues what
 //! its client suggests and never writes. The login token is the page's password: show
 //! [`Server::login_url`] to the person, never to an agent, and give agents [`Server::agent_token`].
+//! `ServeOptions::identify` signs people in to the page and agents in to `/mcp` with your app's
+//! own sign-in.
 //!
 //! # Private definitions
 //!

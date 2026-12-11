@@ -27,7 +27,10 @@ Three levels:
    format 5 from 0.4.11, not a preview. It is the one rule function a 0.4.x
    release adds, and `stability/format-5.txt` gains its one line; the format
    guard allows exactly that line. A space that uses it still reads in 0.4.0
-   to 0.4.10, which answer unknown for that rule (W104), never pass. Why: an
+   to 0.4.10, which don't know `app` and warn (W104): a rule that needs its
+   value is unknown there, but a rule that can be decided without it can pass
+   or block there (`app("fraud_score", order.order_id) <= 80 || order.total <
+   10` passes for an order under 10), where 0.4.11 answers unknown. Why: an
    app that runs Lorefile inside it has logic a guardrail should read (a
    fraud score, a credit check), and a preview may be withdrawn in any 0.4.x
    release, which an app can't build on. `stability/format-5.txt` is the full
@@ -59,7 +62,9 @@ Three levels:
    without the pin file changing too.
 3. **An older copy never misreads.** It refuses in one sentence: E019 for a
    newer format, E036 for a preview it doesn't have. Lorefile 0.3.x refuses
-   a format 5 space with E019 on every path.
+   a format 5 space with E019 on every path. One exception, `app(…)` (rule
+   1): 0.4.0 to 0.4.10 don't refuse a space that calls it, they warn (W104)
+   and read the rest.
 4. **A preview is opt-in and may change.** A space turns one on by name in
    `preview:` (`lorefile preview on <name>`; only a person does). A preview
    may change shape, or be withdrawn, in any 0.4.x release. A copy that can't
@@ -124,8 +129,8 @@ Three levels:
    and keeps it nowhere. A server started with `ServeOptions::bucket_pass`
    (0.4.11, #115, experimental) reads no key at all: the app lends it a
    short-lived Google access token when it needs one, and Lorefile keeps that
-   token in memory only, sends it to Cloud Storage only, and never writes,
-   logs or shows it. `Space::function` and `ServeOptions::function` (0.4.11,
+   token in memory only, sends it to Cloud Storage only (or to a stand-in on
+   this computer, never elsewhere), and never writes, logs or shows it. `Space::function` and `ServeOptions::function` (0.4.11,
    #114) give a guardrail a function of the app's own, called by
    `app("name", …)`: Lorefile passes it the values the rule gives and reads
    back one value. It runs in the app's process, on a thread of its own;
@@ -156,7 +161,9 @@ Three levels:
      spaces in one process. Each space runs exactly as a `Server` started on
      it with the same options would: the same sign-in, the same writes, the
      same bucket key. A host holds no credential of its own, runs no action,
-     and writes nothing a `Server` would not.
+     and writes nothing a `Server` would not. Its spaces, and a space kept
+     in a bucket, see no space beside them: a rule's `defined()`,
+     `accepted()` and `uses:` read nothing beside their folder.
    - `Space::copy_to` (0.4.8, #72, experimental) copies a space into an empty
      store (an app's own, a `MemoryStore`, or an empty folder): every YAML file
      it is read from, compiled together, refused if that space would have an

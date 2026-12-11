@@ -2,12 +2,12 @@
 
 ## 0.4.11 (2026-12-12)
 
-This release is for an app that runs Lorefile inside it. The page opens as the person your app signed in, with your app's own links in its menu. One process can answer many spaces with no port each. AI apps can reach a space through several servers at one address. Uploads can be bigger, a bucket can be reached with no key, and a guardrail can read a function your app gives. The file format is still 5, with one new rule function, `app(…)`. No check's answer changes.
+This release is for an app that runs Lorefile inside it. The page opens as the person your app signed in, with your app's own links in its menu. One process can answer many spaces with no port each. AI apps can reach a space through several servers at one address. Uploads can be bigger, a bucket can be reached with no key, and a guardrail can read a function your app gives. The file format is still 5, with one new rule function, `app(…)`. No pinned check's answer changes; a rule that calls `app(…)` may (below).
 
 ### Upgrading from 0.4.10
 
 - **Without the new settings,** Lorefile works as before.
-- **A space whose rules call `app(…)`** still opens in 0.4.0 to 0.4.10. Those answer unknown for that rule (W104), never pass.
+- **A space whose rules call `app(…)`** still opens in 0.4.0 to 0.4.10, which don't know `app` and warn (W104). A rule that needs its value is unknown there. But a rule that can be decided without it can pass or block there: `app("fraud_score", order.order_id) <= 80 || order.total < 10` passes for an order under 10 in 0.4.10, where 0.4.11 answers unknown. Check such a space with 0.4.11.
 
 ### New: the page opens as the person your app signed in (experimental, #113)
 
@@ -20,10 +20,12 @@ Lorefile page: "Your name?" ______       Lorefile page: Maya, already
 Sam types "Maya": his edits say Maya     Sam is Sam, whatever he types
 ```
 
+The people your app signs in have drafts of their own, `drafts/host--<name>`, which no name typed on the page reaches.
+
 - When your app tells Lorefile who someone is (`ServeOptions::identify`), the page opens as that person, with no name to type. Their name is on every change and in History, and they have their own draft and their own Needs you.
 - **Your app also says what they may do:** read only (every change is refused with a sentence), suggest (their changes wait on their draft for somebody else's Accept), or everything a person added in Settings › Team does.
 - Nobody accepts their own draft when a review is required.
-- Lorefile's own sign-in still works for everybody your app doesn't name.
+- Lorefile's own sign-in still works for everybody your app doesn't name, as before: whoever holds the login token types a name, and can type any name, so they can edit the team's own drafts (`drafts/<name>`). Those are not the drafts of the people your app signs in.
 
 ### New: your app's links in the page's menu (experimental, #112)
 
@@ -51,10 +53,13 @@ let spaces = lorefile::Host::new(&options);                       // one per pro
 let reply = spaces.answer("acme-sales", dir, address, ask)?;      // the page, its API or /mcp
 ```
 
-- **Before:** about 160 spaces in one process, then "Too many open files". **After:** a space that answers nothing holds no thread and no connection. Its only open file is its bucket's lock, if it has a bucket. 1,000 small spaces took 23 MB more and opened and answered in under 8 seconds.
+- **Before:** about 160 spaces in one process, then "Too many open files". **After:** a space that answers nothing holds no thread and no connection. Its only open file is its bucket's lock, if it has a bucket. In one measurement by hand on one machine, 1,000 small spaces took 23 MB more and opened and answered in under 8 seconds.
 - **The same answers.** The page, its API and `/mcp` answer as a `Server` on the same space does. Sign-in, the bucket and its saves, a required review and your app's sign-in all work as there.
 - **No notification stream.** `GET /mcp` says 405, because a stream would hold a thread.
 - **Opening and closing.** A space opens on its first request and stays open. Past `most_open` (256 unless you set it), the least used one closes. `close` frees one, and its next request opens it again.
+- **When it is full,** with 128 requests waiting or one that waited 30 seconds for a thread, a host answers 503 at once and does nothing with the request.
+- **Which space a request is for:** `HostRequest::space()` gives your app's sign-in the name it gave `answer`, so it can refuse somebody of another tenant.
+- **No neighbours.** A host's spaces see no space beside them (below).
 - `Server` and `lorefile serve` are unchanged.
 
 ### New: AI connections that need no server memory (experimental, #116)
@@ -64,19 +69,24 @@ let reply = spaces.answer("acme-sales", dir, address, ask)?;      // the page, i
 - Every tool answers the same, suggestions and checks too. Who is calling is read from each request's token, or from your app's sign-in.
 - What needs a session goes with it: the notification stream, and the note in a tool answer that the files changed since the last call.
 - `--no-mcp-streams` keeps sessions and turns only the notification stream off, so no thread is held for one.
+- **One thing is lost with sessions off:** the name an AI app gives when it connects (`initialize`). Its suggestions then read "agent via MCP".
+- One POST to `/mcp` holds at most 100 calls (a batch), with sessions or without.
 - An app uses `ServeOptions::mcp_sessions(false)` and `ServeOptions::mcp_streams(false)`. Without these, nothing changes.
 
 ### New: uploads bigger than 4 MB (experimental, #128)
 
 - **Before:** Dana's app checks a 20 MB bundle and sends it to Lorefile, which answers "the request body is larger than 12 MB", and nothing is imported. **After:** the app starts the server with `lorefile serve --max-upload-mb 50` (or `ServeOptions::max_upload_mb(50)`), and the import waits for a person to accept it.
-- The setting is the largest request on the page and the largest bundle, in megabytes, from 1 to 1024. `/mcp` takes twice that and 2 MB more, because JSON can nearly double a bundle's text.
+- The setting is the largest request on the page and the largest bundle, in megabytes, from 1 to 100. `/mcp` takes twice that and 2 MB more, because JSON can nearly double a bundle's text.
 - A request over its limit is still refused before it is read.
+- **One process holds at most 512 MB of request bodies at once.** Past that, a body is refused: 503 "send it again" while others hold the room, or 413 when it could never fit.
+- A body has at most 10 minutes to arrive, however large it says it is.
 - Without it, nothing changes: 4 MB on the page, 12 MB on `/mcp`, 5 MB of text in a bundle.
 
 ### New: a bucket with no key (experimental, #115)
 
 - **Before:** a serverless host gets a short-lived pass from Google with no key file, and Lorefile asked for a key file anyway, so the app had to keep a key. **After:** `ServeOptions::bucket_pass` lets your app lend Lorefile a short-lived pass when it needs one, and there is no key anywhere.
-- Lorefile asks for a pass when it has none or its pass ends within a minute. It keeps the pass in memory only, sends it to Cloud Storage only, and never writes, logs or shows it.
+- Lorefile asks for a pass when it has none or its pass ends within a minute. It keeps the pass in memory only, sends it to Cloud Storage only, and never writes, logs or shows it. A `STORAGE_EMULATOR_HOST` left set never gets it: the pass goes to a stand-in only on this computer.
+- Your app's function gets the call's own time to answer. One call runs at a time for all the spaces that share it, so a function that hangs holds up nobody.
 - If your app can't give a pass, a save is refused with your app's sentence, and people go on reading.
 - Without it, nothing changes: the key file, or a Google Cloud server's own account, signs in as before.
 
@@ -85,8 +95,10 @@ let reply = spaces.answer("acme-sales", dir, address, ask)?;      // the page, i
 Your app may have its own logic a guardrail should read: a fraud score, a credit check, a forecast.
 
 - **Before:** a refund guardrail couldn't say "no when the fraud score is over 80": the score comes from the app's own model. **After:** the rule says `app("fraud_score", order.order_id) <= 80`, and the app gives `fraud_score` with `Space::function` or `ServeOptions::function`. The check passes or blocks as the function says.
-- **Wherever the function isn't given** (`lorefile check`, another server), the guardrail is unknown, the answer names the function, and `validate` warns once (W170). It is never a pass.
-- **A function that fails, panics or takes longer than 2 seconds** makes the guardrail unknown, with its own sentence.
+- **Wherever the function isn't given** (`lorefile check`, another server), the guardrail is unknown and the answer says so: "RF-010 could not be evaluated, as it reads app("fraud_score"), which this copy of Lorefile wasn't given. The app that runs Lorefile must give it; fetching data won't help." `validate` warns once (W170). It is never a pass.
+- **An approval or a step can call it too,** in its `when:`. Where the function isn't given, W170 warns there as well, and the check says who approves can't be worked out, and why.
+- **A function that fails, panics or takes longer than 2 seconds** makes the guardrail unknown, with its own sentence. After the first call that fails, the rule makes no more.
+- **All the `app(…)` calls of one request share 5 seconds.** A function with 4 calls still running past their time isn't called again until one of them ends. Either way the guardrail is unknown, never a pass.
 - Lorefile runs no action for it and gives it no file or credential: the function is your app's own code, in your app's process.
 - `app` is a normal part of format 5, not a preview: the maintainer decided it is the one rule function a 0.4.x release adds (STABILITY.md, rule 1). `stability/format-5.txt` gains that one line. A space that doesn't call `app(…)` gives the same verdicts as before.
 
@@ -95,20 +107,26 @@ Your app may have its own logic a guardrail should read: a fraud score, a credit
 - **Before:** a server started with a bucket filled an empty folder, ran out of open files halfway, and left the folder half full. Every later start then said "could not be emptied again". **After:** the folder is emptied again, and the start says why it failed: "Too many open files". If it can't even empty the folder, the next start does that first, then brings the space in.
 - Anything that was in the folder before stays as it was.
 
+### Fixed: an app's spaces see no space beside them
+
+- **Before:** in a host, or with one bucket server per workspace side by side, a guardrail in "acme" could ask `defined("globex:entity:SecretPlan")` and learn whether the space beside it exists and what it holds. A `uses: [{space: globex}]` written into acme read all of globex.
+- **After:** a space kept in a bucket, or answered by a host, sees no space beside it. `defined()` and `accepted()` answer "there is no space `globex` beside this one on this server", the same whether it is there or not, and `uses:` reads nothing beside it.
+- Plain folders on one computer still see each other, as in format 4.
+
 ### Fixed: the page asks for each space's own addresses
 
 The page asked for who is signed in, the list of spaces and Sign out without its space's `/s/<id>/` in the address, so an app that sends each space's requests to its own place couldn't tell where they belong. It now asks for them under that prefix, as for everything else. The old addresses still answer.
 
 ### Checks whose answer changes
 
-None. Every pinned verdict holds. A space that calls `app(…)` was unknown for that rule before (W104), and stays unknown wherever the function isn't given.
+None among the pinned verdicts, which hold. A rule that calls `app(…)` and can be decided without its value, such as `app("fraud_score", order.order_id) <= 80 || order.total < 10`, could pass or block in 0.4.0 to 0.4.10, which didn't know `app`. In 0.4.11 it is unknown wherever the function isn't given or fails: stricter.
 
 ### Known issues
 
 - Everything new but `app(…)` is experimental: try it on a copy of a space first.
 - A `Host` keeps one open file for each space in a bucket (its lock). Under the usual limit of 1,024 open files, keep `most_open` at about 900 or fewer.
 - A `Host` space whose rows a query read keeps its own query engine, with about one thread per processor core, while it is open. `most_open` is the only bound on that for now.
-- The 2-second limit for an app function is fixed.
+- The 2-second limit for an app function, and the 5 seconds for all of one request's calls, are fixed.
 - 0.4.10's known issues stand.
 
 ## 0.4.10 (2026-12-11)
