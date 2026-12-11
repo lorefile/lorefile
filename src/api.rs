@@ -4180,10 +4180,199 @@ impl Server {
     }
 }
 
+// lane D: host (#117)
+/// \[experimental\] Many spaces answered in one process, with no port and no threads of each space's
+/// own: your app hands it one HTTP request for one space and sends back the [`Reply`]. Make one for
+/// the process. Needs the `serve` feature.
+///
+/// ```no_run
+/// # fn main() -> Result<(), lorefile::Error> {
+/// use lorefile::{Ask, Host, ServeOptions};
+/// let spaces = Host::new(&ServeOptions::new().allow_edit(true));
+/// let ask = Ask::new("GET", "/api/describe?name=Shift").header("Host", "lore.example.com").header("Authorization", "Bearer …");
+/// let reply = spaces.answer("acme-sales", "/srv/spaces/acme-sales", None, ask)?;
+/// assert_eq!(reply.status, 200);
+/// # Ok(()) }
+/// ```
+///
+/// The page, its API and `/mcp` answer as a [`Server`] started on the same folder with the same
+/// options answers, but `GET /mcp` opens no notification stream (one would hold a thread for as long
+/// as it is open): it says 405. A space opens on its first request, with [`Server::start`]'s steps and
+/// errors, and stays open; once more than [`Host::most_open`] are open, the least used close.
+/// [`Host::close`] closes one. Requests are answered on the host's own threads, at most 16 at once;
+/// [`Host::answer`] waits for its reply.
+///
+/// The options' `host` and `port` are not used, and neither is `bucket`: each space names its own. A
+/// login token or an agent token set in the options is every space's; without one each space makes
+/// and keeps its own, as a server does. A login token shorter than 16 characters is refused, as on an
+/// address other machines can reach.
+#[cfg(feature = "serve")]
+pub struct Host {
+    spaces: std::sync::Arc<crate::host::Spaces>,
+}
+
+/// It never prints a token.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Host").field("open", &self.spaces.open_count()).field("most_open", &self.spaces.most_open()).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Host {
+    /// \[experimental\] A host whose spaces run with `options`. Nothing opens until a request comes.
+    pub fn new(options: &ServeOptions) -> Host {
+        Host { spaces: std::sync::Arc::new(crate::host::Spaces::new(options.clone())) }
+    }
+
+    /// \[experimental\] Keep at most `n` spaces open (256 unless set; at least 1). Opening one more
+    /// closes the least used that is answering nothing; one still answering stays open meanwhile.
+    pub fn most_open(self, n: usize) -> Host {
+        self.spaces.set_most_open(n);
+        self
+    }
+
+    /// \[experimental\] Answer `ask` for the space your app calls `space`, kept in the folder `dir`,
+    /// and in the bucket at `address` (`gs://restaurant/hr`) when it has one. The space opens first
+    /// when it isn't open: as [`Server::start`] opens it, which fills an empty folder from the
+    /// bucket. Every answer Lorefile gives is `Ok`, a 401 or a 404 too.
+    ///
+    /// # Errors
+    ///
+    /// When the space can't open, what [`Server::start`] would return for it ([`Error::NotFound`]
+    /// for a folder that isn't there and no bucket, [`Error::Refused`] for a bucket that can't be
+    /// reached, …); [`Error::Refused`] for a login token under 16 characters, for a space that is
+    /// open from another folder or bucket (close it first), or for an `ask` whose method or a header
+    /// HTTP can't carry; [`Error::Io`] when Lorefile failed while it answered (the space stays open).
+    pub fn answer(&self, space: &str, dir: impl AsRef<std::path::Path>, address: Option<&str>, ask: Ask) -> Result<Reply, Error> {
+        self.spaces.answer(space, dir.as_ref(), address, ask)
+    }
+
+    /// \[experimental\] Close `space`, once the requests it is answering are done: its memory and the
+    /// file it holds open are let go. Its next request opens it again from its folder and bucket.
+    /// A space that isn't open is closed already.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] saying how many requests it was still answering after 30 seconds; it closes
+    /// once they are done, and a new request opens it anew meanwhile.
+    pub fn close(&self, space: &str) -> Result<(), Error> {
+        self.spaces.close(space)
+    }
+
+    /// \[experimental\] How many spaces are open now.
+    pub fn open_spaces(&self) -> usize {
+        self.spaces.open_count()
+    }
+}
+
+/// \[experimental\] One HTTP request for [`Host::answer`]: its method, its target (the path and
+/// the query: `/api/describe?name=Shift`), its headers, where it came from and its body. Needs the
+/// `serve` feature.
+#[cfg(feature = "serve")]
+pub struct Ask {
+    pub(crate) method: String,
+    pub(crate) target: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) peer: Option<std::net::IpAddr>,
+    pub(crate) body: Option<(Option<u64>, Box<dyn std::io::Read + Send>)>,
+}
+
+/// It prints the path and the headers' names: never a value or the query, which may hold a token.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("Ask").field("method", &self.method).field("path", &self.target.split('?').next().unwrap_or_default()).field("headers", &names).field("peer", &self.peer).field("body", &self.body.as_ref().map(|(n, _)| *n)).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Ask {
+    /// \[experimental\] A request with no header and no body: `Ask::new("GET", "/")`.
+    pub fn new(method: &str, target: &str) -> Ask {
+        Ask { method: method.to_string(), target: target.to_string(), headers: Vec::new(), peer: None, body: None }
+    }
+
+    /// \[experimental\] One header, as the request carried it; add each in turn. Lorefile reads
+    /// them as a server reads its connection's: `Host`, `Cookie`, `Authorization`, `Origin`,
+    /// `Content-Type`, `Accept`, `Mcp-Session-Id`, the forwarded ones.
+    pub fn header(mut self, name: &str, value: &str) -> Ask {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// \[experimental\] The address the request came from, as a server sees its connection's (a
+    /// proxy on the same machine forwards its own). Without one, there is none.
+    pub fn peer(mut self, ip: std::net::IpAddr) -> Ask {
+        self.peer = Some(ip);
+        self
+    }
+
+    /// \[experimental\] The body, and its length when the request says it (`Content-Length`).
+    /// Lorefile reads it only once the request is let in, and no more than its limit and one byte
+    /// (4 MB, 12 MB for `/mcp`): a longer one is refused with 413, as a server refuses it.
+    pub fn body(mut self, length: Option<u64>, body: impl std::io::Read + Send + 'static) -> Ask {
+        self.body = Some((length, Box::new(body)));
+        self
+    }
+}
+
+/// \[experimental\] What [`Host::answer`] gives: the status, Lorefile's own headers and the body.
+/// Your app's server adds what a server adds (`Content-Length`, `Date`). Needs the `serve` feature.
+#[cfg(feature = "serve")]
+pub struct Reply {
+    /// \[experimental\] The status: `200`, `401`, `413`, …
+    pub status: u16,
+    /// \[experimental\] Each header as Lorefile set it, in order: `Content-Type`, `Set-Cookie`,
+    /// `Cache-Control`, …
+    pub headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+}
+
+/// It prints the status, the headers' names and the body's length: never a cookie.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("Reply").field("status", &self.status).field("headers", &names).field("body_length", &self.body.len()).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Reply {
+    /// \[experimental\] The body's length, when it is known before it is read (today, always).
+    pub fn body_length(&self) -> Option<u64> {
+        Some(self.body.len() as u64)
+    }
+
+    /// \[experimental\] The body, to copy into your app's answer. Today it is whole in memory; a
+    /// later version may read a long one (an export) as it is made.
+    pub fn into_reader(self) -> impl std::io::Read + Send {
+        std::io::Cursor::new(self.body)
+    }
+}
+
+// lane D: host (#117)
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// The options one of a host's spaces opens with: its own bucket, or none.
+    pub(crate) fn for_space(&self, address: Option<&str>) -> ServeOptions {
+        ServeOptions { bucket: address.map(str::to_string), ..self.clone() }
+    }
+}
+
 /// What a space runs with, worked out from `dir` and `options` with `Server::start`'s checks, in
 /// their order: what `Server` starts, and what a host opens a space with.
 #[cfg(feature = "serve")]
 pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<crate::serve::Setup, Error> {
+    setup_opening(dir, options, &|dir, address| crate::bucket::Home::open(dir, address))
+}
+
+/// `setup_of`, with the bucket's working copy opened by `open_home`: a host opens all its spaces' alike.
+#[cfg(feature = "serve")]
+pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_home: &dyn Fn(&std::path::Path, &str) -> Result<crate::bucket::Home, String>) -> Result<crate::serve::Setup, Error> {
     if !dir.is_dir() && options.bucket.is_none() {
         return Err(Error::NotFound { dir: dir.to_path_buf() });
     }
@@ -4191,7 +4380,7 @@ pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<
     let refused = |message: String| Error::Refused { message };
     // the folder and its bucket made one, before anything looks at the folder (#110)
     let home = match &options.bucket {
-        Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
+        Some(address) => Some(open_home(dir, address).map_err(refused)?),
         None => crate::bucket::refuse_elsewhere(dir).map(|_| None).map_err(refused)?,
     };
     let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;

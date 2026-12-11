@@ -153,6 +153,8 @@ mod events;
 mod examples;
 mod format4;
 mod history;
+#[cfg(feature = "serve")]
+mod host;
 mod iri;
 mod learn;
 mod review;

@@ -2303,6 +2303,48 @@ impl Drop for Running {
     }
 }
 
+/// A space a host answers without a port (#117): no listener and no thread of its own. `host.rs` keeps
+/// one for each open space and hands it each request on one of the host's threads. Dropped once no
+/// request holds it, it lets go of everything the space holds open (a bucket's folder lock).
+pub(crate) struct Opened {
+    reg: Arc<Mutex<Registry>>,
+    ctx: Arc<Ctx>,
+}
+
+/// What `Opened::answer` gives: the status, Lorefile's own headers and the body.
+pub(crate) type Answer = (u16, Vec<(String, String)>, Vec<u8>);
+
+impl Opened {
+    /// `cookie_end`: what the page's cookie name ends with when no bucket names it.
+    pub(crate) fn new(setup: Setup, cookie_end: String) -> Opened {
+        let (reg, ctx, _) = prepare(setup, None, cookie_end);
+        Opened { reg: Arc::new(Mutex::new(reg)), ctx: Arc::new(ctx) }
+    }
+
+    /// One request, answered as one off a connection is (`handle`), its body read only once the request is
+    /// let in. A request for the notification stream is refused: a stream holds a thread for as long as it
+    /// is open. `Err` for a method or a header HTTP can't carry.
+    pub(crate) fn answer(&self, method: &str, target: &str, headers: &[(String, String)], peer: Option<std::net::IpAddr>, body: &mut dyn Read, len: Option<usize>) -> std::result::Result<Answer, String> {
+        let asked = Asked::handed(method, target, headers, peer)?;
+        let head = asked.method == Method::Head;
+        let resp = within(&self.reg, &self.ctx, || match respond(asked, body, len, &self.reg, &self.ctx) {
+            Answered::Send(resp) => resp,
+            Answered::Stream(..) => no_streams(),
+        });
+        let status = resp.status_code().0;
+        let headers = resp.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect();
+        // as a connection is answered: a HEAD's answer has no body
+        let bytes = if head { Vec::new() } else { resp.into_reader().into_inner() };
+        Ok((status, headers, bytes))
+    }
+}
+
+/// `GET /mcp` for the notification stream where there is none: a host's space (#117). (Lane E's streams-off
+/// answer takes its place once that is in.)
+fn no_streams() -> Resp {
+    json_response(405, &json!({ "error": "this server opens no notification stream: POST JSON-RPC messages to /mcp" })).with_header(header("Allow", "POST, DELETE"))
+}
+
 /// The accept loop: a thread per request, as always. Once stopping, it keeps taking what the
 /// connections open at the stop still send, until nothing is being answered and nothing came for
 /// `quiet`, or the wait runs out.
@@ -2415,6 +2457,28 @@ pub fn start(setup: Setup, host: &str, port: u16) -> Result<Running> {
 }
 
 fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<Running> {
+    let addr = format!("{}:{}", host, port);
+    let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
+    let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
+    let gate = listener.try_clone().ok();
+    let server = Server::from_listener(listener, None).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
+    let (reg, ctx, facts) = prepare(setup, Some(host), bound.port().to_string());
+    let reg = Arc::new(Mutex::new(reg));
+    let ctx = Arc::new(ctx);
+    let server = Arc::new(server);
+    let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
+    let accept = {
+        let (server, ctx, draining) = (Arc::clone(&server), Arc::clone(&ctx), Arc::clone(&draining));
+        std::thread::Builder::new().name("lorefile-accept".into()).spawn(move || accept_loop(server, reg, ctx, draining)).map_err(|e| anyhow::anyhow!("cannot start the server's thread: {}", e))?
+    };
+    Ok(Running { server: Some(server), gate, accept: Some(accept), draining, addr: bound, facts, ctx })
+}
+
+/// What every request of a running space reads, made from its setup: the spaces, and the rest in a
+/// `Ctx`. `bound`: the address a server listens on, a name a request may give as `Host` with no login
+/// (a host's spaces have none). `cookie_end`: what the page's cookie name ends with when no bucket
+/// names it.
+fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> (Registry, Ctx, Facts) {
     let Setup {
         mut reg,
         edit,
@@ -2433,11 +2497,6 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
     } = setup;
     let login = &login;
     let flags = &flags;
-    let addr = format!("{}:{}", host, port);
-    let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
-    let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
-    let gate = listener.try_clone().ok();
-    let server = Server::from_listener(listener, None).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let mine = reg.user_spaces().len();
     let fetched = reg.spaces.values().filter(|s| s.downloaded).count();
     let facts = Facts { mine, fetched, shipped: reg.spaces.len() - mine - fetched, single: reg.single, root: reg.root.clone(), named: 0 };
@@ -2464,7 +2523,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
     // with no login, the Host names that may reach it: the bound address (not 0.0.0.0, which is
     // every address) and --allow-host; this machine's own names always
     let mut hosts = login.hosts.clone();
-    if !matches!(host, "0.0.0.0" | "::" | "[::]") {
+    if let Some(host) = bound.filter(|h| !matches!(*h, "0.0.0.0" | "::" | "[::]")) {
         hosts.extend(allowed_host(host).ok());
     }
     let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
@@ -2482,7 +2541,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
         });
         crate::events::Hook { sink, private: h.private }
     });
-    let ctx = Arc::new(Ctx {
+    let ctx = Ctx {
         edit,
         root: reg.root.clone(),
         root_s,
@@ -2491,7 +2550,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
         agent: login.agent.clone(),
         page_key,
         hosts,
-        cookie: format!("lorefile-{}", home.as_ref().map(|h| h.mark()).unwrap_or_else(|| bound.port().to_string())),
+        cookie: format!("lorefile-{}", home.as_ref().map(|h| h.mark()).unwrap_or(cookie_end)),
         oauth: oauth_srv,
         oauth_off,
         tokens: named,
@@ -2514,15 +2573,8 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
         // lane C: bucket
         // lane E: mcp
         // lane D: host
-    });
-    let reg = Arc::new(Mutex::new(reg));
-    let server = Arc::new(server);
-    let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
-    let accept = {
-        let (server, ctx, draining) = (Arc::clone(&server), Arc::clone(&ctx), Arc::clone(&draining));
-        std::thread::Builder::new().name("lorefile-accept".into()).spawn(move || accept_loop(server, reg, ctx, draining)).map_err(|e| anyhow::anyhow!("cannot start the server's thread: {}", e))?
     };
-    Ok(Running { server: Some(server), gate, accept: Some(accept), draining, addr: bound, facts, ctx })
+    (reg, ctx, facts)
 }
 
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
@@ -3385,9 +3437,24 @@ struct Asked {
 
 impl Asked {
     fn of(req: &Request) -> Asked {
-        let (full_path, params) = query_params(req.url());
+        Asked::from_parts(req.method().clone(), req.url(), req.headers().to_vec(), req.remote_addr().map(|a| a.ip()))
+    }
+
+    /// A request a host was handed (#117), read as `of` reads one off a connection. `Err` for a method or a
+    /// header HTTP can't carry; a header's value is never repeated.
+    fn handed(method: &str, target: &str, headers: &[(String, String)], peer: Option<std::net::IpAddr>) -> std::result::Result<Asked, String> {
+        let method: Method = method.parse().map_err(|_| format!("`{}` is not an HTTP method", method.escape_debug()))?;
+        let headers = headers
+            .iter()
+            .map(|(k, v)| Header::from_bytes(k.as_bytes(), v.as_bytes()).map_err(|_| format!("the header `{}` can't be sent over HTTP: its name and its value must be ASCII", k.escape_debug())))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Asked::from_parts(method, target, headers, peer))
+    }
+
+    fn from_parts(method: Method, url: &str, headers: Vec<Header>, peer: Option<std::net::IpAddr>) -> Asked {
+        let (full_path, params) = query_params(url);
         let (space, path) = split_space(&full_path);
-        Asked { method: req.method().clone(), full_path, path, space, params, headers: req.headers().to_vec(), peer: req.remote_addr().map(|a| a.ip()), body: String::new(), me: Me::Nobody, taken: None, sure: None }
+        Asked { method, full_path, path, space, params, headers, peer, body: String::new(), me: Me::Nobody, taken: None, sure: None }
     }
 
     /// The request as it came, before anything settled who sends it or read its body: what `of` gave.

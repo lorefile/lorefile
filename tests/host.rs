@@ -1,0 +1,491 @@
+//! `lorefile::Host` (#117): many spaces in one process, each answered with no port and no thread of its own.
+//! A request handed to a host is answered as the same request sent to a `Server` on the same space is, byte
+//! for byte, apart from what a connection adds (`Date`, `Server`, `Content-Length`) and the page cookie's
+//! name, which ends with the port on a server. Every space here is a copy of a shipped example in a folder
+//! of its own, so two copies answer alike.
+#![cfg(feature = "serve")]
+
+use lorefile::{Ask, Error, Host, HostCaller, ServeOptions, Server, TokenLevel, Verified};
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+const LOGIN: &str = "host-test-login-token-0123456789abcdefghijklmn";
+const AGENT: &str = "host-test-agent-token-0123456789abcdefghijklmn";
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if e.path().is_dir() { copy_dir(&e.path(), &dst.join(&name)); } else { fs::copy(e.path(), dst.join(&name)).unwrap(); }
+    }
+}
+
+/// A scratch copy of a shipped example at `<a folder of its own>/shop`, removed when dropped.
+struct Copy(PathBuf, PathBuf);
+impl Copy {
+    fn of(example: &str) -> Copy {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let top = std::env::temp_dir().join(format!("lorefile-host-{}-{}-{}", example, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&top);
+        let d = top.join("shop");
+        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(example), &d);
+        Copy(d, top)
+    }
+}
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.1);
+    }
+}
+
+fn options() -> ServeOptions {
+    ServeOptions::new().login_token(LOGIN).agent_token(AGENT)
+}
+
+/// An answer, from either side: the status, Lorefile's own headers and the body.
+#[derive(Debug, PartialEq)]
+struct Got {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Got {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+/// What a connection adds to an answer, which a host's reply leaves to the app's own server.
+const THE_CONNECTIONS: [&str; 5] = ["Date", "Server", "Content-Length", "Connection", "Transfer-Encoding"];
+
+/// One raw HTTP/1.1 request to a server.
+fn to_server(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Got {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let mut req = format!("{} {} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", method, path, body.len());
+    for (k, v) in headers {
+        req.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut bytes = Vec::new();
+    let _ = s.read_to_end(&mut bytes);
+    let at = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(bytes.len());
+    let head = String::from_utf8_lossy(&bytes[..at]).to_string();
+    let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let headers = head.lines().skip(1).filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, _)| !THE_CONNECTIONS.iter().any(|c| c.eq_ignore_ascii_case(k))).collect();
+    let mut body = bytes[at..].to_vec();
+    // a long answer comes in chunks: put back together
+    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        let (mut out, mut rest) = (Vec::new(), &body[..]);
+        while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
+            let n = usize::from_str_radix(String::from_utf8_lossy(&rest[..i]).trim(), 16).unwrap_or(0);
+            let after = &rest[i + 2..];
+            if n == 0 || after.len() < n {
+                break;
+            }
+            out.extend_from_slice(&after[..n]);
+            rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
+        }
+        body = out;
+    }
+    Got { status, headers, body: String::from_utf8_lossy(&body).into_owned() }
+}
+
+/// The same request, handed to a host.
+fn to_host(host: &Host, space: &str, dir: &Path, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Got {
+    let mut ask = Ask::new(method, path);
+    for (k, v) in headers {
+        ask = ask.header(k, v);
+    }
+    let ask = ask.header("Content-Length", &body.len().to_string()).peer("127.0.0.1".parse().unwrap()).body(Some(body.len() as u64), std::io::Cursor::new(body.as_bytes().to_vec()));
+    let reply = host.answer(space, dir, None, ask).unwrap();
+    let (status, headers, length) = (reply.status, reply.headers.clone(), reply.body_length());
+    let mut body = String::new();
+    reply.into_reader().read_to_string(&mut body).unwrap();
+    assert_eq!(length, Some(body.len() as u64));
+    Got { status, headers, body }
+}
+
+/// What differs between two copies and two transports and nothing else: the folders' paths, and the name
+/// of the page's cookie (a server's ends with its port, a host's with a mark of the space).
+fn same_words(mut g: Got, dir: &Path, cookie: &str) -> Got {
+    let shown = |p: &Path| [p.display().to_string(), fs::canonicalize(p).map(|c| c.display().to_string()).unwrap_or_default()];
+    for p in shown(dir).into_iter().chain(shown(dir.parent().unwrap())).filter(|p| !p.is_empty()) {
+        g.body = g.body.replace(&p, "<dir>");
+        for (_, v) in g.headers.iter_mut() {
+            *v = v.replace(&p, "<dir>");
+        }
+    }
+    for (k, v) in g.headers.iter_mut() {
+        *v = v.replace(cookie, "lorefile-*");
+        if k.eq_ignore_ascii_case("Mcp-Session-Id") {
+            *v = "<session>".into();
+        }
+    }
+    g.body = g.body.replace(cookie, "lorefile-*");
+    g
+}
+
+/// A server on one copy, a host on another, and the cookie name of each.
+struct Pair {
+    a: Copy,
+    b: Copy,
+    server: Server,
+    host: Host,
+}
+
+impl Pair {
+    fn of(example: &str, options: &ServeOptions) -> Pair {
+        let (a, b) = (Copy::of(example), Copy::of(example));
+        let server = Server::start(&a.0, options).unwrap();
+        Pair { a, b, server, host: Host::new(options) }
+    }
+
+    /// One request to both: the same answer, which is returned.
+    fn both(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Got {
+        let host_name = format!("127.0.0.1:{}", self.server.addr().port());
+        let mut all = vec![("Host", host_name.as_str())];
+        all.extend_from_slice(headers);
+        let from_server = to_server(self.server.addr(), method, path, &all, body);
+        let from_host = to_host(&self.host, "shop", &self.b.0, method, path, &all, body);
+        let server_cookie = format!("lorefile-{}", self.server.addr().port());
+        let host_cookie = from_host.header("Set-Cookie").and_then(|c| c.split('=').next()).map(str::to_string).unwrap_or_else(|| "lorefile-unset".into());
+        let (s, h) = (same_words(from_server, &self.a.0, &server_cookie), same_words(from_host, &self.b.0, &host_cookie));
+        assert_eq!(s, h, "{} {}: the server's answer, then the host's", method, path);
+        s
+    }
+
+    fn cookie(&self) -> String {
+        let got = self.both("GET", &format!("/?token={}", LOGIN), &[], "");
+        assert_eq!(got.status, 303, "{:?}", got);
+        got.header("Set-Cookie").unwrap().split(';').next().unwrap().to_string()
+    }
+}
+
+#[test]
+fn the_page_its_api_and_mcp_answer_as_a_server_answers() {
+    let pair = Pair::of("supply-chain", &options());
+    assert_eq!(pair.both("GET", "/healthz", &[], "").status, 200);
+    // turned away, then signed in with the link, then the page
+    assert_eq!(pair.both("GET", "/", &[], "").status, 401);
+    assert_eq!(pair.both("GET", "/api/spaces", &[], "").status, 401);
+    let signed = pair.cookie();
+    let value = signed.split_once('=').unwrap().1.to_string();
+    // each side reads its own cookie name; the value is the same, made from the same login token
+    let host_cookie = to_host(&pair.host, "shop", &pair.b.0, "GET", &format!("/?token={}", LOGIN), &[], "").header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
+    let host_name = host_cookie.split('=').next().unwrap().to_string();
+    let server_name = format!("lorefile-{}", pair.server.addr().port());
+    let page = |path: &str, more: &[(&str, &str)], method: &str, body: &str| {
+        let host_name_header = format!("127.0.0.1:{}", pair.server.addr().port());
+        let (sc, hc) = (format!("{}={}", server_name, value), format!("{}={}", host_name, value));
+        let mut s_headers = vec![("Host", host_name_header.as_str()), ("Cookie", sc.as_str()), ("X-Lorefile", "page")];
+        let mut h_headers = vec![("Host", host_name_header.as_str()), ("Cookie", hc.as_str()), ("X-Lorefile", "page")];
+        s_headers.extend_from_slice(more);
+        h_headers.extend_from_slice(more);
+        let s = same_words(to_server(pair.server.addr(), method, path, &s_headers, body), &pair.a.0, &server_name);
+        let h = same_words(to_host(&pair.host, "shop", &pair.b.0, method, path, &h_headers, body), &pair.b.0, &host_name);
+        assert_eq!(s, h, "{} {}: the server's answer, then the host's", method, path);
+        s
+    };
+    let html = page("/", &[], "GET", "");
+    assert_eq!(html.status, 200);
+    assert!(html.body.contains("<html") || html.body.contains("<!doctype") || html.body.contains("<!DOCTYPE"), "{}", &html.body[..200.min(html.body.len())]);
+    for path in ["/api/spaces", "/api/describe?name=Supplier", "/api/plane", "/api/areas", "/api/search?q=vendor", "/api/summary", "/api/rules", "/api/graph", "/api/proposals", "/api/storage", "/api/team"] {
+        let got = page(path, &[], "GET", "");
+        assert!(got.status == 200 || got.status == 404, "{}: {:?}", path, got);
+    }
+    assert_eq!(page("/s/shop/api/describe?name=Part", &[], "GET", "").status, 200);
+    assert_eq!(page("/api/describe?name=Nobody", &[], "GET", "").status, 404);
+    // edits are off: refused alike
+    let refused = page("/api/patch", &[("Content-Type", "application/json")], "POST", r#"{"op":"set_type_description","type":"Supplier","text":"Who sells us parts."}"#);
+    assert!(refused.status >= 400, "{:?}", refused);
+    // a page on another site is answered alike
+    page("/api/patch", &[("Origin", "https://elsewhere.example"), ("Content-Type", "application/json")], "POST", "{}");
+
+    // /mcp, with the agent token
+    let bearer = format!("Bearer {}", AGENT);
+    let mcp = |msg: Json| pair.both("POST", "/mcp", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+    let init = mcp(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "host-test" } } }));
+    assert_eq!(init.status, 200, "{:?}", init);
+    assert_eq!(init.header("Mcp-Session-Id"), Some("<session>"));
+    assert_eq!(mcp(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).status, 200);
+    let described = mcp(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "describe", "arguments": { "name": "Supplier" } } }));
+    assert!(described.body.contains("Supplier"), "{:?}", described);
+    // no token, a wrong one
+    assert_eq!(pair.both("POST", "/mcp", &[("Content-Type", "application/json")], r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).status, 401);
+    assert_eq!(pair.both("POST", "/mcp", &[("Authorization", "Bearer not-the-token-0123456789"), ("Content-Type", "application/json")], r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).status, 401);
+    // the login token is the page's password, never /mcp's
+    let login_bearer = format!("Bearer {}", LOGIN);
+    let as_login = pair.both("POST", "/mcp", &[("Authorization", &login_bearer), ("Content-Type", "application/json")], r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    assert_eq!(as_login.status, 401, "{:?}", as_login);
+    pair.server.stop().unwrap();
+}
+
+#[test]
+fn a_body_over_its_limit_is_refused_before_it_is_read() {
+    let pair = Pair::of("supply-chain", &options());
+    let host_name = format!("127.0.0.1:{}", pair.server.addr().port());
+    let bearer = format!("Bearer {}", AGENT);
+    // says 13 MB and sends nothing: a server refuses it at once
+    let mut s = TcpStream::connect(pair.server.addr()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    write!(s, "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", host_name, bearer, 13 * 1024 * 1024).unwrap();
+    let mut head = [0u8; 12];
+    s.read_exact(&mut head).unwrap();
+    assert_eq!(&head, b"HTTP/1.1 413");
+    drop(s);
+    // and a host, which never reads it
+    struct NeverRead;
+    impl Read for NeverRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("the body of a request over its limit was read");
+        }
+    }
+    let ask = Ask::new("POST", "/mcp").header("Host", &host_name).header("Authorization", &bearer).header("Content-Type", "application/json").body(Some(13 * 1024 * 1024), NeverRead);
+    let reply = pair.host.answer("shop", &pair.b.0, None, ask).unwrap();
+    assert_eq!(reply.status, 413);
+    let mut text = String::new();
+    reply.into_reader().read_to_string(&mut text).unwrap();
+    assert!(text.contains("larger than 12 MB"), "{}", text);
+    // one turned away at the door is never read either
+    let ask = Ask::new("POST", "/mcp").header("Host", &host_name).header("Content-Type", "application/json").body(Some(10), NeverRead);
+    assert_eq!(pair.host.answer("shop", &pair.b.0, None, ask).unwrap().status, 401);
+    // and one that says no length is read only up to its limit and a byte
+    let ask = Ask::new("POST", "/api/check").header("Host", &host_name).header("Authorization", &bearer).body(None, std::io::repeat(b'x'));
+    assert_eq!(pair.host.answer("shop", &pair.b.0, None, ask).unwrap().status, 413);
+    pair.server.stop().unwrap();
+}
+
+#[test]
+fn a_host_opens_no_notification_stream() {
+    let space = Copy::of("supply-chain");
+    let host = Host::new(&options());
+    let bearer = format!("Bearer {}", AGENT);
+    let ask = Ask::new("GET", "/mcp").header("Authorization", &bearer).header("Accept", "text/event-stream").header("Mcp-Session-Id", "whatever");
+    let reply = host.answer("shop", &space.0, None, ask).unwrap();
+    assert_eq!(reply.status, 405);
+    assert!(reply.headers.iter().any(|(k, v)| k == "Allow" && v == "POST, DELETE"), "{:?}", reply.headers);
+    // still let in or turned away first: no token, no answer about streams
+    let ask = Ask::new("GET", "/mcp").header("Accept", "text/event-stream");
+    assert_eq!(host.answer("shop", &space.0, None, ask).unwrap().status, 401);
+}
+
+#[test]
+fn a_space_opens_on_its_first_request_and_closes_when_asked() {
+    let space = Copy::of("supply-chain");
+    let host = Host::new(&options());
+    assert_eq!(host.open_spaces(), 0, "nothing opens until a request comes");
+    let health = || host.answer("shop", &space.0, None, Ask::new("GET", "/healthz")).unwrap().status;
+    assert_eq!(health(), 200);
+    assert_eq!(host.open_spaces(), 1);
+    host.close("shop").unwrap();
+    assert_eq!(host.open_spaces(), 0);
+    host.close("shop").unwrap();
+    host.close("never-opened").unwrap();
+    // opened again on its next request
+    assert_eq!(health(), 200);
+    assert_eq!(host.open_spaces(), 1);
+    // open from one folder, it is refused from another until it is closed
+    let other = Copy::of("supply-chain");
+    match host.answer("shop", &other.0, None, Ask::new("GET", "/healthz")) {
+        Err(Error::Refused { message }) => assert!(message.contains("is open from") && message.contains("close it"), "{}", message),
+        r => panic!("{:?}", r.map(|r| r.status)),
+    }
+    host.close("shop").unwrap();
+    assert_eq!(host.answer("shop", &other.0, None, Ask::new("GET", "/healthz")).unwrap().status, 200);
+    let debug = format!("{:?}", host);
+    assert!(debug.contains("open: 1"), "{}", debug);
+}
+
+#[test]
+fn past_most_open_the_least_used_space_closes() {
+    let spaces: Vec<Copy> = (0..3).map(|_| Copy::of("supply-chain")).collect();
+    let host = Host::new(&options()).most_open(2);
+    let ask = |i: usize| host.answer(&format!("space-{}", i), &spaces[i].0, None, Ask::new("GET", "/healthz")).unwrap().status;
+    assert_eq!((ask(0), ask(1)), (200, 200));
+    assert_eq!(host.open_spaces(), 2);
+    // 0 is used again, so 1 is the least used when 2 opens
+    assert_eq!(ask(0), 200);
+    assert_eq!(ask(2), 200);
+    assert_eq!(host.open_spaces(), 2);
+    let debug = format!("{:?}", host);
+    assert!(debug.contains("most_open: 2"), "{}", debug);
+    // 1 opens again on its next request, and 0 is the least used now
+    assert_eq!(ask(1), 200);
+    assert_eq!(host.open_spaces(), 2);
+}
+
+#[test]
+fn what_a_host_refuses_it_says_in_words() {
+    let space = Copy::of("supply-chain");
+    let host = Host::new(&options());
+    match host.answer("shop", space.0.join("not-here"), None, Ask::new("GET", "/healthz")) {
+        Err(Error::NotFound { dir }) => assert!(dir.ends_with("not-here")),
+        r => panic!("{:?}", r.map(|r| r.status)),
+    }
+    for ask in [Ask::new("GÉT", "/healthz"), Ask::new("GET", "/healthz").header("X-Name", "Zoë")] {
+        match host.answer("shop", &space.0, None, ask) {
+            Err(Error::Refused { message }) => assert!(message.contains("HTTP") && !message.contains("Zoë"), "{}", message),
+            r => panic!("{:?}", r.map(|r| r.status)),
+        }
+    }
+    let short = Host::new(&ServeOptions::new().login_token("short-login").agent_token(AGENT));
+    match short.answer("shop", &space.0, None, Ask::new("GET", "/healthz")) {
+        Err(Error::Refused { message }) => assert!(message.contains("at least 16") && !message.contains("short-login"), "{}", message),
+        r => panic!("{:?}", r.map(|r| r.status)),
+    }
+    // a request's Debug shows no token
+    let ask = Ask::new("GET", &format!("/?token={}", LOGIN)).header("Authorization", &format!("Bearer {}", AGENT));
+    let shown = format!("{:?}", ask);
+    assert!(!shown.contains(LOGIN) && !shown.contains(AGENT) && shown.contains("Authorization"), "{}", shown);
+    let reply = host.answer("shop", &space.0, None, ask).unwrap();
+    let shown = format!("{:?}", reply);
+    assert!(!shown.contains(LOGIN) && !shown.contains("HttpOnly"), "{}", shown);
+}
+
+#[test]
+fn many_requests_for_many_spaces_are_answered_at_once() {
+    let spaces: Vec<Copy> = (0..6).map(|_| Copy::of("supply-chain")).collect();
+    let host = Arc::new(Host::new(&options()));
+    let bearer = format!("Bearer {}", AGENT);
+    let msg = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "describe", "arguments": { "name": "Supplier" } } }).to_string();
+    std::thread::scope(|s| {
+        let waits: Vec<_> = (0..48)
+            .map(|i| {
+                let (host, dir, bearer, msg) = (Arc::clone(&host), spaces[i % 6].0.clone(), bearer.clone(), msg.clone());
+                s.spawn(move || {
+                    let ask = Ask::new("POST", "/mcp").header("Authorization", &bearer).header("Content-Type", "application/json").body(Some(msg.len() as u64), std::io::Cursor::new(msg.into_bytes()));
+                    let reply = host.answer(&format!("space-{}", i % 6), &dir, None, ask).unwrap();
+                    let status = reply.status;
+                    let mut text = String::new();
+                    reply.into_reader().read_to_string(&mut text).unwrap();
+                    (status, text.contains("Supplier"))
+                })
+            })
+            .collect();
+        for w in waits {
+            assert_eq!(w.join().unwrap(), (200, true));
+        }
+    });
+    assert_eq!(host.open_spaces(), 6);
+}
+
+/// The options reach a host's spaces as a server's: the app's own sign-in (#73) and its events (#74).
+#[test]
+fn the_apps_sign_in_and_its_events_reach_a_hosts_spaces() {
+    let space = Copy::of("supply-chain");
+    let told: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&told);
+    let opts = options().on_event(Arc::new(move |e: &lorefile::Event| seen.lock().unwrap().push(e.kind().to_string()))).identify(|req| Some(HostCaller::new(Verified::new(req.header("X-Acme-User")?, "acme-sign-in").ok()?, TokenLevel::Propose)));
+    let host = Host::new(&opts);
+    let send = |msg: Json, user: Option<&str>| {
+        let body = msg.to_string();
+        let mut ask = Ask::new("POST", "/mcp").header("Content-Type", "application/json");
+        if let Some(u) = user {
+            ask = ask.header("X-Acme-User", u);
+        }
+        host.answer("shop", &space.0, None, ask.body(Some(body.len() as u64), std::io::Cursor::new(body.into_bytes()))).unwrap()
+    };
+    assert_eq!(send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), None).status, 401, "nobody the app signed in");
+    assert_eq!(send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }), Some("support-agent")).status, 200);
+    let proposed = send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "purchase", "means": "PurchaseOrder", "description": "What Support calls an order." } } }), Some("support-agent"));
+    assert_eq!(proposed.status, 200);
+    // told once each request is answered, as a server tells it
+    let kinds = told.lock().unwrap().clone();
+    assert!(kinds.contains(&"token_used".to_string()) && kinds.contains(&"proposal_created".to_string()), "{:?}", kinds);
+}
+
+/// A space kept in a bucket (#110), through a host: closing it lets go of its folder, opening it again
+/// reads the bucket, and two hosts (two processes, each with a folder of its own) on one bucket keep every
+/// save. The bucket is the stand-in of tests/support/bucket.rs, which this process is pointed at.
+#[cfg(feature = "bucket")]
+#[path = "support/bucket.rs"]
+mod stand_in;
+
+#[cfg(feature = "bucket")]
+#[test]
+fn a_space_in_a_bucket_closes_opens_again_and_two_hosts_keep_every_save() {
+    let b = stand_in::StandIn::start();
+    std::env::set_var("STORAGE_EMULATOR_HOST", &b.url);
+    let at = std::env::temp_dir().join(format!("lorefile-host-bucket-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&at);
+    fs::create_dir_all(at.join("a/hr")).unwrap();
+    fs::write(at.join("a/hr/ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+    fs::write(at.join("a/hr/types.yaml"), "entities:\n  - entity: Shift\n    description: One person's hours on one day.\n    properties:\n      id: { type: string, key: true }\n").unwrap();
+    let opts = options().allow_edit(true);
+    let (one, two) = (Host::new(&opts), Host::new(&opts));
+    let address = Some("gs://restaurant/hr");
+    let sign_in = |host: &Host, dir: &Path| -> String {
+        let reply = host.answer("hr", dir, address, Ask::new("GET", &format!("/?token={}", LOGIN))).unwrap();
+        assert_eq!(reply.status, 303);
+        reply.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.split(';').next().unwrap().to_string()
+    };
+    let edit = |host: &Host, dir: &Path, cookie: &str, text: &str| {
+        let body = json!({ "op": "set_type_description", "type": "Shift", "text": text }).to_string();
+        let ask = Ask::new("POST", "/api/patch").header("Cookie", cookie).header("X-Lorefile", "page").header("X-Lorefile-Me", "Sam").header("Content-Type", "application/json").body(Some(body.len() as u64), std::io::Cursor::new(body.into_bytes()));
+        host.answer("hr", dir, address, ask).unwrap().status
+    };
+    let describe = |host: &Host, dir: &Path, cookie: &str| {
+        let reply = host.answer("hr", dir, address, Ask::new("GET", "/api/describe?name=Shift").header("Cookie", cookie).header("X-Lorefile-Me", "Sam")).unwrap();
+        let mut text = String::new();
+        reply.into_reader().read_to_string(&mut text).unwrap();
+        text
+    };
+    let cookie = sign_in(&one, &at.join("a/hr"));
+    assert!(cookie.starts_with("lorefile-"), "{}", cookie);
+    assert_eq!(edit(&one, &at.join("a/hr"), &cookie, "A line on the rota."), 200);
+
+    // closed: the folder is let go of, so a server can take it at once
+    one.close("hr").unwrap();
+    assert_eq!(one.open_spaces(), 0);
+    let server = Server::start(at.join("a/hr"), &opts.clone().bucket("gs://restaurant/hr")).unwrap();
+    server.stop().unwrap();
+
+    // a host with an empty folder of its own fills it from the bucket; the cookie is the same, as a
+    // server's on the same bucket is
+    let cookie_two = sign_in(&two, &at.join("b/hr"));
+    assert_eq!(cookie_two, cookie);
+    let seen = describe(&two, &at.join("b/hr"), &cookie);
+    assert!(seen.contains("A line on the rota."), "Sam's draft: {}", seen);
+
+    // both at once, each on its own folder: every save is kept
+    std::thread::scope(|s| {
+        let a = s.spawn(|| (0..5).map(|i| edit(&one, &at.join("a/hr"), &cookie, &format!("one {}", i))).collect::<Vec<_>>());
+        let b2 = s.spawn(|| (0..5).map(|i| edit(&two, &at.join("b/hr"), &cookie, &format!("two {}", i))).collect::<Vec<_>>());
+        assert!(a.join().unwrap().iter().chain(b2.join().unwrap().iter()).all(|s| *s == 200));
+    });
+    let log = |host: &Host, dir: &Path| {
+        let reply = host.answer("hr", dir, address, Ask::new("GET", "/api/activity").header("Cookie", &cookie).header("X-Lorefile-Me", "Sam")).unwrap();
+        let mut text = String::new();
+        reply.into_reader().read_to_string(&mut text).unwrap();
+        text
+    };
+    // the first save and all ten, in the log each host reads from the bucket (a read looks at the bucket
+    // every few seconds, as a server's does)
+    let saves = |seen: &str| serde_json::from_str::<Json>(seen).unwrap()["activity"].as_array().unwrap().iter().filter(|e| e["text"].as_str().is_some_and(|t| t.starts_with("described Shift"))).count();
+    for (who, host, dir) in [("one", &one, at.join("a/hr")), ("two", &two, at.join("b/hr"))] {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let mut seen = log(host, &dir);
+        while saves(&seen) < 11 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(250));
+            seen = log(host, &dir);
+        }
+        assert_eq!(saves(&seen), 11, "host {}: {}", who, seen);
+    }
+    let last = describe(&one, &at.join("a/hr"), &cookie);
+    assert!(last.contains("one 4") || last.contains("two 4"), "{}", last);
+    let _ = fs::remove_dir_all(&at);
+}

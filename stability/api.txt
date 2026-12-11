@@ -47,6 +47,10 @@ enum Verdict::Fail
 enum Verdict::Pass
 enum Verdict::Unknown
 enum Verdict::Warn
+fn Ask::body(self, length: Option<u64>, body: impl std::io::Read + Send + 'static) -> Ask cfg(feature = "serve")   [experimental]
+fn Ask::header(self, name: &str, value: &str) -> Ask cfg(feature = "serve")   [experimental]
+fn Ask::new(method: &str, target: &str) -> Ask cfg(feature = "serve")   [experimental]
+fn Ask::peer(self, ip: std::net::IpAddr) -> Ask cfg(feature = "serve")   [experimental]
 fn Change::ops(ops: impl IntoIterator<Item = serde_json::Value>) -> Change
 fn Commit::accepted_by(&self) -> Option<&str>   [experimental]
 fn Commit::at(&self) -> &str   [experimental]
@@ -66,6 +70,11 @@ fn Event::space(&self) -> Option<&str>   [experimental]
 fn FolderStore::dir(&self) -> &std::path::Path   [experimental]
 fn FolderStore::new(dir: impl AsRef<std::path::Path>) -> Result<FolderStore, Error>   [experimental]
 fn HistoryEntry::new(id: &str, at: &str, author: &str, summary: &str, files: Vec<String>) -> HistoryEntry   [experimental]
+fn Host::answer(&self, space: &str, dir: impl AsRef<std::path::Path>, address: Option<&str>, ask: Ask) -> Result<Reply, Error> cfg(feature = "serve")   [experimental]
+fn Host::close(&self, space: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn Host::most_open(self, n: usize) -> Host cfg(feature = "serve")   [experimental]
+fn Host::new(options: &ServeOptions) -> Host cfg(feature = "serve")   [experimental]
+fn Host::open_spaces(&self) -> usize cfg(feature = "serve")   [experimental]
 fn HostCaller::new(who: Verified, level: TokenLevel) -> HostCaller cfg(feature = "serve")   [experimental]
 fn HostCaller::private(self, yes: bool) -> HostCaller cfg(feature = "serve")   [experimental]
 fn HostCaller::spaces<'a>(self, ids: impl IntoIterator<Item = &'a str>) -> HostCaller cfg(feature = "serve")   [experimental]
@@ -105,6 +114,8 @@ fn PullOptions::new() -> PullOptions cfg(feature = "git-builtin")   [experimenta
 fn PullOptions::token(self, token: &str) -> PullOptions cfg(feature = "git-builtin")   [experimental]
 fn PushOptions::new() -> PushOptions cfg(feature = "git-builtin")   [experimental]
 fn PushOptions::token(self, token: &str) -> PushOptions cfg(feature = "git-builtin")   [experimental]
+fn Reply::body_length(&self) -> Option<u64> cfg(feature = "serve")   [experimental]
+fn Reply::into_reader(self) -> impl std::io::Read + Send cfg(feature = "serve")   [experimental]
 fn Report::diagnostics(&self) -> &[Diagnostic]
 fn Report::errors(&self) -> impl Iterator<Item = &Diagnostic>
 fn Report::ok(&self) -> bool
@@ -219,11 +230,14 @@ impl StateStore for MemoryStore
 impl Store for FolderStore
 impl Store for MemoryStore
 impl std::error::Error for Error
+impl std::fmt::Debug for Ask cfg(feature = "serve")
+impl std::fmt::Debug for Host cfg(feature = "serve")
 impl std::fmt::Debug for HostRequest<'_> cfg(feature = "serve")
 impl std::fmt::Debug for LockGuard
 impl std::fmt::Debug for McpSession
 impl std::fmt::Debug for PullOptions cfg(feature = "git-builtin")
 impl std::fmt::Debug for PushOptions cfg(feature = "git-builtin")
+impl std::fmt::Debug for Reply cfg(feature = "serve")
 impl std::fmt::Debug for ServeOptions cfg(feature = "serve")
 impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
@@ -256,6 +270,7 @@ struct Approval.when: Option<String>
 struct Approvers [non_exhaustive] Clone, Copy, Debug, Eq, PartialEq, Serialize   [experimental]
 struct Approvers.have: usize   [experimental]
 struct Approvers.need: usize   [experimental]
+struct Ask cfg(feature = "serve")   [experimental]
 struct Caller [non_exhaustive] Clone, Debug, Serialize
 struct Caller.allowed: bool
 struct Caller.known_by: String
@@ -308,6 +323,7 @@ struct HistoryEntry.author: String   [experimental]
 struct HistoryEntry.files: Vec<String>   [experimental]
 struct HistoryEntry.id: String   [experimental]
 struct HistoryEntry.summary: String   [experimental]
+struct Host cfg(feature = "serve")   [experimental]
 struct HostCaller Clone, Debug cfg(feature = "serve")   [experimental]
 struct HostRequest cfg(feature = "serve")   [experimental]
 struct Import Clone, Debug   [experimental]
@@ -364,6 +380,9 @@ struct Queued.summary: String
 struct RefusedClaim [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct RefusedClaim.n: usize   [experimental]
 struct RefusedClaim.why: String   [experimental]
+struct Reply cfg(feature = "serve")   [experimental]
+struct Reply.headers: Vec<(String, String)>   [experimental]
+struct Reply.status: u16   [experimental]
 struct Report Clone, Debug, Serialize
 struct Report.diagnostics: Vec<Diagnostic>   [serialized, not public]
 struct Rev Clone, Debug, Eq, Hash, PartialEq   [experimental]
