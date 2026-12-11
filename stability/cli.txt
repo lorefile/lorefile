@@ -123,6 +123,7 @@ lorefile serve --events-webhook              a value
 lorefile serve --events-webhook-file         a value
 lorefile serve --host                        a value
 lorefile serve --i-know                      flag
+lorefile serve --max-upload-mb               a value
 lorefile serve --no-auth                     flag
 lorefile serve --no-commit-edits             flag
 lorefile serve --no-history                  flag

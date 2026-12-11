@@ -3460,6 +3460,7 @@ pub struct ServeOptions {
     // lane E: mcp (#116): both on by default, so they are kept as "off"
     no_mcp_sessions: bool,
     no_mcp_streams: bool,
+    max_upload_mb: Option<u32>,
     // lane D: host
 }
 
@@ -3512,6 +3513,7 @@ impl std::fmt::Debug for ServeOptions {
             // lane E: mcp
             .field("mcp_sessions", &!self.no_mcp_sessions)
             .field("mcp_streams", &!self.no_mcp_streams)
+            .field("max_upload_mb", &self.max_upload_mb)
             // lane D: host
             .finish()
     }
@@ -3665,6 +3667,17 @@ impl ServeOptions {
     /// next tool answer.
     pub fn mcp_streams(mut self, on: bool) -> ServeOptions {
         self.no_mcp_streams = !on;
+        self
+    }
+
+    /// \[experimental\] The largest upload, in megabytes, as `lorefile serve --max-upload-mb` (#128):
+    /// a request body on the page and the text of one bundle (`propose_bundle`), which are 4 MB and
+    /// 5 MB without it. `/mcp` then takes twice that and 2 MB more, as JSON escaping can nearly double
+    /// a bundle's text. A body over its limit is still refused by its declared length, before it is
+    /// read. 1 to 1024: a body is held whole in memory while it is answered; [`Server::start`]
+    /// refuses any other number.
+    pub fn max_upload_mb(mut self, mb: u32) -> ServeOptions {
+        self.max_upload_mb = Some(mb);
         self
     }
 }
@@ -4223,6 +4236,8 @@ pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<
     }
     let tools = options.tools.internal()?;
     let refused = |message: String| Error::Refused { message };
+    // lane E: the largest upload (#128), refused before anything is opened
+    let uploads = crate::serve::Uploads::of_mb(options.max_upload_mb).map_err(|e| refused(e.replace("the largest upload", "max_upload_mb")))?;
     // the folder and its bucket made one, before anything looks at the folder (#110)
     let home = match &options.bucket {
         Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
@@ -4271,6 +4286,7 @@ pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<
         // lane C: bucket
         // lane E: mcp
         mcp: crate::serve::McpHttp { sessions: !options.no_mcp_sessions, streams: !options.no_mcp_streams },
+        uploads,
         // lane D: host
         ..crate::serve::Setup::new(reg, edit, login)
     })
@@ -4429,6 +4445,7 @@ impl McpSession {
             // the library loads no built-in example
             show_examples: false,
             embedded: true,
+            max_bundle: crate::bundle::MAX_BYTES,
             changed: self.changed,
             seen: None,
         }

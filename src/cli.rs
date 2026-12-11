@@ -239,6 +239,11 @@ enum Cmd {
         /// one. Sessions still note a change made outside in their next tool answer.
         #[arg(long)]
         no_mcp_streams: bool,
+        /// [experimental] The largest upload, in megabytes (1 to 1024): a request body on the page
+        /// and the text of one bundle, 4 MB and 5 MB without it. /mcp then takes twice that and 2 MB
+        /// more. A body over its limit is refused by its declared length, before it is read.
+        #[arg(long, value_name = "MB")]
+        max_upload_mb: Option<u32>,
         /// [experimental] Append one JSON line per event to this file (#74): proposals queued,
         /// accepted and set aside, checks, saves and changes made outside, named tokens in use.
         /// Outside the served folder, or under its .lorefile/. The activity log is kept as before.
@@ -1220,6 +1225,7 @@ pub fn main() -> Result<()> {
             // lane E: mcp
             no_mcp_sessions,
             no_mcp_streams,
+            max_upload_mb,
             // lane D: host
             ..
         } => {
@@ -1250,6 +1256,7 @@ pub fn main() -> Result<()> {
                 // lane C: bucket
                 // lane E: mcp
                 mcp: serve::McpHttp { sessions: !no_mcp_sessions, streams: !no_mcp_streams },
+                uploads: serve::Uploads::of_mb(max_upload_mb).map_err(|e| anyhow::anyhow!("--max-upload-mb: {}", e))?,
                 // lane D: host
                 ..serve::Setup::new(reg, edit, login)
             };

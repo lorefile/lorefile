@@ -906,11 +906,62 @@ const SHIPPED_HISTORY: &str = "off (shipped example, read-only)";
 
 const WRITE_REFUSED: &str = "writes need the `X-Lorefile: write` header the page sends, an Origin that matches the Host, and the page's own sign-in, never a bearer token (an agent proposes with its token over /mcp, and a person accepts on the page); cross-site requests are refused";
 
-/// Bodies larger than this are refused before they are read.
+/// Bodies larger than this are refused before they are read, unless the server allows more (`Uploads`).
 const MAX_BODY: usize = 4 * 1024 * 1024;
 /// An MCP request may carry a bundle (`propose_bundle`: up to 5 MB of text, which JSON escaping
 /// can nearly double), so `/mcp` takes more.
 const MAX_MCP_BODY: usize = 12 * 1024 * 1024;
+
+/// How large an upload may be (#128), in one place for every way a request reaches a space: the
+/// largest request body on the page, on `/mcp`, and the most text one bundle holds. By default 4 MB,
+/// 12 MB and 5 MB. `lorefile serve --max-upload-mb N` (`ServeOptions::max_upload_mb`) makes the page's
+/// body and the bundle N MB, and `/mcp`'s twice that and 2 MB more, as JSON escaping can nearly double
+/// a bundle's text. OAuth's own addresses keep their 16 KB whatever it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Uploads {
+    /// The largest page body and bundle, in bytes; `None`: the defaults.
+    max: Option<usize>,
+}
+
+impl Uploads {
+    /// The most `--max-upload-mb` allows: a body is held whole in memory while it is answered.
+    pub const MAX_MB: u32 = 1024;
+
+    /// `--max-upload-mb`: none, the defaults; else 1 to `MAX_MB` megabytes.
+    pub fn of_mb(mb: Option<u32>) -> Result<Uploads, String> {
+        match mb {
+            None => Ok(Uploads::default()),
+            Some(n) if (1..=Uploads::MAX_MB).contains(&n) => Ok(Uploads { max: Some(n as usize * 1024 * 1024) }),
+            Some(n) => Err(format!("the largest upload is 1 to {} MB, not {}", Uploads::MAX_MB, n)),
+        }
+    }
+
+    /// The largest request body on the page.
+    pub fn page(&self) -> usize {
+        self.max.unwrap_or(MAX_BODY)
+    }
+
+    /// The largest request body on `/mcp`.
+    pub fn mcp(&self) -> usize {
+        self.max.map(|m| m * 2 + 2 * 1024 * 1024).unwrap_or(MAX_MCP_BODY)
+    }
+
+    /// The most text one bundle holds.
+    pub fn bundle(&self) -> usize {
+        self.max.unwrap_or(crate::bundle::MAX_BYTES)
+    }
+
+    /// The largest body a request to `path` may carry, and the words that say it: on one of OAuth's
+    /// own addresses (`oauth`) 16 KB, on `/mcp` `mcp()`, elsewhere `page()`.
+    pub fn body_cap(&self, oauth: bool, path: &str) -> (usize, String) {
+        let cap = match oauth {
+            true => oauth::MAX_BODY,
+            false if path == "/mcp" => self.mcp(),
+            false => self.page(),
+        };
+        (cap, crate::bundle::size_words(cap))
+    }
+}
 
 /// Needs you › Move to format 5 (format 5 spec, E8): `lorefile migrate` on this one space, pressed
 /// by a person on the page. The same engine as the CLI: refused when the moved space would not
@@ -1054,7 +1105,7 @@ fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, builtin: bool, edit: EditC
             // whose page it was sent from (#108), and nothing straight to main while a review is required
             let via = req.me.person().map(|p| format!("agent via API (for {})", p.name)).unwrap_or_else(|| "agent via API".to_string());
             let edit = if ctx.require_review { EditConfig { allow: false, commit: false, reviewed: true, ..edit } } else { edit };
-            let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&via).with_private(st);
+            let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&via).with_private(st).with_max_bundle(ctx.uploads.bundle());
             let r = srv.call_tool(str_field(body, "name"), &args);
             (r, srv.reload_needed.get(), srv.saved.take())
         };
@@ -2414,6 +2465,8 @@ pub struct Setup {
     // lane E: mcp
     /// Whether `/mcp` hands out sessions and opens notification streams (#116): both, by default.
     pub mcp: McpHttp,
+    /// How large an upload may be (#128): today's limits, by default.
+    pub uploads: Uploads,
     // lane D: host
 }
 
@@ -2436,6 +2489,7 @@ impl Setup {
             // lane C: bucket
             // lane E: mcp
             mcp: McpHttp::default(),
+            uploads: Uploads::default(),
             // lane D: host
         }
     }
@@ -2464,6 +2518,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
         // lane C: bucket
         // lane E: mcp
         mcp,
+        uploads,
         // lane D: host
     } = setup;
     let login = &login;
@@ -2549,6 +2604,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
         // lane C: bucket
         // lane E: mcp
         mcp,
+        uploads,
         // lane D: host
     });
     let reg = Arc::new(Mutex::new(reg));
@@ -2749,6 +2805,8 @@ struct Ctx {
     sessions: Mutex<Sessions>,
     /// Whether `/mcp` hands out sessions and opens notification streams (#116).
     mcp: McpHttp,
+    /// How large an upload may be (#128).
+    uploads: Uploads,
     /// What wakes the notification streams (#61), and what a host's events can wait on (#74).
     changes: Arc<Changes>,
     /// The notification streams open now: `MAX_STREAMS` in all, `MAX_STREAMS_EACH` for one token
@@ -3527,7 +3585,7 @@ fn respond(mut asked: Asked, body: &mut dyn Read, len: Option<usize>, reg: &Mute
     let resp = match let_in {
         Err(resp) => sure_sign_in(&mut asked, resp, reg, ctx),
         Ok(d) if asked.wants_stream() => return Answered::Stream(Box::new(asked), d.who.unwrap_or(Caller::Owner)),
-        Ok(d) => match read_body(body, len, &mut asked, &d).and_then(|()| settle_again(&first, &mut asked, d, ctx)) {
+        Ok(d) => match read_body(body, len, &mut asked, &d, ctx.uploads).and_then(|()| settle_again(&first, &mut asked, d, ctx)) {
             Err(resp) => resp,
             Ok(d) => kept_answer(&mut asked, d, reg, ctx),
         },
@@ -3680,16 +3738,12 @@ fn in_time(since: Instant, got: usize) -> bool {
 
 /// Read the request's body into `asked`, or refuse one over its limit (before reading when it says its
 /// length, `len`, else as soon as it passes the limit) or past its time (`in_time`).
-fn read_body(from: &mut dyn Read, len: Option<usize>, asked: &mut Asked, door: &Door) -> Result<(), Resp> {
+fn read_body(from: &mut dyn Read, len: Option<usize>, asked: &mut Asked, door: &Door, uploads: Uploads) -> Result<(), Resp> {
     let reads = if door.oauth { asked.method == Method::Post } else { matches!(asked.method, Method::Post | Method::Delete | Method::Put) };
     if !reads {
         return Ok(());
     }
-    let (cap, words) = match door.oauth {
-        true => (oauth::MAX_BODY, "16 KB"),
-        false if asked.path == "/mcp" => (MAX_MCP_BODY, "12 MB"),
-        false => (MAX_BODY, "4 MB"),
-    };
+    let (cap, words) = uploads.body_cap(door.oauth, &asked.path);
     let long = len.is_some_and(|n| n > cap) || {
         let (since, mut bytes, mut part) = (Instant::now(), Vec::new(), [0u8; 16 * 1024]);
         let mut from = from.take(cap as u64 + 1);
@@ -5088,6 +5142,7 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         // lane B: rule functions
         // lane C: bucket
         // lane E: mcp
+        max_bundle: ctx.uploads.bundle(),
         // lane D: host
     };
     let mut reply = hub.handle_body(&msg);
