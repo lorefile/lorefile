@@ -40,6 +40,8 @@ CHANGELOG section.
      change (a fail or unknown may become a pass), the owner's yes. See
      `specs/2026-12-02-format-freeze.md`, step 2a.
    - Does `stability/format-4.txt` or `stability/format-5.txt` change? Neither may: a shipped format's list is frozen (STABILITY.md).
+     The one exception is format 5's `rule fn app` line, added once in 0.4.11 (#114) by the maintainer's
+     decision: `scripts/format-guard.sh` allows exactly that line (`ALLOWED_5`) and nothing else.
    - Does the diff touch `scripts/format-guard.sh`, `ci.yml` or `release.yml`? A guard kept in the
      repository it guards can be edited with what it guards: read those lines with a second pair of eyes.
    - Which pin files' `space_sha256` changed? Each one means its space (or a base it uses)
@@ -74,7 +76,7 @@ git push origin vX.Y.Z
 ```
 
 Its first job runs `scripts/format-guard.sh`: a frozen `stability/format-N.txt` that differs from
-its first frozen copy or from the last release's, a list removed, or a release tag on a commit
+its first frozen copy or from the last release's (apart from format 5's one `rule fn app` line, #114), a list removed, or a release tag on a commit
 `main` doesn't have stops the release before anything publishes. When a new format ships, add its first frozen copy to `FROZEN` in that script once, right after the
 release: `N:<the commit main released it from>`, in the same change as `tests/format_guard.rs`'s line
 that pins it. Format 4's is `d52dbf4` (0.3.5) and format 5's is `f02fedc` (0.4.0).

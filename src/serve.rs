@@ -2656,7 +2656,8 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
 /// What one request runs inside, however it came, from its first byte to its answer sent: what it
 /// emits is told to the host once it is answered (#74).
 fn within<T>(reg: &Arc<Mutex<Registry>>, ctx: &Ctx, f: impl FnOnce() -> T) -> T {
-    // lane B: rule functions
+    // lane B: rule functions (the ones `app(…)` may call during this request, #114)
+    let f = || crate::rules::with_app_functions(Some(&ctx.functions), f);
     match &ctx.events {
         Some(hook) => crate::events::scoped(Some(hook), Some(space_namer(Arc::clone(reg))), f),
         None => f(),
@@ -2695,6 +2696,8 @@ pub struct Setup {
     /// The page's menu links (#112), checked (`menu_link`); none: the page as it is.
     pub menu: Vec<MenuLink>,
     // lane B: rule functions
+    /// The functions a guardrail reads with `app("name", …)` (#114); the program gives none.
+    pub functions: crate::rules::AppFunctions,
     // lane C: bucket
     // lane E: mcp
     // lane D: host
@@ -2717,6 +2720,7 @@ impl Setup {
             // lane A: page
             menu: Vec::new(),
             // lane B: rule functions
+            functions: Default::default(),
             // lane C: bucket
             // lane E: mcp
             // lane D: host
@@ -2767,6 +2771,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         // lane A: page
         menu,
         // lane B: rule functions
+        functions,
         // lane C: bucket
         // lane E: mcp
         // lane D: host
@@ -2847,6 +2852,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         // lane A: page
         page: menu_page(&menu).map_err(|e| anyhow::anyhow!(e))?,
         // lane B: rule functions
+        functions,
         // lane C: bucket
         // lane E: mcp
         // lane D: host
@@ -3058,6 +3064,9 @@ struct Ctx {
     /// When `token_used` was last told for each named token or connection: at each session's
     /// first request, else at most every `tokens::USE_SAVE_EVERY` seconds.
     token_told: Mutex<HashMap<(String, String), Instant>>,
+    // lane B: rule functions
+    /// The functions a guardrail reads with `app("name", …)` (#114), set for each request by `within`.
+    functions: crate::rules::AppFunctions,
 }
 
 impl Ctx {
