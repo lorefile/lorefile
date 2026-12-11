@@ -819,8 +819,10 @@ fn identify_answers_as_the_caller_the_host_verified_and_none_falls_through() {
     assert!(names.contains(&"validate".to_string()) && !names.contains(&"propose_patch".to_string()), "{:?}", names);
     let r = mcp_with(addr, &reader, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "brief", "means": "Report", "reason": "x" } } }));
     assert_eq!(r.json()["result"]["content"][0]["text"], "this caller may only read: the app that signed it in made it so");
-    // the hook opens /mcp only: the page and its API stay behind the page's sign-in
-    assert_eq!(http(addr, "GET", "/api/activity", &[("X-Acme-User", "reporting-agent")], "").status, 401);
+    // the hook is asked about the page too (#113): what it answers opens the page as that person, and
+    // what it doesn't stays behind the page's own sign-in
+    assert_eq!(http(addr, "GET", "/api/activity", &[("X-Acme-User", "reporting-agent")], "").status, 200);
+    assert_eq!(http(addr, "GET", "/api/activity", &[], "").status, 401);
     server.stop().unwrap();
 }
 
