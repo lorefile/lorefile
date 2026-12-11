@@ -334,10 +334,20 @@ impl Home {
     /// filled from the folder, an empty folder from the bucket, and the same space goes on where it was.
     /// Two different spaces are an error in words, with nothing changed.
     pub fn open(dir: &Path, address: &str) -> Result<Home, String> {
+        Home::open_with(dir, address, &google::Opening::new(None))
+    }
+
+    /// [`Home::open`], for one of the many spaces a server opens (#115): the spaces opened with one `opening`
+    /// share its connections to Google, and the pass the app lends, if it lends one. Dropping the `Home`
+    /// closes the one file it keeps open, the folder's lock, and the folder is free for another.
+    pub fn open_with(dir: &Path, address: &str, opening: &google::Opening) -> Result<Home, String> {
         let (bucket, folder) = google::address(address)?;
-        google::key_is_elsewhere(dir)?;
+        // with a pass the app lends, there is no key file to look for
+        if !opening.lends() {
+            google::key_is_elsewhere(dir)?;
+        }
         let shown = format!("gs://{}/{}", bucket, folder).trim_end_matches('/').to_string();
-        Home::with(dir, shown, Box::new(google::Google::open(&bucket, &folder)))
+        Home::with(dir, shown, Box::new(google::Google::open(&bucket, &folder, opening)))
     }
 
     pub(super) fn with(dir: &Path, shown: String, bucket: Box<dyn Bucket>) -> Result<Home, String> {

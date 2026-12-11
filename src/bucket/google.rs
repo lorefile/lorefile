@@ -6,12 +6,16 @@
 //! the pass is in any file, line, page or answer of Lorefile's. Both go to Google's own addresses, fixed
 //! here: an address in the key file is not looked at. `STORAGE_EMULATOR_HOST` points at a stand-in for
 //! Cloud Storage (a test's); then no key is read and none is sent.
+//!
+//! Or the app lends the pass (#115, `ServeOptions::bucket_pass`): then no key is looked for at all. The
+//! app's function is called when there is no pass or it ends within a minute, and at no other time; the
+//! pass it gives is kept in memory only, and goes to Cloud Storage (or the stand-in) only.
 
 use super::{most, time_for, Bucket, Fail, Got};
 use serde_json::{json, Value as Json};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 const STORAGE: &str = "https://storage.googleapis.com";
 const SIGN_IN: &str = "https://oauth2.googleapis.com/token";
@@ -25,8 +29,36 @@ const STAND_IN: &str = "STORAGE_EMULATOR_HOST";
 enum Key {
     File(PathBuf),
     OwnAccount,
+    /// The app lends a pass when one is needed (#115).
+    Lent(super::Pass),
     /// A stand-in takes no key.
     None,
+}
+
+/// A pass while it lasts, and when to ask for the next.
+type Kept = Arc<Mutex<Option<(String, Instant)>>>;
+
+/// What every space one server opens shares (#115): the pass the app lends, if it lends one, with that pass
+/// while it lasts, so that a thousand spaces ask the app once and not a thousand times; and one pool of
+/// connections to Google, so that each space doesn't keep its own.
+#[derive(Clone)]
+pub struct Opening {
+    lent: Option<super::Pass>,
+    agent: ureq::Agent,
+    kept: Kept,
+}
+
+impl Opening {
+    pub fn new(lent: Option<super::Pass>) -> Opening {
+        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).proxy(None).user_agent(format!("lorefile/{}", env!("CARGO_PKG_VERSION"))).tls_config(tls).build().into();
+        Opening { lent, agent, kept: Kept::default() }
+    }
+
+    /// The app lends the pass: no key is looked for.
+    pub(super) fn lends(&self) -> bool {
+        self.lent.is_some()
+    }
 }
 
 pub(super) struct Google {
@@ -39,8 +71,8 @@ pub(super) struct Google {
     /// `hr/`, or empty for the bucket's top.
     folder: String,
     key: Key,
-    /// The hour's pass, and when to ask for the next.
-    pass: Mutex<Option<(String, Instant)>>,
+    /// The hour's pass, and when to ask for the next: the `Opening`'s, for a pass the app lends.
+    pass: Kept,
 }
 
 /// `gs://restaurant/hr` as the bucket and the folder in it: `("restaurant", "hr/")`.
@@ -91,21 +123,22 @@ fn is_in(file: &Path, dir: &Path) -> bool {
 }
 
 impl Google {
-    pub(super) fn open(bucket: &str, folder: &str) -> Google {
-        let (storage, key) = match (set(STAND_IN), set(KEY_FILE)) {
-            (Some(host), _) => (if host.contains("://") { host } else { format!("http://{}", host) }.trim_end_matches('/').to_string(), Key::None),
-            (None, Some(file)) => (STORAGE.to_string(), Key::File(file.into())),
-            (None, None) => (STORAGE.to_string(), Key::OwnAccount),
+    pub(super) fn open(bucket: &str, folder: &str, opening: &Opening) -> Google {
+        let stand_in = set(STAND_IN).map(|host| if host.contains("://") { host } else { format!("http://{}", host) }.trim_end_matches('/').to_string());
+        // with a pass the app lends, no key file is read and no Google server asked for its account
+        let key = match (&opening.lent, &stand_in) {
+            (Some(lent), _) => Key::Lent(lent.clone()),
+            (None, Some(_)) => Key::None,
+            (None, None) => set(KEY_FILE).map(|file| Key::File(file.into())).unwrap_or(Key::OwnAccount),
         };
-        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-        let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).proxy(None).user_agent(format!("lorefile/{}", env!("CARGO_PKG_VERSION"))).tls_config(tls).build().into();
-        Google { agent, storage, sign_in: SIGN_IN.into(), own_account: OWN_ACCOUNT.into(), bucket: bucket.to_string(), folder: folder.to_string(), key, pass: Mutex::new(None) }
+        let pass = if matches!(key, Key::Lent(_)) { opening.kept.clone() } else { Kept::default() };
+        Google { agent: opening.agent.clone(), storage: stand_in.unwrap_or_else(|| STORAGE.to_string()), sign_in: SIGN_IN.into(), own_account: OWN_ACCOUNT.into(), bucket: bucket.to_string(), folder: folder.to_string(), key, pass }
     }
 
     /// A stand-in's, in tests: no key, and nothing read from the environment.
     #[cfg(test)]
     pub(super) fn at(storage: &str, folder: &str) -> Google {
-        Google { storage: storage.into(), key: Key::None, ..Google::open("restaurant", folder) }
+        Google { storage: storage.into(), key: Key::None, ..Google::open("restaurant", folder, &Opening::new(None)) }
     }
 
     /// The pass for the next hour or what is left of this one; `None` for a stand-in.
@@ -116,6 +149,13 @@ impl Google {
         }
         let answer = match &self.key {
             Key::None => return Ok(None),
+            Key::Lent(lend) => {
+                let (pass, ends) = lent(lend)?;
+                // asked for again a minute before it ends, so none runs out on the way
+                let lasts = ends.duration_since(SystemTime::now()).unwrap_or_default().saturating_sub(Duration::from_secs(60));
+                *kept = Some((pass.clone(), Instant::now() + lasts));
+                return Ok(Some(pass));
+            }
             Key::OwnAccount => {
                 // it answers at once, but not in the first seconds of a server that just started; anywhere but
                 // on Google's servers nobody does
@@ -185,6 +225,14 @@ impl Google {
         }
     }
 
+    /// What signs in, in words.
+    fn whose(&self) -> &'static str {
+        match self.key {
+            Key::Lent(_) => "the pass the app lends",
+            _ => "this server's key",
+        }
+    }
+
     fn name(&self, name: &str) -> String {
         encode(&format!("{}{}", self.folder, name))
     }
@@ -193,7 +241,8 @@ impl Google {
     fn failed(&self, code: u16, said: &[u8]) -> Fail {
         match code {
             409 | 429 => Fail::Busy(format!("the bucket is busy (HTTP {})", code)),
-            401 | 403 => Fail::Refused(format!("Google doesn't let this server's key use the bucket {}: give its account the role Storage Object User there", self.bucket)),
+            401 if matches!(self.key, Key::Lent(_)) => Fail::Refused("Google turned down the pass the app lends, a new one too (HTTP 401): give one for Cloud Storage that has not ended".into()),
+            401 | 403 => Fail::Refused(format!("Google doesn't let {} use the bucket {}: give its account the role Storage Object User there", self.whose(), self.bucket)),
             404 => Fail::Refused(format!("there is no bucket {}", self.bucket)),
             408 | 500.. => Fail::Unreachable(format!("Google Cloud Storage has a problem (HTTP {})", code)),
             _ => Fail::Refused(format!("Google Cloud Storage said no (HTTP {}: {})", code, serde_json::from_slice::<Json>(said).ok().and_then(|j| j["error"]["message"].as_str().map(|m| m.chars().take(200).collect::<String>())).unwrap_or_default())),
@@ -237,16 +286,31 @@ impl Bucket for Google {
         match self.key {
             Key::File(_) => "with the key file on this server",
             Key::OwnAccount => "with this Google Cloud server's own account",
+            Key::Lent(_) => "with a pass the app lends",
             Key::None => "with no key: STORAGE_EMULATOR_HOST points at a stand-in",
         }
     }
 
     fn elsewhere(&self) -> Option<String> {
-        let (scheme, rest) = self.storage.split_once("://").filter(|_| matches!(self.key, Key::None))?;
+        let (scheme, rest) = self.storage.split_once("://").filter(|_| self.storage != STORAGE)?;
         // a name and a password in front of the host are nobody's to see
         let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
         Some(format!("{}://{}", scheme, host.rsplit('@').next().unwrap_or(host)))
     }
+}
+
+/// A pass from the app's function, with when it ends; the app's own sentence when it has none. A pass that has
+/// ended, or has characters no pass has, is refused, and never repeated.
+fn lent(lend: &super::Pass) -> Result<(String, SystemTime), Fail> {
+    let given = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lend())).unwrap_or_else(|_| Err("its function for a pass stopped by itself".into()));
+    let (pass, ends) = given.map_err(|why| Fail::Unreachable(format!("the app gave no pass for Google Cloud Storage: {}", why.trim().chars().take(300).collect::<String>())))?;
+    if pass.is_empty() || !pass.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Fail::Refused("the pass the app gave for Google Cloud Storage has characters no pass has".into()));
+    }
+    if ends <= SystemTime::now() {
+        return Err(Fail::Unreachable("the pass the app gave for Google Cloud Storage had ended when Lorefile got it: give one that lasts a few minutes at least".into()));
+    }
+    Ok((pass, ends))
 }
 
 fn read(answer: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, String> {
@@ -373,7 +437,7 @@ mod tests {
         std::fs::create_dir_all(at.join("hr")).unwrap();
         std::fs::write(at.join("hr/ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
         let b = StandIn::start();
-        let start = |own: &str| Home::with(&at.join("hr"), "gs://restaurant/hr".into(), Box::new(Google { storage: b.url.clone(), own_account: own.into(), key: Key::OwnAccount, ..Google::open("restaurant", "hr/") }));
+        let start = |own: &str| Home::with(&at.join("hr"), "gs://restaurant/hr".into(), Box::new(Google { storage: b.url.clone(), own_account: own.into(), key: Key::OwnAccount, ..Google::open("restaurant", "hr/", &Opening::new(None)) }));
         // the first start stops at once, with the reason, when waiting doesn't help
         for (said, words) in [("200 OK", "this is no Google Cloud server"), ("404 Not Found\r\nMetadata-Flavor: Google", "has no account of its own: give it one")] {
             let (own, heard) = answers(vec![Some((said, "<html>a hotel's sign-in page</html>"))]);
@@ -447,6 +511,65 @@ mod tests {
         std::fs::remove_dir_all(&at).unwrap();
     }
 
+    /// The app lends the pass (#115). Two spaces opened with one `Opening` ask the app once while the pass
+    /// lasts, and send it to the bucket and nowhere else. A pass Google turns down is asked for again, once,
+    /// and the other space has the new one too.
+    #[test]
+    fn spaces_opened_together_ask_the_app_for_one_pass() {
+        let at = std::env::temp_dir().join(format!("lorefile-bucket-lent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        let b = StandIn::start();
+        b.passes(&["lent-one"]);
+        let (asked, next) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new("lent-one".to_string())));
+        let (n, given) = (asked.clone(), next.clone());
+        let opening = Opening::new(Some(Arc::new(move || {
+            *n.lock().unwrap() += 1;
+            Ok((given.lock().unwrap().clone(), SystemTime::now() + Duration::from_secs(3600)))
+        })));
+        let open = |space: &str| {
+            std::fs::create_dir_all(at.join(space)).unwrap();
+            std::fs::write(at.join(space).join("ontology.yaml"), format!("name: {}\nformat: 5\n", space)).unwrap();
+            Home::with(&at.join(space), format!("gs://restaurant/{}", space), Box::new(Google { storage: b.url.clone(), ..Google::open("restaurant", &format!("{}/", space), &opening) })).unwrap()
+        };
+        let (hr, kitchen) = (open("hr"), open("kitchen"));
+        assert_eq!(*asked.lock().unwrap(), 1, "one pass while it lasts");
+        assert!(hr.line().contains("with a pass the app lends") && hr.line().contains("not at Google"), "{}", hr.line());
+        b.passes(&["lent-two"]);
+        *next.lock().unwrap() = "lent-two".into();
+        kitchen.write(&|_: Moved| {}, |_| ()).unwrap();
+        hr.write(&|_: Moved| {}, |_| ()).unwrap();
+        assert_eq!(*asked.lock().unwrap(), 2);
+        assert!(b.heard().iter().all(|(h, _)| h.to_ascii_lowercase().contains("authorization: bearer lent-") && !h.starts_with("POST /token")));
+        drop((hr, kitchen));
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// What the app's function gives that is no pass is said in words, and the pass is never repeated.
+    #[test]
+    fn what_is_no_pass_is_said_and_never_repeated() {
+        fn lend(f: impl Fn() -> Result<(String, SystemTime), String> + Send + Sync + 'static) -> Result<(String, SystemTime), Fail> {
+            lent(&(Arc::new(f) as super::super::Pass))
+        }
+        let later = SystemTime::now() + Duration::from_secs(600);
+        match lend(move || Ok(("secret\r\nX-Evil: yes".to_string(), later))) {
+            Err(Fail::Refused(e)) => assert!(e.contains("characters no pass has") && !e.contains("secret") && !e.contains("Evil"), "{}", e),
+            other => panic!("{:?}", other),
+        }
+        match lend(|| Ok(("secret".to_string(), SystemTime::now() - Duration::from_secs(1)))) {
+            Err(Fail::Unreachable(e)) => assert!(e.contains("had ended") && !e.contains("secret"), "{}", e),
+            other => panic!("{:?}", other),
+        }
+        match lend(|| Err("the token service is down".to_string())) {
+            Err(Fail::Unreachable(e)) => assert_eq!(e, "the app gave no pass for Google Cloud Storage: the token service is down"),
+            other => panic!("{:?}", other),
+        }
+        match lend(|| panic!("a bug in the app")) {
+            Err(Fail::Unreachable(e)) => assert!(e.contains("stopped by itself"), "{}", e),
+            other => panic!("{:?}", other),
+        }
+        assert_eq!(lend(move || Ok(("ya29.a-b_c".to_string(), later))), Ok(("ya29.a-b_c".to_string(), later)));
+    }
+
     #[test]
     fn the_stand_ins_host_is_shown_without_a_password() {
         let at = |s: &str| Google::at(s, "hr/").elsewhere();
@@ -466,7 +589,7 @@ mod tests {
         let key = at.join("key.json");
         std::fs::write(&key, json!({ "type": "service_account", "client_email": "hr@restaurant.test", "private_key_id": "k1", "private_key": pem, "token_uri": "http://127.0.0.1:1/elsewhere" }).to_string()).unwrap();
         let b = StandIn::start();
-        let google = || Google { storage: b.url.clone(), sign_in: format!("{}/token", b.url), key: Key::File(key.clone()), ..Google::open("restaurant", "hr/") };
+        let google = || Google { storage: b.url.clone(), sign_in: format!("{}/token", b.url), key: Key::File(key.clone()), ..Google::open("restaurant", "hr/", &Opening::new(None)) };
         std::fs::write(at.join("hr/ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
         let home = Home::with(&at.join("hr"), "gs://restaurant/hr".into(), Box::new(google())).unwrap();
         let dir = crate::edit::canon(&at.join("hr"));

@@ -24,6 +24,8 @@ mod google;
 #[cfg(feature = "bucket")]
 mod home;
 #[cfg(feature = "bucket")]
+pub use google::Opening;
+#[cfg(feature = "bucket")]
 pub use home::Home;
 #[cfg(all(test, feature = "bucket"))]
 #[path = "../../tests/support/bucket.rs"]
@@ -38,6 +40,11 @@ const KNOWN: &str = "bucket/known.json";
 /// There while its server changes the folder.
 #[cfg(feature = "serve")]
 const TRYING: &str = "bucket/trying.json";
+
+/// A pass an app lends for its bucket (#115, `ServeOptions::bucket_pass`): a function that gives a short-lived
+/// Google access token and the time it ends, or the app's own sentence for why it has none.
+#[cfg(feature = "serve")]
+pub type Pass = std::sync::Arc<dyn Fn() -> Result<(String, std::time::SystemTime), String> + Send + Sync>;
 
 /// What changed in the folder under the server: what it keeps in memory is read again.
 #[cfg(feature = "serve")]
@@ -182,9 +189,25 @@ pub fn list_lock(dir: &Path, name: &str) -> Result<crate::edit::SpaceLock, Strin
 #[cfg(all(feature = "serve", not(feature = "bucket")))]
 pub enum Home {}
 
+/// A build without the `bucket` feature: nothing to share.
+#[cfg(all(feature = "serve", not(feature = "bucket")))]
+#[derive(Clone)]
+pub struct Opening;
+
+#[cfg(all(feature = "serve", not(feature = "bucket")))]
+impl Opening {
+    pub fn new(_lent: Option<Pass>) -> Opening {
+        Opening
+    }
+}
+
 #[cfg(all(feature = "serve", not(feature = "bucket")))]
 impl Home {
-    pub fn open(_dir: &Path, _address: &str) -> Result<Home, String> {
+    pub fn open(dir: &Path, address: &str) -> Result<Home, String> {
+        Home::open_with(dir, address, &Opening)
+    }
+
+    pub fn open_with(_dir: &Path, _address: &str, _opening: &Opening) -> Result<Home, String> {
         Err("this Lorefile was built without the `bucket` feature, so it can't keep a space in a bucket".into())
     }
 

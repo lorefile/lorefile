@@ -3457,6 +3457,7 @@ pub struct ServeOptions {
     // lane A: page
     // lane B: rule functions
     // lane C: bucket
+    bucket_pass: Option<crate::bucket::Pass>,
     // lane E: mcp
     // lane D: host
 }
@@ -3476,6 +3477,22 @@ impl ServeOptions {
     /// lost when a save is put back. Needs the `bucket` feature.
     pub fn bucket(mut self, address: &str) -> ServeOptions {
         self.bucket = Some(address.to_string());
+        self
+    }
+
+    /// \[experimental\] Sign in to the bucket with a pass your app lends, and no key anywhere (#115): a
+    /// function that returns a short-lived Google access token and the time it ends, such as one your app
+    /// gets from Google with workload identity federation on a serverless host. Lorefile calls it when it
+    /// has no pass or its pass ends within a minute, and at no other time, on the thread of the request
+    /// that needs it, so keep it quick. The pass is kept in memory only, sent to Cloud Storage only, and
+    /// never written, logged or shown: your app lends a short-lived pass, and Lorefile keeps no credential
+    /// (STABILITY.md, rule 11). With it, no key file is read and no Google server is asked for its account.
+    ///
+    /// An `Err` is your app's sentence: a save is refused with it, and people can go on reading, as when
+    /// the bucket can't be reached. Without `bucket_pass`, the key file and a Google Cloud server's own
+    /// account sign in as before. Needs the `bucket` feature.
+    pub fn bucket_pass(mut self, pass: impl Fn() -> Result<(String, std::time::SystemTime), String> + Send + Sync + 'static) -> ServeOptions {
+        self.bucket_pass = Some(Arc::new(pass));
         self
     }
 }
@@ -3507,6 +3524,7 @@ impl std::fmt::Debug for ServeOptions {
             // lane A: page
             // lane B: rule functions
             // lane C: bucket
+            .field("bucket_pass", &if self.bucket_pass.is_some() { "your app's pass" } else { "none" })
             // lane E: mcp
             // lane D: host
             .finish()
@@ -4191,7 +4209,7 @@ pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<
     let refused = |message: String| Error::Refused { message };
     // the folder and its bucket made one, before anything looks at the folder (#110)
     let home = match &options.bucket {
-        Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
+        Some(address) => Some(crate::bucket::Home::open_with(dir, address, &crate::bucket::Opening::new(options.bucket_pass.clone())).map_err(refused)?),
         None => crate::bucket::refuse_elsewhere(dir).map(|_| None).map_err(refused)?,
     };
     let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
