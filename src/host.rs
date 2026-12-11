@@ -299,7 +299,14 @@ mod tests {
         let pool = Pool::default();
         let r: Result<(), Error> = pool.wait(|| panic!("inside"));
         assert!(matches!(r, Err(Error::Io { .. })));
+        // the thread waits for the next job again (the answer comes a moment before it does: a request
+        // asked in that moment gets a second thread, which is allowed)
+        let until = Instant::now() + Duration::from_secs(10);
+        while pool.idle.load(SeqCst) == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(pool.idle.load(SeqCst), 1, "the thread that panicked went on");
         assert_eq!(pool.wait(|| Ok(1)).unwrap(), 1);
-        assert_eq!(pool.threads.load(SeqCst), 1);
+        assert_eq!(pool.threads.load(SeqCst), 1, "and took the next job");
     }
 }
