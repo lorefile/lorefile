@@ -312,3 +312,100 @@ fn the_guard_allows_the_app_line_in_format_5_and_still_refuses_any_other_change(
     let (passed, said) = r.guard(&frozen);
     assert!(!passed && said.contains("differs from the one released in v0.4.11"), "{}", said);
 }
+
+// ---------------- a server an app starts: its MCP and its page ----------------
+
+#[cfg(feature = "serve")]
+mod server {
+    use super::*;
+    use lorefile::{ServeOptions, Server};
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+
+    const LOGIN: &str = "app-functions-login-token-0123456789abcdefghij";
+    const AGENT: &str = "app-functions-agent-token-0123456789abcdefghij";
+
+    /// One HTTP/1.1 request; the status and the body (a chunked body put back together).
+    fn http(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String, String) {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        let mut req = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\n", method, path, addr.port(), body.len());
+        for (k, v) in headers {
+            req.push_str(&format!("{}: {}\r\n", k, v));
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        s.write_all(req.as_bytes()).unwrap();
+        let mut bytes = Vec::new();
+        let _ = s.read_to_end(&mut bytes);
+        let at = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(bytes.len());
+        let head = String::from_utf8_lossy(&bytes[..at]).to_string();
+        let mut rest = bytes[at..].to_vec();
+        if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+            let (mut out, mut left) = (Vec::new(), &rest[..]);
+            while let Some(i) = left.windows(2).position(|w| w == b"\r\n") {
+                let n = usize::from_str_radix(String::from_utf8_lossy(&left[..i]).trim(), 16).unwrap_or(0);
+                let after = &left[i + 2..];
+                if n == 0 || after.len() < n {
+                    break;
+                }
+                out.extend_from_slice(&after[..n]);
+                left = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
+            }
+            rest = out;
+        }
+        let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        (status, head, String::from_utf8_lossy(&rest).into_owned())
+    }
+
+    /// MCP `validate` over `/mcp` with the agent token: the check's answer.
+    fn mcp_check(addr: SocketAddr, key: &str) -> Json {
+        let msg = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "validate", "arguments": { "action": "refund", "inputs": { "order": key } } } });
+        let (status, _, body) = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", AGENT)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+        assert_eq!(status, 200, "{}", body);
+        let reply: Json = serde_json::from_str(&body).unwrap_or_else(|_| panic!("{}", body));
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap_or("")).unwrap_or_else(|_| panic!("{}", reply))
+    }
+
+    /// The page's check, signed in with its cookie: the check's answer.
+    fn page_check(server: &Server, key: &str) -> Json {
+        let path = server.login_url().splitn(4, '/').nth(3).map(|p| format!("/{}", p)).unwrap();
+        let (status, head, _) = http(server.addr(), "GET", &path, &[], "");
+        assert_eq!(status, 303, "{}", head);
+        let cookie = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.trim().split(';').next().unwrap().to_string())).unwrap();
+        let ask = json!({ "action": "refund", "inputs": { "order": key } });
+        let (status, _, body) = http(server.addr(), "POST", "/api/check", &[("Cookie", &cookie), ("X-Lorefile", "page"), ("Content-Type", "application/json")], &ask.to_string());
+        assert_eq!(status, 200, "{}", body);
+        let answer: Json = serde_json::from_str(&body).unwrap_or_else(|_| panic!("{}", body));
+        serde_json::from_str(answer["content"][0]["text"].as_str().unwrap_or("")).unwrap_or_else(|_| panic!("{}", answer))
+    }
+
+    #[test]
+    fn a_server_given_the_function_passes_and_blocks_on_mcp_and_the_page() {
+        let s = shop("server", RISKY);
+        let server = Server::start(&s.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).function("fraud_score", fraud_score)).unwrap();
+        assert_eq!(mcp_check(server.addr(), "O-1")["verdict"], "fail");
+        assert_eq!(mcp_check(server.addr(), "O-2")["verdict"], "pass");
+        assert_eq!(page_check(&server, "O-1")["verdict"], "fail");
+        assert_eq!(page_check(&server, "O-2")["verdict"], "pass");
+        // the function is the server's, never the thread's after the request: the library's own check has none
+        assert_eq!(Space::load(&s.0).unwrap().check("refund", &order("O-2")).unwrap().verdict, Verdict::Unknown);
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_server_without_it_answers_unknown_and_names_the_function() {
+        let s = shop("server-none", RISKY);
+        let server = Server::start(&s.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).function("credit_check", |_| Ok(json!(true)))).unwrap();
+        for c in [mcp_check(server.addr(), "O-2"), page_check(&server, "O-2")] {
+            assert_eq!(c["verdict"], "unknown", "{}", c);
+            assert!(c["summary"].as_str().unwrap_or("").contains("`fraud_score` is a function the app running Lorefile gives"), "{}", c);
+        }
+        // a failing one: unknown with its sentence
+        server.stop().unwrap();
+        let server = Server::start(&s.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).function("fraud_score", |_| Err("the model is down".into()))).unwrap();
+        let c = mcp_check(server.addr(), "O-2");
+        assert!(c["verdict"] == "unknown" && c["summary"].as_str().unwrap_or("").contains("the model is down"), "{}", c);
+        server.stop().unwrap();
+    }
+}

@@ -3506,6 +3506,7 @@ pub struct ServeOptions {
     require_review: bool,
     // lane A: page
     // lane B: rule functions
+    functions: crate::rules::AppFunctions,
     // lane C: bucket
     // lane E: mcp
     // lane D: host
@@ -3556,10 +3557,36 @@ impl std::fmt::Debug for ServeOptions {
             .field("require_review", &self.require_review)
             // lane A: page
             // lane B: rule functions
+            .field("functions", &self.functions.keys().collect::<Vec<_>>())
             // lane C: bucket
             // lane E: mcp
             // lane D: host
             .finish()
+    }
+}
+
+// lane B: rule functions
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] `f` as the function a guardrail reads by `name` (#114), in every check the
+    /// server answers: its page, its MCP (`/mcp`) and a space's validate. A rule calls it as
+    /// `app("fraud_score", order.order_id)`; `f` gets the values after the name as JSON and gives
+    /// back one value. Given again under one name, the later `f` is used. [`Space::function`] is
+    /// the same for the library's own checks.
+    ///
+    /// The function only computes a value from what it is given: it is your app's own code, in
+    /// your app's process. Lorefile hands it no file, no credential and no way to write, and runs
+    /// no action for it (STABILITY.md, rule 11). It runs on a thread of its own, called by
+    /// requests at the same time.
+    ///
+    /// A guardrail whose function says `Err`, panics, or takes longer than 2 seconds answers
+    /// unknown, with a sentence that names the function, and never passes. So does one that calls
+    /// a function the server wasn't given, and `validate` warns about it (W170).
+    pub fn function(mut self, name: &str, f: impl Fn(&[serde_json::Value]) -> Result<serde_json::Value, String> + Send + Sync + 'static) -> ServeOptions {
+        let mut functions = (*self.functions).clone();
+        functions.insert(name.to_string(), Arc::new(f));
+        self.functions = Arc::new(functions);
+        self
     }
 }
 
@@ -4284,6 +4311,7 @@ pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<
         home,
         // lane A: page
         // lane B: rule functions
+        functions: options.functions.clone(),
         // lane C: bucket
         // lane E: mcp
         // lane D: host
