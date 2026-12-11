@@ -83,7 +83,8 @@ pub fn get(root: &Path, draft: &str) -> Option<Ask> {
     let plain = !draft.is_empty() && draft.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
     let text = plain.then(|| format!("{}/{}.json", FOLDER, draft)).and_then(|rel| crate::spaces::read_own(root, &rel).ok())?;
     // one that says another author than its branch has is none Lorefile wrote
-    serde_json::from_str::<Ask>(&text).ok().filter(|a| a.draft == draft && (branch::draft_id(&a.by) == draft || branch::host_draft_id(&a.by) == draft))
+    // (somebody the app signed in has a draft named by their id, `host:` and the draft's name)
+    serde_json::from_str::<Ask>(&text).ok().filter(|a| a.draft == draft && (branch::draft_id(&a.by) == draft || a.person.as_deref().and_then(|p| p.strip_prefix("host:")) == Some(draft)))
 }
 
 /// Keep what is known of one draft; `None` forgets it (published, accepted, discarded).

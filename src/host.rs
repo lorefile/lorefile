@@ -180,17 +180,24 @@ impl Spaces {
     }
 
     fn open(&self, space: &str, dir: &Path, address: Option<&str>) -> Result<Opened, Error> {
+        // a host's requests come from wherever the app's come from: a short login token is refused, as a
+        // server on an address other machines can reach refuses it; one the app gave, before anything opens
+        let short = |token: Option<&str>| match token.map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN) {
+            Some(n) => Err(Error::Refused { message: format!("the login token is {} characters, and a host's spaces are reached from wherever your app is: it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, crate::serve::MIN_AGENT_TOKEN) }),
+            None => Ok(()),
+        };
+        short(self.options.given_login_token())?;
+        // the folders beside this one are other people's spaces: none of its rules sees them, and it uses
+        // none of them (a bucket's working copy is marked so as it opens)
+        crate::rules::alone(dir);
         let options = self.options.for_space(address);
         let mut setup = crate::api::setup_opening(dir, &options, &|dir, address| crate::bucket::Home::open_with(dir, address, &self.opening))?;
         // no notification stream: it would hold one of the host's threads for as long as it is open (#116)
         setup.mcp.streams = false;
         // the app's sign-in sees which space a request is for (`HostRequest::space`)
         setup.host_space = Some(space.to_string());
-        // a host's requests come from wherever the app's come from: a short login token is refused, as a
-        // server on an address other machines can reach refuses it
-        if let Some(n) = setup.login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN) {
-            return Err(Error::Refused { message: format!("the login token is {} characters, and a host's spaces are reached from wherever your app is: it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, crate::serve::MIN_AGENT_TOKEN) });
-        }
+        // and one the folder keeps
+        short(setup.login.token.as_deref())?;
         Opened::new(setup, cookie_end(space)).map_err(|message| Error::Refused { message })
     }
 
@@ -205,19 +212,18 @@ impl Spaces {
             return;
         }
         open.sort_by_key(|(last, _)| *last);
-        let mut closing = Vec::new();
         for (_, slot) in open {
             if count <= most {
                 break;
             }
             let Some(mut st) = locked_now(&slot.state) else { continue };
             if st.open.as_ref().is_some_and(|o| Arc::strong_count(o) == 1) {
-                closing.push(st.open.take());
+                // dropped with its name held, as `close` does: it lets go of what it holds open first
+                drop(st.open.take());
+                st.from = None;
                 count -= 1;
             }
         }
-        // dropped here, with no lock held: each lets go of what it holds open
-        drop(closing);
     }
 
     pub(crate) fn close(self: &Arc<Self>, space: &str) -> Result<(), Error> {
@@ -228,12 +234,16 @@ impl Spaces {
 
     fn close_here(&self, space: &str) -> Result<(), Error> {
         let Some(slot) = locked(&self.slots).get(space).cloned() else { return Ok(()) };
-        let Some(mut open) = locked(&slot.state).open.take() else { return Ok(()) };
+        // the name is held until the space is closed: a request for it meanwhile waits here, and then opens it
+        // anew, rather than open a second copy on the same folder while the first still answers
+        let mut st = locked(&slot.state);
+        let Some(mut open) = st.open.take() else { return Ok(()) };
         let until = Instant::now() + CLOSE_WAIT;
         loop {
             match Arc::try_unwrap(open) {
                 Ok(o) => {
                     drop(o);
+                    st.from = None;
                     return Ok(());
                 }
                 Err(back) if Instant::now() < until => {
@@ -241,8 +251,10 @@ impl Spaces {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(back) => {
+                    // still answering: it stays open, as it was
                     let n = Arc::strong_count(&back) - 1;
-                    return Err(Error::Io { message: format!("the space {} was still answering {} request{} after 30 seconds; it closes once {} done", space, n, if n == 1 { "" } else { "s" }, if n == 1 { "that is" } else { "they are" }) });
+                    st.open = Some(back);
+                    return Err(Error::Io { message: format!("the space {} was still answering {} request{} after 30 seconds, so it stays open; close it again once {} done", space, n, if n == 1 { "" } else { "s" }, if n == 1 { "that is" } else { "they are" }) });
                 }
             }
         }

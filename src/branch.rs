@@ -86,11 +86,14 @@ pub fn draft_id(name: &str) -> String {
     format!("person-{:08x}", h as u32)
 }
 
-/// The draft of somebody the app that runs Lorefile inside it signed in (#113): `host--` and their name's
-/// draft, which no name's draft can be (a name's never has two `-` in a row), so an app's "Maya" never
-/// writes on the draft of the team's Maya, whatever names the app gives.
-pub fn host_draft_id(name: &str) -> String {
-    format!("host--{}", draft_id(name))
+/// The draft of somebody the app that runs Lorefile inside it signed in (#113): `host--`, their name's
+/// draft, and a mark of their exact name and the sign-in that vouched for it (`host--maya-1a2b3c4d`). No
+/// typed name's draft can be one (a name's never has two `-` in a row), so nobody types their way onto
+/// it, and two people the app names "Maya" and "maya", or two sign-ins' "Maya", have one each.
+pub fn host_draft_id(name: &str, verified_by: &str) -> String {
+    use sha2::Digest;
+    let mark: String = sha2::Sha256::digest(format!("{}\n{}", verified_by, name).as_bytes()).iter().take(4).map(|b| format!("{:02x}", b)).collect();
+    format!("host--{}-{}", draft_id(name), mark)
 }
 
 /// A branch id as git accepts it in a ref name: letters, digits, `-`, `_`, `.`.

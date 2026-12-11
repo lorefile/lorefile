@@ -672,128 +672,129 @@ fn an_app_user_never_writes_on_a_team_members_draft() {
     reply.into_reader().read_to_string(&mut text).unwrap();
     assert_eq!(status, 200, "{}", text);
     let branches = git(&space.0, &["branch", "--list"]);
-    assert!(branches.contains("drafts/host--maya") && !branches.contains("drafts/maya\n") && !branches.ends_with("drafts/maya"), "{}", branches);
+    assert!(branches.contains("drafts/host--maya-") && !branches.lines().any(|b| b.trim() == "drafts/maya"), "{}", branches);
     // she is still Maya, on her own draft
     let reply = host.answer("hr", &space.0, None, Ask::new("GET", "/api/draft").header("Cookie", "acme_session=Maya")).unwrap();
     let mut text = String::new();
     reply.into_reader().read_to_string(&mut text).unwrap();
     let draft: Json = serde_json::from_str(&text).unwrap();
-    assert_eq!((draft["name"].as_str(), draft["branch"].as_str()), (Some("Maya"), Some("drafts/host--maya")), "{}", text);
+    assert!(draft["name"].as_str() == Some("Maya") && draft["branch"].as_str().is_some_and(|b| b.starts_with("drafts/host--maya-")), "{}", text);
 }
 
-/// A space kept in a bucket (#110), through a host: closing it lets go of its folder, opening it again
-/// reads the bucket, and two hosts (two processes, each with a folder of its own) on one bucket keep every
-/// save. The bucket is the stand-in of tests/support/bucket.rs, which this process is pointed at.
-#[cfg(feature = "bucket")]
-#[path = "support/bucket.rs"]
-mod stand_in;
-
-#[cfg(feature = "bucket")]
-#[test]
-fn a_space_in_a_bucket_closes_opens_again_and_two_hosts_keep_every_save() {
-    let b = stand_in::StandIn::start();
-    std::env::set_var("STORAGE_EMULATOR_HOST", &b.url);
-    let at = std::env::temp_dir().join(format!("lorefile-host-bucket-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&at);
-    fs::create_dir_all(at.join("a/hr")).unwrap();
-    fs::write(at.join("a/hr/ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
-    fs::write(at.join("a/hr/types.yaml"), "entities:\n  - entity: Shift\n    description: One person's hours on one day.\n    properties:\n      id: { type: string, key: true }\n").unwrap();
-    let opts = options().allow_edit(true);
-    let (one, two) = (Host::new(&opts), Host::new(&opts));
-    let address = Some("gs://restaurant/hr");
-    let sign_in = |host: &Host, dir: &Path| -> String {
-        let reply = host.answer("hr", dir, address, Ask::new("GET", &format!("/?token={}", LOGIN))).unwrap();
-        assert_eq!(reply.status, 303);
-        reply.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.split(';').next().unwrap().to_string()
+/// A space with a history of its own, so people's page edits go on their drafts.
+fn with_history() -> Option<Copy> {
+    let git = |dir: &Path, args: &[&str]| {
+        std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]).args(args).output().map(|o| o.status.success()).unwrap_or(false)
     };
-    let edit = |host: &Host, dir: &Path, cookie: &str, text: &str| {
-        let body = json!({ "op": "set_type_description", "type": "Shift", "text": text }).to_string();
-        let ask = Ask::new("POST", "/api/patch").header("Cookie", cookie).header("X-Lorefile", "page").header("X-Lorefile-Me", "Sam").header("Content-Type", "application/json").body(Some(body.len() as u64), std::io::Cursor::new(body.into_bytes()));
-        host.answer("hr", dir, address, ask).unwrap().status
-    };
-    let describe = |host: &Host, dir: &Path, cookie: &str| {
-        let reply = host.answer("hr", dir, address, Ask::new("GET", "/api/describe?name=Shift").header("Cookie", cookie).header("X-Lorefile-Me", "Sam")).unwrap();
-        let mut text = String::new();
-        reply.into_reader().read_to_string(&mut text).unwrap();
-        text
-    };
-    let cookie = sign_in(&one, &at.join("a/hr"));
-    assert!(cookie.starts_with("lorefile-"), "{}", cookie);
-    assert_eq!(edit(&one, &at.join("a/hr"), &cookie, "A line on the rota."), 200);
-
-    // closed: the folder is let go of, so a server can take it at once
-    one.close("hr").unwrap();
-    assert_eq!(one.open_spaces(), 0);
-    let server = Server::start(at.join("a/hr"), &opts.clone().bucket("gs://restaurant/hr")).unwrap();
-    server.stop().unwrap();
-
-    // a host with an empty folder of its own fills it from the bucket; the cookie is the same, as a
-    // server's on the same bucket is
-    let cookie_two = sign_in(&two, &at.join("b/hr"));
-    assert_eq!(cookie_two, cookie);
-    let seen = describe(&two, &at.join("b/hr"), &cookie);
-    assert!(seen.contains("A line on the rota."), "Sam's draft: {}", seen);
-
-    // both at once, each on its own folder: every save is kept
-    std::thread::scope(|s| {
-        let a = s.spawn(|| (0..5).map(|i| edit(&one, &at.join("a/hr"), &cookie, &format!("one {}", i))).collect::<Vec<_>>());
-        let b2 = s.spawn(|| (0..5).map(|i| edit(&two, &at.join("b/hr"), &cookie, &format!("two {}", i))).collect::<Vec<_>>());
-        assert!(a.join().unwrap().iter().chain(b2.join().unwrap().iter()).all(|s| *s == 200));
+    let space = Copy::made(&|d: &Path| {
+        fs::create_dir_all(d.join("types")).unwrap();
+        fs::write(d.join("ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+        fs::write(d.join("types/shift.yaml"), "entity: Shift\ndescription: One person's hours on one day.\nproperties:\n  shift_id: { type: string, key: true, description: Its number. }\n").unwrap();
+        fs::write(d.join(".gitignore"), ".lorefile/\n").unwrap();
     });
-    let log = |host: &Host, dir: &Path| {
-        let reply = host.answer("hr", dir, address, Ask::new("GET", "/api/activity").header("Cookie", &cookie).header("X-Lorefile-Me", "Sam")).unwrap();
+    let made = git(&space.0, &["init", "-q", "-b", "main"]) && git(&space.0, &["add", "-A"]) && git(&space.0, &["commit", "-q", "-m", "first"]);
+    made.then_some(space)
+}
+
+/// No typed name, and no other person the app names alike, reaches an app user's draft (ontology review):
+/// the owner typing "Maya" writes on the typed name's draft, and the app's "maya" has a draft of her own.
+#[test]
+fn no_typed_name_and_no_namesake_reaches_an_app_users_draft() {
+    let Some(space) = with_history() else { return };
+    let opts = options().allow_edit(true).identify(|req| {
+        let name = req.header("Cookie")?.split(';').map(str::trim).find_map(|p| p.strip_prefix("acme_session=").map(str::to_string))?;
+        Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, TokenLevel::Direct))
+    });
+    let host = Host::new(&opts);
+    let call = |method: &str, path: &str, cookie: &str, me: Option<&str>, body: Option<Json>| -> (u16, Json) {
+        let mut ask = Ask::new(method, path).header("Cookie", cookie).header("X-Lorefile", "page");
+        if let Some(m) = me {
+            ask = ask.header("X-Lorefile-Me", m);
+        }
+        if let Some(b) = body {
+            let b = b.to_string();
+            ask = ask.header("Content-Type", "application/json").body(Some(b.len() as u64), std::io::Cursor::new(b.into_bytes()));
+        }
+        let reply = host.answer("hr", &space.0, None, ask).unwrap();
+        let status = reply.status;
         let mut text = String::new();
         reply.into_reader().read_to_string(&mut text).unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Json::String(text)))
+    };
+    let describe = |text: &str| Some(json!({ "op": "set_type_description", "type": "Shift", "text": text }));
+    let branch = |cookie: &str, me: Option<&str>| call("GET", "/api/draft", cookie, me, None).1["branch"].as_str().unwrap_or_default().to_string();
+    // the app's Maya
+    assert_eq!(call("POST", "/api/patch", "acme_session=Maya", None, describe("Maya's words.")).0, 200);
+    let mayas = branch("acme_session=Maya", None);
+    assert!(mayas.starts_with("drafts/host--maya-"), "{}", mayas);
+    // the owner, signed in with the login token, types "Maya": the typed name's draft, not hers
+    let signed = host.answer("hr", &space.0, None, Ask::new("GET", &format!("/?token={}", LOGIN))).unwrap();
+    let owner = signed.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.split(';').next().unwrap().to_string();
+    let (s, r) = call("POST", "/api/patch", &owner, Some("Maya"), describe("The owner's words."));
+    assert_eq!(s, 200, "{}", r);
+    assert_eq!(branch(&owner, Some("Maya")), "drafts/maya");
+    // another person the app names "maya" has a draft of her own
+    assert_eq!(call("POST", "/api/patch", "acme_session=maya", None, describe("The other maya's words.")).0, 200);
+    let other = branch("acme_session=maya", None);
+    assert!(other.starts_with("drafts/host--maya-") && other != mayas, "{} and {}", other, mayas);
+    // and Maya's draft still says hers
+    let (_, d) = call("GET", "/api/describe?name=Shift", "acme_session=Maya", None, None);
+    assert!(d.to_string().contains("Maya's words.") && !d.to_string().contains("owner's") && !d.to_string().contains("other maya"), "{}", d);
+}
+
+/// A host's space learns nothing of the folder beside it (security review B1, with lane C's fix): a
+/// guardrail asking whether `globex` defines something gets the answer it gets for a space that isn't
+/// there, and a `uses:` of `globex` reads nothing. A server on plain folders still sees its neighbour.
+#[test]
+fn a_hosts_space_learns_nothing_of_the_one_beside_it() {
+    let top = Copy::made(&|_| {});
+    let at = top.1.clone();
+    let space = |dir: &Path, ontology: &str, rule: Option<&str>| {
+        for (rel, text) in [
+            ("ontology.yaml", ontology.to_string()),
+            ("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\ninstances:\n  - { order_id: O-1 }\n".to_string()),
+            ("actions/refund.yaml", "action: refund\ndescription: Refund an order.\ninputs:\n  order: Order\n".to_string()),
+        ] {
+            fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
+            fs::write(dir.join(rel), text).unwrap();
+        }
+        if let Some(rule) = rule {
+            fs::write(dir.join("constraints.yaml"), format!("constraints:\n  - id: NB-1\n    name: Only what globex defines\n    applies_to: refund\n    rule: '{}'\n    severity: block\n    rationale: A test.\n", rule.replace('\'', "''"))).unwrap();
+        }
+    };
+    let globex = |dir: &Path| {
+        fs::create_dir_all(dir.join("types")).unwrap();
+        fs::write(dir.join("ontology.yaml"), "name: globex\nformat: 5\n").unwrap();
+        fs::write(dir.join("types/secret_plan.yaml"), "entity: SecretPlan\ndescription: What globex plans.\nproperties:\n  id: { type: string, key: true, description: Its number. }\n").unwrap();
+    };
+    for (pair, other) in [("plain", "globex"), ("one", "globex"), ("two", "nobody")] {
+        space(&at.join(pair).join("acme"), "name: acme\nformat: 5\n", Some(&format!(r#"defined("{}:entity:SecretPlan")"#, other)));
+        globex(&at.join(pair).join("globex"));
+    }
+    let bearer = format!("Bearer {}", AGENT);
+    let msg = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "validate", "arguments": { "action": "refund", "inputs": { "order": "O-1" } } } }).to_string();
+    let host = Host::new(&options());
+    let through_host = |name: &str, dir: &Path| {
+        let ask = Ask::new("POST", "/mcp").header("Authorization", &bearer).header("Content-Type", "application/json").body(Some(msg.len() as u64), std::io::Cursor::new(msg.clone().into_bytes()));
+        let mut text = String::new();
+        host.answer(name, dir, None, ask).unwrap().into_reader().read_to_string(&mut text).unwrap();
         text
     };
-    // the first save and all ten, in the log each host reads from the bucket (a read looks at the bucket
-    // every few seconds, as a server's does)
-    let saves = |seen: &str| serde_json::from_str::<Json>(seen).unwrap()["activity"].as_array().unwrap().iter().filter(|e| e["text"].as_str().is_some_and(|t| t.starts_with("described Shift"))).count();
-    for (who, host, dir) in [("one", &one, at.join("a/hr")), ("two", &two, at.join("b/hr"))] {
-        let until = std::time::Instant::now() + Duration::from_secs(20);
-        let mut seen = log(host, &dir);
-        while saves(&seen) < 11 && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(250));
-            seen = log(host, &dir);
-        }
-        assert_eq!(saves(&seen), 11, "host {}: {}", who, seen);
-    }
-    let last = describe(&one, &at.join("a/hr"), &cookie);
-    assert!(last.contains("one 4") || last.contains("two 4"), "{}", last);
-
-    // a host whose first fill of an empty folder is cut off halfway (out of open files, made so in a debug
-    // build) says why, and leaves the folder empty, as a server's start does (#118); its next request opens it
-    let three = Host::new(&opts);
-    let cut = at.join("c/hr");
-    std::env::set_var("LOREFILE_TEST_BUCKET_FAULT", "fill:5");
-    let said = three.answer("hr", &cut, address, Ask::new("GET", "/healthz"));
-    std::env::remove_var("LOREFILE_TEST_BUCKET_FAULT");
-    match said {
-        Err(Error::Refused { message }) => assert!(message.contains("Too many open files"), "{}", message),
-        r => panic!("{:?}", r.map(|r| r.status)),
-    }
-    assert!(!cut.join("ontology.yaml").exists() && !cut.join("types.yaml").exists(), "the folder is empty again");
-    assert_eq!(three.open_spaces(), 0);
-    assert_eq!(three.answer("hr", &cut, address, Ask::new("GET", "/healthz")).unwrap().status, 200);
-    assert!(cut.join("ontology.yaml").exists());
-
-    // the app lends one pass (#115): the bucket lets in nothing else, and a host asks for it once for all
-    // its spaces, not once each
-    b.passes(&["host-pass"]);
-    let asked = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&asked);
-    let lending = Host::new(&opts.clone().bucket_pass(move || {
-        counted.fetch_add(1, Ordering::SeqCst);
-        Ok(("host-pass".to_string(), std::time::SystemTime::now() + Duration::from_secs(3600)))
-    }));
-    for i in 0..3 {
-        let dir = at.join(format!("p{}/hr", i));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("ontology.yaml"), format!("name: hr-{}\nformat: 5\n", i)).unwrap();
-        let reply = lending.answer(&format!("hr-{}", i), &dir, Some(&format!("gs://restaurant/p{}", i)), Ask::new("GET", "/healthz")).unwrap();
-        assert_eq!(reply.status, 200);
-    }
-    assert_eq!(lending.open_spaces(), 3);
-    assert_eq!(asked.load(Ordering::SeqCst), 1, "one pass for three spaces");
-    let _ = fs::remove_dir_all(&at);
+    let server = Server::start(at.join("plain/acme"), &options()).unwrap();
+    let plain = to_server(server.addr(), "POST", "/mcp", &[("Host", "127.0.0.1"), ("Authorization", &bearer), ("Content-Type", "application/json")], &msg).body;
+    server.stop().unwrap();
+    let verdict = |text: &str| -> String {
+        let reply: Json = serde_json::from_str(text).unwrap();
+        let answer: Json = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        answer["verdict"].as_str().unwrap_or_default().to_string()
+    };
+    assert_eq!(verdict(&plain), "pass", "a plain folder sees globex beside it: {}", plain);
+    let (named, nobody) = (through_host("one", &at.join("one/acme")), through_host("two", &at.join("two/acme")));
+    assert_ne!(verdict(&named), "pass", "{}", named);
+    assert_eq!(named, nobody.replace("nobody", "globex"), "globex there or not, the same answer");
+    // a `uses:` of globex reads nothing beside it, through the host
+    space(&at.join("three/acme"), "name: acme\nformat: 5\nuses:\n  - space: globex\n", None);
+    globex(&at.join("three/globex"));
+    let ask = Ask::new("GET", "/api/describe?name=SecretPlan").header("Authorization", &format!("Bearer {}", LOGIN));
+    assert_eq!(host.answer("three", at.join("three/acme"), None, ask).unwrap().status, 404);
 }

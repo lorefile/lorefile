@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value as Json};
 use std::sync::Arc;
 
-/// The version of this copy of Lorefile (`"0.4.10"`), and so of the packs compiled into it.
+/// The version of this copy of Lorefile (its `Cargo.toml` version), and so of the packs compiled into it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The file format this copy reads and writes: 5 in every 0.4.x release.
@@ -4477,8 +4477,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] saying how many requests it was still answering after 30 seconds; it closes
-    /// once they are done, and a new request opens it anew meanwhile.
+    /// [`Error::Io`] saying how many requests it was still answering after 30 seconds: it stays open.
+    /// A request for it while it closes waits, and then opens it anew.
     pub fn close(&self, space: &str) -> Result<(), Error> {
         self.spaces.close(space)
     }
@@ -4585,6 +4585,11 @@ impl ServeOptions {
     /// The options one of a host's spaces opens with: its own bucket, or none.
     pub(crate) fn for_space(&self, address: Option<&str>) -> ServeOptions {
         ServeOptions { bucket: address.map(str::to_string), ..self.clone() }
+    }
+
+    /// The login token the app gave, if it gave one.
+    pub(crate) fn given_login_token(&self) -> Option<&str> {
+        self.login_token.as_deref()
     }
 
     /// A connection to the bucket with the pass the app lends, if it lends one (#115): a server makes its

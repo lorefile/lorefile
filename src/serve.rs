@@ -378,18 +378,22 @@ enum Me {
 #[derive(Debug, Clone, PartialEq)]
 struct HostMe {
     person: Person,
+    /// Their draft (`branch::host_draft_id`), which their id names too.
+    draft: String,
     level: tokens::Level,
     /// The spaces the app gave them (#78), by id; `None`: every space.
     spaces: Option<Vec<String>>,
 }
 
 /// What a person the app signed in has for an id (#113), where one of the people's (#108) is `u…`: their
-/// draft's name after it, so the same name is the same person, whichever request it came with.
+/// draft's name after it (`branch::host_draft_id`), so the same name from the same sign-in is the same
+/// person, whichever request it came with.
 const HOST_ID: &str = "host:";
 
 impl HostMe {
     fn of(g: &HostGrant) -> HostMe {
-        HostMe { person: Person { id: format!("{}{}", HOST_ID, crate::branch::draft_id(&g.name)), name: g.name.clone() }, level: g.level, spaces: g.spaces.clone() }
+        let draft = crate::branch::host_draft_id(&g.name, &g.verified_by);
+        HostMe { person: Person { id: format!("{}{}", HOST_ID, draft), name: g.name.clone() }, draft, level: g.level, spaces: g.spaces.clone() }
     }
 }
 
@@ -693,7 +697,7 @@ fn settle_by(req: &Asked, ctx: &Ctx, body: &mut Json) -> Result<(), String> {
 /// is shown as it is.
 fn draft_key(req: &Asked, by: &str) -> String {
     match req.me.host() {
-        Some(h) => crate::branch::host_draft_id(&h.person.name),
+        Some(h) => h.draft.clone(),
         None => crate::branch::draft_id(by),
     }
 }
