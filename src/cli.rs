@@ -229,6 +229,16 @@ enum Cmd {
         /// --tools gets that set instead, wider or narrower.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
+        /// [experimental] /mcp hands out no session: no Mcp-Session-Id after initialize, and an id
+        /// an AI app still sends is answered as if it sent none. For several servers at one address
+        /// (a load balancer, serverless functions), where the next request may reach another one.
+        /// It turns the notification stream off too: an app calls a tool again to see a change.
+        #[arg(long)]
+        no_mcp_sessions: bool,
+        /// [experimental] GET /mcp opens no notification stream (405), so no thread is held for
+        /// one. Sessions still note a change made outside in their next tool answer.
+        #[arg(long)]
+        no_mcp_streams: bool,
         /// [experimental] Append one JSON line per event to this file (#74): proposals queued,
         /// accepted and set aside, checks, saves and changes made outside, named tokens in use.
         /// Outside the served folder, or under its .lorefile/. The activity log is kept as before.
@@ -1183,7 +1193,7 @@ pub fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
-        Cmd::Serve { port, host, allow_edit, require_review, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
+        Cmd::Serve { port, host, allow_edit, require_review, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, no_mcp_sessions, no_mcp_streams, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
             let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
@@ -1191,6 +1201,7 @@ pub fn main() -> Result<()> {
                 public_url: public_url.as_deref().map(oauth::pin).transpose().map_err(|e| anyhow::anyhow!(e))?,
                 redirects: oauth_redirect.iter().map(|u| oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?,
                 require_review,
+                mcp: serve::McpHttp { sessions: !no_mcp_sessions, streams: !no_mcp_streams },
             };
             let mut login = serve::resolve_login(&reg.root, token, agent_token, no_auth)?;
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
