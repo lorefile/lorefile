@@ -364,7 +364,7 @@ pub fn compile(rule: &str) -> Result<Program, String> {
 }
 
 /// The functions and macros a rule may call: CEL's own, and Lorefile's arithmetic.
-pub const KNOWN_FUNCTIONS: [&str; 43] = [
+pub const KNOWN_FUNCTIONS: [&str; 44] = [
     "size", "contains", "startsWith", "endsWith", "matches", "string", "int", "uint", "double", "bytes", "bool", "type", "dyn",
     "timestamp", "duration", "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek", "getDayOfYear", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
     "has", "all", "exists", "exists_one", "map", "filter", "max", "min",
@@ -373,18 +373,22 @@ pub const KNOWN_FUNCTIONS: [&str; 43] = [
     "today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted",
     // Lorefile's own (format 5): whether a value is there, and a number rounded half away from zero
     "filled", "round",
+    // format 5, from 0.4.11 (#114): a function the app running Lorefile gives, called by name
+    "app",
 ];
 
 /// Lorefile's own functions (the last of `KNOWN_FUNCTIONS`): their errors are written in words that
 /// name the function themselves, so a check's answer shows them without CEL's "Error executing
 /// function 'metric':" in front. The first eight came with format 4, and a rule that calls one
 /// marks its space format 4 (`rule_format_4`); `filled` and `round` came with format 5
-/// (`FORMAT_5_FUNCTIONS`), and `rule_format_4` leaves them out.
-pub const OWN_FUNCTIONS: [&str; 10] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted", "filled", "round"];
+/// (`FORMAT_5_FUNCTIONS`), and `rule_format_4` leaves them out. `app` (#114) is listed here too: its
+/// errors are the app's own sentence, or Lorefile's saying the app gave no such function.
+pub const OWN_FUNCTIONS: [&str; 11] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted", "filled", "round", "app"];
 
 /// Lorefile's own functions that came with format 5 (spec D2): a rule that calls one needs format 5,
-/// never format 4.
-pub const FORMAT_5_FUNCTIONS: [&str; 2] = ["filled", "round"];
+/// never format 4. `app` joined in 0.4.11 (#114): the maintainer decided it is a normal part of
+/// format 5, not a preview, the one rule function a 0.4.x release adds (STABILITY.md, rule 1).
+pub const FORMAT_5_FUNCTIONS: [&str; 3] = ["filled", "round", "app"];
 
 /// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.3.4
 /// gave it one): `check` would answer "could not evaluate", so `validate` says it first (W104).
@@ -837,8 +841,16 @@ pub fn eval_expr(e: &cel::IdedExpr, vars: &IndexMap<String, Json>) -> Result<boo
     let _ = ctx.add_function("accepted", fn_accepted);
     let _ = ctx.add_function("filled", fn_filled);
     let _ = ctx.add_function("round", fn_round);
+    let _ = ctx.add_function("app", fn_app);
     let expr = numeric(e, &mut Vec::new());
-    match ctx.resolve(&expr) {
+    APP_FAILED.with(|f| *f.borrow_mut() = None);
+    let out = ctx.resolve(&expr);
+    // an app function that failed decides the answer, even where CEL's `||` or `&&` would have
+    // answered without it: the rule is unknown, never a pass (#114)
+    if let Some(why) = APP_FAILED.with(|f| f.borrow_mut().take()) {
+        return Err(why);
+    }
+    match out {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(format!("rule returned {:?}, expected true/false", other)),
         Err(e) => Err(error_words(e)),
@@ -1067,6 +1079,178 @@ pub fn literal_calls(p: &Program, names: &[&str]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     walk(p.expression(), names, &mut out);
     out
+}
+
+// ---------------- functions an app gives (format 5, from 0.4.11, #114) ----------------
+
+/// A function the app running Lorefile gives a guardrail, called from a rule as
+/// `app("name", …)` (#114). It gets the values the rule passes after the name, as JSON, and gives
+/// back one value, or a sentence saying why it can't. It only computes a value from what it is
+/// given: Lorefile hands it no file, no credential and no way to write (STABILITY.md, rule 11).
+pub type AppFunction = Arc<dyn Fn(&[Json]) -> Result<Json, String> + Send + Sync>;
+
+/// The functions an app gives, by name.
+pub type AppFunctions = Arc<IndexMap<String, AppFunction>>;
+
+/// How long a check waits for one call of an app's function. Past it the guardrail is unknown,
+/// and the call is left to finish on its own thread; its answer is not read.
+pub const APP_FUNCTION_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+thread_local! {
+    /// The functions `app(…)` may call while this thread serves one request or one library call,
+    /// set by `with_app_functions`; none outside one.
+    static APP: std::cell::RefCell<Option<AppFunctions>> = const { std::cell::RefCell::new(None) };
+    /// The first `app(…)` call that failed in the rule `eval_expr` is evaluating, in words.
+    static APP_FAILED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `fns` as the functions `app(…)` may call (none for `None`), and puts back what
+/// was set before when `f` returns or panics. A server wraps each request in it, and the library
+/// each call of a `Space`.
+pub fn with_app_functions<T>(fns: Option<&AppFunctions>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<AppFunctions>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            APP.with(|a| *a.borrow_mut() = before);
+        }
+    }
+    let before = APP.with(|a| std::mem::replace(&mut *a.borrow_mut(), fns.cloned()));
+    let _restore = Restore(before);
+    f()
+}
+
+/// The names of the functions `app(…)` may call here and now: none outside `with_app_functions`.
+pub fn app_function_names() -> Vec<String> {
+    APP.with(|a| a.borrow().as_ref().map(|m| m.keys().cloned().collect()).unwrap_or_default())
+}
+
+/// A rule's value as the JSON an app's function gets: text, numbers, true/false, null, lists and
+/// maps as they are; a timestamp as RFC 3339 text, a duration as its seconds, bytes as a list of
+/// numbers.
+fn cel_to_json(v: &Value) -> Json {
+    match v {
+        Value::Null => Json::Null,
+        Value::Bool(b) => json!(b),
+        Value::Int(i) => json!(i),
+        Value::UInt(u) => json!(u),
+        Value::Float(f) => serde_json::Number::from_f64(*f).map(Json::Number).unwrap_or(Json::Null),
+        Value::String(s) => json!(s.as_str()),
+        Value::Bytes(b) => json!(b.as_slice()),
+        Value::List(l) => Json::Array(l.iter().map(cel_to_json).collect()),
+        Value::Map(m) => {
+            let mut out: Vec<(String, Json)> = m
+                .map
+                .iter()
+                .map(|(k, v)| {
+                    let key = match k {
+                        cel::objects::Key::String(s) => s.to_string(),
+                        cel::objects::Key::Int(i) => i.to_string(),
+                        cel::objects::Key::Uint(u) => u.to_string(),
+                        cel::objects::Key::Bool(b) => b.to_string(),
+                    };
+                    (key, cel_to_json(v))
+                })
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            Json::Object(out.into_iter().collect())
+        }
+        Value::Timestamp(t) => json!(t.to_rfc3339()),
+        Value::Duration(d) => json!(d.num_milliseconds() as f64 / 1000.0),
+        other => json!(format!("{:?}", other)),
+    }
+}
+
+/// `app("name", …)`: the value the app's function `name` gives for the values after the name.
+/// A function this copy wasn't given, one that says it can't, panics or takes longer than
+/// `APP_FUNCTION_LIMIT` makes the rule unknown with a sentence that names it (`eval_expr`).
+fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let fail = |why: String| {
+        APP_FAILED.with(|f| {
+            let mut first = f.borrow_mut();
+            if first.is_none() {
+                *first = Some(why.clone());
+            }
+        });
+        Err(cel::ExecutionError::function_error("app", why))
+    };
+    let name = match args.first() {
+        Some(Value::String(s)) => s.to_string(),
+        _ => return fail("app() takes the name of the app's function in quotes first: app(\"fraud_score\", order.order_id)".to_string()),
+    };
+    let given: Vec<Json> = args.iter().skip(1).map(cel_to_json).collect();
+    let Some(func) = APP.with(|a| a.borrow().as_ref().and_then(|m| m.get(&name).cloned())) else {
+        return fail(format!("`{}` is a function the app running Lorefile gives (app(\"{}\", …)), and this copy of Lorefile was given none by that name, so this can't be checked here", name, name));
+    };
+    match call_app(&name, func, given, APP_FUNCTION_LIMIT) {
+        Ok(v) => Ok(json_to_cel(&v)),
+        Err(why) => fail(why),
+    }
+}
+
+/// The names each `app(…)` call in a rule gives first, as written in quotes; `None` for a call
+/// whose first value is not a name in quotes (`validate`, W170).
+pub fn app_calls(p: &Program) -> Vec<Option<String>> {
+    use cel::common::ast::{EntryExpr, Expr, LiteralValue};
+    fn walk(x: &cel::IdedExpr, out: &mut Vec<Option<String>>) {
+        match &x.expr {
+            Expr::Call(c) => {
+                if c.target.is_none() && c.func_name == "app" {
+                    out.push(match c.args.first().map(|a| &a.expr) {
+                        Some(Expr::Literal(LiteralValue::String(s))) => Some(s.to_string()),
+                        _ => None,
+                    });
+                }
+                if let Some(t) = &c.target {
+                    walk(t, out);
+                }
+                c.args.iter().for_each(|a| walk(a, out));
+            }
+            Expr::Select(s) => walk(&s.operand, out),
+            Expr::Comprehension(c) => {
+                for y in [&c.iter_range, &c.accu_init, &c.loop_cond, &c.loop_step, &c.result] {
+                    walk(y, out);
+                }
+            }
+            Expr::List(l) => l.elements.iter().for_each(|y| walk(y, out)),
+            Expr::Map(m) => {
+                for en in &m.entries {
+                    if let EntryExpr::MapEntry(me) = &en.expr {
+                        walk(&me.key, out);
+                        walk(&me.value, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(p.expression(), &mut out);
+    out.dedup();
+    out
+}
+
+/// Calls an app's function on a thread of its own, so a panic stays there and a slow call is
+/// given up after `limit`.
+fn call_app(name: &str, func: AppFunction, given: Vec<Json>, limit: std::time::Duration) -> Result<Json, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().name("lorefile-app-function".into()).spawn(move || {
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func(&given)));
+        let _ = tx.send(out);
+    });
+    if let Err(e) = started {
+        return Err(format!("the app's function `{}` could not be called ({}), so this can't be checked here", name, e));
+    }
+    match rx.recv_timeout(limit) {
+        Ok(Ok(Ok(v))) => Ok(v),
+        Ok(Ok(Err(why))) => Err(format!("the app's function `{}` gave no value: {}", name, why)),
+        Ok(Err(panic)) => {
+            let what = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_else(|| "no message".into());
+            Err(format!("the app's function `{}` failed ({}), so this can't be checked here", name, what))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!("the app's function `{}` took longer than {} s, so this can't be checked here", name, limit.as_secs_f64())),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(format!("the app's function `{}` stopped without a value, so this can't be checked here", name)),
+    }
 }
 
 // ---------------- filled() and round() (format 5, spec D2) ----------------

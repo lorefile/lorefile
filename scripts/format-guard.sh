@@ -23,6 +23,13 @@ set -eu
 # Each frozen format's first copy, as "N:commit" pairs: format 4's from 0.3.5, format 5's from 0.4.0.
 # tests/format_guard.rs pins this line: changing it means changing that test too.
 FROZEN=${FORMAT_GUARD_FROZEN-"4:d52dbf4c24c6eaf737f077254886d35480395c05 5:f02fedcec0fca6bee1d8c0f5156e4cdee598d018"}
+# The one line a frozen list may gain (#114). The maintainer decided that `app(…)`, a rule function
+# the app running Lorefile gives, is a normal part of format 5 from 0.4.11, not a preview: STABILITY.md
+# rule 1 names it as the one rule function a 0.4.x release adds. So stability/format-5.txt may differ
+# from its first frozen copy, and from a release before 0.4.11, by this line alone, there once. Any
+# other change to it, or to another list, still fails. tests/app_functions.rs pins this line.
+ALLOWED_5='rule fn app                                  a function the app running Lorefile gives, by name (format 5, from 0.4.11)'
+
 # The branch releases are made from, named in full: git reads a bare `origin/main` as a tag of that
 # name first, and such a tag would stand in for main. FORMAT_GUARD_MAIN names another ref
 # (tests/format_guard.rs).
@@ -53,6 +60,11 @@ fi
 # is commit $1 on main's history?
 on_main() {
   git merge-base --is-ancestor "$1" "$main" 2>/dev/null
+}
+# is list $2 the one in commit $1 plus ALLOWED_5, there once? Only format-5.txt may be (#114)
+adds_only_app() {
+  [ "$2" = stability/format-5.txt ] && [ "$(grep -cxF "$ALLOWED_5" "$2")" = 1 ] &&
+    [ "$(git show "$1:$2" | git hash-object --stdin)" = "$(grep -vxF "$ALLOWED_5" "$2" | git hash-object --stdin)" ]
 }
 
 here=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
@@ -89,6 +101,8 @@ for pair in $FROZEN; do
     fail "Commit $commit, named as the first frozen copy of $f, has no such file." "$f"
   elif [ ! -e "$f" ]; then
     fail "$f is frozen (its first copy is in $(git rev-parse --short "$commit")) and is gone. A frozen format's list is never removed." "$f"
+  elif ! git diff --quiet "$commit" -- "$f" && adds_only_app "$commit" "$f"; then
+    echo "$f is as first frozen, in $(git rev-parse --short "$commit"), plus the one line #114 allows (rule fn app)"
   elif ! git diff --quiet "$commit" -- "$f"; then
     fail "$f differs from its first frozen copy, in $(git rev-parse --short "$commit"). A frozen format's list is never edited." "$f"
     git diff "$commit" -- "$f"
@@ -102,6 +116,8 @@ if [ -n "$tag" ]; then
   for f in $(git ls-tree --name-only "$tag" stability/ | grep -E '^stability/format-[0-9]+\.txt$' || true); do
     if [ ! -e "$f" ]; then
       fail "$f was released in $tag and is gone. A released format's list is never removed." "$f"
+    elif ! git diff --quiet "$tag" -- "$f" && adds_only_app "$tag" "$f"; then
+      echo "$f is as released in $tag, plus the one line #114 allows (rule fn app)"
     elif ! git diff --quiet "$tag" -- "$f"; then
       fail "$f differs from the one released in $tag. A released format's list is never edited." "$f"
       git diff "$tag" -- "$f"
