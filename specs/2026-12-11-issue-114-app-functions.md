@@ -1,6 +1,6 @@
 # Rule functions an app gives: `app(…)` in guardrails (#114)
 
-Build spec, 2026-12-11, against `release-0-4-11` at 173e1da (0.4.10). The issue is the contract; this says how, where the code leaves a choice, and holds the sentences the release step copies into STABILITY.md, the README, the CHANGELOG and the crate docs (lanes don't edit those files).
+Build spec, 2026-12-11, against `release-0-4-11` at 173e1da (0.4.10), rebased onto lane D's seam (20358fd, PR #120). The issue is the contract; this says how, where the code leaves a choice, and holds the sentences the release step copies into STABILITY.md, the README, the CHANGELOG and the crate docs (lanes don't edit those files).
 
 ## The shape
 
@@ -18,7 +18,7 @@ constraints:
 ```rust
 let space = lorefile::Space::load("shop")?
     .function("fraud_score", |args| Ok(json!(my_model.score(&args[0])?)));
-// and ServeOptions::new().function("fraud_score", …) for a server (after lane D's seam)
+// and ServeOptions::new().function("fraud_score", …) for a server
 ```
 
 ```
@@ -35,7 +35,7 @@ lorefile validate                  W170 once: "rule RF-010 calls app("fraud_scor
 1. **Spelling.** `app("name", value, …)`: the name in quotes first, then any values. The function gets the values as JSON (text, numbers, true/false, null, lists, maps; a timestamp as RFC 3339 text, a duration as its seconds) and gives back one JSON value, which the rule reads as it reads a field (a number, text, a list, a map).
 2. **A normal part of format 5, not a preview.** The maintainer decided this on 11 Dec, overriding STABILITY.md rule 1 for this one function. `app` is in `KNOWN_FUNCTIONS` (so no W104), in `OWN_FUNCTIONS` (its errors are its own sentence, without CEL's "Error executing function"), and in `FORMAT_5_FUNCTIONS` (a rule that calls it never marks a space format 4). `stability/format-5.txt` gains one line, generated from the code:
    `rule fn app                                  a function the app running Lorefile gives, by name (format 5, from 0.4.11)`
-3. **Where the functions live.** A per-request table in a `thread_local` in `rules.rs` (`APP`, like `METRICS`), set by `rules::with_app_functions(fns, f)`, which puts back what was there when `f` returns or panics. The library sets it in `Space::scoped` (every call of a `Space`); a server sets it in lane D's per-request `within()` (plumbed once the seam is in `release-0-4-11`). Outside a scope there are no functions, so the program (`lorefile check`, `lorefile mcp`, `lorefile serve`) always answers unknown for `app(…)`.
+3. **Where the functions live.** A per-request table in a `thread_local` in `rules.rs` (`APP`, like `METRICS`), set by `rules::with_app_functions(fns, f)`, which puts back what was there when `f` returns or panics. The library sets it in `Space::scoped` (every call of a `Space`); a server sets it in lane D's per-request `within()`: `ServeOptions::function` → `api::setup_of` → `Setup.functions` → `Ctx.functions` → `within()`. The program's `Setup::new` gives none. Outside a scope there are no functions, so the program (`lorefile check`, `lorefile mcp`, `lorefile serve`) always answers unknown for `app(…)`.
 4. **Unknown, never a pass.** Each of these makes the guardrail unknown with a sentence that names the function, and the check's summary carries it ("RF-010 could not be evaluated (…)"):
    - no function by that name here;
    - the function says `Err(sentence)`: the app's sentence;
@@ -62,11 +62,12 @@ lorefile validate                  W170 once: "rule RF-010 calls app("fraud_scor
 
 ## Tests
 
-`tests/app_functions.rs` (library, plus the program with `cli`):
+`tests/app_functions.rs` (library, a server with `serve`, the program with `cli`):
 - a guardrail reading an app function passes and blocks as it says; one call per check; a clone and `include_private()` keep the function; a list and a map come back as the rule reads them;
 - without the function: unknown, the result's error and the summary name it, W170 once (the rule calls it twice), no W104, a warning not an error; another name given doesn't count; a name not in quotes is unknown with W170;
 - a function that says `Err`, panics, or sleeps 4 s gives unknown with its sentence; the slow one returns in under 3.5 s; a panic leaves the next check working; `app(…) <= 80 || other` with a failing function is unknown, never a pass;
 - `lorefile check` answers unknown and `lorefile validate` warns W170;
+- a `Server` given the function passes and blocks on `/mcp` and the page's `/api/check`; without it, or with a failing one, both answer unknown and name it; the library's own check afterwards has none (the table is the request's, not the thread's);
 - the guard cases above.
 
 ## For the release step: sentences to copy
@@ -116,4 +117,5 @@ Under "Checks whose answer changes": none (a space that calls `app(…)` was unk
 - The 2-second limit is fixed (`APP_FUNCTION_LIMIT`). The issue says "a set time (default 2 s)": a setter (`Space::function_limit`) is not built; say if one is wanted.
 - `Space::function` is not marked \[experimental\]; `ServeOptions` is, as a whole.
 - The summary for an unknown ends with "Fetch the missing rows or fields with your own connector and pass them inline.", which doesn't fit an app function. Left as it is.
-- A server validates a space when it loads it. A load outside a request's `within()` doesn't see the server's functions and gives W170 for them; to check once the seam is in.
+- A server loads (and validates) a space on first use, inside a request, so `within()` covers it and W170 doesn't name the server's own functions. A load outside a request (none today) would. Lane E's MCP work and lane D's Host must keep calling through `within()`.
+- `McpSession` (the library's MCP without a server) has no `function` of its own; not asked for in #114.
