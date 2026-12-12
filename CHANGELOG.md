@@ -20,7 +20,7 @@ Lorefile page: "Your name?" ______       Lorefile page: Maya, already
 Sam types "Maya": his edits say Maya     Sam is Sam, whatever he types
 ```
 
-The people your app signs in have drafts of their own, `drafts/host--<name>-<mark>` (the mark comes from their exact name and the app's sign-in), which no name typed on the page reaches; two people the app calls "Maya" and "maya" get one each.
+The people your app signs in have drafts of their own, `drafts/host--<name>-<mark>` (the mark is 16 hex digits from their exact name and the app's sign-in), which no name typed on the page reaches; two people the app calls "Maya" and "maya" get one each.
 
 - When your app tells Lorefile who someone is (`ServeOptions::identify`), the page opens as that person, with no name to type. Their name is on every change and in History, and they have their own draft and their own Needs you.
 - **Your app also says what they may do:** read only (every change is refused with a sentence), suggest (their changes wait on their draft for somebody else's Accept), or everything a person added in Settings › Team does.
@@ -79,6 +79,7 @@ let reply = spaces.answer("acme-sales", dir, address, ask)?;      // the page, i
 - The setting is the largest request on the page and the largest bundle, in megabytes, from 1 to 100. `/mcp` takes twice that and 2 MB more, because JSON can nearly double a bundle's text.
 - A request over its limit is still refused before it is read.
 - **One process holds at most 512 MB of request bodies at once.** Past that, a body is refused: 503 "send it again" while others hold the room, or 413 when it could never fit.
+- **Before sign-in, a request body is at most 16 KB** (the sign-in form, Sign out, revealing a token), whatever the upload setting, so strangers can't hold the room. **A body that goes 30 seconds without a byte is answered 408** and let go (on Unix).
 - A body has at most 10 minutes to arrive, however large it says it is.
 - Without it, nothing changes: 4 MB on the page, 12 MB on `/mcp`, 5 MB of text in a bundle.
 

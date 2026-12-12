@@ -941,7 +941,7 @@ left for a person (2):
 
 **From an agent.** `propose_bundle` sends many files with their full text (up to 500 files and 5 MB) plus a reason. The whole set is compiled and checked as one, then becomes one proposal on its own `imports/<id>` branch. It is never written straight away, even on a server with `--allow-edit`: agents keep reading `main` until a person accepts it.
 
-**Larger uploads** (0.4.11, experimental): `lorefile serve --max-upload-mb N` (1 to 100) makes the largest request on the page and the largest bundle N MB, and the largest on `/mcp` 2 × N + 2 MB. Without it they are 4 MB, 5 MB and 12 MB. A request over its limit is refused before it is read. One process holds at most 512 MB of request bodies at once: past that a body is refused, 503 "send it again" while others hold the room, 413 when it could never fit. A body has at most 10 minutes to arrive.
+**Larger uploads** (0.4.11, experimental): `lorefile serve --max-upload-mb N` (1 to 100) makes the largest request on the page and the largest bundle N MB, and the largest on `/mcp` 2 × N + 2 MB. Without it they are 4 MB, 5 MB and 12 MB. A request over its limit is refused before it is read. One process holds at most 512 MB of request bodies at once: past that a body is refused, 503 "send it again" while others hold the room, 413 when it could never fit. A body has at most 10 minutes to arrive. Before sign-in a body is at most 16 KB, and a body that goes 30 seconds without a byte is answered 408.
 
 ### Reviewing a big import
 
