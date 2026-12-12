@@ -1750,8 +1750,14 @@ impl<'a> DataLayer<'a> {
             for k in self.row_kinds(t) {
                 let kj = self.where_is(&k)?;
                 let at = kj["table"].as_str().filter(|s| !s.is_empty()).or_else(|| kj["tool"].as_str()).map(|tb| format!(" in {}.{}", kj["connection"].as_str().unwrap_or(""), tb)).unwrap_or_default();
-                words.push(format!("{}{} (key {})", k, at, kj["key"].as_str().unwrap_or("?")));
-                kinds.push(json!({ "kind": k, "connection": kj["connection"], "table": kj["table"], "tool": kj.get("tool"), "key": kj["key"], "readable_here": kj["readable_here"] }));
+                // a kind on a system that doesn't exist yet says so, as its own answer does (0.4.14 review)
+                let not_yet = kj["system_status"].as_str().map(|st| format!(", a system that is {} and doesn't exist yet", st)).unwrap_or_default();
+                words.push(format!("{}{} (key {}{})", k, at, kj["key"].as_str().unwrap_or("?"), not_yet));
+                let mut kind = json!({ "kind": k, "connection": kj["connection"], "table": kj["table"], "tool": kj.get("tool"), "key": kj["key"], "readable_here": kj["readable_here"] });
+                if let Some(st) = kj.get("system_status") {
+                    kind["system_status"] = st.clone();
+                }
+                kinds.push(kind);
             }
             let here = self.is_local(t);
             j["rows_of_kinds"] = json!(kinds);

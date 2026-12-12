@@ -2,7 +2,7 @@
 //! checks answer at the moment the agent suggests, so it corrects itself before a person reads the
 //! suggestion. The fixture is a real agent's suggestion from a client's onboarding thread, with every
 //! name made up (tests/fixtures/agency-onboarding): `before/` as it was sent, `after/` in the shape
-//! Lorefile can use.
+//! Lorefile can use and nothing the thread didn't say, `later/` once the client named its tables.
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
 
@@ -109,7 +109,14 @@ fn propose_bundle_answers_the_weak_suggestion_with_three_warnings_and_the_fix_re
     assert!(said("W172", "MediaSpendDaily").starts_with("link `MediaSpendDaily.defined_by_contract` joins MediaSpendDaily to MarketingDataContract, but no field says which rows go together"), "{}", j);
     assert!(said("W173", "MarketingTableMapping").starts_with("entity `MarketingTableMapping` keeps `schema_name`, `warehouse` and `table_name` as text. This looks like where data lives: use a source and a binding."), "{}", j);
     let first = j["queued"].as_str().unwrap().to_string();
-    assert!(j["fix_first"].as_str().unwrap().contains(&format!("`replaces: \"{}\"`", first)), "{}", j);
+    let fix = j["fix_first"].as_str().unwrap();
+    assert!(fix.starts_with("5 warnings above. Fix each one you can from what you were told, never by inventing a table or a name") && fix.contains(&format!("`replaces: \"{}\"`", first)), "{}", j);
+
+    // a corrected bundle that doesn't compile is refused, and the first one still waits
+    let broken = vec![json!({ "path": "types/broken.yaml", "content": "entity: Broken\nextends: Nowhere\n" })];
+    let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": broken, "replaces": first }))]);
+    assert_eq!(r[1]["result"]["isError"], true, "{}", r[1]);
+    assert_eq!(proposal(&dir, &first)["status"], "pending");
 
     // the corrected files, in place of the first: one suggestion waits, and it hears nothing
     let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": bundle_files(&fixture("after")), "reason": "The same notes, modelled", "replaces": first }))]);
@@ -121,19 +128,38 @@ fn propose_bundle_answers_the_weak_suggestion_with_three_warnings_and_the_fix_re
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The corrected shape on its own: a source with `status: proposed`, templates with keys whose tables
-/// are their kinds, open questions as decisions. None of the three warnings, and no other.
+/// The corrected shape on its own: a source with `status: proposed`, templates with keys, open
+/// questions as decisions; and later, each named table a kind of its template with its own source.
+/// None of the three warnings, and no other.
 #[test]
 fn the_corrected_shape_hears_none_of_them() {
-    let dir = empty_space("good");
-    let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": bundle_files(&fixture("after")), "reason": "Onboarding notes, modelled" }))]);
-    let j = answer(&r[1]);
-    assert_eq!((j["ok"].clone(), j["warnings"].clone()), (json!(true), json!(0)), "{}", j);
-    assert!(codes(&j).is_empty(), "{}", j);
-    // and `validate` on the folder as it would be after Accept says the same
-    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--json", "--no-examples", "--dir", fixture("after").to_str().unwrap()]).output().unwrap();
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["diagnostics"], json!([]), "{}", v);
+    for which in ["after", "later"] {
+        let dir = empty_space(which);
+        let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": bundle_files(&fixture(which)), "reason": "Onboarding notes, modelled" }))]);
+        let j = answer(&r[1]);
+        assert_eq!((j["ok"].clone(), j["warnings"].clone()), (json!(true), json!(0)), "{}: {}", which, j);
+        assert!(codes(&j).is_empty(), "{}: {}", which, j);
+        // and `validate` on the folder as it would be after Accept says the same
+        let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--json", "--no-examples", "--dir", fixture(which).to_str().unwrap()]).output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["diagnostics"], json!([]), "{}: {}", which, v);
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // what's still open lands in To settle; a named table's system says it doesn't exist yet
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["where", "AcmeShopSpendByState", "--no-examples", "--dir", fixture("later").to_str().unwrap()]).output().unwrap();
+    let w: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(w["hint"].as_str().unwrap().contains("doesn't exist yet"), "{}", w);
+    let dir = empty_space("settle");
+    for f in bundle_files(&fixture("after")) {
+        let to = dir.join(f["path"].as_str().unwrap());
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::write(to, f["content"].as_str().unwrap()).unwrap();
+    }
+    let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "list", json!({ "kind": "decision", "status": "open" }))]);
+    let open = r[1]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    for q in ["Which tables hold each brand's spend", "Which brands will be measured?", "Is BigQuery the warehouse", "Is Acme Agency the measured business"] {
+        assert!(open.contains(q), "{:?} is to settle: {}", q, open);
+    }
     let before = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--json", "--no-examples", "--dir", fixture("before").to_str().unwrap()]).output().unwrap();
     let v: Value = serde_json::from_slice(&before.stdout).unwrap();
     assert_eq!(v["diagnostics"].as_array().map(|a| a.len()), Some(5), "{}", v);
@@ -147,9 +173,12 @@ fn replaces_names_only_the_callers_own_waiting_bundle() {
     let dir = empty_space("replaces");
     let files = bundle_files(&fixture("after"));
     let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": files, "replaces": "p-nothing-here" })), call(3, "propose_bundle", json!({ "files": files, "replaces": "../../etc/passwd" }))]);
-    for reply in &r[1..] {
+    let r2 = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": files, "replaces": "C:\\x" })), call(3, "propose_bundle", json!({ "files": files, "replaces": "\\\\host\\share\\x" })), call(4, "propose_bundle", json!({ "files": files, "replaces": 7 }))]);
+    for reply in r[1..].iter().chain(&r2[1..]) {
         assert_eq!(reply["result"]["isError"], true, "{}", reply);
-        assert!(answer(reply)["text"].as_str().unwrap().contains("which is not a bundle of yours still waiting for review (nothing was queued)"), "{}", reply);
+        let said = answer(reply)["text"].as_str().unwrap().to_string();
+        assert!(said.starts_with("`replaces` must name a bundle of yours still waiting for review"), "{}", reply);
+        assert!(!said.contains("p-nothing-here") && !said.contains("passwd") && !said.contains("host"), "the id is never said back: {}", said);
     }
     assert!(!dir.join(".lorefile/proposals").exists() || fs::read_dir(dir.join(".lorefile/proposals")).unwrap().count() == 0, "nothing queued");
     // another caller's bundle is not yours to replace
@@ -199,15 +228,70 @@ fn the_instructions_say_how_to_model() {
     let text = full[0]["result"]["instructions"].as_str().unwrap();
     for said in [
         "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`).",
-        "Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`.",
+        "Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`.",
         "A system nobody has confirmed yet is a source with `status: proposed`.",
-        "Every link says how its rows meet: `via:` names the field holding the other end's key, or the link has its own table, or it says `resolved: elsewhere`.",
+        "Never invent a table, key or name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`.",
+        "Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them).",
         "An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person.",
-        "Every propose answer lists the warnings your change adds: fix them before you say it is done.",
-        "When several clients', brands' or regions' tables share one set of columns, make the columns one entity (the template, with its key) and each table a kind of it with its own source; `rows: kinds` on the template reads them all as one.",
+        "Every propose answer lists warnings: fix each one you can from what you were told, and tell the user which you left and why.",
+        "When two or more clients', brands' or regions' tables share one set of columns, make the columns one entity (the template, with its key) and each table a kind of it with its own source.",
+        "One table holding every brand, with a column saying which, is one entity with that column in its key.",
     ] {
         assert!(text.contains(said), "missing {:?} in {}", said, text);
     }
     assert!(!text.contains("Use `extends` when the user asks for it"), "the old kinds sentence steered agents away from templates: {}", text);
+    assert!(!text.contains("rows: kinds"), "one brand's state and DMA tables are the same spend twice: {}", text);
+    // the tools that write say it too, for a client that never shows the model these words
+    let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })]);
+    for tool in r[1]["result"]["tools"].as_array().unwrap().iter().filter(|t| ["propose_patch", "propose_change", "propose_bundle"].contains(&t["name"].as_str().unwrap_or(""))) {
+        let d = tool["description"].as_str().unwrap();
+        assert!(d.contains("key") && d.contains("a source and a binding") && d.contains("`status: open`"), "{}: {}", tool["name"], d);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A link's warning can be answered with one op (the 0.4.14 review): `add_relationship` takes `via`
+/// and `resolved`, and `set_relationship_via` says how an existing link's rows meet.
+#[test]
+fn propose_patch_can_say_how_a_links_rows_meet() {
+    let dir = empty_space("via");
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::write(dir.join("types/contract.yaml"), "entity: Contract\ndescription: c\nproperties: { contract_id: { type: string, key: true } }\n").unwrap();
+    fs::write(dir.join("types/spend.yaml"), "entity: Spend\ndescription: s\nproperties: { spend_id: { type: string, key: true }, contract_ref: string }\nrelationships:\n  defined_by: { to: Contract, cardinality: many-to-one }\n").unwrap();
+    let r = talk(
+        &dir,
+        &["--allow-edit", "--no-history"],
+        &[
+            serde_json::from_str(INIT).unwrap(),
+            call(2, "propose_patch", json!({ "op": "set_relationship_via", "type": "Spend", "relationship": "defined_by", "via": "contract_ref", "reason": "r" })),
+            call(3, "propose_patch", json!({ "op": "add_relationship", "type": "Spend", "name": "billed_under", "to": "Contract", "via": "contract_ref", "reason": "r" })),
+            call(4, "propose_patch", json!({ "op": "add_relationship", "type": "Contract", "name": "audited_in", "to": "Spend", "resolved": "elsewhere", "description": "The audit file holds the pairs.", "reason": "r" })),
+            call(5, "propose_patch", json!({ "op": "add_relationship", "type": "Spend", "name": "odd", "to": "Contract", "resolved": "there", "reason": "r" })),
+        ],
+    );
+    for (i, reply) in r[1..4].iter().enumerate() {
+        let j = answer(reply);
+        assert_eq!(j["ok"], true, "{}: {}", i, j);
+        assert!(!codes(&j).iter().any(|c| c.starts_with("W172")), "{}: {}", i, j);
+    }
+    let spend = fs::read_to_string(dir.join("types/spend.yaml")).unwrap();
+    assert!(spend.contains("via: contract_ref"), "{}", spend);
+    assert_eq!(r[4]["result"]["isError"], true, "{}", r[4]);
+    assert!(r[4]["result"]["content"][0]["text"].as_str().unwrap().contains("`resolved` is `elsewhere`"), "{}", r[4]);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--json", "--no-examples", "--dir", dir.to_str().unwrap()]).output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["diagnostics"], json!([]), "{}", v);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A bundle with more warnings than its answer lists: the first 20 in words, the rest counted.
+#[test]
+fn a_bundle_answer_lists_twenty_warnings_and_counts_the_rest() {
+    let dir = empty_space("many");
+    let files: Vec<Value> = (0..23).map(|i| json!({ "path": format!("types/t{}.yaml", i), "content": format!("entity: Table{}\ndescription: t\nproperties: {{ day: date, amount: number }}\n", i) })).collect();
+    let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": files }))]);
+    let j = answer(&r[1]);
+    assert_eq!((j["warnings"].clone(), j["diagnostics"].as_array().map(|a| a.len()), j["more_warnings"].clone()), (json!(23), Some(20), json!(3)), "{}", j);
+    assert!(j["fix_first"].as_str().unwrap().starts_with("23 warnings: the first 20 above, the rest counted in `more_warnings`."), "{}", j);
     let _ = fs::remove_dir_all(&dir);
 }

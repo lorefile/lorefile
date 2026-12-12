@@ -1648,7 +1648,10 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         _ => None,
     };
     let name = d["subject"]["name"].as_str().unwrap_or("").to_string();
-    let private = kind.is_some_and(|k| set.is_private(k, &name)) || d["file"].as_str().is_some_and(under_private);
+    // a diagnostic about a link (W135, W172: "link `Order.refunds` …") is the link's, whose subject is its
+    // start: a private link's is held back whole, its two ends included (0.4.14 review)
+    let link = d["message"].as_str().and_then(|m| m.strip_prefix("link `")).and_then(|m| m.split('`').next()).map(str::to_string);
+    let private = kind.is_some_and(|k| set.is_private(k, &name)) || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || d["file"].as_str().is_some_and(under_private);
     let Some(o) = d.as_object_mut() else { return };
     if private {
         let error = o.get("level").and_then(|l| l.as_str()) == Some("error");

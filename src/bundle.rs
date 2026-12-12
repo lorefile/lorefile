@@ -248,9 +248,12 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
             j["more_warnings"] = json!(q.added.len() - SHOWN_WARNINGS);
         }
         j["fix_first"] = json!(format!(
-            "{} warning{} above. Fix what you can now: send the corrected files with propose_bundle again, with `replaces: \"{}\"`, so the person reviews only the corrected one. Tell the user about any you leave, and why.",
-            q.added.len(),
-            if q.added.len() == 1 { "" } else { "s" },
+            "{}. Fix each one you can from what you were told, never by inventing a table or a name: send the corrected files with propose_bundle again, with `replaces: \"{}\"`, so the person reviews only the corrected one. Tell the user which you left, and why.",
+            match q.added.len() {
+                1 => "1 warning above".to_string(),
+                n if n <= SHOWN_WARNINGS => format!("{} warnings above", n),
+                n => format!("{} warnings: the first {} above, the rest counted in `more_warnings`", n, SHOWN_WARNINGS),
+            },
             p.id
         ));
     }

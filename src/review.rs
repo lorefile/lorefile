@@ -688,7 +688,14 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
     for s in after.sources.values() {
         let sentence = words::source_sentence(&s.kind, crate::sources::masked(&s.server).as_deref());
         match before.sources.get(&s.connection) {
-            None => out.push(json!({ "kind": "source", "op": "add", "name": s.connection, "label": s.connection, "sentence": sentence, "description": s.description })),
+            // a system nobody has confirmed says so on its card (0.4.14)
+            None => {
+                let sentence = match crate::sources::not_live(s) {
+                    Some(st) => format!("{} ({}: it doesn't exist yet)", sentence, st),
+                    None => sentence,
+                };
+                out.push(json!({ "kind": "source", "op": "add", "name": s.connection, "label": s.connection, "sentence": sentence, "description": s.description }))
+            }
             Some(b) if same(b, s) => {}
             Some(b) => {
                 let mut diffs = Vec::new();
@@ -706,6 +713,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                 diffs.extend(diff_text("authority", b.authority.as_deref().unwrap_or(""), s.authority.as_deref().unwrap_or("")));
                 diffs.extend(diff_text("sensitivity", b.sensitivity.as_deref().unwrap_or(""), s.sensitivity.as_deref().unwrap_or("")));
                 diffs.extend(diff_text("retention", b.retention.as_deref().unwrap_or(""), s.retention.as_deref().unwrap_or("")));
+                diffs.extend(diff_text("status", crate::sources::not_live(b).as_deref().unwrap_or("live"), crate::sources::not_live(s).as_deref().unwrap_or("live")));
                 if !same(&b.config, &s.config) {
                     // a value that could be a secret is never shown, not even in a review
                     let shown = |x: &crate::schema::SourceDef| serde_json::to_string(&crate::sources::safe_config(x)).unwrap_or_default();

@@ -2,41 +2,45 @@
 
 ## 0.4.14 (2026-12-12)
 
-An AI connected to Lorefile now models things the right way on its own. Lorefile's instructions tell it how, and three new warnings answer the moment it suggests something that misses, so it fixes the suggestion before a person reads it. Nobody has to prompt it. The page also draws a whole space at once, shows History as one line for main with a lane beside it for each suggestion, import and draft, and shows each waiting suggestion on Needs you as a card. The file format is still 5, and no check's answer changes.
+An AI connected to Lorefile now models things the right way on its own. Lorefile tells it how, when it connects and in the tools it writes with, and three new warnings answer the moment it suggests something that misses, so it fixes the suggestion before a person reads it. Nobody has to prompt it. The page also draws a whole space at once, shows History as one line for main with a lane beside it for each suggestion, import and draft, and shows each waiting suggestion on Needs you as a card. The file format is still 5, and no check's answer changes.
 
 ### Upgrading from 0.4.13
 
-- Nothing to do. A space may show new warnings (W171, W172, W173) where it has an entity with no key, a link nothing connects, or where data lives written in text fields. Each says what to do; none stops a save.
-- `propose_bundle`'s answer adds `diagnostics` (the warnings in words), `more_warnings` and `fix_first` when the bundle adds warnings, and `replaced` when it took the place of an earlier one. Every old field stays.
-- `propose_bundle` takes `replaces`; `propose_patch`'s `add_source` and `set_source_info` take `status`. Both are new optional fields, listed in `stability/mcp.txt`; nothing that worked before changes.
+- Nothing to do. A space may show new warnings (W171, W172, W173) where an entity has no key, a link connects nothing, or where data lives is written in text fields. Each says what to do; none stops a save.
+- `propose_bundle`'s answer adds `diagnostics` (the warnings in words), `more_warnings` and `fix_first` when the bundle adds warnings, and `replaced` (or `replaced_not`) when it was sent with `replaces`. Every old field stays.
+- New, all optional: `propose_bundle`'s `replaces`; `status` on `add_source` and `set_source_info`; `via` and `resolved` on `add_relationship`; and the op `set_relationship_via`. Listed in `stability/mcp.txt`.
+- The `links` sheet has two more columns, `via` and `resolved`: an export no longer drops them.
+- `where_is` on a parent whose rows are its kinds' says, for each kind on a system that doesn't exist yet, that it doesn't (`system_status`).
 - Home › Graph opens on **Everything**: every entity and every link. The view around one entity is one click away (**Around one entity**), and every link that opened it (`#graph/Order`, "Open in graph") still does.
 - The page's API adds, and changes nothing it had: `GET /api/plane?every=1` (every entity and link, small enough to draw at once); `GET /api/git/log` says each change's `parents`, and with `lanes=1` adds `lanes` (each suggestion, import and draft beside main); each card in `GET /api/proposals` gets `tally` (what it adds, counted the review's way).
 
 ### New: agents model it right the first time (#141)
 
-A real case. An agent was given a client's onboarding thread: two shared table shapes (spend, revenue), one table per brand and per geography level, BigQuery suggested but not confirmed, several questions still open. It suggested 13 changes. 0.4.13 passed them with 0 warnings, yet:
+A real case. An agent was given a client's onboarding thread: two shared table shapes (spend, revenue), one table per brand and per geography level, BigQuery suggested but not confirmed, no table names yet, several questions open. It suggested 13 changes. 0.4.13 passed them with 0 warnings, yet:
 
 ```
 BEFORE (0.4.13)                                      AFTER (0.4.14)
-where_is MediaSpendDaily → "no source"               where_is MediaSpendDaily → its kinds' tables:
-  (the table name was a text field on a                AcmeShopSpendByState in acme_warehouse.acme_shop.spend_by_state
-   MarketingTableMapping row)                          (the system is proposed: nobody has confirmed it)
+table names as text on a MarketingTableMapping       the warehouse is a source, status: proposed;
+  → where_is MediaSpendDaily: "no source"            each table, once the client names it, a kind of the
+                                                     template with its own source → where_is gives it
 MediaSpendDaily: no key                              key: date + location + campaign_id
-defined_by_contract: links nothing to anything       no such link; the template is the contract
+defined_by_contract: links nothing to anything       no such link: the template is the shape
 organization_role_status: "Open: confirm …"          To settle: "Is Acme Agency the measured business, or a partner?"
+                                                     and "Which tables hold each brand's spend, and at which levels?"
 propose_bundle → "warnings": 0                       propose_bundle → "warnings": 5, each in words, and "fix_first"
 ```
 
-- **What every agent is told when it connects.** Every entity says how its rows are told apart: a key, one field or several together. Where rows live goes in a source and the entity's binding, never in text fields like `table_name`. A system nobody has confirmed is a source with `status: proposed`. Every link says how its rows meet (`via:`, its own table, or `resolved: elsewhere`). An open question is a decision with `status: open`, which lands in To settle. Tables that share columns, one per client, brand or region, are kinds of one template (`extends`) with their own sources. The kinds sentence no longer steers agents away from templates.
-- **W171**: an entity with fields and no key, its own or its parent's. "entity `MediaSpendDaily` has fields and no key, so nothing says how one row is told apart from another, and no row can be looked up: mark the field that names one row `key: true`, or several fields for a key made of their values together (`date`, `location` and `campaign_id`)"
-- **W172**: a link no field connects (no `via:`, no table, not `resolved: elsewhere`, and no field of one end named as the other's key). "link `MediaSpendDaily.defined_by_contract` joins MediaSpendDaily to MarketingDataContract, but no field says which rows go together: …" W135 already said this for a guarded link whose ends share a key's name; W172 says it for every link, and stays quiet where W135 speaks.
-- **W173**: an entity with no binding of its own whose text fields say where data lives (`table_name`, `warehouse`, `schema_name`, `dataset`, `connection` and a few more). "entity `MarketingTableMapping` keeps `schema_name`, `warehouse` and `table_name` as text. This looks like where data lives: use a source and a binding. …"
-- **The agent hears them when it suggests.** `propose_patch` and `propose_change` already listed new warnings; `propose_bundle` gave only a count, and now lists them in words, with `fix_first`: "5 warnings above. Fix what you can now: send the corrected files with propose_bundle again, with `replaces: "p-…"`, so the person reviews only the corrected one."
-- **One suggestion to review, not two.** `replaces: "<id>"` names the agent's own earlier bundle that still waits; the corrected one takes its place, and the earlier one reads "replaced by a newer version from the same chat". Another connection's bundle, or one already decided, is refused and nothing is queued.
-- **A proposed system.** `add_source` and `set_source_info` take `status` (live, planned or proposed), so an agent can say a system exists only as a suggestion. Before, `add_source` refused it.
-- **The review card** says each in plain words: "Media spend daily has no key, so nothing says how one row is told apart from another."
-- **The shipped examples and packs** say how each link's rows meet: `via:` where a field holds the other end's key (b2b-sales' `owner_rep_id`, a CRM deal's `stage`, a Meta insight's `attribution_window`), `resolved: elsewhere` where the pairs live in another system (a bill of materials, an ad set's targeting, a lift study's cells), and in the supply-chain examples a facility's `region` and an assembly's `facility_id`.
-- Tests: `tests/modelling.rs` sends the agent's suggestion (every name made up: `tests/fixtures/agency-onboarding/`) through `propose_bundle` and gets the three warnings back, then the corrected shape, which gets none and replaces the first.
+- **What every agent is told** when it connects, and in short in the descriptions of `propose_patch`, `propose_change` and `propose_bundle` (a client may not show the model the first): every entity says how its rows are told apart, a key of one field or several. Where rows live goes in a source and the entity's binding, never in text fields or `extra:`. A system nobody has confirmed is a source with `status: proposed`. Never invent a table, key or name nobody gave: leave it out and ask with a decision, `status: open`, which lands in To settle. Every link says how its rows meet. Tables that share columns, one per client, brand or region, are kinds of one template (`extends`) with their own sources; one table with a column saying which brand is one entity with that column in its key. Fix each warning you can from what you were told, and tell the user which you left. The kinds sentence no longer steers agents away from templates.
+- **W171**: an entity with fields and no key, its own or its parent's. "entity `MediaSpendDaily` has fields and no key, so nothing says how one row is told apart from another, and no row can be looked up: mark the field that names one row `key: true`, or the fields whose values together name one row (`date` and `location` for a daily table). Never make one up: if no field names one row, tell the user"
+- **W172**: a link no field connects. "link `MediaSpendDaily.defined_by_contract` joins MediaSpendDaily to MarketingDataContract, but no field says which rows go together (a row's own key doesn't count). If no row of one names a row of the other, drop the link. Otherwise say which field, on either end, holds the other end's key (`via: <field>`), give the link its own table (`source:` with `from_key` and `to_key`), or write `resolved: elsewhere` and say in its description where the pairs are kept". Fields named as every field of the other end's key are enough, a key of several fields included. W135 said it only for a guarded link whose ends share a key's name; W172 says it for every link and stays quiet where W135 speaks.
+- **W173**: an entity with no binding of its own that keeps where data lives as text: `table_name`, `full_table_name`, `source_table`, `schema_name` or `database_name`, or two of those and `table`, `dataset`, `warehouse`, `connection` and the like together. One ordinary word alone (a shipment's `warehouse`) is not. "entity `MarketingTableMapping` keeps `schema_name`, `warehouse` and `table_name` as text. This looks like where data lives: use a source and a binding. …"
+- **The agent hears them when it suggests.** `propose_patch` and `propose_change` already listed warnings; `propose_bundle` gave only a count, and now lists them in words (the first 20), with `fix_first`: "5 warnings above. Fix each one you can from what you were told, never by inventing a table or a name: send the corrected files with propose_bundle again, with `replaces: "p-…"`, so the person reviews only the corrected one. Tell the user which you left, and why."
+- **One suggestion to review, not two.** `replaces: "<id>"` names the agent's own earlier bundle that still waits; the corrected one takes its place, and the earlier one reads "replaced by a newer version from the same chat". It must be a bundle sent under the same author name, still waiting; it is looked at again under the decision lock, so a person's Accept meanwhile is never overwritten. Anything else is refused, nothing is queued, and the id is never said back.
+- **One op for each fix.** `add_source` and `set_source_info` take `status` (live, planned or proposed); before, `add_source` refused it. `add_relationship` takes `via` and `resolved`, and `set_relationship_via` says how an existing link's rows meet.
+- **The review card** says each warning in plain words ("Media spend daily has no key, so nothing says how one row is told apart from another.") and shows a source's status.
+- **The shipped examples and packs** say how each link's rows meet: `via:` where a field holds the other end's key (b2b-sales' `owner_rep_id`, a CRM deal's `stage`, a Meta insight's `attribution_window`), `resolved: elsewhere` where it doesn't (a bill of materials, an ad set's targeting, discount codes named by code), and in the supply-chain examples a facility's `region` and an assembly's `facility_id`.
+- A proposal id is letters, digits, `-` and `_` only, wherever one is read: anything else names no proposal.
+- Tests: `tests/modelling.rs` sends the agent's suggestion (every name made up: `tests/fixtures/agency-onboarding/`) through `propose_bundle` and gets the three warnings back; the corrected shape, and the same once the tables are named, get none, and replace the first.
 
 ### New: see the whole space at once
 
@@ -103,8 +107,9 @@ None. Every pinned verdict holds; the pin files record the new state of the exam
 ### Known issues
 
 - Not yet tried live with ChatGPT; that follows once the hosted app runs 0.4.14.
+- "Your own bundle" for `replaces` is the same author name: two connections of one app approved on the same day share it.
 - `where_is` names only the first field of a key made of several (`key: date`), as before.
-- A `decided:` list written inside an inline row is kept as that row's value and never lands in To settle; nothing warns about it yet.
+- An agent may mark a source `live` the way it marks one `proposed`; on a server that writes agents' changes straight away, that is written like any other change.
 - The page has one look, light; in a browser set to dark it stays light, as before.
 - Everything draws one circle per entity: past a few thousand entities, panning slows. The airport (553) and a 5,000-change review are well within it.
 - A suggestion that was replaced by a newer one from the same chat is not drawn as a lane: the newer one is.

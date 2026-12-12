@@ -1,0 +1,28 @@
+entity: MediaSpendDaily
+area: Marketing Data
+description: The paid-media table template. One row per day, location and campaign. Each brand's table at each geography level (state, DMA or ZIP) is a kind of it with its own source; never add across levels of the same spend.
+properties:
+  date:
+    type: date
+    key: true
+  location:
+    type: string
+    key: true
+    description: Code at the table's geography level, kept as text to keep leading zeros.
+  campaign_id:
+    type: string
+    key: true
+  campaign_name: string
+  spend:
+    type: number
+    description: Media spend in the table's currency.
+  platform_revenue:
+    type: number
+    description: Revenue the ad platform attributes to itself. Never business revenue, never added to it.
+decided:
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Use the six specified columns for the reusable paid-media input.

@@ -7,10 +7,12 @@ properties:
     key: true
   name: string
   onboarding_contact: string
+  contact_role: string
 instances:
   - client_id: acme-agency
     name: Acme Agency
     onboarding_contact: Jordan Lee
+    contact_role: Data lead at Acme Agency
 decided:
   - by: Pat Morgan
     at: 2026-12-12

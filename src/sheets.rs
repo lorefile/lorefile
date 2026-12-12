@@ -39,7 +39,7 @@ pub const SHEETS: &[(&str, &[&str])] = &[
     ("field_sets", &["set", "field", "type", "description", "unit", "values"]),
     ("entities", &["name", "area", "kind_of", "where", "description", "owner", "source", "table", "tool", "key", "params", "sample", "sample_table", "includes", "tags", "iri"]),
     ("fields", &["entity", "field", "type", "description", "values", "unit", "key", "required", "column", "tags", "iri"]),
-    ("links", &["from", "name", "to", "cardinality", "description", "source", "table", "from_key", "to_key", "iri"]),
+    ("links", &["from", "name", "to", "cardinality", "description", "source", "table", "from_key", "to_key", "iri", "via", "resolved"]),
     ("instances", &["entity", "row", "field", "value"]),
     ("guardrails", &["id", "applies_to", "name", "rule", "severity", "rationale", "owner", "tags", "description", "sql", "iri"]),
     ("actions", &["name", "description", "inputs", "checks", "skips", "approvals", "side_effects", "effects", "tags", "iri"]),
@@ -1465,6 +1465,12 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         }
         if r.has("iri") {
             m.insert("iri".into(), json!(r.get("iri")));
+        }
+        // how its rows meet (0.4.14, W172): the field that holds the other end's key, or `elsewhere`
+        for k in ["via", "resolved"] {
+            if r.has(k) {
+                m.insert(k.into(), json!(r.get(k)));
+            }
         }
         put_extra(&mut m, r);
         if e.links.insert(name.clone(), m).is_some() {
@@ -2979,7 +2985,7 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
         if s.map(|s| !s.columns.is_empty()).unwrap_or(false) {
             lost.push(format!("the columns of the link {}", r.qualified()));
         }
-        put("links", vec![("from", r.from.clone()), ("name", r.name.clone()), ("to", r.to.clone()), ("cardinality", r.cardinality.clone()), ("description", r.description.clone()), ("source", s.map(|s| s.connection.clone()).unwrap_or_default()), ("table", s.map(|s| s.table.clone()).unwrap_or_default()), ("from_key", s.map(|s| s.from_key.clone()).unwrap_or_default()), ("to_key", s.map(|s| s.to_key.clone()).unwrap_or_default()), ("iri", r.iri.clone().unwrap_or_default())], &r.extra);
+        put("links", vec![("from", r.from.clone()), ("name", r.name.clone()), ("to", r.to.clone()), ("cardinality", r.cardinality.clone()), ("description", r.description.clone()), ("source", s.map(|s| s.connection.clone()).unwrap_or_default()), ("table", s.map(|s| s.table.clone()).unwrap_or_default()), ("from_key", s.map(|s| s.from_key.clone()).unwrap_or_default()), ("to_key", s.map(|s| s.to_key.clone()).unwrap_or_default()), ("iri", r.iri.clone().unwrap_or_default()), ("via", r.via.clone().unwrap_or_default()), ("resolved", r.resolved.clone().unwrap_or_default())], &r.extra);
         for (f, p) in &r.properties {
             put("fields", vec![("entity", r.qualified()), ("field", f.clone()), ("type", p.kind.clone()), ("description", p.description.clone()), ("values", p.values.iter().map(|v| cell(&y2j(v))).collect::<Vec<_>>().join(", ")), ("unit", p.unit.clone().unwrap_or_default()), ("required", if p.required { "true".into() } else { String::new() }), ("iri", p.iri.clone().unwrap_or_default())], &p.extra);
         }
@@ -3677,7 +3683,7 @@ mod tests {
         assert!(header("guardrails.csv").ends_with(",iri,extra.ticket,extra.area_code"), "{}", header("guardrails.csv"));
         assert!(header("areas.csv").ends_with(",color,extra.icon,extra.width"), "{}", header("areas.csv"));
         assert!(header("metrics.csv").ends_with(",tags,extra.chart"), "a metric's and its variant's key is one column: {}", header("metrics.csv"));
-        assert!(header("links.csv").ends_with(",iri,extra.colour"), "{}", header("links.csv"));
+        assert!(header("links.csv").ends_with(",iri,via,resolved,extra.colour"), "{}", header("links.csv"));
         assert!(!header("instances.csv").contains("extra.") && !header("words.csv").contains("extra.icon"), "{}", header("words.csv"));
 
         // and importing what the export wrote brings every one back as it was (`assert_same`)
