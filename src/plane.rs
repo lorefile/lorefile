@@ -1257,6 +1257,26 @@ pub fn far(full: &Json) -> Json {
     Json::Object(out)
 }
 
+/// The whole graph (0.4.14): every entity of a space as `[name, label, area, light]` and every link between
+/// two of them as `[from, to, name]` (places in `entities`), in the plane's order, with the plane's areas and
+/// counts. What the page needs to draw a large space at once, without each entity's card; a link to a name no
+/// entity has is left out (the cards and the Graph say it is missing).
+pub fn every(full: &Json) -> Json {
+    let ents = full["entities"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    let entities: Vec<Json> = ents.iter().map(|e| json!([e["name"], e["label"], e["area"], e["light"]])).collect();
+    let links: Vec<Json> = full["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let (a, b) = (l[0].as_u64()?, l[1].as_u64()?);
+            Some(json!([a, b, l[2]]))
+        })
+        .collect();
+    let areas: Vec<Json> = full["areas"].as_array().into_iter().flatten().map(|a| a["name"].clone()).collect();
+    json!({ "every": true, "version": full["version"], "areas": areas, "entities": entities, "links": links, "counts": full["counts"] })
+}
+
 /// The links between two areas, counted each way and added up, the most first: the far view
 /// draws one line per pair of areas instead of a line per link (decision 12). `[a, b, n]`, with
 /// `a` before `b` in the plane's order of areas.

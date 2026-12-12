@@ -40,7 +40,8 @@ LISTS = {"list", "entities", "links", "rules", "actions", "logic", "sources", "f
 # what shows when a screen has drawn its content (not just its frame)
 READY = {
     "home": "#pl-svg .pl-item",
-    "graph": "#gr-rows .gr-rows-in",
+    # Graph opens on Everything (0.4.14): every entity a circle
+    "graph": "#wg-svg .wg-n, #gr-rows .gr-rows-in",
     "list": "#pl-list table",
     "entities": "#view .list .item, #view .empty-st",
     "links": "#view .l-row, #view .empty-st",

@@ -5510,6 +5510,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 _ => match edit::git_log(&st.dir, limit, params.get("file").map(|f| f.as_str())) {
                     Ok(mut j) => {
                         j["history"] = json!(home.word());
+                        // History as lanes (0.4.14): each suggestion, import and draft beside main, where the
+                        // space's history is its own; a lane that can't be read leaves the list as it was
+                        if params.contains_key("lanes") && !params.contains_key("file") {
+                            if let Ok(Some(repo)) = crate::branch::Repo::of(&st.dir, &spaces_root) {
+                                let commits = j["commits"].as_array().cloned().unwrap_or_default();
+                                match crate::branch::lanes(&repo, &commits, &proposals::list(&st.dir), header_name(req).as_deref()) {
+                                    Ok(l) => j["lanes"] = json!(l),
+                                    Err(e) => j["lanes_error"] = json!(if edit::is_silent(&e) { edit::git_silent_save() } else { e }),
+                                }
+                            }
+                        }
                         (200, j)
                     }
                     Err(e) => (400, json!({ "error": e, "history": home.word() })),
@@ -5760,6 +5771,9 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                         Err(e) => json_response(400, &json!({ "error": e })),
                         Ok(_) => json_response(200, &crate::plane::list_rows(&full, ont, marks.as_ref(), show.as_deref(), &narrow, q, params.get("sort").map(|s| s.as_str()).unwrap_or("light"), n("offset", 0), n("limit", crate::page::PAGE).clamp(1, crate::page::MOST))),
                     }
+                } else if params.contains_key("every") {
+                    // the whole graph (0.4.14): every entity and every link, small enough to draw at once
+                    json_response(200, &crate::plane::every(&full))
                 } else if let Some(w) = wanted {
                     let by_area = params.contains_key("area") && !params.contains_key("names");
                     let set: HashSet<String> = if by_area {

@@ -2,13 +2,15 @@
 
 ## 0.4.14 (2026-12-12)
 
-An AI connected to Lorefile now models things the right way on its own. Lorefile's instructions tell it how, and three new warnings answer the moment it suggests something that misses, so it fixes the suggestion before a person reads it. Nobody has to prompt it. The file format is still 5, and no check's answer changes.
+An AI connected to Lorefile now models things the right way on its own. Lorefile's instructions tell it how, and three new warnings answer the moment it suggests something that misses, so it fixes the suggestion before a person reads it. Nobody has to prompt it. The page also draws a whole space at once, shows History as one line for main with a lane beside it for each suggestion, import and draft, and shows each waiting suggestion on Needs you as a card. The file format is still 5, and no check's answer changes.
 
 ### Upgrading from 0.4.13
 
 - Nothing to do. A space may show new warnings (W171, W172, W173) where it has an entity with no key, a link nothing connects, or where data lives written in text fields. Each says what to do; none stops a save.
 - `propose_bundle`'s answer adds `diagnostics` (the warnings in words), `more_warnings` and `fix_first` when the bundle adds warnings, and `replaced` when it took the place of an earlier one. Every old field stays.
 - `propose_bundle` takes `replaces`; `propose_patch`'s `add_source` and `set_source_info` take `status`. Both are new optional fields, listed in `stability/mcp.txt`; nothing that worked before changes.
+- Home › Graph opens on **Everything**: every entity and every link. The view around one entity is one click away (**Around one entity**), and every link that opened it (`#graph/Order`, "Open in graph") still does.
+- The page's API adds, and changes nothing it had: `GET /api/plane?every=1` (every entity and link, small enough to draw at once); `GET /api/git/log?lanes=1` (each change's `parents`, and `lanes`: each suggestion, import and draft beside main); each card in `GET /api/proposals` gets `tally` (what it adds, counted the review's way).
 
 ### New: agents model it right the first time (#141)
 
@@ -36,6 +38,64 @@ propose_bundle → "warnings": 0                       propose_bundle → "warni
 - **The shipped examples and packs** say how each link's rows meet: `via:` where a field holds the other end's key (b2b-sales' `owner_rep_id`, a CRM deal's `stage`, a Meta insight's `attribution_window`), `resolved: elsewhere` where the pairs live in another system (a bill of materials, an ad set's targeting, a lift study's cells), and in the supply-chain examples a facility's `region` and an assembly's `facility_id`.
 - Tests: `tests/modelling.rs` sends the agent's suggestion (every name made up: `tests/fixtures/agency-onboarding/`) through `propose_bundle` and gets the three warnings back, then the corrected shape, which gets none and replaces the first.
 
+### New: see the whole space at once
+
+Home › Graph showed one entity in the middle and what it touches. On a small space it also drew a "LOGIC" heading over an empty band, with the boxes pushed to the bottom.
+
+```
+BEFORE (Home › Graph)                         AFTER (Home › Graph › Everything)
+                LOGIC                         [Everything] [Around one entity]   553 entities · 1,040 links · 13 areas
+                                              ┌──────────────────────────────────────────────────────────────┐
+                                              │ Find an entity… |                    ( AIRFIELD )   ( BAGGAGE ) │
+ Business reven… ──defined by…─┐              │   ( SECURITY )  ●─●   ( FLIGHT OPERATIONS )  ●──●─●            │
+ Marketing tabl… ──uses contract─▶ Marketing  │        ●  ●──●          ●─●─●─●   ( PASSENGERS )   ●         │
+ Media spend dai…──defined by…─┘   data       │                                    −  25%  +  Fit all       │
+                                   contract   └──────────────────────────────────────────────────────────────┘
+```
+
+- **Everything**: every entity is a circle in its area's colour, in its area's disc, and every link is a line. Drag to move, scroll or pinch to zoom, **Find** flies to a name (Enter for each match in turn), and a click opens the entity in Notes with its links lit. **Around one entity**, or a double click, puts it in the middle as before.
+- **Readable at any size.** Names appear as you zoom in, never over each other. Far out, the links between two areas are drawn as one line, thicker for more links, as the Overview does. The airport example (553 entities, 1,040 links) lays out in about a quarter of a second; a six-entity space shows two small discs side by side.
+- **The Layers apply.** Narrow to an area, an owner or a grade and the rest goes faint, or disappears with "Hide instead of dim"; turn off Links and only the circles stay.
+- **Works offline.** The drawing is the page's own: no library and no service.
+- **Around one entity, fixed.** An entity with no metric, guardrail or action now says "Nothing in its logic yet" in one line just above it, instead of a "LOGIC" heading over an empty band, so the boxes sit in the middle of the drawing.
+
+### New: History shows each suggestion as a lane beside main
+
+After an Accept, History was a straight list. The agent's own step was gone from sight, and waiting suggestions sat in a separate "Branches" box under names like `proposals/p-20261212-3`.
+
+```
+BEFORE                                              AFTER
+Branches                                            ● main: what agents read  ● an agent's suggestion  ● a person's draft
+  proposals/p-20261212-3  proposal  Claude  open      ○   Claude suggests: added the word guest      agent  Claude   Show  Review
+Accept: Claude Code suggests the word patron        │ │  Waiting · not on main yet, so agents don't read it
+  Merged proposals/p-20261212-1 · Accepted by Vinay ●─┘  Accept: Claude Code suggests the word patron  person Vinay  Show  Undo
+                                                    │ │  Joined main · suggested by Claude Code · accepted by Vinay
+                                                    │ ●  added the word patron                       agent  Claude Code  Show
+                                                    │ ×  Set aside by Vinay: “we say patron”                       Look again
+                                                    ●─┘  Start history
+```
+
+- **Main is one line** down the left. Each agent's suggestion, import or person's draft is a coloured lane beside it: it starts at the change it began from, and it **joins main** where someone accepted or published it, **ends** where someone set it aside, or stays **open** while it waits. Every row keeps who, when, what, Show and Undo; a waiting suggestion has Review, one's own draft Publish or Ask for review.
+- **Nothing was lost; now it shows.** Accept already kept the agent's own change as the second parent of the change it made on main. History now reads it, with the suggestion's record for who sent it and who set it aside and why. Nothing new is written, and format 5 is unchanged.
+- **Hundreds of changes.** 100 at a time, with "Show 100 more" up to 500; lanes reuse a column once they end. It reads the same from a local folder's history and from the app's history kept in a bucket.
+- **Plain words.** "Suggestion", "joined main", "set aside", never a branch's name. The old "Branches" box shows only where the lanes can't be read.
+
+### Changed: Needs you shows each suggestion as a card, counted the review's way
+
+Needs you listed each suggestion as one long line, and counted differently from the review.
+
+```
+BEFORE                                                   AFTER
+15 changes: added the area Marketing Data Contracts;     ┃ Claude suggests 13 changes: Marketing data contract, Media spend daily, …
+added the area Source tables; created Business revenue   ┃ From Claude, an AI connection · today 3:24 pm
+daily; created … · Claude · today 3:24 pm   [Review]     ┃ [2 areas] [6 entities] [5 links]  with 2 rows of data
+                                                         ┃ “Model the agency's data contracts, one per client table.”
+                                                         ┃                                                    [Review]
+```
+
+- **The same title as the review**, who sent it (which AI connection) and when, a chip for each kind of thing it adds, the agent's own sentence, and Review.
+- **One counting rule everywhere: a change is one thing the review lists** (an area, an entity, a link…). Rows written into an entity are data inside that change: Needs you, the Agents cards and the review name them beside the counts ("with 2 rows of data"), never as changes. Before, Needs you said 15 where the review said 13, because the agent's own line counted its two rows; History no longer repeats that number either.
+
 ### Checks whose answer changes
 
 None. Every pinned verdict holds; the pin files record the new state of the examples and packs whose links changed.
@@ -45,6 +105,9 @@ None. Every pinned verdict holds; the pin files record the new state of the exam
 - Not yet tried live with ChatGPT; that follows once the hosted app runs 0.4.14.
 - `where_is` names only the first field of a key made of several (`key: date`), as before.
 - A `decided:` list written inside an inline row is kept as that row's value and never lands in To settle; nothing warns about it yet.
+- The page has one look, light; in a browser set to dark it stays light, as before.
+- Everything draws one circle per entity: past a few thousand entities, panning slows. The airport (553) and a 5,000-change review are well within it.
+- A suggestion that was replaced by a newer one from the same chat is not drawn as a lane: the newer one is.
 - 0.4.13's known issues stand.
 
 ## 0.4.13 (2026-12-12)

@@ -436,6 +436,10 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                     "fields": ps.iter().filter(|(n, _)| !t.inherited.contains_key(n)).map(|(n, p)| field_json("add", n, p)).collect::<Vec<_>>(),
                     "structural": true,
                 });
+                let rows = rows_written(None, t);
+                if rows > 0 {
+                    j["rows_written"] = json!(rows);
+                }
                 // a kind: its own fields listed, its parent's folded into one line
                 if let Some(p) = &t.parent {
                     let inh: Vec<String> = t.inherited.keys().cloned().collect();
@@ -899,15 +903,62 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     if let Some(d) = diffs.iter().find(|d| d["what"] == "area") {
         said.push(format!("moves from {} to {}", d["before"].as_str().unwrap_or(""), d["after"].as_str().unwrap_or("")));
     }
+    // rows written into it (`instances:`): data inside this change, named beside it, never counted as changes (0.4.14)
+    let rows = rows_written(Some(b), t);
+    if rows > 0 {
+        said.push(format!("{} written", plural(rows, "row")));
+    }
     if said.is_empty() && fields.is_empty() && diffs.is_empty() {
         said.push(UNLISTED.into());
     }
     let mut j = json!({ "kind": "entity", "op": "change", "name": t.name, "label": label(&t.name), "fields": fields, "diffs": diffs, "summary": said.join(", "), "structural": structural });
+    if rows > 0 {
+        j["rows_written"] = json!(rows);
+    }
     if !kind_said.is_empty() {
         j["sentence"] = json!(kind_said.join("; "));
         j["summary"] = json!(format!("{}{}", kind_said.join("; "), if said.is_empty() { String::new() } else { format!("; {}", said.join(", ")) }));
     }
     j
+}
+
+/// How many of an entity's inline rows (`instances:`) are new, changed or gone between two versions of it, each
+/// row known by its key fields' values (by its place when it has no key). What Needs you and the review call
+/// "rows": data written inside an entity, said beside it and never counted as a change of its own (0.4.14).
+pub fn rows_written(before: Option<&TypeDef>, after: &TypeDef) -> usize {
+    let keys = after.key_properties();
+    let named = |rows: &[indexmap::IndexMap<String, serde_yaml::Value>]| -> HashMap<String, String> {
+        rows.iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let k = if keys.is_empty() { format!("#{}", i) } else { keys.iter().map(|k| r.get(k).map(|v| serde_yaml::to_string(v).unwrap_or_default().trim().to_string()).unwrap_or_default()).collect::<Vec<_>>().join("|") };
+                (k, serde_json::to_string(&serde_json::to_value(r).unwrap_or(Json::Null)).unwrap_or_default())
+            })
+            .collect()
+    };
+    let a = named(&after.instances);
+    let b = before.map(|b| named(&b.instances)).unwrap_or_default();
+    a.iter().filter(|(k, v)| b.get(*k) != Some(*v)).count() + b.keys().filter(|k| !a.contains_key(*k)).count()
+}
+
+/// The counts a card shows (0.4.14): how many of each kind of thing a suggestion adds, changes or removes, in the
+/// review's own words and order, and the rows it writes into entities. The one counting rule: a change is one
+/// thing the review lists; rows are data inside an entity's change, named beside the counts, never in them.
+pub fn tally(changes: &[Json]) -> Json {
+    let order = ["private", "space", "policy", "people", "area", "rule", "action", "entity", "field_set", "metric", "source", "link", "word", "function"];
+    let mut kinds: Vec<Json> = Vec::new();
+    for k in order {
+        let n = changes.iter().filter(|c| c["kind"] == k).count();
+        if n > 0 {
+            kinds.push(json!({ "kind": k, "n": n, "words": kind_noun(k, n) }));
+        }
+    }
+    let others = changes.iter().filter(|c| !order.contains(&c["kind"].as_str().unwrap_or(""))).count();
+    if others > 0 {
+        kinds.push(json!({ "kind": "other", "n": others, "words": plural(others, "other change") }));
+    }
+    let rows: usize = changes.iter().filter_map(|c| c["rows_written"].as_u64()).sum::<u64>() as usize;
+    json!({ "changes": changes.len(), "kinds": kinds, "rows": rows })
 }
 
 /// What an entity's change says when none of what `entity_change` compares differs.
@@ -2173,7 +2224,7 @@ pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
         }
     }
     let asks = r["questions"].as_array().map(|q| q.iter().filter(|x| x.get("ask").is_some()).count()).unwrap_or(0);
-    json!({ "headline": r["headline"], "line": line.join(" · "), "questions": asks, "chips": chips, "agent": r["context"]["agent"] })
+    json!({ "headline": r["headline"], "line": line.join(" · "), "questions": asks, "chips": chips, "agent": r["context"]["agent"], "tally": tally(r["changes"].as_array().map(|v| v.as_slice()).unwrap_or(&[])) })
 }
 
 /// The waiting proposals that touch an entity (screen-gaps batch 3): for each, who sent it, how
