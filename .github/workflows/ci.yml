@@ -1,13 +1,12 @@
 name: ci
-# Once per change: a pull request runs on its own event, and a push runs only on main and on
-# release tags. A plain push to a pull request's branch used to start a second, identical run.
+# Once per change, on its pull request. main only takes pull requests (squashed, so main gets the
+# tree its pull request tested), and a release tag points at such a commit, so neither runs the
+# tests again; the release workflow builds every download from the tag itself. Run it by hand
+# (Actions › ci › Run workflow) for anything else.
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
   pull_request:
-# A newer push to a pull request cancels the run it replaces. A push to main or a tag is a group
-# of its own (its run id), so every commit on main and every tag runs to the end, side by side.
+  workflow_dispatch:
+# A newer push to a pull request cancels the run it replaces. A run by hand is a group of its own.
 concurrency:
   group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
