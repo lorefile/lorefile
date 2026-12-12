@@ -6401,8 +6401,8 @@ const PC_FOLD = 40, PC_NEAR = 150, PC_ARROWS = 400, PC_FAR = 0.42, PC_CARD = [21
 const PC_WORDS = {
   section: 'Section: a part of your business, like “Purchasing”. The files call it an area.',
   thing: 'Kind of thing: something you keep records of, like a supplier or an order. The files call it an entity.',
-  column: 'Column: one piece of information every record has, like a name or a date. The files call it a field.',
-  connection: 'Connection: how two kinds of things relate, like “an order is placed with a supplier”. The files call it a link.',
+  column: 'Column: one piece of information every record has, like a name or a date. In the files, an entity lists them under properties:.',
+  connection: 'Connection: how two kinds of things relate, like “an order is placed with a supplier”. In the files, an entity lists them under relationships:.',
   key: 'Key: the column whose value is different on every record, so it picks out exactly one.'
 };
 const pword = (k, text, still) => `<span class="pword"${still ? '' : ' tabindex="0"'} data-hint="${esc(PC_WORDS[k])}">${text}</span>`;
@@ -6696,8 +6696,17 @@ function pcAcceptBtn(key, cls){
   const lone = (s.needs || []).some(n => !n.key);
   return nameBtn('Accept this section only', 'Type your name to accept', `pcAccept(${jq(key)})`, cls || 'small', lone);
 }
-const pcPlainWhy = (t) => String(t || '').replace(/\blinks?\b/g, m => m === 'link' ? 'connection' : 'connections').replace(/\bentities\b/g, 'kinds of things').replace(/\bentity\b/g, 'kind of thing').replace(/\bpoints at\b/g, 'points into').replace(/\bpoint at\b/g, 'point into');
-function pcNeedWords(s){ return (s.needs || []).length ? `Needs ${s.needs.map(n => n.name).join(' and ')} first: ${s.needs.map(n => pcPlainWhy(n.why) || 'it comes with Accept all').join('; ')}.` : ''; }
+const pcPlainWhy = (t) => String(t || '').replace(/\b(is|are) a kind of an entity\b/g, (m, v) => (v === 'is' ? 'builds' : 'build') + ' on a kind of thing').replace(/\ban entity\b/g, 'a kind of thing').replace(/\bentities\b/g, 'kinds of things').replace(/\bentity\b/g, 'kind of thing').replace(/\blinks?\b/g, m => m === 'link' ? 'connection' : 'connections').replace(/\bpoints at\b/g, 'points into').replace(/\bpoint at\b/g, 'point into');
+function pcNeedWords(s){ return (s.needs || []).length ? `Needs ${s.needs.map(n => n.name).join(' and ')}: ${s.needs.map(n => pcPlainWhy(n.why) || 'it comes with Accept all').join('; ')}.` : ''; }
+// what to do about a section that needs another: accept the other first only where that one can be accepted
+// alone; where it needs something back (two sections that point into each other), they go together
+function pcNeedWays(s){
+  const M = ui.pc.M, others = (s.needs || []).filter(n => n.key).map(n => M.secs.find(x => x.key === n.key) || { name: n.name, take: [] });
+  const stuck = others.filter(o => (o.take || []).length > 1), names = (list) => list.map(o => o.name).join(' and ');
+  if (!others.length) return 'It comes with Accept all only.';
+  if (stuck.length) return `${names(stuck)} can't be accepted alone either, so they can only be accepted together.`;
+  return `Accept them together, or accept ${names(others)} first: then ${s.name} waits, and can be accepted alone after.`;
+}
 function pcUnitHtml(u, far){
   const pc = ui.pc, s = u.sec, there = u.key === '', name = there ? 'Already in your space' : s.name;
   const style = `data-box="${u.x},${u.y},${u.w},${u.h}"${there ? '' : ` data-tint="${esc(s.color)}"`}`;
@@ -6882,7 +6891,8 @@ function pcNotesSec(key){
   const head = there ? `<div class="nt-eyebrow caps">For context</div><div class="nt-title"><h2>Already in your space</h2>${pcStamp('same')}</div><p class="say">Kinds of things this suggestion doesn't change, drawn grey: the other end of a connection it adds, and a few neighbours one step out.${M.there.more ? ` ${fmtN(M.there.more)} more are not shown.` : ''}</p>` : `<div class="nt-eyebrow caps">${pword('section', 'Section')}</div><div class="nt-title"><h2 class="pc-tint" data-tint="${esc(s.color)}">${esc(s.name)}</h2>${s.op ? pcStamp(s.op === 'remove' ? 'remove' : s.op === 'add' ? 'add' : 'change') : ''}</div>${s.description ? `<p class="say">${esc(s.description)}</p>` : ''}`;
   const tl = `<h4>${pword('thing', 'Kinds of things')} · ${fmtN(things.length)}</h4><div class="nt-things">${list.map(c => `<button type="button" class="lnk" onclick="pcSelect(${jq(c.name)},true)">${SYM[c.op] || (c.op === 'same' ? '=' : '~')} ${esc(c.label)}</button>`).join('')}</div>${things.length > list.length ? `<button type="button" class="lnk small" onclick="ui.pc.all['sec:'+${jq(key)}]=true;pcNotesShow()">Show all ${fmtN(things.length)}</button>` : ''}`;
   const lk = links.length ? `<h4>${pword('connection', 'Connections')} · ${fmtN(links.length)}</h4><ul class="nt-conns">${links.slice(0, 30).map(l => pcConnLi(l, l.from)).join('')}</ul>${links.length > 30 ? `<p class="hint">And ${fmtN(links.length - 30)} more: open a kind of thing to see its own.</p>` : ''}` : '';
-  const waits = there ? '' : `${(s.needs || []).length ? `<p class="hint">${esc(pcNeedWords(s))} “Accept this section only” offers to take them together, or accept ${esc(s.needs.map(n => n.name).join(' and '))} first.</p>` : ''}${them.length ? `<p class="hint">${esc(them.map(x => x.name).join(' and '))} ${them.length === 1 ? 'points' : 'point'} into this section: accepting it alone leaves ${them.length === 1 ? 'that one' : 'them'} waiting until ${them.length === 1 ? 'it is' : 'they are'} accepted too.</p>` : ''}`;
+  const alone = !there && (s.take || []).length <= 1;
+  const waits = there ? '' : `${(s.needs || []).length ? `<p class="hint">${esc(pcNeedWords(s))} ${esc(pcNeedWays(s))}</p>` : ''}${them.length && alone ? `<p class="hint">${esc(them.map(x => x.name).join(' and '))} ${them.length === 1 ? 'points' : 'point'} into this section: accepting it alone leaves ${them.length === 1 ? 'that one' : 'them'} waiting until ${them.length === 1 ? 'it is' : 'they are'} accepted too.</p>` : ''}`;
   const foot = there ? '' : `<div class="nt-foot">${pcAcceptBtn(key)}</div>`;
   return head + tl + lk + waits + foot;
 }
@@ -6907,7 +6917,7 @@ function pcListHtml(){
 async function pcAccept(key){
   const pc = ui.pc, r = RV; if (!pc || !r) return;
   const s = pc.M.secs.find(x => x.key === key); if (!s) return;
-  if ((s.take || []).length > 1) { pc.need = { key, take: s.take, text: `${s.name} can't be accepted alone. ${pcNeedWords(s)} Accept them together, or accept ${s.needs.map(n => n.name).join(' and ')} first: then ${s.name} waits, and can be accepted after.` }; renderReviewAgain(); const n = document.querySelector('.pc-need'); if (n) n.scrollIntoView({ block: 'nearest' }); return; }
+  if ((s.take || []).length > 1) { pc.need = { key, take: s.take, text: `${s.name} can't be accepted alone. ${pcNeedWords(s)} ${pcNeedWays(s)}` }; renderReviewAgain(); const n = document.querySelector('.pc-need'); if (n) n.scrollIntoView({ block: 'nearest' }); return; }
   await pcAcceptGroups([key]);
 }
 async function pcAcceptTake(){ const pc = ui.pc; if (!pc || !pc.need) return; await pcAcceptGroups(pc.need.take); }

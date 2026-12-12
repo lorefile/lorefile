@@ -18,7 +18,7 @@ ADDS  2 areas · 6 entities · 5 links       Adds 2 sections, 6 kinds of things 
 + Suppliers  area · new                    [ Picture ]  [ Details · the 13 changes as text ]
 + Supplier  entity · new                   ┌ PURCHASING ── [Accept this section only] ┐ ┌ SUPPLIERS ── [Accept …] ┐
     supplier_id  text  …                   │ [+ Purchase order] ──placed with──────────────▶ [+ Supplier]          │
-+ Purchase order placed with Supplier …    │ needs Suppliers first                     │ │ [+ Supplier contact]  │
++ Purchase order placed with Supplier …    │ needs Suppliers                           │ │ [+ Supplier contact]  │
 … (keeps scrolling)                        └───────────────────────────────────────────┘ └───────────────────────┘
 [ Accept as Sam ]  [ Not now ]             [ Accept all 13 ]  [ Not now ]
 ```
@@ -27,7 +27,7 @@ ADDS  2 areas · 6 entities · 5 links       Adds 2 sections, 6 kinds of things 
 - **Sections** (areas) are tinted regions; **cards** are the kinds of things (entities), stamped + new, ~ changed or − removed; **connections** (links) are arrows labelled with their words. Things already in the space that a connection reaches, and a few neighbours one step out, are grey (= already there).
 - **Plain words:** section, kind of thing, column, connection, each with a hint saying what it is and what the files call it.
 - **Click a card** for notes beside the picture: what it is, its key, its columns, its connections in sentences ("Each Purchase order points to one Supplier; one Supplier can have many.") and what else changes about it.
-- **Accept all N, Accept this section only, Not now.** Accept this section only is the accept by area a large review already had: that section in one change, graded accepted by you, the rest still waiting. A section with a connection into another can't be accepted alone: the page says which and offers to accept the two together, or accept the other first, after which this one can be accepted alone. A person's draft, a run's claims and a suggestion applied again to newer files are accepted whole.
+- **Accept all N, Accept this section only, Not now.** Accept this section only is the accept by area a large review already had: that section in one change, graded accepted by you, the rest still waiting. A section with a connection into another can't be accepted alone: the page says which and offers to accept the two together. Where the other one can be accepted alone, it can also go first, and this one after; two sections that point into each other only go together. A person's draft, a run's claims and a suggestion applied again to newer files are accepted whole.
 - **Hundreds of changes.** The picture lays itself out: sections as groups, cards inside, arrows routed through the gaps. Over 40 cards every section starts folded into one block ("Suppliers · 33 new things · 65 connections · Open") and opens one at a time. Drag, zoom, **Fit all**, **Find** (it opens the card's section and goes there) and filters for new, changed, removed and already there. Only what is on screen is drawn; far out the cards are plain boxes.
 - **Narrow screens** (under about 860 px: a phone, a tablet) show the sections as a list.
 - `scripts/review-fixture.py` makes suggestions of 13, 200 and 1,000 changes on copies of the e-commerce example, to try it at size.

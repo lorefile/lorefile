@@ -4,8 +4,8 @@
 //! with what each needs from another, its cards and connections, and the entity already there in grey.
 //! The old fields stay as they were. "Accept this section only" is the review's own accept by area: a
 //! section that points into another is refused alone and names the two to take together; the other
-//! is written alone, and what points into it waits until it is accepted too. A card's own changes come
-//! one entity at a time (`/changes?of=`).
+//! is written alone, and what points into it waits until it is accepted too. A run's claims are never
+//! taken by section. A card's own changes come one entity at a time (`/changes?of=`).
 #![cfg(unix)]
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
@@ -288,7 +288,54 @@ fn accept_this_section_only_takes_one_area_and_what_points_into_another_waits() 
 }
 
 #[test]
-fn a_draft_or_a_run_is_not_accepted_by_section() {
+fn a_runs_claims_are_never_accepted_by_section() {
+    // an agent's run (`learn_run`) with the user's answers: one proposal that waits for a person
+    let s = scratch("run");
+    let root = s.join("spaces");
+    let dir = root.join("news");
+    for (rel, text) in [
+        ("ontology.yaml", "name: news\nversion: 0.1.0\nformat: 5\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "entity: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        ("actions/send_newsletter.yaml", "action: send_newsletter\ndescription: Send the week's newsletter.\ninputs:\n  draft: Draft\napprovals: [{ by: Editor }]\n"),
+    ] {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    let srv = serve(&root, 7946);
+    let port = srv.port;
+    let said = agent(&root, "learn_run", json!({
+        "run_name": "weekly newsletter, 5 Dec", "run_at": "2026-11-28",
+        "steps": [{ "n": 14, "action": "send_newsletter", "result": "Refused: lists over 500 need approval" }, { "n": 22, "action": "observe", "result": "Draft saved automatically" }],
+        "claims": [
+            { "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists need approval", "rule": "draft.list_size <= 500", "severity": "block", "rationale": "Big sends go to the manager first.", "evidence_step": 14 },
+            { "op": "set_type_description", "type": "Draft", "text": "A newsletter being written. It autosaves.", "evidence_step": 22 }
+        ],
+        "answers": { "by": "Sam", "confirmed": [1] },
+        "reason": "Learned during the weekly newsletter run."
+    }));
+    let id = serde_json::from_str::<Json>(&said).unwrap_or(Json::Null)["queued"].as_str().unwrap_or_else(|| panic!("not queued: {}", said)).to_string();
+    // the review offers no section accept
+    let rv = page_get(port, &format!("/api/proposals/{}/review", id), "Priya");
+    assert!(rv.get("run").is_some(), "a run's review: {}", rv);
+    assert_eq!(rv["can"]["groups"], false, "{}", rv["can"]);
+    // and the server refuses one, posted with the page's own headers, writing nothing
+    let groups: Vec<String> = rv["picture"]["sections"].as_array().map(|a| a.iter().filter_map(|s| s["key"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let groups = if groups.is_empty() { vec!["area:Other".to_string()] } else { groups };
+    let before = fs::read_to_string(dir.join("types/draft.yaml")).unwrap();
+    let (status, r) = page(port, "/api/proposals/accept_group", "Priya", json!({ "id": id, "groups": groups, "seen": rv["fingerprint"] }));
+    assert_eq!(status, 409, "{}", r);
+    assert!(r["error"].as_str().unwrap_or("").contains("run's claims are accepted from its review as a whole"), "{}", r);
+    assert!(r.get("written").map(|w| w != true).unwrap_or(true), "{}", r);
+    assert_eq!(fs::read_to_string(dir.join("types/draft.yaml")).unwrap(), before, "nothing was written");
+    assert!(!space_says(&dir, "Large lists need approval") && !space_says(&dir, "decided:"), "no claim and no decision in the space");
+    assert_eq!(page_get(port, &format!("/api/proposals/{}/review", id), "Priya")["status"], "pending", "it still waits, whole");
+    drop(srv);
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn a_draft_or_a_run_is_not_offered_by_section() {
     // the page offers "Accept this section only" where `can.groups` says so: never on a proposal the
     // review can't take by area (a person's draft is accepted whole; a run's Accept checks what the
     // person saw another way). Read from the source, where the rule is written once.

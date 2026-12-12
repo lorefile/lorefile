@@ -13,10 +13,12 @@ fn snippet() -> String {
     PAGE[a..b].to_string()
 }
 
-/// What node printed, as JSON; `None` when there is no node.
+/// What node printed, as JSON; `None` when there is no node on this computer. CI's runners have one,
+/// so there a missing node fails the test instead of passing it unrun.
 fn node(body: &str) -> Option<serde_json::Value> {
     let has_node = std::process::Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
     if !has_node {
+        assert!(std::env::var_os("CI").is_none(), "node is needed to run the Picture's layout checks, and CI has it");
         return None;
     }
     let stubs = r#"
@@ -146,4 +148,46 @@ fn the_buttons_are_the_reviews_own_accept_paths() {
     assert!(PAGE.contains("'/changes?of=' + encodeURIComponent(id)"));
     // Details is drawn only when shown
     assert!(PAGE.contains("const details = () =>") && PAGE.contains("pcTabsHtml(r, details)"));
+}
+
+#[test]
+fn what_a_section_needs_is_said_in_the_plain_words_and_first_only_where_it_works() {
+    let body = r#"
+const secs = (a, b, c) => [
+  { key: 'area:A', name: 'A', op: 'add', needs: [{ key: 'area:B', name: 'B', why: '2 links point at entities in B' }], take: a },
+  { key: 'area:B', name: 'B', op: 'add', needs: b ? [{ key: 'area:A', name: 'A', why: '1 link points at entities in A' }] : [], take: b ? ['area:A', 'area:B'] : ['area:B'] },
+  { key: 'area:C', name: 'C', op: 'add', needs: [{ key: '', name: 'the space', why: '' }], take: ['area:C'] } ];
+const model = (list) => pcModel({ changes: [], picture: { sections: list, cards: [], links: [] } });
+ui.pc = { M: model(secs(['area:A', 'area:B'], false)) };
+const oneWay = pcNeedWays(ui.pc.M.secs[0]);
+ui.pc = { M: model(secs(['area:A', 'area:B'], true)) };
+const both = [pcNeedWays(ui.pc.M.secs[0]), pcNeedWays(ui.pc.M.secs[1])];
+const lone = pcNeedWays(ui.pc.M.secs[2]);
+const why = ['1 entity is a kind of an entity in Stands', '3 entities are a kind of an entity in Stands', '1 action takes an entity in Stands', '2 words mean entities in Stands', '1 word means an entity in Stands', '1 link points at entities in Stands', '4 links point at entities in Stands', '1 function uses an entity in Stands'].map(pcPlainWhy);
+console.log(JSON.stringify({ oneWay, both, lone, why, words: pcNeedWords(ui.pc.M.secs[0]) }));
+"#;
+    let Some(got) = node(body) else { return };
+    assert_eq!(got["oneWay"], "Accept them together, or accept B first: then A waits, and can be accepted alone after.");
+    for w in got["both"].as_array().unwrap() {
+        let w = w.as_str().unwrap();
+        assert!(w.contains("can only be accepted together") && !w.contains("first"), "two sections that need each other: {}", w);
+    }
+    assert_eq!(got["lone"], "It comes with Accept all only.");
+    assert_eq!(
+        got["why"],
+        serde_json::json!([
+            "1 kind of thing builds on a kind of thing in Stands",
+            "3 kinds of things build on a kind of thing in Stands",
+            "1 action takes a kind of thing in Stands",
+            "2 words mean kinds of things in Stands",
+            "1 word means a kind of thing in Stands",
+            "1 connection points into kinds of things in Stands",
+            "4 connections point into kinds of things in Stands",
+            "1 function uses a kind of thing in Stands"
+        ])
+    );
+    assert_eq!(got["words"], "Needs B: 2 connections point into kinds of things in B.");
+    // the hints say what the files call them, as format 5 writes it
+    assert!(PAGE.contains("In the files, an entity lists them under properties:.") && PAGE.contains("In the files, an entity lists them under relationships:."));
+    assert!(!PAGE.contains("The files call it a field") && !PAGE.contains("The files call it a link"));
 }

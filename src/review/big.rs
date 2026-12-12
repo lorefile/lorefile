@@ -509,6 +509,13 @@ fn cache() -> &'static Mutex<Cache> {
     C.get_or_init(|| Mutex::new(Cache { kept: Vec::new() }))
 }
 
+/// The compiles of proposals reviewed whole (for their picture, issue 139), kept apart, so opening
+/// small reviews never pushes a large proposal's compile out of [`cache`].
+fn small_cache() -> &'static Mutex<Cache> {
+    static C: OnceLock<Mutex<Cache>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(Cache { kept: Vec::new() }))
+}
+
 /// One check at a time: two requests for the same large proposal wait for one compile.
 fn computing() -> &'static Mutex<()> {
     static C: OnceLock<Mutex<()>> = OnceLock::new();
@@ -519,8 +526,27 @@ fn computing() -> &'static Mutex<()> {
 /// fingerprint as the caller has it): kept, so opening the review again, a page of cards or a
 /// group reads the same result instead of compiling every file again.
 pub fn get(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<Big> {
+    get_in(cache(), ont, report, version, p)
+}
+
+/// As [`get`], for a proposal the review shows whole (not summary first): kept with the other small
+/// ones. Either keeps what the other has already compiled.
+pub fn get_small(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<Big> {
+    get_in(small_cache(), ont, report, version, p)
+}
+
+/// [`get`] when the proposal is large by its shape (a bundle, an import, many files), else [`get_small`].
+pub fn get_for(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<Big> {
+    if large_by_shape(p) {
+        get(ont, report, version, p)
+    } else {
+        get_small(ont, report, version, p)
+    }
+}
+
+fn get_in(store: &'static Mutex<Cache>, ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<Big> {
     let key = format!("{}|{}|{}|{}", ont.root.display(), p.id, proposal_version(p), version);
-    let find = || cache().lock().unwrap_or_else(|e| e.into_inner()).kept.iter().find(|(k, _)| *k == key).map(|(_, b)| b.clone());
+    let find = || [cache(), small_cache()].iter().find_map(|c| c.lock().unwrap_or_else(|e| e.into_inner()).kept.iter().find(|(k, _)| *k == key).map(|(_, b)| b.clone()));
     if let Some(b) = find() {
         return b;
     }
@@ -529,7 +555,7 @@ pub fn get(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<
         return b;
     }
     let b = Arc::new(compute(ont, report, p));
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = store.lock().unwrap_or_else(|e| e.into_inner());
     // another version of the same proposal in the same space is done with
     let same = format!("{}|{}|", ont.root.display(), p.id);
     c.kept.retain(|(k, _)| !k.starts_with(&same));
@@ -1228,7 +1254,7 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
         "notes": notes,
         "accepted_groups": p.accepted_groups,
         "picture": b.picture,
-        "can": { "accept": can_accept, "groups": can_accept && !b.items.is_empty() && !b.replayed && p.kind != crate::asks::DRAFT, "dismiss": editable, "reopen": ctx.editable && p.status == "set_aside", "why_not": why_not },
+        "can": { "accept": can_accept, "groups": can_accept && by_group(b, p), "dismiss": editable, "reopen": ctx.editable && p.status == "set_aside", "why_not": why_not },
         "cards_per_page": CARDS,
     });
     if let Some(judged) = &b.policy {
