@@ -2340,6 +2340,11 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
     if p.check.is_some() {
         return json_response_private(400, &json!({ "error": "A reported check has no groups to accept." }));
     }
+    // a run's claims are accepted whole, as its review shows them (Keep or Leave out each claim): its
+    // Accept checks what the person saw and signs the claims, which taking a group would skip
+    if p.run.is_some() {
+        return json_response_private(409, &json!({ "error": "A run's claims are accepted from its review as a whole: keep or leave out each claim, then Accept. Nothing was written." }));
+    }
     let mut groups: Vec<String> = match body.get("groups").and_then(|g| g.as_array()) {
         Some(a) => a.iter().filter_map(|g| g.as_str()).map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).collect(),
         None => vec![str_field(body, "group").trim().to_string()].into_iter().filter(|g| !g.is_empty()).collect(),
@@ -2358,7 +2363,7 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
         return json_response_private(409, &json!({ "error": "The space changed while you were looking. Review it again.", "stale": true }));
     }
     let version = format!("{:?}", st.fp);
-    let big = review::big::get(&st.ont, &st.report, &version, p);
+    let big = review::big::get_for(&st.ont, &st.report, &version, p);
     if let Some(g) = groups.iter().find(|g| !big.knows_group(g)) {
         return json_response_private(400, &json!({ "error": format!("{} has no group `{}`.", p.id, g) }));
     }
@@ -5659,6 +5664,16 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     if large || j["changes"].as_array().map(|c| c.len() >= review::big::LARGE_CHANGES).unwrap_or(false) {
                         let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
                         j = review::big::summary(&b, &prop, &ctx);
+                    } else if prop.check.is_none() {
+                        // the Picture tab (#139): the same sections Accept this section only takes, from
+                        // the big review's one compile of this version; old fields as they were
+                        let b = review::big::get_small(ont, &st.report, &format!("{:?}", st.fp), &prop);
+                        j["picture"] = b.picture.clone();
+                        j["accepted_groups"] = json!(prop.accepted_groups);
+                        if j["can"].is_object() {
+                            let ok = j["can"]["accept"] == true && review::big::by_group(&b, &prop);
+                            j["can"]["groups"] = json!(ok);
+                        }
                     }
                     if let Some(s) = &drafted {
                         j["fingerprint"] = json!(s.seen);
@@ -5688,9 +5703,13 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             let id = percent_decode(p.trim_start_matches("/api/proposals/").trim_end_matches("/changes"));
             match draft_for(&id).map(|s| s.proposal).or_else(|| proposals::get(&st.dir, &id)) {
                 Some(prop) => {
-                    let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
+                    let b = review::big::get_for(ont, &st.report, &format!("{:?}", st.fp), &prop);
                     let n = |k: &str, d: usize| params.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
-                    json_response(200, &review::big::page(&b, params.get("group").map(|g| g.as_str()), n("offset", 0), n("limit", review::big::CARDS)))
+                    match params.get("of").filter(|o| !o.trim().is_empty()) {
+                        // one card of the Picture tab's notes (#139)
+                        Some(of) => json_response(200, &review::big::page_of(&b, of.trim())),
+                        None => json_response(200, &review::big::page(&b, params.get("group").map(|g| g.as_str()), n("offset", 0), n("limit", review::big::CARDS))),
+                    }
                 }
                 None => json_response(404, &json!({ "error": format!("There is no proposal {} in {}.", id, space_id), "missing": true, "id": id })),
             }

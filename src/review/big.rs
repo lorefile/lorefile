@@ -130,15 +130,17 @@ pub struct Big {
     pub policy: Option<crate::policy::Judged>,
     /// It changes the space's policy itself: the card's note says so.
     pub policy_note: Option<String>,
+    /// What the review's Picture tab draws (`picture::build`): sections, cards, connections.
+    pub picture: Json,
     items: Vec<FileItems>,
     defined: HashMap<(String, String), (usize, usize)>,
 }
 
-fn area_key(area: &str) -> String {
+pub(super) fn area_key(area: &str) -> String {
     format!("area:{}", area)
 }
 
-fn area_of(o: &Ontology, entity: &str) -> String {
+pub(super) fn area_of(o: &Ontology, entity: &str) -> String {
     o.domain_of(entity).filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "Other".into())
 }
 
@@ -507,6 +509,13 @@ fn cache() -> &'static Mutex<Cache> {
     C.get_or_init(|| Mutex::new(Cache { kept: Vec::new() }))
 }
 
+/// The compiles of proposals reviewed whole (for their picture, issue 139), kept apart, so opening
+/// small reviews never pushes a large proposal's compile out of [`cache`].
+fn small_cache() -> &'static Mutex<Cache> {
+    static C: OnceLock<Mutex<Cache>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(Cache { kept: Vec::new() }))
+}
+
 /// One check at a time: two requests for the same large proposal wait for one compile.
 fn computing() -> &'static Mutex<()> {
     static C: OnceLock<Mutex<()>> = OnceLock::new();
@@ -517,8 +526,27 @@ fn computing() -> &'static Mutex<()> {
 /// fingerprint as the caller has it): kept, so opening the review again, a page of cards or a
 /// group reads the same result instead of compiling every file again.
 pub fn get(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<Big> {
+    get_in(cache(), ont, report, version, p)
+}
+
+/// As [`get`], for a proposal the review shows whole (not summary first): kept with the other small
+/// ones. Either keeps what the other has already compiled.
+pub fn get_small(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<Big> {
+    get_in(small_cache(), ont, report, version, p)
+}
+
+/// [`get`] when the proposal is large by its shape (a bundle, an import, many files), else [`get_small`].
+pub fn get_for(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<Big> {
+    if large_by_shape(p) {
+        get(ont, report, version, p)
+    } else {
+        get_small(ont, report, version, p)
+    }
+}
+
+fn get_in(store: &'static Mutex<Cache>, ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<Big> {
     let key = format!("{}|{}|{}|{}", ont.root.display(), p.id, proposal_version(p), version);
-    let find = || cache().lock().unwrap_or_else(|e| e.into_inner()).kept.iter().find(|(k, _)| *k == key).map(|(_, b)| b.clone());
+    let find = || [cache(), small_cache()].iter().find_map(|c| c.lock().unwrap_or_else(|e| e.into_inner()).kept.iter().find(|(k, _)| *k == key).map(|(_, b)| b.clone()));
     if let Some(b) = find() {
         return b;
     }
@@ -527,7 +555,7 @@ pub fn get(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<
         return b;
     }
     let b = Arc::new(compute(ont, report, p));
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = store.lock().unwrap_or_else(|e| e.into_inner());
     // another version of the same proposal in the same space is done with
     let same = format!("{}|{}|", ont.root.display(), p.id);
     c.kept.retain(|(k, _)| !k.starts_with(&same));
@@ -567,6 +595,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         headline: String::new(),
         policy: None,
         policy_note: None,
+        picture: Json::Null,
         items: vec![],
         defined: HashMap::new(),
     };
@@ -716,7 +745,15 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
     big.changes = changes;
     big.areas = big.group_list(true);
     big.kinds = big.group_list(false);
+    big.picture = super::picture::build(m, a, &big.changes, &big.areas);
     big
+}
+
+/// Whether "Accept this section only" can take one area of a proposal the review shows whole (not
+/// summary first): what `accept_group` takes, from a fresh review of a proposal that is no person's
+/// draft and no run (a run's Accept checks what the person saw another way).
+pub fn by_group(b: &Big, p: &Proposal) -> bool {
+    !b.items.is_empty() && !b.replayed && b.stale.is_none() && p.kind != crate::asks::DRAFT && p.run.is_none() && p.check.is_none()
 }
 
 /// "Look at these first": blocking guardrails with no rationale, entities with no key, names
@@ -1216,7 +1253,8 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
         "kinds": b.kinds.iter().map(group_json).collect::<Vec<_>>(),
         "notes": notes,
         "accepted_groups": p.accepted_groups,
-        "can": { "accept": can_accept, "groups": can_accept && !b.items.is_empty() && !b.replayed && p.kind != crate::asks::DRAFT, "dismiss": editable, "reopen": ctx.editable && p.status == "set_aside", "why_not": why_not },
+        "picture": b.picture,
+        "can": { "accept": can_accept, "groups": can_accept && by_group(b, p), "dismiss": editable, "reopen": ctx.editable && p.status == "set_aside", "why_not": why_not },
         "cards_per_page": CARDS,
     });
     if let Some(judged) = &b.policy {
@@ -1298,6 +1336,16 @@ pub fn page(b: &Big, group: Option<&str>, offset: usize, limit: usize) -> Json {
         "cards_to": cards_before + cards,
         "groups": groups,
     })
+}
+
+/// One entity's cards, for the notes a card of the picture opens (`GET
+/// /api/proposals/<id>/changes?of=Brand`): its own change first, then what is about it, then the
+/// connections that reach it from elsewhere.
+pub fn page_of(b: &Big, of: &str) -> Json {
+    let rank = |c: &Json| (usize::from(c["kind"] != "entity") + usize::from(c["kind"] == "link" && c["of"].as_str() != Some(of)), KINDS.iter().position(|(k, _, _)| c["kind"] == *k).unwrap_or(KINDS.len()));
+    let mut list: Vec<&Json> = b.changes.iter().filter(|c| c["of"].as_str() == Some(of) || (c["kind"] == "link" && c["to"].as_str() == Some(of))).collect();
+    list.sort_by_key(|c| rank(c));
+    json!({ "of": of, "label": super::words::label(of), "changes": list })
 }
 
 /// Where the page before this one starts, filled the same way forwards.

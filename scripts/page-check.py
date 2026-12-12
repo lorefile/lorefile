@@ -12,9 +12,10 @@ measures, from a cold server:
     Overview is drawn from the server's tiles, the List and the Graph under the same choice, and
     whether each shows the same set as `/api/list` (the names MCP's `list` gives too).
   * with `--review`, a large waiting proposal (a bundle or an import, readiness WP 10): from
-    clicking its Review button on Agents until the summary is drawn, cold (the server checks it
-    for the first time) and warm, then one area opened to its first page of cards. The budget
-    is 2 s, cold (`--review-budget`).
+    clicking its Review button on Agents until its picture is drawn (the Picture tab it opens on,
+    0.4.13), cold (the server checks it for the first time) and warm, then its Details tab's
+    summary and one area opened to its first page of cards. The budget is 2 s, cold
+    (`--review-budget`).
 
 Run by hand, with any build; it changes nothing in the space:
 
@@ -67,8 +68,8 @@ def main():
     ap.add_argument("--path", default="/", help="the page's path, e.g. /s/@ecommerce/ for a shipped example")
     ap.add_argument("--layers", default="", help="a Layers choice as the link carries it, e.g. show=guardrails&grade=not_accepted")
     ap.add_argument("--layers-area", default="auto", help="the area it narrows to: a name, or auto (the area with the most guardrails); none for no area")
-    ap.add_argument("--review", action="store_true", help="time a large waiting proposal's review, from the click to the summary drawn")
-    ap.add_argument("--review-budget", type=float, default=2.0, help="seconds, from clicking Review until the summary is drawn (cold)")
+    ap.add_argument("--review", action="store_true", help="time a large waiting proposal's review, from the click to the picture drawn, then its summary")
+    ap.add_argument("--review-budget", type=float, default=2.0, help="seconds, from clicking Review until the picture is drawn (cold)")
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
 
@@ -156,7 +157,7 @@ def get(base, path):
 
 
 def review_check(pg, base, a, missed):
-    """A large waiting proposal: from clicking Review on Agents until its summary is drawn."""
+    """A large waiting proposal: from clicking Review on Agents until its picture is drawn; then its summary."""
     api = a.path.rstrip("/") + "/api"
     props = get(base, f"{api}/proposals")
     big = [p for p in props["proposals"] if p.get("slim") and p.get("status") == "pending"]
@@ -165,7 +166,7 @@ def review_check(pg, base, a, missed):
         return {"error": "no large proposal waiting"}
     pid = big[0]["id"]
     res = {"id": pid, "files": big[0].get("files_count")}
-    drawn = "() => document.querySelector('.bg-summary .bg-stats') && document.querySelector('.bg-summary .bg-sect')"
+    drawn = "() => document.querySelector('#pc-cam .region, .seclist .sec')"
     for label in ("cold", "warm"):
         pg.evaluate("location.hash = 'agents'")
         pg.wait_for_selector(f"button[onclick*=\"{pid}\"]", timeout=120000)
@@ -176,7 +177,15 @@ def review_check(pg, base, a, missed):
         pg.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
         res[f"{label}_s"] = round(time.time() - t, 2)
     res["nodes"] = pg.evaluate("document.querySelectorAll('#view *').length")
+    res["picture_nodes"] = pg.evaluate("document.querySelectorAll('#pc-cam *').length")
     res["changes"] = pg.evaluate("RV && RV.total")
+    if a.shots:
+        pg.screenshot(path=f"{a.shots}/{a.label}_review_picture.png", full_page=True)
+    # Details: the summary, as it was before the Picture
+    t = time.time()
+    pg.click("#pc-tab-details")
+    pg.wait_for_function("() => document.querySelector('.bg-summary .bg-stats') && document.querySelector('.bg-summary .bg-sect')", timeout=120000)
+    res["details_s"] = round(time.time() - t, 2)
     res["line"] = pg.evaluate("document.querySelector('.bg-line').innerText")
     if a.shots:
         pg.screenshot(path=f"{a.shots}/{a.label}_review.png", full_page=True)
@@ -195,7 +204,7 @@ def review_check(pg, base, a, missed):
         pg.screenshot(path=f"{a.shots}/{a.label}_review_phone.png", full_page=True)
         pg.set_viewport_size({"width": 1440, "height": 900})
     if res["cold_s"] > a.review_budget:
-        missed.append(f"review: from the click to the summary {res['cold_s']} s, over {a.review_budget} s")
+        missed.append(f"review: from the click to the picture {res['cold_s']} s, over {a.review_budget} s")
     if res["area_cards"] > 120:
         missed.append(f"review: an area's first page drew {res['area_cards']} cards, over a page")
     return res
