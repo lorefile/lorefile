@@ -3507,6 +3507,9 @@ pub struct ServeOptions {
     // lane A: page
     /// The page's menu links (#112), as given: (group, label, address), checked by [`Server::start`].
     menu: Vec<(String, String, String)>,
+    /// The page's own items replaced (label, address) or hidden (#137), as given, checked by
+    /// [`Server::start`].
+    items: Vec<(String, Option<(String, String)>)>,
     // lane B: rule functions
     functions: crate::rules::AppFunctions,
     // lane C: bucket
@@ -3579,6 +3582,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("require_review", &self.require_review)
             // lane A: page
             .field("menu", &self.menu)
+            .field("items", &self.items)
             // lane B: rule functions
             .field("functions", &self.functions.keys().collect::<Vec<_>>())
             // lane C: bucket
@@ -3818,21 +3822,72 @@ impl ServeOptions {
     /// `https://` address. Called again with another group, another group; with the same one, more
     /// links in it. Without it, the page is exactly as it is.
     ///
+    /// A path written `inside:/account/billing` opens inside the page (#136): in its main area, in a
+    /// frame, with the side menu and the header kept, the link marked as the one open, and the
+    /// browser's back and forward going through it (`#app/billing`, a name made from its label). Only
+    /// a path on the same site opens inside. What your page there needs:
+    ///
+    /// - It lets its own site show it in a frame: `X-Frame-Options: SAMEORIGIN` or
+    ///   `Content-Security-Policy: frame-ancestors 'self'`, not `DENY` or `'none'`. Else the page says
+    ///   it can't be shown inside and links to it.
+    /// - The frame shows this site alone (the page's `frame-src 'self'`): a page there that redirects
+    ///   or links to another site, such as a payment page, opens it at the top on a click
+    ///   (`target="_top"`, or `window.top.location` in a click's handler) or in a new tab
+    ///   (`target="_blank"`).
+    /// - The frame is sandboxed with `allow-scripts allow-same-origin allow-forms allow-popups
+    ///   allow-popups-to-escape-sandbox allow-modals allow-downloads
+    ///   allow-top-navigation-by-user-activation`: scripts, forms, your sign-in's cookies, new tabs,
+    ///   downloads and dialogs work, and it takes the whole tab elsewhere only on a person's click.
+    ///   The page and the frame are one site, so each can reach the other as any two pages of a site
+    ///   can, and the sandbox is no wall between them: the page listens to nothing the frame sends.
+    ///
     /// Labels and group names are 1 to 40 characters and are shown as text: no HTML, script or
     /// style gets into the page through them. [`Server::start`] refuses any other address
-    /// (`javascript:`, `data:`, `http:`, `//elsewhere`), and more than 20 links, with a sentence
-    /// that says why. The links are shown to everybody who can open the page, and change nothing
-    /// in a space, a check or `/mcp`.
+    /// (`javascript:`, `data:`, `http:`, `//elsewhere`, an `https://` address inside), and more than
+    /// 20 links, with a sentence that says why. The links are shown to everybody who can open the
+    /// page, and change nothing in a space, a check or `/mcp`.
     ///
     /// ```no_run
     /// use lorefile::ServeOptions;
-    /// let options = ServeOptions::new().menu("Your account", [("Workspaces", "/account/workspaces"), ("Billing", "/account/billing")]);
+    /// let options = ServeOptions::new().menu("Your account", [("Workspaces", "inside:/account/workspaces"), ("Billing", "/account/billing")]);
     /// # let _ = options;
     /// ```
     pub fn menu(mut self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions {
         for (label, address) in links {
             self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string()));
         }
+        self
+    }
+
+    /// \[experimental\] A link of your app's in place of one of the page's own items (#137), as
+    /// `lorefile serve --replace-item`: for an app that connects AI apps its own way, so a person sees
+    /// one set of instructions. `item` is one of
+    ///
+    /// - `how_to_use`: "How to use it", in the side menu's Use group;
+    /// - `agents`: "Agents", in the same group;
+    /// - `connect_agent`: "Connect an agent", in the footer and in the header's "⋯" menu.
+    ///
+    /// The link takes the item's place, with `label` for its words; `address` is taken as
+    /// [`ServeOptions::menu`] takes one, `inside:/account/connect-ai` included. The page's own screen
+    /// is still there for a link to it from elsewhere (a proposal's review leads back to Agents).
+    /// [`Server::start`] refuses an item it doesn't know, an item named twice, and an address or a
+    /// label a menu link can't have. Without it, the item is as it is.
+    ///
+    /// ```no_run
+    /// use lorefile::ServeOptions;
+    /// let options = ServeOptions::new().replace_item("how_to_use", "Connect AI", "inside:/account/connect-ai").replace_item("connect_agent", "Connect AI", "inside:/account/connect-ai").hide_item("agents");
+    /// # let _ = options;
+    /// ```
+    pub fn replace_item(mut self, item: &str, label: &str, address: &str) -> ServeOptions {
+        self.items.push((item.to_string(), Some((label.to_string(), address.to_string()))));
+        self
+    }
+
+    /// \[experimental\] One of the page's own items is not shown (#137), as `lorefile serve
+    /// --hide-item`: `how_to_use`, `agents` or `connect_agent`, as [`ServeOptions::replace_item`]
+    /// says. [`Server::start`] refuses an item it doesn't know, and an item named twice.
+    pub fn hide_item(mut self, item: &str) -> ServeOptions {
+        self.items.push((item.to_string(), None));
         self
     }
 }
@@ -4340,7 +4395,10 @@ impl Server {
     /// pack this build left out (the `choose-packs` feature), with the sentence [`Space::load`]
     /// gives; a bucket that can't be reached, is not Lorefile's or holds another space than `dir`, with
     /// the program's sentence; a menu link ([`ServeOptions::menu`]) with an address that is not a path
-    /// on the same site or an `https://` address, a label it can't take, or more than 20 links (#112);
+    /// on the same site or an `https://` address (a path alone, for one that opens inside the page), a
+    /// label it can't take, or more than 20 links (#112, #136); a replaced or hidden item
+    /// ([`ServeOptions::replace_item`], [`ServeOptions::hide_item`]) the page doesn't have, or named
+    /// twice (#137);
     /// [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let setup = setup_of(dir.as_ref(), options)?;
@@ -4617,6 +4675,7 @@ pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_
     let refused = |message: String| Error::Refused { message };
     // lane A: page
     let menu = crate::serve::menu_links(&options.menu).map_err(refused)?;
+    let items = crate::serve::page_items(&options.items).map_err(refused)?;
     // lane E: the largest upload (#128), refused before anything is opened
     let uploads = crate::serve::Uploads::of_mb(options.max_upload_mb).map_err(|e| refused(e.replace("the largest upload", "max_upload_mb")))?;
     // the folder and its bucket made one, before anything looks at the folder (#110)
@@ -4664,6 +4723,7 @@ pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_
         home,
         // lane A: page
         menu,
+        items,
         // lane B: rule functions
         functions: options.functions.clone(),
         // lane C: bucket

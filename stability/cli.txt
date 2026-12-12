@@ -121,6 +121,7 @@ lorefile serve --events-private              flag
 lorefile serve --events-secret-file          a value
 lorefile serve --events-webhook              a value
 lorefile serve --events-webhook-file         a value
+lorefile serve --hide-item                   a value, repeatable
 lorefile serve --host                        a value
 lorefile serve --i-know                      flag
 lorefile serve --max-upload-mb               a value
@@ -134,6 +135,7 @@ lorefile serve --no-oauth                    flag
 lorefile serve --oauth-redirect              a value, repeatable
 lorefile serve --port                        a value
 lorefile serve --public-url                  a value
+lorefile serve --replace-item                a value, repeatable
 lorefile serve --require-review              flag
 lorefile serve --token                       a value
 lorefile serve --tools                       a value
