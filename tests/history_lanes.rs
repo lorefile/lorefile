@@ -135,7 +135,7 @@ fn record(dir: &Path, id: &str) -> Json {
     serde_json::from_str(&fs::read_to_string(dir.join(format!(".lorefile/proposals/{}.json", id))).unwrap()).unwrap()
 }
 
-fn lane<'a>(log: &'a Json, f: impl Fn(&Json) -> bool) -> &'a Json {
+fn lane(log: &Json, f: impl Fn(&Json) -> bool) -> &Json {
     log["lanes"].as_array().unwrap_or_else(|| panic!("no lanes: {}", log)).iter().find(|l| f(l)).unwrap_or_else(|| panic!("no such lane in {}", log["lanes"]))
 }
 
