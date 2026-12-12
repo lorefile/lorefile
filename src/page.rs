@@ -25,6 +25,9 @@ pub const MOST: usize = 500;
 const FIRST_DIAGS: usize = 200;
 /// At most this many of its W127 lines (a rule no action runs).
 const FIRST_UNREACHED: usize = 20;
+/// The warnings said once per item, which a large space can have hundreds of: the first answer
+/// lists `FIRST_UNREACHED` of each.
+const PER_ITEM: [&str; 4] = ["W127", "W171", "W172", "W173"];
 
 /// A space the page loads in pages: the same line as MCP's map (readiness spec, decision 4).
 pub fn paged(ont: &Ontology) -> bool {
@@ -242,13 +245,15 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
     let diags = &st.report.diags;
     let errors = diags.iter().filter(|d| d.level == crate::validate::Level::Error).count();
     let mut first: Vec<&crate::validate::Diag> = diags.iter().filter(|d| d.level == crate::validate::Level::Error).collect();
-    // the warnings after the errors; of "a rule no action runs" (W127), one line per unreached
-    // rule, only the first few, so it leaves room for the others (Problems pages them all)
-    let mut unreached = 0;
+    // the warnings after the errors; of the ones said once per item in a large space ("a rule no
+    // action runs", W127; no key, a link nothing connects, where data lives in fields, W171 to W173),
+    // only the first few of each, so they leave room for the others (Problems pages them all)
+    let mut seen: HashMap<&str, usize> = HashMap::new();
     first.extend(diags.iter().filter(|d| d.level != crate::validate::Level::Error).filter(|d| {
-        if d.code == "W127" {
-            unreached += 1;
-            return unreached <= FIRST_UNREACHED;
+        if PER_ITEM.contains(&d.code) {
+            let n = seen.entry(d.code).or_insert(0);
+            *n += 1;
+            return *n <= FIRST_UNREACHED;
         }
         true
     }));

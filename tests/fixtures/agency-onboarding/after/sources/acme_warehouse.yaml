@@ -1,7 +1,7 @@
 connection: acme_warehouse
 kind: bigquery
 status: proposed
-description: Acme Agency's warehouse, suggested in the onboarding thread and not confirmed yet. Access is a service account set up in the measurement tool, never stored here.
+description: Acme Agency's warehouse, suggested by Sam Rivera in the onboarding thread and not confirmed yet. Access is a service account set up in the measurement tool, never stored here.
 decided:
   - by: Pat Morgan
     at: 2026-12-12

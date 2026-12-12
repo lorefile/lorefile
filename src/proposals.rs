@@ -544,7 +544,7 @@ pub(crate) fn list_whole(root: &Path) -> Result<Vec<Proposal>, (String, String)>
 }
 
 pub fn get(root: &Path, id: &str) -> Option<Proposal> {
-    if id.contains('/') || id.contains("..") {
+    if !plain_id(id) {
         return None;
     }
     let read = |t: String| serde_json::from_str::<Proposal>(&t).ok().map(Proposal::normalize);
@@ -611,11 +611,19 @@ pub fn set_run(root: &Path, id: &str, run: &RunRecord) -> Result<Proposal, Strin
     Ok(p)
 }
 
-/// Set a waiting proposal aside because a newer one for the same file replaced it.
+/// A proposal's id as Lorefile makes it (`p-20261212-114618-1`): letters, digits, `-` and `_`, at most
+/// 100 of them. Anything else names no proposal, so it never reaches a path (0.4.14 review: on
+/// Windows a `\\host\share` or `C:\` part would leave the space's folder).
+pub fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 100 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Set a waiting proposal aside because a newer one for the same file replaced it. A proposal no
+/// longer waiting (a person decided it meanwhile) is left as it is, and refused.
 pub fn dismiss_replaced(root: &Path, id: &str, by: &str) -> Result<Proposal, String> {
     let mut p = get(root, id).ok_or_else(|| format!("no proposal {}", id))?;
     if p.status != "pending" {
-        return Ok(p);
+        return Err(format!("{} is no longer waiting ({})", p.id, p.status));
     }
     p.status = "replaced".into();
     p.resolved_at = now();

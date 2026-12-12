@@ -177,8 +177,13 @@ fn a_large_space_answers_small_first_and_lists_in_pages() {
     let files = json(port, "/api/list?kind=file&limit=500");
     let fs_: Vec<String> = files["rows"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
     assert!(!fs_[0].contains('/') && fs_.iter().skip_while(|f| !f.contains('/')).all(|f| f.contains('/')), "root files first");
-    // nothing but W127: the synthetic space has rules no action's check runs (screen-gaps batch 2)
-    assert_eq!(json(port, "/api/list?kind=diagnostic")["total"], json(port, "/api/list?kind=diagnostic&code=W127")["total"]);
+    // nothing but W127 and W172: the synthetic space has rules no action's check runs (screen-gaps
+    // batch 2), and links whose rows name nothing of the other end (0.4.14)
+    let total = |q: &str| json(port, &format!("/api/list?kind=diagnostic{}", q))["total"].as_u64().unwrap();
+    assert_eq!(total(""), total("&code=W127") + total("&code=W172"));
+    // and the first answer lists a few of each, not hundreds
+    let firsts = o["diagnostics"].as_array().unwrap();
+    assert!(firsts.iter().filter(|d| d["code"] == "W172").count() <= 20 && firsts.iter().filter(|d| d["code"] == "W127").count() <= 20, "{}", firsts.len());
     let src = json(port, "/api/list?kind=source&limit=1");
     assert!(src["rows"][0]["used_count"].as_u64().unwrap() > 0);
     let (status, _, body) = get(port, "/api/list?kind=frog", &[]);

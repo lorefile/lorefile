@@ -120,7 +120,7 @@ propose_change reason                                            text
 propose_patch                                                    stable, may change the space (a person accepts)
 propose_patch decided                                            map | list of map
 propose_patch include_private                                    true or false
-propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, promote, set_review_by
+propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, set_relationship_via, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, promote, set_review_by
 propose_patch op add_action                                      an op
 propose_patch op add_action.action                               a value, required
 propose_patch op add_action.approvals                            a value
@@ -204,8 +204,10 @@ propose_patch op add_relationship                                an op
 propose_patch op add_relationship.cardinality                    a value
 propose_patch op add_relationship.description                    a value
 propose_patch op add_relationship.name                           a value, required
+propose_patch op add_relationship.resolved                       a value
 propose_patch op add_relationship.to                             a value, required
 propose_patch op add_relationship.type                           a value, required
+propose_patch op add_relationship.via                            a value
 propose_patch op add_site_note                                   an op
 propose_patch op add_site_note.connection                        a value, required
 propose_patch op add_site_note.note                              a value, required
@@ -351,6 +353,11 @@ propose_patch op set_relationship_description                    an op
 propose_patch op set_relationship_description.relationship       a value, required
 propose_patch op set_relationship_description.text               a value, required
 propose_patch op set_relationship_description.type               a value, required
+propose_patch op set_relationship_via                            an op
+propose_patch op set_relationship_via.relationship               a value, required
+propose_patch op set_relationship_via.resolved                   a value
+propose_patch op set_relationship_via.type                       a value, required
+propose_patch op set_relationship_via.via                        a value
 propose_patch op set_retired                                     an op
 propose_patch op set_retired.field                               a value
 propose_patch op set_retired.kind                                a value, required

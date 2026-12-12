@@ -1,0 +1,7 @@
+name: acme-onboarding
+format: 5
+areas:
+  - name: Marketing Data
+    description: Reusable table templates for paid media and business revenue, and each brand's tables as kinds of them.
+  - name: Client Onboarding
+    description: The clients being onboarded and the brands they bring.

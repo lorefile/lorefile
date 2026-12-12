@@ -553,7 +553,9 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "set_type_description" => (&["type", "text"], &[]),
         "set_property_description" => (&["type", "property", "text"], &[]),
         "set_relationship_description" => (&["type", "relationship", "text"], &[]),
-        "add_relationship" => (&["type", "name", "to"], &["cardinality", "description"]),
+        "add_relationship" => (&["type", "name", "to"], &["cardinality", "description", "via", "resolved"]),
+        // 0.4.14 (W172): how a link's rows meet, on a link that exists: `via` or `resolved`, an empty one removes it
+        "set_relationship_via" => (&["type", "relationship"], &["via", "resolved"]),
         "add_constraint" => (&["applies_to", "name", "rule"], &["id", "severity", "rationale", "owner", "file"]),
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "file", "does"]),
         "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
@@ -613,8 +615,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 45] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by",
+pub const OPS: [&str; 46] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -1282,6 +1284,45 @@ fn source_info(body: &Json) -> Result<Vec<(&'static str, String)>, String> {
         out.push((k, v));
     }
     Ok(out)
+}
+
+/// A link's file with some of its keys set (`Some`) or taken out (`None`), inline in its entity's file
+/// or in a file of its own: the file and its new text.
+fn set_link_keys(ont: &Ontology, ws: &Workspace, from: &str, name: &str, set: &[(&str, Option<String>)]) -> Result<(String, String), String> {
+    let rel = ont.relationships.iter().find(|r| r.from == from && r.name == name).ok_or_else(|| format!("no link `{}` from {}", name, from))?;
+    let t = ont.type_(from).ok_or_else(|| format!("no type named `{}`", from))?;
+    let apply = |m: &mut Mapping| {
+        for (k, v) in set {
+            match v {
+                Some(v) => {
+                    m.insert(key(k), Yaml::String(v.clone()));
+                }
+                None => {
+                    m.remove(key(k));
+                }
+            }
+        }
+    };
+    if rel.file == t.file {
+        return edit_type_file(ws, from, |m| {
+            let rels = m.get_mut(key("relationships")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| format!("{} has no relationships block", from))?;
+            let entry = rels.get_mut(key(name)).and_then(|e| e.as_mapping_mut()).ok_or_else(|| format!("{} has no link `{}`", from, name))?;
+            apply(entry);
+            Ok(())
+        });
+    }
+    // standalone relationship file
+    let src = ws.read(&rel.file)?;
+    let mut doc: Yaml = serde_yaml::from_str(&src).map_err(|e| format!("{} does not parse: {}", rel.file, e))?;
+    let root = doc.as_mapping_mut().ok_or_else(|| format!("{} is not a mapping", rel.file))?;
+    if let Some(Yaml::Sequence(items)) = root.get_mut(key("relationships")) {
+        let item = items.iter_mut().filter_map(|i| i.as_mapping_mut()).find(|m| m.get(key("relationship")).and_then(|v| v.as_str()) == Some(name) && m.get(key("from")).and_then(|v| v.as_str()) == Some(from)).ok_or_else(|| format!("could not find `{}` in {}", name, rel.file))?;
+        apply(item);
+    } else {
+        apply(root);
+    }
+    let out = write_yaml(&src, &doc)?;
+    Ok((rel.file.clone(), out))
 }
 
 /// A source file's text with one of its fields set (or removed when empty): the line where it can
@@ -1967,7 +2008,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
     let target = match op {
         "add_property" | "set_property_description" => Target::Field(field(body, "type").to_string(), field(body, "property").to_string()),
         "add_relationship" => Target::Link(field(body, "type").to_string(), field(body, "name").to_string()),
-        "set_relationship_description" => Target::Link(field(body, "type").to_string(), field(body, "relationship").to_string()),
+        "set_relationship_description" | "set_relationship_via" => Target::Link(field(body, "type").to_string(), field(body, "relationship").to_string()),
         "set_source" => Target::Binding(field(body, "type").to_string()),
         _ => match p.kind.as_str() {
             "metric" => Target::Metric(p.name.clone(), None),
@@ -2769,29 +2810,31 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let from = field(body, "type").to_string();
             let name = field(body, "relationship").to_string();
             let text = field(body, "text").to_string();
-            let rel = ont.relationships.iter().find(|r| r.from == from && r.name == name).ok_or_else(|| format!("no link `{}` from {}", name, from))?;
-            let t = ont.type_(&from).ok_or_else(|| format!("no type named `{}`", from))?;
-            if rel.file == t.file {
-                let (file, out) = edit_type_file(ws, &from, |m| {
-                    let rels = m.get_mut(key("relationships")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| format!("{} has no relationships block", from))?;
-                    let entry = rels.get_mut(key(&name)).and_then(|e| e.as_mapping_mut()).ok_or_else(|| format!("{} has no link `{}`", from, name))?;
-                    entry.insert(key("description"), Yaml::String(text.clone()));
-                    Ok(())
-                })?;
-                return Ok(Patch { file, text: out, kind: "relationship".into(), name: format!("{}.{}", from, name), summary: format!("described the link {} {}", from, name) });
+            let (file, out) = set_link_keys(ont, ws, &from, &name, &[("description", Some(text))])?;
+            Ok(Patch { file, text: out, kind: "relationship".into(), name: format!("{}.{}", from, name), summary: format!("described the link {} {}", from, name) })
+        }
+        "set_relationship_via" => {
+            // how a link's rows meet (0.4.14, W172): the field holding the other end's key, or `elsewhere`
+            let from = field(body, "type").to_string();
+            let name = field(body, "relationship").to_string();
+            let (via, resolved) = (body.get("via").map(|_| field(body, "via").to_string()), body.get("resolved").map(|_| field(body, "resolved").to_string()));
+            if via.is_none() && resolved.is_none() {
+                return Err("set_relationship_via needs `via` (the field, on either end, that holds the other end's key) or `resolved: elsewhere`; an empty one removes it".into());
             }
-            // standalone relationship file
-            let src = ws.read(&rel.file)?;
-            let mut doc: Yaml = serde_yaml::from_str(&src).map_err(|e| format!("{} does not parse: {}", rel.file, e))?;
-            let root = doc.as_mapping_mut().ok_or_else(|| format!("{} is not a mapping", rel.file))?;
-            if let Some(Yaml::Sequence(items)) = root.get_mut(key("relationships")) {
-                let item = items.iter_mut().filter_map(|i| i.as_mapping_mut()).find(|m| m.get(key("relationship")).and_then(|v| v.as_str()) == Some(&name) && m.get(key("from")).and_then(|v| v.as_str()) == Some(&from)).ok_or_else(|| format!("could not find `{}` in {}", name, rel.file))?;
-                item.insert(key("description"), Yaml::String(text));
-            } else {
-                root.insert(key("description"), Yaml::String(text));
+            if let Some(r) = resolved.as_deref().filter(|r| !r.is_empty() && *r != "elsewhere") {
+                return Err(format!("`resolved` is `elsewhere` (the pairs are kept where a check can't read them), not `{}`", r));
             }
-            let out = write_yaml(&src, &doc)?;
-            Ok(Patch { file: rel.file.clone(), text: out, kind: "relationship".into(), name: format!("{}.{}", from, name), summary: format!("described the link {} {}", from, name) })
+            if let Some(v) = via.as_deref().filter(|v| !v.is_empty()) {
+                plain_name(v, "a field name")?;
+            }
+            let set: Vec<(&str, Option<String>)> = [("via", via.clone()), ("resolved", resolved.clone())].into_iter().filter_map(|(k, v)| v.map(|v| (k, Some(v).filter(|v| !v.is_empty())))).collect();
+            let (file, out) = set_link_keys(ont, ws, &from, &name, &set)?;
+            let said = match (via.as_deref().unwrap_or(""), resolved.as_deref().unwrap_or("")) {
+                (v, _) if !v.is_empty() => format!("said the link {} {} meets through {}", from, name, v),
+                (_, r) if !r.is_empty() => format!("said the link {} {} is resolved elsewhere", from, name),
+                _ => format!("took how the link {} {} meets out", from, name),
+            };
+            Ok(Patch { file, text: out, kind: "relationship".into(), name: format!("{}.{}", from, name), summary: said })
         }
         "add_relationship" => {
             let from = field(body, "type").to_string();
@@ -2799,8 +2842,15 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let to = field(body, "to").to_string();
             let card = { let c = field(body, "cardinality"); if c.is_empty() { "many-to-one".to_string() } else { c.to_string() } };
             let desc = field(body, "description").to_string();
+            let (via, resolved) = (field(body, "via").to_string(), field(body, "resolved").to_string());
             if name.is_empty() {
                 return Err("the link needs a name, like `placed_by`".into());
+            }
+            if !resolved.is_empty() && resolved != "elsewhere" {
+                return Err(format!("`resolved` is `elsewhere` (the pairs are kept where a check can't read them), not `{}`", resolved));
+            }
+            if !via.is_empty() {
+                plain_name(&via, "a field name")?;
             }
             plain_name(&name, "a link name")?;
             if ont.type_(&to).is_none() {
@@ -2819,6 +2869,12 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 e.insert(key("cardinality"), Yaml::String(card.clone()));
                 if !desc.is_empty() {
                     e.insert(key("description"), Yaml::String(desc.clone()));
+                }
+                // how its rows meet (0.4.14, W172)
+                for (k, v) in [("via", &via), ("resolved", &resolved)] {
+                    if !v.is_empty() {
+                        e.insert(key(k), Yaml::String(v.clone()));
+                    }
                 }
                 rels.insert(key(&name), Yaml::Mapping(e));
                 Ok(())
