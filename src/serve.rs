@@ -593,7 +593,14 @@ pub struct PageItem {
     pub link: Option<MenuLink>,
 }
 
-/// A label (or a group's name) of 1 to 40 characters with no control character in it.
+/// A character that shows nothing or turns the text around it (U+202E): a label with one could
+/// read as something else than it says.
+fn hidden_char(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// A label (or a group's name) of 1 to 40 characters with no control character in it, and none that
+/// shows nothing or turns the text around (`hidden_char`).
 fn menu_words(what: &str, s: &str, href: &str) -> Result<(), String> {
     if s.is_empty() {
         return Err(format!("a menu link needs a label: `{}` has none", href));
@@ -604,7 +611,17 @@ fn menu_words(what: &str, s: &str, href: &str) -> Result<(), String> {
     if s.chars().any(char::is_control) {
         return Err(format!("the menu link's {} {:?} has a control character in it", what, s));
     }
+    if let Some(c) = s.chars().find(|c| hidden_char(*c)) {
+        return Err(format!("the menu link's {} {:?} has U+{:04X} in it, a character that can't be seen or that turns the text around it", what, s, c as u32));
+    }
     Ok(())
+}
+
+/// Whether a path has a `.` or `..` part, written plainly or with `%2e`, which a browser resolves
+/// (`/..//elsewhere` is `//elsewhere`).
+fn dot_segment(path: &str) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    path.split('/').any(|part| matches!(part.to_ascii_lowercase().replace("%2e", ".").as_str(), "." | ".."))
 }
 
 /// A link's label and address, checked: the address as the page uses it, and whether it opens inside
@@ -634,16 +651,20 @@ fn checked_link(whose: &str, label: &str, href: &str) -> Result<(String, String,
     if !rest.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`')) {
         return Err(format!("{} goes to `{}`, which has a space, a quote, <, >, a backslash or a letter outside ASCII in it: write those with %, as %20 for a space", whose, shown));
     }
+    if inside && dot_segment(href) {
+        return Err(format!("{} opens inside the page, so its address is a path on this site written without `.` or `..` parts (inside:/account/billing), not `{}`", whose, shown));
+    }
     Ok((label.to_string(), href.to_string(), inside))
 }
 
 /// A link for the page's menu (#112), or why it can't be one. The label and the group's name are 1 to 40
-/// characters with no control character in them (a group left empty is "Links"); the address is a path on
+/// characters with no control character in them, and none that shows nothing or turns the text around
+/// (`hidden_char`; a group left empty is "Links"); the address is a path on
 /// this site (`/account/billing`) or an `https://` address, written with printable ASCII alone, with no
 /// space, quote, `<`, `>` or backslash. So `javascript:`, `data:`, `http:` and `//elsewhere` are refused,
 /// and nothing a link says can run in the page: the page writes every part of it as text. A path written
 /// `inside:/account/billing` opens inside the page, in a frame in its main area (#136); an `https://`
-/// address can't.
+/// address can't, nor a path with a `.` or `..` part.
 pub fn menu_link(group: &str, label: &str, href: &str) -> Result<MenuLink, String> {
     let group = if group.trim().is_empty() { MENU_GROUP } else { group.trim() };
     menu_words("group's name", group, href.trim())?;

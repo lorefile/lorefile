@@ -3825,11 +3825,13 @@ impl ServeOptions {
     /// A path written `inside:/account/billing` opens inside the page (#136): in its main area, in a
     /// frame, with the side menu and the header kept, the link marked as the one open, and the
     /// browser's back and forward going through it (`#app/billing`, a name made from its label). Only
-    /// a path on the same site opens inside. What your page there needs:
+    /// a path on the same site, with no `.` or `..` part, opens inside. What your page there needs:
     ///
-    /// - It lets its own site show it in a frame: `X-Frame-Options: SAMEORIGIN` or
-    ///   `Content-Security-Policy: frame-ancestors 'self'`, not `DENY` or `'none'`. Else the page says
-    ///   it can't be shown inside and links to it.
+    /// - It doesn't refuse its own site: no framing header, `X-Frame-Options: SAMEORIGIN` or
+    ///   `Content-Security-Policy: frame-ancestors 'self'` all work; `DENY` or `'none'` don't. When a
+    ///   page can't be loaded inside, the page says so and links to it.
+    /// - Answering with [`Host`], or with a server of your own in front, you pass the page's
+    ///   `Content-Security-Policy` header on as Lorefile gives it: it carries `frame-src 'self'`.
     /// - The frame shows this site alone (the page's `frame-src 'self'`): a page there that redirects
     ///   or links to another site, such as a payment page, opens it at the top on a click
     ///   (`target="_top"`, or `window.top.location` in a click's handler) or in a new tab
@@ -3842,7 +3844,8 @@ impl ServeOptions {
     ///   can, and the sandbox is no wall between them: the page listens to nothing the frame sends.
     ///
     /// Labels and group names are 1 to 40 characters and are shown as text: no HTML, script or
-    /// style gets into the page through them. [`Server::start`] refuses any other address
+    /// style gets into the page through them, and none may hold a character that can't be seen or
+    /// that turns the text around it (U+200B, U+202E). [`Server::start`] refuses any other address
     /// (`javascript:`, `data:`, `http:`, `//elsewhere`, an `https://` address inside), and more than
     /// 20 links, with a sentence that says why. The links are shown to everybody who can open the
     /// page, and change nothing in a space, a check or `/mcp`.
@@ -3868,8 +3871,10 @@ impl ServeOptions {
     /// - `connect_agent`: "Connect an agent", in the footer and in the header's "⋯" menu.
     ///
     /// The link takes the item's place, with `label` for its words; `address` is taken as
-    /// [`ServeOptions::menu`] takes one, `inside:/account/connect-ai` included. The page's own screen
-    /// is still there for a link to it from elsewhere (a proposal's review leads back to Agents).
+    /// [`ServeOptions::menu`] takes one, `inside:/account/connect-ai` included. The search box and
+    /// Home's "How to connect an agent" and "See agents" follow. The page's own screen is still there
+    /// for a link to it from elsewhere (a proposal's review leads back to Agents), where a person
+    /// [`ServeOptions::identify`] signed in sees your app's way, never Lorefile's own tokens.
     /// [`Server::start`] refuses an item it doesn't know, an item named twice, and an address or a
     /// label a menu link can't have. Without it, the item is as it is.
     ///

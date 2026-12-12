@@ -78,10 +78,15 @@ fn page_of(server: &Server) -> String {
 /// The page and its answer's head.
 fn page_with_head(server: &Server) -> (String, String) {
     let path = server.login_url().splitn(4, '/').nth(3).map(|p| format!("/{}", p)).unwrap();
-    let (s, head, _) = http(server.addr(), &path, &[]);
+    page_at(server.addr(), &path)
+}
+
+/// The page and its answer's head, signed in with the login link `path`.
+fn page_at(addr: SocketAddr, path: &str) -> (String, String) {
+    let (s, head, _) = http(addr, path, &[]);
     assert_eq!(s, 303, "{}", head);
     let cookie = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie")).map(|(_, v)| v.trim().split(';').next().unwrap().to_string())).unwrap();
-    let (s, head, body) = http(server.addr(), "/", &[("Cookie", &cookie)]);
+    let (s, head, body) = http(addr, "/", &[("Cookie", &cookie)]);
     assert_eq!(s, 200);
     (head, body)
 }
@@ -169,9 +174,9 @@ fn an_address_that_is_not_a_path_here_or_https_is_refused_at_start_with_a_senten
         assert!(m.contains("Billing") || m.contains("label"), "{:?}: {}", bad, m);
         assert!(m.contains("https://") || m.contains("%"), "it says what is taken: {:?}: {}", bad, m);
     }
-    for (group, label, why) in [("Your account", "", "needs a label"), ("Your account", "a label far longer than forty characters is", "longer than 40"), ("Your\naccount", "Billing", "control character"), ("x".repeat(41).as_str(), "Billing", "longer than 40")] {
+    for (group, label, why) in [("Your account", "", "needs a label"), ("Your account", "a label far longer than forty characters is", "longer than 40"), ("Your\naccount", "Billing", "control character"), ("x".repeat(41).as_str(), "Billing", "longer than 40"), ("Your account", "Bill\u{202E}gni", "U+202E"), ("Your account", "Bil\u{200B}ling", "U+200B"), ("Your\u{2066}account", "Billing", "U+2066"), ("Your account", "\u{FEFF}Billing", "U+FEFF")] {
         let m = refused(Server::start(&s.0, &options().menu(group, [(label, "/account")])));
-        assert!(m.contains(why), "{:?}: {}", label, m);
+        assert!(m.contains(why) && (!why.starts_with("U+") || m.contains("can't be seen or that turns the text around")), "{:?}: {}", label, m);
     }
     let many: Vec<(String, String)> = (0..21).map(|i| (format!("Link {}", i), format!("/l/{}", i))).collect();
     let m = refused(Server::start(&s.0, &options().menu("Many", many)));
@@ -206,7 +211,7 @@ fn menu_script(block: Option<&Json>, route: (&str, &str), expr: &str) -> String 
         Some(b) => format!("const document = {{ getElementById: (id) => id === 'lf-menu' ? {{ textContent: {} }} : null }};", serde_json::to_string(&b.to_string()).unwrap()),
         None => "const document = { getElementById: () => null };".to_string(),
     };
-    let lines = ["const esc = (s)", "const MENU_BLOCK = ", "const MENU = ", "const menuHref = ", "const insideKey = ", "const linkOk = ", "const linkHref = ", "const menuRow = ", "const menuHtml = ", "const ITEMS = ", "const pageItem = "].map(page_line).join("\n");
+    let lines = ["const esc = (s)", "const MENU_BLOCK = ", "const MENU = ", "const plainAddr = ", "const menuHref = ", "const insideKey = ", "const linkOk = ", "const linkHref = ", "const menuRow = ", "const menuHtml = ", "const ITEMS = ", "const pageItem = ", "const connectTo = ", "const connectLink = ", "const appConnectCard = "].map(page_line).join("\n");
     format!(
         "{}\nconst icon = (g) => '<svg>' + g + '</svg>';\nlet route = {{ screen: {:?}, arg: {:?} }};\n{}\nconst show = (x) => x === undefined ? 'as it is' : x === null ? 'hidden' : x;\nconsole.log(JSON.stringify({}));\n",
         doc, route.0, route.1, lines, expr
@@ -233,7 +238,8 @@ fn the_page_draws_the_links_as_text_after_use() {
     assert!(use_at < menu_at && menu_at < nav.find("navhint").unwrap(), "after Use, before the hint: {}", nav);
     let block = json!({ "groups": [
         { "name": "Your <b>account</b>", "links": [
-            { "label": "<img src=x onerror=alert(1)>", "href": "/account/billing?a=1&b=\"2\"" },
+            { "label": "<img src=x onerror=alert(1)>", "href": "/account/billing?a=1&b=2" },
+            { "label": "Quoted", "href": "/account/billing?b=\"2\"" },
             { "label": "Bad", "href": "javascript:alert(1)" },
             { "label": "Also bad", "href": "//evil.example" },
             { "label": "Wiki", "href": "https://wiki.example.com/x" }
@@ -245,7 +251,8 @@ fn the_page_draws_the_links_as_text_after_use() {
     };
     assert!(html.contains("<h4>Your &lt;b&gt;account&lt;/b&gt;</h4>"), "{}", html);
     assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;") && !html.contains("<img"), "{}", html);
-    assert!(html.contains("<a class=\"step\" href=\"/account/billing?a=1&amp;b=&quot;2&quot;\" title=\"&lt;img src=x onerror=alert(1)&gt;\"><span class=\"lead\"><svg>globe</svg></span>"), "drawn as in 0.4.11: {}", html);
+    assert!(!html.contains("Quoted"), "an address the server would refuse is left out: {}", html);
+    assert!(html.contains("<a class=\"step\" href=\"/account/billing?a=1&amp;b=2\" title=\"&lt;img src=x onerror=alert(1)&gt;\"><span class=\"lead\"><svg>globe</svg></span>"), "drawn as in 0.4.11: {}", html);
     assert!(html.contains("href=\"https://wiki.example.com/x\""), "{}", html);
     assert!(!html.contains("javascript:") && !html.contains("evil.example") && !html.contains("data:"), "{}", html);
     assert!(!html.contains("Empty"), "a group with no link it takes is not drawn: {}", html);
@@ -308,7 +315,12 @@ fn inside_takes_a_path_on_this_site_alone() {
         let m = refused(Server::start(&s.0, &options().menu("Your account", [("Billing", bad)])));
         assert!(m.contains("\"Billing\"") && m.contains(why), "{:?}: {}", bad, m);
     }
-    for good in ["inside:/", "inside:/_app/billing#plan"] {
+    // a `.` or `..` part, plain or written with %2e, which a browser resolves: /..//elsewhere is //elsewhere
+    for bad in ["inside:/.//evil.com", "inside:/..//evil.com", "inside:/a/../b", "inside:/a/./b", "inside:/a/..", "inside:/%2e%2e//evil.com", "inside:/a/%2E./b", "inside:/a/.%2e?x=1"] {
+        let m = refused(Server::start(&s.0, &options().menu("Your account", [("Billing", bad)])));
+        assert!(m.contains("\"Billing\" opens inside the page") && m.contains("without `.` or `..` parts"), "{:?}: {}", bad, m);
+    }
+    for good in ["inside:/", "inside:/_app/billing#plan", "inside:/.well-known/x", "inside:/a..b/c.d?x=/../y"] {
         let server = Server::start(&s.0, &options().menu("", [("Billing", good)])).unwrap_or_else(|e| panic!("{:?}: {:?}", good, e));
         let (block, _) = block_of(&page_of(&server));
         let menu: Json = serde_json::from_str(&block).unwrap();
@@ -404,6 +416,35 @@ fn the_page_draws_inside_links_and_the_apps_items() {
     assert_eq!((got[2].as_str(), got[3].as_str(), got[4].as_str()), (Some("hidden"), Some("hidden"), Some("as it is")));
     assert_eq!(got[5], "#app/connect-ai");
     assert_eq!(got[6], "<a class=\"step\" href=\"#app/connect-ai\" title=\"Connect &lt;AI&gt;\"><span class=\"lead\"><svg>chat</svg></span><span class=\"t\">Connect &lt;AI&gt;</span><span class=\"st\"></span></a>", "in the item's place, with its icon, not marked on another screen");
+    // the page's own checks are the server's: a tab or a line break (which a browser drops), and a `.` or `..` part inside
+    let checks = node(&menu_script(None, ("home", ""), r#"[menuHref("/\t/evil.com"), menuHref("/\n/evil.com"), menuHref("https:/\t/evil.com"), menuHref("/a b"), menuHref("/help?x=1"), menuHref("/..//evil.com"), insideKey({ href: "/..//evil.com", inside: "x" }), insideKey({ href: "/a/%2E%2e/b", inside: "x" }), insideKey({ href: "/./x", inside: "x" }), insideKey({ href: "/\t/evil.com", inside: "x" }), insideKey({ href: "/a..b/.well-known?x=/../", inside: "x" })]"#)).unwrap();
+    assert_eq!(checks, json!(["", "", "", "", "/help?x=1", "/..//evil.com", "", "", "", "", "x"]), "a link that leaves the page is taken as in 0.4.11 when it is plain ASCII");
+}
+
+/// Where "how to connect an agent" leads (#137): Lorefile's Agents, the app's connect_agent link (else its
+/// agents one), or nowhere when the app hid it; and somebody the app signed in is shown the app's way on
+/// the Agents screen, as in Settings, never Lorefile's own tokens. Run in node when there is one.
+#[test]
+fn how_to_connect_follows_the_apps_items() {
+    for line in ["const connect = PERSON() ? (BY_APP() ? appConnectCard() : myAiCard()) : `", "${connectLink('How to connect an agent')}", "ag === undefined ? 'See agents' : ag ? esc(ag.label) : '', ag === undefined ? \"go('agents')\" : \"openLink(pageItem('agents'))\"", "closeDrawer(); f.remove(); render(); });"] {
+        assert!(PAGE.contains(line), "the page has `{}`", line);
+    }
+    let expr = "[connectLink('How to connect an agent'), appConnectCard()]";
+    let Some(none) = node(&menu_script(None, ("home", ""), expr)) else {
+        return;
+    };
+    assert_eq!(none[0], "<button type=\"button\" class=\"lnk\" onclick=\"go('agents')\">How to connect an agent</button>");
+    assert_eq!(none[1], "<div class=\"card\"><b>Connect my AI</b><div class=\"hint\">Your AI apps connect through the app you signed in with.</div></div>");
+    let link = json!({ "label": "Connect <AI>", "href": "/_app/connect-ai", "inside": "connect-ai" });
+    let both = node(&menu_script(Some(&json!({ "groups": [], "items": { "connect_agent": link, "agents": { "label": "Agents", "href": "/_app/agents" } } })), ("home", ""), expr)).unwrap();
+    assert_eq!(both[0], "<a href=\"#app/connect-ai\">Connect &lt;AI&gt;</a>");
+    assert!(both[1].as_str().unwrap().ends_with("<div><a href=\"#app/connect-ai\">Connect &lt;AI&gt;</a></div></div>"), "{}", both[1]);
+    let agents = node(&menu_script(Some(&json!({ "groups": [], "items": { "agents": { "label": "Agents here", "href": "https://app.example.com/agents" } } })), ("home", ""), expr)).unwrap();
+    assert_eq!(agents[0], "<a href=\"https://app.example.com/agents\">Agents here</a>");
+    let hidden = node(&menu_script(Some(&json!({ "groups": [], "items": { "agents": null } })), ("home", ""), expr)).unwrap();
+    assert_eq!(hidden[0], "", "the app hid Agents and gave no connect_agent: no link to Lorefile's way");
+    let shown_first = node(&menu_script(Some(&json!({ "groups": [], "items": { "agents": null, "connect_agent": link } })), ("home", ""), expr)).unwrap();
+    assert_eq!(shown_first[0], "<a href=\"#app/connect-ai\">Connect &lt;AI&gt;</a>", "connect_agent first");
 }
 
 /// `lorefile serve --menu`: the program takes the same links, and refuses the same addresses before it starts.
@@ -420,11 +461,42 @@ fn the_program_takes_the_same_links_as_a_flag() {
     let many: Vec<String> = (0..21).flat_map(|i| ["--menu".to_string(), format!("L{}=/l/{}", i, i)]).collect();
     let out = run(&many.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("20 links at most"), "{}", String::from_utf8_lossy(&out.stderr));
+    // inside (#136) and the page's own items (#137): taken, and the page carries them
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["--dir", s.0.to_str().unwrap(), "serve", "--host", "127.0.0.1", "--port", &port.to_string(), "--token", LOGIN, "--agent-token", AGENT, "--no-oauth"])
+        .args(["--menu", "Your account: Billing=inside:/_app/billing", "--menu", "Help=https://wiki.example.com/lorefile", "--replace-item", "how_to_use: Connect AI=inside:/_app/connect-ai", "--replace-item", "connect_agent: Docs=/docs/connect", "--hide-item", "agents"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && TcpStream::connect(addr).is_err() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let got = std::panic::catch_unwind(|| page_at(addr, &format!("/?token={}", LOGIN)));
+    let _ = child.kill();
+    let _ = child.wait();
+    let (head, page) = got.expect("the program's page");
+    let menu: Json = serde_json::from_str(&block_of(&page).0).unwrap();
+    assert_eq!(
+        menu,
+        json!({ "groups": [
+            { "name": "Your account", "links": [{ "label": "Billing", "href": "/_app/billing", "inside": "billing" }] },
+            { "name": "Links", "links": [{ "label": "Help", "href": "https://wiki.example.com/lorefile" }] }
+        ], "items": {
+            "how_to_use": { "label": "Connect AI", "href": "/_app/connect-ai", "inside": "connect-ai" },
+            "connect_agent": { "label": "Docs", "href": "/docs/connect" },
+            "agents": null
+        } })
+    );
+    assert_eq!(csp(&head), "frame-ancestors 'none'; frame-src 'self'");
     // inside (#136) and the page's own items (#137): the same refusals as the library's
     let out = run(&["--menu", "Your account: Billing=inside:https://pay.example.com"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success() && err.contains("opens inside the page") && err.contains("path on this site"), "{}", err);
-    for (args, said) in [(&["--hide-item", "settings"][..], "how_to_use, agents, connect_agent"), (&["--replace-item", "usage: Connect AI=/x"][..], "no item `usage`"), (&["--replace-item", "how_to_use Connect AI"][..], "ITEM: LABEL=ADDRESS"), (&["--replace-item", "how_to_use: Connect AI=javascript:x"][..], "path on this site"), (&["--hide-item", "agents", "--replace-item", "agents: Connect AI=inside:/x"][..], "twice")] {
+    for (args, said) in [(&["--hide-item", "settings"][..], "how_to_use, agents, connect_agent"), (&["--menu", "Billing=inside:/..//evil.com"][..], "without `.` or `..` parts"), (&["--menu", "Bill\u{202E}gni=/x"][..], "U+202E"), (&["--replace-item", "connect_agent: Conn\u{200B}ect=/x"][..], "U+200B"), (&["--replace-item", "usage: Connect AI=/x"][..], "no item `usage`"), (&["--replace-item", "how_to_use Connect AI"][..], "ITEM: LABEL=ADDRESS"), (&["--replace-item", "how_to_use: Connect AI=javascript:x"][..], "path on this site"), (&["--hide-item", "agents", "--replace-item", "agents: Connect AI=inside:/x"][..], "twice")] {
         let out = run(args);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(said), "{:?}: {}", args, err);
