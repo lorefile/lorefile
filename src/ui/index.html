@@ -1966,12 +1966,12 @@ function renderFooter(){
   const status = blank ? `<span class="ft-state">empty: <button type="button" class="lnk ft-first" onclick="go('entities')">add the first entity</button></span>${warns ? `<a onclick="go('diagnostics')">${plural(warns, 'warning')}</a>` : ''}`
     : `<span class="ft-state">${icon(O.ok ? 'check' : 'stop', 'sm')}${O.ok ? 'valid' : 'invalid'}</span><a onclick="go('diagnostics')">${plural(errs, 'error')} · ${plural(warns, 'warning')}</a>`;
   // history: what it is, in the header's words, and the page that shows it (branches are not in the app yet)
-  const g = O.git, br = g && g.branch ? ' · branch ' + g.branch : '';
+  const g = O.git;
   const off = ['History off', `This folder is a git repository${g && g.branch ? ' on branch ' + g.branch : ''}, but this server does not save changes to its history`];
   const hist = historyUnknown(O.history) ? ['History: unknown right now', UNKNOWN_WHY] : !g ? null : nested() ? ['History kept by the repository around it', 'Saves here stay uncommitted until you commit them in that repository']
     : O.editable && !O.commit_edits ? off
     : ['History on', `Every save is kept in this space's history${g.branch ? ', on branch ' + g.branch : ''}`];
-  const git = !hist ? '' : historyUnknown(O.history) ? hist[0] : hist[0] + br + (g.dirty ? ' · uncommitted changes' : '');
+  const git = !hist ? '' : historyUnknown(O.history) ? hist[0] : hist[0] + (g.dirty ? ' · uncommitted changes' : '');
   const ca = pageItem('connect_agent');
   $('footer').innerHTML = `${status}${git ? `<button type="button" class="lnk ft-git" onclick="go('history')" title="${esc(hist[1] + '. Open History')}">${esc(git)}</button>` : ''}<span class="ft-push"></span>${ca === undefined ? `<button type="button" class="lnk" id="ft-connect" aria-expanded="false" aria-controls="ft-pop" onclick="connectPop()">Connect an agent</button>` : ca ? `<a class="ft-app" href="${linkHref(ca)}">${esc(ca.label)}</a>` : ''}`;
   if (ca !== undefined) $('h-more').setAttribute('aria-label', 'More: Reload, Summary.md' + (ca ? ', ' + ca.label : ''));
@@ -3453,19 +3453,22 @@ function wgLayout(D){
     for (let k = 0; k < n; k++) { const a = k * 2.399963, d = WG.gap * 0.62 * Math.sqrt(k + 0.5); px[k] = Math.cos(a) * d; py[k] = Math.sin(a) * d; }
     const own = links.filter(l => at.has(l[0]) && at.has(l[1])).map(l => [at.get(l[0]), at.get(l[1])]);
     const sub = items.map(v => nodes[v].area || ''), subs = new Set(sub).size;
+    // a grid of cells keyed by a whole number (0.4.14 review: string keys made 5,000 entities take seconds)
+    const gridOf = (cell) => { const grid = new Map(); for (let k = 0; k < n; k++) { const key = (Math.floor(px[k] / cell) + 32768) * 65536 + (Math.floor(py[k] / cell) + 32768); let c = grid.get(key); if (!c) grid.set(key, c = []); c.push(k); } return grid; };
+    const near = (grid, cell, k, f) => { const cx = Math.floor(px[k] / cell) + 32768, cy = Math.floor(py[k] / cell) + 32768; for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const c = grid.get((cx + i) * 65536 + cy + j); if (c) for (const m of c) if (m > k) f(m); } };
     if (n > 1) {
-      const iters = n > 400 ? 120 : n > 150 ? 180 : 260, cell = WG.gap * 2.2;
+      // fewer rounds as an area grows: each round is about n, and a large area settles sooner per round
+      const iters = n > 2000 ? 50 : n > 1000 ? 70 : n > 400 ? 110 : n > 150 ? 180 : 260, cell = WG.gap * 2.2;
       const fx = new Float64Array(n), fy = new Float64Array(n);
       for (let it = 0; it < iters; it++) {
         const step = WG.gap * 0.35 * (1 - it / iters) + 2;
         fx.fill(0); fy.fill(0);
         // pushed apart by everything near, through a grid of cells so a large area stays quick
-        const grid = new Map();
-        for (let k = 0; k < n; k++) { const key = Math.floor(px[k] / cell) + ',' + Math.floor(py[k] / cell); let c = grid.get(key); if (!c) grid.set(key, c = []); c.push(k); }
+        const grid = gridOf(cell);
         for (let k = 0; k < n; k++) {
-          const cx = Math.floor(px[k] / cell), cy = Math.floor(py[k] / cell);
+          const cx = Math.floor(px[k] / cell) + 32768, cy = Math.floor(py[k] / cell) + 32768;
           for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-            const c = grid.get((cx + i) + ',' + (cy + j)); if (!c) continue;
+            const c = grid.get((cx + i) * 65536 + cy + j); if (!c) continue;
             for (const m of c) {
               if (m <= k) continue;
               let dx = px[k] - px[m], dy = py[k] - py[m], d2 = dx * dx + dy * dy;
@@ -3483,14 +3486,26 @@ function wgLayout(D){
         // everything leans to the middle; no step is longer than the cooling allows
         for (let k = 0; k < n; k++) { fx[k] -= px[k] * 0.012; fy[k] -= py[k] * 0.012; const f = Math.sqrt(fx[k] * fx[k] + fy[k] * fy[k]); if (f > step) { fx[k] *= step / f; fy[k] *= step / f; } px[k] += fx[k]; py[k] += fy[k]; }
       }
-      // no two circles closer than their radii and room for a name under each
-      for (let pass = 0; pass < 40; pass++) {
+      // no two circles closer than their radii and room for a name under each: only near circles can be,
+      // so each pass looks through the same kind of grid (0.4.14 review: every pair, once, left large areas
+      // overlapping and took seconds)
+      const reach = 2 * wgRadius(1e9) + 34;
+      // a crowded area that pushing alone doesn't free is spread out evenly from its middle, a little at a
+      // time, and pushed again, until no two circles touch
+      for (let round = 0; round < 30; round++) {
         let moved = false;
-        for (let k = 0; k < n; k++) for (let m = k + 1; m < n; m++) {
-          const need = rad[k] + rad[m] + 34, dx = px[m] - px[k], dy = py[m] - py[k], d = Math.sqrt(dx * dx + dy * dy);
-          if (d < need) { const p = (need - d) / 2 + 0.01, ux = d > 0.01 ? dx / d : 1, uy = d > 0.01 ? dy / d : 0; px[k] -= ux * p; py[k] -= uy * p; px[m] += ux * p; py[m] += uy * p; moved = true; }
+        for (let pass = 0; pass < 12; pass++) {
+          moved = false;
+          const grid = gridOf(reach);
+          for (let k = 0; k < n; k++) near(grid, reach, k, (m) => {
+            const need = rad[k] + rad[m] + 34, dx = px[m] - px[k], dy = py[m] - py[k], d = Math.sqrt(dx * dx + dy * dy);
+            if (d < need) { const p = (need - d) / 2 + 0.01, ux = d > 0.01 ? dx / d : ((k * 7 + m * 13) % 11) - 5 || 1, uy = d > 0.01 ? dy / d : ((k * 5 + m * 3) % 7) - 3 || 1; px[k] -= ux * p; py[k] -= uy * p; px[m] += ux * p; py[m] += uy * p; moved = true; }
+          });
+          if (!moved) break;
         }
-        if (!moved || n > 600) break;
+        if (!moved) break;
+        let cx = 0, cy = 0; for (let k = 0; k < n; k++) { cx += px[k]; cy += py[k]; } cx /= n; cy /= n;
+        for (let k = 0; k < n; k++) { px[k] = cx + (px[k] - cx) * 1.12; py[k] = cy + (py[k] - cy) * 1.12; }
       }
     }
     // centred on its middle; the disc holds every circle and its name
@@ -3598,9 +3613,13 @@ async function drawWhole(keep){
     WGV.busy = false;
     if (!$('wg-stage')) return;
     if (!D) { st.innerHTML = `<div class="wg-empty"><b>Couldn't read every entity</b><button class="small" onclick="WGV.key='';drawWhole()">Try again</button></div>`; return; }
+    // laid out again only when what it draws changed (its entities, their areas, its links), not after every
+    // save (0.4.14 review): a description or a grade keeps the picture where it was
+    const sig = D.nodes.length + '|' + D.nodes.map(n => n.name + '\u0001' + (n.area || '')).join('\u0002') + '|' + D.links.map(l => l[0] + ',' + l[1]).join(';');
+    const same = WGV.sig === sig && WGV.L;
     const t0 = performance.now();
-    WGV.D = D; WGV.L = wgLayout(D); WGV.ms = Math.round(performance.now() - t0); WGV.key = key; WGV.far = null;
-    if (!keep) { WGV.cam = null; WGV.moved = false; }
+    WGV.D = D; if (!same) { WGV.L = wgLayout(D); WGV.ms = Math.round(performance.now() - t0); WGV.far = null; } WGV.sig = sig; WGV.key = key;
+    if (!keep && !same) { WGV.cam = null; WGV.moved = false; }
   }
   const sel = pl.sel && pl.sel.startsWith('e:') ? wgIdx(pl.sel.slice(2)) : -1; WGV.sel = sel;
   wgBar(); wgPaint(); wgRows();
@@ -3784,11 +3803,16 @@ function wgWire(){
     const was = drag; drag = null; if (!was) return;
     if (was.moved) { wgApply(); return; }
     const n = was.target && was.target.closest && was.target.closest('.wg-n');
-    if (n) wgSelect(Number(n.dataset.i));
+    // a second click on the same circle soon after puts it in the middle ("Around one"): the pointer is held
+    // by the drawing, so a browser's own double click never reaches the circle (0.4.14 review)
+    const i = n ? Number(n.dataset.i) : -1, now = Date.now();
+    if (i >= 0 && last.i === i && now - last.at < 450) { last.i = -1; go('graph', WGV.D.nodes[i].name); return; }
+    last.i = i; last.at = now;
+    if (n) wgSelect(i);
     else if (WGV.sel >= 0) wgSelect(-1);
   };
+  const last = { i: -1, at: 0 };
   svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
-  svg.addEventListener('dblclick', (ev) => { const n = ev.target.closest && ev.target.closest('.wg-n'); if (n) go('graph', WGV.D.nodes[Number(n.dataset.i)].name); });
   svg.addEventListener('keyup', (ev) => { if (ev.key === 'Enter' && WGV.sel >= 0) go('graph', WGV.D.nodes[WGV.sel].name); });
   // plain scrolling scrolls the page; Ctrl or ⌘ with the wheel zooms, as a trackpad's pinch does (it comes as Ctrl)
   svg.addEventListener('wheel', (ev) => {
@@ -3800,7 +3824,7 @@ function wgWire(){
     const k = ev.key, step = 80;
     if (k === '+' || k === '=') wgZoom(1.25); else if (k === '-' || k === '_') wgZoom(0.8); else if (k === '0') wgFit();
     else if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown') { WGV.cam = { ...WGV.cam, x: WGV.cam.x + (k === 'ArrowLeft' ? step : k === 'ArrowRight' ? -step : 0), y: WGV.cam.y + (k === 'ArrowUp' ? step : k === 'ArrowDown' ? -step : 0) }; WGV.moved = true; wgApply(); }
-    else if (k === '/') { const q = $('wg-q'); if (q) q.focus(); }
+    else if (k === '/') { const q = $('wg-q'); if (q) q.focus(); ev.stopPropagation(); }
     else if (k === 'Escape' && WGV.sel >= 0) wgSelect(-1);
     else return;
     ev.preventDefault();
@@ -4223,7 +4247,7 @@ function drawGraphSvg(M){
       logic += `<g class="gr-node gr-chip${c.sev ? ' sev-' + c.sev : ''}${pl.sel === c.key ? ' sel' : ''}${c.dim ? ' dim' : ''}" data-key="${esc(c.key)}" role="button" tabindex="-1" aria-label="${esc(`${c.label}: ${c.sub}${c.also && c.also.length ? '; also counts ' + c.also.join(', ') : ''}`)}" transform="translate(${x},${y})"><title>${esc(`${c.label} · ${csub}`)}</title><rect width="${GW.chip}" height="${GW.chipH}" rx="9" class="gr-rect"/><text x="10" y="18" class="lbl">${esc(fitText(c.glyph + ' ' + c.label, GW.chip - 20 - (c.light && c.light !== 'none' ? 14 : 0), fLbl))}</text><text x="10" y="34" class="sub">${esc(fitText(csub, GW.chip - 20, fSub))}</text>${c.light && c.light !== 'none' ? badgeSvg(c.light, GW.chip - 10, 10) : ''}</g>`;
     });
     // nothing in its logic: one line just over the centre, never a tier's name over an empty band (0.4.14)
-    if (!chips.length) logic = `<text x="0" y="${cy0 - 14}" text-anchor="middle" class="sub cnt">${M.narrowed ? `No ${orWords(logicKinds)} on ${esc(e.label)} in these layers.` : logicKinds.length === 4 ? 'Nothing in its logic yet: no metric, guardrail or action uses it.' : `No ${orWords(logicKinds)} on ${esc(e.label)}.`}</text>`;
+    if (!chips.length) logic = `<text x="0" y="${cy0 - 14}" text-anchor="middle" class="sub cnt">${M.narrowed ? `No ${orWords(logicKinds)} on ${esc(e.label)} in these layers.` : logicKinds.length === 4 ? 'Nothing in its logic yet: no metric, function, guardrail or action uses it.' : `No ${orWords(logicKinds)} on ${esc(e.label)}.`}</text>`;
     else {
       const n0 = Math.min(per, chips.length), lx = Math.min(-GW.cw / 2, -(n0 * GW.chip + (n0 - 1) * gap) / 2);
       logic = `<text x="${lx}" y="${cy0 - 70 - GW.chipH - Math.max(0, rows - 1) * (GW.chipH + 14) - 14}" class="pl-tierlbl">${logicKinds.length === 1 ? logicKinds[0].toUpperCase() : 'LOGIC'}</text>` + logic;
@@ -6032,7 +6056,7 @@ function branchesHtml(BR){
   const line = (b) => {
     let what = '', act = '';
     if (b.kind === 'proposal') {
-      what = `${tag('suggestion', 'warn', 'small')}<span>${esc(b.who || 'an agent')}</span><span class="hint">${esc(b.headline || b.subject || '')}</span>${tag(b.state || 'open', b.state === 'set aside' ? 'plain' : 'warn', 'small')}`;
+      what = `${tag('suggestion', 'warn', 'small')}<span>${esc(b.who || 'an agent')}</span><span class="hint">${esc(b.headline || b.subject || '')}</span>${tag(b.state || 'waiting', b.state === 'set aside' ? 'plain' : 'warn', 'small')}`;
       act = `<button class="small" onclick="go('review',${jq(b.id)})">Review</button>`;
     } else if (b.kind === 'draft') {
       what = `${tag('draft', 'plain', 'small')}<span>${esc(b.mine ? 'yours' : b.who || '')}</span><span class="hint">${esc(plural(b.changes || 0, 'change'))}${b.since ? ' · since ' + esc(when(b.since)) : ''}${b.behind ? ' · ' + esc(BR.main.name) + ' moved since' : ''}</span>`;
@@ -6068,7 +6092,7 @@ function earlierHtml(E){
   return `<section id="earlier" class="col" aria-labelledby="earlier-h"><h2 class="title-s" id="earlier-h">Before this copy</h2><div class="hint">This space was loaded from a file or copied from elsewhere, and this is the list that came with it. It is only to read: nothing here can be undone, and nobody here checked who wrote it.</div>${E.changes.map(row).join('')}${more}</section>`;
 }
 // ---------- History as lanes: main one line, each suggestion, import or draft a lane beside it (0.4.14) ----------
-// Pure, so node runs it (tests/ui_history_lanes.rs). In: main's changes, newest first (`commits`, each `hash`, `at`,
+// Pure, so node runs it (tests/ui_whole_graph.rs). In: main's changes, newest first (`commits`, each `hash`, `at`,
 // `first`), and the lanes (`lanes`: `from`, the change on main it started from, or none when the list doesn't show
 // it, then `from_at` places it by time; `joined`, the change on main it joined at, if it did; `steps`, its own
 // changes, newest first; `ended`, when it was set aside). Out: one row per change on main, per step of a lane and per
@@ -6077,8 +6101,16 @@ function hlRows(L){
   const commits = L.commits || [], lanes = L.lanes || [];
   const at = (s) => { const t = Date.parse(s || ''); return isNaN(t) ? 0 : t; };
   const onMain = new Map(commits.map((c, i) => [c.hash, i]));
-  const rows = commits.map((c, i) => ({ kind: 'main', c, i, t: at(c.at), col: 0 }));
+  // main keeps its own order whatever the clocks said (a sync keeps each change's first date): each change is
+  // placed no later than the one above it (0.4.14 review)
+  let prev = Infinity;
+  const rows = commits.map((c, i) => { const t = Math.min(at(c.at), prev); prev = t; return { kind: 'main', c, i, t, col: 0 }; });
+  // a lane still open or set aside that is older than every change listed belongs further down, past the
+  // window: it is left out until more is shown, so it never widens every row (0.4.14 review)
+  const oldest = commits.length ? prev : -Infinity, cut = (L.total || 0) > commits.length;
+  const older = (l) => cut && !l.joined && Math.max(at(l.ended), ...(l.steps || []).map(s => at(s.at))) < oldest;
   lanes.forEach((l, k) => {
+    if (older(l)) return;
     (l.steps || []).forEach((s, j) => rows.push({ kind: 'step', c: s, lane: k, j, t: at(s.at), col: -1 }));
     if (l.ended && !l.joined) rows.push({ kind: 'end', lane: k, t: at(l.ended), col: -1 });
   });
@@ -6134,13 +6166,16 @@ function hlRows(L){
   });
 }
 // ---------- History on the page ----------
+// a change's words without the tool's own preface and count ("An agent learned: 15 changes: added …"), as
+// its lane says it: the review counts a suggestion's changes, and rows are not changes (0.4.14)
+const plainMsg = (m) => { const s = String(m || '').replace(/^An agent learned: /, '').replace(/^\d[\d,]* changes?: /, ''); return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; };
 const HL_KIND = { suggestion: 'an agent’s suggestion', import: 'an import', draft: 'a person’s draft' };
 const HL_H = 46, HL_COL = 18;
 // one row's piece of the drawing: the lines that go through it, its dot, and the curves where a lane starts or joins
 function hlSvg(r, lanes){
   // many lanes open at once: narrower columns, so the words keep their room
   const col = r.cols > 6 ? 12 : HL_COL, X = (c) => 14 + c * col, w = 14 + r.cols * col + 10, mid = HL_H / 2;
-  const cls = (lane) => lane < 0 ? 'hl-main' : 'hl-' + ((lanes[lane] || {}).kind || 'suggestion');
+  const cls = (lane) => lane < 0 ? 'hl-main' : 'hl-' + esc((lanes[lane] || {}).kind || 'suggestion');
   const me = r.kind === 'main' ? -1 : r.lane, x = X(r.col);
   let s = '';
   r.through.forEach(t => { s += `<path class="hl-line ${cls(t.lane)}" d="M${X(t.col)},0V4000"/>`; });
@@ -6159,7 +6194,13 @@ function hlKeyHtml(lanes){
 }
 async function renderHistory(v){
   const lim = Math.max(100, Math.min(500, ui.histLimit || 100));
-  const [L, BR] = await Promise.all([api(B + '/api/git/log?lanes=1&limit=' + lim + (ui.histEarlier === B ? '&earlier=all' : '')), api(B + '/api/git/branches').catch(() => null)]);
+  // Show and Hide draw again from what was just read: working the lanes out again costs the server a git call
+  // or more per lane (0.4.14 review); the old Branches list is asked only where there are no lanes
+  const url = B + '/api/git/log?lanes=1&limit=' + lim + (ui.histEarlier === B ? '&earlier=all' : '');
+  const reuse = ui.histReuse && ui.histCache && ui.histCache.url === url; ui.histReuse = false;
+  const L = reuse ? ui.histCache.L : await api(url);
+  const BR = reuse ? ui.histCache.BR : L.lanes ? null : await api(B + '/api/git/branches').catch(() => null);
+  ui.histCache = { url, L, BR };
   ui.hist = L.commits || []; ui.histDiff = ui.histDiff || {}; ui.histLanes = L.lanes || [];
   const head = useHead('History', 'Every change to this space, newest first: who made it (an agent or a person), when, and what it did. Main, the line on the left, is what agents read; each suggestion, import or draft is a lane beside it until it joins main or is set aside. Show lists a change line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.');
   if (L.builtin) { v.innerHTML = main(head + `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and has no history of its own. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space</a> and that space starts one.` : 'Copy it into a space and that space starts one.'}</div>`); return; }
@@ -6172,11 +6213,12 @@ async function renderHistory(v){
   else if (h.startsWith('off (inside')) state = `<div class="banner">This space lives inside another git repository, so its history is that repository's: changes made here stay uncommitted until someone commits them (Settings). Below are that repository's commits that touched this space.</div>`;
   else if (L.error) state = `<div class="banner">${esc(L.error)}</div>`;
   if (L.lanes_error) state += `<div class="banner">Couldn't read the lanes beside main: ${esc(L.lanes_error)}. Main's changes are listed as they are.</div>`;
+  if (L.lanes_more) state += `<div class="hint">The newest ${fmtN((L.lanes || []).filter(l => l.state !== 'joined').length)} waiting or set-aside lanes are drawn; ${fmtN(L.lanes_more)} more wait on <button type="button" class="lnk" onclick="go('agents')">Agents</button>.</div>`;
   const lanes = ui.histLanes, R = hlRows({ commits: ui.hist, lanes, total: L.total || 0 });
   const joinedAt = {}; lanes.forEach(l => { if (l.joined) joinedAt[l.joined] = l; });
   const diffOf = (hash) => { const open = ui.histShow === hash, dv = ui.histDiff[hash]; return !open ? '' : dv === undefined ? '<div class="diff">…</div>' : typeof dv === 'object' ? histFilesHtml(hash, dv) : `<div class="diff">${gitDiffHtml(dv)}</div>`; };
   const showBtn = (hash) => hash ? `<button class="small" onclick="histShow(${jq(hash)})">${ui.histShow === hash ? 'Hide' : 'Show'}</button>` : '';
-  const filesLine = (c) => { const n = c.files_total || (c.files || []).length, f = (c.files || []).slice(0, 3).join(', ') + (n > 3 ? ` +${fmtN(n - 3)} more` : ''); return `${c.short ? esc(c.short) : ''}${f ? (c.short ? ' · ' : '') + esc(f) : ''}`; };
+  const filesLine = (c) => { const n = c.files_total || (c.files || []).length, f = (c.files || []).slice(0, 3).join(', ') + (n > 3 ? ` +${fmtN(n - 3)} more` : ''); return f ? `<span title="${esc(c.short || '')}">${esc(f)}</span>` : ''; };
   const whoTag = (kind) => tag(kind === 'agent' ? 'agent' : 'person', kind === 'agent' ? 'warn' : 'plain', 'small');
   const isAgent = (author) => /^agent\b/i.test(String(author || '').trim()) || /\bagent\b/i.test(String(author || '').split(' via ')[0]);
   // a lane that joined main, in words: who sent it and who took it in
@@ -6184,7 +6226,8 @@ async function renderHistory(v){
     const by = c.accepted_by || whoSaid(c.author);
     if (!l) return c.merged ? `Joined main · ${c.merged.startsWith('drafts/') ? 'published' : 'accepted'} by ${esc(by)}` : '';
     if (l.kind === 'draft') return `Joined main · written by ${esc(l.who)} · ${c.accepted_by ? 'accepted' : 'published'} by ${esc(by)}`;
-    return `Joined main · ${l.kind === 'import' ? 'imported' : 'suggested'} by ${esc(l.who)} · accepted by ${esc(by)}`;
+    const back = l.taken_back_by ? ` · taken back by ${esc(l.taken_back_by)}, so it waits again` : l.partly ? ' · the rest waits beside main' : '';
+    return `${l.partly ? 'Part of it joined main' : 'Joined main'} · ${l.kind === 'import' ? 'imported' : 'suggested'} by ${esc(l.who)} · accepted by ${esc(by)}${back}`;
   };
   // what a waiting lane offers on its newest step: the review, or one's own draft's next step
   const laneActs = (l) => {
@@ -6192,17 +6235,19 @@ async function renderHistory(v){
     if (l.kind === 'draft') return !l.mine ? '' : !(AUTH && AUTH.review_required) ? `<button class="small" onclick="draftDo('publish')">Publish</button>` : DRAFT && DRAFT.draft && DRAFT.draft.review && DRAFT.draft.review.waiting ? '<span class="hint">waiting for another person</span>' : `<button class="small" onclick="draftDo('ask')">Ask for review</button>`;
     return l.proposal ? `<button class="small primary" onclick="go('review',${jq(l.proposal)})">Review</button>` : '';
   };
-  const waitWords = (l) => l.kind === 'draft' ? `Waiting · ${l.mine ? 'your draft: ' : ''}not published yet` : `Waiting · not on main yet, so agents don’t read it`;
+  const waitWords = (l) => l.kind === 'draft' ? `Waiting · ${l.mine ? 'your draft: ' : ''}not published yet` : l.partly ? `Waiting · the rest of it is not on main yet, so agents don’t read it` : `Waiting · not on main yet, so agents don’t read it`;
   const row = (r) => {
     if (r.kind === 'main') {
       const c = r.c, l = joinedAt[c.hash];
       const undo = c.first ? '' : `<button class="small" ${ro()?'disabled':''} title="${ro()?'start with --allow-edit':'Put these files back as they were before this change'}" onclick="histUndo(${jq(c.hash)})">Undo</button>`;
       const sub = joinWords(c, l);
-      return `<div class="hl-row"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><b class="hl-msg" title="${esc(c.message)}">${esc(c.message)}</b><span class="hl-meta">${whoTag(c.kind)}<span class="hint">${esc(whoSaid(c.author))}</span><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span></span><span class="hl-acts">${showBtn(c.hash)}${undo}</span></div>${sub ? `<div class="hint">${sub}</div>` : ''}<div class="mono hint">${filesLine(c)}</div>${diffOf(c.hash)}</div></div>`;
+      // a suggestion taken back since waits again: its review is one click away
+      const again = l && l.taken_back_by && l.proposal ? `<button class="small primary" onclick="go('review',${jq(l.proposal)})">Review</button>` : '';
+      return `<div class="hl-row"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><b class="hl-msg" title="${esc(c.message)}">${esc(plainMsg(c.message))}</b><span class="hl-meta">${whoTag(c.kind)}<span class="hint">${esc(whoSaid(c.author))}</span><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span></span><span class="hl-acts">${showBtn(c.hash)}${undo}${again}</span></div>${sub ? `<div class="hint">${sub}</div>` : ''}<div class="mono hint">${filesLine(c)}</div>${diffOf(c.hash)}</div></div>`;
     }
     const l = lanes[r.lane] || {};
     if (r.kind === 'end') {
-      return `<div class="hl-row side end"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><span class="hl-msg">Set aside${l.ended_by ? ' by ' + esc(l.ended_by) : ''}${l.why ? `: “${esc(l.why)}”` : ''}</span><span class="hl-meta">${tag('set aside', 'plain', 'small')}<span class="when" title="${esc(l.ended)}">${esc(when(l.ended))}</span></span><span class="hl-acts">${l.proposal ? `<button class="small" onclick="go('review',${jq(l.proposal)})">Look again</button>` : ''}</span></div><div class="hint">It ends here: nothing of it reached main.</div></div></div>`;
+      return `<div class="hl-row side end"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><span class="hl-msg">Set aside${l.ended_by ? ' by ' + esc(l.ended_by) : ''}${l.why ? `: “${esc(l.why)}”` : ''}</span><span class="hl-meta">${tag('set aside', 'plain', 'small')}<span class="when" title="${esc(l.ended)}">${esc(when(l.ended))}</span></span><span class="hl-acts">${l.proposal ? `<button class="small" onclick="go('review',${jq(l.proposal)})">Look again</button>` : ''}</span></div><div class="hint">${l.partly ? 'It ends here: the rest of it never reached main.' : 'It ends here: nothing of it reached main.'}</div></div></div>`;
     }
     const s = r.c, newest = r.j === 0, last = r.j === (l.steps || []).length - 1;
     const more = last && (l.steps_total || 0) > (l.steps || []).length ? `<div class="hint">and ${fmtN(l.steps_total - l.steps.length)} earlier ${l.steps_total - l.steps.length === 1 ? 'change' : 'changes'} in this lane</div>` : '';
@@ -6217,11 +6262,11 @@ async function renderHistory(v){
   v.innerHTML = main(head + state + waiting + list + earlierHtml(L.earlier), '', 'reading');
 }
 async function histShow(hash){
-  ui.histShow = ui.histShow === hash ? null : hash; render();
+  ui.histShow = ui.histShow === hash ? null : hash; ui.histReuse = true; render();
   if (ui.histShow && ui.histDiff[hash] === undefined) {
     const r = await api(B + '/api/git/show?hash=' + encodeURIComponent(hash));
     ui.histDiff[hash] = r.error ? '' : (r.paged ? r : r.diff); if (r.error) toast({ error: r.error });
-    if (route.screen === 'history') render();
+    if (route.screen === 'history') { ui.histReuse = true; render(); }
   }
 }
 // a large commit's files, 200 at a time: name, what happened to it, lines added and removed, and Show for its diff
@@ -6597,7 +6642,7 @@ function renderNeedsPill(){
 // agent's own sentence, and Review
 function needCard(p){
   const c = (PR.cards || {})[p.id] || {}, t = c.tally;
-  const title = c.headline || (p.kind === 'draft' ? p.file : cap(p.summary || p.file));
+  const title = (c.large && c.title) || c.headline || (p.kind === 'draft' ? p.file : cap(p.summary || p.file));
   const conn = /connection "/.test(p.via || '') ? 'an AI connection' : /\(token "/.test(p.via || '') ? 'an AI app' : '';
   // the name its app gave when it connected ("agent via MCP (Claude Code)"), else how the page names a sender
   const named = /^agent via MCP \(([^"(),]+)\)/.exec(p.via || ''), sender = senderOf(p.via) === 'An agent' ? (named ? named[1].trim() : 'an agent') : senderOf(p.via);

@@ -81,6 +81,20 @@ console.log(JSON.stringify({ small: check(small, S), groups: S.groups.map(g => g
     assert!(j["radii"][0].as_f64().unwrap() >= 7.0 && j["radii"][1].as_f64().unwrap() <= 16.0, "{}", j["radii"]);
 }
 
+/// The 0.4.14 review: a large space opened on Everything froze the tab for seconds, and an area of hundreds
+/// left circles over each other. One area of 2,000 entities: none over another, and laid out in seconds at most.
+#[test]
+fn one_crowded_area_lays_out_quickly_with_nothing_over_anything() {
+    let Some(j) = node(&format!("{}\n{}", GRAPH, r#"
+const D = space(1, 2000, 3000), t0 = Date.now(), L = wgLayout(D), ms = Date.now() - t0;
+const many = space(14, 357, 9000), t1 = Date.now(), M = wgLayout(many), ms2 = Date.now() - t1;
+console.log(JSON.stringify({ bad: check(D, L), ms, bad2: check(many, M), ms2 }));
+"#)) else { return };
+    assert_eq!(j["bad"], serde_json::json!([]), "{}", j);
+    assert_eq!(j["bad2"], serde_json::json!([]), "{}", j);
+    assert!(j["ms"].as_u64().unwrap() < 6000 && j["ms2"].as_u64().unwrap() < 10000, "{}", j);
+}
+
 #[test]
 fn the_names_written_never_overlap_and_the_selected_one_is_always_written() {
     let Some(j) = node(&format!("{}\n{}", GRAPH, r#"

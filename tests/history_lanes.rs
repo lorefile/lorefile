@@ -254,3 +254,47 @@ fn every_entity_and_link_at_once_and_one_counting_rule_for_a_suggestion() {
     drop(srv);
     let _ = fs::remove_dir_all(&s);
 }
+
+/// The 0.4.14 review: an agent's bundle (what `propose_bundle` and `replaces` send) shows its counts on Needs
+/// you like any suggestion, is a suggestion in History (it rides on an import branch), and once taken back
+/// says so where it joined main, with its review one click away.
+#[test]
+fn an_agents_bundle_is_counted_on_its_card_a_suggestion_in_history_and_taken_back_in_words() {
+    if !has_git() {
+        return;
+    }
+    let s = scratch("bundle");
+    let root = s.join("spaces");
+    let dir = root.join("shop");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), &dir);
+    let _ = fs::remove_dir_all(dir.join("templates"));
+    let srv = serve(&root, 7883);
+    let port = 7883;
+    let files = json!([
+        { "path": "types/contract.yaml", "content": "entity: Contract\ndescription: One signed contract.\nproperties:\n  contract_id: { type: string, key: true, description: Its id. }\n" },
+        { "path": "types/clause.yaml", "content": "entity: Clause\ndescription: One clause of a contract.\nproperties:\n  clause_id: { type: string, key: true, description: Its id. }\n  contract_id: { type: string, description: Its contract. }\nrelationships:\n  in_contract: { to: Contract, cardinality: many-to-one }\n" }
+    ]);
+    let id = queued(&agent(&root, "Claude", &[("propose_bundle", json!({ "files": files, "reason": "Contracts and their clauses." }))])[0]);
+    let pr = get(port, "/s/shop/api/proposals");
+    let card = &pr["cards"][&id];
+    assert_eq!(card["large"], true, "a bundle has the large card: {}", card);
+    let kinds: Vec<&str> = card["tally"]["kinds"].as_array().unwrap_or_else(|| panic!("no tally: {}", card)).iter().filter_map(|k| k["words"].as_str()).collect();
+    assert!(kinds.contains(&"2 entities") && kinds.contains(&"1 link"), "{:?}", kinds);
+    assert!(card["title"].as_str().is_some_and(|t| !t.contains("from Claude")), "the sender is said on its own line: {}", card);
+
+    let rv = get(port, &format!("/s/shop/api/proposals/{}/review", id));
+    let (st, ok) = http(port, "POST", "/s/shop/api/proposals/accept", Some("Vinay"), Some(&json!({ "id": id, "seen": rv["fingerprint"] })));
+    assert_eq!(st, 200, "{}", ok);
+    let log = get(port, "/s/shop/api/git/log?lanes=1&limit=100");
+    let l = lane(&log, |l| l["proposal"] == id.as_str());
+    assert_eq!((l["kind"].as_str(), l["state"].as_str(), l["who"].as_str()), (Some("suggestion"), Some("joined"), Some("Claude")), "{}", l);
+    assert!(l.get("taken_back_by").is_none(), "{}", l);
+
+    let (st, r) = http(port, "POST", "/s/shop/api/proposals/take_back", Some("Vinay"), Some(&json!({ "id": id })));
+    assert_eq!(st, 200, "{}", r);
+    let log = get(port, "/s/shop/api/git/log?lanes=1&limit=100");
+    let l = lane(&log, |l| l["proposal"] == id.as_str() && l["state"] == "joined");
+    assert_eq!(l["taken_back_by"], "Vinay", "{}", l);
+    drop(srv);
+    let _ = fs::remove_dir_all(&s);
+}

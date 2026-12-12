@@ -48,7 +48,7 @@ Home › Graph showed one entity in the middle and what it touches. On a small s
 
 ```
 BEFORE (Home › Graph)                         AFTER (Home › Graph › Everything)
-                LOGIC                         [Everything] [Around one entity]   553 entities · 1,040 links · 13 areas
+                LOGIC                         [Everything] [Around one entity]
                                               ┌──────────────────────────────────────────────────────────────┐
                                               │ Find an entity… |                    ( AIRFIELD )   ( BAGGAGE ) │
  Business reven… ──defined by…─┐              │   ( SECURITY )  ●─●   ( FLIGHT OPERATIONS )  ●──●─●            │
@@ -57,11 +57,11 @@ BEFORE (Home › Graph)                         AFTER (Home › Graph › Everyt
                                    contract   └──────────────────────────────────────────────────────────────┘
 ```
 
-- **Everything**: every entity is a circle in its area's colour, in its area's disc, and every link is a line. Drag to move; pinch, hold Ctrl or ⌘ and scroll, or use + and − to zoom (plain scrolling scrolls the page, and Fit all is as far out as it goes); **Find** flies to a name (Enter for each match in turn), and a click opens the entity in Notes with its links lit. **Around one entity**, or a double click, puts it in the middle as before.
-- **Readable at any size.** Names appear as you zoom in, never over each other. An area's name never touches another's: a long one goes on two lines, then is cut short, then waits for a closer zoom. Far out, the links between two areas are drawn as one line, thicker for more links, as the Overview does. The airport example (553 entities, 1,040 links) lays out in about a quarter of a second; a six-entity space shows two small discs side by side.
+- **Everything**: every entity is a circle in its area's colour, in its area's disc, and every link is a line. Drag to move; pinch, hold Ctrl or ⌘ and scroll, or use + and − to zoom (plain scrolling scrolls the page, and Fit all is as far out as it goes); **Find** flies to a name (Enter for each match in turn), and a click opens the entity in Notes with its links lit. **Around one entity**, or a second click on the same circle, puts it in the middle as before.
+- **Readable at any size.** Names appear as you zoom in, never over each other. An area's name never touches another's: a long one goes on two lines, then is cut short, then waits for a closer zoom. Far out, the links between two areas are drawn as one line, thicker for more links, as the Overview does. The airport example (553 entities) lays out in about a quarter of a second, and 5,000 entities in about a second, with no circle over another even in an area of thousands; a six-entity space shows two small discs side by side.
 - **The Layers apply.** Narrow to an area, an owner or a grade and the rest goes faint, or disappears with "Hide instead of dim"; turn off Links and only the circles stay.
 - **Works offline.** The drawing is the page's own: no library and no service.
-- **Around one entity, fixed.** An entity with no metric, guardrail or action now says "Nothing in its logic yet" in one line just above it, instead of a "LOGIC" heading over an empty band, so the boxes sit in the middle of the drawing.
+- **Around one entity, fixed.** An entity with no metric, function, guardrail or action now says "Nothing in its logic yet" in one line just above it, instead of a "LOGIC" heading over an empty band, so the boxes sit in the middle of the drawing.
 
 ### New: History shows each suggestion as a lane beside main
 
@@ -70,19 +70,19 @@ After an Accept, History was a straight list. The agent's own step was gone from
 ```
 BEFORE                                              AFTER
 Branches                                            ● main: what agents read  ● an agent's suggestion  ● a person's draft
-  proposals/p-20261212-3  proposal  Claude  open      ○   Claude suggests: added the word guest      agent  Claude   Show  Review
+  proposals/p-20261212-3  proposal  Claude  open      ○   Added the word "guest" for Customer        agent  Claude   Show  Review
 Accept: Claude Code suggests the word patron        │ │  Waiting · not on main yet, so agents don't read it
   Merged proposals/p-20261212-1 · Accepted by Vinay ●─┘  Accept: Claude Code suggests the word patron  person Vinay  Show  Undo
                                                     │ │  Joined main · suggested by Claude Code · accepted by Vinay
-                                                    │ ●  added the word patron                       agent  Claude Code  Show
+                                                    │ ●  Added the word "patron" for Customer        agent  Claude Code  Show
                                                     │ ×  Set aside by Vinay: “we say patron”                       Look again
                                                     ●─┘  Start history
 ```
 
-- **Main is one line** down the left. Each agent's suggestion, import or person's draft is a coloured lane beside it: it starts at the change it began from, and it **joins main** where someone accepted or published it, **ends** where someone set it aside, or stays **open** while it waits. Every row keeps who, when, what, Show and Undo; a waiting suggestion has Review, one's own draft Publish or Ask for review.
+- **Main is one line** down the left. Each agent's suggestion, import or person's draft is a coloured lane beside it: it starts at the change it began from, and it **joins main** where someone accepted or published it, **ends** where someone set it aside, or stays **open** while it waits. Every change on main keeps who, when, what, Show and Undo, and each step of a lane who, when, what and Show; a waiting suggestion has Review, one's own draft Publish or Ask for review. A suggestion accepted one area at a time says "Part of it joined main · … · the rest waits beside main"; one taken back since says so where it joined ("taken back by Vinay, so it waits again"), with Review beside it. An agent's bundle is a suggestion like any other.
 - **Nothing was lost; now it shows.** Accept already kept the agent's own change as the second parent of the change it made on main. History now reads it, with the suggestion's record for who sent it and who set it aside and why. Nothing new is written, and format 5 is unchanged.
-- **Hundreds of changes.** 100 at a time, with "Show 100 more" up to 500; lanes reuse a column once they end. It reads the same from a local folder's history and from the app's history kept in a bucket.
-- **Plain words.** "Suggestion", "joined main", "set aside", never a branch's name. The old "Branches" box shows only where the lanes can't be read.
+- **Hundreds of changes.** 100 at a time, with "Show 100 more" up to 500; lanes reuse a column once they end, and one older than every change listed waits until more is shown. At most the newest 40 waiting or set-aside lanes are drawn, and History says how many more wait on Agents. Show and Hide draw again from what was read. It reads the same from a local folder's history and from the app's history kept in a bucket.
+- **Plain words.** "Suggestion", "joined main", "set aside", never a suggestion's branch name like `proposals/p-20261212-3`, nor a change's code (it is in the tooltip). The footer says "History on" without the branch's name. The old "Branches" box shows only where the lanes can't be read.
 
 ### Changed: Needs you shows each suggestion as a card, counted the review's way
 
@@ -98,7 +98,8 @@ daily; created … · Claude · today 3:24 pm   [Review]     ┃ [2 areas] [6 en
 ```
 
 - **The same title as the review**, who sent it (which AI connection) and when, a chip for each kind of thing it adds, the agent's own sentence, and Review.
-- **One counting rule everywhere: a change is one thing the review lists** (an area, an entity, a link…). Rows written into an entity are data inside that change: Needs you, the Agents cards and the review name them beside the counts ("with 2 rows of data"), never as changes. Before, Needs you said 15 where the review said 13, because the agent's own line counted its two rows; History no longer repeats that number either.
+- **One counting rule: a change is one thing the review lists** (an area, an entity, a link…). Rows written into an entity are data inside that change: Needs you names them beside the counts ("with 2 rows of data"), never as changes, and the review's line for a changed entity says "2 rows written". Before, Needs you said 15 where the review said 13, because the agent's own line counted its two rows; History no longer repeats that number either, on main or in a lane.
+- **A bundle too.** An agent's bundle (what `propose_bundle` sends, and its corrected version with `replaces`) shows its counts on its card like any suggestion: they are worked out once when it is sent and kept with it, so Needs you never compiles it again. One sent before 0.4.14 shows its title and summary as before.
 
 ### Checks whose answer changes
 
@@ -107,11 +108,14 @@ None. Every pinned verdict holds; the pin files record the new state of the exam
 ### Known issues
 
 - Not yet tried live with ChatGPT; that follows once the hosted app runs 0.4.14.
+- A card's chips count by kind only ("3 entities" for 2 added and 1 removed); the review says which. Open questions a suggestion adds (`status: open`) are not counted on its card, and the Agents cards don't name rows of data yet.
+- Everything doesn't draw kinds (`extends`) as lines to their parent, nor a link from an entity to itself, nor an entity's light or a private mark: the Overview and Around one entity do.
+- History calls the line on the left "main" even where the repository's first branch has another name.
 - "Your own bundle" for `replaces` is the same author name: two connections of one app approved on the same day share it.
 - `where_is` names only the first field of a key made of several (`key: date`), as before.
 - An agent may mark a source `live` the way it marks one `proposed`; on a server that writes agents' changes straight away, that is written like any other change.
 - The page has one look, light; in a browser set to dark it stays light, as before.
-- Everything draws one circle per entity: past a few thousand entities, panning slows. The airport (553) and a 5,000-change review are well within it.
+- Everything draws one circle per entity: past a few thousand entities, panning slows. Laying them out takes about a second at 5,000 (in node; a browser is faster), once: a save that changes no entity, area or link keeps the picture.
 - A suggestion that was replaced by a newer one from the same chat is not drawn as a lane: the newer one is.
 - 0.4.13's known issues stand.
 

@@ -124,6 +124,10 @@ pub struct Proposal {
     /// when it was sent: the list marks it without compiling it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loosens: Option<bool>,
+    /// A bundle's or an import's counts the review's way (`review::tally`), worked out when it was
+    /// sent, so Needs you shows them without compiling it again (0.4.14). Older ones have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tally: Option<Json>,
     /// The people who accepted it while the policy asked for more than one (`approvers: N`),
     /// oldest first, each once; the Nth Accept writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

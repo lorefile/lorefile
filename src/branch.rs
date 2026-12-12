@@ -767,7 +767,13 @@ pub const LANE_STEPS: usize = 20;
 /// waits, or it was set aside. A suggestion's record says who sent it, who set it aside and why. Nothing is
 /// written. An Accept whose lane history doesn't hold (a suggestion made again on today's files, or one that began
 /// on changes a sync replaced) is drawn from its record: who suggested it and when, and where it joined.
-pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Proposal], me: Option<&str>) -> Result<Vec<Json>, String> {
+/// At most this many lanes still open (waiting or set aside) are worked out, the newest first; the rest
+/// are counted (`lanes_more`), so a flood of suggestions never makes History slow (0.4.14 review).
+pub const OPEN_LANES: usize = 40;
+
+/// History's lanes and how many open ones were left out. `mine`: the draft id of the person asking
+/// (their own draft's lane offers Publish).
+pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Proposal], mine: Option<&str>) -> Result<(Vec<Json>, usize), String> {
     let h = history::current();
     let listed: std::collections::HashSet<&str> = commits.iter().filter_map(|c| c["hash"].as_str()).collect();
     let rel = |files: &[String]| -> (Vec<String>, usize) {
@@ -794,10 +800,23 @@ pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Propo
         }
         h.log(&repo.top, &history::LogAsk { rev: base, limit: Some(1), ..Default::default() }, How::Asked).ok().and_then(|l| l.into_iter().next()).map(|e| json!(e.at)).unwrap_or(Json::Null)
     };
-    let kind_words = |k: Kind| match k {
+    // an agent's bundle rides on an import branch, and is a suggestion all the same (0.4.14 review)
+    let kind_words = |k: Kind, p: Option<&crate::proposals::Proposal>| match k {
         Kind::Proposal => "suggestion",
+        Kind::Import if p.is_some_and(|p| p.kind == crate::bundle::BUNDLE || p.via.to_ascii_lowercase().starts_with("agent")) => "suggestion",
         Kind::Import => "import",
         Kind::Draft => "draft",
+    };
+    // what else is true of a suggestion that joined: part of it only (one area at a time), or taken back
+    // since, so it waits again (0.4.14 review)
+    let more_of = |j: &mut Json, p: Option<&crate::proposals::Proposal>| {
+        let Some(p) = p else { return };
+        if !p.accepted_groups.is_empty() {
+            j["partly"] = json!(true);
+        }
+        if let (Some(by), "pending") = (p.taken_back_by.as_deref(), p.status.as_str()) {
+            j["taken_back_by"] = json!(crate::trust::who_said(by));
+        }
     };
     let record = |id: &str| proposals.iter().find(|p| p.id == id);
     let sender = |p: &crate::proposals::Proposal| if p.via.to_ascii_lowercase().starts_with("agent") { crate::review::agent_label(&p.via) } else { crate::trust::who_said(&p.via) };
@@ -808,29 +827,40 @@ pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Propo
         let parents: Vec<&str> = c["parents"].as_array().map(|a| a.iter().filter_map(|p| p.as_str()).collect()).unwrap_or_default();
         if parents.len() < 2 {
             // an Accept made of its files alone: the record still says who suggested it and when
-            let Some(p) = proposals.iter().find(|p| p.status == "accepted" && p.commit.as_deref().is_some_and(|k| k.len() >= 4 && hash.starts_with(k))) else { continue };
+            // a short record never pins a lane to the wrong change (0.4.14 review): 7 characters at least
+            let Some(p) = proposals.iter().find(|p| (p.status == "accepted" || p.taken_back_by.is_some()) && p.commit.as_deref().is_some_and(|k| k.len() >= 7 && hash.starts_with(k))) else { continue };
             let kind = if p.branch.as_deref().is_some_and(|b| b.starts_with("imports/")) { Kind::Import } else { Kind::Proposal };
             let said = if p.summary.trim().is_empty() { format!("a change to {}", p.file) } else { without_count(p.summary.trim()).to_string() };
-            out.push(json!({ "kind": kind_words(kind), "id": p.id, "proposal": p.id, "who": sender(p), "state": "joined", "joined": hash, "from": Json::Null, "from_at": p.created_at,
-                "steps": [{ "hash": Json::Null, "author": p.via, "who": sender(p), "at": p.created_at, "message": said, "files": [], "files_total": p.parts().len() }], "steps_total": 1 }));
+            let mut j = json!({ "kind": kind_words(kind, Some(p)), "id": p.id, "proposal": p.id, "who": sender(p), "state": "joined", "joined": hash, "from": Json::Null, "from_at": p.created_at,
+                "steps": [{ "hash": Json::Null, "author": p.via, "who": sender(p), "at": p.created_at, "message": said, "files": [], "files_total": p.parts().len() }], "steps_total": 1 });
+            more_of(&mut j, Some(p));
+            out.push(j);
             continue;
         }
         let Some(name) = c["merged"].as_str() else { continue };
         let Some(kind) = Kind::of(name) else { continue };
         let id = repo.id_of(name);
-        let base = h.merge_base(&repo.top, parents[0], parents[1])?;
-        let (list, total) = steps(&base, parents[1])?;
+        // one lane git can't read (a shallow fetch, an unrelated merge) is left out, never all of them
+        let Ok(base) = h.merge_base(&repo.top, parents[0], parents[1]) else { continue };
+        let Ok((list, total)) = steps(&base, parents[1]) else { continue };
         if list.is_empty() {
             continue;
         }
         let p = if kind == Kind::Draft { None } else { record(&id) };
         let who = p.map(sender).unwrap_or_else(|| list[0]["who"].as_str().unwrap_or("").to_string());
-        out.push(json!({ "kind": kind_words(kind), "id": id, "proposal": p.map(|p| p.id.clone()), "who": who, "state": "joined", "joined": hash, "from": base, "from_at": from_at(&base), "steps": list, "steps_total": total }));
+        let mut j = json!({ "kind": kind_words(kind, p), "id": id, "proposal": p.map(|p| p.id.clone()), "who": who, "state": "joined", "joined": hash, "from": base, "from_at": from_at(&base), "steps": list, "steps_total": total });
+        more_of(&mut j, p);
+        out.push(j);
     }
     // --- the lanes still open: waiting, or set aside ---
-    let head = repo.head()?;
-    let mine = me.map(draft_id);
-    for b in repo.list()? {
+    // a history with no change yet has no lane open beside it
+    let Ok(head) = repo.head() else { return Ok((out, 0)) };
+    let mut open: Vec<Branch> = repo.list()?;
+    // the newest first, at most OPEN_LANES of them
+    open.sort_by(|a, b| b.at.cmp(&a.at));
+    let mut more = 0;
+    let mut kept = 0;
+    for b in open {
         let p = if b.kind == Kind::Draft { None } else { record(&b.id) };
         let (state, ended, by, why) = match (b.kind, p) {
             (Kind::Draft, _) => ("waiting", Json::Null, Json::Null, Json::Null),
@@ -842,19 +872,27 @@ pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Propo
             (Kind::Proposal, None) => continue,
             (Kind::Import, None) => ("waiting", Json::Null, Json::Null, Json::Null),
         };
-        let base = began_elsewhere(&repo.top, &head, &b.name, &b.tip)?.map(Ok).unwrap_or_else(|| h.merge_base(&repo.top, &head, &b.tip))?;
-        let (list, total) = steps(&base, &b.tip)?;
+        if kept >= OPEN_LANES {
+            more += 1;
+            continue;
+        }
+        let Ok(base) = began_elsewhere(&repo.top, &head, &b.name, &b.tip).and_then(|b2| b2.map(Ok).unwrap_or_else(|| h.merge_base(&repo.top, &head, &b.tip))) else { continue };
+        let Ok((list, total)) = steps(&base, &b.tip) else { continue };
         if list.is_empty() {
             continue;
         }
+        kept += 1;
         let who = p.map(sender).unwrap_or_else(|| who_words(&b.author));
-        let mut j = json!({ "kind": kind_words(b.kind), "id": b.id, "proposal": p.map(|p| p.id.clone()), "who": who, "state": state, "joined": Json::Null, "from": base, "from_at": from_at(&base), "ended": ended, "ended_by": by, "why": why, "show": b.name, "steps": list, "steps_total": total });
+        let mut j = json!({ "kind": kind_words(b.kind, p), "id": b.id, "proposal": p.map(|p| p.id.clone()), "who": who, "state": state, "joined": Json::Null, "from": base, "from_at": from_at(&base), "ended": ended, "ended_by": by, "why": why, "show": b.name, "steps": list, "steps_total": total });
+        if p.is_some_and(|p| !p.accepted_groups.is_empty()) {
+            j["partly"] = json!(true);
+        }
         if b.kind == Kind::Draft {
-            j["mine"] = json!(mine.as_deref() == Some(b.id.as_str()));
+            j["mine"] = json!(mine == Some(b.id.as_str()));
         }
         out.push(j);
     }
-    Ok(out)
+    Ok((out, more))
 }
 
 /// One branch's changes against where it meets `main`, as a unified diff of the space's files.

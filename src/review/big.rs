@@ -1439,7 +1439,13 @@ pub fn card(p: &Proposal, loosens: bool) -> Json {
     if loosens {
         chips.push(super::THROUGH);
     }
-    json!({ "headline": head, "line": line, "questions": 0, "chips": chips, "agent": who, "large": true })
+    // its counts as the review counts them, kept when it was sent (0.4.14), and a title without the
+    // sender, which Needs you says on its own line
+    let mut j = json!({ "headline": head, "title": if t.is_empty() { capital(&plural(n, "file")) } else { t }, "line": line, "questions": 0, "chips": chips, "agent": who, "large": true });
+    if let Some(tally) = &p.tally {
+        j["tally"] = tally.clone();
+    }
+    j
 }
 
 fn capital(s: &str) -> String {

@@ -5515,8 +5515,18 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                         if params.contains_key("lanes") && !params.contains_key("file") {
                             if let Ok(Some(repo)) = crate::branch::Repo::of(&st.dir, &spaces_root) {
                                 let commits = j["commits"].as_array().cloned().unwrap_or_default();
-                                match crate::branch::lanes(&repo, &commits, &proposals::list(&st.dir), header_name(req).as_deref()) {
-                                    Ok(l) => j["lanes"] = json!(l),
+                                // whose draft is whose as the drafts screen decides it: an app-signed-in person's own
+                                let mine = match req.me.host() {
+                                    Some(h) => Some(h.draft.clone()),
+                                    None => header_name(req).map(|n| crate::branch::draft_id(&n)),
+                                };
+                                match crate::branch::lanes(&repo, &commits, &proposals::list(&st.dir), mine.as_deref()) {
+                                    Ok((l, more)) => {
+                                        j["lanes"] = json!(l);
+                                        if more > 0 {
+                                            j["lanes_more"] = json!(more);
+                                        }
+                                    }
                                     Err(e) => j["lanes_error"] = json!(if edit::is_silent(&e) { edit::git_silent_save() } else { e }),
                                 }
                             }

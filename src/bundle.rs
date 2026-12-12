@@ -187,13 +187,17 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     names.extend(after_ont.relationships.iter().filter(|r| !had.contains(&r.qualified())).map(|r| r.name.clone()));
     names.sort();
     names.dedup();
-    let loosens = !crate::review::lets_through(ont, &after_ont, &crate::review::compare_whole(ont, &after_ont)).is_empty();
+    let whole = crate::review::compare_whole(ont, &after_ont);
+    let loosens = !crate::review::lets_through(ont, &after_ont, &whole).is_empty();
+    // its counts the review's way, for Needs you (0.4.14): the review counts this same list
+    let tally = crate::review::tally(&whole);
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary, |p| {
         p.kind = kind.to_string();
         p.name = format!("{} files", rels.len());
         p.policy = asks;
         p.names = names;
         p.loosens = Some(loosens);
+        p.tally = Some(tally);
     })?;
     if branch {
         proposals::open_branch_kind(root, spaces_root, &mut p, crate::branch::Kind::Import);
