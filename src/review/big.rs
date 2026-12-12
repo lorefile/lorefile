@@ -130,15 +130,17 @@ pub struct Big {
     pub policy: Option<crate::policy::Judged>,
     /// It changes the space's policy itself: the card's note says so.
     pub policy_note: Option<String>,
+    /// What the review's Picture tab draws (`picture::build`): sections, cards, connections.
+    pub picture: Json,
     items: Vec<FileItems>,
     defined: HashMap<(String, String), (usize, usize)>,
 }
 
-fn area_key(area: &str) -> String {
+pub(super) fn area_key(area: &str) -> String {
     format!("area:{}", area)
 }
 
-fn area_of(o: &Ontology, entity: &str) -> String {
+pub(super) fn area_of(o: &Ontology, entity: &str) -> String {
     o.domain_of(entity).filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "Other".into())
 }
 
@@ -567,6 +569,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         headline: String::new(),
         policy: None,
         policy_note: None,
+        picture: Json::Null,
         items: vec![],
         defined: HashMap::new(),
     };
@@ -716,7 +719,15 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
     big.changes = changes;
     big.areas = big.group_list(true);
     big.kinds = big.group_list(false);
+    big.picture = super::picture::build(m, a, &big.changes, &big.areas);
     big
+}
+
+/// Whether "Accept this section only" can take one area of a proposal the review shows whole (not
+/// summary first): what `accept_group` takes, from a fresh review of a proposal that is no person's
+/// draft and no run (a run's Accept checks what the person saw another way).
+pub fn by_group(b: &Big, p: &Proposal) -> bool {
+    !b.items.is_empty() && !b.replayed && b.stale.is_none() && p.kind != crate::asks::DRAFT && p.run.is_none() && p.check.is_none()
 }
 
 /// "Look at these first": blocking guardrails with no rationale, entities with no key, names
@@ -1216,6 +1227,7 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
         "kinds": b.kinds.iter().map(group_json).collect::<Vec<_>>(),
         "notes": notes,
         "accepted_groups": p.accepted_groups,
+        "picture": b.picture,
         "can": { "accept": can_accept, "groups": can_accept && !b.items.is_empty() && !b.replayed && p.kind != crate::asks::DRAFT, "dismiss": editable, "reopen": ctx.editable && p.status == "set_aside", "why_not": why_not },
         "cards_per_page": CARDS,
     });
@@ -1298,6 +1310,16 @@ pub fn page(b: &Big, group: Option<&str>, offset: usize, limit: usize) -> Json {
         "cards_to": cards_before + cards,
         "groups": groups,
     })
+}
+
+/// One entity's cards, for the notes a card of the picture opens (`GET
+/// /api/proposals/<id>/changes?of=Brand`): its own change first, then what is about it, then the
+/// connections that reach it from elsewhere.
+pub fn page_of(b: &Big, of: &str) -> Json {
+    let rank = |c: &Json| (usize::from(c["kind"] != "entity") + usize::from(c["kind"] == "link" && c["of"].as_str() != Some(of)), KINDS.iter().position(|(k, _, _)| c["kind"] == *k).unwrap_or(KINDS.len()));
+    let mut list: Vec<&Json> = b.changes.iter().filter(|c| c["of"].as_str() == Some(of) || (c["kind"] == "link" && c["to"].as_str() == Some(of))).collect();
+    list.sort_by_key(|c| rank(c));
+    json!({ "of": of, "label": super::words::label(of), "changes": list })
 }
 
 /// Where the page before this one starts, filled the same way forwards.

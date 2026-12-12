@@ -5659,6 +5659,16 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     if large || j["changes"].as_array().map(|c| c.len() >= review::big::LARGE_CHANGES).unwrap_or(false) {
                         let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
                         j = review::big::summary(&b, &prop, &ctx);
+                    } else if prop.check.is_none() {
+                        // the Picture tab (#139): the same sections Accept this section only takes, from
+                        // the big review's one compile of this version; old fields as they were
+                        let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
+                        j["picture"] = b.picture.clone();
+                        j["accepted_groups"] = json!(prop.accepted_groups);
+                        if j["can"].is_object() {
+                            let ok = j["can"]["accept"] == true && review::big::by_group(&b, &prop);
+                            j["can"]["groups"] = json!(ok);
+                        }
                     }
                     if let Some(s) = &drafted {
                         j["fingerprint"] = json!(s.seen);
@@ -5690,7 +5700,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 Some(prop) => {
                     let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
                     let n = |k: &str, d: usize| params.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
-                    json_response(200, &review::big::page(&b, params.get("group").map(|g| g.as_str()), n("offset", 0), n("limit", review::big::CARDS)))
+                    match params.get("of").filter(|o| !o.trim().is_empty()) {
+                        // one card of the Picture tab's notes (#139)
+                        Some(of) => json_response(200, &review::big::page_of(&b, of.trim())),
+                        None => json_response(200, &review::big::page(&b, params.get("group").map(|g| g.as_str()), n("offset", 0), n("limit", review::big::CARDS))),
+                    }
                 }
                 None => json_response(404, &json!({ "error": format!("There is no proposal {} in {}.", id, space_id), "missing": true, "id": id })),
             }
