@@ -1,0 +1,32 @@
+entity: MarketingTableMapping
+area: Client Onboarding
+description: A client-specific table mapping for one brand and one geography level. The contract is reusable; the physical table, platform or feed, and business definitions are client-specific. Do not mark a mapping verified until its details are confirmed.
+properties:
+  mapping_id:
+    type: string
+    key: true
+  brand_id: string
+  contract_id: string
+  schema_name:
+    type: string
+    description: MediaSpendDaily or BusinessRevenueDaily.
+  warehouse: string
+  table_name:
+    type: string
+    description: Fully qualified table or view name.
+  geo_level: string
+  platform_or_revenue_feed: string
+  currency: string
+  timezone: string
+  revenue_definition: string
+  feed_overlap_notes: string
+  verification_status: string
+relationships:
+  maps_brand:
+    to: Brand
+    cardinality: many-to-one
+    description: The measured brand represented by this table.
+  uses_contract:
+    to: MarketingDataContract
+    cardinality: many-to-one
+    description: The shared versioned contract this table implements.

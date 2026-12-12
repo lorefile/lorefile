@@ -39,6 +39,7 @@ entities:
     properties:
       asset_id: { type: string, key: true, description: The asset's code. }
       name: { type: string, description: What it is called. }
+      supplier_id: { type: string, description: The supplier it came from. }
   - entity: Font
     extends: Asset
     description: A licensed typeface.

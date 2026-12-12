@@ -4,10 +4,11 @@ properties:
   assembly_id: { type: string, key: true }
   name:        string
   program:     { type: string, description: "Vehicle program code the assembly ships into" }
+  facility_id: { type: string, description: "The plant that assembles it; see Facility" }
 relationships:
-  built_at: { to: Facility, cardinality: many-to-one, description: "Plant that assembles it" }
+  built_at: { to: Facility, cardinality: many-to-one, via: facility_id, description: "Plant that assembles it" }
 instances:
-  - { assembly_id: ASM-01, name: Front brake module, program: X7 }
-  - { assembly_id: ASM-02, name: Rear brake module, program: X7 }
-  - { assembly_id: ASM-03, name: Steering column, program: X7 }
-  - { assembly_id: ASM-04, name: Front brake module, program: Z2 }
+  - { assembly_id: ASM-01, name: Front brake module, program: X7, facility_id: PLT-DET }
+  - { assembly_id: ASM-02, name: Rear brake module, program: X7, facility_id: PLT-DET }
+  - { assembly_id: ASM-03, name: Steering column, program: X7, facility_id: PLT-STU }
+  - { assembly_id: ASM-04, name: Front brake module, program: Z2, facility_id: PLT-PUN }

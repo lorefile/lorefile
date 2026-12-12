@@ -68,8 +68,8 @@ relationships:
   contains:    { to: LineItem, cardinality: one-to-many }
   shipped_by:  { to: Fulfillment, cardinality: one-to-many }
   refunded_by: { to: Refund, cardinality: one-to-many }
-  used:        { to: DiscountCode, cardinality: many-to-many, description: "Codes applied at checkout" }
-  from_shop:   { to: Shop, cardinality: many-to-one }
+  used:        { to: DiscountCode, cardinality: many-to-many, resolved: elsewhere, description: "Codes applied at checkout, named by code in discount_codes, not by id" }
+  from_shop:   { to: Shop, cardinality: many-to-one, resolved: elsewhere, description: "One store's data holds one shop's orders: the store says which, not the row" }
 source:
   connection: shopify
   tool: get_orders

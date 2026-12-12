@@ -5,7 +5,7 @@
 # runs them; a different answer fails unless stability/verdict-changes.toml names the pin.
 space: tests/fixtures/verdicts/spaces/format4-shopify
 now: "2026-12-04T12:00:00Z"
-space_sha256: e0846922a73b2fae87e1e8969679b130d8eba8af6f709f6f09eb1d00200d3bb0
+space_sha256: 899e21dfb82a77ae60318d497ad253838286356b4a94f092d69fc734f7ac575a
 checks:
   - pin: format4-shopify/cancel_order/pass
     action: cancel_order

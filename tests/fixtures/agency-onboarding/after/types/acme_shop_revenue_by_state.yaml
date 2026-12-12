@@ -1,0 +1,7 @@
+entity: AcmeShopRevenueByState
+area: Marketing Data
+extends: BusinessRevenueDaily
+description: Acme Shop's revenue and orders by US state.
+source:
+  connection: acme_warehouse
+  table: acme_shop.revenue_by_state

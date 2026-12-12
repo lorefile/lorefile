@@ -1,0 +1,18 @@
+entity: Brand
+area: Client Onboarding
+description: A business or brand whose spend and revenue are measured.
+properties:
+  brand_id:
+    type: string
+    key: true
+  client_id: string
+  name: string
+relationships:
+  onboarded_for:
+    to: Client
+    cardinality: many-to-one
+    description: The company coordinating onboarding for this brand.
+instances:
+  - brand_id: acme-shop
+    client_id: acme-agency
+    name: Acme Shop

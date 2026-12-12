@@ -1247,7 +1247,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
         }
         // what the warning is about comes from its subject; a field's name is still in the message
         let n = match (&d.subject, d.code) {
-            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111") => s.name.clone(),
+            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173") => s.name.clone(),
             _ => first_name(&d.message),
         };
         let about = d.subject.as_ref().map(|s| s.kind).unwrap_or("");
@@ -1263,6 +1263,9 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
             "W107" => json!({ "code": d.code, "text": format!("{} links the wrong way round for its inputs.", n) }),
             "W108" => json!({ "code": d.code, "text": format!("\"{}\" points at {}, which doesn't exist.", n, d.message.split('`').nth(3).unwrap_or("")) }),
             "W111" => json!({ "code": d.code, "text": format!("Nobody can run {}: it doesn't say where.", n) }),
+            "W171" => json!({ "code": d.code, "text": format!("{} has no key, so nothing says how one row is told apart from another.", label(&n)) }),
+            "W172" => json!({ "code": d.code, "text": format!("The link {} says nothing about which rows go together.", n) }),
+            "W173" => json!({ "code": d.code, "text": format!("{} keeps where data lives in its fields, where Lorefile can't find it.", label(&n)) }),
             // said twice: usually Not now (the agent should reuse what exists), or different on purpose with a why
             "W115" | "W116" | "W117" => match &d.pair {
                 Some([a, b]) => json!({ "code": d.code, "text": d.message, "ask": "Accept anyway: they are different on purpose", "fix": { "op": "distinct", "a": a, "b": b } }),
@@ -2048,10 +2051,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 114] = [
+const CODES: [&str; 117] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173",
 ];
 
 /// Is this one of the codes the validator gives?

@@ -32,6 +32,9 @@ pub struct Queued {
     pub proposal: Proposal,
     pub files: usize,
     pub warnings: usize,
+    /// The warnings it adds, in words (0.4.14): what `propose_bundle`'s answer shows the agent, so it
+    /// can fix them before a person reads the suggestion.
+    pub added: Vec<validate::Diag>,
     pub stats: crate::ontology::Stats,
     /// The one-line summary: what the bundle adds.
     pub summary: String,
@@ -198,7 +201,8 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     let why = if reason.trim().is_empty() { String::new() } else { format!(": {}", reason.trim()) };
     proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &rels[0]);
     crate::events::emit(root, crate::events::created(&p, &summary, ont));
-    Ok(Queued { proposal: p, files: rels.len(), warnings, stats: after_ont.stats(), summary, format: raised.map(|r| r.words) })
+    let added = out.diagnostics.iter().filter(|d| d.level == Level::Warning).cloned().collect();
+    Ok(Queued { proposal: p, files: rels.len(), warnings, added, stats: after_ont.stats(), summary, format: raised.map(|r| r.words) })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -237,8 +241,24 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
     if let Some(f) = &q.format {
         j["format"] = json!(f);
     }
+    // the warnings it adds, in words (0.4.14): a count alone told an agent nothing to fix
+    if !q.added.is_empty() {
+        j["diagnostics"] = json!(q.added.iter().take(SHOWN_WARNINGS).collect::<Vec<_>>());
+        if q.added.len() > SHOWN_WARNINGS {
+            j["more_warnings"] = json!(q.added.len() - SHOWN_WARNINGS);
+        }
+        j["fix_first"] = json!(format!(
+            "{} warning{} above. Fix what you can now: send the corrected files with propose_bundle again, with `replaces: \"{}\"`, so the person reviews only the corrected one. Tell the user about any you leave, and why.",
+            q.added.len(),
+            if q.added.len() == 1 { "" } else { "s" },
+            p.id
+        ));
+    }
     j
 }
+
+/// How many of a bundle's warnings its answer lists: the rest are counted (`more_warnings`).
+pub const SHOWN_WARNINGS: usize = 20;
 
 #[cfg(test)]
 mod tests {

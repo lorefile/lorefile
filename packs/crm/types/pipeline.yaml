@@ -30,10 +30,10 @@ entities:
       created_at:            datetime
       last_stage_change_at:  { type: datetime, description: "When it entered its current stage" }
     relationships:
-      in_stage:     { to: CrmPipelineStage, cardinality: many-to-one }
+      in_stage:     { to: CrmPipelineStage, cardinality: many-to-one, via: stage }
       moved_by:     { to: CrmStageChange, cardinality: one-to-many }
       with_company: { to: CrmCompany, cardinality: many-to-one }
-      with_contact: { to: CrmContact, cardinality: many-to-one }
+      with_contact: { to: CrmContact, cardinality: many-to-one, via: primary_contact_id }
     source:
       connection: crm
       tool: search_deals

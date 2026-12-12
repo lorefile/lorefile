@@ -1,0 +1,28 @@
+entity: Client
+area: Client Onboarding
+description: A company being onboarded. It may be the measured business, or a partner that brings brands it manages.
+properties:
+  client_id:
+    type: string
+    key: true
+  name: string
+  onboarding_contact: string
+instances:
+  - client_id: acme-agency
+    name: Acme Agency
+    onboarding_contact: Jordan Lee
+decided:
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Is Acme Agency the measured business, or a partner onboarding brands it manages?
+    status: open
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Which ad platforms feed the spend tables, beyond Google Ads and Meta Ads?
+    status: open

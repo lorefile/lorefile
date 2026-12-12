@@ -18,7 +18,7 @@ entities:
       part_of:  { to: Campaign, cardinality: many-to-one }
       contains: { to: Ad, cardinality: one-to-many }
       bids_on:  { to: Keyword, cardinality: one-to-many }
-      observes: { to: Audience, cardinality: many-to-many, description: "Audience segments attached in Targeting or Observation mode" }
+      observes: { to: Audience, cardinality: many-to-many, resolved: elsewhere, description: "Audience segments attached in Targeting or Observation mode; the ad group criteria in Google Ads hold the pairs" }
     source:
       connection: google_ads
       tool: search

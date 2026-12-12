@@ -5,7 +5,7 @@
 # financial_status, which the approver reads; 0.3.6 passed it, 0.4.0 answers unknown and names it.
 space: packs/shopify
 now: "2026-12-02T12:00:00Z"
-space_sha256: 3474719e9b1cebf385abecf2cc934561d94098d5eda67a8d0175177ddd413a9a
+space_sha256: 1ad009427f4130566d1ed2e582b4265b5f0d101e1dffc6c79e6da415631cf606
 checks:
   - pin: shopify/refund_order/pass
     action: refund_order

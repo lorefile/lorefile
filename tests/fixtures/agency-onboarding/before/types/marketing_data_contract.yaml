@@ -1,0 +1,23 @@
+entity: MarketingDataContract
+area: Marketing Data Contracts
+description: A versioned data contract that can be reused across clients.
+properties:
+  contract_id:
+    type: string
+    key: true
+  name: string
+  version: string
+  requirements: string
+instances:
+  - contract_id: marketing-data-v1
+    name: Marketing Data
+    version: v1
+    requirements: Separate physical tables by brand and preferably by geographic level (state, DMA, or ZIP). Record platform or revenue feed in the mapping for single-channel tables and use a discriminator column for shared tables. Do not combine overlapping geography levels or revenue feeds. Confirm currency, timezone, and business revenue treatment before verification. Keep access secrets out of Lorefile.
+    decided:
+      - by: Pat Morgan
+        at: 2026-12-12
+        source:
+          kind: slack
+          ref: Acme Agency onboarding thread
+        statement: Reuse the spend and revenue schemas and keep physical table details on each client mapping.
+        status: decided

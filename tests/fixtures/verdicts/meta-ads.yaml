@@ -5,7 +5,7 @@
 # in_active_experiment, which the approver reads. MA-010 reads it too, so the check fails, as in 0.3.6.
 space: packs/meta-ads
 now: "2026-12-02T12:00:00Z"
-space_sha256: 7861c1a49ca911ca774b76ad7f15702cbd5bbf11a714a9998c37cb7c12534c29
+space_sha256: 06791601c0f41882342614022be1114065bc1a0f0d37eb15b56426fe08c789d3
 checks:
   - pin: meta-ads/compare_conversions/pass
     action: compare_conversions

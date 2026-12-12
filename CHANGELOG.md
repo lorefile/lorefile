@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.4.14 (2026-12-12)
+
+An AI connected to Lorefile now models things the right way on its own. Lorefile's instructions tell it how, and three new warnings answer the moment it suggests something that misses, so it fixes the suggestion before a person reads it. Nobody has to prompt it. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.13
+
+- Nothing to do. A space may show new warnings (W171, W172, W173) where it has an entity with no key, a link nothing connects, or where data lives written in text fields. Each says what to do; none stops a save.
+- `propose_bundle`'s answer adds `diagnostics` (the warnings in words), `more_warnings` and `fix_first` when the bundle adds warnings, and `replaced` when it took the place of an earlier one. Every old field stays.
+- `propose_bundle` takes `replaces`; `propose_patch`'s `add_source` and `set_source_info` take `status`. Both are new optional fields, listed in `stability/mcp.txt`; nothing that worked before changes.
+
+### New: agents model it right the first time (#141)
+
+A real case. An agent was given a client's onboarding thread: two shared table shapes (spend, revenue), one table per brand and per geography level, BigQuery suggested but not confirmed, several questions still open. It suggested 13 changes. 0.4.13 passed them with 0 warnings, yet:
+
+```
+BEFORE (0.4.13)                                      AFTER (0.4.14)
+where_is MediaSpendDaily → "no source"               where_is MediaSpendDaily → its kinds' tables:
+  (the table name was a text field on a                AcmeShopSpendByState in acme_warehouse.acme_shop.spend_by_state
+   MarketingTableMapping row)                          (the system is proposed: nobody has confirmed it)
+MediaSpendDaily: no key                              key: date + location + campaign_id
+defined_by_contract: links nothing to anything       no such link; the template is the contract
+organization_role_status: "Open: confirm …"          To settle: "Is Acme Agency the measured business, or a partner?"
+propose_bundle → "warnings": 0                       propose_bundle → "warnings": 5, each in words, and "fix_first"
+```
+
+- **What every agent is told when it connects.** Every entity says how its rows are told apart: a key, one field or several together. Where rows live goes in a source and the entity's binding, never in text fields like `table_name`. A system nobody has confirmed is a source with `status: proposed`. Every link says how its rows meet (`via:`, its own table, or `resolved: elsewhere`). An open question is a decision with `status: open`, which lands in To settle. Tables that share columns, one per client, brand or region, are kinds of one template (`extends`) with their own sources. The kinds sentence no longer steers agents away from templates.
+- **W171**: an entity with fields and no key, its own or its parent's. "entity `MediaSpendDaily` has fields and no key, so nothing says how one row is told apart from another, and no row can be looked up: mark the field that names one row `key: true`, or several fields for a key made of their values together (`date`, `location` and `campaign_id`)"
+- **W172**: a link no field connects (no `via:`, no table, not `resolved: elsewhere`, and no field of one end named as the other's key). "link `MediaSpendDaily.defined_by_contract` joins MediaSpendDaily to MarketingDataContract, but no field says which rows go together: …" W135 already said this for a guarded link whose ends share a key's name; W172 says it for every link, and stays quiet where W135 speaks.
+- **W173**: an entity with no binding of its own whose text fields say where data lives (`table_name`, `warehouse`, `schema_name`, `dataset`, `connection` and a few more). "entity `MarketingTableMapping` keeps `schema_name`, `warehouse` and `table_name` as text. This looks like where data lives: use a source and a binding. …"
+- **The agent hears them when it suggests.** `propose_patch` and `propose_change` already listed new warnings; `propose_bundle` gave only a count, and now lists them in words, with `fix_first`: "5 warnings above. Fix what you can now: send the corrected files with propose_bundle again, with `replaces: "p-…"`, so the person reviews only the corrected one."
+- **One suggestion to review, not two.** `replaces: "<id>"` names the agent's own earlier bundle that still waits; the corrected one takes its place, and the earlier one reads "replaced by a newer version from the same chat". Another connection's bundle, or one already decided, is refused and nothing is queued.
+- **A proposed system.** `add_source` and `set_source_info` take `status` (live, planned or proposed), so an agent can say a system exists only as a suggestion. Before, `add_source` refused it.
+- **The review card** says each in plain words: "Media spend daily has no key, so nothing says how one row is told apart from another."
+- **The shipped examples and packs** say how each link's rows meet: `via:` where a field holds the other end's key (b2b-sales' `owner_rep_id`, a CRM deal's `stage`, a Meta insight's `attribution_window`), `resolved: elsewhere` where the pairs live in another system (a bill of materials, an ad set's targeting, a lift study's cells), and in the supply-chain examples a facility's `region` and an assembly's `facility_id`.
+- Tests: `tests/modelling.rs` sends the agent's suggestion (every name made up: `tests/fixtures/agency-onboarding/`) through `propose_bundle` and gets the three warnings back, then the corrected shape, which gets none and replaces the first.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds; the pin files record the new state of the examples and packs whose links changed.
+
+### Known issues
+
+- Not yet tried live with ChatGPT; that follows once the hosted app runs 0.4.14.
+- `where_is` names only the first field of a key made of several (`key: date`), as before.
+- A `decided:` list written inside an inline row is kept as that row's value and never lands in To settle; nothing warns about it yet.
+- 0.4.13's known issues stand.
+
 ## 0.4.13 (2026-12-12)
 
 The review screen opens on a picture. A suggestion from an agent used to be a long list of text, hard to follow past a dozen changes; now its sections, the kinds of things it adds and its connections are drawn, with today's text one tab away, and you can accept one section at a time. It works for hundreds of changes. The file format is still 5, and no check's answer changes.

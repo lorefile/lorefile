@@ -1,0 +1,7 @@
+entity: AcmeShopSpendByDma
+area: Marketing Data
+extends: MediaSpendDaily
+description: Acme Shop's paid-media spend by DMA (a TV market).
+source:
+  connection: acme_warehouse
+  table: acme_shop.spend_by_dma

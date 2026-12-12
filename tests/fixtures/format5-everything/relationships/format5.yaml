@@ -3,7 +3,8 @@ relationships:
     from: Supplier
     to: Invoice
     cardinality: one-to-many
-    description: The invoices a supplier's audit read.
+    description: The invoices a supplier's audit read; the audit file holds the pairs.
+    resolved: elsewhere
     private: true
     extra: { cadence: yearly }
   - relationship: quoted_for

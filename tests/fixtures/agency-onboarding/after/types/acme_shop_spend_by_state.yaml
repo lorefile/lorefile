@@ -1,0 +1,7 @@
+entity: AcmeShopSpendByState
+area: Marketing Data
+extends: MediaSpendDaily
+description: Acme Shop's paid-media spend by US state.
+source:
+  connection: acme_warehouse
+  table: acme_shop.spend_by_state

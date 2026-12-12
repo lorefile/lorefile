@@ -35,8 +35,8 @@ entities:
       attribution_window:    { type: enum, values: [1d_click, 7d_click, 1d_view, 7d_click_1d_view, 1d_ev, dda, 28d_click, 28d_view, 7d_view], description: "The action_attribution_windows the conversion columns on this row use" }
       hours_since_date_stop: { type: integer, description: "Filled in by the agent: hours between the end of date_stop (account time zone) and when the row was fetched" }
     relationships:
-      for_campaign: { to: Campaign, cardinality: many-to-one, description: "The campaign the object belongs to" }
-      in_window:    { to: AttributionWindow, cardinality: many-to-one }
+      for_campaign: { to: Campaign, cardinality: many-to-one, resolved: elsewhere, description: "The campaign the object belongs to: object_id itself on a campaign row; for an ad set or an ad, Meta says which" }
+      in_window:    { to: AttributionWindow, cardinality: many-to-one, via: attribution_window }
     source:
       connection: meta_ads
       tool: get_insights
@@ -76,8 +76,8 @@ entities:
       includes_modeled:      { type: boolean, description: "True unless the read-out excluded Aggregated Event Measurement (iOS) events. Assume true" }
       hours_since_date_stop: { type: integer, description: "Filled in by the agent: hours between the end of date_stop (account time zone) and when the row was fetched" }
     relationships:
-      for_campaign: { to: Campaign, cardinality: many-to-one }
-      in_window:    { to: AttributionWindow, cardinality: many-to-one, description: "The window the count was read under" }
+      for_campaign: { to: Campaign, cardinality: many-to-one, resolved: elsewhere, description: "The campaign the object belongs to: object_id itself on a campaign row; for an ad set or an ad, Meta says which" }
+      in_window:    { to: AttributionWindow, cardinality: many-to-one, via: attribution_window, description: "The window the count was read under" }
     source:
       connection: meta_ads
       tool: get_insights
@@ -139,6 +139,6 @@ entities:
       cells:           { type: json, description: "Test cells and the campaigns in each" }
       powered:         { type: boolean, description: "Meta's own power estimate: can this study detect the expected lift" }
     relationships:
-      measures: { to: Campaign, cardinality: many-to-many, description: "Campaigns in the test cells" }
+      measures: { to: Campaign, cardinality: many-to-many, resolved: elsewhere, description: "Campaigns in the test cells; the study's cells in Meta hold the pairs" }
     owner: Measurement
     tags: [meta, measurement, incrementality]

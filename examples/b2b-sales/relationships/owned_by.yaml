@@ -2,6 +2,7 @@ relationship: owned_by
 from: Account
 to: Rep
 cardinality: many-to-one
+via: owner_rep_id
 description: >
   The rep who owns the account. Rules here can see `account` and `rep`.
   reassign_account moves this edge, so every rule here is checked against the

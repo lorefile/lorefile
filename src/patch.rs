@@ -557,8 +557,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_constraint" => (&["applies_to", "name", "rule"], &["id", "severity", "rationale", "owner", "file"]),
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "file", "does"]),
         "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
-        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "pages", "notes"]),
-        "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention"]),
+        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "status", "pages", "notes"]),
+        "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention", "status"]),
         "add_term" => (&["term", "means"], &["description", "file"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "sql", "owner", "caveats", "basis", "variants", "file"]),
         "set_metric" => (&["metric"], &["owner", "description", "caveats", "grain", "basis"]),
@@ -632,7 +632,7 @@ fn listed_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'stati
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "does"]),
         "add_term" => (&["term", "means"], &["description"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "owner", "caveats", "basis", "variants", "sql"]),
-        "add_source" => (&["connection", "kind"], &["server", "description", "project", "dataset", "path", "owner", "authority", "sensitivity", "retention", "url", "account", "pages", "notes"]),
+        "add_source" => (&["connection", "kind"], &["server", "description", "project", "dataset", "path", "owner", "authority", "sensitivity", "retention", "status", "url", "account", "pages", "notes"]),
         "add_field_set" => (&["name"], &["description", "properties"]),
         "include_field_set" => (&["type", "set"], &["prefix"]),
         _ => return None,
@@ -1259,7 +1259,7 @@ fn set_approvals_text(ws: &Workspace, a: &crate::schema::ActionDef, want: &[crat
 /// as `system_of_record`), a retention is a short phrase. An empty value is kept (it removes one).
 fn source_info(body: &Json) -> Result<Vec<(&'static str, String)>, String> {
     let mut out = Vec::new();
-    for k in ["owner", "authority", "sensitivity", "retention"] {
+    for k in ["owner", "authority", "sensitivity", "retention", "status"] {
         let Some(v) = body.get(k) else { continue };
         let v = v.as_str().ok_or_else(|| format!("`{}` is text", k))?.split_whitespace().collect::<Vec<_>>().join(" ");
         let v = if v.is_empty() {
@@ -1269,6 +1269,8 @@ fn source_info(body: &Json) -> Result<Vec<(&'static str, String)>, String> {
                 "owner" => crate::people::owner_ok(&v)?,
                 "authority" => crate::sources::authority_of(&v).map(|x| x.0.to_string()).ok_or_else(|| format!("authority is one of system_of_record, copy, feed, model_output (not `{}`)", v))?,
                 "sensitivity" => crate::sources::sensitivity_of(&v).map(|x| x.0.to_string()).ok_or_else(|| format!("sensitivity is one of public, internal, restricted, personal (not `{}`)", v))?,
+                // whether the system exists yet (0.3.4 item 12): an agent marks one nobody has confirmed `proposed` (0.4.14)
+                "status" => crate::sources::SOURCE_STATUS.iter().find(|s| s.eq_ignore_ascii_case(&v)).map(|s| s.to_string()).ok_or_else(|| format!("status is one of live, planned, proposed (not `{}`)", v))?,
                 _ => {
                     if v.chars().count() > 80 {
                         return Err("retention is a short phrase, like `90 days` (80 characters at most)".into());
@@ -3645,7 +3647,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             })?;
             let set = source_info(body)?;
             if set.is_empty() {
-                return Err("set_source_info needs at least one of owner, authority, sensitivity, retention (an empty one removes it)".into());
+                return Err("set_source_info needs at least one of owner, authority, sensitivity, retention, status (an empty one removes it)".into());
             }
             let mut text = ws.read(&s.file)?;
             let mut said = Vec::new();

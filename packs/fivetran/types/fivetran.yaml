@@ -26,7 +26,7 @@ entities:
       succeeded_at:         { type: datetime, description: "Last successful sync, from the REST API; FT-032 reads its age against now()" }
       signed_up:            datetime
     relationships:
-      loads_into: { to: FivetranDestination, cardinality: many-to-one }
+      loads_into: { to: FivetranDestination, cardinality: many-to-one, via: group_id }
     source:
       connection: fivetran_metadata
       table: connection
@@ -77,7 +77,7 @@ entities:
       incremental_rows: { type: integer, description: "Primary keys new to the month on that day" }
       updated_at:       datetime
     relationships:
-      for_connection: { to: FivetranConnection, cardinality: many-to-one, description: "By connection_name, not by id" }
+      for_connection: { to: FivetranConnection, cardinality: many-to-one, resolved: elsewhere, description: "By connection_name, not by id: the row names the connection, never its key" }
     source:
       connection: fivetran_metadata
       table: incremental_mar
