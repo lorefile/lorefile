@@ -104,6 +104,28 @@ console.log(JSON.stringify(out));
     assert!(j["2"]["share"].as_f64().unwrap() > j["0.6"]["share"].as_f64().unwrap() && j["2"]["share"].as_f64().unwrap() > 0.9, "closer in, a name for nearly every entity in view: {}", j);
 }
 
+#[test]
+fn area_names_never_touch_from_fit_all_in() {
+    let Some(j) = node(&format!("{}\n{}", GRAPH, r#"
+const names = ['Airfield', 'Flight operations', 'Turnaround and ground handling', 'Passengers', 'Baggage', 'Cargo and mail', 'Security', 'Safety and compliance', 'Terminal and landside', 'Assets and maintenance', 'Commercial and finance', 'People and rosters', 'Environment'];
+const D = space(13, 42, 1000); D.areas = names; D.nodes.forEach((n, i) => { n.area = names[Math.floor(i / 42)]; });
+const L = wgLayout(D), b = L.bounds, fit = Math.min(1.4, Math.min(1100 / (b.x1 - b.x0), 700 / (b.y1 - b.y0))), out = {};
+for (const [tag, k] of [['fit', fit], ['fit15', fit * 1.5], ['fit3', fit * 3], ['one', 1], ['two', 2]]) {
+  const W = wgAreaWords(L, k, 11), per = 11 * 0.8, lh = 11 * 1.3;
+  const boxes = W.map(({ i, lines, y }) => { const g = L.groups[i], wide = Math.max(...lines.map(s => s.length)) * per, base = y * k; return [g.x * k - wide / 2, base - 11, g.x * k + wide / 2, base + (lines.length - 1) * lh + 3]; });
+  let touch = 0; boxes.forEach((a, n) => boxes.slice(n + 1).forEach(c => { if (a[0] < c[2] && c[0] < a[2] && a[1] < c[3] && c[1] < a[3]) touch++; }));
+  out[tag] = { named: W.length, touch, whole: W.filter(w => !w.lines.join(' ').includes('…')).length };
+}
+console.log(JSON.stringify(out));
+"#)) else { return };
+    for k in ["fit", "fit15", "fit3", "one", "two"] {
+        assert_eq!(j[k]["touch"], 0, "area names touch at {}: {}", k, j);
+    }
+    assert!(j["fit"]["named"].as_u64().unwrap() >= 9, "most areas are named at Fit all: {}", j);
+    assert_eq!(j["one"]["named"], 13, "every area is named at 100%: {}", j);
+    assert_eq!(j["one"]["whole"], 13, "and in full: {}", j);
+}
+
 const LANES: &str = r#"
 function checkLanes(R, L){
   const bad = [];

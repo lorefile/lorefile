@@ -10,7 +10,7 @@ An AI connected to Lorefile now models things the right way on its own. Lorefile
 - `propose_bundle`'s answer adds `diagnostics` (the warnings in words), `more_warnings` and `fix_first` when the bundle adds warnings, and `replaced` when it took the place of an earlier one. Every old field stays.
 - `propose_bundle` takes `replaces`; `propose_patch`'s `add_source` and `set_source_info` take `status`. Both are new optional fields, listed in `stability/mcp.txt`; nothing that worked before changes.
 - Home › Graph opens on **Everything**: every entity and every link. The view around one entity is one click away (**Around one entity**), and every link that opened it (`#graph/Order`, "Open in graph") still does.
-- The page's API adds, and changes nothing it had: `GET /api/plane?every=1` (every entity and link, small enough to draw at once); `GET /api/git/log?lanes=1` (each change's `parents`, and `lanes`: each suggestion, import and draft beside main); each card in `GET /api/proposals` gets `tally` (what it adds, counted the review's way).
+- The page's API adds, and changes nothing it had: `GET /api/plane?every=1` (every entity and link, small enough to draw at once); `GET /api/git/log` says each change's `parents`, and with `lanes=1` adds `lanes` (each suggestion, import and draft beside main); each card in `GET /api/proposals` gets `tally` (what it adds, counted the review's way).
 
 ### New: agents model it right the first time (#141)
 
@@ -53,8 +53,8 @@ BEFORE (Home › Graph)                         AFTER (Home › Graph › Everyt
                                    contract   └──────────────────────────────────────────────────────────────┘
 ```
 
-- **Everything**: every entity is a circle in its area's colour, in its area's disc, and every link is a line. Drag to move, scroll or pinch to zoom, **Find** flies to a name (Enter for each match in turn), and a click opens the entity in Notes with its links lit. **Around one entity**, or a double click, puts it in the middle as before.
-- **Readable at any size.** Names appear as you zoom in, never over each other. Far out, the links between two areas are drawn as one line, thicker for more links, as the Overview does. The airport example (553 entities, 1,040 links) lays out in about a quarter of a second; a six-entity space shows two small discs side by side.
+- **Everything**: every entity is a circle in its area's colour, in its area's disc, and every link is a line. Drag to move; pinch, hold Ctrl or ⌘ and scroll, or use + and − to zoom (plain scrolling scrolls the page, and Fit all is as far out as it goes); **Find** flies to a name (Enter for each match in turn), and a click opens the entity in Notes with its links lit. **Around one entity**, or a double click, puts it in the middle as before.
+- **Readable at any size.** Names appear as you zoom in, never over each other. An area's name never touches another's: a long one goes on two lines, then is cut short, then waits for a closer zoom. Far out, the links between two areas are drawn as one line, thicker for more links, as the Overview does. The airport example (553 entities, 1,040 links) lays out in about a quarter of a second; a six-entity space shows two small discs side by side.
 - **The Layers apply.** Narrow to an area, an owner or a grade and the rest goes faint, or disappears with "Hide instead of dim"; turn off Links and only the circles stay.
 - **Works offline.** The drawing is the page's own: no library and no service.
 - **Around one entity, fixed.** An entity with no metric, guardrail or action now says "Nothing in its logic yet" in one line just above it, instead of a "LOGIC" heading over an empty band, so the boxes sit in the middle of the drawing.

@@ -878,6 +878,7 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
 .wg-ln{font-family:var(--serif);font-style:italic;fill:var(--accent);paint-order:stroke;stroke:var(--draw-ground);stroke-linejoin:round;pointer-events:none}
 .wg-find{position:absolute;left:var(--sp-3);top:var(--sp-3);z-index:var(--z-sticky);display:flex;gap:var(--sp-2);align-items:center;background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-control);padding:var(--sp-1) var(--sp-2);max-width:calc(100% - var(--sp-6))}
 .wg-find input{min-height:var(--h-compact);width:14em;max-width:100%}
+.wg-tip{position:absolute;left:50%;bottom:var(--sp-3);transform:translateX(-50%);z-index:var(--z-sticky);background:var(--ink);color:var(--card);font-size:var(--fs-small);border-radius:var(--r-control);padding:var(--sp-1) var(--sp-3);pointer-events:none}
 .wg-empty{display:flex;flex-direction:column;gap:var(--sp-3);align-items:flex-start;padding:var(--sp-6)}
 /* History as lanes (0.4.14): main one line on the left, each suggestion, import or draft a coloured lane beside it */
 .hl{display:flex;flex-direction:column;border-top:var(--hair) solid var(--rule)}
@@ -3392,7 +3393,7 @@ function renderPlaneScreen(){
   const tab = pl.overlay ? 'graph' : route.screen === 'graph' ? 'graph' : (route.screen === 'list' || phoneList) ? 'list' : 'home';
   const banner = (PL.space.reasons || []).filter(r => r.light === 'red').length ? `<div class="banner bad">${esc(plural(PL.space.reasons.filter(r => r.light === 'red').length, 'error'))}: agents may get wrong answers · <button type="button" class="lnk" onclick="go('diagnostics')">Problems</button></div>`  : (!O.ok && !PL.space.empty ? `<div class="banner bad">${esc(plural(O.diagnostics.filter(d => d.level === 'error').length, 'error'))}: agents may get wrong answers · <button type="button" class="lnk" onclick="go('diagnostics')">Problems</button></div>` : '');
   const whole = tab === 'graph' && wholeOn();
-  const desc = { home: 'Everything this space knows, on one plate. Click something to read about it in Notes.', graph: whole ? 'Every entity and every link, grouped by area. Click one to read about it in Notes; drag to move, scroll to zoom.' : 'One entity in the middle, everything it touches around it. Click a neighbour to move there.', list: 'Everything the Layers show, as rows: entities, guardrails, links, actions, metrics, sources, agents. Sort by any column.' }[tab];
+  const desc = { home: 'Everything this space knows, on one plate. Click something to read about it in Notes.', graph: whole ? 'Every entity and every link, grouped by area. Click one to read it in Notes; pinch, or Ctrl or ⌘ and scroll, to zoom.' : 'One entity in the middle, everything it touches around it. Click a neighbour to move there.', list: 'Everything the Layers show, as rows: entities, guardrails, links, actions, metrics, sources, agents. Sort by any column.' }[tab];
   const tools = tab === 'home' && PL.space.editable && !pl.overlay ? `<button class="small" onclick="pl.sel='newarea';ui.area={name:'',description:''};drawPlane(true)">${icon('plus', 'sm')} New area</button>` : tab === 'graph' && !pl.overlay ? graphModeHtml() : '';
   const head = pageHead({ eyebrow: '<span class="caps">Home</span>', title: esc(PL.space.name), desc: esc(desc), tools });
   const tabBtn = (k, t) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="${k === 'home' ? 'ui.phoneDrawing=true;' : k === 'list' ? 'ui.phoneDrawing=false;' : ''}go(${jq(k)})">${t}</button>`;
@@ -3543,6 +3544,30 @@ function wgLabels(D, L, cam, W, H, want){
   }
   return out;
 }
+// the area names to write at zoom `k` (font `fa` px): inside the top of each disc, on two lines when one is wider than
+// the disc, cut short past that; a name that would touch one already written is cut shorter, then left out until a
+// closer zoom has room (its disc keeps its colour and its name on hover). The biggest areas first. Out: [{ i, lines,
+// y }], `y` the first line's baseline in the layout's units.
+function wgAreaWords(L, k, fa){
+  const per = fa * 0.8, lh = fa * 1.3, out = [], taken = [];
+  const order = L.groups.map((g, i) => i).sort((a, b) => L.groups[b].n - L.groups[a].n || a - b);
+  const cut = (s, n) => s.length <= n ? s : s.slice(0, Math.max(2, n - 1)).trimEnd() + '…';
+  for (const i of order) {
+    const g = L.groups[i], name = g.name.toUpperCase(), room = Math.max(4, Math.floor(Math.max(40, g.R * k * 1.5) / per));
+    const tries = [];
+    if (name.length <= room) tries.push([name]);
+    const w = name.split(' '); let a = ''; while (w.length && (a + ' ' + w[0]).trim().length <= room) a = (a + ' ' + w.shift()).trim();
+    if (a && w.length) tries.push([a, cut(w.join(' '), room)]);
+    tries.push([cut(name, room)], [cut(name, Math.ceil(room * 0.6))]);
+    for (const lines of tries) {
+      const wide = Math.max(...lines.map(s => s.length)) * per, base = (g.y - g.R) * k + Math.min(22, WG.pad * 0.5 * k) - (lines.length - 1) * lh;
+      const box = [g.x * k - wide / 2 - 4, base - fa - 2, g.x * k + wide / 2 + 4, base + (lines.length - 1) * lh + fa * 0.3 + 2];
+      if (taken.some(b => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])) continue;
+      taken.push(box); out.push({ i, lines, y: base / k }); break;
+    }
+  }
+  return out;
+}
 // ---------- the whole graph on the page ----------
 // Graph opens on Everything (#graph): every entity and every link, grouped and coloured by area. #graph/<name> is the
 // view around one entity. A small space's entities and links are the plane's; a large one's come once per version
@@ -3618,7 +3643,7 @@ function wgPaint(){
     const [a, b] = k.split(',').map(Number), A = L.groups[a], Bg = L.groups[b], dx = Bg.x - A.x, dy = Bg.y - A.y, d = Math.hypot(dx, dy) || 1;
     bundles += `<path class="wg-bundle" d="M${(A.x + dx / d * A.R).toFixed(1)},${(A.y + dy / d * A.R).toFixed(1)}L${(Bg.x - dx / d * Bg.R).toFixed(1)},${(Bg.y - dy / d * Bg.R).toFixed(1)}" stroke-width="${(1 + Math.log2(n) * 0.9).toFixed(1)}"><title>${esc(`${plural(n, 'link')} between ${A.name} and ${Bg.name}`)}</title></path>`;
   }
-  const discs = L.groups.map(g => `<circle class="wg-disc" cx="${g.x.toFixed(1)}" cy="${g.y.toFixed(1)}" r="${g.R.toFixed(1)}"/>`).join('');
+  const discs = L.groups.map(g => `<circle class="wg-disc" cx="${g.x.toFixed(1)}" cy="${g.y.toFixed(1)}" r="${g.R.toFixed(1)}"><title>${esc(`${g.name}: ${plural(g.n, 'entity', 'entities')}`)}</title></circle>`).join('');
   const hits = new Set(WGV.hits);
   let dots = '';
   D.nodes.forEach((n, i) => {
@@ -3638,15 +3663,8 @@ function wgWords(){
   const D = WGV.D, L = WGV.L, st = $('wg-stage'), cam = WGV.cam; if (!D || !L || !st || !cam) return;
   const k = cam.k, ly = wgLayers();
   const fa = parseFloat(TOKEN('--fs-micro')) || 11, fn = parseFloat(TOKEN('--fs-small')) || 12;
-  // an area's name inside the top of its disc, on two lines when one is wider than the disc, cut short past that
-  const areas = L.groups.map(g => {
-    const room = Math.max(40, g.R * k * 1.5), per = fa * 0.78, fits = (s) => s.length * per <= room;
-    let lines = [g.name.toUpperCase()];
-    if (!fits(lines[0])) { const w = g.name.split(' '); let a = ''; while (w.length && fits((a + ' ' + w[0]).trim())) a = (a + ' ' + w.shift()).trim(); lines = a ? [a, w.join(' ')] : [g.name]; }
-    lines = lines.map(s => fits(s) ? s : s.slice(0, Math.max(3, Math.floor(room / per) - 1)) + '…');
-    // the last line just inside the disc's top; a second line goes up, never down into the entities
-    return `<text class="wg-area wg-c${domainIdx(g.name) || 0}" x="${g.x.toFixed(1)}" y="${(g.y - g.R + Math.min(22 / k, WG.pad * 0.5) - (lines.length - 1) * fa * 1.3 / k).toFixed(1)}" text-anchor="middle" font-size="${(fa / k).toFixed(2)}" stroke-width="${(4 / k).toFixed(2)}"><title>${esc(`${g.name}: ${plural(g.n, 'entity', 'entities')}`)}</title>${lines.map((s, i) => `<tspan x="${g.x.toFixed(1)}" dy="${i ? (fa * 1.3 / k).toFixed(2) : 0}">${esc(s)}</tspan>`).join('')}</text>`;
-  }).join('');
+  // each area's name, never touching another (wgAreaWords); every disc says its area's name on hover
+  const areas = wgAreaWords(L, k, fa).map(({ i, lines, y }) => { const g = L.groups[i]; return `<text class="wg-area wg-c${domainIdx(g.name) || 0}" x="${g.x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="${(fa / k).toFixed(2)}" stroke-width="${(4 / k).toFixed(2)}">${lines.map((s, n) => `<tspan x="${g.x.toFixed(1)}" dy="${n ? (fa * 1.3 / k).toFixed(2) : 0}">${esc(s)}</tspan>`).join('')}</text>`; }).join('');
   const a = $('wg-areas'); if (a) a.innerHTML = areas;
   const want = [WGV.sel, ...WGV.hits.slice(0, 40)].filter(i => i >= 0);
   const pick = wgLabels(D, L, cam, st.clientWidth || 900, st.clientHeight || 600, want).filter(i => !(ly.hide && !ly.inIt(D.nodes[i].name) && i !== WGV.sel));
@@ -3684,12 +3702,15 @@ function wgFit(){
   const st = $('wg-stage'), L = WGV.L; if (!st || !L) return;
   const w = st.clientWidth || 900, h = st.clientHeight || 600, b = L.bounds, pad = 24;
   const k = Math.max(0.03, Math.min(1.4, Math.min((w - pad * 2) / Math.max(1, b.x1 - b.x0), (h - pad * 2) / Math.max(1, b.y1 - b.y0))));
+  // Fit all is as far out as it goes: further, the areas' names would pile into one knot
+  WGV.kMin = k;
   WGV.cam = { k, x: w / 2 - (b.x0 + b.x1) / 2 * k, y: h / 2 - (b.y0 + b.y1) / 2 * k }; WGV.moved = false; wgApply();
 }
 function wgZoom(f, px, py){
   const st = $('wg-stage'); if (!st || !WGV.cam) return;
   px = px === undefined ? st.clientWidth / 2 : px; py = py === undefined ? st.clientHeight / 2 : py;
-  const c = WGV.cam, k = Math.max(0.03, Math.min(4, c.k * f));
+  const c = WGV.cam, k = Math.max(WGV.kMin || 0.03, Math.min(4, c.k * f));
+  if (Math.abs(k - c.k) < 1e-6) return;
   WGV.cam = { k, x: px - (px - c.x) * k / c.k, y: py - (py - c.y) * k / c.k }; WGV.moved = true; wgApply();
 }
 // fly to an entity: centred, at least at 100% so its name reads
@@ -3701,6 +3722,14 @@ function wgFly(i){
   const from = { ...WGV.cam }, t0 = performance.now();
   const step = (t) => { const p = Math.min(1, (t - t0) / 260), e = p < .5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; WGV.cam = { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, k: from.k + (to.k - from.k) * e }; wgApply(); if (p < 1) requestAnimationFrame(step); };
   requestAnimationFrame(step);
+}
+// a plain scroll over the drawing: a moment's hint how to zoom instead
+let WG_TIP = 0;
+function wgTip(){
+  const st = $('wg-stage'); if (!st) return;
+  let el = $('wg-tip'); if (!el) { el = document.createElement('div'); el.id = 'wg-tip'; el.className = 'wg-tip'; el.setAttribute('role', 'status'); st.appendChild(el); }
+  el.textContent = `To zoom, hold ${/Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl'} and scroll, pinch, or use + and −`;
+  el.hidden = false; clearTimeout(WG_TIP); WG_TIP = setTimeout(() => { el.hidden = true; }, 1600);
 }
 // a click: the entity in Notes, its links lit; another click on it, or a double click, puts it in the middle
 async function wgSelect(i, fly){
@@ -3761,7 +3790,12 @@ function wgWire(){
   svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
   svg.addEventListener('dblclick', (ev) => { const n = ev.target.closest && ev.target.closest('.wg-n'); if (n) go('graph', WGV.D.nodes[Number(n.dataset.i)].name); });
   svg.addEventListener('keyup', (ev) => { if (ev.key === 'Enter' && WGV.sel >= 0) go('graph', WGV.D.nodes[WGV.sel].name); });
-  svg.addEventListener('wheel', (ev) => { ev.preventDefault(); const r = svg.getBoundingClientRect(); wgZoom(Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0022)), ev.clientX - r.left, ev.clientY - r.top); }, { passive: false });
+  // plain scrolling scrolls the page; Ctrl or ⌘ with the wheel zooms, as a trackpad's pinch does (it comes as Ctrl)
+  svg.addEventListener('wheel', (ev) => {
+    if (!ev.ctrlKey && !ev.metaKey) { wgTip(); return; }
+    // a pinch sends small steps, a wheel's notch a large one: each zooms by a comfortable amount
+    ev.preventDefault(); const r = svg.getBoundingClientRect(); wgZoom(Math.exp(-ev.deltaY * (Math.abs(ev.deltaY) < 30 ? 0.01 : 0.002)), ev.clientX - r.left, ev.clientY - r.top);
+  }, { passive: false });
   svg.addEventListener('keydown', (ev) => {
     const k = ev.key, step = 80;
     if (k === '+' || k === '=') wgZoom(1.25); else if (k === '-' || k === '_') wgZoom(0.8); else if (k === '0') wgFit();
