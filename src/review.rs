@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 pub mod big;
+pub mod picture;
 mod whole;
 
 pub use whole::{compare_whole, lets_through};

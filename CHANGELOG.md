@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.4.13 (2026-12-12)
+
+The review screen opens on a picture. A suggestion from an agent used to be a long list of text, hard to follow past a dozen changes; now its sections, the kinds of things it adds and its connections are drawn, with today's text one tab away, and you can accept one section at a time. It works for hundreds of changes. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.12
+
+- Nothing to do. The review opens on the new **Picture** tab; **Details** is the review as it was.
+- The review's answer (`GET /api/proposals/<id>/review`) keeps every field it had and adds `picture`; a proposal shown whole also adds `accepted_groups` and `can.groups`. `GET /api/proposals/<id>/changes` also takes `?of=<entity>`.
+
+### New: the review opens on a picture (#139)
+
+```
+BEFORE                                     AFTER
+An agent suggests 13 changes: …            An agent suggests 13 changes: …
+ADDS  2 areas · 6 entities · 5 links       Adds 2 sections, 6 kinds of things and 5 connections.
++ Suppliers  area · new                    [ Picture ]  [ Details · the 13 changes as text ]
++ Supplier  entity · new                   ┌ PURCHASING ── [Accept this section only] ┐ ┌ SUPPLIERS ── [Accept …] ┐
+    supplier_id  text  …                   │ [+ Purchase order] ──placed with──────────────▶ [+ Supplier]          │
++ Purchase order placed with Supplier …    │ needs Suppliers                           │ │ [+ Supplier contact]  │
+… (keeps scrolling)                        └───────────────────────────────────────────┘ └───────────────────────┘
+[ Accept as Sam ]  [ Not now ]             [ Accept all 13 ]  [ Not now ]
+```
+
+- **A plain sentence** says what it does: "Adds 2 sections, 6 kinds of things and 5 connections."
+- **Sections** (areas) are tinted regions; **cards** are the kinds of things (entities), stamped + new, ~ changed or − removed; **connections** (links) are arrows labelled with their words. Things already in the space that a connection reaches, and a few neighbours one step out, are grey (= already there).
+- **Plain words:** section, kind of thing, column, connection, each with a hint saying what it is and what the files call it.
+- **Click a card** for notes beside the picture: what it is, its key, its columns, its connections in sentences ("Each Purchase order points to one Supplier; one Supplier can have many.") and what else changes about it.
+- **Accept all N, Accept this section only, Not now.** Accept this section only is the accept by area a large review already had: that section in one change, graded accepted by you, the rest still waiting. A section with a connection into another can't be accepted alone: the page says which and offers to accept the two together. Where the other one can be accepted alone, it can also go first, and this one after; two sections that point into each other only go together. A person's draft, a run's claims and a suggestion applied again to newer files are accepted whole.
+- **Hundreds of changes.** The picture lays itself out: sections as groups, cards inside, arrows routed through the gaps. Over 40 cards every section starts folded into one block ("Suppliers · 33 new things · 65 connections · Open") and opens one at a time. Drag, zoom, **Fit all**, **Find** (it opens the card's section and goes there) and filters for new, changed, removed and already there. Only what is on screen is drawn; far out the cards are plain boxes.
+- **Narrow screens** (under about 860 px: a phone, a tablet) show the sections as a list.
+- `scripts/review-fixture.py` makes suggestions of 13, 200 and 1,000 changes on copies of the e-commerce example, to try it at size.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- Checked by hand in Chrome only: not yet in Safari or Firefox, and not yet tried live.
+- Cards placed off screen are not in the page until you move to them: with a keyboard or a screen reader, use **Find**, the list on a narrow screen, or **Details**.
+- With many connections between two sections, the arrows between their blocks are one arrow with a count; the notes list each connection.
+- 0.4.12's known issues stand.
+
 ## 0.4.12 (2026-12-12)
 
 Two small additions for an app that runs Lorefile inside it, both experimental. The app's own pages can open inside Lorefile's page, with its menu kept, so the two feel like one product. And the app can replace or hide the page's own How to use it, Agents and Connect an agent, so the people it signs in find its own way to connect AI apps where the page showed Lorefile's. The file format is still 5, and no check's answer changes.
