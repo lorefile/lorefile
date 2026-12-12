@@ -52,6 +52,7 @@ pub const TOKEN_ENV: &str = "LOREFILE_TOKEN";
 pub const AGENT_TOKEN_ENV: &str = "LOREFILE_AGENT_TOKEN";
 
 /// Where the server's token came from, for the start-up lines.
+#[derive(Clone)]
 pub enum TokenFrom {
     Flag,
     Env,
@@ -63,6 +64,7 @@ pub enum TokenFrom {
 }
 
 /// The login the server runs with. `token: None` is `--no-auth`.
+#[derive(Clone)]
 pub struct Login {
     /// The login token: the person's password for the page (its sign-in and its cookie).
     pub token: Option<String>,
@@ -339,7 +341,8 @@ fn cookie_values(req: &Asked, name: &str) -> Vec<String> {
 }
 
 /// Whether the request may read: a bearer header with the login token or the agent token (reads
-/// only: a page write takes the cookie alone), or (when `cookie_ok`) the page's cookie.
+/// only: a page write takes the cookie alone), or (when `cookie_ok`) the page's own sign-in: its
+/// cookie, or the app's sign-in that answered for this request (#113).
 fn signed_in(req: &Asked, ctx: &Ctx, cookie_ok: bool) -> bool {
     let Some(want) = &ctx.token else { return true };
     // the agent token reads the page for somebody working alone, as ever. Once there is a team, or a
@@ -350,12 +353,14 @@ fn signed_in(req: &Asked, ctx: &Ctx, cookie_ok: bool) -> bool {
     cookie_ok && page_signed_in(req, ctx)
 }
 
-/// Whether a browser signed in on the page, as the owner or as one of the people.
+/// Whether a browser signed in on the page, as the owner or as one of the people, or the app that runs
+/// Lorefile inside it said who it is (#113).
 fn page_signed_in(req: &Asked, _ctx: &Ctx) -> bool {
     req.me != Me::Nobody
 }
 
-/// Who a request's browser is (#108), read from its cookie alone and once per request.
+/// Who a request's browser is (#108), read from its cookie alone and once per request; or who the app
+/// that runs Lorefile inside it says it is (#113), which comes first.
 #[derive(Debug, Clone, PartialEq)]
 enum Me {
     /// No page sign-in: a bearer, or nobody at all.
@@ -364,18 +369,58 @@ enum Me {
     Owner,
     /// The cookie is one person's own.
     Person(Person),
+    /// The app's own sign-in (`ServeOptions::identify`) answered for this request (#113).
+    Host(HostMe),
+}
+
+/// Somebody the app that runs Lorefile inside it signed in, on the page (#113): a person by the name the
+/// app gave, and what the app lets them do there.
+#[derive(Debug, Clone, PartialEq)]
+struct HostMe {
+    person: Person,
+    /// Their draft (`branch::host_draft_id`), which their id names too.
+    draft: String,
+    level: tokens::Level,
+    /// The spaces the app gave them (#78), by id; `None`: every space.
+    spaces: Option<Vec<String>>,
+}
+
+/// What a person the app signed in has for an id (#113), where one of the people's (#108) is `u…`: their
+/// draft's name after it (`branch::host_draft_id`), so the same name from the same sign-in is the same
+/// person, whichever request it came with.
+const HOST_ID: &str = "host:";
+
+impl HostMe {
+    fn of(g: &HostGrant) -> HostMe {
+        let draft = crate::branch::host_draft_id(&g.name, &g.verified_by);
+        HostMe { person: Person { id: format!("{}{}", HOST_ID, draft), name: g.name.clone() }, draft, level: g.level, spaces: g.spaces.clone() }
+    }
 }
 
 impl Me {
     fn of(req: &Asked, ctx: &Ctx) -> Me {
+        if let HostSaid::Caller(g) = &req.host {
+            return Me::Host(HostMe::of(g));
+        }
         let Some(want) = ctx.page_key() else { return if ctx.token.is_none() { Me::Owner } else { Me::Nobody } };
         let mut found = cookie_values(req, &ctx.cookie).into_iter().filter_map(|c| if same_token(&c, &want) { Some(Me::Owner) } else { ctx.team.by_cookie(&c).map(Me::Person) });
         found.next().unwrap_or(Me::Nobody)
     }
 
+    /// The person whose name the request goes by, whatever it sends: one of the people, or somebody the
+    /// app signed in.
     fn person(&self) -> Option<&Person> {
         match self {
             Me::Person(p) => Some(p),
+            Me::Host(h) => Some(&h.person),
+            _ => None,
+        }
+    }
+
+    /// Somebody the app that runs Lorefile inside it signed in (#113).
+    fn host(&self) -> Option<&HostMe> {
+        match self {
+            Me::Host(h) => Some(h),
             _ => None,
         }
     }
@@ -384,15 +429,241 @@ impl Me {
     fn id(&self) -> Option<&str> {
         self.person().map(|p| p.id.as_str())
     }
+
+    /// Whether the app lets this person suggest only (#113, `propose`): their edits wait on their draft for
+    /// somebody else's Accept, as everybody's do under a required review.
+    fn suggests_only(&self) -> bool {
+        self.host().is_some_and(|h| h.level == tokens::Level::Propose)
+    }
+
+    /// Whether the app gave this person `space` (#78): every space, unless it named some.
+    fn reaches(&self, space: &str) -> bool {
+        self.host().and_then(|h| h.spaces.as_ref()).is_none_or(|ids| ids.iter().any(|id| id == space))
+    }
+}
+
+/// What the app's own sign-in said about a page request (#113), asked once for each request.
+#[derive(Debug, Clone)]
+enum HostSaid {
+    /// Not asked yet.
+    Unasked,
+    /// Not asked (no hook, or a request the hook isn't asked about), or it answered `None`.
+    Nobody,
+    Caller(HostGrant),
+    /// It answered with something the server can't take: the request is refused with these words.
+    Refused(String),
+}
+
+/// Whether the app's sign-in is asked about this request (#113): every request but `/mcp`, which `caller`
+/// asks about itself, and the ones open to everybody or that check for themselves (the health check,
+/// OAuth's addresses, a discovery address).
+fn asks_host(req: &Asked) -> bool {
+    !(req.path == "/mcp" || req.full_path == "/healthz" || oauth::is_route(&req.full_path) || req.full_path.starts_with("/.well-known/") || req.path.starts_with("/.well-known/"))
+}
+
+/// The app's sign-in asked about a page request (#113), once: what it said is kept on the request, and
+/// every later look at who is asking reads it there. It sees what it sees of `/mcp` (`host_ask`): the
+/// method, the path and the headers it names, never the body, never Lorefile's own tokens or cookie.
+fn ask_host(req: &mut Asked, ctx: &Ctx) {
+    if !matches!(req.host, HostSaid::Unasked) {
+        return;
+    }
+    let said = match &ctx.identify {
+        Some(identify) if asks_host(req) => {
+            let method = req.method.as_str().to_string();
+            let ask = host_ask(req, ctx, &method, &req.full_path);
+            identify(&ask)
+        }
+        _ => None,
+    };
+    req.host = match said {
+        None => HostSaid::Nobody,
+        Some(Ok(g)) => HostSaid::Caller(g),
+        Some(Err(why)) => HostSaid::Refused(why),
+    };
+}
+
+/// What a person the app lets read only is told when they try to change something (#113).
+const HOST_PAGE_READ_ONLY: &str = "The app you signed in with lets you read here, not change anything. Ask whoever runs it if you need to.";
+/// What a person the app lets suggest only is told when they try more (#113).
+const HOST_PAGE_SUGGEST: &str = "The app you signed in with lets you suggest changes, not make or accept them: edit on your draft and press Ask for review, and somebody who may accept takes it in.";
+/// An edit by such a person in a space with no drafts (#113).
+const HOST_NO_DRAFT: &str = "The app you signed in with lets you suggest changes, and this space has no history of its own, so there is no draft to keep them on for somebody to accept. Ask whoever runs it to start history (Settings › History).";
+/// A file under `private/` never goes into a draft (#113).
+const HOST_PRIVATE: &str = "The app you signed in with lets you suggest changes, and a file under private/ never goes into a draft, so nobody could accept the change. It can only be made in the folder itself, on the server's computer.";
+/// Settings › Connect my AI, for a person the app signed in (#113): the token would outlive the app's word.
+const HOST_NO_TOKENS: &str = "You signed in through the app that runs Lorefile, so your AI apps connect through it, not with a token Lorefile makes here.";
+/// A new space for a person the app gave some spaces only (#113, #78).
+const HOST_NO_NEW_SPACE: &str = "The app you signed in with gave you some spaces only, so no other space is made or added here.";
+
+/// Why a person the app signed in may not make this request (#113), by the level the app gave them: `read`
+/// reads; `propose` reads, edits on their own draft and asks for a review of it; `direct` does what one of
+/// the people does (#108). Anything that reads is open to all three; what they may not do is refused here,
+/// before the route, with a sentence. `None` for everybody else, and for what the level allows.
+fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
+    let h = req.me.host()?;
+    let (method, path) = (&req.method, req.path.as_str());
+    if !matches!(method, Method::Post | Method::Put | Method::Delete) || reads_by_post(path, body) {
+        return None;
+    }
+    let refuse = |why: &str| Some(json_response_private(403, &json!({ "error": why, "app_sign_in": true })));
+    if *method == Method::Post && path == "/api/tokens" {
+        return refuse(HOST_NO_TOKENS);
+    }
+    if h.spaces.is_some() && *method == Method::Post && matches!(path, "/api/spaces" | "/api/examples/add") {
+        return refuse(HOST_NO_NEW_SPACE);
+    }
+    match h.level {
+        tokens::Level::Read => refuse(HOST_PAGE_READ_ONLY),
+        tokens::Level::Propose => {
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard")
+                || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
+                || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
+            if open { None } else { refuse(HOST_PAGE_SUGGEST) }
+        }
+        tokens::Level::Direct => None,
+    }
+}
+
+/// Whether this request's edits wait on a draft for somebody else's Accept: a required review (#108), or a
+/// person the app lets suggest only (#113).
+fn edits_wait(req: &Asked, ctx: &Ctx) -> bool {
+    ctx.require_review || req.me.suggests_only()
+}
+
+/// What such an edit is told when it has no draft to wait on: `silent`, git didn't answer.
+fn no_draft(ctx: &Ctx, silent: bool) -> &'static str {
+    match (ctx.require_review, silent) {
+        (true, true) => REVIEW_FIRST,
+        (true, false) => REVIEW_NO_DRAFT,
+        (false, _) => HOST_NO_DRAFT,
+    }
+}
+
+/// The list of spaces as a person the app gave some spaces sees it (#113, #78): theirs alone, and none to make.
+fn reached_spaces(mut j: Json, me: &Me) -> Json {
+    if me.host().and_then(|h| h.spaces.as_ref()).is_none() {
+        return j;
+    }
+    if let Some(list) = j.get_mut("spaces").and_then(|s| s.as_array_mut()) {
+        list.retain(|s| s.get("id").and_then(|id| id.as_str()).is_some_and(|id| me.reaches(id)));
+    }
+    let first = j["spaces"].get(0).and_then(|s| s.get("id")).cloned().unwrap_or(Json::Null);
+    if !j["default"].as_str().is_some_and(|id| me.reaches(id)) {
+        j["default"] = first;
+    }
+    j["can_create"] = json!(false);
+    j["examples"] = json!([]);
+    j
+}
+
+/// One link an app that runs Lorefile inside it adds to the page's side menu (#112), checked
+/// (`menu_link`): the group it is drawn in, what it says, and where it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuLink {
+    pub group: String,
+    pub label: String,
+    pub href: String,
+}
+
+/// The most links the page's menu takes, in all its groups.
+pub const MENU_MAX: usize = 20;
+/// The most characters in a label or a group's name.
+const MENU_WORDS: usize = 40;
+/// The longest address, in bytes.
+const MENU_ADDRESS: usize = 2000;
+/// The group a link given without one is drawn in.
+const MENU_GROUP: &str = "Links";
+
+/// A link for the page's menu (#112), or why it can't be one. The label and the group's name are 1 to 40
+/// characters with no control character in them (a group left empty is "Links"); the address is a path on
+/// this site (`/account/billing`) or an `https://` address, written with printable ASCII alone, with no
+/// space, quote, `<`, `>` or backslash. So `javascript:`, `data:`, `http:` and `//elsewhere` are refused,
+/// and nothing a link says can run in the page: the page writes every part of it as text.
+pub fn menu_link(group: &str, label: &str, href: &str) -> Result<MenuLink, String> {
+    let (group, label, href) = (if group.trim().is_empty() { MENU_GROUP } else { group.trim() }, label.trim(), href.trim());
+    for (what, s) in [("label", label), ("group's name", group)] {
+        if s.is_empty() {
+            return Err(format!("a menu link needs a label: `{}` has none", href));
+        }
+        if s.chars().count() > MENU_WORDS {
+            return Err(format!("the menu link's {} \"{}\" is longer than {} characters", what, s.chars().take(MENU_WORDS).collect::<String>(), MENU_WORDS));
+        }
+        if s.chars().any(char::is_control) {
+            return Err(format!("the menu link's {} {:?} has a control character in it", what, s));
+        }
+    }
+    let shown: String = href.chars().take(80).collect();
+    let rest = match (href.strip_prefix('/'), href.get(..8).filter(|p| p.eq_ignore_ascii_case("https://"))) {
+        (Some(rest), _) => Some(rest),
+        (None, Some(_)) => href.get(8..).filter(|r| !r.is_empty()),
+        _ => None,
+    };
+    let Some(rest) = rest.filter(|r| !r.starts_with(['/', '\\'])) else {
+        return Err(format!("the menu link \"{}\" goes to `{}`: an address in the menu is a path on this site (/account) or an https:// address, so nothing else can run in the page or take a person somewhere unsafe", label, shown));
+    };
+    if href.len() > MENU_ADDRESS {
+        return Err(format!("the menu link \"{}\" has an address longer than {} bytes", label, MENU_ADDRESS));
+    }
+    if !rest.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`')) {
+        return Err(format!("the menu link \"{}\" goes to `{}`, which has a space, a quote, <, >, a backslash or a letter outside ASCII in it: write those with %, as %20 for a space", label, shown));
+    }
+    Ok(MenuLink { group: group.to_string(), label: label.to_string(), href: href.to_string() })
+}
+
+/// The links an app gave for the page's menu (#112), as (group, label, address), each checked
+/// (`menu_link`), and no more than `MENU_MAX`.
+pub fn menu_links(given: &[(String, String, String)]) -> Result<Vec<MenuLink>, String> {
+    if given.len() > MENU_MAX {
+        return Err(format!("the page's menu takes {} links at most, and {} were given", MENU_MAX, given.len()));
+    }
+    given.iter().map(|(group, label, href)| menu_link(group, label, href)).collect()
+}
+
+/// `lorefile serve --menu` (#112): `Help=https://wiki.example.com/lorefile`, or with its group first,
+/// `Your account: Billing=/account/billing`. The label ends at the first `=`, the group at the first `:`.
+pub fn menu_flag(v: &str) -> Result<MenuLink, String> {
+    let Some((left, href)) = v.split_once('=') else {
+        return Err(format!("--menu takes LABEL=ADDRESS, or GROUP: LABEL=ADDRESS (Help=https://wiki.example.com/lorefile), not `{}`", v.chars().take(80).collect::<String>()));
+    };
+    let (group, label) = left.split_once(':').unwrap_or(("", left));
+    menu_link(group, label, href)
+}
+
+/// The page with the app's menu links in it (#112), or `None` when it gave none: then the page goes out as
+/// it is, byte for byte. The links ride in one JSON block before `</head>`, which the page reads and draws
+/// as text; `<`, `>` and `&` in it are written `\u003c`, `\u003e` and `\u0026`, so nothing in a label or
+/// an address can end the block. Each link is checked again here, whoever made it.
+pub fn menu_page(links: &[MenuLink]) -> Result<Option<String>, String> {
+    if links.is_empty() {
+        return Ok(None);
+    }
+    if links.len() > MENU_MAX {
+        return Err(format!("the page's menu takes {} links at most, and {} were given", MENU_MAX, links.len()));
+    }
+    let mut groups: Vec<(String, Vec<Json>)> = Vec::new();
+    for l in links {
+        let l = menu_link(&l.group, &l.label, &l.href)?;
+        let link = json!({ "label": l.label, "href": l.href });
+        match groups.iter_mut().find(|(name, _)| *name == l.group) {
+            Some((_, list)) => list.push(link),
+            None => groups.push((l.group, vec![link])),
+        }
+    }
+    let menu = json!({ "groups": groups.into_iter().map(|(name, links)| json!({ "name": name, "links": links })).collect::<Vec<_>>() });
+    let text = serde_json::to_string(&menu).map_err(|e| e.to_string())?.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    Ok(Some(INDEX_HTML.replacen("</head>", &format!("<script type=\"application/json\" id=\"lf-menu\">{}</script>\n</head>", text), 1)))
 }
 
 /// The names a request may go by (#108), settled here for every route: a signed-in person is their
 /// own name, whatever the header or the body says; the owner (and a script, or a bearer) types a name
-/// as before, but never one of the people's.
+/// as before, but never one of the people's. Somebody the app that runs Lorefile inside it signed in is
+/// the name the app gave (#113), which is asked here, once for each request.
 fn settle_name(req: &mut Asked, ctx: &Ctx) {
+    ask_host(req, ctx);
     req.me = Me::of(req, ctx);
     let is_me = |h: &Header| h.field.equiv("X-Lorefile-Me");
-    if let Me::Person(p) = &req.me {
+    if let Some(p) = req.me.person() {
         let name = percent_encode(&p.name);
         req.headers.retain(|h| !is_me(h));
         req.headers.push(header("X-Lorefile-Me", &name));
@@ -405,7 +676,7 @@ fn settle_name(req: &mut Asked, ctx: &Ctx) {
 /// The body's `by`, settled the same way. `Err` refuses a write in somebody else's name.
 fn settle_by(req: &Asked, ctx: &Ctx, body: &mut Json) -> Result<(), String> {
     let Some(o) = body.as_object_mut() else { return Ok(()) };
-    if let Me::Person(p) = &req.me {
+    if let Some(p) = req.me.person() {
         o.insert("by".into(), json!(p.name));
         return Ok(());
     }
@@ -418,6 +689,17 @@ fn settle_by(req: &Asked, ctx: &Ctx, body: &mut Json) -> Result<(), String> {
         o.entry("by").or_insert_with(|| json!(n));
     }
     Ok(())
+}
+
+/// The draft a person's writes go on (#108): the one of the name they write by; for somebody the app that
+/// runs Lorefile inside it signed in (#113), one of their own (`branch::host_draft_id`), which none of the
+/// people's names can reach, so the app's "Maya" never writes on the draft of the team's Maya. Their name
+/// is shown as it is.
+fn draft_key(req: &Asked, by: &str) -> String {
+    match req.me.host() {
+        Some(h) => h.draft.clone(),
+        None => crate::branch::draft_id(by),
+    }
 }
 
 /// A name as the page's header carries it (`encodeURIComponent`).
@@ -434,7 +716,8 @@ pub fn peer_of(remote: Option<std::net::IpAddr>, forwarded_for: Option<String>) 
         std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     });
-    if local.unwrap_or(true) {
+    // with no address at all (a request an app handed a host without one), nobody vouches for the header
+    if local.unwrap_or(false) {
         if let Some(hop) = forwarded_for.and_then(|v| v.rsplit(',').next().map(|s| s.trim().to_string())).filter(|s| !s.is_empty() && s.len() <= 64) {
             return hop;
         }
@@ -904,11 +1187,69 @@ const SHIPPED_HISTORY: &str = "off (shipped example, read-only)";
 
 const WRITE_REFUSED: &str = "writes need the `X-Lorefile: write` header the page sends, an Origin that matches the Host, and the page's own sign-in, never a bearer token (an agent proposes with its token over /mcp, and a person accepts on the page); cross-site requests are refused";
 
-/// Bodies larger than this are refused before they are read.
+/// What a request may carry before anybody signs in (the sign-in form, Sign out): a few kilobytes, so
+/// senders with no token can't fill what bodies may hold at once (`BODIES_AT_ONCE`).
+const SIGN_IN_BODY: usize = 16 * 1024;
+
+/// Bodies larger than this are refused before they are read, unless the server allows more (`Uploads`).
 const MAX_BODY: usize = 4 * 1024 * 1024;
 /// An MCP request may carry a bundle (`propose_bundle`: up to 5 MB of text, which JSON escaping
 /// can nearly double), so `/mcp` takes more.
 const MAX_MCP_BODY: usize = 12 * 1024 * 1024;
+
+/// How large an upload may be (#128), in one place for every way a request reaches a space: the
+/// largest request body on the page, on `/mcp`, and the most text one bundle holds. By default 4 MB,
+/// 12 MB and 5 MB. `lorefile serve --max-upload-mb N` (`ServeOptions::max_upload_mb`) makes the page's
+/// body and the bundle N MB, and `/mcp`'s twice that and 2 MB more, as JSON escaping can nearly double
+/// a bundle's text. OAuth's own addresses keep their 16 KB whatever it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Uploads {
+    /// The largest page body and bundle, in bytes; `None`: the defaults.
+    max: Option<usize>,
+}
+
+impl Uploads {
+    /// The most `--max-upload-mb` allows: a body is held whole in memory while it is answered, and read
+    /// as JSON besides (`BODIES_AT_ONCE`).
+    pub const MAX_MB: u32 = 100;
+
+    /// `--max-upload-mb`: none, the defaults; else 1 to `MAX_MB` megabytes.
+    pub fn of_mb(mb: Option<u32>) -> Result<Uploads, String> {
+        match mb {
+            None => Ok(Uploads::default()),
+            Some(n) if (1..=Uploads::MAX_MB).contains(&n) => Ok(Uploads { max: Some(n as usize * 1024 * 1024) }),
+            Some(n) => Err(format!("the largest upload is 1 to {} MB, not {}", Uploads::MAX_MB, n)),
+        }
+    }
+
+    /// The largest request body on the page.
+    pub fn page(&self) -> usize {
+        self.max.unwrap_or(MAX_BODY)
+    }
+
+    /// The largest request body on `/mcp`.
+    pub fn mcp(&self) -> usize {
+        self.max.map(|m| m * 2 + 2 * 1024 * 1024).unwrap_or(MAX_MCP_BODY)
+    }
+
+    /// The most text one bundle holds.
+    pub fn bundle(&self) -> usize {
+        self.max.unwrap_or(crate::bundle::MAX_BYTES)
+    }
+
+    /// The largest body a request to `path` may carry, and the words that say it: on one of OAuth's
+    /// own addresses (`oauth`) 16 KB, on `/mcp` `mcp()`, elsewhere `page()`.
+    pub fn body_cap(&self, oauth: bool, path: &str) -> (usize, String) {
+        let cap = match oauth {
+            true => oauth::MAX_BODY,
+            // what anybody may send before signing in is small, whatever the setting
+            false if matches!(path, "/api/login" | "/api/logout" | "/api/auth/reveal") => SIGN_IN_BODY,
+            false if path == "/mcp" => self.mcp(),
+            false => self.page(),
+        };
+        (cap, crate::bundle::size_words(cap))
+    }
+}
 
 /// Needs you › Move to format 5 (format 5 spec, E8): `lorefile migrate` on this one space, pressed
 /// by a person on the page. The same engine as the CLI: refused when the moved space would not
@@ -987,9 +1328,13 @@ fn review_first(why: &str) -> Resp {
 fn own_draft(req: &Asked, ctx: &Ctx, s: &crate::asks::Shown, by: &str) -> Option<String> {
     let author = &s.proposal.name;
     let own = "This is your own draft: another person accepts it.";
-    if let Me::Person(p) = &req.me {
+    if let Some(p) = req.me.person() {
         // by the branch, which only its author writes to, never by what a file says of it alone
-        return (crate::branch::draft_id(&p.name) == s.ask.draft || team::same_person(&p.name, author)).then(|| own.to_string());
+        return (draft_key(req, &p.name) == s.ask.draft || team::same_person(&p.name, author)).then(|| own.to_string());
+    }
+    // asked by somebody the app that runs Lorefile inside it signed in (#113): anybody else accepts it
+    if s.ask.person.as_deref().is_some_and(|id| id.starts_with(HOST_ID)) {
+        return None;
     }
     // asked by that person themselves, not by the owner under a name somebody was given later
     if ctx.person_named(author).is_some_and(|p| s.ask.person.as_ref() == Some(&p.id)) {
@@ -1018,14 +1363,15 @@ fn own_suggestion(req: &Asked, ctx: &Ctx, p: &proposals::Proposal) -> Option<Str
     }
     let behind = match review::behind(&p.via) {
         review::Behind::Unread => return Some("This server requires a review, and Lorefile can't read whose AI app suggested this, so nobody accepts it. Set it aside and ask for it again.".into()),
-        // an app's own sign-in (`identify`) named somebody of the team: theirs, as an AI app's token is
-        review::Behind::Verified(n) => ctx.person_named(&n).map(|p| p.name),
+        // an app's own sign-in (`identify`) named somebody of the team: theirs, as an AI app's token is. To
+        // somebody the app signed in on the page (#113), whatever it named is somebody's by that name
+        review::Behind::Verified(n) => ctx.person_named(&n).map(|p| p.name).or_else(|| req.me.host().map(|_| n)),
         review::Behind::Person(n) => Some(n),
         review::Behind::Nobody => None,
     };
-    match &req.me {
-        Me::Person(me) => behind.filter(|n| team::same_person(n, &me.name)).map(|_| "This server requires a review, and what your AI app suggests counts as yours: another person accepts it.".to_string()),
-        _ => {
+    match req.me.person() {
+        Some(me) => behind.filter(|n| team::same_person(n, &me.name)).map(|_| "This server requires a review, and what your AI app suggests counts as yours: another person accepts it.".to_string()),
+        None => {
             // a person's AI app says whose it is; a person's own (a promote) only its name
             let theirs = behind.is_some_and(|n| review::big::is_agent(&p.via) || ctx.person_named(&n).is_some());
             (!theirs).then(|| "This server requires a review, and what came in with the login token or the agent token counts as the owner's: one of the people on the team accepts it (Settings › Team).".to_string())
@@ -1052,7 +1398,7 @@ fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, builtin: bool, edit: EditC
             // whose page it was sent from (#108), and nothing straight to main while a review is required
             let via = req.me.person().map(|p| format!("agent via API (for {})", p.name)).unwrap_or_else(|| "agent via API".to_string());
             let edit = if ctx.require_review { EditConfig { allow: false, commit: false, reviewed: true, ..edit } } else { edit };
-            let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&via).with_private(st);
+            let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&via).with_private(st).with_max_bundle(ctx.uploads.bundle());
             let r = srv.call_tool(str_field(body, "name"), &args);
             (r, srv.reload_needed.get(), srv.saved.take())
         };
@@ -1329,9 +1675,9 @@ fn keep_view(ctx: &Ctx, space_id: &str, id: &str, tip: &str, main: &Loaded, kept
 }
 
 /// The space as this person sees it: their draft laid over main, or main when they have none.
-fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc<Loaded>, name: &str) -> Arc<Loaded> {
+fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc<Loaded>, draft: &str) -> Arc<Loaded> {
     let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
-    let id = crate::branch::draft_id(name);
+    let id = draft.to_string();
     let (Some(repo), Some(tip)) = (repo, tips.get(&id)) else { return main };
     {
         let d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
@@ -1352,7 +1698,7 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
             view
         }
         Err(e) => {
-            crate::notice(&format!("warn  {}'s draft in {} could not be laid over the space ({}); showing main", name, space_id, e));
+            crate::notice(&format!("warn  the draft {} in {} could not be laid over the space ({}); showing main", draft, space_id, e));
             main
         }
     }
@@ -1361,9 +1707,9 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
 /// A file as this person's draft has it: `None` when the draft leaves it alone (or there is none),
 /// `Some(None)` when the draft takes it out. An error when git can't say: main's text in its place would
 /// undo the draft with the next save.
-fn drafted_text(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, name: &str, file: &str) -> Result<Option<Option<String>>, String> {
+fn drafted_text(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, draft: &str, file: &str) -> Result<Option<Option<String>>, String> {
     let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
-    let id = crate::branch::draft_id(name);
+    let id = draft.to_string();
     let Some(repo) = repo.filter(|_| tips.contains_key(&id)) else { return Ok(None) };
     Ok(crate::branch::draft(&repo, &id)?.and_then(|d| d.files.into_iter().find(|(f, _)| f == file).map(|(_, t)| t)))
 }
@@ -1416,8 +1762,8 @@ fn is_edit(method: &Method, path: &str) -> bool {
 /// they see it (their draft laid over main) and saved on their draft branch. main, the folder and
 /// what agents read stay as they are.
 #[allow(clippy::too_many_arguments)] // the request's parts and the person's branch; a struct would only rename them
-fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &crate::branch::Repo, draft: Option<&crate::branch::Draft>, cfg: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, by: &str) -> Resp {
-    let id = crate::branch::draft_id(by);
+fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &crate::branch::Repo, draft: Option<&crate::branch::Draft>, cfg: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, by: &str, id: &str) -> Resp {
+    let id = id.to_string();
     let pending = draft.map(|d| d.pending()).unwrap_or_default();
     let ws = patch::Workspace { ont: &view.ont, pending: &pending };
     let mut extra = json!({});
@@ -1468,8 +1814,9 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
         Ok(x) => x,
         Err(e) => return json_response_private(400, &Outcome { refused: Some(e), ..Default::default() }.to_json()),
     };
-    if ctx.require_review && files.iter().any(|(f, _)| edit::safe_rel_path(f).is_ok_and(|r| crate::private::under_private(&r))) {
-        return review_first(REVIEW_PRIVATE);
+    // a required review, or somebody the app lets suggest only (#113, `cfg.reviewed`): nothing goes past the draft
+    if (ctx.require_review || cfg.reviewed) && files.iter().any(|(f, _)| edit::safe_rel_path(f).is_ok_and(|r| crate::private::under_private(&r))) {
+        return review_first(if ctx.require_review { REVIEW_PRIVATE } else { HOST_PRIVATE });
     }
     let reason = str_field(body, "reason");
     let note = Note { via: by, summary: &summary, reason, loaded: Some(&view.ont), ..Default::default() };
@@ -1525,8 +1872,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             Ok(None) => return json_response(200, &json!({ "on": false, "draft": null })),
             Err(e) => return json_response(200, &json!({ "on": true, "unknown": true, "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": null })),
         };
-        return match crate::branch::draft(&repo, &crate::branch::draft_id(&by)) {
-            Ok(d) => json_response(200, &json!({ "on": true, "review_required": ctx.require_review, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", crate::branch::draft_id(&by)), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
+        return match crate::branch::draft(&repo, &draft_key(req, &by)) {
+            Ok(d) => json_response(200, &json!({ "on": true, "review_required": ctx.require_review, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", draft_key(req, &by)), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
             Err(e) => json_response(200, &json!({ "on": true, "unknown": true, "error": e, "draft": null })),
         };
     }
@@ -1558,7 +1905,7 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
         Ok(None) => return json_response_private(409, &json!({ "error": "this space has no history of its own, so there are no drafts: page edits are saved straight away" })),
         Err(e) => return json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
     };
-    let id = crate::branch::draft_id(&by);
+    let id = draft_key(req, &by);
     let d = match crate::branch::draft(&repo, &id) {
         Ok(Some(d)) => d,
         Ok(None) => return json_response_private(409, &json!({ "error": "you have no draft here: there is nothing to publish", "draft": null })),
@@ -1580,7 +1927,7 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
                 Ok(()) => {
                     // event: none (a draft is the person's own until it is accepted or published)
                     proposals::log(&w.dir, &by, &format!("{} asked for a review of their draft", who), "");
-                    json_response_private(200, &json!({ "ok": true, "written": true, "id": crate::asks::id_of(&id), "summary": if ctx.one_owner() && !ctx.team.any() { "Asked for a review, and there is nobody else here yet: add a person in Settings › Team, and it waits for them" } else { "Asked for a review: it waits in everybody else's Needs you" }, "draft": crate::branch::draft_json(&repo, &d) }))
+                    json_response_private(200, &json!({ "ok": true, "written": true, "id": crate::asks::id_of(&id), "summary": if ctx.one_owner() && !ctx.team.any() && req.me.host().is_none() { "Asked for a review, and there is nobody else here yet: add a person in Settings › Team, and it waits for them" } else { "Asked for a review: it waits in everybody else's Needs you" }, "draft": crate::branch::draft_json(&repo, &d) }))
                 }
                 Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
             }
@@ -2154,7 +2501,7 @@ pub(crate) fn url_token(t: &str) -> String {
 }
 
 /// What the command line said about OAuth for connectors.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct OAuthFlags {
     /// `--no-oauth`
     pub off: bool,
@@ -2164,6 +2511,37 @@ pub struct OAuthFlags {
     pub redirects: Vec<String>,
     /// `--require-review` (#108): no definition reaches main without another person's Accept.
     pub require_review: bool,
+}
+
+/// What `/mcp` keeps in this server's memory between an AI app's requests (#116): the session
+/// `initialize` hands out, and the notification stream a session opens on `GET /mcp`. Both are on
+/// by default. An app whose requests reach many servers at one address turns sessions off, so any
+/// server answers any request; one that can't hold a thread for each stream turns streams off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct McpHttp {
+    /// Off (`--no-mcp-sessions`): `initialize` hands out no `Mcp-Session-Id`, and an id a request
+    /// still sends is not looked at, so it is answered as if it sent none.
+    pub sessions: bool,
+    /// Off (`--no-mcp-streams`): `GET /mcp` opens no notification stream (405).
+    pub streams: bool,
+}
+
+impl Default for McpHttp {
+    fn default() -> McpHttp {
+        McpHttp { sessions: true, streams: true }
+    }
+}
+
+impl McpHttp {
+    /// A notification stream is offered: it follows a session, so with sessions off there is none.
+    fn streams_on(&self) -> bool {
+        self.sessions && self.streams
+    }
+
+    /// The methods `/mcp` answers, for `Allow`.
+    fn allow(&self) -> &'static str {
+        if self.streams_on() { "GET, POST, DELETE" } else { "POST, DELETE" }
+    }
 }
 
 /// Why OAuth is off: a word for the page, and the start-up line's words.
@@ -2301,11 +2679,106 @@ impl Drop for Running {
     }
 }
 
+/// A space a host answers without a port (#117): no listener and no thread of its own. `host.rs` keeps
+/// one for each open space and hands it each request on one of the host's threads. Dropped once no
+/// request holds it, it lets go of everything the space holds open (a bucket's folder lock).
+pub(crate) struct Opened {
+    reg: Arc<Mutex<Registry>>,
+    ctx: Arc<Ctx>,
+}
+
+/// What `Opened::answer` gives: the status, Lorefile's own headers and the body.
+pub(crate) type Answer = (u16, Vec<(String, String)>, Vec<u8>);
+
+impl Opened {
+    /// `cookie_end`: what the page's cookie name ends with when no bucket names it. `Err` in the words a
+    /// server's start would give.
+    pub(crate) fn new(setup: Setup, cookie_end: String) -> std::result::Result<Opened, String> {
+        let (reg, ctx, _) = prepare(setup, None, cookie_end).map_err(|e| format!("{:#}", e))?;
+        Ok(Opened { reg: Arc::new(Mutex::new(reg)), ctx: Arc::new(ctx) })
+    }
+
+    /// A request's first half, on one of the host's threads: who sends it, and whether they come in. `Begun::Done`
+    /// is the answer already (turned away, or no body to read); `Begun::Body` a request let in, whose body
+    /// the app's own thread reads (`Pending::read`), so a slow sender holds none of the host's threads, and
+    /// `finish` answers. A request for the notification stream is refused as a server with streams off
+    /// refuses it (#116). `Err` for a method or a header HTTP can't carry.
+    pub(crate) fn begin(&self, method: &str, target: &str, headers: &[(String, String)], peer: Option<std::net::IpAddr>) -> std::result::Result<Begun, String> {
+        let asked = Asked::handed(method, target, headers, peer)?;
+        let head = asked.method == Method::Head;
+        Ok(within(&self.reg, &self.ctx, || match let_in(asked, &self.reg, &self.ctx) {
+            Entry::Answered(Answered::Send(resp)) => Begun::Done(answer_of(resp, head)),
+            // a host turns streams off in its spaces (`host.rs`): what a server with streams off says
+            Entry::Answered(Answered::Stream(asked, _)) => Begun::Done(answer_of(stream_refused(&asked, &self.ctx).unwrap_or_else(|| json_response(405, &json!({ "error": NO_STREAMS })).with_header(header("Allow", "POST, DELETE"))), head)),
+            Entry::In(l) if !reads_body(&l.asked, &l.door) => Begun::Done(answer_of(answer_in(l, &self.reg, &self.ctx), head)),
+            Entry::In(l) => Begun::Body(Box::new(Pending { l: *l, uploads: self.ctx.uploads, head })),
+        }))
+    }
+
+    /// The request's second half, on one of the host's threads, once its body is read: the answer.
+    pub(crate) fn finish(&self, p: Pending) -> Answer {
+        let Pending { l, head, .. } = p;
+        within(&self.reg, &self.ctx, || answer_of(answer_in(Box::new(l), &self.reg, &self.ctx), head))
+    }
+}
+
+/// What `Opened::begin` found.
+pub(crate) enum Begun {
+    Done(Answer),
+    Body(Box<Pending>),
+}
+
+/// A request a host let in, whose body is read on the app's own thread (`read`), then answered (`finish`).
+pub(crate) struct Pending {
+    l: LetIn,
+    uploads: Uploads,
+    head: bool,
+}
+
+impl Pending {
+    /// Read the body: within its limit, its time (`in_time`) and what bodies may hold at once
+    /// (`BODIES_AT_ONCE`). `Err` is the answer to one that is refused.
+    pub(crate) fn read(&mut self, from: &mut dyn Read, len: Option<usize>) -> std::result::Result<(), Answer> {
+        read_body(from, len, &mut self.l.asked, &self.l.door, self.uploads).map_err(|resp| answer_of(resp, self.head))
+    }
+}
+
+/// An answer as a host hands it back: as a connection is answered, a HEAD's has no body.
+fn answer_of(resp: Resp, head: bool) -> Answer {
+    let status = resp.status_code().0;
+    let headers = resp.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect();
+    let bytes = if head { Vec::new() } else { resp.into_reader().into_inner() };
+    (status, headers, bytes)
+}
+
+/// What a host says when its threads are all taken and its queue is full, or a request waited too long
+/// for one (#117): nothing was done, send it again.
+pub(crate) fn host_busy() -> Answer {
+    answer_of(json_response_private(503, &json!({ "error": "This server is answering as many requests as it can just now, so this one was not answered. Send it again in a moment." })).with_header(header("Retry-After", "2")), false)
+}
+
+/// The most JSON-RPC messages one POST to `/mcp` may hold.
+const MAX_BATCH: usize = 100;
+
+/// What a request for the notification stream is told before one opens: a page on another site is
+/// refused, and with streams or sessions off (#116) there is none, 405. `None`: one may open.
+fn stream_refused(asked: &Asked, ctx: &Ctx) -> Option<Resp> {
+    if !origin_matches(asked) {
+        return Some(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
+    }
+    if !ctx.mcp.streams_on() {
+        return Some(json_response(405, &json!({ "error": NO_STREAMS })).with_header(header("Allow", ctx.mcp.allow())));
+    }
+    None
+}
+
 /// The accept loop: a thread per request, as always. Once stopping, it keeps taking what the
 /// connections open at the stop still send, until nothing is being answered and nothing came for
 /// `quiet`, or the wait runs out.
 fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, draining: Arc<Draining>) {
     let mut last = Instant::now();
+    // the port connections come in on, to find a connection by (`time_out_reads`)
+    let port = server.server_addr().to_ip().map(|a| a.port());
     loop {
         let stopping = *draining.stopping.lock().unwrap_or_else(|e| e.into_inner());
         let got = match stopping {
@@ -2326,11 +2799,7 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
                 // a thread per request: a slow or stalled client holds its own thread, not the server
                 let _ = std::thread::Builder::new().stack_size(REQUEST_STACK).spawn(move || {
                     let _busy = busy;
-                    // what the request emits is told to the host once it is answered (#74)
-                    match &ctx.events {
-                        Some(hook) => crate::events::scoped(Some(hook), Some(space_namer(Arc::clone(&reg))), || handle(req, &reg, &ctx)),
-                        None => handle(req, &reg, &ctx),
-                    }
+                    within(&reg, &ctx, || handle(req, &reg, &ctx, port));
                 });
             }
             Ok(None) => {}
@@ -2338,6 +2807,17 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
             Err(_) if draining.stopping.lock().unwrap_or_else(|e| e.into_inner()).is_some() => {}
             Err(_) => break,
         }
+    }
+}
+
+/// What one request runs inside, however it came, from its first byte to its answer sent: what it
+/// emits is told to the host once it is answered (#74).
+fn within<T>(reg: &Arc<Mutex<Registry>>, ctx: &Ctx, f: impl FnOnce() -> T) -> T {
+    // lane B: rule functions (the ones `app(…)` may call during this request, #114)
+    let f = || crate::rules::with_app_functions(Some(&ctx.functions), f);
+    match &ctx.events {
+        Some(hook) => crate::events::scoped(Some(hook), Some(space_namer(Arc::clone(reg))), f),
+        None => f(),
     }
 }
 
@@ -2354,21 +2834,120 @@ fn space_namer(reg: Arc<Mutex<Registry>>) -> crate::events::Namer {
     })
 }
 
+/// What a running space is made of, apart from how its requests reach it: the program's
+/// `lorefile serve`, the library's `Server` (`api::setup_of`) and a host's spaces start from one.
+pub struct Setup {
+    pub reg: Registry,
+    pub edit: EditConfig,
+    pub login: Login,
+    pub flags: OAuthFlags,
+    pub tools: crate::mcp::ToolSet,
+    /// `--examples` (#57).
+    pub examples: bool,
+    /// A host's own sign-in (#73); the program sets none.
+    pub identify: Option<Identify>,
+    pub events: Option<crate::events::Hook>,
+    /// The bucket the space is kept in (#110).
+    pub home: Option<crate::bucket::Home>,
+    // lane A: page
+    /// The page's menu links (#112), checked (`menu_link`); none: the page as it is.
+    pub menu: Vec<MenuLink>,
+    // lane B: rule functions
+    /// The functions a guardrail reads with `app("name", …)` (#114); the program gives none.
+    pub functions: crate::rules::AppFunctions,
+    // lane C: bucket
+    // lane E: mcp
+    /// Whether `/mcp` hands out sessions and opens notification streams (#116): both, by default.
+    pub mcp: McpHttp,
+    /// How large an upload may be (#128): today's limits, by default.
+    pub uploads: Uploads,
+    // lane D: host
+    /// The name the app that runs Lorefile inside it gave this space, when a host opened it (#117): what
+    /// its sign-in sees as `HostRequest::space`.
+    pub host_space: Option<String>,
+}
+
+impl Setup {
+    /// The spaces, edit mode and login, with everything else as the program's defaults: OAuth on,
+    /// every tool, no examples, no host sign-in, no events, no bucket.
+    pub fn new(reg: Registry, edit: EditConfig, login: Login) -> Setup {
+        Setup {
+            reg,
+            edit,
+            login,
+            flags: OAuthFlags::default(),
+            tools: crate::mcp::ToolSet::All,
+            examples: false,
+            identify: None,
+            events: None,
+            home: None,
+            // lane A: page
+            menu: Vec::new(),
+            // lane B: rule functions
+            functions: Default::default(),
+            // lane C: bucket
+            // lane E: mcp
+            mcp: McpHttp::default(),
+            uploads: Uploads::default(),
+            // lane D: host
+            host_space: None,
+        }
+    }
+}
+
 /// Start the server: bind, build what every request reads, and answer on threads of its own
 /// (#38, decisions 2 and 3). It prints nothing: the program's `run` says the start-up lines, and
 /// `lorefile::Server` is this in an app. A port that can't be bound is the error.
-#[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>, home: Option<crate::bucket::Home>) -> Result<Running> {
-    start_quiet(reg, host, port, edit, login, flags, tools, examples, identify, events, home, STOP_QUIET)
+pub fn start(setup: Setup, host: &str, port: u16) -> Result<Running> {
+    start_quiet(setup, host, port, STOP_QUIET)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, identify: Option<Identify>, events: Option<crate::events::Hook>, home: Option<crate::bucket::Home>, quiet: Duration) -> Result<Running> {
+fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<Running> {
     let addr = format!("{}:{}", host, port);
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let gate = listener.try_clone().ok();
     let server = Server::from_listener(listener, None).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
+    let (reg, ctx, facts) = prepare(setup, Some(host), bound.port().to_string())?;
+    let reg = Arc::new(Mutex::new(reg));
+    let ctx = Arc::new(ctx);
+    let server = Arc::new(server);
+    let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
+    let accept = {
+        let (server, ctx, draining) = (Arc::clone(&server), Arc::clone(&ctx), Arc::clone(&draining));
+        std::thread::Builder::new().name("lorefile-accept".into()).spawn(move || accept_loop(server, reg, ctx, draining)).map_err(|e| anyhow::anyhow!("cannot start the server's thread: {}", e))?
+    };
+    Ok(Running { server: Some(server), gate, accept: Some(accept), draining, addr: bound, facts, ctx })
+}
+
+/// What every request of a running space reads, made from its setup: the spaces, and the rest in a
+/// `Ctx`. `bound`: the address a server listens on, a name a request may give as `Host` with no login
+/// (a host's spaces have none). `cookie_end`: what the page's cookie name ends with when no bucket
+/// names it.
+fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Registry, Ctx, Facts)> {
+    let Setup {
+        mut reg,
+        edit,
+        login,
+        flags,
+        tools,
+        examples,
+        identify,
+        events,
+        home,
+        // lane A: page
+        menu,
+        // lane B: rule functions
+        functions,
+        // lane C: bucket
+        // lane E: mcp
+        mcp,
+        uploads,
+        // lane D: host
+        host_space,
+    } = setup;
+    let login = &login;
+    let flags = &flags;
     let mine = reg.user_spaces().len();
     let fetched = reg.spaces.values().filter(|s| s.downloaded).count();
     let facts = Facts { mine, fetched, shipped: reg.spaces.len() - mine - fetched, single: reg.single, root: reg.root.clone(), named: 0 };
@@ -2395,7 +2974,7 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
     // with no login, the Host names that may reach it: the bound address (not 0.0.0.0, which is
     // every address) and --allow-host; this machine's own names always
     let mut hosts = login.hosts.clone();
-    if !matches!(host, "0.0.0.0" | "::" | "[::]") {
+    if let Some(host) = bound.filter(|h| !matches!(*h, "0.0.0.0" | "::" | "[::]")) {
         hosts.extend(allowed_host(host).ok());
     }
     let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
@@ -2413,26 +2992,54 @@ fn start_quiet(mut reg: Registry, host: &str, port: u16, edit: EditConfig, login
         });
         crate::events::Hook { sink, private: h.private }
     });
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", home.as_ref().map(|h| h.mark()).unwrap_or_else(|| bound.port().to_string())), oauth: oauth_srv, oauth_off, tokens: named, team, require_review: flags.require_review, tools, examples, identify, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), sessions: Mutex::new(Sessions::default()), changes, streams: Default::default(), planes: Mutex::new(HashMap::new()), events, home, token_told: Mutex::new(HashMap::new()) });
-    let reg = Arc::new(Mutex::new(reg));
-    let server = Arc::new(server);
-    let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
-    let accept = {
-        let (server, ctx, draining) = (Arc::clone(&server), Arc::clone(&ctx), Arc::clone(&draining));
-        std::thread::Builder::new().name("lorefile-accept".into()).spawn(move || accept_loop(server, reg, ctx, draining)).map_err(|e| anyhow::anyhow!("cannot start the server's thread: {}", e))?
+    let ctx = Ctx {
+        edit,
+        root: reg.root.clone(),
+        root_s,
+        single,
+        token: login.token.clone(),
+        agent: login.agent.clone(),
+        page_key,
+        hosts,
+        cookie: format!("lorefile-{}", home.as_ref().map(|h| h.mark()).unwrap_or(cookie_end)),
+        oauth: oauth_srv,
+        oauth_off,
+        tokens: named,
+        team,
+        require_review: flags.require_review,
+        tools,
+        examples,
+        identify,
+        ghosts: Mutex::new(HashMap::new()),
+        drafts: Mutex::new(Drafts::default()),
+        sessions: Mutex::new(Sessions::default()),
+        changes,
+        streams: Default::default(),
+        planes: Mutex::new(HashMap::new()),
+        events,
+        home,
+        token_told: Mutex::new(HashMap::new()),
+        // lane A: page
+        page: menu_page(&menu).map_err(|e| anyhow::anyhow!(e))?,
+        // lane B: rule functions
+        functions,
+        // lane C: bucket
+        // lane E: mcp
+        mcp,
+        uploads,
+        // lane D: host
+        host_space,
     };
-    Ok(Running { server: Some(server), gate, accept: Some(accept), draining, addr: bound, facts, ctx })
+    Ok((reg, ctx, facts))
 }
 
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
-/// picked an example); `None` is the page's root, which lands on your first space.
-#[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool, events: Option<(crate::events::Hook, String)>, home: Option<crate::bucket::Home>) -> Result<()> {
-    let (events, events_said) = match events {
-        Some((sink, said)) => (Some(sink), Some(said)),
-        None => (None, None),
-    };
-    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples, None, events, home)?;
+/// picked an example); `None` is the page's root, which lands on your first space. `events_said`:
+/// the start-up line's words for the host's events.
+pub fn run(setup: Setup, host: &str, port: u16, open: Option<String>, events_said: Option<String>) -> Result<()> {
+    // what the start-up lines say, kept before the server takes its setup
+    let (edit, login, flags, tools) = (setup.edit, setup.login.clone(), setup.flags.clone(), setup.tools.clone());
+    let running = start(setup, host, port)?;
     let f = &running.facts;
     let (mine, fetched, shipped) = (f.mine, f.fetched, f.shipped);
     // the address to open from this machine: 0.0.0.0 listens everywhere, 127.0.0.1 reaches it
@@ -2602,8 +3209,10 @@ struct Ctx {
     /// `--examples` (#57): a `core` caller is offered the built-in examples too.
     examples: bool,
     /// A host's own sign-in (#73, the library's `ServeOptions::identify`): asked first about every
-    /// request to `/mcp`. The program sets none.
+    /// request to `/mcp`, and about every request of the page (#113, `ask_host`). The program sets none.
     identify: Option<Identify>,
+    /// The page with the app's menu links in it (#112, `menu_page`); `None`: the page as it is.
+    page: Option<String>,
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,
     /// so a refresh does not compile them again.
     ghosts: Mutex<HashMap<String, Json>>,
@@ -2612,6 +3221,12 @@ struct Ctx {
     /// MCP sessions over HTTP (`Mcp-Session-Id`, #61): whose each is, the name its agent gave in
     /// `initialize`, and what it last read of each space.
     sessions: Mutex<Sessions>,
+    /// Whether `/mcp` hands out sessions and opens notification streams (#116).
+    mcp: McpHttp,
+    /// How large an upload may be (#128).
+    uploads: Uploads,
+    /// The app's name for this space, when a host opened it (#117): `HostRequest::space`.
+    host_space: Option<String>,
     /// What wakes the notification streams (#61), and what a host's events can wait on (#74).
     changes: Arc<Changes>,
     /// The notification streams open now: `MAX_STREAMS` in all, `MAX_STREAMS_EACH` for one token
@@ -2628,6 +3243,9 @@ struct Ctx {
     /// When `token_used` was last told for each named token or connection: at each session's
     /// first request, else at most every `tokens::USE_SAVE_EVERY` seconds.
     token_told: Mutex<HashMap<(String, String), Instant>>,
+    // lane B: rule functions
+    /// The functions a guardrail reads with `app("name", …)` (#114), set for each request by `within`.
+    functions: crate::rules::AppFunctions,
 }
 
 impl Ctx {
@@ -2690,6 +3308,9 @@ const UNKNOWN_SESSION: &str = "no such MCP session here: it ended, the server re
 
 /// `GET /mcp` that does not ask for the stream (405): an old client's probe reads where the stream is.
 const NO_STREAM_ASKED: &str = "GET /mcp opens a session's notification stream: send Accept: text/event-stream with the Mcp-Session-Id that initialize gave. POST JSON-RPC messages to /mcp";
+
+/// `GET /mcp` on a server that opens no notification stream (#116): 405, as MCP says.
+const NO_STREAMS: &str = "this server opens no notification stream on GET /mcp: POST each JSON-RPC message to /mcp";
 
 /// A notification stream sends a keep-alive comment this often, so proxies keep it open, and
 /// checks that its session, token or connection still stands. It reads no file: a change reaches
@@ -2873,7 +3494,7 @@ enum Caller {
     Host(HostGrant),
 }
 
-/// What a host's sign-in hook sees of a request to `/mcp` (#73, decision 3): its method, its path
+/// What a host's sign-in hook sees of a request to `/mcp` (#73, decision 3), or of the page's (#113): its method, its path
 /// and its headers, never its body and never one of Lorefile's own tokens (the agent token, the
 /// login token, a named token, an OAuth token: an `Authorization` that carries one is left out, and
 /// so is the page's cookie). The library's `HostRequest` reads it.
@@ -2881,10 +3502,12 @@ pub struct HostAsk<'a> {
     pub method: &'a str,
     pub path: &'a str,
     pub headers: Vec<(String, String)>,
+    /// The space a host was asked for, by the app's name for it (#117); `None` on a server.
+    pub space: Option<&'a str>,
 }
 
 /// A caller a host's sign-in verified (#73): its name, who verified it and when, and what it may
-/// do, as a named token's grant says it. It reaches `/mcp` only, never the page.
+/// do, as a named token's grant says it. On the page it is a person by that name (#113, `HostMe`).
 #[derive(Debug, Clone)]
 pub struct HostGrant {
     pub name: String,
@@ -2934,7 +3557,7 @@ fn lorefile_bearer(given: &str, ctx: &Ctx) -> bool {
 
 /// The request as a host's hook sees it (`HostAsk`): every header but an `Authorization` that
 /// carries one of Lorefile's own tokens, and the page's cookie taken out of `Cookie`.
-fn host_ask<'a>(req: &Asked, ctx: &Ctx, method: &'a str, path: &'a str) -> HostAsk<'a> {
+fn host_ask<'a>(req: &Asked, ctx: &'a Ctx, method: &'a str, path: &'a str) -> HostAsk<'a> {
     let mut headers = Vec::new();
     for h in &req.headers {
         let (name, value) = (h.field.as_str().as_str().to_string(), h.value.as_str().to_string());
@@ -2953,7 +3576,7 @@ fn host_ask<'a>(req: &Asked, ctx: &Ctx, method: &'a str, path: &'a str) -> HostA
         }
         headers.push((name, value));
     }
-    HostAsk { method, path, headers }
+    HostAsk { method, path, headers, space: ctx.host_space.as_deref() }
 }
 
 /// The host's sign-in first (#73), then the agent token, a named token, and an OAuth access token
@@ -3282,13 +3905,38 @@ struct Asked {
     /// Once a sign-in has its turn with a bucket's folder (#110): whether the bucket could be asked who is
     /// on the team.
     sure: Option<bool>,
+    /// The body's share of what bodies may hold in memory at once (`BODIES_AT_ONCE`), for as long as the
+    /// request is answered.
+    held: Held,
+    /// What the app's own sign-in said about it (#113, `ask_host`): asked once, kept for every later look.
+    host: HostSaid,
 }
 
 impl Asked {
     fn of(req: &Request) -> Asked {
-        let (full_path, params) = query_params(req.url());
+        Asked::from_parts(req.method().clone(), req.url(), req.headers().to_vec(), req.remote_addr().map(|a| a.ip()))
+    }
+
+    /// A request a host was handed (#117), read as `of` reads one off a connection. `Err` for a method or a
+    /// header HTTP can't carry; a header's value is never repeated.
+    fn handed(method: &str, target: &str, headers: &[(String, String)], peer: Option<std::net::IpAddr>) -> std::result::Result<Asked, String> {
+        let method: Method = method.parse().map_err(|_| format!("`{}` is not an HTTP method", method.escape_debug()))?;
+        let headers = headers
+            .iter()
+            .map(|(k, v)| Header::from_bytes(k.as_bytes(), v.as_bytes()).map_err(|_| format!("the header `{}` can't be sent over HTTP: its name and its value must be ASCII", k.escape_debug())))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Asked::from_parts(method, target, headers, peer))
+    }
+
+    fn from_parts(method: Method, url: &str, headers: Vec<Header>, peer: Option<std::net::IpAddr>) -> Asked {
+        let (full_path, params) = query_params(url);
         let (space, path) = split_space(&full_path);
-        Asked { method: req.method().clone(), full_path, path, space, params, headers: req.headers().to_vec(), peer: req.remote_addr().map(|a| a.ip()), body: String::new(), me: Me::Nobody, taken: None, sure: None }
+        Asked { method, full_path, path, space, params, headers, peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked, held: Held::default() }
+    }
+
+    /// The request as it came, before anything settled who sends it or read its body: what `of` gave.
+    fn unsettled(&self) -> Asked {
+        Asked { method: self.method.clone(), full_path: self.full_path.clone(), path: self.path.clone(), space: self.space.clone(), params: self.params.clone(), headers: self.headers.clone(), peer: self.peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked, held: Held::default() }
     }
 
     fn is_page(&self) -> bool {
@@ -3331,10 +3979,72 @@ struct Door {
     oauth: bool,
 }
 
-/// One request: let in or turned away, its body read, answered, and only then is the answer sent. The
+/// One request off its connection: `respond` answers it, and only then is the answer sent. The
 /// notification stream is the exception: it writes to the connection for as long as it is open.
-fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
-    let mut asked = Asked::of(&req);
+fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx, port: Option<u16>) {
+    // a body that stops coming is given up after `body_idle`, not held for as long as its sender likes
+    if let (Some(port), Some(peer), true) = (port, req.remote_addr().copied(), matches!(req.method(), Method::Post | Method::Put | Method::Delete)) {
+        time_out_reads(port, peer, body_idle());
+    }
+    let asked = Asked::of(&req);
+    let len = req.body_length();
+    let answered = respond(asked, &mut Later(&mut req), len, reg, ctx);
+    match answered {
+        Answered::Send(resp) => {
+            let _ = req.respond(resp);
+        }
+        Answered::Stream(asked, who) => mcp_stream(req, &asked, reg, ctx, &who),
+    }
+}
+
+/// A request's body, taken from its connection only once something reads it: tiny_http says
+/// `100 Continue` to `Expect: 100-continue` when the body is first asked for, so a request turned
+/// away is never told to send it.
+struct Later<'a>(&'a mut Request);
+
+impl Read for Later<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.as_reader().read(buf)
+    }
+}
+
+/// What `respond` worked out: the answer to send, or the notification stream the request asked for,
+/// which keeps its connection.
+enum Answered {
+    Send(Resp),
+    Stream(Box<Asked>, Caller),
+}
+
+/// One request: let in or turned away, its body read and answered. Nothing here touches a
+/// connection: `body` is the request's body, read only once the request is let in, and `len` the
+/// length its headers say, if they say one.
+fn respond(asked: Asked, body: &mut dyn Read, len: Option<usize>, reg: &Mutex<Registry>, ctx: &Ctx) -> Answered {
+    match let_in(asked, reg, ctx) {
+        Entry::Answered(a) => a,
+        Entry::In(mut l) => Answered::Send(match read_body(body, len, &mut l.asked, &l.door, ctx.uploads) {
+            Err(resp) => resp,
+            Ok(()) => answer_in(l, reg, ctx),
+        }),
+    }
+}
+
+/// A request let in, its body not read yet.
+struct LetIn {
+    asked: Asked,
+    /// The request as it came (`Asked::unsettled`), for `settle_again`.
+    first: Asked,
+    door: Door,
+}
+
+/// What `let_in` found: the answer already, or a request let in.
+enum Entry {
+    Answered(Answered),
+    In(Box<LetIn>),
+}
+
+/// The request's first half, before its body: who sends it, and whether they come in.
+fn let_in(mut asked: Asked, reg: &Mutex<Registry>, ctx: &Ctx) -> Entry {
+    let first = asked.unsettled();
     settle_name(&mut asked, ctx);
     let mut let_in = door(&asked, ctx);
     // a sign-in nobody here knows may be one another server of the bucket made a moment ago (#110): a
@@ -3346,15 +4056,20 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let_in = door(&asked, ctx);
         }
     }
-    let resp = match let_in {
-        Err(resp) => sure_sign_in(&mut asked, resp, reg, ctx),
-        Ok(d) if asked.wants_stream() => return mcp_stream(req, &asked, reg, ctx, d.who.as_ref().unwrap_or(&Caller::Owner)),
-        Ok(d) => match read_body(&mut req, &mut asked, &d).and_then(|()| settle_again(&req, &mut asked, d, ctx)) {
-            Err(resp) => resp,
-            Ok(d) => kept_answer(&mut asked, d, reg, ctx),
-        },
-    };
-    let _ = req.respond(resp);
+    match let_in {
+        Err(resp) => Entry::Answered(Answered::Send(sure_sign_in(&mut asked, resp, reg, ctx))),
+        Ok(d) if asked.wants_stream() => Entry::Answered(Answered::Stream(Box::new(asked), d.who.unwrap_or(Caller::Owner))),
+        Ok(d) => Entry::In(Box::new(LetIn { asked, first, door: d })),
+    }
+}
+
+/// The request's second half, once its body is read: who sends it settled again, then the answer.
+fn answer_in(l: Box<LetIn>, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
+    let LetIn { mut asked, first, door } = *l;
+    match settle_again(&first, &mut asked, door, ctx) {
+        Err(resp) => resp,
+        Ok(d) => kept_answer(&mut asked, d, reg, ctx),
+    }
 }
 
 /// What a request does to what a bucket keeps (#110).
@@ -3471,13 +4186,14 @@ fn folder_moved(moved: crate::bucket::Moved, reg: &Mutex<Registry>, ctx: &Ctx) {
 
 /// Once the body is here: who is asking, settled anew. A body can take its time, and its sender may have
 /// been removed, signed out or had a token revoked meanwhile: then the request is turned away as a new
-/// one would be. A caller an app's own sign-in vouched for is not asked about twice.
-fn settle_again(req: &Request, asked: &mut Asked, d: Door, ctx: &Ctx) -> Result<Door, Resp> {
-    if !matches!(asked.method, Method::Post | Method::Delete | Method::Put) || matches!(d.who, Some(Caller::Host(_))) {
+/// one would be. A caller an app's own sign-in vouched for is not asked about twice, on `/mcp` or the
+/// page (#113): what the app said is kept with the request.
+fn settle_again(first: &Asked, asked: &mut Asked, d: Door, ctx: &Ctx) -> Result<Door, Resp> {
+    if !matches!(asked.method, Method::Post | Method::Delete | Method::Put) || matches!(d.who, Some(Caller::Host(_))) || matches!(asked.host, HostSaid::Caller(_)) {
         return Ok(d);
     }
-    let body = std::mem::take(&mut asked.body);
-    *asked = Asked { body, ..Asked::of(req) };
+    let (body, host, held) = (std::mem::take(&mut asked.body), std::mem::replace(&mut asked.host, HostSaid::Unasked), std::mem::take(&mut asked.held));
+    *asked = Asked { body, host, held, ..first.unsettled() };
     settle_name(asked, ctx);
     door(asked, ctx)
 }
@@ -3489,37 +4205,141 @@ fn signed_out_since(req: &Asked, ctx: &Ctx) -> Option<Resp> {
 }
 
 /// How long a body may take: a minute, and for a long one as long as 8 KB a second needs, so a large
-/// bundle over a slow line arrives, and a request nobody finishes is worth nothing later.
+/// bundle over a slow line arrives, and a request nobody finishes is worth nothing later. Never more
+/// than ten minutes, however long it says it is: a body that trickles in holds a thread all along.
 const BODY_WAIT: Duration = Duration::from_secs(60);
 const BODY_PER_SEC: u64 = 8 * 1024;
+const BODY_MOST_WAIT: Duration = Duration::from_secs(10 * 60);
+const BODY_IDLE: Duration = Duration::from_secs(30);
+const BODY_BROKEN: &str = "The request's body could not be read to its end, so nothing was done with it. Send it again.";
 const BODY_TOO_SLOW: &str = "The request's body took too long to arrive, so nothing was done with it. Send it again.";
 
-/// Whether `got` bytes after `since` is in time. (A debug build's tests wait less.)
+/// A minute, or less in a debug build's tests.
+fn body_wait() -> Duration {
+    if cfg!(debug_assertions) { std::env::var("LOREFILE_TEST_BODY_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(BODY_WAIT) } else { BODY_WAIT }
+}
+
+/// The longest a body may go without a byte (`BODY_IDLE`, less in a debug build's tests): then the request
+/// is answered 408, and what it read is let go.
+pub(crate) fn body_idle() -> Duration {
+    BODY_IDLE.min(body_wait())
+}
+
+/// Whether `got` bytes after `since` is in time.
 fn in_time(since: Instant, got: usize) -> bool {
-    let wait = if cfg!(debug_assertions) { std::env::var("LOREFILE_TEST_BODY_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(BODY_WAIT) } else { BODY_WAIT };
-    since.elapsed() <= wait + Duration::from_secs(got as u64 / BODY_PER_SEC)
+    let wait = body_wait();
+    since.elapsed() <= (wait + Duration::from_secs(got as u64 / BODY_PER_SEC)).min(BODY_MOST_WAIT.max(wait))
+}
+
+/// Give the connection a request came on a read timeout (`body_idle`): tiny_http sets none, so a body that
+/// stops coming would hold its thread, and what it holds of the bodies' memory, for as long as its sender
+/// keeps the connection open. The connection is found among this process's open files by its two
+/// addresses, the port it came in on and the sender's. (Elsewhere than Unix, nothing is done.)
+#[cfg(unix)]
+fn time_out_reads(port: u16, peer: std::net::SocketAddr, after: Duration) {
+    use std::os::fd::{FromRawFd, RawFd};
+    let listed = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+    let Ok(rd) = std::fs::read_dir(listed) else { return };
+    let fds: Vec<RawFd> = rd.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+    for fd in fds {
+        // SAFETY: the descriptor is looked at, never taken: `ManuallyDrop` never closes it, and one that is
+        // no socket, or was closed meanwhile, only makes the calls below fail
+        let s = std::mem::ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(fd) });
+        if s.peer_addr().ok() == Some(peer) && s.local_addr().is_ok_and(|a| a.port() == port) {
+            let _ = s.set_read_timeout(Some(after));
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn time_out_reads(_port: u16, _peer: std::net::SocketAddr, _after: Duration) {}
+
+/// What the request bodies being answered may hold in memory at once, in this process, whichever server
+/// or host answers them: the bytes read, and what reading them as JSON makes of them (`json_cost`). A
+/// body that would go past it is refused, 503 while others hold it, 413 when it could never fit.
+const BODIES_AT_ONCE: usize = 512 * 1024 * 1024;
+static BODIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const BODIES_BUSY: &str = "Other uploads fill this server's memory just now, so this one was not read. Send it again in a moment.";
+
+/// A request body's share of `BODIES_AT_ONCE`, given back when the request is done.
+#[derive(Debug, Default)]
+struct Held(usize);
+
+impl Held {
+    /// `n` bytes more, if they fit.
+    fn more(&mut self, n: usize) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut now = BODIES.load(SeqCst);
+        loop {
+            let Some(then) = now.checked_add(n).filter(|t| *t <= BODIES_AT_ONCE) else { return false };
+            match BODIES.compare_exchange_weak(now, then, SeqCst, SeqCst) {
+                Ok(_) => {
+                    self.0 += n;
+                    return true;
+                }
+                Err(seen) => now = seen,
+            }
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        BODIES.fetch_sub(self.0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// What reading `bytes` as JSON may take in memory besides the bytes themselves: its text once more,
+/// and each value (a number, a string, an array's or an object's entry) about 80 bytes. `[0,0,0,…]` makes
+/// forty times its size of values; a bundle, which is mostly text, about once.
+fn json_cost(bytes: &[u8]) -> usize {
+    let (mut values, mut in_string, mut escaped) = (1usize, false, false);
+    for b in bytes {
+        match (in_string, escaped, b) {
+            (true, true, _) => escaped = false,
+            (true, false, b'\\') => escaped = true,
+            (true, false, b'"') => in_string = false,
+            (true, false, _) => {}
+            (false, _, b'"') => in_string = true,
+            (false, _, b',' | b':' | b'[' | b'{') => values += 1,
+            _ => {}
+        }
+    }
+    bytes.len().saturating_add(values.saturating_mul(80))
+}
+
+/// Whether a request let in has a body that is read.
+fn reads_body(asked: &Asked, door: &Door) -> bool {
+    if door.oauth { asked.method == Method::Post } else { matches!(asked.method, Method::Post | Method::Delete | Method::Put) }
 }
 
 /// Read the request's body into `asked`, or refuse one over its limit (before reading when it says its
-/// length, else as soon as it passes the limit) or past its time (`in_time`).
-fn read_body(req: &mut Request, asked: &mut Asked, door: &Door) -> Result<(), Resp> {
-    let reads = if door.oauth { asked.method == Method::Post } else { matches!(asked.method, Method::Post | Method::Delete | Method::Put) };
-    if !reads {
+/// length, `len`, else as soon as it passes the limit) or past its time (`in_time`).
+fn read_body(from: &mut dyn Read, len: Option<usize>, asked: &mut Asked, door: &Door, uploads: Uploads) -> Result<(), Resp> {
+    if !reads_body(asked, door) {
         return Ok(());
     }
-    let (cap, words) = match door.oauth {
-        true => (oauth::MAX_BODY, "16 KB"),
-        false if asked.path == "/mcp" => (MAX_MCP_BODY, "12 MB"),
-        false => (MAX_BODY, "4 MB"),
-    };
-    let long = req.body_length().is_some_and(|n| n > cap) || {
+    let (cap, words) = uploads.body_cap(door.oauth, &asked.path);
+    let busy = || json_response_private(503, &json!({ "error": BODIES_BUSY })).with_header(header("Retry-After", "5"));
+    let long = len.is_some_and(|n| n > cap) || {
         let (since, mut bytes, mut part) = (Instant::now(), Vec::new(), [0u8; 16 * 1024]);
-        let mut from = req.as_reader().take(cap as u64 + 1);
+        let mut held = Held::default();
+        let mut from = from.take(cap as u64 + 1);
         loop {
             match from.read(&mut part) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Ok(n @ 1..) => bytes.extend_from_slice(&part[..n]),
-                _ => break,
+                Ok(n @ 1..) => {
+                    // what arrives counts as it arrives: a slow body holds its bytes too
+                    if !held.more(n) {
+                        return Err(busy());
+                    }
+                    bytes.extend_from_slice(&part[..n]);
+                }
+                Ok(_) => break,
+                // no byte within `body_idle`, or a connection that broke: half a body is never taken for one
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Err(json_response(408, &json!({ "error": BODY_TOO_SLOW }))),
+                Err(_) => return Err(json_response(400, &json!({ "error": BODY_BROKEN }))),
             }
             if !in_time(since, bytes.len()) {
                 return Err(json_response(408, &json!({ "error": BODY_TOO_SLOW })));
@@ -3527,7 +4347,18 @@ fn read_body(req: &mut Request, asked: &mut Asked, door: &Door) -> Result<(), Re
         }
         // counted before it is read as text: one cut at the limit may end inside a character
         let long = bytes.len() > cap;
+        if !long {
+            // and what reading it as JSON will make of it, before anything does
+            let cost = json_cost(&bytes);
+            if bytes.len().saturating_add(cost) > BODIES_AT_ONCE {
+                return Err(json_response(413, &json!({ "error": format!("the request body holds too many values to be read: {} of text is read as {} at most", crate::bundle::size_words(bytes.len()), crate::bundle::size_words(BODIES_AT_ONCE)) })));
+            }
+            if !held.more(cost) {
+                return Err(busy());
+            }
+        }
         asked.body = String::from_utf8(bytes).unwrap_or_default();
+        asked.held = held;
         long
     };
     match long {
@@ -3556,6 +4387,10 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
             return Err(resp);
         }
     }
+    // the app's own sign-in answered with something the server can't take (#113): its words, and nothing else
+    if let HostSaid::Refused(why) = &req.host {
+        return Err(if is_page { text_response(403, "text/plain; charset=utf-8", why.clone()) } else { json_response(403, &json!({ "error": why })) });
+    }
     // OAuth for connectors: the public address this request came through, when OAuth answers
     // on it (HTTPS-marked, or the pinned address). Plain http://127.0.0.1 gets None and no new routes.
     let public = ctx.oauth.as_ref().and_then(|o| o.public_origin(&|name| header_value(req, name)));
@@ -3580,6 +4415,14 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
                 j["team"] = json!(ctx.token.is_some() && ctx.team.any());
                 j["review_required"] = json!(ctx.require_review);
             }
+        }
+        // somebody the app that runs Lorefile inside it signed in (#113): no name to type, no sign-out here,
+        // and what the app lets them do. Their edits wait for somebody else when they may suggest only
+        if let Some(h) = req.me.host() {
+            j["app_sign_in"] = json!(true);
+            j["level"] = json!(h.level);
+            j["team"] = json!(true);
+            j["review_required"] = json!(ctx.require_review || h.level == tokens::Level::Propose);
         }
         return Err(json_response(200, &j));
     }
@@ -3688,6 +4531,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             return json_response_private(400, &json!({ "error": e, "name_needed": true }));
         }
     }
+    // somebody the app signed in does what the level it gave them allows (#113)
+    if let Some(no) = host_refusal(req, &body) {
+        return no;
+    }
 
     // sign in: the login screen's form (a redirect back), or a script's JSON (a JSON answer)
     if is_login || is_logout {
@@ -3763,9 +4610,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return oauth_api(req, reg, ctx, &method, &path, &body);
     }
 
-    // the page itself, for any space
+    // the page itself, for any space: with the app's menu links in it when it gave some (#112), else
+    // exactly as it is
     if is_page {
-        return packed(req, html_response(200, INDEX_HTML.to_string()));
+        return packed(req, html_response(200, ctx.page.clone().unwrap_or_else(|| INDEX_HTML.to_string())));
     }
 
     // MCP over Streamable HTTP: one JSON-RPC message or a batch per POST, answered as plain JSON;
@@ -3776,9 +4624,13 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             Method::Post => {
                 // where a person opens the page from here: the public address, else this machine's own
                 let base = public.clone().or_else(|| header_value(req, "Host").filter(|h| is_loopback(host_only(h))).map(|h| format!("http://{}", h)));
+                // the message is read again as JSON-RPC: one copy of it in memory at a time (`json_cost`)
+                drop(body);
                 mcp_http(req, reg, ctx, prefix_space.as_deref(), json_body, body_text, who, base)
             }
-            Method::Get => json_response(405, &json!({ "error": NO_STREAM_ASKED })).with_header(header("Allow", "GET, POST, DELETE")),
+            Method::Get => json_response(405, &json!({ "error": if ctx.mcp.streams_on() { NO_STREAM_ASKED } else { NO_STREAMS } })).with_header(header("Allow", ctx.mcp.allow())),
+            // with sessions off (#116) there is none to end: whatever id it names, it is gone
+            Method::Delete if !ctx.mcp.sessions => Response::from_string(String::new()).with_status_code(StatusCode(204)),
             Method::Delete => match header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 // the agent ends its session: its name and what it last read are forgotten, and its stream closes
                 Some(sid) => {
@@ -3792,7 +4644,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 }
                 None => Response::from_string(String::new()).with_status_code(StatusCode(204)),
             },
-            _ => json_response(405, &json!({ "error": "method not allowed" })).with_header(header("Allow", "GET, POST, DELETE")),
+            _ => json_response(405, &json!({ "error": "method not allowed" })).with_header(header("Allow", ctx.mcp.allow())),
         };
         return resp;
     }
@@ -3809,7 +4661,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // the list of spaces, and creating one
     if path == "/api/spaces" {
         let resp = match method {
-            Method::Get => json_response(200, &spaces_json(reg, ctx)),
+            Method::Get => json_response(200, &reached_spaces(spaces_json(reg, ctx), &req.me)),
             Method::Post if !write_allowed(req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
             Method::Post if !json_body => json_response_private(415, &json!({ "error": "send the body as application/json" })),
             Method::Post if !edit.allow => json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit to create spaces", "editable": false })),
@@ -3847,8 +4699,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         let Some(space_id) = want else {
             return json_response(404, &json!({ "error": "no space yet: create one in the page (or start the server on an ontology folder)", "no_spaces": true }));
         };
-        let Some(space) = r.info(&space_id).cloned() else {
-            return json_response(404, &json!({ "error": format!("no space named '{}'", space_id), "spaces": r.spaces.keys().collect::<Vec<_>>() }));
+        // a space the app didn't give somebody it signed in is one that isn't there, to them (#113, #78)
+        let Some(space) = r.info(&space_id).cloned().filter(|_| req.me.reaches(&space_id)) else {
+            let ids: Vec<&String> = r.spaces.keys().filter(|id| req.me.reaches(id)).collect();
+            return json_response(404, &json!({ "error": format!("no space named '{}'", space_id), "spaces": ids }));
         };
         let slot = match r.slot(&space_id) {
             Ok(s) => s,
@@ -4124,12 +4978,13 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         } else if method == Method::Post && !json_body {
             json_response_private(415, &json!({ "error": "send the body as application/json" }))
         } else {
-            let cfg = space_edit();
+            // somebody the app lets suggest only (#113): their edits go no further than their draft
+            let cfg = if req.me.suggests_only() { EditConfig { reviewed: true, ..space_edit() } } else { space_edit() };
             // a person's edit from the page, where the space's history is its own: on their draft
             let drafted = if from_page(req) && is_edit(&method, &path) && !moves_to_private(&path, &body) && cfg.allow && cfg.commit && cfg.own && !space.builtin { usable_name(&body, req) } else { None };
-            if ctx.require_review && drafted.is_none() && is_edit(&method, &path) && cfg.allow && !space.builtin {
+            if edits_wait(req, ctx) && drafted.is_none() && is_edit(&method, &path) && cfg.allow && !space.builtin {
                 touched();
-                return review_first(if cfg.git_silent { REVIEW_FIRST } else { REVIEW_NO_DRAFT });
+                return review_first(no_draft(ctx, cfg.git_silent));
             }
             let held = slot.write();
             if let Some(gone) = signed_out_since(req, ctx) {
@@ -4139,17 +4994,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 (Ok(w), Some(by)) => match crate::branch::Repo::of(&space.dir, &spaces_root) {
                     Ok(Some(repo)) => {
                         let main = w.shared();
-                        let id = crate::branch::draft_id(&by);
+                        let id = draft_key(req, &by);
                         match crate::branch::draft(&repo, &id) {
                             Ok(d) => {
-                                let view = if d.is_some() { view_for(ctx, &space_id, &space.dir, &spaces_root, main.clone(), &by) } else { main.clone() };
-                                draft_write(ctx, &space_id, &main, &view, &repo, d.as_ref(), cfg, &method, &path, params, &body, &by)
+                                let view = if d.is_some() { view_for(ctx, &space_id, &space.dir, &spaces_root, main.clone(), &id) } else { main.clone() };
+                                draft_write(ctx, &space_id, &main, &view, &repo, d.as_ref(), cfg, &method, &path, params, &body, &by, &id)
                             }
                             Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
                         }
                     }
                     // no repository of its own after all (or git went quiet): today's save, straight to the files
-                    Ok(None) if ctx.require_review => review_first(REVIEW_NO_DRAFT),
+                    Ok(None) if edits_wait(req, ctx) => review_first(no_draft(ctx, false)),
                     Ok(None) => {
                         let mut w = w;
                         mutate(req, ctx, &mut w, space.builtin, cfg, &spaces_root, &method, &path, params, &body, as_tool)
@@ -4192,7 +5047,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // draft is never read through one's own (#108).
     let reviewing = path == "/api/proposals" || path.starts_with("/api/proposals/") || (path == "/api/graph" && params.contains_key("proposal"));
     let st = match (header_name(req).filter(|_| !reviewing), space.builtin || !base_edit.allow) {
-        (Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &n),
+        (Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &draft_key(req, &n)),
         _ => st,
     };
 
@@ -4273,7 +5128,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             if !asks.is_empty() {
                 let tips = space_drafts(ctx, &space_id, &space.dir, &spaces_root).1;
                 let me = header_name(req).unwrap_or_default();
-                let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && crate::branch::draft_id(&me) != a.draft).count();
+                let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && draft_key(req, &me) != a.draft).count();
                 j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0) + n as u64);
             }
             // what one's own AI app suggested waits for somebody else (a required review)
@@ -4394,7 +5249,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             // the page asking for a person: their own draft's text, which a save from the editor goes back
             // to. A script (its saves go to main) and an agent read main, as every other person does
             let mine = header_name(req).filter(|_| from_page(req) && !space.builtin && base_edit.allow);
-            let drafted = match mine.map(|n| drafted_text(ctx, &space_id, &space.dir, &spaces_root, &n, &file)).transpose() {
+            let drafted = match mine.map(|n| drafted_text(ctx, &space_id, &space.dir, &spaces_root, &draft_key(req, &n), &file)).transpose() {
                 Ok(d) => d.flatten(),
                 Err(e) => {
                     touched();
@@ -4589,7 +5444,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     cards.insert(p.id.clone(), c);
                 }
                 let mut j = if review::big::large_by_shape(p) { review::big::slim(p) } else { serde_json::to_value(p).unwrap_or(Json::Null) };
-                j["mine"] = json!(crate::branch::draft_id(&by) == s.ask.draft);
+                j["mine"] = json!(draft_key(req, &by) == s.ask.draft);
                 j["own"] = json!(own_draft(req, server, s, &by));
                 waiting.push(j);
             }
@@ -4786,6 +5641,10 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         Ok(m) => m,
         Err(e) => return json_response(400, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } })),
     };
+    // a batch is answered message by message on this request's thread: so many and no more
+    if msg.as_array().is_some_and(|a| a.len() > MAX_BATCH) {
+        return json_response(400, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": format!("invalid request: a batch holds at most {} messages; send the rest in another", MAX_BATCH) } }));
+    }
     // a named token is a connection without the sign-in (#43): a guest, like an OAuth one
     let guest = matches!(who, Caller::Connection(_) | Caller::Token(_) | Caller::Host(_));
     let only = match space {
@@ -4820,11 +5679,13 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
     // the session this request belongs to (#61): `initialize` starts one, so an id it carries is
     // not looked at; any other request's id must be a session of this caller's, else it is unknown
     // here (404: the client starts again). No id, no session: nothing to compare with, so no note.
+    // With sessions off (#116) every request stands on its own: an id it still sends is not looked
+    // at, so another server's id, or one from before a restart, is answered as no id is
     let holder = Holder::of(who);
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
-    let session = header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !initialize);
+    let session = header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !initialize && ctx.mcp.sessions);
     let (known, seen, pending) = match &session {
-        None if initialize => (None, Some(HashMap::new()), Some(false)),
+        None if initialize && ctx.mcp.sessions => (None, Some(HashMap::new()), Some(false)),
         None => (None, None, None),
         Some(sid) => match sessions(ctx).mine(sid, &holder) {
             Some(s) => {
@@ -4881,12 +5742,46 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         _ => (ctx.tools.clone(), "this server was started with"),
     };
     token_used(ctx, who, initialize);
-    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, verified, may_private, show_examples: ctx.examples, embedded: false, changed: pending, seen, spaces: reach };
-    let reply = hub.handle_body(&msg);
+    let mut hub = Hub {
+        reg,
+        edit,
+        only,
+        can_propose,
+        read_only,
+        tools,
+        tools_by,
+        via,
+        guest,
+        link_base,
+        client: known,
+        connection,
+        unnamed,
+        verified,
+        may_private,
+        show_examples: ctx.examples,
+        embedded: false,
+        changed: pending,
+        seen,
+        spaces: reach,
+        // lane A: page
+        // lane B: rule functions
+        // lane C: bucket
+        // lane E: mcp
+        max_bundle: ctx.uploads.bundle(),
+        // lane D: host
+    };
+    let mut reply = hub.handle_body(&msg);
+    // with no stream on offer (#116), `initialize` claims none: a session alone tells no change
+    // unasked, it only notes one in its next tool answer
+    if !ctx.mcp.streams_on() {
+        if let Some(r) = reply.as_mut() {
+            no_list_changed(r);
+        }
+    }
     // kept once the answer is built, never before: a note a failed call carries is still said once
     let (client, seen, changed) = (hub.client.take(), hub.seen.take(), hub.changed);
     let mut new_session = None;
-    if initialize && reply.is_some() {
+    if initialize && reply.is_some() && ctx.mcp.sessions {
         // a session for every caller (#61); an agent on the agent token that said its name keeps it
         if let Ok(sid) = new_token() {
             sessions(ctx).add(sid.clone(), Session { holder, client, seen: seen.unwrap_or_default(), pending: false, last: Instant::now() });
@@ -4905,6 +5800,19 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         },
         // notifications only: accepted, nothing to answer
         None => Response::from_string(String::new()).with_status_code(StatusCode(202)),
+    }
+}
+
+/// `initialize`'s answer, alone or in a batch, says the server sends no
+/// `notifications/resources/list_changed` (#116): there is no stream to send it on.
+fn no_list_changed(reply: &mut Json) {
+    match reply {
+        Json::Array(all) => all.iter_mut().for_each(no_list_changed),
+        one => {
+            if let Some(said) = one.pointer_mut("/result/capabilities/resources/listChanged") {
+                *said = Json::Bool(false);
+            }
+        }
     }
 }
 
@@ -5049,11 +5957,12 @@ impl Drop for OpenStream<'_> {
 /// not see private definitions hears of no change made only under `private/`. It ends when the
 /// client goes away, on `DELETE /mcp`, when the session's token is revoked or its connection
 /// disconnected, when the server stops, or after 24 hours. At most `MAX_STREAMS` at once and
-/// `MAX_STREAMS_EACH` for one token or connection, one thread each.
+/// `MAX_STREAMS_EACH` for one token or connection, one thread each. With streams or sessions off
+/// (#116) there is none: 405, as MCP says for a server that offers no stream.
 fn mcp_stream(req: Request, asked: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: &Caller) {
     let space = asked.space.as_deref();
-    if !origin_matches(asked) {
-        let _ = req.respond(json_response(403, &json!({ "error": "cross-site requests are refused: the Origin does not match the Host" })));
+    if let Some(resp) = stream_refused(asked, ctx) {
+        let _ = req.respond(resp);
         return;
     }
     // a space the caller's list doesn't name: the guest's 404, before anything else is looked at (#78)
@@ -5187,6 +6096,27 @@ mod tests {
         assert!(super::in_time(long, 4 * 1024 * 1024) && !super::in_time(long, 1024 * 1024));
     }
 
+    /// Never more than ten minutes (security review S1): a gigabyte that trickles in at 8 KB a second would
+    /// have had a day and a half.
+    #[test]
+    fn a_bodys_time_ends_at_ten_minutes_however_long_it_is() {
+        let ago = |s: u64| super::Instant::now().checked_sub(super::Duration::from_secs(s));
+        let (Some(nine), Some(eleven)) = (ago(9 * 60), ago(11 * 60)) else { return };
+        let gigabyte = 1024 * 1024 * 1024;
+        assert!(super::in_time(nine, gigabyte) && !super::in_time(eleven, gigabyte));
+    }
+
+    /// What reading a body as JSON takes (security review S1): `[0,0,0,…]` about forty times its size, a
+    /// body of text about twice, and a quote or a comma inside a string counts for nothing.
+    #[test]
+    fn a_bodys_json_cost_follows_its_values_not_its_size() {
+        let zeros = format!("[{}0]", "0,".repeat(1_000_000));
+        assert!(super::json_cost(zeros.as_bytes()) > 40 * zeros.len());
+        let text = serde_json::json!({ "sql": "select 1", "note": "x, y: [z] \"q\"".repeat(100_000) }).to_string();
+        assert!(super::json_cost(text.as_bytes()) < 2 * text.len());
+        assert_eq!(super::json_cost(br#""a,b:[c{d""#), 10 + 80);
+    }
+
     /// #38: a server an app starts prints nothing. Only the program's start-up lines (`run`, the
     /// program's wrapper) write to stderr themselves; every other line goes through
     /// `crate::notice`, which writes only in the program. The page's accept, which lane C moved to
@@ -5216,7 +6146,8 @@ mod tests {
         let reg = crate::spaces::Registry::discover(&dir, false, false).unwrap();
         let (login, agent) = ("stop-test-login-token-0123456789abcdefghijk", "stop-test-agent-token-0123456789abcdefghijk");
         let auth = super::resolve_login_given(&dir, Some(login.into()), Some(agent.into())).unwrap();
-        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, None, None, None, Duration::from_millis(100)).unwrap();
+        let setup = super::Setup { flags: super::OAuthFlags { off: true, ..Default::default() }, ..super::Setup::new(reg, Default::default(), auth) };
+        let running = super::start_quiet(setup, "127.0.0.1", 0, Duration::from_millis(100)).unwrap();
         let addr = running.addr;
         // the headers, and a little of the body they promise (over 1 KB, so tiny_http hands the request
         // over before its body has come)
@@ -5246,6 +6177,7 @@ mod tests {
         assert_eq!(super::peer_of(Some(far), None), "198.51.100.20");
         assert_eq!(super::peer_of(Some(lo), None), "127.0.0.1");
         assert_eq!(super::peer_of(None, None), "");
+        assert_eq!(super::peer_of(None, Some("203.0.113.9".into())), "", "with no address, the header is not believed either");
     }
 
     use super::{base64url, is_loopback, local_path, same_token, split_space, token_ok};

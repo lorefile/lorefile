@@ -123,9 +123,13 @@ lorefile serve --events-webhook              a value
 lorefile serve --events-webhook-file         a value
 lorefile serve --host                        a value
 lorefile serve --i-know                      flag
+lorefile serve --max-upload-mb               a value
+lorefile serve --menu                        a value, repeatable
 lorefile serve --no-auth                     flag
 lorefile serve --no-commit-edits             flag
 lorefile serve --no-history                  flag
+lorefile serve --no-mcp-sessions             flag
+lorefile serve --no-mcp-streams              flag
 lorefile serve --no-oauth                    flag
 lorefile serve --oauth-redirect              a value, repeatable
 lorefile serve --port                        a value

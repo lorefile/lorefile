@@ -628,6 +628,8 @@ pub struct Server<'a> {
     whole: bool,
     /// Answering inside an app (`lorefile::McpSession`, #38): its notes name the app, not Settings.
     embedded: bool,
+    /// The most text `propose_bundle` takes (`bundle::MAX_BYTES`, or what the server allows, #128).
+    max_bundle: usize,
     /// Said after an unknown-name answer: `MAYBE_PRIVATE` on the public view a caller who may not
     /// see private definitions is answered from, else nothing (#36).
     hint: &'static str,
@@ -680,7 +682,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, hint: "" }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "" }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -707,13 +709,19 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, hint: "" }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "" }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
     /// name the app that runs it, which has no Settings page.
     pub fn with_embedded(mut self, embedded: bool) -> Self {
         self.embedded = embedded;
+        self
+    }
+
+    /// Take bundles of up to `bytes` of text (#128): a server that allows larger uploads.
+    pub fn with_max_bundle(mut self, bytes: usize) -> Self {
+        self.max_bundle = bytes;
         self
     }
 
@@ -1049,7 +1057,7 @@ impl<'a> Server<'a> {
                 _ => return Self::text(format!("file {} of the bundle needs `path` and `content` (nothing was queued)", i + 1), true),
             }
         }
-        if let Err(e) = crate::bundle::check_size(&files) {
+        if let Err(e) = crate::bundle::check_size_within(&files, self.max_bundle) {
             return Self::text(e, true);
         }
         // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
@@ -1062,7 +1070,7 @@ impl<'a> Server<'a> {
         let before = validate::validate(ont);
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
         let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
-        match crate::bundle::queue(ont, &before, &spaces_root, &files, &reason, &self.via, "", crate::bundle::BUNDLE, branch) {
+        match crate::bundle::queue_within(ont, &before, &spaces_root, &files, &reason, &self.via, "", crate::bundle::BUNDLE, branch, self.max_bundle) {
             Ok(q) => Self::text(Self::pretty(&crate::bundle::answer(&q, self.review_link(&q.proposal.id), self.edit)), false),
             Err(e) => Self::text(e, true),
         }
@@ -2838,6 +2846,8 @@ pub struct Hub<'r> {
     /// Answering inside an app (`lorefile::McpSession`, #38): no history folder, so no git branch for
     /// a proposal and no History line, and the notes name the app.
     pub embedded: bool,
+    /// The most text `propose_bundle` takes: `bundle::MAX_BYTES`, or what the server allows (#128).
+    pub max_bundle: usize,
     /// The author of what this caller proposes: `VIA`, or a named connection; `author` adds the
     /// caller a person bound (`connection`, #68).
     pub via: String,
@@ -3271,7 +3281,7 @@ impl Hub<'_> {
                 return Err(sentence);
             }
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded));
+                let srv = build(&w, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -3300,7 +3310,7 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded));
+        let srv = build(&l, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
         Ok(f(&srv))
     }
 
@@ -3503,7 +3513,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, changed: Some(false), seen: None, spaces: None };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces: None };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -3688,7 +3698,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, changed: None, seen: None, spaces: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -3742,7 +3752,7 @@ mod tests {
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
         let shipped = reg.lock().unwrap().spaces.len() - 1;
         assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
-        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, changed: None, seen: None, spaces: None };
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None };
         let ask = |h: &mut super::Hub<'_>| {
             let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
             let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();

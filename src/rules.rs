@@ -364,7 +364,7 @@ pub fn compile(rule: &str) -> Result<Program, String> {
 }
 
 /// The functions and macros a rule may call: CEL's own, and Lorefile's arithmetic.
-pub const KNOWN_FUNCTIONS: [&str; 43] = [
+pub const KNOWN_FUNCTIONS: [&str; 44] = [
     "size", "contains", "startsWith", "endsWith", "matches", "string", "int", "uint", "double", "bytes", "bool", "type", "dyn",
     "timestamp", "duration", "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek", "getDayOfYear", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
     "has", "all", "exists", "exists_one", "map", "filter", "max", "min",
@@ -373,18 +373,22 @@ pub const KNOWN_FUNCTIONS: [&str; 43] = [
     "today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted",
     // Lorefile's own (format 5): whether a value is there, and a number rounded half away from zero
     "filled", "round",
+    // format 5, from 0.4.11 (#114): a function the app running Lorefile gives, called by name
+    "app",
 ];
 
 /// Lorefile's own functions (the last of `KNOWN_FUNCTIONS`): their errors are written in words that
 /// name the function themselves, so a check's answer shows them without CEL's "Error executing
 /// function 'metric':" in front. The first eight came with format 4, and a rule that calls one
 /// marks its space format 4 (`rule_format_4`); `filled` and `round` came with format 5
-/// (`FORMAT_5_FUNCTIONS`), and `rule_format_4` leaves them out.
-pub const OWN_FUNCTIONS: [&str; 10] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted", "filled", "round"];
+/// (`FORMAT_5_FUNCTIONS`), and `rule_format_4` leaves them out. `app` (#114) is listed here too: its
+/// errors are the app's own sentence, or Lorefile's saying the app gave no such function.
+pub const OWN_FUNCTIONS: [&str; 11] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted", "filled", "round", "app"];
 
 /// Lorefile's own functions that came with format 5 (spec D2): a rule that calls one needs format 5,
-/// never format 4.
-pub const FORMAT_5_FUNCTIONS: [&str; 2] = ["filled", "round"];
+/// never format 4. `app` joined in 0.4.11 (#114): the maintainer decided it is a normal part of
+/// format 5, not a preview, the one rule function a 0.4.x release adds (STABILITY.md, rule 1).
+pub const FORMAT_5_FUNCTIONS: [&str; 3] = ["filled", "round", "app"];
 
 /// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.3.4
 /// gave it one): `check` would answer "could not evaluate", so `validate` says it first (W104).
@@ -837,8 +841,16 @@ pub fn eval_expr(e: &cel::IdedExpr, vars: &IndexMap<String, Json>) -> Result<boo
     let _ = ctx.add_function("accepted", fn_accepted);
     let _ = ctx.add_function("filled", fn_filled);
     let _ = ctx.add_function("round", fn_round);
+    let _ = ctx.add_function("app", fn_app);
     let expr = numeric(e, &mut Vec::new());
-    match ctx.resolve(&expr) {
+    APP_FAILED.with(|f| *f.borrow_mut() = None);
+    let out = ctx.resolve(&expr);
+    // an app function that failed decides the answer, even where CEL's `||` or `&&` would have
+    // answered without it: the rule is unknown, never a pass (#114)
+    if let Some(why) = APP_FAILED.with(|f| f.borrow_mut().take()) {
+        return Err(why);
+    }
+    match out {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(format!("rule returned {:?}, expected true/false", other)),
         Err(e) => Err(error_words(e)),
@@ -906,9 +918,85 @@ pub fn parse_ref(s: &str) -> Option<(String, Option<String>, String)> {
     }
 }
 
+/// The spaces that have no space beside them: one kept in a bucket, or one a host opens among other
+/// people's spaces. What is beside such a folder is somebody else's, so a reference from it to another
+/// space names none, with the same answer whether a folder of that name is there or not, and nothing
+/// beside it is read. Plain folders on one computer keep their neighbours (format 4).
+///
+/// Each folder is kept as it was named and as its real path, worked out once when it is added, with how
+/// many times each was added: a bucket's `Home` and a host may both add one, and each forgets it when it
+/// closes (`forget_alone`).
+struct Alone {
+    /// Each name a folder is known by here, with how many additions name it.
+    names: std::collections::BTreeMap<std::path::PathBuf, usize>,
+    /// Each name it was added by, with its real path and how many times it was added so.
+    added: std::collections::BTreeMap<std::path::PathBuf, (std::path::PathBuf, usize)>,
+}
+
+static ALONE: std::sync::RwLock<Alone> = std::sync::RwLock::new(Alone { names: std::collections::BTreeMap::new(), added: std::collections::BTreeMap::new() });
+/// Whether `ALONE` holds any folder: while it holds none, a look takes no lock.
+static ANY_ALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on the space in `root` has no space beside it, for this process, until it is forgotten as
+/// many times as it was added (`ALONE`).
+pub fn alone(root: &std::path::Path) {
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut all = ALONE.write().unwrap_or_else(|e| e.into_inner());
+    let entry = all.added.entry(root.to_path_buf()).or_insert_with(|| (real.clone(), 0));
+    entry.1 += 1;
+    let real = entry.0.clone();
+    *all.names.entry(root.to_path_buf()).or_insert(0) += 1;
+    if real != root {
+        *all.names.entry(real).or_insert(0) += 1;
+    }
+    ANY_ALONE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The space in `root` is no longer one of those `alone` added, once for each time it was: a host calls
+/// it when it closes a space or fails to open one, and a bucket's `Home` when it is dropped. A folder
+/// never added is left as it is.
+pub fn forget_alone(root: &std::path::Path) {
+    let mut all = ALONE.write().unwrap_or_else(|e| e.into_inner());
+    let Some((real, n)) = all.added.get(root).cloned() else { return };
+    if n <= 1 {
+        all.added.remove(root);
+    } else if let Some(e) = all.added.get_mut(root) {
+        e.1 -= 1;
+    }
+    let mut less = |name: &std::path::Path| {
+        if let Some(k) = all.names.get_mut(name) {
+            *k -= 1;
+            if *k == 0 {
+                all.names.remove(name);
+            }
+        }
+    };
+    less(root);
+    if real != root {
+        less(&real);
+    }
+    ANY_ALONE.store(!all.names.is_empty(), std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the space in `root` has no space beside it (`alone`). A folder named as it was added is found
+/// at once; only a name not on the list is looked up on disk, for its real path.
+pub fn is_alone(root: &std::path::Path) -> bool {
+    if !ANY_ALONE.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    {
+        let all = ALONE.read().unwrap_or_else(|e| e.into_inner());
+        if all.names.contains_key(root) {
+            return true;
+        }
+    }
+    let Ok(real) = std::fs::canonicalize(root) else { return false };
+    ALONE.read().unwrap_or_else(|e| e.into_inner()).names.contains_key(&real)
+}
+
 /// The folder of the space a reference names, beside `root` on this server: a folder of that
 /// name, or one whose `ontology.yaml` says `name:` so. The space itself by either name too, which is
-/// all a space kept in a store can name.
+/// all a space kept in a store, or one with no space beside it, can name.
 fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
     let parent = root.parent()?;
     let own_name = |dir: &std::path::Path| -> Option<String> {
@@ -918,8 +1006,8 @@ fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathB
     if own_name(root).map(|n| n.eq_ignore_ascii_case(space)).unwrap_or(false) || root.file_name().map(|f| f.to_string_lossy().eq_ignore_ascii_case(space)).unwrap_or(false) {
         return Some(root.to_path_buf());
     }
-    // a space kept in a store (#72) has no folder, so none beside it
-    if crate::store::is_bound(root) {
+    // a space kept in a store (#72) has no folder, so none beside it; one in a bucket or a host has none either
+    if crate::store::is_bound(root) || is_alone(root) {
         return None;
     }
     let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(parent).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("ontology.yaml").is_file()).collect();
@@ -1067,6 +1155,300 @@ pub fn literal_calls(p: &Program, names: &[&str]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     walk(p.expression(), names, &mut out);
     out
+}
+
+// ---------------- functions an app gives (format 5, from 0.4.11, #114) ----------------
+
+/// A function the app running Lorefile gives a guardrail, called from a rule as
+/// `app("name", …)` (#114). It gets the values the rule passes after the name, as JSON, and gives
+/// back one value, or a sentence saying why it can't. It only computes a value from what it is
+/// given: Lorefile hands it no file, no credential and no way to write (STABILITY.md, rule 11).
+pub type AppFunction = Arc<dyn Fn(&[Json]) -> Result<Json, String> + Send + Sync>;
+
+/// The functions an app gives, by name.
+pub type AppFunctions = Arc<IndexMap<String, AppFunction>>;
+
+/// How long a check waits for one call of an app's function. Past it the guardrail is unknown,
+/// and the call is left to finish on its own thread; its answer is not read.
+pub const APP_FUNCTION_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long all the `app(…)` calls of one request, or one call of the library, may wait in all. Past it
+/// the rest are not made, and the guardrails that need them are unknown.
+pub const APP_FUNCTIONS_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How many calls of one app function may still be running after a check gave up on them. Past it the
+/// function is not called again until one of them ends, so a function that hangs ties up no more threads.
+pub const APP_GIVEN_UP_MOST: usize = 4;
+
+/// The calls given up on that still run, by function (the address of the app's function).
+static GIVEN_UP: std::sync::Mutex<std::collections::BTreeMap<usize, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn given_up(key: usize, by: isize) -> usize {
+    let mut all = GIVEN_UP.lock().unwrap_or_else(|e| e.into_inner());
+    let n = all.entry(key).or_insert(0);
+    *n = if by < 0 { n.saturating_sub(by.unsigned_abs()) } else { *n + by as usize };
+    let now = *n;
+    if now == 0 {
+        all.remove(&key);
+    }
+    now
+}
+
+thread_local! {
+    /// The functions `app(…)` may call while this thread serves one request or one library call,
+    /// set by `with_app_functions`; none outside one.
+    static APP: std::cell::RefCell<Option<AppFunctions>> = const { std::cell::RefCell::new(None) };
+    /// The first `app(…)` call that failed in the rule `eval_expr` is evaluating, in words.
+    static APP_FAILED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// How long the `app(…)` calls of this request, or this call of the library, waited so far.
+    static APP_SPENT: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    /// The app function whose call failed first in the check going on: no other is called in it.
+    static APP_STOPPED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A check begins: an app function that failed in the last one is called again in this one.
+pub fn app_check_begins() {
+    APP_STOPPED.with(|s| s.borrow_mut().take());
+}
+
+/// Runs `f` with `fns` as the functions `app(…)` may call (none for `None`), and puts back what
+/// was set before when `f` returns or panics. A server wraps each request in it, and the library
+/// each call of a `Space`.
+pub fn with_app_functions<T>(fns: Option<&AppFunctions>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<AppFunctions>, Option<std::time::Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            APP.with(|a| *a.borrow_mut() = before);
+            if let Some(spent) = self.1 {
+                APP_SPENT.set(spent);
+            }
+        }
+    }
+    let before = APP.with(|a| std::mem::replace(&mut *a.borrow_mut(), fns.cloned()));
+    // the outermost one starts the budget (`APP_FUNCTIONS_BUDGET`); one inside it shares it
+    let spent = before.is_none().then(|| APP_SPENT.replace(std::time::Duration::ZERO));
+    if before.is_none() {
+        app_check_begins();
+    }
+    let _restore = Restore(before, spent);
+    f()
+}
+
+/// The names of the functions `app(…)` may call here and now: none outside `with_app_functions`.
+pub fn app_function_names() -> Vec<String> {
+    APP.with(|a| a.borrow().as_ref().map(|m| m.keys().cloned().collect()).unwrap_or_default())
+}
+
+/// A rule's value as the JSON an app's function gets: text, numbers, true/false, null, lists and
+/// maps as they are; a timestamp as RFC 3339 text, a duration as its seconds, bytes as a list of
+/// numbers.
+fn cel_to_json(v: &Value) -> Json {
+    match v {
+        Value::Null => Json::Null,
+        Value::Bool(b) => json!(b),
+        Value::Int(i) => json!(i),
+        Value::UInt(u) => json!(u),
+        Value::Float(f) => serde_json::Number::from_f64(*f).map(Json::Number).unwrap_or(Json::Null),
+        Value::String(s) => json!(s.as_str()),
+        Value::Bytes(b) => json!(b.as_slice()),
+        Value::List(l) => Json::Array(l.iter().map(cel_to_json).collect()),
+        Value::Map(m) => {
+            let mut out: Vec<(String, Json)> = m
+                .map
+                .iter()
+                .map(|(k, v)| {
+                    let key = match k {
+                        cel::objects::Key::String(s) => s.to_string(),
+                        cel::objects::Key::Int(i) => i.to_string(),
+                        cel::objects::Key::Uint(u) => u.to_string(),
+                        cel::objects::Key::Bool(b) => b.to_string(),
+                    };
+                    (key, cel_to_json(v))
+                })
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            Json::Object(out.into_iter().collect())
+        }
+        Value::Timestamp(t) => json!(t.to_rfc3339()),
+        Value::Duration(d) => json!(d.num_milliseconds() as f64 / 1000.0),
+        other => json!(format!("{:?}", other)),
+    }
+}
+
+/// `app("name", …)`: the value the app's function `name` gives for the values after the name.
+/// A function this copy wasn't given, one that says it can't, panics or takes longer than
+/// `APP_FUNCTION_LIMIT` makes the rule unknown with a sentence that names it (`eval_expr`). After
+/// that, the rule's other calls are not made, and after a call that failed, no other call in the same
+/// check (`app_check_begins`); nor is any once the request's `APP_FUNCTIONS_BUDGET` is spent, or while
+/// too many calls of the function are still running (`APP_GIVEN_UP_MOST`).
+fn fn_app(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    // the rule is unknown already: its other calls would change nothing
+    if let Some(why) = APP_FAILED.with(|f| f.borrow().clone()) {
+        return Err(cel::ExecutionError::function_error("app", why));
+    }
+    // a call failed in this check: none is made again until the next one, so a function that hangs is
+    // waited for once a check, not once a guardrail
+    let stopped = APP_STOPPED.with(|s| s.borrow().clone());
+    let fail = |why: String| {
+        APP_FAILED.with(|f| {
+            let mut first = f.borrow_mut();
+            if first.is_none() {
+                *first = Some(why.clone());
+            }
+        });
+        Err(cel::ExecutionError::function_error("app", why))
+    };
+    let name = match args.first() {
+        Some(Value::String(s)) => s.to_string(),
+        _ => return fail("app() takes the name of the app's function in quotes first: app(\"fraud_score\", order.order_id)".to_string()),
+    };
+    if let Some(first) = stopped {
+        return fail(format!("the app's functions were not called again in this check after `{}` failed, so `{}` can't be checked here", first, name));
+    }
+    let given: Vec<Json> = args.iter().skip(1).map(cel_to_json).collect();
+    let Some(func) = APP.with(|a| a.borrow().as_ref().and_then(|m| m.get(&name).cloned())) else {
+        return fail(format!("`{}`{}\"{}\", …)), and this copy of Lorefile was given none by that name, so this can't be checked here", name, NOT_GIVEN, name));
+    };
+    let left = APP_FUNCTIONS_BUDGET.saturating_sub(APP_SPENT.get());
+    if left.is_zero() {
+        return fail(format!("the app's functions had {} s in all for this request and used them, so `{}` was not called and this can't be checked here", APP_FUNCTIONS_BUDGET.as_secs(), name));
+    }
+    let began = std::time::Instant::now();
+    let out = call_app(&name, func, given, APP_FUNCTION_LIMIT.min(left));
+    APP_SPENT.set(APP_SPENT.get() + began.elapsed());
+    if out.is_err() {
+        APP_STOPPED.with(|s| *s.borrow_mut() = Some(name.clone()));
+    }
+    match out {
+        Ok(v) => Ok(json_to_cel(&v)),
+        Err(_) if left < APP_FUNCTION_LIMIT && APP_SPENT.get() >= APP_FUNCTIONS_BUDGET => fail(format!("the app's functions had {} s in all for this request and used them while `{}` ran, so this can't be checked here", APP_FUNCTIONS_BUDGET.as_secs(), name)),
+        Err(why) => fail(why),
+    }
+}
+
+/// What made a rule unknown when it was an `app(…)` call, read back from `fn_app`'s sentence: a function
+/// this copy of Lorefile wasn't given (by name), or one that failed, was slow or wasn't called. Neither is
+/// fixed by fetching data, so the answer says what does (ontology review).
+#[derive(Debug, PartialEq)]
+pub enum AppFailure {
+    NotGiven(String),
+    Failed,
+}
+
+/// `fn_app`'s words for a function it wasn't given, after the name in backquotes.
+const NOT_GIVEN: &str = " is a function the app running Lorefile gives (app(";
+
+/// The `app(…)` failure an error of a rule is, if it is one (`AppFailure`).
+pub fn app_failure(error: &str) -> Option<AppFailure> {
+    let not_given = error.strip_prefix('`').and_then(|rest| rest.split_once('`')).filter(|(_, tail)| tail.starts_with(NOT_GIVEN));
+    match not_given {
+        Some((name, _)) => Some(AppFailure::NotGiven(name.to_string())),
+        None if error.starts_with("the app's function") || error.starts_with("app() takes") => Some(AppFailure::Failed),
+        None => None,
+    }
+}
+
+/// What fixes a check that is unknown for these causes, a sentence each: data that was missing, app
+/// functions this copy wasn't given, app functions that failed or were slow.
+pub fn what_fixes_it(data: bool, not_given: usize, app_failed: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if data {
+        out.push("Fetch the missing rows or fields with your own connector and pass them inline.".to_string());
+    }
+    if not_given > 0 {
+        out.push(format!("The app that runs Lorefile must give {}; fetching data won't help.", if not_given == 1 { "it" } else { "them" }));
+    }
+    if app_failed {
+        out.push("An app function that failed or was slow is the app's to put right, not the data's: check again when it answers.".to_string());
+    }
+    out
+}
+
+/// The names each `app(…)` call in a rule gives first, as written in quotes; `None` for a call
+/// whose first value is not a name in quotes (`validate`, W170).
+pub fn app_calls(p: &Program) -> Vec<Option<String>> {
+    use cel::common::ast::{EntryExpr, Expr, LiteralValue};
+    fn walk(x: &cel::IdedExpr, out: &mut Vec<Option<String>>) {
+        match &x.expr {
+            Expr::Call(c) => {
+                if c.target.is_none() && c.func_name == "app" {
+                    out.push(match c.args.first().map(|a| &a.expr) {
+                        Some(Expr::Literal(LiteralValue::String(s))) => Some(s.to_string()),
+                        _ => None,
+                    });
+                }
+                if let Some(t) = &c.target {
+                    walk(t, out);
+                }
+                c.args.iter().for_each(|a| walk(a, out));
+            }
+            Expr::Select(s) => walk(&s.operand, out),
+            Expr::Comprehension(c) => {
+                for y in [&c.iter_range, &c.accu_init, &c.loop_cond, &c.loop_step, &c.result] {
+                    walk(y, out);
+                }
+            }
+            Expr::List(l) => l.elements.iter().for_each(|y| walk(y, out)),
+            Expr::Map(m) => {
+                for en in &m.entries {
+                    if let EntryExpr::MapEntry(me) = &en.expr {
+                        walk(&me.key, out);
+                        walk(&me.value, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(p.expression(), &mut out);
+    out.dedup();
+    out
+}
+
+/// Calls an app's function on a thread of its own, so a panic stays there and a slow call is
+/// given up after `limit`. A function with `APP_GIVEN_UP_MOST` calls given up on and still running is
+/// not called.
+fn call_app(name: &str, func: AppFunction, given: Vec<Json>, limit: std::time::Duration) -> Result<Json, String> {
+    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    let key = Arc::as_ptr(&func) as *const u8 as usize;
+    let running = given_up(key, 0);
+    if running >= APP_GIVEN_UP_MOST {
+        return Err(format!("the app's function `{}` has {} calls that never came back, so it is not called again until one does, and this can't be checked here", name, running));
+    }
+    // 0: running, 1: ended, 2: given up on (and counted in GIVEN_UP until it ends)
+    let state = Arc::new(AtomicU8::new(0));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ends = state.clone();
+    let started = std::thread::Builder::new().name("lorefile-app-function".into()).spawn(move || {
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func(&given)));
+        if ends.compare_exchange(0, 1, SeqCst, SeqCst).is_err() {
+            given_up(key, -1);
+        }
+        let _ = tx.send(out);
+    });
+    if let Err(e) = started {
+        return Err(format!("the app's function `{}` could not be called ({}), so this can't be checked here", name, e));
+    }
+    let answer = rx.recv_timeout(limit);
+    if matches!(answer, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+        // counted first, so that a call ending just now takes itself off again
+        given_up(key, 1);
+        if state.compare_exchange(0, 2, SeqCst, SeqCst).is_err() {
+            given_up(key, -1);
+        }
+    }
+    match answer {
+        Ok(Ok(Ok(v))) => Ok(v),
+        Ok(Ok(Err(why))) => Err(format!("the app's function `{}` gave no value: {}", name, why)),
+        Ok(Err(panic)) => {
+            let what = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_else(|| "no message".into());
+            Err(format!("the app's function `{}` failed ({}), so this can't be checked here", name, what))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!("the app's function `{}` took longer than {} s, so this can't be checked here", name, limit.as_secs_f64())),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(format!("the app's function `{}` stopped without a value, so this can't be checked here", name)),
+    }
 }
 
 // ---------------- filled() and round() (format 5, spec D2) ----------------
@@ -2783,6 +3165,7 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let metric_values = metric_values_read(metrics.clone());
     set_metric_values(metric_values.clone());
     set_space(&ont.root);
+    app_check_begins();
     let action = ont.action(action_name).ok_or_else(|| anyhow!("{}", unknown_action(ont, action_name)))?;
     let mut notes = Vec::new();
     // a retired action still checks, with the same verdict; the note says what replaced it (format 5, D6)
@@ -2984,10 +3367,28 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let summary = match rules_verdict {
         "unknown" => {
             let mut parts: Vec<String> = missing.iter().map(|m| format!("`{}` = {} was not found in {} data", m.name, m.key, m.type_name)).collect();
+            // what fixes it: data the agent can fetch, or the app's functions, which no data replaces
+            let (mut data, mut not_given, mut app_failed) = (!missing.is_empty(), Vec::<String>::new(), false);
             for r in results.iter().filter(|r| !r.passed && r.error.is_some() && r.severity != Severity::Info) {
-                parts.push(format!("{} could not be evaluated ({})", r.id, r.error.clone().unwrap_or_default()));
+                let error = r.error.clone().unwrap_or_default();
+                match app_failure(&error) {
+                    Some(AppFailure::NotGiven(name)) => {
+                        parts.push(format!("{} could not be evaluated, as it reads app(\"{}\"), which this copy of Lorefile wasn't given", r.id, name));
+                        if !not_given.contains(&name) {
+                            not_given.push(name);
+                        }
+                    }
+                    Some(AppFailure::Failed) => {
+                        app_failed = true;
+                        parts.push(format!("{} could not be evaluated ({})", r.id, error));
+                    }
+                    None => {
+                        data = true;
+                        parts.push(format!("{} could not be evaluated ({})", r.id, error));
+                    }
+                }
             }
-            format!("{} could not be checked: {}. Fetch the missing rows or fields with your own connector and pass them inline.", action.name, parts.join("; "))
+            format!("{} could not be checked: {}. {}", action.name, parts.join("; "), what_fixes_it(data || parts.is_empty(), not_given.len(), app_failed).join(" "))
         }
         "pass" if infos.is_empty() => format!("{} may proceed: all {} rules hold.", action.name, results.len()),
         "pass" => format!("{} may proceed{}.", action.name, tail("note", &infos)),
@@ -3070,6 +3471,156 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
 
 #[cfg(test)]
 mod tests {
+    fn app_fns(name: &str, f: impl Fn(&[Json]) -> Result<Json, String> + Send + Sync + 'static) -> AppFunctions {
+        let mut all = IndexMap::new();
+        all.insert(name.to_string(), Arc::new(f) as AppFunction);
+        Arc::new(all)
+    }
+
+    /// The review's probe: five calls of a function that hangs took 10 s and left five threads behind.
+    /// The first call that fails makes the rule unknown, and the other four are not made.
+    #[test]
+    fn after_one_app_call_fails_the_rule_makes_no_more() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = calls.clone();
+        let fns = app_fns("slow", move |_| {
+            n.fetch_add(1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            Ok(json!(1))
+        });
+        let p = compile(r#"[1, 2, 3, 4, 5].all(x, app("slow", x) > 0)"#).unwrap();
+        let began = std::time::Instant::now();
+        let out = with_app_functions(Some(&fns), || eval(&p, &IndexMap::new()));
+        assert!(matches!(&out, Err(e) if e.contains("took longer than 2 s")), "{:?}", out);
+        assert!(began.elapsed() < std::time::Duration::from_millis(2400), "{:?}", began.elapsed());
+        assert_eq!(calls.load(SeqCst), 1);
+    }
+
+    /// The calls of one request share `APP_FUNCTIONS_BUDGET`: four slow ones fit, the fifth has what is
+    /// left, and after it nothing more is called in that request. The next request has its own.
+    #[test]
+    fn the_app_calls_of_one_request_share_a_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = calls.clone();
+        let fns = app_fns("steady", move |_| {
+            n.fetch_add(1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            Ok(json!(1))
+        });
+        let (many, one) = (compile(r#"[1, 2, 3, 4, 5, 6].all(x, app("steady", x) > 0)"#).unwrap(), compile(r#"app("steady", 1) > 0"#).unwrap());
+        with_app_functions(Some(&fns), || {
+            let began = std::time::Instant::now();
+            let out = eval(&many, &IndexMap::new());
+            assert!(matches!(&out, Err(e) if e.contains("had 5 s in all for this request and used them")), "{:?}", out);
+            assert!(began.elapsed() < std::time::Duration::from_millis(5800), "{:?}", began.elapsed());
+            assert_eq!(calls.load(SeqCst), 5);
+            // the next check of the same request
+            app_check_begins();
+            let out = eval(&one, &IndexMap::new());
+            assert!(matches!(&out, Err(e) if e.contains("used them, so `steady` was not called")), "{:?}", out);
+            assert_eq!(calls.load(SeqCst), 5);
+        });
+        assert_eq!(with_app_functions(Some(&fns), || eval(&one, &IndexMap::new())), Ok(true));
+    }
+
+    /// One failed call stops the check's other `app(…)` calls, in every guardrail after it, until the next
+    /// check (engineer review): a function that hangs is waited for once a check.
+    #[test]
+    fn after_one_app_call_fails_the_check_makes_no_more() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = calls.clone();
+        let fns = app_fns("slow", move |_| {
+            n.fetch_add(1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            Ok(json!(1))
+        });
+        let (first, second) = (compile(r#"app("slow", 1) > 0"#).unwrap(), compile(r#"app("slow", 2) > 0"#).unwrap());
+        with_app_functions(Some(&fns), || {
+            app_check_begins();
+            assert!(eval(&first, &IndexMap::new()).is_err());
+            let began = std::time::Instant::now();
+            let out = eval(&second, &IndexMap::new());
+            assert!(matches!(&out, Err(e) if e.contains("not called again in this check after `slow` failed")), "{:?}", out);
+            assert!(began.elapsed() < std::time::Duration::from_millis(500), "{:?}", began.elapsed());
+            assert_eq!(calls.load(SeqCst), 1);
+            assert!(matches!(app_failure(out.as_ref().unwrap_err()), Some(AppFailure::Failed)));
+            // the next check calls it again
+            app_check_begins();
+            assert!(eval(&second, &IndexMap::new()).is_err());
+            assert_eq!(calls.load(SeqCst), 2);
+        });
+    }
+
+    /// A folder with no space beside it is found by the name it was added by and by its real path; it is
+    /// on the list until forgotten as many times as it was added, and a folder never added is left alone.
+    #[test]
+    fn a_folder_is_alone_until_forgotten_as_often_as_it_was_added() {
+        let at = std::env::temp_dir().join(format!("lorefile-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(at.join("acme")).unwrap();
+        let (acme, never) = (at.join("acme"), at.join("never"));
+        assert!(!is_alone(&acme));
+        alone(&acme);
+        alone(&acme);
+        assert!(is_alone(&acme) && !is_alone(&never));
+        assert!(is_alone(&std::fs::canonicalize(&acme).unwrap()), "by its real path");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&acme, at.join("link")).unwrap();
+            assert!(is_alone(&at.join("link")), "by another name for it");
+        }
+        forget_alone(&never);
+        forget_alone(&acme);
+        assert!(is_alone(&acme), "added twice, forgotten once");
+        forget_alone(&acme);
+        assert!(!is_alone(&acme) && !is_alone(&std::fs::canonicalize(&acme).unwrap()));
+        forget_alone(&acme);
+        assert!(!is_alone(&acme));
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// A function that never comes back ties up `APP_GIVEN_UP_MOST` threads at most: after that it is not
+    /// called, and the rule is unknown at once. When its calls come back it is called again.
+    #[test]
+    fn a_function_that_hangs_ties_up_few_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Condvar, Mutex};
+        let open = Arc::new((Mutex::new(false), Condvar::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (o, n) = (open.clone(), calls.clone());
+        let f: AppFunction = Arc::new(move |_: &[Json]| {
+            n.fetch_add(1, SeqCst);
+            let mut done = o.0.lock().unwrap();
+            while !*done {
+                done = o.1.wait(done).unwrap();
+            }
+            Ok(json!(1))
+        });
+        let short = std::time::Duration::from_millis(50);
+        for _ in 0..APP_GIVEN_UP_MOST {
+            let e = call_app("hangs", f.clone(), vec![], short).unwrap_err();
+            assert!(e.contains("took longer"), "{}", e);
+        }
+        let e = call_app("hangs", f.clone(), vec![], short).unwrap_err();
+        assert!(e.contains(&format!("has {} calls that never came back", APP_GIVEN_UP_MOST)), "{}", e);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while calls.load(SeqCst) < APP_GIVEN_UP_MOST && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(SeqCst), APP_GIVEN_UP_MOST, "the refused one was called");
+        // they come back, and it is called again
+        *open.0.lock().unwrap() = true;
+        open.1.notify_all();
+        let key = Arc::as_ptr(&f) as *const u8 as usize;
+        while given_up(key, 0) > 0 && std::time::Instant::now() < until + std::time::Duration::from_secs(3) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(call_app("hangs", f.clone(), vec![], std::time::Duration::from_secs(2)), Ok(json!(1)));
+    }
+
     #[test]
     fn shorthands_are_written_out_as_plain_cel() {
         assert_eq!(sugar(r#"count(rows(e, "D.for_e"), d, d.ok) == 0"#), r#"(rows(e, "D.for_e")).filter(d, d.ok).size() == 0"#);

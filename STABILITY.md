@@ -21,7 +21,19 @@ Three levels:
 
 1. **The file format is format 5 in every 0.4.x release.** No 0.4.x release
    adds a key, a value, a kind of file or a rule function, except as a preview
-   (rule 4) or under `extra:` (rule 5). `stability/format-5.txt` is the full
+   (rule 4) or under `extra:` (rule 5). One exception, decided by the
+   maintainer for 0.4.11 (#114): the rule function `app("name", …)`, which
+   calls a function the app running Lorefile gives, is a normal part of
+   format 5 from 0.4.11, not a preview. It is the one rule function a 0.4.x
+   release adds, and `stability/format-5.txt` gains its one line; the format
+   guard allows exactly that line. A space that uses it still reads in 0.4.0
+   to 0.4.10, which don't know `app` and warn (W104): a rule that needs its
+   value is unknown there, but a rule that can be decided without it can pass
+   or block there (`app("fraud_score", order.order_id) <= 80 || order.total <
+   10` passes for an order under 10), where 0.4.11 answers unknown. Why: an
+   app that runs Lorefile inside it has logic a guardrail should read (a
+   fraud score, a credit check), and a preview may be withdrawn in any 0.4.x
+   release, which an app can't build on. `stability/format-5.txt` is the full
    list, generated from the code; a test fails if the two differ, and CI
    fails if a released list is edited or removed: it is compared with its
    first frozen copy, a commit on `main` the guard names, and with the last
@@ -50,7 +62,9 @@ Three levels:
    without the pin file changing too.
 3. **An older copy never misreads.** It refuses in one sentence: E019 for a
    newer format, E036 for a preview it doesn't have. Lorefile 0.3.x refuses
-   a format 5 space with E019 on every path.
+   a format 5 space with E019 on every path. One exception, `app(…)` (rule
+   1): 0.4.0 to 0.4.10 don't refuse a space that calls it, they warn (W104)
+   and read the rest.
 4. **A preview is opt-in and may change.** A space turns one on by name in
    `preview:` (`lorefile preview on <name>`; only a person does). A preview
    may change shape, or be withdrawn, in any 0.4.x release. A copy that can't
@@ -112,7 +126,16 @@ Three levels:
    else. One exception (0.4.10, the `bucket` feature): a server started with
    `ServeOptions::bucket` reads that bucket's key, the server's and never the
    space's, where Google's own tools look for it, uses it for that bucket only
-   and keeps it nowhere. Since
+   and keeps it nowhere. A server started with `ServeOptions::bucket_pass`
+   (0.4.11, #115, experimental) reads no key at all: the app lends it a
+   short-lived Google access token when it needs one, and Lorefile keeps that
+   token in memory only, sends it to Cloud Storage only (or to a stand-in on
+   this computer, never elsewhere), and never writes, logs or shows it. `Space::function` and `ServeOptions::function` (0.4.11,
+   #114) give a guardrail a function of the app's own, called by
+   `app("name", …)`: Lorefile passes it the values the rule gives and reads
+   back one value. It runs in the app's process, on a thread of its own;
+   Lorefile hands it no file, no credential and no way to write, and runs no
+   action for it. Since
    0.4.2 it writes a space's YAML files in these ways only. The first three,
    and `Space::copy_to` at the end of the list, go through the page's save gate (the change compiled again on today's
    files, refused if the space would have an error, written, committed as one
@@ -134,6 +157,13 @@ Three levels:
    - That server's agents, with `allow_edit(true)`: an agent's clean change
      is written straight in, marked unverified, as `lorefile serve
      --allow-edit` writes it.
+   - `lorefile::Host` (0.4.11, #117, experimental) answers requests for many
+     spaces in one process. Each space runs exactly as a `Server` started on
+     it with the same options would: the same sign-in, the same writes, the
+     same bucket key. A host holds no credential of its own, runs no action,
+     and writes nothing a `Server` would not. Its spaces, and a space kept
+     in a bucket, see no space beside them: a rule's `defined()`,
+     `accepted()` and `uses:` read nothing beside their folder.
    - `Space::copy_to` (0.4.8, #72, experimental) copies a space into an empty
      store (an app's own, a `MemoryStore`, or an empty folder): every YAML file
      it is read from, compiled together, refused if that space would have an
@@ -438,6 +468,8 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              `--events-webhook-file` and `--events-secret-file` (0.4.5);
              `serve --bucket`, and how a space is laid out in the bucket
              (0.4.10);
+             `serve --menu`, `--no-mcp-sessions`, `--no-mcp-streams` and
+             `--max-upload-mb` (0.4.11);
              `sync` and its flags, and `push` and `pull` with
              `--token-stdin` (0.4.8)
 Events       the events for a host (0.4.5): their `kind` words
@@ -481,7 +513,13 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `Space::on_event`, `ServeOptions::on_event`,
              `McpOptions::on_event` and the three `events_private` (0.4.5);
              `Team`, `TeamRow`, `TokenRow::person` and
-             `ServeOptions::require_review` (0.4.10)
+             `ServeOptions::require_review` (0.4.10);
+             `ServeOptions::menu`, `ServeOptions::identify` on the page
+             (`HostRequest::path` and `method` show page requests too),
+             `ServeOptions::mcp_sessions`, `ServeOptions::mcp_streams`,
+             `ServeOptions::max_upload_mb`, `ServeOptions::bucket_pass`,
+             `ServeOptions::function`, and `Host`, `Ask` and `Reply`
+             (0.4.11)
 
 ## Internal
 

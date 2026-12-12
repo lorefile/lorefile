@@ -340,6 +340,7 @@ retired.use                                  text
 rule arithmetic + - * /                      on numbers, dates and durations written as text (Lorefile's own)
 rule fn accepted                             Lorefile's own (format 4)
 rule fn all                                  the rule language's (CEL)
+rule fn app                                  a function the app running Lorefile gives, by name (format 5, from 0.4.11)
 rule fn bool                                 the rule language's (CEL)
 rule fn bytes                                the rule language's (CEL)
 rule fn contains                             the rule language's (CEL)

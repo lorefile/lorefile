@@ -229,6 +229,27 @@ enum Cmd {
         /// --tools gets that set instead, wider or narrower.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
+        /// [experimental] /mcp hands out no session: no Mcp-Session-Id after initialize, and an id
+        /// an AI app still sends is answered as if it sent none. For several servers at one address
+        /// (a load balancer, serverless functions), where the next request may reach another one.
+        /// It turns the notification stream off too: an app calls a tool again to see a change.
+        #[arg(long)]
+        no_mcp_sessions: bool,
+        /// [experimental] GET /mcp opens no notification stream (405), so no thread is held for
+        /// one. Sessions still note a change made outside in their next tool answer.
+        #[arg(long)]
+        no_mcp_streams: bool,
+        /// [experimental] The largest upload, in megabytes (1 to 100): a request body on the page
+        /// and the text of one bundle, 4 MB and 5 MB without it. /mcp then takes twice that and 2 MB
+        /// more. A body over its limit is refused by its declared length, before it is read.
+        #[arg(long, value_name = "MB")]
+        max_upload_mb: Option<u32>,
+        /// [experimental] One more link in the page's side menu, after Use, on every screen
+        /// (repeatable, 20 at most): LABEL=ADDRESS, or GROUP: LABEL=ADDRESS, e.g.
+        /// "Help=https://wiki.example.com/lorefile". The address is a path on this site (/account) or
+        /// an https:// address; anything else is refused. A link given without a group goes in Links.
+        #[arg(long = "menu", value_name = "LINK", value_parser = menu_arg)]
+        menu: Vec<serve::MenuLink>,
         /// [experimental] Append one JSON line per event to this file (#74): proposals queued,
         /// accepted and set aside, checks, saves and changes made outside, named tokens in use.
         /// Outside the served folder, or under its .lorefile/. The activity log is kept as before.
@@ -1183,7 +1204,38 @@ pub fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
-        Cmd::Serve { port, host, allow_edit, require_review, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, events_log, events_private, events_webhook, events_webhook_file, events_secret_file, .. } => {
+        Cmd::Serve {
+            port,
+            host,
+            allow_edit,
+            require_review,
+            commit_edits,
+            no_commit_edits,
+            no_history,
+            token,
+            agent_token,
+            no_auth,
+            no_oauth,
+            public_url,
+            oauth_redirect,
+            allow_host,
+            tools,
+            events_log,
+            events_private,
+            events_webhook,
+            events_webhook_file,
+            events_secret_file,
+            // lane A: page
+            menu,
+            // lane B: rule functions
+            // lane C: bucket
+            // lane E: mcp
+            no_mcp_sessions,
+            no_mcp_streams,
+            max_upload_mb,
+            // lane D: host
+            ..
+        } => {
             let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
@@ -1196,7 +1248,27 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples, events, home);
+            let (events, events_said) = match events {
+                Some((hook, said)) => (Some(hook), Some(said)),
+                None => (None, None),
+            };
+            let setup = serve::Setup {
+                flags,
+                tools: tools.unwrap_or_default(),
+                examples: cli.examples,
+                events,
+                home,
+                // lane A: page
+                menu,
+                // lane B: rule functions
+                // lane C: bucket
+                // lane E: mcp
+                mcp: serve::McpHttp { sessions: !no_mcp_sessions, streams: !no_mcp_streams },
+                uploads: serve::Uploads::of_mb(max_upload_mb).map_err(|e| anyhow::anyhow!("--max-upload-mb: {}", e))?,
+                // lane D: host
+                ..serve::Setup::new(reg, edit, login)
+            };
+            return serve::run(setup, &host, port, None, events_said);
         }
         _ => {}
     }
@@ -2436,6 +2508,11 @@ fn tools_arg(text: &str) -> Result<mcp::ToolSet, String> {
     mcp::ToolSet::parse(text)
 }
 
+/// `lorefile serve --menu`: one link for the page's menu (#112), checked as the library checks one.
+fn menu_arg(text: &str) -> Result<serve::MenuLink, String> {
+    serve::menu_flag(text)
+}
+
 /// `lorefile token add <name>`: a token's name (#43).
 fn token_name_arg(text: &str) -> Result<String, String> {
     tokens::name_ok(text).map(|()| text.to_string())
@@ -2761,7 +2838,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false, None, None)
+    serve::run(serve::Setup::new(reg, edit_config(true, false, false), login), "127.0.0.1", first_run_port(), Some(open), None)
 }
 
 /// `lorefile examples`: list, add, remove.

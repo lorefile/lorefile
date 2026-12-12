@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value as Json};
 use std::sync::Arc;
 
-/// The version of this copy of Lorefile (`"0.4.10"`), and so of the packs compiled into it.
+/// The version of this copy of Lorefile (its `Cargo.toml` version), and so of the packs compiled into it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The file format this copy reads and writes: 5 in every 0.4.x release.
@@ -47,11 +47,15 @@ pub struct Space {
     /// The files as this space's own last accept left them, shared by its clones: `refresh` tells
     /// no outside change for what it wrote itself.
     own: Arc<std::sync::Mutex<Option<crate::spaces::Fingerprint>>>,
+    // lane B: rule functions
+    /// The functions a guardrail reads with `app("name", …)` ([`Space::function`], #114), kept
+    /// through `include_private` and `refresh`.
+    functions: crate::rules::AppFunctions,
 }
 
 impl std::fmt::Debug for Space {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Space").field("dir", &self.loaded.dir).field("includes_private", &self.private).field("on_event", &self.events.is_some()).field("events_private", &self.events_private).finish()
+        f.debug_struct("Space").field("dir", &self.loaded.dir).field("includes_private", &self.private).field("on_event", &self.events.is_some()).field("events_private", &self.events_private).field("functions", &self.functions.keys().collect::<Vec<_>>()).finish()
     }
 }
 
@@ -87,7 +91,7 @@ impl Space {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default(), functions: Arc::default() })
     }
 
     /// \[experimental\] Read and compile a space kept in a [`Store`] (#72): your app's database, an
@@ -139,7 +143,7 @@ impl Space {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default(), functions: Arc::default() })
     }
 
     /// \[experimental\] The space's past changes, newest first, at most `limit` (#72): a folder's
@@ -311,7 +315,7 @@ impl Space {
             return Err(Error::Io { message: format!("{}. Not copied: {} ({}). The new store holds the files now, so a second copy into it is refused: {}, or empty it and copy once more.", moved, left.join(", "), why, again) });
         }
         let copy = Space::open(to).map_err(|e| Error::Io { message: format!("{}, all of it, but the new store could not be read back ({}): open it with Space::open.", moved, e) })?;
-        Ok(Space { private: self.private, events: self.events.clone(), events_private: self.events_private, ..copy })
+        Ok(Space { private: self.private, events: self.events.clone(), events_private: self.events_private, functions: self.functions.clone(), ..copy })
     }
 
     /// The same space, answering with its private definitions shown and tagged, as MCP answers a
@@ -450,13 +454,14 @@ impl Space {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default() })
+        Ok(Space { loaded: Arc::new(loaded), private: false, events: None, events_private: false, own: Arc::default(), functions: Arc::default() })
     }
 
     /// Run `f` with this space's callback collecting what it emits, told once `f` is done.
     fn scoped<T>(&self, f: impl FnOnce() -> T) -> T {
         let hook = self.events.as_ref().map(|sink| crate::events::Hook { sink: sink.clone(), private: self.events_private });
-        crate::events::scoped(hook.as_ref(), None, f)
+        // lane B: rule functions (the ones `app(…)` may call during this call)
+        crate::events::scoped(hook.as_ref(), None, || crate::rules::with_app_functions(Some(&self.functions), f))
     }
 
     /// Run one call that reads this space again: for a space kept in a store (#72), a store call that
@@ -474,7 +479,8 @@ impl Space {
     /// level and holds back its words.
     pub fn validate(&self) -> Report {
         let l = &*self.loaded;
-        let mut j = json!({ "diagnostics": l.report.diags });
+        // lane B: rule functions (no W170 for a function this space was given)
+        let mut j = json!({ "diagnostics": crate::validate::without_known_app_functions(&l.ont, &l.report.diags, &self.function_names()) });
         hold_back_private_files(&mut j, self.private, true);
         if !self.private {
             crate::private::hold_back_diags(&mut j, l.private_set(), l.scrub());
@@ -1332,6 +1338,50 @@ impl Space {
             return Err(Error::Refused { message: text });
         }
         Ok(text)
+    }
+}
+
+// lane B: rule functions
+impl Space {
+    /// The same space, with `f` as the function a guardrail reads by `name` (#114): a rule calls it
+    /// as `app("fraud_score", order.order_id)`, and `f` gets the values after the name as JSON and
+    /// gives back one value. Given again under one name, the later `f` is used. Every check and
+    /// validate of this space (and of its clones made after) can call it.
+    ///
+    /// The function only computes a value from what it is given: it is your app's own code, in
+    /// your app's process. Lorefile hands it no file, no credential and no way to write, and runs
+    /// no action for it (STABILITY.md, rule 11). It runs on a thread of its own.
+    ///
+    /// A guardrail whose function says `Err`, panics, or takes longer than 2 seconds answers
+    /// unknown, with a sentence that names the function, and never passes. So does one that calls
+    /// a function this space wasn't given, and `validate` warns about it (W170).
+    ///
+    /// ```
+    /// use lorefile::{Inputs, MemoryStore, Space, Verdict};
+    /// use serde_json::json;
+    /// use std::sync::Arc;
+    /// let store = MemoryStore::new()
+    ///     .with_file("ontology.yaml", "name: shop\nformat: 5\n")
+    ///     .with_file("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n")
+    ///     .with_file("actions/refund.yaml", "action: refund\ndescription: Refund an order.\ninputs:\n  order: Order\n")
+    ///     .with_file("constraints/refunds.yaml", "constraints:\n  - id: RF-010\n    name: No refund on a risky order\n    applies_to: refund\n    rule: app(\"fraud_score\", order.order_id) <= 80\n    severity: block\n    rationale: The fraud model says this order is likely fraud.\n");
+    /// let space = Space::open(Arc::new(store))?;
+    /// let risky = Inputs::new().set("order", json!({ "order_id": "O-1" }));
+    /// // without the function the guardrail can't be checked here
+    /// assert_eq!(space.check("refund", &risky)?.verdict, Verdict::Unknown);
+    /// let space = space.function("fraud_score", |args| Ok(json!(if args[0] == "O-1" { 95 } else { 10 })));
+    /// assert_eq!(space.check("refund", &risky)?.verdict, Verdict::Fail);
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    pub fn function(&self, name: &str, f: impl Fn(&[serde_json::Value]) -> Result<serde_json::Value, String> + Send + Sync + 'static) -> Space {
+        let mut functions = (*self.functions).clone();
+        functions.insert(name.to_string(), Arc::new(f));
+        Space { functions: Arc::new(functions), ..self.clone() }
+    }
+
+    /// The names [`Space::function`] gave this space, in the order given.
+    fn function_names(&self) -> Vec<String> {
+        self.functions.keys().cloned().collect()
     }
 }
 
@@ -3454,6 +3504,18 @@ pub struct ServeOptions {
     events_private: bool,
     bucket: Option<String>,
     require_review: bool,
+    // lane A: page
+    /// The page's menu links (#112), as given: (group, label, address), checked by [`Server::start`].
+    menu: Vec<(String, String, String)>,
+    // lane B: rule functions
+    functions: crate::rules::AppFunctions,
+    // lane C: bucket
+    bucket_pass: Option<crate::bucket::Pass>,
+    // lane E: mcp (#116): both on by default, so they are kept as "off"
+    no_mcp_sessions: bool,
+    no_mcp_streams: bool,
+    max_upload_mb: Option<u32>,
+    // lane D: host
 }
 
 #[cfg(feature = "bucket")]
@@ -3471,6 +3533,22 @@ impl ServeOptions {
     /// lost when a save is put back. Needs the `bucket` feature.
     pub fn bucket(mut self, address: &str) -> ServeOptions {
         self.bucket = Some(address.to_string());
+        self
+    }
+
+    /// \[experimental\] Sign in to the bucket with a pass your app lends, and no key anywhere (#115): a
+    /// function that returns a short-lived Google access token and the time it ends, such as one your app
+    /// gets from Google with workload identity federation on a serverless host. Lorefile calls it when it
+    /// has no pass or its pass ends within a minute, and at no other time, on the thread of the request
+    /// that needs it, so keep it quick. The pass is kept in memory only, sent to Cloud Storage only, and
+    /// never written, logged or shown: your app lends a short-lived pass, and Lorefile keeps no credential
+    /// (STABILITY.md, rule 11). With it, no key file is read and no Google server is asked for its account.
+    ///
+    /// An `Err` is your app's sentence: a save is refused with it, and people can go on reading, as when
+    /// the bucket can't be reached. Without `bucket_pass`, the key file and a Google Cloud server's own
+    /// account sign in as before. Needs the `bucket` feature.
+    pub fn bucket_pass(mut self, pass: impl Fn() -> Result<(String, std::time::SystemTime), String> + Send + Sync + 'static) -> ServeOptions {
+        self.bucket_pass = Some(Arc::new(pass));
         self
     }
 }
@@ -3499,7 +3577,43 @@ impl std::fmt::Debug for ServeOptions {
             .field("events_private", &self.events_private)
             .field("bucket", &self.bucket)
             .field("require_review", &self.require_review)
+            // lane A: page
+            .field("menu", &self.menu)
+            // lane B: rule functions
+            .field("functions", &self.functions.keys().collect::<Vec<_>>())
+            // lane C: bucket
+            .field("bucket_pass", &if self.bucket_pass.is_some() { "your app's pass" } else { "none" })
+            // lane E: mcp
+            .field("mcp_sessions", &!self.no_mcp_sessions)
+            .field("mcp_streams", &!self.no_mcp_streams)
+            .field("max_upload_mb", &self.max_upload_mb)
+            // lane D: host
             .finish()
+    }
+}
+
+// lane B: rule functions
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] `f` as the function a guardrail reads by `name` (#114), in every check the
+    /// server answers: its page, its MCP (`/mcp`) and a space's validate. A rule calls it as
+    /// `app("fraud_score", order.order_id)`; `f` gets the values after the name as JSON and gives
+    /// back one value. Given again under one name, the later `f` is used. [`Space::function`] is
+    /// the same for the library's own checks.
+    ///
+    /// The function only computes a value from what it is given: it is your app's own code, in
+    /// your app's process. Lorefile hands it no file, no credential and no way to write, and runs
+    /// no action for it (STABILITY.md, rule 11). It runs on a thread of its own, called by
+    /// requests at the same time.
+    ///
+    /// A guardrail whose function says `Err`, panics, or takes longer than 2 seconds answers
+    /// unknown, with a sentence that names the function, and never passes. So does one that calls
+    /// a function the server wasn't given, and `validate` warns about it (W170).
+    pub fn function(mut self, name: &str, f: impl Fn(&[serde_json::Value]) -> Result<serde_json::Value, String> + Send + Sync + 'static) -> ServeOptions {
+        let mut functions = (*self.functions).clone();
+        functions.insert(name.to_string(), Arc::new(f));
+        self.functions = Arc::new(functions);
+        self
     }
 }
 
@@ -3598,24 +3712,51 @@ impl ServeOptions {
         self
     }
 
-    /// \[experimental\] Your app's own sign-in, asked first about every request to `/mcp` (#73):
-    /// before the agent token, the named tokens and OAuth. Return a [`HostCaller`] for a caller
-    /// your sign-in verified: the request is answered as that caller, with the level, private
-    /// definitions and tools you give it, and every check answers for its [`Verified::name`] with
-    /// `known_by: connection`, [`Caller::verified_by`] and [`Caller::verified_at`]. What it proposes
-    /// reads `agent via MCP (host "acme-sign-in") as support-agent`. Return `None` and the request
-    /// goes on to Lorefile's own tokens, as without a hook.
+    /// \[experimental\] Your app's own sign-in, asked first about every request to `/mcp` (#73)
+    /// and about every request of the page (#113): before the agent token, the named tokens, OAuth
+    /// and the page's own sign-in. It is asked once for each request. Return `None` and the request
+    /// goes on to Lorefile's own sign-in, as without a hook.
+    ///
+    /// On `/mcp`, return a [`HostCaller`] for a caller your sign-in verified: the request is
+    /// answered as that caller, with the level, private definitions and tools you give it, and
+    /// every check answers for its [`Verified::name`] with `known_by: connection`,
+    /// [`Caller::verified_by`] and [`Caller::verified_at`]. What it proposes reads
+    /// `agent via MCP (host "acme-sign-in") as support-agent`.
+    ///
+    /// On the page (any other path: `/`, `/api/…`, `/s/acme-sales/…`), a [`HostCaller`] is the
+    /// person using it. The page shows no "Your name" box: every change they make, their draft,
+    /// History and Needs you go by [`Verified::name`], whatever the browser sends (`X-Lorefile-Me`
+    /// or a typed `by` change nothing). The level decides what they may do there:
+    /// [`TokenLevel::Read`] reads, and every change is refused with a sentence;
+    /// [`TokenLevel::Propose`] edits on their own draft and asks for a review, and accepts nothing;
+    /// [`TokenLevel::Direct`] does what one of the people of [`Team`] does: accepts, and publishes
+    /// their draft unless [`ServeOptions::require_review`] is on. Under a required review nobody
+    /// accepts their own draft. [`HostCaller::spaces`] holds on the page too; private definitions
+    /// and tools are about `/mcp`. Their sign-out is your app's: Lorefile's Sign out ends only its
+    /// own cookie.
+    ///
+    /// Writes from the page keep their protections whoever is signed in: the page's
+    /// `X-Lorefile` header, an `Origin` that matches the `Host`, and no `Authorization: Bearer`
+    /// at all, so an AI app holding the token your app gave it for `/mcp` can't accept on the page.
+    /// Sign people in to the page with a cookie of your app's, and tell the two apart by
+    /// [`HostRequest::path`].
     ///
     /// The hook sees the request's method, path and up to three headers ([`HostRequest`]), never
-    /// its body, and never one of Lorefile's own tokens. A host caller reaches `/mcp` only, never
-    /// the page. Lorefile checks no token and keeps none: what the hook says is your app's word.
+    /// its body, and never one of Lorefile's own tokens or its cookie. Lorefile checks no token and
+    /// keeps none: what the hook says is your app's word.
     ///
     /// ```no_run
     /// use lorefile::{HostCaller, ServeOptions, TokenLevel, Verified};
     /// # fn acme_user(_bearer: Option<&str>) -> Option<String> { None }
+    /// # fn acme_person(_cookie: Option<&str>) -> Option<(String, TokenLevel)> { None }
     /// let options = ServeOptions::new().identify(|req| {
-    ///     let name = acme_user(req.header("Authorization"))?; // your app's own check
-    ///     Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, TokenLevel::Propose))
+    ///     if req.path().ends_with("/mcp") {
+    ///         let name = acme_user(req.header("Authorization"))?; // your app's own check
+    ///         return Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, TokenLevel::Propose));
+    ///     }
+    ///     // the page: the person your app signed in, by its own session cookie
+    ///     let (name, level) = acme_person(req.header("Cookie"))?;
+    ///     Some(HostCaller::new(Verified::new(&name, "acme-sign-in").ok()?, level))
     /// });
     /// # let _ = options;
     /// ```
@@ -3625,8 +3766,80 @@ impl ServeOptions {
     }
 }
 
-/// \[experimental\] A request to `/mcp`, as your app's sign-in ([`ServeOptions::identify`]) sees it
-/// (#73): its method, its path and its headers by name, never its body. Needs the `serve` feature.
+// lane E: mcp (#116)
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] Hand each AI app a session on `/mcp`, as today (default on). Off, as
+    /// `lorefile serve --no-mcp-sessions`: `initialize` answers without an `Mcp-Session-Id`, and a
+    /// request that still sends one is answered as if it sent none, never refused for it. Every
+    /// request stands on its own, its caller read from its `Authorization` (or your
+    /// [`ServeOptions::identify`]) each time, so any server answers it: for an app that runs
+    /// several servers at one address, where an AI app's next request may reach another one.
+    ///
+    /// What only a session gives goes with it: the notification stream on `GET /mcp` (405, as
+    /// with [`ServeOptions::mcp_streams`] off), the note in a tool answer that the files changed
+    /// since the last call, and the name an agent on the agent token gave in `initialize` (its
+    /// suggestions read `agent via MCP`). Every tool answers as it does with sessions on.
+    pub fn mcp_sessions(mut self, on: bool) -> ServeOptions {
+        self.no_mcp_sessions = !on;
+        self
+    }
+
+    /// \[experimental\] Open a session's notification stream on `GET /mcp` (default on), which
+    /// holds a thread for as long as it is open. Off, as `lorefile serve --no-mcp-streams`:
+    /// `GET /mcp` is answered 405 and `initialize` says the server sends no
+    /// `notifications/resources/list_changed`. A session still notes a change made outside in its
+    /// next tool answer.
+    pub fn mcp_streams(mut self, on: bool) -> ServeOptions {
+        self.no_mcp_streams = !on;
+        self
+    }
+
+    /// \[experimental\] The largest upload, in megabytes, as `lorefile serve --max-upload-mb` (#128):
+    /// a request body on the page and the text of one bundle (`propose_bundle`), which are 4 MB and
+    /// 5 MB without it. `/mcp` then takes twice that and 2 MB more, as JSON escaping can nearly double
+    /// a bundle's text. A body over its limit is still refused by its declared length, before it is
+    /// read. 1 to 100: a body is held whole in memory while it is answered, and read as JSON besides;
+    /// [`Server::start`] refuses any other number. However many servers or hosts it runs, a process
+    /// holds at most 512 MB of request bodies at once, counting what reading them as JSON takes: past
+    /// that, a body is refused, 503 while others hold it and 413 when it could never fit.
+    pub fn max_upload_mb(mut self, mb: u32) -> ServeOptions {
+        self.max_upload_mb = Some(mb);
+        self
+    }
+}
+
+// lane A: page
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] One more group of links in the page's side menu, after Use, on every
+    /// screen (#112), as `lorefile serve --menu`: the pages of your app that runs Lorefile inside it.
+    /// Each link is a label and an address: a path on the same site (`/account/billing`) or an
+    /// `https://` address. Called again with another group, another group; with the same one, more
+    /// links in it. Without it, the page is exactly as it is.
+    ///
+    /// Labels and group names are 1 to 40 characters and are shown as text: no HTML, script or
+    /// style gets into the page through them. [`Server::start`] refuses any other address
+    /// (`javascript:`, `data:`, `http:`, `//elsewhere`), and more than 20 links, with a sentence
+    /// that says why. The links are shown to everybody who can open the page, and change nothing
+    /// in a space, a check or `/mcp`.
+    ///
+    /// ```no_run
+    /// use lorefile::ServeOptions;
+    /// let options = ServeOptions::new().menu("Your account", [("Workspaces", "/account/workspaces"), ("Billing", "/account/billing")]);
+    /// # let _ = options;
+    /// ```
+    pub fn menu(mut self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions {
+        for (label, address) in links {
+            self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string()));
+        }
+        self
+    }
+}
+
+/// \[experimental\] A request to `/mcp` or the page, as your app's sign-in
+/// ([`ServeOptions::identify`]) sees it (#73, #113): its method, its path and its headers by name,
+/// never its body. Needs the `serve` feature.
 ///
 /// An `Authorization` header that carries one of Lorefile's own tokens (the agent token, the login
 /// token, a named token, an OAuth token) is not shown, nor is the page's cookie: your sign-in sees
@@ -3669,14 +3882,23 @@ impl HostRequest<'_> {
         self.ask.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key)).map(|(_, v)| v.as_str())
     }
 
-    /// \[experimental\] The path, without the query: `/mcp`, or `/s/acme-shop/mcp` for one space.
+    /// \[experimental\] The path, without the query: `/mcp`, or `/s/acme-shop/mcp` for one space;
+    /// on the page (#113) any other, such as `/`, `/api/auth` or `/s/acme-shop/api/summary`.
     pub fn path(&self) -> &str {
         self.ask.path
     }
 
-    /// \[experimental\] The method: `POST`, `GET` (a session's notification stream) or `DELETE`.
+    /// \[experimental\] The method: on `/mcp`, `POST`, `GET` (a session's notification stream) or
+    /// `DELETE`; on the page (#113), `GET`, `POST`, `PUT` or `DELETE` too.
     pub fn method(&self) -> &str {
         self.ask.method
+    }
+
+    /// \[experimental\] The space this request is for, by the name your app gave [`Host::answer`]
+    /// (#117); `None` on a [`Server`]. A host answers for whatever space your app names, so check here,
+    /// or before `answer`, that the person may use it: answer `None` for somebody of another tenant.
+    pub fn space(&self) -> Option<&str> {
+        self.ask.space
     }
 }
 
@@ -4117,51 +4339,13 @@ impl Server {
     /// [`ToolSet::Only`] that names no tool or one that isn't, or a space in `dir` that uses a
     /// pack this build left out (the `choose-packs` feature), with the sentence [`Space::load`]
     /// gives; a bucket that can't be reached, is not Lorefile's or holds another space than `dir`, with
-    /// the program's sentence; [`Error::Io`] when the port can't be bound.
+    /// the program's sentence; a menu link ([`ServeOptions::menu`]) with an address that is not a path
+    /// on the same site or an `https://` address, a label it can't take, or more than 20 links (#112);
+    /// [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
-        let dir = dir.as_ref();
-        if !dir.is_dir() && options.bucket.is_none() {
-            return Err(Error::NotFound { dir: dir.to_path_buf() });
-        }
-        let tools = options.tools.internal()?;
-        let refused = |message: String| Error::Refused { message };
-        // the folder and its bucket made one, before anything looks at the folder (#110)
-        let home = match &options.bucket {
-            Some(address) => Some(crate::bucket::Home::open(dir, address).map_err(refused)?),
-            None => crate::bucket::refuse_elsewhere(dir).map(|_| None).map_err(refused)?,
-        };
-        let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
-        let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
-        let login = crate::serve::resolve_login_given(dir, options.login_token.clone(), options.agent_token.clone()).map_err(|e| refused(format!("{:#}", e)))?;
-        if options.oauth && login.token.as_deref().is_some_and(|t| t.len() < crate::oauth::MIN_LOGIN) {
-            return Err(refused(format!("OAuth is off: the login token is shorter than {} characters, too easy to guess on an approval page the internet can reach (`openssl rand -base64 32` makes a good one)", crate::oauth::MIN_LOGIN)));
-        }
+        let setup = setup_of(dir.as_ref(), options)?;
         let host = options.host.as_deref().unwrap_or("127.0.0.1");
-        // the program warns about a short login token on stderr; the library prints nothing, so on
-        // an address other machines can reach it refuses one instead (review sec S3)
-        let short = login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN);
-        if let (Some(n), false) = (short, crate::serve::is_loopback(host)) {
-            return Err(refused(format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, host, crate::serve::MIN_AGENT_TOKEN)));
-        }
-        let mut reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
-        // a space is never read without a pack it uses (#33): a space here that uses one this
-        // build left out stops the start, as `Space::load` refuses it
-        let ids: Vec<String> = reg.spaces.keys().cloned().collect();
-        for id in ids {
-            if let Some(e) = reg.get(&id).ok().and_then(|l| pack_left_out(&l)) {
-                return Err(e);
-            }
-        }
-        let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false };
-        let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review };
-        // your app's sign-in, asked first about each request to /mcp (#73)
-        let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {
-            Arc::new(move |ask: &crate::serve::HostAsk| {
-                let req = HostRequest { ask, asked: std::cell::RefCell::new(Vec::new()) };
-                hook(&req).map(HostCaller::grant)
-            })
-        });
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false, identify, options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private }), home).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let running = crate::serve::start(setup, host, options.port).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 
@@ -4208,6 +4392,287 @@ impl Server {
     pub fn stop(self) -> Result<(), Error> {
         self.running.stop(std::time::Duration::from_secs(30)).map_err(|n| Error::Io { message: format!("{} request{} still being answered after 30 seconds; the server stopped listening", n, if n == 1 { " was" } else { "s were" }) })
     }
+}
+
+// lane D: host (#117)
+/// \[experimental\] Many spaces answered in one process, with no port and no threads of each space's
+/// own: your app hands it one HTTP request for one space and sends back the [`Reply`]. Make one for
+/// the process. Needs the `serve` feature.
+///
+/// ```no_run
+/// # fn main() -> Result<(), lorefile::Error> {
+/// use lorefile::{Ask, Host, ServeOptions};
+/// let spaces = Host::new(&ServeOptions::new().allow_edit(true));
+/// let ask = Ask::new("GET", "/api/describe?name=Shift").header("Host", "lore.example.com").header("Authorization", "Bearer …");
+/// let reply = spaces.answer("acme-sales", "/srv/spaces/acme-sales", None, ask)?;
+/// assert_eq!(reply.status, 200);
+/// # Ok(()) }
+/// ```
+///
+/// The page, its API and `/mcp` answer as a [`Server`] started on the same folder with the same
+/// options answers, with [`ServeOptions::mcp_streams`] off: `GET /mcp` opens no notification stream
+/// (one would hold a thread for as long as it is open) and says 405. An app whose requests for one
+/// space may reach several processes also turns [`ServeOptions::mcp_sessions`] off. A space opens on its first request, with [`Server::start`]'s steps and
+/// errors, and stays open; once more than [`Host::most_open`] are open, the least used close.
+/// [`Host::close`] closes one. Requests are answered on the host's own threads, at most 16 at once;
+/// [`Host::answer`] waits for its reply.
+///
+/// The options' `host` and `port` are not used, and neither is `bucket`: each space names its own. A
+/// login token or an agent token set in the options is every space's; without one each space makes
+/// and keeps its own, as a server does. A login token shorter than 16 characters is refused, as on an
+/// address other machines can reach.
+#[cfg(feature = "serve")]
+pub struct Host {
+    spaces: std::sync::Arc<crate::host::Spaces>,
+}
+
+/// It never prints a token.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Host").field("open", &self.spaces.open_count()).field("most_open", &self.spaces.most_open()).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Host {
+    /// \[experimental\] A host whose spaces run with `options`. Nothing opens until a request comes.
+    pub fn new(options: &ServeOptions) -> Host {
+        Host { spaces: std::sync::Arc::new(crate::host::Spaces::new(options.clone())) }
+    }
+
+    /// \[experimental\] Keep at most `n` spaces open (256 unless set; at least 1). Opening one more
+    /// closes the least used that is answering nothing; one still answering stays open meanwhile.
+    pub fn most_open(self, n: usize) -> Host {
+        self.spaces.set_most_open(n);
+        self
+    }
+
+    /// \[experimental\] Answer `ask` for the space your app calls `space`, kept in the folder `dir`,
+    /// and in the bucket at `address` (`gs://restaurant/hr`) when it has one. The space opens first
+    /// when it isn't open: as [`Server::start`] opens it, which fills an empty folder from the
+    /// bucket. Every answer Lorefile gives is `Ok`, a 401 or a 404 too, and a 503 when the host's
+    /// threads are all taken and others wait already, or none was free for 30 seconds.
+    ///
+    /// The host answers for whatever space your app names: your app checks that whoever sends `ask`
+    /// may use `space`, before it calls `answer`, or in [`ServeOptions::identify`], which sees it as
+    /// [`HostRequest::space`]. Who comes in, and whether, is worked out on one of the host's threads;
+    /// the body is read on this thread, so a slow sender holds up nobody else; the answer is worked
+    /// out on one of the host's threads again.
+    ///
+    /// # Errors
+    ///
+    /// When the space can't open, what [`Server::start`] would return for it ([`Error::NotFound`]
+    /// for a folder that isn't there and no bucket, [`Error::Refused`] for a bucket that can't be
+    /// reached, …); [`Error::Refused`] for a login token under 16 characters, for a space that is
+    /// open from another folder or bucket (close it first), or for an `ask` whose method or a header
+    /// HTTP can't carry; [`Error::Io`] when Lorefile failed while it answered (the space stays open).
+    pub fn answer(&self, space: &str, dir: impl AsRef<std::path::Path>, address: Option<&str>, ask: Ask) -> Result<Reply, Error> {
+        self.spaces.answer(space, dir.as_ref(), address, ask)
+    }
+
+    /// \[experimental\] Close `space`, once the requests it is answering are done: its memory and the
+    /// file it holds open are let go. Its next request opens it again from its folder and bucket.
+    /// A space that isn't open is closed already.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] saying how many requests it was still answering after 30 seconds: it stays open.
+    /// A request for it while it closes waits, and then opens it anew.
+    pub fn close(&self, space: &str) -> Result<(), Error> {
+        self.spaces.close(space)
+    }
+
+    /// \[experimental\] How many spaces are open now.
+    pub fn open_spaces(&self) -> usize {
+        self.spaces.open_count()
+    }
+}
+
+/// \[experimental\] One HTTP request for [`Host::answer`]: its method, its target (the path and
+/// the query: `/api/describe?name=Shift`), its headers, where it came from and its body. Needs the
+/// `serve` feature.
+#[cfg(feature = "serve")]
+pub struct Ask {
+    pub(crate) method: String,
+    pub(crate) target: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) peer: Option<std::net::IpAddr>,
+    pub(crate) body: Option<(Option<u64>, Box<dyn std::io::Read + Send>)>,
+}
+
+/// It prints the path and the headers' names: never a value or the query, which may hold a token.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("Ask").field("method", &self.method).field("path", &self.target.split('?').next().unwrap_or_default()).field("headers", &names).field("peer", &self.peer).field("body", &self.body.as_ref().map(|(n, _)| *n)).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Ask {
+    /// \[experimental\] A request with no header and no body: `Ask::new("GET", "/")`.
+    pub fn new(method: &str, target: &str) -> Ask {
+        Ask { method: method.to_string(), target: target.to_string(), headers: Vec::new(), peer: None, body: None }
+    }
+
+    /// \[experimental\] One header, as the request carried it; add each in turn. Lorefile reads
+    /// them as a server reads its connection's: `Host`, `Cookie`, `Authorization`, `Origin`,
+    /// `Content-Type`, `Accept`, `Mcp-Session-Id`, the forwarded ones.
+    pub fn header(mut self, name: &str, value: &str) -> Ask {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// \[experimental\] The address the request came from, as a server sees its connection's (a
+    /// proxy on the same machine forwards its own). Without one, there is none: `X-Forwarded-For` is
+    /// not believed, and every request without one counts as the same sender for OAuth's sign-up
+    /// limit.
+    pub fn peer(mut self, ip: std::net::IpAddr) -> Ask {
+        self.peer = Some(ip);
+        self
+    }
+
+    /// \[experimental\] The body, and its length when the request says it (`Content-Length`).
+    /// Lorefile reads it only once the request is let in, and no more than its limit and one byte
+    /// ([`ServeOptions::max_upload_mb`]; 4 MB, 12 MB for `/mcp` unless set): a longer one is refused
+    /// with 413, as a server refuses it.
+    pub fn body(mut self, length: Option<u64>, body: impl std::io::Read + Send + 'static) -> Ask {
+        self.body = Some((length, Box::new(body)));
+        self
+    }
+}
+
+/// \[experimental\] What [`Host::answer`] gives: the status, Lorefile's own headers and the body.
+/// Your app's server adds what a server adds (`Content-Length`, `Date`). Needs the `serve` feature.
+#[cfg(feature = "serve")]
+pub struct Reply {
+    /// \[experimental\] The status: `200`, `401`, `413`, …
+    pub status: u16,
+    /// \[experimental\] Each header as Lorefile set it, in order: `Content-Type`, `Set-Cookie`,
+    /// `Cache-Control`, …
+    pub headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+}
+
+/// It prints the status, the headers' names and the body's length: never a cookie.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("Reply").field("status", &self.status).field("headers", &names).field("body_length", &self.body.len()).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Reply {
+    /// \[experimental\] The body's length, when it is known before it is read (today, always).
+    pub fn body_length(&self) -> Option<u64> {
+        Some(self.body.len() as u64)
+    }
+
+    /// \[experimental\] The body, to copy into your app's answer. Today it is whole in memory; a
+    /// later version may read a long one (an export) as it is made.
+    pub fn into_reader(self) -> impl std::io::Read + Send {
+        std::io::Cursor::new(self.body)
+    }
+}
+
+// lane D: host (#117)
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// The options one of a host's spaces opens with: its own bucket, or none.
+    pub(crate) fn for_space(&self, address: Option<&str>) -> ServeOptions {
+        ServeOptions { bucket: address.map(str::to_string), ..self.clone() }
+    }
+
+    /// The login token the app gave, if it gave one.
+    pub(crate) fn given_login_token(&self) -> Option<&str> {
+        self.login_token.as_deref()
+    }
+
+    /// A connection to the bucket with the pass the app lends, if it lends one (#115): a server makes its
+    /// own, and a host one for all its spaces.
+    pub(crate) fn bucket_opening(&self) -> crate::bucket::Opening {
+        crate::bucket::Opening::new(self.bucket_pass.clone())
+    }
+}
+
+/// What a space runs with, worked out from `dir` and `options` with `Server::start`'s checks, in
+/// their order: what `Server` starts, and what a host opens a space with.
+#[cfg(feature = "serve")]
+pub(crate) fn setup_of(dir: &std::path::Path, options: &ServeOptions) -> Result<crate::serve::Setup, Error> {
+    // a server's own connection to its bucket, with the pass the app lends (#115)
+    setup_opening(dir, options, &|dir, address| crate::bucket::Home::open_with(dir, address, &options.bucket_opening()))
+}
+
+/// `setup_of`, with the bucket's working copy opened by `open_home`: a host opens all its spaces' alike.
+#[cfg(feature = "serve")]
+pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_home: &dyn Fn(&std::path::Path, &str) -> Result<crate::bucket::Home, String>) -> Result<crate::serve::Setup, Error> {
+    if !dir.is_dir() && options.bucket.is_none() {
+        return Err(Error::NotFound { dir: dir.to_path_buf() });
+    }
+    let tools = options.tools.internal()?;
+    let refused = |message: String| Error::Refused { message };
+    // lane A: page
+    let menu = crate::serve::menu_links(&options.menu).map_err(refused)?;
+    // lane E: the largest upload (#128), refused before anything is opened
+    let uploads = crate::serve::Uploads::of_mb(options.max_upload_mb).map_err(|e| refused(e.replace("the largest upload", "max_upload_mb")))?;
+    // the folder and its bucket made one, before anything looks at the folder (#110)
+    let home = match &options.bucket {
+        Some(address) => Some(open_home(dir, address).map_err(refused)?),
+        None => crate::bucket::refuse_elsewhere(dir).map(|_| None).map_err(refused)?,
+    };
+    let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
+    let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
+    let login = crate::serve::resolve_login_given(dir, options.login_token.clone(), options.agent_token.clone()).map_err(|e| refused(format!("{:#}", e)))?;
+    if options.oauth && login.token.as_deref().is_some_and(|t| t.len() < crate::oauth::MIN_LOGIN) {
+        return Err(refused(format!("OAuth is off: the login token is shorter than {} characters, too easy to guess on an approval page the internet can reach (`openssl rand -base64 32` makes a good one)", crate::oauth::MIN_LOGIN)));
+    }
+    let host = options.host.as_deref().unwrap_or("127.0.0.1");
+    // the program warns about a short login token on stderr; the library prints nothing, so on
+    // an address other machines can reach it refuses one instead (review sec S3)
+    let short = login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN);
+    if let (Some(n), false) = (short, crate::serve::is_loopback(host)) {
+        return Err(refused(format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, host, crate::serve::MIN_AGENT_TOKEN)));
+    }
+    let mut reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+    // a space is never read without a pack it uses (#33): a space here that uses one this
+    // build left out stops the start, as `Space::load` refuses it
+    let ids: Vec<String> = reg.spaces.keys().cloned().collect();
+    for id in ids {
+        if let Some(e) = reg.get(&id).ok().and_then(|l| pack_left_out(&l)) {
+            return Err(e);
+        }
+    }
+    let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false };
+    let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review };
+    // your app's sign-in, asked first about each request to /mcp (#73)
+    let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {
+        Arc::new(move |ask: &crate::serve::HostAsk| {
+            let req = HostRequest { ask, asked: std::cell::RefCell::new(Vec::new()) };
+            hook(&req).map(HostCaller::grant)
+        })
+    });
+    Ok(crate::serve::Setup {
+        flags,
+        tools,
+        examples: false,
+        identify,
+        events: options.events.clone().map(|sink| crate::events::Hook { sink, private: options.events_private }),
+        home,
+        // lane A: page
+        menu,
+        // lane B: rule functions
+        functions: options.functions.clone(),
+        // lane C: bucket
+        // lane E: mcp
+        mcp: crate::serve::McpHttp { sessions: !options.no_mcp_sessions, streams: !options.no_mcp_streams },
+        uploads,
+        // lane D: host
+        ..crate::serve::Setup::new(reg, edit, login)
+    })
 }
 
 /// \[experimental\] What an [`McpSession`]'s client may do. Needs no feature.
@@ -4363,6 +4828,7 @@ impl McpSession {
             // the library loads no built-in example
             show_examples: false,
             embedded: true,
+            max_bundle: crate::bundle::MAX_BYTES,
             changed: self.changed,
             seen: None,
         }

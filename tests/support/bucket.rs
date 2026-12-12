@@ -1,6 +1,7 @@
 //! A stand-in for a Google Cloud Storage bucket, on this computer (#110): whole files with generations, as
 //! the JSON API answers for them, a delay, and a rule that can break any one call. Lorefile is pointed at
-//! it with `STORAGE_EMULATOR_HOST`. Used by tests/bucket.rs and src/bucket/tests.rs.
+//! it with `STORAGE_EMULATOR_HOST`. Used by tests/bucket.rs and src/bucket/tests.rs. Once it is told which
+//! passes are good (`passes`), it lets in no call without one, as Google doesn't.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -53,6 +54,8 @@ struct State {
     meanwhile: Mutex<Meanwhile>,
     /// Every request as it came, its head and its body.
     heard: Mutex<Vec<(String, Vec<u8>)>>,
+    /// The passes it lets in; with none given, it looks at none.
+    passes: Mutex<Option<Vec<String>>>,
 }
 
 pub struct StandIn {
@@ -147,6 +150,12 @@ impl StandIn {
         self.at.files.lock().unwrap().remove(name);
     }
 
+    /// From now on only a call that shows one of these passes (`Authorization: Bearer <pass>`) is let in;
+    /// any other is answered 401, as Google answers a pass that has ended or was never one.
+    pub fn passes(&self, good: &[&str]) {
+        *self.at.passes.lock().unwrap() = Some(good.iter().map(|p| p.to_string()).collect());
+    }
+
     pub fn heard(&self) -> Vec<(String, Vec<u8>)> {
         self.at.heard.lock().unwrap().clone()
     }
@@ -189,6 +198,12 @@ fn answer(s: TcpStream, at: &State) {
     // Google's sign-in, for the test of the key
     if path == "/token" {
         return say(s, 200, "", br#"{"access_token":"the-pass","expires_in":3600}"#);
+    }
+    if let Some(good) = at.passes.lock().unwrap().clone() {
+        let shown = head.lines().filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case("authorization")).map(|(_, v)| v.trim().to_string());
+        if !shown.as_deref().and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|p| good.iter().any(|g| g == p)) {
+            return say(s, 401, "WWW-Authenticate: Bearer\r\n", br#"{"error":{"code":401,"message":"Invalid Credentials"}}"#);
+        }
     }
     let write = path.starts_with("/upload/");
     let file = if write { ask("name").unwrap_or_default() } else { path.split_once("/o/").map(|(_, n)| plain(n)).unwrap_or_default() };

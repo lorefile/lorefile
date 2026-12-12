@@ -665,3 +665,40 @@ fn every_start_goes_on_or_stops_with_nothing_changed() {
     });
     println!("{} rounds, {} starts, {} of them killed, {} stopped by themselves", next.load(SeqCst) - first as usize, STARTS.load(SeqCst), KILLS.load(SeqCst), STOPS.load(SeqCst));
 }
+
+/// #118: a server runs out of open files halfway through filling an empty folder (made so in a debug build by
+/// `LOREFILE_TEST_BUCKET_FAULT`): the definitions are laid, and one of the lists. It stops and says why, and
+/// the folder is empty again. When it is out of open files while it empties the folder too, the folder stays
+/// marked as half filled. Either way the next start opens the bucket's space, as a start that was never cut off.
+#[test]
+fn a_start_cut_off_halfway_through_filling_is_put_right() {
+    let (b, s) = (StandIn::start(), scratch("starts-cut"));
+    let place = Place::of(&b);
+    let first = s.join("first/hr");
+    copy_dir(&kinds()["hr"], &first);
+    drop(Server::start(&first, &place));
+    let whole = s.join("whole/hr");
+    drop(Server::start(&whole, &place));
+    let mine = |has: Has| (has.heads, has.files, has.who, has.log);
+    assert!(space_of(&read(&whole)) == Some("hr"));
+    for (fault, emptied) in [("fill:5", true), ("fill:5,empty:99", false)] {
+        let dir = s.join(format!("{}/hr", fault.replace([':', ','], "-")));
+        let mut cut = place.clone();
+        cut.env.push(("LOREFILE_TEST_BUCKET_FAULT".into(), fault.into()));
+        let said = Server::try_start(&dir, &cut, &[]).err().unwrap_or_else(|| panic!("{}: it started", fault));
+        assert!(said.contains("Too many open files"), "{}: the reason is missing: {}", fault, said);
+        match emptied {
+            true => assert_eq!(read(&dir), Has::default(), "{}: the folder is not empty again: {}", fault, said),
+            false => {
+                assert!(said.contains("the next start empties it first"), "{}: {}", fault, said);
+                let has = read(&dir);
+                assert!(has.half && has.files.contains_key("ontology.yaml"), "{}: {:?}", fault, has);
+            }
+        }
+        let srv = Server::try_start(&dir, &place, &[]).unwrap_or_else(|e| panic!("{}: the next start: {}", fault, e));
+        assert_eq!(srv.http("GET", "/api/storage", &[("Authorization", &format!("Bearer {}", TOKEN))], None).1["problem"], Json::Null, "{}", fault);
+        drop(srv);
+        assert_eq!(mine(read(&dir)), mine(read(&whole)), "{}: the next start has another folder", fault);
+    }
+    let _ = fs::remove_dir_all(&s);
+}

@@ -414,7 +414,10 @@ fn definitions(space: &Path) -> Vec<String> {
 #[test]
 fn n5_the_everything_fixture_validates_with_no_errors_and_no_warnings() {
     let ds = diags(&everything());
-    assert!(ds.is_empty(), "{:#?}", ds);
+    // but W170, once: SU-003 calls app("invoice_risk", …), and the program was given no app function (#114)
+    let (w170, rest): (Vec<&Json>, Vec<&Json>) = ds.iter().partition(|d| d["code"] == "W170");
+    assert!(rest.is_empty(), "{:#?}", rest);
+    assert!(w170.len() == 1 && w170[0]["message"].as_str().unwrap_or("").contains("app(\"invoice_risk\""), "{:#?}", w170);
     let base = diags(&root().join("tests/fixtures/format5-base"));
     assert!(base.is_empty(), "{:#?}", base);
     // format 4's fixture, read in memory: no error, W157, and W165 once for the key it keeps on purpose

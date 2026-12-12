@@ -18,7 +18,8 @@ use std::path::{Component, Path};
 
 /// The most files one bundle holds.
 pub const MAX_FILES: usize = 500;
-/// The most text one bundle holds, all files together.
+/// The most text one bundle holds, all files together, unless a server allows more
+/// (`lorefile serve --max-upload-mb`, #128: `check_size_within`, `queue_within`).
 pub const MAX_BYTES: usize = 5 * 1024 * 1024;
 
 /// A proposal made by `lorefile import`: it may carry `people.yaml` (the owners as teams).
@@ -38,8 +39,9 @@ pub struct Queued {
     pub format: Option<String>,
 }
 
-/// The size limits, in words, before anything is read further.
-pub fn check_size(files: &[(String, String)]) -> Result<(), String> {
+/// The size limits, in words, before anything is read further: at most `MAX_FILES` files and
+/// `max_bytes` of text (`MAX_BYTES`, unless the server allows more, #128).
+pub fn check_size_within(files: &[(String, String)], max_bytes: usize) -> Result<(), String> {
     if files.is_empty() {
         return Err("the bundle has no files".into());
     }
@@ -47,10 +49,20 @@ pub fn check_size(files: &[(String, String)]) -> Result<(), String> {
         return Err(format!("the bundle has {} files; one bundle holds at most {}. Split it into bundles of {} or fewer (by area works well), each its own proposal; nothing was queued", files.len(), MAX_FILES, MAX_FILES));
     }
     let bytes: usize = files.iter().map(|(_, t)| t.len()).sum();
-    if bytes > MAX_BYTES {
-        return Err(format!("the bundle's files hold {:.1} MB of text together; one bundle holds at most {} MB. Split it into smaller bundles; nothing was queued", bytes as f64 / (1024.0 * 1024.0), MAX_BYTES / (1024 * 1024)));
+    if bytes > max_bytes {
+        return Err(format!("the bundle's files hold {:.1} MB of text together; one bundle holds at most {}. Split it into smaller bundles; nothing was queued", bytes as f64 / (1024.0 * 1024.0), size_words(max_bytes)));
     }
     Ok(())
+}
+
+/// `5 MB`, `512 KB`, `1.5 MB`: a limit as a person reads it.
+pub fn size_words(bytes: usize) -> String {
+    const MB: usize = 1024 * 1024;
+    match bytes {
+        b if b % MB == 0 => format!("{} MB", b / MB),
+        b if b < MB && b % 1024 == 0 => format!("{} KB", b / 1024),
+        b => format!("{:.1} MB", b as f64 / MB as f64),
+    }
 }
 
 /// Each path relative to the space and inside it: no `..`, no absolute path, no `.git` or other
@@ -129,8 +141,14 @@ fn change_words(before: &crate::ontology::Stats, after: &crate::ontology::Stats)
 /// bring new errors.
 #[allow(clippy::too_many_arguments)] // the space, the files, and who and why; a struct would only rename them
 pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool) -> Result<Queued, String> {
+    queue_within(ont, before, spaces_root, files, reason, via, summary, kind, branch, MAX_BYTES)
+}
+
+/// `queue`, with at most `max_bytes` of text in the bundle (#128): a server that allows larger uploads.
+#[allow(clippy::too_many_arguments)] // `queue`'s, and the limit
+pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool, max_bytes: usize) -> Result<Queued, String> {
     let root = ont.root.as_path();
-    check_size(files)?;
+    check_size_within(files, max_bytes)?;
     let files = check_paths(root, files, kind == IMPORT)?;
     // ontology.yaml with the format the space then needs, so the branch holds exactly what Accept writes
     let mut files = files;
@@ -273,12 +291,15 @@ mod tests {
     #[test]
     fn the_limits_are_said_in_words() {
         let many: Vec<(String, String)> = (0..501).map(|i| (format!("types/t{}.yaml", i), format!("entity: T{}\n", i))).collect();
-        let e = check_size(&many).unwrap_err();
+        let e = check_size_within(&many, MAX_BYTES).unwrap_err();
         assert!(e.contains("501 files") && e.contains("at most 500"), "{}", e);
         let big = vec![("types/a.yaml".to_string(), "x".repeat(MAX_BYTES + 1))];
-        let e = check_size(&big).unwrap_err();
+        let e = check_size_within(&big, MAX_BYTES).unwrap_err();
         assert!(e.contains("at most 5 MB"), "{}", e);
-        assert!(check_size(&[]).is_err());
+        assert!(check_size_within(&[], MAX_BYTES).is_err());
+        // a server that allows more (#128)
+        assert!(check_size_within(&big, 8 * 1024 * 1024).is_ok());
+        assert_eq!((size_words(5 * 1024 * 1024), size_words(16 * 1024), size_words(1536 * 1024)), ("5 MB".to_string(), "16 KB".to_string(), "1.5 MB".to_string()));
     }
 
     #[test]

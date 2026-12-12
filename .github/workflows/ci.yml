@@ -15,13 +15,19 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  # The whole suite, as `cargo test` runs it, in four parts at once for each toolchain: each part runs
+  # its share of the test files (.github/test-parts.py) and one of the other checks, so a run takes
+  # about a quarter of the time it took as one job. Part 1 also runs the library's, the program's and
+  # the doc tests.
   test:
+    name: test (${{ matrix.toolchain }}, ${{ matrix.part }}/4)
     runs-on: ubuntu-latest
     strategy:
-      # one toolchain failing does not cancel the other, so both results show
+      # one toolchain or part failing does not cancel the others, so every result shows
       fail-fast: false
       matrix:
         toolchain: ["1.87", stable]
+        part: [1, 2, 3, 4]
     steps:
       # DuckDB is compiled more than once in this job (clippy rebuilds everything),
       # which filled the runner's disk. Remove preinstalled toolchains it never uses.
@@ -38,12 +44,31 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
           components: clippy
+      # The four parts of a toolchain share its one cache, which part 1 saves: four copies would not fit.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ matrix.part == 1 }}
       # DuckDB is compiled from source the first time (several minutes); the cache keeps later runs short.
       - run: cargo build --locked
-      # --no-fail-fast: one failing test file doesn't hide the others' results
-      - run: cargo test --locked --no-fail-fast
+      # A test file in no part would never run, and one in two would run twice.
+      - name: every test file is in exactly one part
+        run: python3 .github/test-parts.py --check 4
+      # --no-fail-fast: one failing test file doesn't hide the others' results. The demo programs are built
+      # as `cargo test` builds them (tests/library.rs runs one).
+      - name: cargo test --locked --no-fail-fast, part ${{ matrix.part }} of 4
+        run: |
+          cargo build --locked --examples
+          files=$(python3 .github/test-parts.py ${{ matrix.part }} 4)
+          failed=0
+          if [ "${{ matrix.part }}" = 1 ]; then
+            cargo test --locked --no-fail-fast --lib --bins $files || failed=1
+            cargo test --locked --no-fail-fast --doc || failed=1
+          else
+            cargo test --locked --no-fail-fast $files || failed=1
+          fi
+          exit $failed
       - name: the CSV-only build still compiles
+        if: matrix.part == 1
         run: cargo build --locked --no-default-features --features cli
       # The library alone (`lorefile = { version = "0.4", default-features = false }`): it compiles
       # and lints clean, none of the program's dependencies (nor DuckDB) is in its tree, and every
@@ -52,6 +77,7 @@ jobs:
       # through it. A test that runs the program says `#![cfg(feature = "cli")]` and one that needs
       # DuckDB, RDF or sheets says so too (tests/README.md), so this set is green without them.
       - name: the library alone compiles, with none of the program's dependencies, and its tests pass
+        if: matrix.part == 2
         run: |
           cargo build --lib --locked --no-default-features
           cargo clippy --lib --locked --no-default-features -- -D warnings
@@ -70,6 +96,7 @@ jobs:
       # The library with `serve` (#38): `lorefile::Server` brings tiny_http and getrandom, and
       # still none of the command line's dependencies nor DuckDB; every test passes built that way.
       - name: the library with the serve feature compiles, with only its two dependencies, and its tests pass
+        if: matrix.part == 3
         run: |
           cargo build --lib --locked --no-default-features --features serve
           cargo clippy --lib --locked --no-default-features --features serve -- -D warnings
@@ -85,8 +112,10 @@ jobs:
           cargo test --locked --no-default-features --features serve --no-fail-fast
       # The same with `bucket` (#110), in an app without the command line. Its tests are in the whole suite.
       - name: the library with the bucket feature compiles
+        if: matrix.part == 1
         run: cargo clippy --lib --locked --no-default-features --features bucket -- -D warnings
       - name: every shipped folder compiles clean
+        if: matrix.part == 1
         run: |
           for d in examples/* packs/*; do
             ./target/debug/lorefile validate --no-examples --dir "$d"
@@ -94,7 +123,7 @@ jobs:
       # Optional: Apache Ossie's own validator on the ecommerce export. Ossie is a
       # draft that still moves, so a failure here is shown but does not fail the build.
       - name: the Ossie export passes Apache Ossie's validator (skipped without uv)
-        if: matrix.toolchain == 'stable'
+        if: matrix.toolchain == 'stable' && matrix.part == 4
         continue-on-error: true
         run: |
           if ! command -v uv >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
@@ -103,7 +132,38 @@ jobs:
           git clone --depth 1 https://github.com/apache/ossie "$RUNNER_TEMP/ossie"
           OSSIE_DIR="$RUNNER_TEMP/ossie" cargo test --locked --test ossie ossies_own_validator -- --nocapture
       - run: cargo clippy --locked -- -D warnings
-        if: matrix.toolchain == 'stable'
+        if: matrix.toolchain == 'stable' && matrix.part == 4
+
+  # The checks by their old names, "test (1.87)" and "test (stable)": each passes when its toolchain's four
+  # parts passed, so whatever waits for those names still finds them. (`needs` waits for all eight parts;
+  # GitHub's list of this run's jobs says which of them are this toolchain's.) It runs also when the run
+  # was cancelled, and fails then: a check that is skipped counts as passed, with no test run.
+  test-summary:
+    name: test (${{ matrix.toolchain }})
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.87", stable]
+    steps:
+      - name: its four parts passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLCHAIN: ${{ matrix.toolchain }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest&per_page=100" \
+            --jq ".jobs[] | select(.name | startswith(\"test ($TOOLCHAIN, \")) | \"\(.name): \(.conclusion)\"" > "$RUNNER_TEMP/parts.txt"
+          cat "$RUNNER_TEMP/parts.txt"
+          if [ "$(wc -l < "$RUNNER_TEMP/parts.txt")" -ne 4 ]; then
+            echo "::error::$TOOLCHAIN should have four parts"; exit 1
+          fi
+          if grep -v ': success$' "$RUNNER_TEMP/parts.txt"; then
+            echo "::error::a part of $TOOLCHAIN did not pass"; exit 1
+          fi
 
   # History under both backends (#54). With `git-builtin` (in `default`) every local history
   # operation runs in libgit2, so the test job above already runs the whole suite on the built-in.

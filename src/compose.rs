@@ -131,6 +131,10 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
 /// the folder holds `ontology.yaml` or `ontology.yml`. A pack is skipped. A manifest that does
 /// not parse gives no folders (the load says why).
 pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
+    // a space in a bucket or a host reads nothing beside its folder, which may be somebody else's
+    if crate::rules::is_alone(root) {
+        return Vec::new();
+    }
     fn spaces_used(root: &Path) -> Vec<PathBuf> {
         let text = std::fs::read_to_string(root.join("ontology.yaml")).or_else(|_| std::fs::read_to_string(root.join("ontology.yml")));
         let Some(manifest) = text.ok().and_then(|t| serde_yaml::from_str::<Yaml>(&t).ok()) else { return vec![] };
@@ -162,8 +166,9 @@ pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
 
 /// The spaces beside the one at `root` that are built on it, straight or through another.
 pub fn built_on(root: &Path) -> Vec<PathBuf> {
-    // a space kept in a store (#72) has no folder, so none beside it
-    if crate::store::is_bound(root) {
+    // a space kept in a store (#72) has no folder, so none beside it; nor one in a bucket or a host, whose
+    // neighbours are other people's (`rules::alone`): what they build on it holds nothing here up
+    if crate::store::is_bound(root) || crate::rules::is_alone(root) {
         return vec![];
     }
     let Ok(real) = root.canonicalize() else { return vec![] };
@@ -220,6 +225,11 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
             // a space kept in a store (#72) has no folder beside it: it uses packs only
             if crate::store::is_bound(root) {
                 return Err(format!("`uses: {{space: {}}}` reads a space folder beside this one, and this space is kept in a store, which has none: a space in a store uses packs only", s));
+            }
+            // nor a space in a bucket, or one a host opened among other people's spaces (`rules::alone`):
+            // the same answer whether a folder of that name is beside it or not
+            if crate::rules::is_alone(root) {
+                return Err(format!("`uses: {{space: {}}}`: there is no space `{}` beside this one on this server; a space kept in a bucket, or opened by a host among other people's, uses packs only", s, s));
             }
             let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists()).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
             let mut files = Vec::new();

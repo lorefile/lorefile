@@ -757,6 +757,10 @@ fn walk_bases(uses: &[UseSpec], root: &Path, above_private: bool, depth: usize, 
         let (label, origin, base_root) = match (u.pack.as_deref().map(str::trim), u.space.as_deref().map(str::trim)) {
             (Some(p), None) => (format!("pack {}", p), Origin::Pack(p.to_string()), root.to_path_buf()),
             (None, Some(s)) if !s.contains("..") && !Path::new(s).is_absolute() => {
+                // a space in a bucket or a host reads nothing beside it (`rules::alone`)
+                if crate::rules::is_alone(root) {
+                    continue;
+                }
                 let Some(dir) = root.parent().map(|x| x.join(s)) else { continue };
                 (format!("space {}", s), Origin::Space(dir.clone()), dir)
             }
