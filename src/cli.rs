@@ -248,8 +248,19 @@ enum Cmd {
         /// (repeatable, 20 at most): LABEL=ADDRESS, or GROUP: LABEL=ADDRESS, e.g.
         /// "Help=https://wiki.example.com/lorefile". The address is a path on this site (/account) or
         /// an https:// address; anything else is refused. A link given without a group goes in Links.
+        /// A path written inside:/account opens inside the page, in its main area, with the menu kept.
         #[arg(long = "menu", value_name = "LINK", value_parser = menu_arg)]
         menu: Vec<serve::MenuLink>,
+        /// [experimental] One of the page's own items is a link of your app's instead (repeatable):
+        /// ITEM: LABEL=ADDRESS, e.g. "how_to_use: Connect AI=inside:/account/connect-ai". ITEM is
+        /// how_to_use or agents (the side menu's Use group) or connect_agent (the footer and the
+        /// "⋯" menu); the address is taken as --menu takes one.
+        #[arg(long = "replace-item", value_name = "ITEM: LINK", value_parser = replace_item_arg)]
+        replace_item: Vec<serve::PageItem>,
+        /// [experimental] One of the page's own items is not shown (repeatable): how_to_use, agents or
+        /// connect_agent.
+        #[arg(long = "hide-item", value_name = "ITEM", value_parser = hide_item_arg)]
+        hide_item: Vec<serve::PageItem>,
         /// [experimental] Append one JSON line per event to this file (#74): proposals queued,
         /// accepted and set aside, checks, saves and changes made outside, named tokens in use.
         /// Outside the served folder, or under its .lorefile/. The activity log is kept as before.
@@ -1227,6 +1238,8 @@ pub fn main() -> Result<()> {
             events_secret_file,
             // lane A: page
             menu,
+            replace_item,
+            hide_item,
             // lane B: rule functions
             // lane C: bucket
             // lane E: mcp
@@ -1260,6 +1273,7 @@ pub fn main() -> Result<()> {
                 home,
                 // lane A: page
                 menu,
+                items: replace_item.into_iter().chain(hide_item).collect(),
                 // lane B: rule functions
                 // lane C: bucket
                 // lane E: mcp
@@ -2511,6 +2525,16 @@ fn tools_arg(text: &str) -> Result<mcp::ToolSet, String> {
 /// `lorefile serve --menu`: one link for the page's menu (#112), checked as the library checks one.
 fn menu_arg(text: &str) -> Result<serve::MenuLink, String> {
     serve::menu_flag(text)
+}
+
+/// `lorefile serve --replace-item`: one of the page's own items as a link (#137).
+fn replace_item_arg(text: &str) -> Result<serve::PageItem, String> {
+    serve::replace_item_flag(text)
+}
+
+/// `lorefile serve --hide-item`: one of the page's own items not shown (#137).
+fn hide_item_arg(text: &str) -> Result<serve::PageItem, String> {
+    serve::hide_item_flag(text)
 }
 
 /// `lorefile token add <name>`: a token's name (#43).

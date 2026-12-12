@@ -558,12 +558,15 @@ fn reached_spaces(mut j: Json, me: &Me) -> Json {
 }
 
 /// One link an app that runs Lorefile inside it adds to the page's side menu (#112), checked
-/// (`menu_link`): the group it is drawn in, what it says, and where it goes.
+/// (`menu_link`): the group it is drawn in, what it says, where it goes, and whether it opens inside
+/// the page, in its main area, with the menu and the header kept (#136).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuLink {
     pub group: String,
     pub label: String,
+    /// The address, without `inside:`.
     pub href: String,
+    pub inside: bool,
 }
 
 /// The most links the page's menu takes, in all its groups.
@@ -574,41 +577,99 @@ const MENU_WORDS: usize = 40;
 const MENU_ADDRESS: usize = 2000;
 /// The group a link given without one is drawn in.
 const MENU_GROUP: &str = "Links";
+/// What an address starts with when its page opens inside Lorefile's page (#136): `inside:/billing`.
+const INSIDE: &str = "inside:";
 
-/// A link for the page's menu (#112), or why it can't be one. The label and the group's name are 1 to 40
-/// characters with no control character in them (a group left empty is "Links"); the address is a path on
-/// this site (`/account/billing`) or an `https://` address, written with printable ASCII alone, with no
-/// space, quote, `<`, `>` or backslash. So `javascript:`, `data:`, `http:` and `//elsewhere` are refused,
-/// and nothing a link says can run in the page: the page writes every part of it as text.
-pub fn menu_link(group: &str, label: &str, href: &str) -> Result<MenuLink, String> {
-    let (group, label, href) = (if group.trim().is_empty() { MENU_GROUP } else { group.trim() }, label.trim(), href.trim());
-    for (what, s) in [("label", label), ("group's name", group)] {
-        if s.is_empty() {
-            return Err(format!("a menu link needs a label: `{}` has none", href));
-        }
-        if s.chars().count() > MENU_WORDS {
-            return Err(format!("the menu link's {} \"{}\" is longer than {} characters", what, s.chars().take(MENU_WORDS).collect::<String>(), MENU_WORDS));
-        }
-        if s.chars().any(char::is_control) {
-            return Err(format!("the menu link's {} {:?} has a control character in it", what, s));
-        }
+/// The page's own items an app can replace with a link of its own or hide (#137), by the names they
+/// keep: "How to use it" and "Agents" in the side menu's Use group, and "Connect an agent" in the
+/// footer (and in the header's "⋯" menu, which opens the same thing).
+pub const PAGE_ITEMS: [&str; 3] = ["how_to_use", "agents", "connect_agent"];
+
+/// One of the page's own items, replaced with a link of the app's or hidden (#137), checked
+/// (`page_item`). `link: None` hides it; a link's group is not used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageItem {
+    pub name: String,
+    pub link: Option<MenuLink>,
+}
+
+/// A character that shows nothing or turns the text around it (U+202E): a label with one could
+/// read as something else than it says.
+fn hidden_char(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// A label (or a group's name) of 1 to 40 characters with no control character in it, and none that
+/// shows nothing or turns the text around (`hidden_char`).
+fn menu_words(what: &str, s: &str, href: &str) -> Result<(), String> {
+    if s.is_empty() {
+        return Err(format!("a menu link needs a label: `{}` has none", href));
     }
+    if s.chars().count() > MENU_WORDS {
+        return Err(format!("the menu link's {} \"{}\" is longer than {} characters", what, s.chars().take(MENU_WORDS).collect::<String>(), MENU_WORDS));
+    }
+    if s.chars().any(char::is_control) {
+        return Err(format!("the menu link's {} {:?} has a control character in it", what, s));
+    }
+    if let Some(c) = s.chars().find(|c| hidden_char(*c)) {
+        return Err(format!("the menu link's {} {:?} has U+{:04X} in it, a character that can't be seen or that turns the text around it", what, s, c as u32));
+    }
+    Ok(())
+}
+
+/// Whether a path has a `.` or `..` part, written plainly or with `%2e`, which a browser resolves
+/// (`/..//elsewhere` is `//elsewhere`).
+fn dot_segment(path: &str) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    path.split('/').any(|part| matches!(part.to_ascii_lowercase().replace("%2e", ".").as_str(), "." | ".."))
+}
+
+/// A link's label and address, checked: the address as the page uses it, and whether it opens inside
+/// the page. `whose`: how a refusal names the link ("the menu link \"Billing\"").
+fn checked_link(whose: &str, label: &str, href: &str) -> Result<(String, String, bool), String> {
+    let (label, href) = (label.trim(), href.trim());
+    menu_words("label", label, href)?;
+    let (inside, href) = match href.strip_prefix(INSIDE) {
+        Some(path) => (true, path),
+        None => (false, href),
+    };
     let shown: String = href.chars().take(80).collect();
     let rest = match (href.strip_prefix('/'), href.get(..8).filter(|p| p.eq_ignore_ascii_case("https://"))) {
         (Some(rest), _) => Some(rest),
-        (None, Some(_)) => href.get(8..).filter(|r| !r.is_empty()),
+        (None, Some(_)) if !inside => href.get(8..).filter(|r| !r.is_empty()),
         _ => None,
     };
     let Some(rest) = rest.filter(|r| !r.starts_with(['/', '\\'])) else {
-        return Err(format!("the menu link \"{}\" goes to `{}`: an address in the menu is a path on this site (/account) or an https:// address, so nothing else can run in the page or take a person somewhere unsafe", label, shown));
+        if inside {
+            return Err(format!("{} opens inside the page, so its address is a path on this site (inside:/account/billing), not `{}`: the page shows nothing from another site in itself", whose, shown));
+        }
+        return Err(format!("{} goes to `{}`: an address in the menu is a path on this site (/account), one that opens inside the page (inside:/account), or an https:// address, so nothing else can run in the page or take a person somewhere unsafe", whose, shown));
     };
     if href.len() > MENU_ADDRESS {
-        return Err(format!("the menu link \"{}\" has an address longer than {} bytes", label, MENU_ADDRESS));
+        return Err(format!("{} has an address longer than {} bytes", whose, MENU_ADDRESS));
     }
     if !rest.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`')) {
-        return Err(format!("the menu link \"{}\" goes to `{}`, which has a space, a quote, <, >, a backslash or a letter outside ASCII in it: write those with %, as %20 for a space", label, shown));
+        return Err(format!("{} goes to `{}`, which has a space, a quote, <, >, a backslash or a letter outside ASCII in it: write those with %, as %20 for a space", whose, shown));
     }
-    Ok(MenuLink { group: group.to_string(), label: label.to_string(), href: href.to_string() })
+    if inside && dot_segment(href) {
+        return Err(format!("{} opens inside the page, so its address is a path on this site written without `.` or `..` parts (inside:/account/billing), not `{}`", whose, shown));
+    }
+    Ok((label.to_string(), href.to_string(), inside))
+}
+
+/// A link for the page's menu (#112), or why it can't be one. The label and the group's name are 1 to 40
+/// characters with no control character in them, and none that shows nothing or turns the text around
+/// (`hidden_char`; a group left empty is "Links"); the address is a path on
+/// this site (`/account/billing`) or an `https://` address, written with printable ASCII alone, with no
+/// space, quote, `<`, `>` or backslash. So `javascript:`, `data:`, `http:` and `//elsewhere` are refused,
+/// and nothing a link says can run in the page: the page writes every part of it as text. A path written
+/// `inside:/account/billing` opens inside the page, in a frame in its main area (#136); an `https://`
+/// address can't, nor a path with a `.` or `..` part.
+pub fn menu_link(group: &str, label: &str, href: &str) -> Result<MenuLink, String> {
+    let group = if group.trim().is_empty() { MENU_GROUP } else { group.trim() };
+    menu_words("group's name", group, href.trim())?;
+    let (label, href, inside) = checked_link(&format!("the menu link \"{}\"", label.trim()), label, href)?;
+    Ok(MenuLink { group: group.to_string(), label, href, inside })
 }
 
 /// The links an app gave for the page's menu (#112), as (group, label, address), each checked
@@ -621,7 +682,8 @@ pub fn menu_links(given: &[(String, String, String)]) -> Result<Vec<MenuLink>, S
 }
 
 /// `lorefile serve --menu` (#112): `Help=https://wiki.example.com/lorefile`, or with its group first,
-/// `Your account: Billing=/account/billing`. The label ends at the first `=`, the group at the first `:`.
+/// `Your account: Billing=/account/billing`, or `Your account: Billing=inside:/account/billing` to open it
+/// inside the page (#136). The label ends at the first `=`, the group at the first `:`.
 pub fn menu_flag(v: &str) -> Result<MenuLink, String> {
     let Some((left, href)) = v.split_once('=') else {
         return Err(format!("--menu takes LABEL=ADDRESS, or GROUP: LABEL=ADDRESS (Help=https://wiki.example.com/lorefile), not `{}`", v.chars().take(80).collect::<String>()));
@@ -630,29 +692,125 @@ pub fn menu_flag(v: &str) -> Result<MenuLink, String> {
     menu_link(group, label, href)
 }
 
-/// The page with the app's menu links in it (#112), or `None` when it gave none: then the page goes out as
-/// it is, byte for byte. The links ride in one JSON block before `</head>`, which the page reads and draws
-/// as text; `<`, `>` and `&` in it are written `\u003c`, `\u003e` and `\u0026`, so nothing in a label or
-/// an address can end the block. Each link is checked again here, whoever made it.
-pub fn menu_page(links: &[MenuLink]) -> Result<Option<String>, String> {
-    if links.is_empty() {
+/// One of the page's own items (#137), replaced with the app's link (label, address) or hidden (`None`),
+/// or why it can't be: `name` is one of `PAGE_ITEMS`, and the link is checked as a menu link is.
+pub fn page_item(name: &str, link: Option<(&str, &str)>) -> Result<PageItem, String> {
+    let name = name.trim();
+    if !PAGE_ITEMS.contains(&name) {
+        return Err(format!("the page has no item `{}`: the items an app can replace or hide are {}", name.chars().take(40).collect::<String>(), PAGE_ITEMS.join(", ")));
+    }
+    let link = match link {
+        Some((label, href)) => {
+            let (label, href, inside) = checked_link(&format!("the link \"{}\" for the page's {}", label.trim(), name), label, href)?;
+            Some(MenuLink { group: String::new(), label, href, inside })
+        }
+        None => None,
+    };
+    Ok(PageItem { name: name.to_string(), link })
+}
+
+/// The page's own items an app replaced or hid (#137), as (name, link or none), each checked
+/// (`page_item`), and each named once.
+pub fn page_items(given: &[(String, Option<(String, String)>)]) -> Result<Vec<PageItem>, String> {
+    let items = given.iter().map(|(name, link)| page_item(name, link.as_ref().map(|(l, h)| (l.as_str(), h.as_str())))).collect::<Result<Vec<_>, _>>()?;
+    for (i, item) in items.iter().enumerate() {
+        if items[..i].iter().any(|x| x.name == item.name) {
+            return Err(format!("the page's item `{}` is replaced or hidden twice: name each item once", item.name));
+        }
+    }
+    Ok(items)
+}
+
+/// `lorefile serve --replace-item` (#137): `how_to_use: Connect AI=inside:/account/connect-ai`, the
+/// item's name, then its link as `--menu` writes one.
+pub fn replace_item_flag(v: &str) -> Result<PageItem, String> {
+    let parts = v.split_once(':').and_then(|(name, link)| link.split_once('=').map(|(label, href)| (name, label, href)));
+    let Some((name, label, href)) = parts else {
+        return Err(format!("--replace-item takes ITEM: LABEL=ADDRESS (how_to_use: Connect AI=inside:/account/connect-ai), not `{}`", v.chars().take(80).collect::<String>()));
+    };
+    page_item(name, Some((label, href)))
+}
+
+/// `lorefile serve --hide-item` (#137): the item's name.
+pub fn hide_item_flag(v: &str) -> Result<PageItem, String> {
+    page_item(v, None)
+}
+
+/// The name a link that opens inside the page goes by in the page's address (`#app/billing`, #136):
+/// its label in lowercase ASCII letters and digits, with a dash for anything else, and a number after it
+/// when a link to another address has it already. Links to one address share one name.
+fn inside_key(label: &str, href: &str, taken: &mut Vec<(String, String)>) -> String {
+    if let Some((_, key)) = taken.iter().find(|(h, _)| h == href) {
+        return key.clone();
+    }
+    let mut slug = String::new();
+    for c in label.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = match slug.trim_end_matches('-') {
+        "" => "page",
+        s => s,
+    };
+    let (mut key, mut n) = (slug.to_string(), 1);
+    while taken.iter().any(|(_, k)| *k == key) {
+        n += 1;
+        key = format!("{}-{}", slug, n);
+    }
+    taken.push((href.to_string(), key.clone()));
+    key
+}
+
+/// The page with the app's menu links (#112) and its replaced or hidden items (#137) in it, or `None`
+/// when it gave neither: then the page goes out as it is, byte for byte. They ride in one JSON block
+/// before `</head>`, which the page reads and draws as text; `<`, `>` and `&` in it are written
+/// `\u003c`, `\u003e` and `\u0026`, so nothing in a label or an address can end the block. Each link
+/// is checked again here, whoever made it. A link that opens inside the page carries the name the
+/// page's address calls it by (`"inside": "billing"`, #136); one that doesn't is written as in 0.4.11.
+pub fn menu_page(links: &[MenuLink], items: &[PageItem]) -> Result<Option<String>, String> {
+    if links.is_empty() && items.is_empty() {
         return Ok(None);
     }
     if links.len() > MENU_MAX {
         return Err(format!("the page's menu takes {} links at most, and {} were given", MENU_MAX, links.len()));
     }
+    let mut taken = Vec::new();
+    let mut written = |label: String, href: String, inside: bool| {
+        let mut link = json!({ "label": label, "href": href });
+        if inside {
+            link["inside"] = json!(inside_key(&label, &href, &mut taken));
+        }
+        link
+    };
     let mut groups: Vec<(String, Vec<Json>)> = Vec::new();
     for l in links {
-        let l = menu_link(&l.group, &l.label, &l.href)?;
-        let link = json!({ "label": l.label, "href": l.href });
+        let l = menu_link(&l.group, &l.label, &format!("{}{}", if l.inside { INSIDE } else { "" }, l.href))?;
+        let link = written(l.label, l.href, l.inside);
         match groups.iter_mut().find(|(name, _)| *name == l.group) {
             Some((_, list)) => list.push(link),
             None => groups.push((l.group, vec![link])),
         }
     }
-    let menu = json!({ "groups": groups.into_iter().map(|(name, links)| json!({ "name": name, "links": links })).collect::<Vec<_>>() });
+    let mut menu = json!({ "groups": groups.into_iter().map(|(name, links)| json!({ "name": name, "links": links })).collect::<Vec<_>>() });
+    if !items.is_empty() {
+        let given: Vec<(String, Option<(String, String)>)> = items.iter().map(|i| (i.name.clone(), i.link.as_ref().map(|l| (l.label.clone(), format!("{}{}", if l.inside { INSIDE } else { "" }, l.href))))).collect();
+        let mut by_name = serde_json::Map::new();
+        for item in page_items(&given)? {
+            by_name.insert(item.name, item.link.map(|l| written(l.label, l.href, l.inside)).unwrap_or(Json::Null));
+        }
+        menu["items"] = Json::Object(by_name);
+    }
     let text = serde_json::to_string(&menu).map_err(|e| e.to_string())?.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
     Ok(Some(INDEX_HTML.replacen("</head>", &format!("<script type=\"application/json\" id=\"lf-menu\">{}</script>\n</head>", text), 1)))
+}
+
+/// Whether the page shows a page of the app's inside itself (#136): then its frames may show this site
+/// alone (`frame-src 'self'`), so a frame redirected or led elsewhere shows nothing.
+pub fn page_frames(links: &[MenuLink], items: &[PageItem]) -> bool {
+    links.iter().any(|l| l.inside) || items.iter().any(|i| i.link.as_ref().is_some_and(|l| l.inside))
 }
 
 /// The names a request may go by (#108), settled here for every route: a signed-in person is their
@@ -915,6 +1073,12 @@ fn text_response(status: u16, mime: &str, body: String) -> Resp {
 /// press a button there that they can't see. The OAuth windows say the same (`oauth::Reply::html`).
 fn html_response(status: u16, html: String) -> Resp {
     text_response(status, "text/html; charset=utf-8", html).with_header(header("X-Frame-Options", "DENY")).with_header(header("Content-Security-Policy", "frame-ancestors 'none'"))
+}
+
+/// The page when it shows the app's own pages inside itself (#136): as `html_response`, and a frame in
+/// it may show only this site, so a page there that redirects or links elsewhere shows nothing in it.
+fn framing_page(html: String) -> Resp {
+    text_response(200, "text/html; charset=utf-8", html).with_header(header("X-Frame-Options", "DENY")).with_header(header("Content-Security-Policy", "frame-ancestors 'none'; frame-src 'self'"))
 }
 
 /// Gzip for a client that asks for it (`Accept-Encoding: gzip`), on answers worth it: the page
@@ -2852,6 +3016,8 @@ pub struct Setup {
     // lane A: page
     /// The page's menu links (#112), checked (`menu_link`); none: the page as it is.
     pub menu: Vec<MenuLink>,
+    /// The page's own items replaced or hidden (#137), checked (`page_item`); none: as they are.
+    pub items: Vec<PageItem>,
     // lane B: rule functions
     /// The functions a guardrail reads with `app("name", …)` (#114); the program gives none.
     pub functions: crate::rules::AppFunctions,
@@ -2883,6 +3049,7 @@ impl Setup {
             home: None,
             // lane A: page
             menu: Vec::new(),
+            items: Vec::new(),
             // lane B: rule functions
             functions: Default::default(),
             // lane C: bucket
@@ -2937,6 +3104,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         home,
         // lane A: page
         menu,
+        items,
         // lane B: rule functions
         functions,
         // lane C: bucket
@@ -3020,7 +3188,8 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         home,
         token_told: Mutex::new(HashMap::new()),
         // lane A: page
-        page: menu_page(&menu).map_err(|e| anyhow::anyhow!(e))?,
+        page: menu_page(&menu, &items).map_err(|e| anyhow::anyhow!(e))?,
+        page_frames: page_frames(&menu, &items),
         // lane B: rule functions
         functions,
         // lane C: bucket
@@ -3211,8 +3380,11 @@ struct Ctx {
     /// A host's own sign-in (#73, the library's `ServeOptions::identify`): asked first about every
     /// request to `/mcp`, and about every request of the page (#113, `ask_host`). The program sets none.
     identify: Option<Identify>,
-    /// The page with the app's menu links in it (#112, `menu_page`); `None`: the page as it is.
+    /// The page with the app's menu links and items in it (#112, #137, `menu_page`); `None`: the page
+    /// as it is.
     page: Option<String>,
+    /// Whether the page shows a page of the app's inside itself (#136, `page_frames`).
+    page_frames: bool,
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,
     /// so a refresh does not compile them again.
     ghosts: Mutex<HashMap<String, Json>>,
@@ -4610,10 +4782,12 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return oauth_api(req, reg, ctx, &method, &path, &body);
     }
 
-    // the page itself, for any space: with the app's menu links in it when it gave some (#112), else
-    // exactly as it is
+    // the page itself, for any space: with the app's menu links and items in it when it gave some (#112,
+    // #137), else exactly as it is; a frame in it shows this site alone when it opens the app's pages
+    // inside itself (#136)
     if is_page {
-        return packed(req, html_response(200, ctx.page.clone().unwrap_or_else(|| INDEX_HTML.to_string())));
+        let page = ctx.page.clone().unwrap_or_else(|| INDEX_HTML.to_string());
+        return packed(req, if ctx.page_frames { framing_page(page) } else { html_response(200, page) });
     }
 
     // MCP over Streamable HTTP: one JSON-RPC message or a batch per POST, answered as plain JSON;

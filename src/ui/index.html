@@ -169,6 +169,7 @@ nav > .resizer,.list > .resizer{right:0}.aside > .resizer{left:0}
   #app.drawer-nav nav{display:flex;position:fixed;inset:var(--h-header) 0 0 0;width:auto;z-index:var(--z-drawer)}
   #view{grid-column:1;flex-direction:column}
   .main{overflow:visible}
+  .main > .app-frame{flex:none;height:calc(100vh - var(--h-header) - var(--h-footer) - 2 * var(--page-pad));height:calc(100dvh - var(--h-header) - var(--h-footer) - 2 * var(--page-pad))}
   .aside,.list{flex:0 0 auto;border:none}
   footer{grid-column:1;padding:0 var(--sp-4);min-height:var(--h-footer)}
   .phone-only{display:inline-flex}
@@ -229,6 +230,10 @@ kbd{display:inline-block;font:var(--fw-mid) var(--fs-micro)/1.4 var(--mono);bord
 /* the reading column (Part 5): centred, never wider than --measure; tables scroll in their own box */
 .main.reading{padding:var(--sp-5) var(--page-pad) var(--sp-7);gap:var(--sp-4)}
 .main.reading > *{width:100%;max-width:calc(var(--measure) + var(--w-stamp) + var(--sp-5));margin-inline:auto}
+/* a page of the app's, inside (issue 136): it fills the main area within the page's padding; on a phone, the screen's height */
+.main > .app-frame{flex:1 1 auto;width:100%;min-height:320px;border:var(--hair) solid var(--rule);border-radius:var(--r-card);background:var(--card)}
+.main > .app-frame[hidden],.app-off[hidden]{display:none}
+footer a.ft-app{font-weight:var(--fw-strong)}
 .scroll-x{overflow-x:auto;max-width:100%}.scroll-x td,.scroll-x th{white-space:nowrap}
 /* the page head (Part 5): eyebrow, serif title, one sans sentence, tools at the right */
 .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--sp-5);flex-wrap:wrap}
@@ -1453,11 +1458,12 @@ const asidePanel = (inner) => panel('aside', 'Notes', inner);
 let SUMMARY_MD = '#', MODE = ['', ''];
 // the mode pill says the long words where there is room and shortens on a tablet; on a phone it moves into "⋯"
 function setMode(long, short){ MODE = [long, short]; const el = $('h-mode'); if (el) { el.innerHTML = `<span class="long">${esc(long)}</span><span class="short">${esc(short)}</span>`; el.title = long; } }
-// "⋯" always holds Reload, Summary.md and Connect an agent (plus the mode on a phone); nothing else moves in or out (UI-16)
+// "⋯" always holds Reload, Summary.md and Connect an agent (plus the mode on a phone); nothing else moves in or out (UI-16).
+// An app may replace Connect an agent with its own link, or hide it (issue 137)
 function headerMenu(open){
   const m = $('h-menu'), b = $('h-more'); if (!m || !b) return;
-  const on = open === undefined ? m.hidden : open;
-  if (on) m.innerHTML = `<div class="mi-note phone-only">${esc(MODE[0])}</div>${ME() ? `<button type="button" class="mi phone-only" role="menuitem" onclick="headerMenu(false);askName('change')">${icon('people')}${esc(ME())}${PERSON() ? '' : ' · Change'}</button>` : ''}<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);reload()">${icon('reload')}Reload</button><a class="mi" role="menuitem" href="${esc(SUMMARY_MD)}" target="_blank" rel="noopener" onclick="headerMenu(false)">${icon('document')}Summary.md</a><button type="button" class="mi" role="menuitem" ${O ? '' : 'disabled'} onclick="headerMenu(false);connectPop(true)">${icon('plug')}Connect an agent</button>`;
+  const on = open === undefined ? m.hidden : open, ca = pageItem('connect_agent');
+  if (on) m.innerHTML = `<div class="mi-note phone-only">${esc(MODE[0])}</div>${ME() ? `<button type="button" class="mi phone-only" role="menuitem" onclick="headerMenu(false);askName('change')">${icon('people')}${esc(ME())}${PERSON() ? '' : ' · Change'}</button>` : ''}<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);reload()">${icon('reload')}Reload</button><a class="mi" role="menuitem" href="${esc(SUMMARY_MD)}" target="_blank" rel="noopener" onclick="headerMenu(false)">${icon('document')}Summary.md</a>${ca === undefined ? `<button type="button" class="mi" role="menuitem" ${O ? '' : 'disabled'} onclick="headerMenu(false);connectPop(true)">${icon('plug')}Connect an agent</button>` : ca ? `<a class="mi" role="menuitem" href="${linkHref(ca)}" onclick="headerMenu(false)">${icon('plug')}${esc(ca.label)}</a>` : ''}`;
   m.hidden = !on; b.setAttribute('aria-expanded', String(on));
   if (on) { const first = m.querySelector('.mi:not([disabled])'); if (first) first.focus(); }
 }
@@ -1492,7 +1498,7 @@ function jumpCommands(q){
   const can = O && !ro(), f = fold(q.trim());
   const out = [];
   const screens = [['home', 'Home', 'home'], ['graph', 'Graph', 'link'], ['list', 'List', 'sheet'], ['sources', 'Sources', 'cylinder'], ['entities', 'Entities', 'cube'], ['links', 'Links', 'link'], ['logic', 'Logic', 'chart'], ['words', 'Words', 'tag'], ['rules', 'Guardrails', 'shield'], ['actions', 'Actions', 'bolt'], ['usage', 'How to use it', 'chat'], ['agents', 'Agents', 'plug'], ['areas', 'Review board', 'ok'], ['people', 'People', 'people'], ['history', 'History', 'clock'], ['data', 'Data & SQL', 'sheet'], ['files', 'Files', 'document'], ['settings', 'Settings', 'gear']];
-  if (O) screens.forEach(([k, t, g]) => out.push({ label: 'Go to ' + t, glyph: g, run: () => go(k) }));
+  if (O) screens.forEach(([k, t, g]) => { const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); if (it !== null) out.push(it ? { label: 'Go to ' + it.label, glyph: g, run: () => openLink(it) } : { label: 'Go to ' + t, glyph: g, run: () => go(k) }); });
   if (can) {
     const focusIn = (sel) => setTimeout(() => { const i = document.querySelector(sel); if (i) i.focus(); }, 350);
     out.push({ label: '+ New entity', glyph: 'plus', run: () => newTypeForm() });
@@ -1506,7 +1512,7 @@ function jumpCommands(q){
   if (O) [['nav', 'contents'], ['list', 'list'], ['aside', 'notes']].forEach(([k, w]) => { const open = panelOpen(k); out.push({ label: `${open ? 'Hide' : 'Show'} ${w}`, glyph: panelGlyph(k), run: () => setPanel(k, open) }); });
   out.push({ label: 'Reload', glyph: 'reload', run: () => reload() });
   if (O) out.push({ label: 'Summary.md', glyph: 'document', run: () => window.open(SUMMARY_MD, '_blank', 'noopener') });
-  if (O) out.push({ label: 'Copy the MCP command', glyph: 'plug', run: () => copyCmd('stdio') });
+  if (O && pageItem('connect_agent') === undefined) out.push({ label: 'Copy the MCP command', glyph: 'plug', run: () => copyCmd('stdio') });
   out.forEach(c => { c.kind = 'command'; });
   return f ? out.filter(c => c.always || fold(c.label).includes(f) || f.split(/\s+/).every(w => fold(c.label).includes(w))) : out;
 }
@@ -1678,11 +1684,46 @@ window.addEventListener('resize', () => { const t = tier(); if (t !== LAST_TIER)
 
 // ---------- rail ----------
 const HOME_SCREENS = ['home', 'graph', 'list'];
-// the links the app that runs Lorefile inside it adds after Use (issue 112), from a JSON block the server writes into the page
-// only when it has some. Every part is written as text, and an address is used only as a path on this site or an https:// one
-const MENU = (() => { try { const e = document.getElementById('lf-menu'); const m = e && JSON.parse(e.textContent); return m && Array.isArray(m.groups) ? m.groups : []; } catch (x) { return []; } })();
-const menuHref = (h) => typeof h === 'string' && (/^\/(?![\/\\])/.test(h) || /^https:\/\/[^\/\\]/i.test(h)) ? h : '';
-const menuHtml = () => MENU.map(g => { const links = (Array.isArray(g.links) ? g.links : []).filter(l => l && menuHref(l.href)); return !links.length ? '' : `<h4>${esc(g.name)}</h4>` + links.map(l => `<a class="step" href="${esc(menuHref(l.href))}" title="${esc(l.label)}"><span class="lead">${icon('globe', 'ng')}</span><span class="t">${esc(l.label)}</span><span class="st"></span></a>`).join(''); }).join('');
+// the links the app that runs Lorefile inside it adds after Use (issue 112), and the page's own items it replaced or hid (issue 137),
+// from a JSON block the server writes into the page only when it has some. Every part is written as text, and an address is used
+// only as a path on this site or an https:// one; a link that opens inside the page (issue 136) only as a path here
+const MENU_BLOCK = (() => { try { const e = document.getElementById('lf-menu'); const m = e && JSON.parse(e.textContent); return m && typeof m === 'object' ? m : {}; } catch (x) { return {}; } })();
+const MENU = Array.isArray(MENU_BLOCK.groups) ? MENU_BLOCK.groups : [];
+// an address as the server takes one: printable ASCII, with no space, quote, <, >, backslash or backtick (a browser drops a tab or a
+// line break from an address, so "/\t/elsewhere" would be //elsewhere)
+const plainAddr = (h) => typeof h === 'string' && /^[\x21-\x7e]+$/.test(h) && !/["'<>\\`]/.test(h);
+const menuHref = (h) => plainAddr(h) && (/^\/(?!\/)/.test(h) || /^https:\/\/[^\/]/i.test(h)) ? h : '';
+// an inside link's name in the page's address (#app/billing), or '' for a link that leaves the page: a path here, with no . or .. part
+const insideKey = (l) => l && typeof l.inside === 'string' && /^[a-z0-9-]{1,48}$/.test(l.inside) && plainAddr(l.href) && /^\/(?!\/)/.test(l.href) && !l.href.split(/[?#]/)[0].split('/').some(x => /^(\.|%2e){1,2}$/i.test(x)) ? l.inside : '';
+const linkOk = (l) => !!l && (l.inside === undefined ? !!menuHref(l.href) : !!insideKey(l));
+const linkHref = (l) => insideKey(l) ? '#app/' + l.inside : esc(menuHref(l.href));
+const menuRow = (l, g) => { const k = insideKey(l), on = !!k && route.screen === 'app' && route.arg === k; return `<a class="step${on ? ' active' : ''}"${on ? ' aria-current="page"' : ''} href="${linkHref(l)}" title="${esc(l.label)}"><span class="lead">${icon(g || 'globe', 'ng')}</span><span class="t">${esc(l.label)}</span><span class="st"></span></a>`; };
+const menuHtml = () => MENU.map(g => { const links = (Array.isArray(g.links) ? g.links : []).filter(linkOk); return !links.length ? '' : `<h4>${esc(g.name)}</h4>` + links.map(l => menuRow(l)).join(''); }).join('');
+// the page's own items by name (issue 137): undefined when the app left one as it is, null when it hid it, else the app's link
+const ITEMS = MENU_BLOCK.items && typeof MENU_BLOCK.items === 'object' ? MENU_BLOCK.items : {};
+const pageItem = (k) => !Object.prototype.hasOwnProperty.call(ITEMS, k) ? undefined : linkOk(ITEMS[k]) ? ITEMS[k] : null;
+const ITEM_OF = { usage: 'how_to_use', agents: 'agents' };
+const openLink = (l) => { if (insideKey(l)) go('app', l.inside); else location.href = menuHref(l.href); };
+// where "how to connect an agent" leads: the app's connect_agent link, else its agents one; undefined: Lorefile's Agents; null: hidden
+const connectTo = () => pageItem('connect_agent') !== undefined ? pageItem('connect_agent') : pageItem('agents');
+const connectLink = (words) => { const c = connectTo(); return c === undefined ? `<button type="button" class="lnk" onclick="go('agents')">${esc(words)}</button>` : c ? `<a href="${linkHref(c)}">${esc(c.label)}</a>` : ''; };
+// somebody the app signed in connects AI apps the app's way, never with Lorefile's own tokens (as Settings says), at its link when it gave one
+const appConnectCard = () => { const c = connectTo(); return `<div class="card"><b>Connect my AI</b><div class="hint">Your AI apps connect through the app you signed in with.</div>${c ? `<div><a href="${linkHref(c)}">${esc(c.label)}</a></div>` : ''}</div>`; };
+// a link that opens inside the page (issue 136): the app's page in a frame in the main area, the menu and the header kept. A path on
+// this site only, and the server lets a frame show this site alone (frame-src 'self'); the page listens to nothing the frame sends.
+// A frame already showing it is kept, with whatever a person typed there, when the screen is drawn again
+const APP_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-top-navigation-by-user-activation';
+function renderApp(v){
+  const l = [...MENU.flatMap(g => Array.isArray(g.links) ? g.links : []), ...Object.values(ITEMS)].find(x => insideKey(x) && x.inside === route.arg);
+  if (!l) { v.innerHTML = main(`<div class="card need"><b>This page is not in the menu</b><div class="hint">Its address names a page the menu doesn’t have now.</div><div class="row"><button class="small" onclick="go('home')">Home</button></div></div>`); return; }
+  const was = $('app-frame'); if (was && was.dataset.key === l.inside && !was.hidden) return;
+  v.innerHTML = `<div class="main app-main"><iframe id="app-frame" class="app-frame" data-key="${esc(l.inside)}" src="${esc(l.href)}" title="${esc(l.label)}" sandbox="${APP_SANDBOX}"></iframe><div class="card need app-off" hidden><b>${esc(l.label)} couldn’t be loaded inside this page</b><div class="hint">It may not have answered, not let this site show it in a frame, or gone to another site.</div><div class="row"><a class="small" href="${esc(l.href)}">Open ${esc(l.label)}</a></div></div></div>`;
+  const f = $('app-frame');
+  // a page that doesn't answer, refuses frames, or was led to another site loads as an empty or foreign page: say so, and link to it
+  f.addEventListener('load', () => { let shown = false; try { const d = f.contentDocument; shown = !!d && d.URL !== 'about:blank'; } catch (e) {} f.hidden = !shown; f.nextElementSibling.hidden = shown; });
+}
+// the open link clicked again (the menu, the footer, "⋯"): its first page again, in a new frame, after moving inside it or a load that failed
+document.addEventListener('click', (ev) => { const a = ev.target.closest && ev.target.closest('a[href^="#app/"]'), f = $('app-frame'); if (!a || !f || route.screen !== 'app' || a.getAttribute('href') !== '#app/' + route.arg) return; closeDrawer(); f.remove(); render(); });
 function renderNav(){
   ensureGlyphs(); applyPanels();
   const f = facts(); const n = $('nav');
@@ -1702,7 +1743,7 @@ function renderNav(){
   let h = panelHead('nav', 'Contents') + '<div class="nav-scroll">';
   h += row('home', 'Home', 'home', 'how things are', 0, '', HOME_SCREENS.includes(route.screen), false);
   h += '<h4>Build</h4>' + build.map(([k, t, g, s, c], i) => row(k, t, g, s, c, String(i + 1), route.screen === k, true)).join('');
-  h += '<h4>Use</h4>' + use.map(([k, t, g, s, b]) => row(k, t, g, s, b, '', route.screen === k || (k === 'agents' && route.screen === 'review'), false)).join('');
+  h += '<h4>Use</h4>' + use.map(([k, t, g, s, b]) => { const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); return it === null ? '' : it ? menuRow(it, g) : row(k, t, g, s, b, '', route.screen === k || (k === 'agents' && route.screen === 'review'), false); }).join('');
   h += menuHtml();
   h += `<div class="navhint hint">Everything here is YAML files. Agents read the same files over MCP.</div></div>` + resizer('nav');
   n.setAttribute('aria-label', 'Contents');
@@ -1766,7 +1807,9 @@ function renderFooter(){
     : O.editable && !O.commit_edits ? off
     : ['History on', `Every save is kept in this space's history${g.branch ? ', on branch ' + g.branch : ''}`];
   const git = !hist ? '' : historyUnknown(O.history) ? hist[0] : hist[0] + br + (g.dirty ? ' · uncommitted changes' : '');
-  $('footer').innerHTML = `${status}${git ? `<button type="button" class="lnk ft-git" onclick="go('history')" title="${esc(hist[1] + '. Open History')}">${esc(git)}</button>` : ''}<span class="ft-push"></span><button type="button" class="lnk" id="ft-connect" aria-expanded="false" aria-controls="ft-pop" onclick="connectPop()">Connect an agent</button>`;
+  const ca = pageItem('connect_agent');
+  $('footer').innerHTML = `${status}${git ? `<button type="button" class="lnk ft-git" onclick="go('history')" title="${esc(hist[1] + '. Open History')}">${esc(git)}</button>` : ''}<span class="ft-push"></span>${ca === undefined ? `<button type="button" class="lnk" id="ft-connect" aria-expanded="false" aria-controls="ft-pop" onclick="connectPop()">Connect an agent</button>` : ca ? `<a class="ft-app" href="${linkHref(ca)}">${esc(ca.label)}</a>` : ''}`;
+  if (ca !== undefined) $('h-more').setAttribute('aria-label', 'More: Reload, Summary.md' + (ca ? ', ' + ca.label : ''));
   connectPop(false);
 }
 // a folder path with its middle left out: "…/ws/ecommerce"
@@ -1795,7 +1838,7 @@ async function render(){
   const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, needs: renderNeeds, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, needs: renderNeeds, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
   await fn(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
@@ -1829,7 +1872,8 @@ function nextSteps(){
   const leftOwns = ((typeof PEOPLE !== 'undefined' && PEOPLE && PEOPLE.people) || []).filter(p => p.left).reduce((n, p) => n + (p.owns && p.owns.metric ? p.owns.metric.length : 0), 0);
   if (leftOwns) nudges.push([`${plural(leftOwns, 'metric')} ${leftOwns === 1 ? 'is' : 'are'} owned by someone who left`, 'Name someone who is here, so a person still decides what it means.', 'See People', "go('people')"]);
   if (f.noOwner.length) nudges.push([`${plural(f.noOwner.length, 'guardrail')} ${f.noOwner.length === 1 ? 'has' : 'have'} no sign-off`, PAGED() ? f.noOwner.filter(Boolean).map(r => r.id).join(', ') + (f.noOwner.filter(Boolean).length < f.noOwner.length ? '…' : '') : f.noOwner.map(r => r.id).join(', '), 'Name an owner', `go('rules',${jq(f.noOwner[0].id)})`]);
-  if (!nudges.length) nudges.push(['Nothing waiting', 'Every field has words, every link a sentence, every entity a table, every metric an owner. Agents have what they need.', 'See agents', "go('agents')"]);
+  const ag = pageItem('agents');
+  if (!nudges.length) nudges.push(['Nothing waiting', 'Every field has words, every link a sentence, every entity a table, every metric an owner. Agents have what they need.', ag === undefined ? 'See agents' : ag ? esc(ag.label) : '', ag === undefined ? "go('agents')" : "openLink(pageItem('agents'))"]);
   return `<h4 title="Beyond what the meter counts (fields described, links explained, entities with data): owners, grades and what agents proposed">What to do next</h4>` + nudges.map(([t, d, cta, js]) => `<div class="card"><b>${esc(t)}</b><div class="hint">${esc(d)}</div>${cta ? `<button class="small self-start" onclick="${js}">${cta}</button>` : ''}</div>`).join('');
 }
 // ---------- plane ----------
@@ -3109,7 +3153,7 @@ function planeAside(){
   }
   if (!h) {
     // nothing selected: what to do next; a blank space asks for its first entity
-    const first = !PL.entities.length ? `<div class="card"><b>Start this space</b><div class="hint">An entity is a kind of thing in your business: Customer, Order, Campaign.</div><div class="row"><button class="primary small" ${PL.space.editable ? '' : 'disabled'} onclick="go('entities')">Add an entity</button><button class="small" onclick="ui.learnHint=!ui.learnHint;planeAside()">Let an agent learn a file</button>${canCopySpace() ? `<button class="small" onclick="go('new-space')">Copy an example</button>` : ''}</div>${ui.learnHint ? `<div class="hint">In ChatGPT or Claude, connected to this space, attach a file and say:</div><div class="row"><code class="block grow">Save this file to Lorefile</code><button class="small" onclick="copyText('Save this file to Lorefile')">Copy</button></div><button type="button" class="lnk" onclick="go('agents')">How to connect an agent</button>` : ''}</div>` : '';
+    const first = !PL.entities.length ? `<div class="card"><b>Start this space</b><div class="hint">An entity is a kind of thing in your business: Customer, Order, Campaign.</div><div class="row"><button class="primary small" ${PL.space.editable ? '' : 'disabled'} onclick="go('entities')">Add an entity</button><button class="small" onclick="ui.learnHint=!ui.learnHint;planeAside()">Let an agent learn a file</button>${canCopySpace() ? `<button class="small" onclick="go('new-space')">Copy an example</button>` : ''}</div>${ui.learnHint ? `<div class="hint">In ChatGPT or Claude, connected to this space, attach a file and say:</div><div class="row"><code class="block grow">Save this file to Lorefile</code><button class="small" onclick="copyText('Save this file to Lorefile')">Copy</button></div>${connectLink('How to connect an agent')}` : ''}</div>` : '';
     h = first + lySetCard() + nextSteps();
   }
   el.innerHTML = asidePanel((editable && pl.sel ? nameBar() : '') + h);
@@ -5984,7 +6028,7 @@ async function renderAgents(v){
   }
   const tools = `<div class="card"><b>What an agent can ask</b>${TOOLS.map(t => `<div class="kv"><span class="mono kv-k">${esc(t.name)}</span><span class="muted">${esc(t.description.split('.')[0])}.</span></div>`).join('')}<div class="row mt-1"><select id="tool-name" onchange="toolTemplate()">${TOOLS.map(t => `<option>${esc(t.name)}</option>`).join('')}</select><button class="small" onclick="runTool()">Call it from here</button></div><textarea id="tool-args" class="autogrow mono" rows="3" spellcheck="false">{"query": "lead time"}</textarea><pre id="tool-out" class="is-hidden"></pre></div>`;
   const spaceNote = O.single ? '' : `<div class="hint">One server holds every space here. Agents pass <code>space: "${esc(O.space.id)}"</code> in each tool call (the tool list names the spaces); add <code>--space ${esc(O.space.id)}</code> to the command instead for a server that only ever sees this one.</div>`;
-  const connect = PERSON() ? myAiCard() : `<div class="card"><b>Connect</b>${O.storage ? '' : `<div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(agentWrites() ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div>`}<div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">${esc(DESKTOP_HTTPS)}</div>${connectorRecipes()}</div>`;
+  const connect = PERSON() ? (BY_APP() ? appConnectCard() : myAiCard()) : `<div class="card"><b>Connect</b>${O.storage ? '' : `<div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(agentWrites() ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div>`}<div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">${esc(DESKTOP_HTTPS)}</div>${connectorRecipes()}</div>`;
   const activity = (PR.activity||[]).length ? PR.activity.slice(0, 30).map(a => `<div class="kv"><i class="act-dot ${/agent/.test(a.who) ? 'agent' : 'person'}"></i><span>${esc(a.text)} <span class="muted">· ${esc(whoSaid(a.who) === 'a person' || /agent/.test(a.who) ? a.who : whoSaid(a.who))} · ${esc(localWhen(a.at))}</span></span></div>`).join('') : '<div class="muted">No activity recorded yet.</div>';
   const roNote = ro() ? `<div class="banner">This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. You can still read each review.</div>` : '';
   v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pending.length || items.length || (IU && IU.total) || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);

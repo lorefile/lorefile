@@ -470,6 +470,8 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              (0.4.10);
              `serve --menu`, `--no-mcp-sessions`, `--no-mcp-streams` and
              `--max-upload-mb` (0.4.11);
+             `serve --menu`'s `inside:` addresses, `--replace-item` and
+             `--hide-item` (0.4.12);
              `sync` and its flags, and `push` and `pull` with
              `--token-stdin` (0.4.8)
 Events       the events for a host (0.4.5): their `kind` words
@@ -519,7 +521,11 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `ServeOptions::mcp_sessions`, `ServeOptions::mcp_streams`,
              `ServeOptions::max_upload_mb`, `ServeOptions::bucket_pass`,
              `ServeOptions::function`, and `Host`, `Ask` and `Reply`
-             (0.4.11)
+             (0.4.11);
+             `ServeOptions::menu`'s `inside:` addresses and the page's
+             `#app/<name>` addresses, `ServeOptions::replace_item` and
+             `ServeOptions::hide_item`, and the item names `how_to_use`,
+             `agents` and `connect_agent` (0.4.12)
 
 ## Internal
 

@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.4.12 (2026-12-12)
+
+Two small additions for an app that runs Lorefile inside it, both experimental. The app's own pages can open inside Lorefile's page, with its menu kept, so the two feel like one product. And the app can replace or hide the page's own How to use it, Agents and Connect an agent, so the people it signs in find its own way to connect AI apps where the page showed Lorefile's. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.11
+
+- **Without the new settings,** Lorefile works as before: the page, its menu links and its headers are as in 0.4.11.
+- **A menu label or group name with a character that can't be seen or that turns the text around it** (U+200B, U+202E and their kind) is now refused when the server starts, with a sentence that names it: such a label could read as something else than it says.
+
+### New: your app's pages open inside the page (experimental, #136)
+
+```
+BEFORE                                   AFTER
+click "Billing": you leave Lorefile      click "Billing": it opens in the main area
+┌──────────────────────────┐             ┌──────────┬───────────────────────┐
+│ App header               │             │ Home     │ Billing               │
+│ Billing …                │             │ …        │ Free trial until …    │
+└──────────────────────────┘             │ Billing ◀│ [Start the plan]      │
+                                         └──────────┴───────────────────────┘
+```
+
+- A menu link whose address is written `inside:/account/billing` opens that page in the page's main area, in a frame. The side menu and the header stay, the link is marked as the one open, and the browser's back and forward go through it: the page's address says `#app/billing`, a name made from the link's label.
+- `ServeOptions::menu("Your account", [("Billing", "inside:/account/billing")])`, or `lorefile serve --menu "Your account: Billing=inside:/account/billing"`.
+- **Only a path on the same site opens inside.** `inside:https://…`, `inside://elsewhere`, a path with a `.` or `..` part (`inside:/..//elsewhere`), and anything that isn't a path are refused when the server starts, with a sentence that says why.
+- Clicking the open link again brings back its first page.
+- **The frame shows this site alone.** A page with an inside link tells the browser so (`frame-src 'self'`), so a page in the frame that redirects or links to another site shows nothing there. A payment page on another site opens at the top on a click (`target="_top"`) or in a new tab.
+- **Your page must not refuse its own site.** A page that sends no framing header works, and so does one with `X-Frame-Options: SAMEORIGIN` or `frame-ancestors 'self'`; `DENY` or `'none'` don't. When a page can't be loaded inside, Lorefile's page says so and links to it.
+- **An app that answers with `lorefile::Host`, or has a server of its own in front of Lorefile,** must pass the page's `Content-Security-Policy` header on as Lorefile gives it: it carries the `frame-src 'self'` guard.
+- The frame's sandbox lets scripts, forms, your sign-in's cookies, new tabs, downloads and dialogs work, and lets it take the whole tab elsewhere only on a person's click. Your page and Lorefile's page are one site, so each can reach the other as any two pages of a site can: the sandbox is no wall between them, and Lorefile's page listens to nothing the frame sends.
+- Links without `inside:` work as in 0.4.11.
+
+### New: your app can replace the page's own connection items (experimental, #137)
+
+```
+BEFORE                                   AFTER (the app replaces them)
+USE                                      USE
+  Needs you                                Needs you
+  How to use it   <- Lorefile's tokens     Connect AI   <- the app's own page, inside
+  Agents          <- Lorefile's address    Review board
+  Review board                             …
+footer: [Connect an agent]               footer: [Connect AI]
+```
+
+- Three items keep stable names: `how_to_use` ("How to use it"), `agents` ("Agents"), and `connect_agent` ("Connect an agent", in the footer and in the header's "⋯" menu).
+- `ServeOptions::replace_item("how_to_use", "Connect AI", "inside:/account/connect-ai")` puts your link, inside the page or not, in the item's place; `ServeOptions::hide_item("agents")` leaves the item out. The program: `--replace-item "how_to_use: Connect AI=inside:/account/connect-ai"` and `--hide-item agents`.
+- The search box's commands follow: "Go to How to use it" becomes "Go to Connect AI", a hidden item has none, and "Copy the MCP command" goes when `connect_agent` is replaced or hidden.
+- Home's "How to connect an agent" and "See agents" follow too: to your `connect_agent` link (else your `agents` one), or they are left out when you hid it.
+- An item the page doesn't have, or one named twice, is refused when the server starts.
+- The page's own screens are still there for links to them from elsewhere: a proposal's review still leads back to Agents. There, a person your app signed in sees your app's way (below).
+
+### Fixed: the Agents screen offers no Lorefile token to people your app signed in
+
+- **Before:** Settings told a person your app signed in that their AI apps connect through your app, but the Agents screen offered them Lorefile's own "Connect my AI · Make a token".
+- **After:** the Agents screen says what Settings says, with your `connect_agent` (else `agents`) link when you gave one. Lorefile's own sign-in and its owner see the Agents screen as before.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- Both are experimental: try them on a copy first.
+- A page inside the frame scrolls in its own box: on a phone it is one screen tall.
+- After a person moves from page to page inside the frame, the browser's Back first goes back through those pages to the link's first page, then out of it: that is how a browser keeps a frame's history.
+- 0.4.11's known issues stand.
+
 ## 0.4.11 (2026-12-12)
 
 This release is for an app that runs Lorefile inside it. The page opens as the person your app signed in, with your app's own links in its menu. One process can answer many spaces with no port each. AI apps can reach a space through several servers at one address. Uploads can be bigger, a bucket can be reached with no key, and a guardrail can read a function your app gives. The file format is still 5, with one new rule function, `app(…)`. No pinned check's answer changes; a rule that calls `app(…)` may (below).

@@ -527,6 +527,34 @@ fn the_apps_menu_and_its_sign_in_on_the_page_reach_a_hosts_spaces() {
     pair.server.stop().unwrap();
 }
 
+/// Inside links (#136) and the page's own items (#137) reach a host's spaces: the page is the same bytes
+/// and headers from a server and a host, its frames show this site alone on both, and what a server
+/// refuses at start, a host refuses alike.
+#[test]
+fn inside_links_and_the_pages_items_reach_a_hosts_spaces() {
+    let opts = options().menu("Your account", [("Billing", "inside:/_app/billing"), ("Help", "https://wiki.example.com/x")]).replace_item("how_to_use", "Connect AI", "inside:/_app/connect-ai").replace_item("connect_agent", "Connect AI", "inside:/_app/connect-ai").hide_item("agents").identify(|req| {
+        if req.path().ends_with("/mcp") {
+            return None;
+        }
+        Some(HostCaller::new(Verified::new("Sam", "acme-sign-in").ok()?, TokenLevel::Read))
+    });
+    let pair = Pair::of("supply-chain", &opts);
+    let page = pair.both("GET", "/", &[], "");
+    assert_eq!(page.status, 200, "{:?}", page.headers);
+    assert!(page.body.contains(r#"{"label":"Billing","href":"/_app/billing","inside":"billing"}"#) && page.body.contains(r#""agents":null"#) && page.body.contains(r#""inside":"connect-ai""#), "the block is on the page");
+    assert_eq!(page.header("Content-Security-Policy"), Some("frame-ancestors 'none'; frame-src 'self'"));
+    assert_eq!(page.header("X-Frame-Options"), Some("DENY"));
+    pair.server.stop().unwrap();
+    let space = Copy::of("supply-chain");
+    for (bad, said) in [(options().hide_item("settings"), "no item `settings`"), (options().hide_item("agents").hide_item("agents"), "twice"), (options().menu("Your account", [("Billing", "inside:https://pay.example.com")]), "opens inside the page")] {
+        match Host::new(&bad).answer("shop", &space.0, None, Ask::new("GET", "/healthz")) {
+            Err(Error::Refused { message }) => assert!(message.contains(said), "{}", message),
+            r => panic!("{:?}", r.map(|r| r.status)),
+        }
+        assert!(matches!(Server::start(&space.0, &bad), Err(Error::Refused { .. })));
+    }
+}
+
 /// A slow sender holds up nobody else (security review S4): a host reads a request's body on the app's own
 /// thread, so seventeen requests whose bodies take two seconds each, more than the host has threads, don't
 /// keep another space's request waiting.
