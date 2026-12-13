@@ -1457,48 +1457,113 @@ fn ticked_list(items: &[&String]) -> String {
 ///   `WHERE_FIELDS` (`table_name`, …), or two of those and `WHERE_WORDS` (`warehouse`, `dataset`, …)
 ///   together. That belongs in a source and a binding, where `where_is` finds it.
 fn modelling_checks(ont: &Ontology, r: &mut Report) {
-    let keyless = |t: &crate::schema::TypeDef| t.key_property().is_none() && !t.properties.is_empty() && !t.rows_are_kinds();
-    let live = |t: &crate::schema::TypeDef| t.retired.is_none();
-    for t in ont.types.values().filter(|t| live(t)) {
-        // a kind of a keyless parent still in use: the parent's to fix, said once there
-        let parent_says = t.parent.as_deref().and_then(|p| ont.type_(p)).is_some_and(|p| keyless(p) && live(p));
-        if keyless(t) && !t.source.as_ref().is_some_and(|s| ont.sources.contains_key(&s.connection)) && !parent_says {
-            r.warn_on(
-                "W171",
-                &t.file,
-                ("entity", &t.name),
-                format!("entity `{}` has fields and no key, so nothing says how one row is told apart from another, and no row can be looked up: mark the field that names one row `key: true`, or the fields whose values together name one row (`date` and `location` for a daily table). Never make one up: if no field names one row, tell the user", t.name),
-            );
-        }
-        if t.source.is_none() && t.sample.is_none() && t.rows_of.is_none() && !t.rows_are_kinds() {
-            let text = |n: &String, p: &crate::schema::PropertySpec, list: &[&str]| list.contains(&n.to_ascii_lowercase().as_str()) && p.normalize().kind.eq_ignore_ascii_case("string");
-            let strong = t.local_properties().any(|(n, p)| text(n, p, &WHERE_FIELDS));
-            let held: Vec<&String> = t.local_properties().filter(|(n, p)| text(n, p, &WHERE_FIELDS) || text(n, p, &WHERE_WORDS)).map(|(n, _)| n).collect();
-            if strong || held.len() >= 2 {
-                r.warn_on(
-                    "W173",
-                    &t.file,
-                    ("entity", &t.name),
-                    format!("entity `{}` keeps {} as text. This looks like where data lives: use a source and a binding. Name the system with `add_source` (`status: proposed` until someone confirms it) and bind each entity whose rows those are with `set_source` (one table per brand or region: a kind of the shared entity, `extends`, with its own source); then drop these fields, or the entity if that was all it held. Leave out any table nobody has named: `where_is` never finds a table written in a field", t.name, ticked_list(&held)),
-                );
-            }
-        }
+    for t in ont.types.values() {
+        entity_model(ont, t, r);
     }
-    for rel in ont.relationships.iter().filter(|rel| rel.retired.is_none()) {
-        let (Some(from), Some(to)) = (ont.type_(&rel.from), ont.type_(&rel.to)) else { continue };
-        if rel.via.is_some() || rel.source.is_some() || rel.resolved.is_some() || !live(from) || !live(to) {
-            continue;
-        }
-        if guarded_same_keys(ont, rel).is_some() || named_by_key(ont, rel) {
-            continue;
-        }
+    for rel in &ont.relationships {
+        link_model(ont, rel, r);
+    }
+}
+
+/// An entity that is still in use (not retired).
+fn live(t: &crate::schema::TypeDef) -> bool {
+    t.retired.is_none()
+}
+
+/// Fields and no key, its own or its parent's (`rows: kinds` parents have none of their own).
+fn keyless(t: &crate::schema::TypeDef) -> bool {
+    t.key_property().is_none() && !t.properties.is_empty() && !t.rows_are_kinds()
+}
+
+/// W171 and W173 on one entity.
+fn entity_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report) {
+    if !live(t) {
+        return;
+    }
+    // a kind of a keyless parent still in use: the parent's to fix, said once there
+    let parent_says = t.parent.as_deref().and_then(|p| ont.type_(p)).is_some_and(|p| keyless(p) && live(p));
+    if keyless(t) && !t.source.as_ref().is_some_and(|s| ont.sources.contains_key(&s.connection)) && !parent_says {
         r.warn_on(
-            "W172",
-            &rel.file,
-            ("entity", &rel.from),
-            format!("link `{}` joins {} to {}, but no field says which rows go together (a row's own key doesn't count). If no row of one names a row of the other, drop the link. Otherwise say which field, on either end, holds the other end's key (`via: <field>`), give the link its own table (`source:` with `from_key` and `to_key`), or write `resolved: elsewhere` and say in its description where the pairs are kept", rel.qualified(), rel.from, rel.to),
+            "W171",
+            &t.file,
+            ("entity", &t.name),
+            format!("entity `{}` has fields and no key, so nothing says how one row is told apart from another, and no row can be looked up: mark the field that names one row `key: true`, or the fields whose values together name one row (`date` and `location` for a daily table). Never make one up: if no field names one row, tell the user", t.name),
         );
     }
+    if t.source.is_none() && t.sample.is_none() && t.rows_of.is_none() && !t.rows_are_kinds() {
+        let text = |n: &String, p: &crate::schema::PropertySpec, list: &[&str]| list.contains(&n.to_ascii_lowercase().as_str()) && p.normalize().kind.eq_ignore_ascii_case("string");
+        let strong = t.local_properties().any(|(n, p)| text(n, p, &WHERE_FIELDS));
+        let held: Vec<&String> = t.local_properties().filter(|(n, p)| text(n, p, &WHERE_FIELDS) || text(n, p, &WHERE_WORDS)).map(|(n, _)| n).collect();
+        if strong || held.len() >= 2 {
+            r.warn_on(
+                "W173",
+                &t.file,
+                ("entity", &t.name),
+                format!("entity `{}` keeps {} as text. This looks like where data lives: use a source and a binding. Name the system with `add_source` (`status: proposed` until someone confirms it) and bind each entity whose rows those are with `set_source` (one table per brand or region: a kind of the shared entity, `extends`, with its own source); then drop these fields, or the entity if that was all it held. Leave out any table nobody has named: `where_is` never finds a table written in a field", t.name, ticked_list(&held)),
+            );
+        }
+    }
+}
+
+/// W172 on one link.
+fn link_model(ont: &Ontology, rel: &crate::ontology::Relationship, r: &mut Report) {
+    if rel.retired.is_some() {
+        return;
+    }
+    let (Some(from), Some(to)) = (ont.type_(&rel.from), ont.type_(&rel.to)) else { return };
+    if rel.via.is_some() || rel.source.is_some() || rel.resolved.is_some() || !live(from) || !live(to) {
+        return;
+    }
+    if guarded_same_keys(ont, rel).is_some() || named_by_key(ont, rel) {
+        return;
+    }
+    r.warn_on(
+        "W172",
+        &rel.file,
+        ("entity", &rel.from),
+        format!("link `{}` joins {} to {}, but no field says which rows go together (a row's own key doesn't count). If no row of one names a row of the other, drop the link. Otherwise say which field, on either end, holds the other end's key (`via: <field>`), give the link its own table (`source:` with `from_key` and `to_key`), or write `resolved: elsewhere` and say in its description where the pairs are kept", rel.qualified(), rel.from, rel.to),
+    );
+}
+
+/// The warnings still open on one entity, as `describe` and `where_is` say them (0.4.15): no key (W103 on
+/// a bound one, W171), where data lives held as text (W173), and each of its links nothing connects
+/// (W172). Worked out for this entity alone, so it costs nothing on a large space.
+pub fn open_on_entity(ont: &Ontology, name: &str) -> Vec<Diag> {
+    let mut r = Report::default();
+    let Some(t) = ont.type_(name) else { return r.diags };
+    if live(t) && t.key_property().is_none() && t.source.as_ref().is_some_and(|s| ont.sources.contains_key(&s.connection)) {
+        r.warn_on("W103", &t.file, ("entity", &t.name), format!("type `{}` is bound to data but no property has `key: true`", t.name));
+    }
+    entity_model(ont, t, &mut r);
+    for rel in ont.relationships.iter().filter(|rel| rel.from == t.name) {
+        link_model(ont, rel, &mut r);
+    }
+    r.diags
+}
+
+/// The warning still open on one link (W172), as `describe` says it.
+pub fn open_on_link(ont: &Ontology, rel: &crate::ontology::Relationship) -> Vec<Diag> {
+    let mut r = Report::default();
+    link_model(ont, rel, &mut r);
+    r.diags
+}
+
+/// W171, W172 and W173 across the whole space: what `summary` counts (0.4.15). Linear in the space.
+pub fn open_in_model(ont: &Ontology) -> Vec<Diag> {
+    let mut r = Report::default();
+    modelling_checks(ont, &mut r);
+    r.diags
+}
+
+/// The op that fixes a warning, in a few words, for an agent (0.4.15): what `fix` says beside it.
+pub fn fix_for(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "W171" | "W103" => "propose_patch `set_key {type, key: [the field or fields that name one row]}`",
+        "W172" => "propose_patch `set_relationship_via {type, relationship, via: <the field holding the other end's key>}` (or `resolved: elsewhere`), or drop the link",
+        "W173" => "propose_patch `add_source` (`status: proposed` until someone confirms it), then `set_source` on each entity whose rows those are; then send the entity's file without those fields",
+        "W101" => "propose_patch `set_type_description {type, text}`",
+        _ => return None,
+    })
 }
 
 fn binding_checks(ont: &Ontology, r: &mut Report) {

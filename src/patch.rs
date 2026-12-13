@@ -551,6 +551,8 @@ const ANY_OP: [&str; 6] = ["op", "reason", "space", "by", "decided", "include_pr
 fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     Some(match op {
         "set_type_description" => (&["type", "text"], &[]),
+        // 0.4.15 (W171, W103): which of an entity's own fields name one row, together
+        "set_key" => (&["type", "key"], &[]),
         "set_property_description" => (&["type", "property", "text"], &[]),
         "set_relationship_description" => (&["type", "relationship", "text"], &[]),
         "add_relationship" => (&["type", "name", "to"], &["cardinality", "description", "via", "resolved"]),
@@ -615,8 +617,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 46] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by",
+pub const OPS: [&str; 47] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -2782,6 +2784,62 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 Ok(())
             })?;
             Ok(Patch { file, text: out, kind: "type".into(), name: t.clone(), summary: format!("described {}", t) })
+        }
+        "set_key" => {
+            // the fields whose values together name one row (0.4.15, W171): `key: true` on each, and off the
+            // others; a field from a parent or a field set is that one's to mark
+            let t = field(body, "type").to_string();
+            let wanted: Vec<String> = match body.get("key") {
+                Some(Json::String(s)) => vec![s.trim().to_string()],
+                Some(Json::Array(a)) => a.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).collect(),
+                _ => Vec::new(),
+            };
+            let wanted: Vec<String> = wanted.into_iter().filter(|s| !s.is_empty()).collect();
+            if wanted.is_empty() {
+                return Err("set_key needs `key`: the field, or a list of the fields, whose values together name one row (`[date, location]`)".into());
+            }
+            let ty = ont.type_(&t).ok_or_else(|| format!("no type named `{}`", t))?;
+            for f in &wanted {
+                if !ty.properties.contains_key(f) {
+                    let near = crate::ontology::nearest(f, ty.properties.keys().map(|k| k.as_str()), 3);
+                    return Err(format!("{} has no field `{}`{}", t, f, if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) }));
+                }
+                if let Some(from) = ty.inherited.get(f) {
+                    return Err(format!("`{}` comes from {}, so the key is {}'s to set", f, from, from));
+                }
+                if let Some(set) = ty.from_set.get(f) {
+                    return Err(format!("`{}` comes from the field set {}, which never holds a key: add the field to {} itself", f, set, t));
+                }
+            }
+            let (file, out) = edit_type_file(ws, &t, |m| {
+                let props = m.get_mut(key("properties")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| format!("{} has no properties block", t))?;
+                for (k, entry) in props.iter_mut() {
+                    let name = k.as_str().unwrap_or("");
+                    let want = wanted.iter().any(|w| w == name);
+                    match entry {
+                        Yaml::String(kind) if want => {
+                            let mut mm = Mapping::new();
+                            mm.insert(key("type"), Yaml::String(kind.clone()));
+                            mm.insert(key("key"), Yaml::Bool(true));
+                            *entry = Yaml::Mapping(mm);
+                        }
+                        Yaml::Mapping(mm) if want => {
+                            mm.insert(key("key"), Yaml::Bool(true));
+                        }
+                        Yaml::Mapping(mm) => {
+                            mm.remove(key("key"));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            })?;
+            let names: Vec<String> = wanted.iter().map(|w| format!("`{}`", w)).collect();
+            let said = match names.len() {
+                1 => names[0].clone(),
+                n => format!("{} and {}", names[..n - 1].join(", "), names[n - 1]),
+            };
+            Ok(Patch { file, text: out, kind: "type".into(), name: t.clone(), summary: format!("made {} the key of {}", said, t) })
         }
         "set_property_description" => {
             let t = field(body, "type").to_string();

@@ -208,6 +208,62 @@ pub struct Outcome {
     /// The manifest this save raised to the format the space then needs (format freeze spec, 5c):
     /// its text, which a queued proposal carries too, and the sentence the answer says it in.
     pub raised: Option<Raised>,
+    /// Warnings that were there before, in what this change touched, and are still there (0.4.15): kept
+    /// apart from `diagnostics`, so an agent that rewrites a definition hears what is still wrong in it.
+    pub still_open: Vec<Diag>,
+}
+
+/// What a suggestion touched, to find the warnings still open in it (0.4.15): the whole files it sent
+/// (`propose_change`, `propose_bundle`), or the definitions its ops changed, each with its file (`propose_patch`).
+pub enum Touched {
+    Files(Vec<String>),
+    /// (the op's kind, the definition's name, its file), as `patch::Patch` says them.
+    Defs(Vec<(String, String, String)>),
+}
+
+impl Touched {
+    /// Whether a diagnostic is about something this suggestion touched.
+    pub fn has(&self, d: &Diag) -> bool {
+        match self {
+            Touched::Files(fs) => fs.iter().any(|f| f == &d.file),
+            Touched::Defs(defs) => defs.iter().any(|(kind, name, file)| {
+                let about = |k: &[&str]| d.subject.as_ref().is_some_and(|s| k.contains(&s.kind) && s.name.eq_ignore_ascii_case(name));
+                match kind.as_str() {
+                    // a link's warning names it first: "link `Order.placed_by` …"
+                    "relationship" | "link" => d.message.starts_with(&format!("link `{}`", name)),
+                    "type" | "entity" => d.file == *file && about(&["entity"]),
+                    "constraint" | "guardrail" => about(&["guardrail"]),
+                    "term" | "word" => about(&["term", "word"]),
+                    "metric" | "source" | "action" | "function" => about(&[kind.as_str()]),
+                    _ => false,
+                }
+            }),
+        }
+    }
+}
+
+/// How many still-open warnings an answer lists in words; the rest are counted (`more_still_open`).
+pub const SHOWN_STILL_OPEN: usize = 20;
+
+/// The sentence a propose answer gives with what is still open (0.4.15).
+pub fn still_open_words(n: usize) -> String {
+    format!(
+        "{} already in what you changed and still open (`still_open`). Fix each one you can from what you were told, with the op beside it, never by inventing a table, a key or a name, and tell the user which you left, and why.",
+        match n {
+            1 => "1 warning was".to_string(),
+            n if n <= SHOWN_STILL_OPEN => format!("{} warnings were", n),
+            n => format!("{} warnings (the first {} listed) were", n, SHOWN_STILL_OPEN),
+        }
+    )
+}
+
+/// A diagnostic as an agent reads it in an answer: its words and, where there is one, the op that fixes it.
+pub fn with_fix(d: &Diag) -> Json {
+    let mut j = serde_json::to_value(d).unwrap_or(Json::Null);
+    if let Some(f) = crate::validate::fix_for(d.code) {
+        j["fix"] = json!(f);
+    }
+    j
 }
 
 /// `ontology.yaml` (or `ontology.yml`) given a higher `format:` by a save, in the same save.
@@ -259,6 +315,15 @@ impl Outcome {
         self.diagnostics.iter().filter(|d| d.level == Level::Error).count()
     }
 
+    /// Moves the warnings that were there before and are about what this change touched from
+    /// `diagnostics` to `still_open` (0.4.15): what the change adds stays where it was.
+    pub fn split_still_open(&mut self, before: &Report, touched: &Touched) {
+        let had = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message);
+        let (open, rest): (Vec<Diag>, Vec<Diag>) = std::mem::take(&mut self.diagnostics).into_iter().partition(|d| d.level == Level::Warning && had(d) && touched.has(d));
+        self.diagnostics = rest;
+        self.still_open = open;
+    }
+
     pub fn to_json(&self) -> Json {
         let errors = self.errors();
         let mut j = json!({
@@ -269,8 +334,16 @@ impl Outcome {
             "name": self.name,
             "errors": errors,
             "warnings": self.diagnostics.len() - errors,
-            "diagnostics": self.diagnostics,
+            "diagnostics": self.diagnostics.iter().map(with_fix).collect::<Vec<_>>(),
         });
+        // what was already wrong in what it changed, apart from what it adds (0.4.15)
+        if !self.still_open.is_empty() {
+            j["still_open"] = json!(self.still_open.iter().take(SHOWN_STILL_OPEN).map(with_fix).collect::<Vec<_>>());
+            if self.still_open.len() > SHOWN_STILL_OPEN {
+                j["more_still_open"] = json!(self.still_open.len() - SHOWN_STILL_OPEN);
+            }
+            j["fix_first"] = json!(still_open_words(self.still_open.len()));
+        }
         if !self.files.is_empty() {
             j["files"] = json!(self.files);
         }

@@ -233,7 +233,7 @@ fn the_instructions_say_how_to_model() {
         "Never invent a table, key or name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`.",
         "Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them).",
         "An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person.",
-        "Every propose answer lists warnings: fix each one you can from what you were told, and tell the user which you left and why.",
+        "Every propose answer lists the warnings your change adds and those still open in what it touched (`still_open`), each with the op that fixes it: fix each one you can from what you were told, and tell the user which you left and why.",
         "When two or more clients', brands' or regions' tables share one set of columns, make the columns one entity (the template, with its key) and each table a kind of it with its own source.",
         "One table holding every brand, with a column saying which, is one entity with that column in its key.",
     ] {

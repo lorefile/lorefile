@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.4.15 (2026-12-13)
+
+An AI that changes a definition now hears what is still wrong in it, not only what its change adds, and it sees the same when it reads before it writes. Each warning comes with the op that fixes it. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.14
+
+- Nothing to do. The answers of `propose_patch`, `propose_change` and `propose_bundle` add `still_open` (and `more_still_open`, past 20) when a suggestion touches something already wrong; each diagnostic, added or still open, may carry `fix`. For `propose_patch` and `propose_change`, a warning already there in the definition they changed moves from `diagnostics` to `still_open`; everything else is where it was.
+- `describe` of an entity or a link, and `where_is` of an entity, add `open_warnings` when there are any. `summary` adds one line when the space has any of W171, W172 or W173.
+- New op: `set_key {type, key: [fields]}`. Listed in `stability/mcp.txt`.
+
+### New: what is still wrong in what you change (#143)
+
+Live, on 0.4.14. An AI's earlier suggestion had been accepted, so the space carried five warnings: two entities with no key, two links that connect nothing, and where data lives kept as text. Asked in the same chat to fix the earlier version in place, it read the entities, then sent a bundle that only reworded four descriptions. The answer listed no warning, because it only said what a suggestion adds, and the AI told the person "Lorefile compiled the suggestion successfully". The instructions an AI gets when it connects may never reach its model, and its client may keep the tool descriptions from when it was connected.
+
+```
+BEFORE (0.4.14)                                    AFTER (0.4.15), the same bundle
+propose_bundle → "warnings": 0                     "warnings": 0,
+                                                   "still_open": [ W171 BusinessRevenueDaily, W171 MediaSpendDaily,
+                                                                   W172 BusinessRevenueDaily, W172 MediaSpendDaily ],
+                                                     each with "fix": "propose_patch `set_key {type, key: [the field or
+                                                     fields that name one row]}`" or "… `set_relationship_via` …"
+                                                   "fix_first": "4 warnings were already in what you changed and still
+                                                     open (`still_open`). Fix each one you can from what you were told,
+                                                     with the op beside it, never by inventing a table, a key or a name,
+                                                     and tell the user which you left, and why. Fix them in these files
+                                                     and send them again with propose_bundle and `replaces: "p-…"`, or
+                                                     use the op beside each."
+describe MediaSpendDaily → nothing about it        "open_warnings": W171 and W172, each with its fix
+summary → nothing                                  "Still open in how this space is modelled: 2 entities with no key
+                                                     (W171), 2 links that connect nothing (W172), 1 entity keeping where
+                                                     data lives as text (W173). `describe` shows each with the op that
+                                                     fixes it: BusinessRevenueDaily, MarketingTableMapping, MediaSpendDaily."
+```
+
+- **What a suggestion touches**: the definition an op changed (`propose_patch`), or every definition in a file sent whole (`propose_change`, `propose_bundle`). A warning that was there before, is about one of those, and is still there afterwards is listed in `still_open`, apart from what the suggestion adds. Nothing is said about a definition it didn't touch: a bundle that rewords a brand with nothing wrong hears nothing.
+- **The op beside each warning** (`fix`): `set_key` for no key (W171, W103), `set_relationship_via` for a link nothing connects (W172), `add_source` and `set_source` for where data lives (W173), `set_type_description` for no description (W101).
+- **Before it writes**: `describe` of an entity (and each link it starts) or a link, and `where_is` of an entity, carry `open_warnings`, worked out for that one definition, so it costs nothing on a large space. `summary` ends with one line counting W171, W172 and W173 and naming the first six, a few hundred characters whatever the space's size.
+- **`set_key {type, key: [fields]}`**: marks the field or fields whose values together name one row. Before, a key on fields that already existed could only be set by sending the whole file.
+- The three write tools' descriptions and the instructions say it in a sentence too.
+- Tests: `tests/still_open.rs`, on the made-up agency space as if accepted: the live bundle hears W171 and W172 for the two templates it reworded; one touching only the brand hears nothing; the corrected shape leaves nothing open in what it sends; `describe`, `where_is` and `summary` say them; `propose_patch` keeps them apart, and `set_key` fixes the key.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- `learn_file` and `learn_run` don't list `still_open` yet.
+- A warning still open on a definition in a file of its own (a link written in `relationships/`) is listed when that file is sent, not when only the entity it starts at is changed with an op.
+- 0.4.14's known issues stand.
+
 ## 0.4.14 (2026-12-12)
 
 An AI connected to Lorefile now models things the right way on its own. Lorefile tells it how, when it connects and in the tools it writes with, and three new warnings answer the moment it suggests something that misses, so it fixes the suggestion before a person reads it. Nobody has to prompt it. The page also draws a whole space at once, shows History as one line for main with a lane beside it for each suggestion, import and draft, and shows each waiting suggestion on Needs you as a card. The file format is still 5, and no check's answer changes.
