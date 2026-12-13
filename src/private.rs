@@ -1620,7 +1620,8 @@ pub fn hold_back_diags(j: &mut serde_json::Value, set: &PrivateSet, scrub: &Scru
         J::Object(o) => {
             for (k, v) in o.iter_mut() {
                 match (k.as_str(), v) {
-                    ("diagnostics", J::Array(list)) => {
+                    // the warnings still open in what a suggestion changed (0.4.15) are diagnostics too
+                    ("diagnostics" | "still_open", J::Array(list)) => {
                         for d in list.iter_mut() {
                             hold_back_diag(d, set, scrub);
                         }

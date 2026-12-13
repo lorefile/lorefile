@@ -46,7 +46,7 @@ const KINDS_RULE: &str = "Entities can be kinds of others (`extends`): a kind ge
 const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails, and often a source of its own (one client's or one brand's table), so ask `where_is` about the kind.";
 /// How to model, as every agent that may suggest is told it (0.4.14): the shapes Lorefile can use, each
 /// in one short sentence, and the warnings (W171, W172, W173) that answer when a suggestion misses one.
-const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, key or name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Every propose answer lists warnings: fix each one you can from what you were told, and tell the user which you left and why.";
+const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, and tell the user which you left and why.";
 /// What agents are told about saving what a run taught (0.3.6, #11).
 const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
 
@@ -61,6 +61,11 @@ pub const VIA: &str = "agent via MCP";
 /// or `agent via library (shop-assistant)` with the name the program gave. The words are the
 /// library's, never the caller's, so a proposal it queues is always an agent's.
 pub const LIBRARY_VIA: &str = "agent via library";
+
+/// "1 warning", "4 warnings".
+fn plural_warnings(n: usize) -> String {
+    format!("{} warning{}", n, if n == 1 { "" } else { "s" })
+}
 
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
 const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"];
@@ -440,7 +445,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "describe",
-            "description": "Full detail of one item: an entity (fields, links, guardrails, source, actions), a link, an action (inputs, effects, every guardrail its check runs and why, what it skips and why, approval), a guardrail (with `checked_by`: the actions whose check runs it, or none), a metric (what counts and the recipe for where the number comes from, the entities it counts and their areas, its basis, grain, owner, caveats and grade), a field set (its fields and the entities that include it), a function (what an agent can run: inputs, outputs, which tool), or a source (what it holds: each table or tool and the entity it feeds, its key and grade; how many bindings a person reviewed; owner, authority, sensitivity, retention; settings by name, never a value; whether its files loaded; how an agent reads it), or an area by name when nothing else has it (its owner and reviewer, sub-areas, how many entities, guardrails, actions, metrics and words, its links within and to other areas, and its review: how many of its definitions a person accepted, by whom and when). An entity also lists the metrics and functions that use it, and the waiting proposals that touch it. Accepts also-called words like 'vendor'.",
+            "description": "Full detail of one item: an entity (fields, links, guardrails, source, actions, and `open_warnings`: what is still wrong in it, each with the op that fixes it), a link, an action (inputs, effects, every guardrail its check runs and why, what it skips and why, approval), a guardrail (with `checked_by`: the actions whose check runs it, or none), a metric (what counts and the recipe for where the number comes from, the entities it counts and their areas, its basis, grain, owner, caveats and grade), a field set (its fields and the entities that include it), a function (what an agent can run: inputs, outputs, which tool), or a source (what it holds: each table or tool and the entity it feeds, its key and grade; how many bindings a person reviewed; owner, authority, sensitivity, retention; settings by name, never a value; whether its files loaded; how an agent reads it), or an area by name when nothing else has it (its owner and reviewer, sub-areas, how many entities, guardrails, actions, metrics and words, its links within and to other areas, and its review: how many of its definitions a person accepted, by whom and when). An entity also lists the metrics and functions that use it, and the waiting proposals that touch it. Accepts also-called words like 'vendor'.",
             "inputSchema": { "type": "object", "properties": {
                 "name": { "type": "string", "description": "Exact name, e.g. 'Supplier', 'supplies', 'switch_supplier', 'SC-041'" },
                 "offset": { "type": "integer", "description": "An entity with many links shows 30, most linked first, and a source what it holds 50 at a time: skip this many for the next page" },
@@ -551,7 +556,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "propose_patch",
-            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Give every entity a key; where rows live is a source and a binding, never text fields; an open question is a decision with `status: open`; the answer lists the warnings, to fix what you can. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description, via (the field, on either end, that holds the other end's key), resolved (`elsewhere`: the pairs are kept where a check can't read them)} · set_relationship_via {type, relationship, via or resolved}: how an existing link's rows meet; an empty one removes it · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention, status (live, planned, or proposed for a system nobody has confirmed yet); for kind website: url, account (the name the site shows when signed in, never a login), and pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts)} · add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\"), status live|planned|proposed}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept, whether it exists yet; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, a team's own code), kept, shown and exported; never where rows live, which is a source and a binding; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). · set_review_by {kind area|entity|guardrail|action|metric|function|word, name, decision (a decision's `id`), field or link (part of an entity), review_by (a date, 2026-06-30; empty takes it out)}: when a person should look at it again (preview review-by; experimental); it always waits for a person, since a review date says a person looked again. **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url, ref (that place's id), link}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists. promote {kind entity|term|metric|action|guardrail|function, name, to, decision}: one of this space's definitions (or one decided fact, by id) moved up into the space `to` it builds on, queued there for a person; never in `ops`.",
+            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Give every entity a key; where rows live is a source and a binding, never text fields; an open question is a decision with `status: open`; the answer lists the warnings it adds and those still open in what it touched (`still_open`), each with its fix. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_key {type, key: [the field or fields whose values together name one row]}: `key: true` on each, off the others · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description, via (the field, on either end, that holds the other end's key), resolved (`elsewhere`: the pairs are kept where a check can't read them)} · set_relationship_via {type, relationship, via or resolved}: how an existing link's rows meet; an empty one removes it · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention, status (live, planned, or proposed for a system nobody has confirmed yet); for kind website: url, account (the name the site shows when signed in, never a login), and pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts)} · add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\"), status live|planned|proposed}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept, whether it exists yet; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, a team's own code), kept, shown and exported; never where rows live, which is a source and a binding; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). · set_review_by {kind area|entity|guardrail|action|metric|function|word, name, decision (a decision's `id`), field or link (part of an entity), review_by (a date, 2026-06-30; empty takes it out)}: when a person should look at it again (preview review-by; experimental); it always waits for a person, since a review date says a person looked again. **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url, ref (that place's id), link}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists. promote {kind entity|term|metric|action|guardrail|function, name, to, decision}: one of this space's definitions (or one decided fact, by id) moved up into the space `to` it builds on, queued there for a person; never in `ops`.",
             "inputSchema": { "type": "object", "properties": {
                 "op": { "type": "string", "enum": crate::patch::OPS.as_slice() },
                 "decided": { "description": "Who decided this, when and where: {by, at, source: {kind, ref, link}, statement, status} or a list; goes on what the op makes or changes", "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
@@ -561,7 +566,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "propose_change",
-            "description": "Propose a change to the ontology: send the full new text of one YAML file plus a reason. trust.yaml (the grades) and people.yaml (who is who) are written by Lorefile only and are refused here. It is compiled and checked first. When the server allows edits and the change is clean it is written; otherwise it is queued for a person to review in the web page, and you get the proposal id. Use it when you learn something the ontology is missing, such as a type, a field, a link or a guardrail. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write open questions as `decided:` entries with `status: open`; the answer lists the file's warnings, to fix what you can.",
+            "description": "Propose a change to the ontology: send the full new text of one YAML file plus a reason. trust.yaml (the grades) and people.yaml (who is who) are written by Lorefile only and are refused here. It is compiled and checked first. When the server allows edits and the change is clean it is written; otherwise it is queued for a person to review in the web page, and you get the proposal id. Use it when you learn something the ontology is missing, such as a type, a field, a link or a guardrail. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write open questions as `decided:` entries with `status: open`; the answer lists the warnings the file adds and those still open in it (`still_open`), each with its fix.",
             "inputSchema": { "type": "object", "properties": {
                 "file": { "type": "string", "description": "Path relative to the ontology folder, ending in .yaml, e.g. types/supplier.yaml" },
                 "content": { "type": "string", "description": "The full new text of the file" },
@@ -570,7 +575,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "propose_bundle",
-            "description": "Propose many files as one change, for a large draft (a new area, an import you prepared): up to 500 files and 5 MB of text, each with its path relative to the ontology folder and its full new text, plus a reason. The whole set is compiled and checked as one first; if it is clean it becomes one proposal on its own branch (imports/<id>) that a person reviews and accepts as one in the web page. It is never written straight away, even when the server allows edits: agents keep reading main until a person accepts it. Paths are YAML files inside the space only (no .., no absolute paths, nothing under .git or data/); trust.yaml and people.yaml are written by Lorefile only and are refused. For one small fact use propose_patch; for one file, propose_change. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write open questions as `decided:` entries with `status: open`. The answer lists the warnings the bundle adds (`diagnostics`, `fix_first`): send the corrected files again with `replaces` set to its `queued` id.",
+            "description": "Propose many files as one change, for a large draft (a new area, an import you prepared): up to 500 files and 5 MB of text, each with its path relative to the ontology folder and its full new text, plus a reason. The whole set is compiled and checked as one first; if it is clean it becomes one proposal on its own branch (imports/<id>) that a person reviews and accepts as one in the web page. It is never written straight away, even when the server allows edits: agents keep reading main until a person accepts it. Paths are YAML files inside the space only (no .., no absolute paths, nothing under .git or data/); trust.yaml and people.yaml are written by Lorefile only and are refused. For one small fact use propose_patch; for one file, propose_change. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write open questions as `decided:` entries with `status: open`. The answer lists the warnings the bundle adds (`diagnostics`) and those still open in the files it sends (`still_open`), each with its fix, and `fix_first`: send the corrected files again with `replaces` set to its `queued` id.",
             "inputSchema": { "type": "object", "properties": {
                 "files": { "type": "array", "minItems": 1, "maxItems": 500, "description": "Every file of the change", "items": { "type": "object", "additionalProperties": false, "required": ["path", "content"], "properties": {
                     "path": { "type": "string", "description": "Relative to the ontology folder, ending in .yaml, e.g. types/baggage/bags/bag.yaml" },
@@ -804,7 +809,11 @@ impl<'a> Server<'a> {
         if let Some(why) = &out.refused {
             return Self::text(format!("{}: {}", out.file, why), true);
         }
-        let note = Self::outcome_note(out, edit, queued);
+        let mut note = Self::outcome_note(out, edit, queued);
+        // what is still there in what it changed is said where an agent looks first (0.4.15 review)
+        if !out.still_open.is_empty() {
+            note = format!("{}; {} already in what you changed {} still there (`still_open`): fix {} before you tell the user it is done", note.trim_end_matches('.'), plural_warnings(out.still_open.len()), if out.still_open.len() == 1 { "is" } else { "are" }, if out.still_open.len() == 1 { "it" } else { "them" });
+        }
         let mut j = out.to_json();
         if !summary.is_empty() {
             j["summary"] = json!(summary);
@@ -1185,6 +1194,105 @@ impl<'a> Server<'a> {
 
     /// `summary` with no area: the whole text, or the map when the space is large or the text
     /// would pass the ceiling (decision 4). A small space answers exactly as it always did.
+    /// `set_key` for a caller who may not see private definitions (0.4.15 review): refused when it names a
+    /// private field (said back as it wrote it), or when the entity's key is a field it may not see, which
+    /// it would take the key off (said without that field's name). The refusal's words.
+    fn set_key_private(ont: &Ontology, set: &crate::private::PrivateSet, op: &Json) -> Option<String> {
+        if op["op"] != "set_key" || set.is_empty() {
+            return None;
+        }
+        let t = ont.type_(op["type"].as_str().unwrap_or("").trim())?;
+        let named: Vec<String> = match &op["key"] {
+            Json::String(s) => vec![s.trim().to_string()],
+            Json::Array(a) => a.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).collect(),
+            _ => Vec::new(),
+        };
+        let private = |f: &str| set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, f));
+        if let Some(f) = named.iter().find(|f| private(f)) {
+            return Some(crate::private::not_shown(&format!("{}.{}", op["type"].as_str().unwrap_or("").trim(), f)));
+        }
+        t.key_properties().iter().any(|k| private(k)).then(|| format!("{}'s key can't be set from this connection. Ask with include_private: true on a local connection.", op["type"].as_str().unwrap_or("").trim()))
+    }
+
+    /// A describe or where_is answer from the public view with its `open_warnings` kept only where the
+    /// whole space has the same warning (0.4.15 review): a field the caller may not see is still a field.
+    fn open_confirmed(mut out: Json, public: &Ontology, full: &Ontology, where_is: bool) -> Json {
+        let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) else { return out };
+        if j.get("open_warnings").is_none() {
+            return out;
+        }
+        let whole = Self::open_of(full, &j, where_is);
+        let shown: Vec<validate::Diag> = Self::open_of(public, &j, where_is).into_iter().filter(|d| whole.iter().any(|w| w.code == d.code && w.message == d.message)).collect();
+        Self::put_open(&mut j, &shown);
+        out["content"][0]["text"] = json!(Self::pretty(&j));
+        out
+    }
+
+    /// An entity's or a link's warnings still there (W103, W171 to W173) for `describe` (its kind says which)
+    /// or `where_is` (always an entity, named in `type`), worked out for that one definition (0.4.15).
+    fn open_of(ont: &Ontology, j: &Json, where_is: bool) -> Vec<validate::Diag> {
+        if where_is {
+            return j["type"].as_str().filter(|n| ont.type_(n).is_some()).map(|n| validate::open_on_entity(ont, n)).unwrap_or_default();
+        }
+        match j["kind"].as_str() {
+            Some("relationship") => {
+                let q = j["qualified"].as_str().unwrap_or("").to_string();
+                ont.relationships.iter().find(|r| r.qualified() == q).map(|r| validate::open_on_link(ont, r)).unwrap_or_default()
+            }
+            Some("type") => j["name"].as_str().filter(|n| ont.type_(n).is_some()).map(|n| validate::open_on_entity(ont, n)).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `open_warnings` on an answer, each with its fix, at most `edit::SHOWN_STILL_OPEN` (the rest counted),
+    /// so a fact table with forty unjoined links stays under the ceiling. Nothing when there are none.
+    fn put_open(j: &mut Json, diags: &[validate::Diag]) {
+        if let Some(o) = j.as_object_mut() {
+            o.remove("open_warnings");
+            o.remove("more_open_warnings");
+        }
+        if diags.is_empty() {
+            return;
+        }
+        j["open_warnings"] = json!(diags.iter().take(edit::SHOWN_STILL_OPEN).map(|d| json!({ "code": d.code, "message": d.message, "fix": validate::fix_for(d) })).collect::<Vec<_>>());
+        if diags.len() > edit::SHOWN_STILL_OPEN {
+            j["more_open_warnings"] = json!(diags.len() - edit::SHOWN_STILL_OPEN);
+        }
+    }
+
+    /// One short paragraph for `summary` (0.4.15): how many entities have no key, links connect nothing and
+    /// entities keep where data lives as text, and the first few by name. Nothing when there are none; a
+    /// few hundred characters at most whatever the space's size.
+    fn open_line(ont: &Ontology) -> String {
+        Self::open_line_of(&validate::open_in_model(ont))
+    }
+
+    /// `open_line` from the warnings themselves.
+    fn open_line_of(diags: &[validate::Diag]) -> String {
+        if diags.is_empty() {
+            return String::new();
+        }
+        let n = |code: &str| diags.iter().filter(|d| d.code == code).count();
+        let mut parts = Vec::new();
+        for (code, one, many) in [("W171", "entity with no key", "entities with no key"), ("W172", "link that doesn't say which rows go together", "links that don't say which rows go together"), ("W173", "entity that writes where its data lives in text fields", "entities that write where their data lives in text fields")] {
+            match n(code) + if code == "W171" { n("W103") } else { 0 } {
+                0 => {}
+                1 => parts.push(format!("1 {} ({})", one, code)),
+                k => parts.push(format!("{} {} ({})", crate::ontology::grouped(k), many, code)),
+            }
+        }
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut names: Vec<String> = Vec::new();
+        for s in diags.iter().filter_map(|d| d.subject.as_ref()) {
+            if seen.insert(s.name.as_str()) && names.len() < 6 {
+                names.push(s.name.clone());
+            }
+        }
+        let more = seen.len().saturating_sub(names.len());
+        let tail = if more > 0 { format!(" and {} more", crate::ontology::grouped(more)) } else { String::new() };
+        format!("\n\nStill wrong in how this space is modelled: {}. `describe` or `where_is` each for how to fix it: {}{}. When you change one of them, fix these in it too.\n", parts.join(", "), names.join(", "), tail)
+    }
+
     fn summary_text(ont: &Ontology, budget: usize) -> String {
         if !ont.is_large() {
             let md = ont.summary_markdown();
@@ -1922,6 +2030,9 @@ impl<'a> Server<'a> {
                 if let Some(n) = ops.iter().find_map(|op| crate::private::touched_by_op(self.ont, p.set, op)) {
                     return refuse(n);
                 }
+                if let Some(why) = ops.iter().find_map(|op| Self::set_key_private(self.ont, p.set, op)) {
+                    return Self::text(why, true);
+                }
                 Self::diags_held_back(self.call_tool_inner(name, args), p)
             }
             "propose_change" => {
@@ -1957,8 +2068,10 @@ impl<'a> Server<'a> {
                 }
                 Self::diags_held_back(self.learn_file_hidden(p, args), p)
             }
-            "describe" | "constraints_for" | "neighbors" | "path" => view().call_tool_inner(name, args),
-            "where_is" if args.get("url").is_none_or(|u| u.is_null()) => view().call_tool_inner(name, args),
+            // an entity's open warnings worked out on the public view are said only where the whole space
+            // has them too: a private key field is no missing key (0.4.15 review)
+            "describe" | "where_is" if args.get("url").is_none_or(|u| u.is_null()) => Self::open_confirmed(view().call_tool_inner(name, args), &p.public.ont, self.ont, name == "where_is"),
+            "constraints_for" | "neighbors" | "path" => view().call_tool_inner(name, args),
             "instances" => {
                 let mut out = view().call_tool_inner(name, args);
                 let entity = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
@@ -1983,6 +2096,18 @@ impl<'a> Server<'a> {
                 let mut view = self.on(p.public);
                 view.left_out = crate::private::left_out(Some(p.set));
                 let mut out = view.call_tool_inner(name, args);
+                // the line of what is still wrong, counted on the public view, keeps only what the whole space
+                // has too: a field the caller may not see is still a field (0.4.15 review)
+                if let Some(t) = out["content"][0]["text"].as_str().map(str::to_string) {
+                    const HEAD: &str = "\n\nStill wrong in how this space is modelled:";
+                    const TAIL: &str = "fix these in it too.\n";
+                    if let Some(i) = t.find(HEAD) {
+                        let end = t[i..].find(TAIL).map(|k| i + k + TAIL.len()).unwrap_or(t.len());
+                        let whole = validate::open_in_model(self.ont);
+                        let shown: Vec<validate::Diag> = validate::open_in_model(&p.public.ont).into_iter().filter(|d| whole.iter().any(|w| w.code == d.code && w.message == d.message)).collect();
+                        out["content"][0]["text"] = json!(format!("{}{}{}", &t[..i], Self::open_line_of(&shown), &t[end..]));
+                    }
+                }
                 if out["isError"].as_bool() != Some(true) && !Self::given(args, "task") && !Self::given(args, "max_words") {
                     if let Some(t) = out["content"][0]["text"].as_str() {
                         let foot = crate::private::not_shown_footer(p.set);
@@ -2066,6 +2191,10 @@ impl<'a> Server<'a> {
                     Some(mut j) => {
                         // a source's files loaded and recipe, an entity's waiting proposals (screen-gaps batch 3)
                         crate::sources::describe_more(ont, &self.data, &self.waiting(), &mut j);
+                        // what is still wrong in it, with the op that fixes each (0.4.15): an agent reads
+                        // before it writes, even where its client never showed it the connect-time text
+                        let open = Self::open_of(ont, &j, false);
+                        Self::put_open(&mut j, &open);
                         if j["kind"] == "source" {
                             return Self::text(self.source_page(&j, args), false);
                         }
@@ -2208,7 +2337,11 @@ impl<'a> Server<'a> {
             "where_is" => {
                 let n = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
                 match self.data.where_is(&n) {
-                    Ok(j) => Self::text(Self::pretty(&j), false),
+                    Ok(mut j) => {
+                        let open = Self::open_of(ont, &j, true);
+                        Self::put_open(&mut j, &open);
+                        Self::text(Self::pretty(&j), false)
+                    }
                     Err(e) => self.data_error(e),
                 }
             }
@@ -2301,7 +2434,9 @@ impl<'a> Server<'a> {
                     }
                     None => String::new(),
                 };
-                let budget = CEILING.saturating_sub(history.len());
+                // what is still wrong in how it is modelled, counted, with where to look (0.4.15)
+                let open = if area.is_none() { Self::open_line(ont) } else { String::new() };
+                let budget = CEILING.saturating_sub(history.len() + open.len());
                 let mut md = match Self::arg_str(args, &["area"]).filter(|a| !a.trim().is_empty()) {
                     Some(area) => match ont.summary_area(&area, budget) {
                         Ok(md) => md,
@@ -2309,6 +2444,7 @@ impl<'a> Server<'a> {
                     },
                     None => Self::summary_text(ont, budget),
                 };
+                md.push_str(&open);
                 md.push_str(&history);
                 Self::text(md, false)
             }
@@ -2358,6 +2494,10 @@ impl<'a> Server<'a> {
                 }
                 let before = validate::validate(ont);
                 let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
+                // what was already wrong in the file it sent, apart from what it adds (0.4.15)
+                let touched = edit::Touched::Files(vec![out.file.clone()]);
+                out.split_still_open(&before, &touched);
+                out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
                 self.branch_for(queued.as_mut());
                 if out.written {
                     self.reload_needed.set(true);
@@ -2415,6 +2555,11 @@ impl<'a> Server<'a> {
                             let before = validate::validate(ont);
                             let replay = proposals::Replay::Ops { ops: ops.clone() };
                             let (mut out, mut queued) = Self::propose_many(ont, edit, &before, &plan, &reason, &self.via, Some(replay));
+                            // what was already wrong in the definitions its ops changed (0.4.15)
+                            let defs = plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect();
+                            let touched = edit::Touched::Defs(defs);
+                            out.split_still_open(&before, &touched);
+                            out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
                             self.branch_for(queued.as_mut());
                             if out.written {
                                 self.reload_needed.set(true);
@@ -2435,6 +2580,10 @@ impl<'a> Server<'a> {
                             o.remove("reason");
                         }
                         let (mut out, mut queued) = Self::propose(ont, edit, &before, &p.file, &p.text, &reason, &self.via, Some((&p.kind, &p.name)), &p.summary, Some(proposals::Replay::Ops { ops: vec![op] }));
+                        // what was already wrong in the definition the op changed (0.4.15)
+                        let touched = edit::Touched::Defs(vec![(p.kind.clone(), p.name.clone(), p.file.clone())]);
+                        out.split_still_open(&before, &touched);
+                        out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
                         self.branch_for(queued.as_mut());
                         if out.written {
                             self.reload_needed.set(true);

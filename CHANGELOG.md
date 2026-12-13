@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.4.15 (2026-12-13)
+
+An AI that changes a definition now hears what is still wrong in it, not only what its change adds, and it sees the same when it reads before it writes. Each warning says, in plain words, how to fix it, and never by making something up. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.14
+
+- Nothing to do. The answers of `propose_patch`, `propose_change` and `propose_bundle` add `still_open` (and `more_still_open`, past 20) when a suggestion touches something already wrong, `elsewhere` (one line) when the same kind of warning waits in a definition it didn't touch, and say both in `note`; each diagnostic may carry `fix`.
+- For `propose_patch` and `propose_change`, `diagnostics` is now what the change adds: a warning an agent can fix (no key, a link that doesn't say how its rows meet, where data lives in text fields, no description) that was already there moves to `still_open` when it is about what the change touched, and to `elsewhere` when it isn't. Other warnings are where they were.
+- `describe` of an entity or a link, and `where_is` of an entity, add `open_warnings` (and `more_open_warnings`, past 20) when there are any. `summary` adds one line when the space has any of W103, W171, W172 or W173.
+- New op: `set_key {type, key: [fields]}`. Listed in `stability/mcp.txt`.
+
+### New: what is still wrong in what you change (#143)
+
+Live, on 0.4.14. An AI's earlier suggestion had been accepted, so the space carried five warnings: two entities with no key, two links that don't say which rows go together, and where data lives kept in text fields. Asked in the same chat to fix the earlier version in place, it read the entities, then sent a bundle that only reworded four descriptions. The answer listed no warning, because it only said what a suggestion adds, and the AI told the person "Lorefile compiled the suggestion successfully". The instructions an AI gets when it connects may never reach its model, and its client may keep the tool descriptions from when it was connected.
+
+```
+BEFORE (0.4.14)                    AFTER (0.4.15), the same bundle
+"warnings": 0                      "warnings": 0,
+                                   "note": "… 4 already in these files are still there (`still_open`): fix them
+                                     before you tell the user it is done",
+                                   "still_open": W171 BusinessRevenueDaily, W171 MediaSpendDaily,
+                                                 W172 BusinessRevenueDaily, W172 MediaSpendDaily, each with its "fix",
+                                   "fix_first": "4 warnings were already in what you changed and still there
+                                     (`still_open`). Fix each one you can from what you were told (each one's `fix`
+                                     says how), never by inventing a table, a field, a key or a name, and tell the
+                                     user which you left, and why. Don't tell the user it is done while any is left.
+                                     Send the corrected files with propose_bundle again, with `replaces: "p-…"`, so
+                                     the person reviews one suggestion.",
+                                   "elsewhere": "1 more in definitions you didn't change: MarketingTableMapping
+                                     (W173). Fix it only if the user asked you to change it."
+```
+
+The two fixes it reads, word for word:
+
+- W171: "Mark the field, or the fields together, that name one row `key: true`: in MediaSpendDaily's file, or propose_patch `set_key {type: MediaSpendDaily, key: [fields]}`. Only fields you were told; if none names one row, leave it and tell the user."
+- W172: "If no row of one names a row of the other (one only follows the other's rules), drop the link: send the entity's file without it, and say what it follows in the description. If a field on either end holds the other end's key, name it: `via: <field>` (or propose_patch `set_relationship_via {type, relationship, via}`). Write `resolved: elsewhere` only when the pairs are kept somewhere a check can't read, and say where in the description. Never add a field to make a link fit."
+
+And before it writes: `describe MediaSpendDaily` carries `open_warnings` (W171 and W172, each with its fix), and `summary` ends with "Still wrong in how this space is modelled: 2 entities with no key (W171), 2 links that don't say which rows go together (W172), 1 entity that writes where its data lives in text fields (W173). `describe` or `where_is` each for how to fix it: BusinessRevenueDaily, MarketingTableMapping, MediaSpendDaily. When you change one of them, fix these in it too."
+
+- **What a suggestion touches**: the definition an op changed (`propose_patch`; a link op touches the link, not its entity), or every definition in a file sent whole (`propose_change`, `propose_bundle`). Only warnings an agent can fix from what it was told count: no key (W103, W171), a link that doesn't say how its rows meet (W172), where data lives in text fields (W173), an entity with no description (W101). A review date, a preview or a grade to give again stay a person's, where they were.
+- **The fixes say the change in the file first, then the op**, and the W173 one binds a table only where someone named it ("otherwise leave the binding out and ask with a `decided:` entry, `status: open`").
+- **`set_key {type, key: [fields]}`**: marks the field or fields whose values together name one row, read in the file's order. A field from a parent is the parent's to mark; a field set never holds a key; a binding that names its own key column must name the same fields.
+- **The instructions add**: "A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description." The three write tools' descriptions say what their answers hold.
+- **Private definitions stay private**: for a caller who may not see them, an open warning worked out on the public view is said only where the whole space has it too (a private key field is still a key), `set_key` is refused where it names a private field or would take a private key off, and its answer never suggests field names.
+- Tests: `tests/still_open.rs`, on the made-up agency space as if accepted: the live bundle, a bundle touching only the brand (nothing), the corrected shape (nothing still there in what it sends), `describe`, `where_is` and `summary`, `propose_patch` and `set_key`, a link fix and a whole file, a bound entity and a binding key that disagrees, and a caller who may not see a private key.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- Open questions kept as text ("Open: confirm …") raise no warning, so `still_open` can't name them: the instructions alone ask for `decided:` with `status: open`.
+- `learn_file` and `learn_run` don't list `still_open` yet; `summary` with `task` or `max_words`, and the `ontology://summary` resource, don't carry the "still wrong" line.
+- A link written in a file of its own (`relationships/`) is touched when that file is sent, not when its entity's file is.
+- An accepted binding's grade doesn't notice a key made of several fields changing (its fingerprint reads the first key field), as before; the entity's own grade does.
+- 0.4.14's known issues stand.
+
 ## 0.4.14 (2026-12-12)
 
 An AI connected to Lorefile now models things the right way on its own. Lorefile tells it how, when it connects and in the tools it writes with, and three new warnings answer the moment it suggests something that misses, so it fixes the suggestion before a person reads it. Nobody has to prompt it. The page also draws a whole space at once, shows History as one line for main with a lane beside it for each suggestion, import and draft, and shows each waiting suggestion on Needs you as a card. The file format is still 5, and no check's answer changes.

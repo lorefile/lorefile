@@ -35,6 +35,11 @@ pub struct Queued {
     /// The warnings it adds, in words (0.4.14): what `propose_bundle`'s answer shows the agent, so it
     /// can fix them before a person reads the suggestion.
     pub added: Vec<validate::Diag>,
+    /// The warnings that were already there in the files it sends and are still there (0.4.15): what an
+    /// agent rewriting a definition has to hear too.
+    pub still_open: Vec<validate::Diag>,
+    /// The same kind of warnings in definitions it doesn't touch (`elsewhere`, one line).
+    pub elsewhere: Vec<validate::Diag>,
     pub stats: crate::ontology::Stats,
     /// The one-line summary: what the bundle adds.
     pub summary: String,
@@ -206,7 +211,15 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &rels[0]);
     crate::events::emit(root, crate::events::created(&p, &summary, ont));
     let added = out.diagnostics.iter().filter(|d| d.level == Level::Warning).cloned().collect();
-    Ok(Queued { proposal: p, files: rels.len(), warnings, added, stats: after_ont.stats(), summary, format: raised.map(|r| r.words) })
+    // already there, in what it sends, and still there: kept apart from what it adds (0.4.15)
+    let was = |d: &validate::Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message);
+    let listed = |d: &validate::Diag| out.diagnostics.iter().any(|x| x.code == d.code && x.message == d.message);
+    let touched = edit::Touched::Files(rels.clone());
+    let mut still_open: Vec<validate::Diag> = after.diags.iter().filter(|d| d.level == Level::Warning && validate::agent_fixes(d) && was(d) && !listed(d) && touched.has(d)).cloned().collect();
+    still_open.sort_by(|a, b| a.code.cmp(b.code));
+    // the same kind in what it didn't touch, said in one line
+    let elsewhere: Vec<validate::Diag> = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
+    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, stats: after_ont.stats(), summary, format: raised.map(|r| r.words) })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -247,7 +260,7 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
     }
     // the warnings it adds, in words (0.4.14): a count alone told an agent nothing to fix
     if !q.added.is_empty() {
-        j["diagnostics"] = json!(q.added.iter().take(SHOWN_WARNINGS).collect::<Vec<_>>());
+        j["diagnostics"] = json!(q.added.iter().take(SHOWN_WARNINGS).map(edit::with_fix).collect::<Vec<_>>());
         if q.added.len() > SHOWN_WARNINGS {
             j["more_warnings"] = json!(q.added.len() - SHOWN_WARNINGS);
         }
@@ -260,6 +273,23 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
             },
             p.id
         ));
+    }
+    // what was already wrong in the files it sends and is still there (0.4.15), apart from what it adds
+    if !q.still_open.is_empty() {
+        j["still_open"] = json!(q.still_open.iter().take(edit::SHOWN_STILL_OPEN).map(edit::with_fix).collect::<Vec<_>>());
+        if q.still_open.len() > edit::SHOWN_STILL_OPEN {
+            j["more_still_open"] = json!(q.still_open.len() - edit::SHOWN_STILL_OPEN);
+        }
+        let resend = format!("Send the corrected files with propose_bundle again, with `replaces: \"{}\"`, so the person reviews one suggestion.", p.id);
+        j["fix_first"] = json!(match j["fix_first"].as_str() {
+            // both kinds: one instruction, not two
+            Some(_) => format!("{} warning{} above that it adds, and {} {} already in these files and still there (`still_open`). Fix each one you can from what you were told (each one's `fix` says how), never by inventing a table, a field, a key or a name, and tell the user which you left, and why. {}", q.added.len(), if q.added.len() == 1 { "" } else { "s" }, q.still_open.len(), if q.still_open.len() == 1 { "warning was" } else { "warnings were" }, resend),
+            None => format!("{} {}", edit::still_open_words(q.still_open.len()), resend),
+        });
+        j["note"] = json!(format!("{}; {} already in these files {} still there (`still_open`): fix {} before you tell the user it is done", j["note"].as_str().unwrap_or("").trim_end_matches('.'), q.still_open.len(), if q.still_open.len() == 1 { "is" } else { "are" }, if q.still_open.len() == 1 { "it" } else { "them" }));
+    }
+    if let Some(w) = edit::elsewhere_line(&q.elsewhere) {
+        j["elsewhere"] = json!(w);
     }
     j
 }

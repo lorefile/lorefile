@@ -230,10 +230,11 @@ fn the_instructions_say_how_to_model() {
         "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`).",
         "Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`.",
         "A system nobody has confirmed yet is a source with `status: proposed`.",
-        "Never invent a table, key or name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`.",
+        "Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`.",
+        "A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description.",
         "Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them).",
         "An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person.",
-        "Every propose answer lists warnings: fix each one you can from what you were told, and tell the user which you left and why.",
+        "Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, and tell the user which you left and why.",
         "When two or more clients', brands' or regions' tables share one set of columns, make the columns one entity (the template, with its key) and each table a kind of it with its own source.",
         "One table holding every brand, with a column saying which, is one entity with that column in its key.",
     ] {
