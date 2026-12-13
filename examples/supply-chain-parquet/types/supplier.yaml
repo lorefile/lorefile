@@ -17,9 +17,9 @@ properties:
   annual_spend_usd: { type: number, unit: USD, description: "Trailing 12-month spend" }
   iatf_certified:   { type: boolean, description: "Holds a valid IATF 16949 automotive quality certificate" }
 relationships:
-  located_in: { to: Region, cardinality: many-to-one, description: "Shipping region" }
-  audited_by: { to: Auditor, cardinality: many-to-many, description: "Third parties that audit this supplier" }
-  holds:      { to: Certification, cardinality: many-to-many, description: "Certifications on file" }
+  located_in: { to: Region, cardinality: many-to-one, via: region, description: "Shipping region" }
+  audited_by: { to: Auditor, cardinality: many-to-many, resolved: elsewhere, description: "Third parties that audit this supplier; the audit records live in the quality system" }
+  holds:      { to: Certification, cardinality: many-to-many, resolved: elsewhere, description: "Certifications on file in the quality system" }
 source:
   connection: parquet_files   # data/suppliers.parquet, read by DuckDB
   table: suppliers

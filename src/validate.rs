@@ -696,15 +696,12 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
         }
         // W135: a guarded link whose two ends are keyed by one name, with no `via:` and no table of
         // its own, so a check can't tell two rows apart (a row's own key is never its link)
-        if rel.via.is_none() && rel.source.is_none() && rel.resolved.is_none() && !ont.rules_on_link(rel).is_empty() {
-            let kf = |ty: &str| ont.type_(ty).and_then(|t| t.key_property());
-            if let (Some(a), Some(b)) = (kf(&rel.from), kf(&rel.to)) {
-                if a.eq_ignore_ascii_case(&b) {
-                    r.warn_on("W135", &rel.file, ("entity", &rel.from), format!("link `{}` has guardrails, and {} and {} are both keyed `{}`, so a check can't tell whether two rows are linked and runs its rules as \"treated as linked\": say which field holds the {}'s key, `via: <field>`", rel.qualified(), rel.from, rel.to, a, rel.to));
-                }
-            }
+        if let Some(a) = guarded_same_keys(ont, rel) {
+            r.warn_on("W135", &rel.file, ("entity", &rel.from), format!("link `{}` has guardrails, and {} and {} are both keyed `{}`, so a check can't tell whether two rows are linked and runs its rules as \"treated as linked\": say which field holds the {}'s key, `via: <field>`", rel.qualified(), rel.from, rel.to, a, rel.to));
         }
     }
+    // W171, W172, W173 (0.4.14): how rows are told apart, how a link's rows meet, and where data lives
+    modelling_checks(ont, &mut r);
 
     // constraints
     let mut fields_of = FieldsOf::default();
@@ -1398,6 +1395,112 @@ pub(crate) fn without_known_app_functions(ont: &Ontology, diags: &[Diag], known:
 /// rows of its own. W149: one that is doubtful: a copy with no key or a lag that is no span, an
 /// authority other than `copy`, `rows:` another word or with no kind that has rows, a link's
 /// `resolved:` another word or beside a `via:` or a table of its own (format 4, item 7).
+/// W135's case: a link with guardrails, no `via:`, no table of its own and not resolved elsewhere,
+/// whose two ends are keyed by one name. That name, when it is.
+fn guarded_same_keys(ont: &Ontology, rel: &crate::ontology::Relationship) -> Option<String> {
+    if rel.via.is_some() || rel.source.is_some() || rel.resolved.is_some() || ont.rules_on_link(rel).is_empty() {
+        return None;
+    }
+    let kf = |ty: &str| ont.type_(ty).and_then(|t| t.key_property());
+    let (a, b) = (kf(&rel.from)?, kf(&rel.to)?);
+    a.eq_ignore_ascii_case(&b).then_some(a)
+}
+
+/// Whether one end of a link has fields named as every field of the other end's key, and that is not
+/// its own key: how a check finds two rows linked when the link has no `via:` and no table
+/// (`rules::link_holds`), and for a key of several fields (a daily spend row naming its day and place
+/// in a daily revenue table), how a person or an agent joins them.
+fn named_by_key(ont: &Ontology, rel: &crate::ontology::Relationship) -> bool {
+    let keys = |ty: &str| -> Vec<String> { ont.type_(ty).map(|t| t.key_properties().iter().map(|k| k.to_ascii_lowercase()).collect()).unwrap_or_default() };
+    [(&rel.from, &rel.to), (&rel.to, &rel.from)].into_iter().any(|(holder, other)| {
+        let theirs = keys(other);
+        if theirs.is_empty() {
+            return false;
+        }
+        let mut own = keys(holder);
+        let mut same = theirs.clone();
+        own.sort();
+        same.sort();
+        if own == same {
+            return false;
+        }
+        ont.type_(holder).is_some_and(|h| theirs.iter().all(|k| h.properties.keys().any(|p| p.eq_ignore_ascii_case(k))))
+    })
+}
+
+/// Field names that say where data lives (W173), kept narrow on purpose: only text fields of an entity
+/// with no binding of its own count. One of these is enough.
+const WHERE_FIELDS: [&str; 5] = ["table_name", "full_table_name", "source_table", "schema_name", "database_name"];
+/// Names that say where data lives only beside another such field (W173): alone they are ordinary
+/// words (a shipment's warehouse, a connecting flight, a restaurant's table, a study's dataset).
+const WHERE_WORDS: [&str; 7] = ["table", "dataset", "dataset_name", "warehouse", "warehouse_name", "connection", "connection_name"];
+
+/// `a`, `a and b`, `a, b and c`, each in backticks.
+fn ticked_list(items: &[&String]) -> String {
+    let t: Vec<String> = items.iter().map(|s| format!("`{}`", s)).collect();
+    match t.len() {
+        0 => String::new(),
+        1 => t[0].clone(),
+        n => format!("{} and {}", t[..n - 1].join(", "), t[n - 1]),
+    }
+}
+
+/// Three ways a model looks right and isn't (0.4.14): an agent hears them in `propose_*`'s answer and
+/// fixes them before a person sees the suggestion. Warnings only: nothing here changes the format.
+/// - W171: an entity with fields and no key, its own or its parent's, so its rows can't be told apart.
+///   An entity bound to a source already hears W103; a kind whose parent has no key either is the
+///   parent's to fix; a parent whose rows are its kinds' (`rows: kinds`) has none of its own.
+/// - W172: a link nothing connects: no `via:`, no table, not `resolved: elsewhere`, and no field of
+///   one end named as the other's key, so no row says which row it is linked to. W135 says it for a
+///   guarded link whose ends share a key's name, and this one stays quiet there.
+/// - W173: an entity with no binding of its own whose text fields say where data lives: one of
+///   `WHERE_FIELDS` (`table_name`, …), or two of those and `WHERE_WORDS` (`warehouse`, `dataset`, …)
+///   together. That belongs in a source and a binding, where `where_is` finds it.
+fn modelling_checks(ont: &Ontology, r: &mut Report) {
+    let keyless = |t: &crate::schema::TypeDef| t.key_property().is_none() && !t.properties.is_empty() && !t.rows_are_kinds();
+    let live = |t: &crate::schema::TypeDef| t.retired.is_none();
+    for t in ont.types.values().filter(|t| live(t)) {
+        // a kind of a keyless parent still in use: the parent's to fix, said once there
+        let parent_says = t.parent.as_deref().and_then(|p| ont.type_(p)).is_some_and(|p| keyless(p) && live(p));
+        if keyless(t) && !t.source.as_ref().is_some_and(|s| ont.sources.contains_key(&s.connection)) && !parent_says {
+            r.warn_on(
+                "W171",
+                &t.file,
+                ("entity", &t.name),
+                format!("entity `{}` has fields and no key, so nothing says how one row is told apart from another, and no row can be looked up: mark the field that names one row `key: true`, or the fields whose values together name one row (`date` and `location` for a daily table). Never make one up: if no field names one row, tell the user", t.name),
+            );
+        }
+        if t.source.is_none() && t.sample.is_none() && t.rows_of.is_none() && !t.rows_are_kinds() {
+            let text = |n: &String, p: &crate::schema::PropertySpec, list: &[&str]| list.contains(&n.to_ascii_lowercase().as_str()) && p.normalize().kind.eq_ignore_ascii_case("string");
+            let strong = t.local_properties().any(|(n, p)| text(n, p, &WHERE_FIELDS));
+            let held: Vec<&String> = t.local_properties().filter(|(n, p)| text(n, p, &WHERE_FIELDS) || text(n, p, &WHERE_WORDS)).map(|(n, _)| n).collect();
+            if strong || held.len() >= 2 {
+                r.warn_on(
+                    "W173",
+                    &t.file,
+                    ("entity", &t.name),
+                    format!("entity `{}` keeps {} as text. This looks like where data lives: use a source and a binding. Name the system with `add_source` (`status: proposed` until someone confirms it) and bind each entity whose rows those are with `set_source` (one table per brand or region: a kind of the shared entity, `extends`, with its own source); then drop these fields, or the entity if that was all it held. Leave out any table nobody has named: `where_is` never finds a table written in a field", t.name, ticked_list(&held)),
+                );
+            }
+        }
+    }
+    for rel in ont.relationships.iter().filter(|rel| rel.retired.is_none()) {
+        let (Some(from), Some(to)) = (ont.type_(&rel.from), ont.type_(&rel.to)) else { continue };
+        if rel.via.is_some() || rel.source.is_some() || rel.resolved.is_some() || !live(from) || !live(to) {
+            continue;
+        }
+        if guarded_same_keys(ont, rel).is_some() || named_by_key(ont, rel) {
+            continue;
+        }
+        r.warn_on(
+            "W172",
+            &rel.file,
+            ("entity", &rel.from),
+            format!("link `{}` joins {} to {}, but no field says which rows go together (a row's own key doesn't count). If no row of one names a row of the other, drop the link. Otherwise say which field, on either end, holds the other end's key (`via: <field>`), give the link its own table (`source:` with `from_key` and `to_key`), or write `resolved: elsewhere` and say in its description where the pairs are kept", rel.qualified(), rel.from, rel.to),
+        );
+    }
+}
+
 fn binding_checks(ont: &Ontology, r: &mut Report) {
     use crate::schema::{Convert, CONVERT_WORDS};
     let span_re = regex::Regex::new(r"^\d+(\.\d+)?(d|h|m|s)$").unwrap();
@@ -2538,6 +2641,111 @@ mod tests {
         assert_eq!(w104.len(), 4, "{:?}", w104);
         assert!(report.diags.iter().filter(|x| x.code == "W104").all(|x| x.subject.as_ref().map(|s| s.kind) == Some("guardrail")));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The codes `validate` gives a space, each with what it is about.
+    fn coded(files: &[(&str, &str)], code: &str) -> Vec<String> {
+        let d = space(files);
+        let ont = Ontology::from_raw(loader::load(&d).unwrap());
+        let report = super::validate(&ont);
+        let _ = std::fs::remove_dir_all(&d);
+        report.diags.iter().filter(|x| x.code == code).map(|x| x.subject.as_ref().map(|s| s.name.clone()).unwrap_or_default() + ": " + &x.message).collect()
+    }
+
+    /// W171 (0.4.14): an entity with fields and no key, its own or its parent's; never twice with W103,
+    /// on a kind whose parent has none either, or on a parent whose rows are its kinds'.
+    #[test]
+    fn w171_an_entity_with_fields_and_no_key() {
+        let base = ("ontology.yaml", "name: keys\nformat: 5\n");
+        let src = ("sources/wh.yaml", "connection: wh\nkind: bigquery\n");
+        let w = coded(&[base, ("types/spend.yaml", "entity: Spend\ndescription: s\nproperties: { date: date, location: string, spend: number }\n")], "W171");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].starts_with("Spend: entity `Spend` has fields and no key, so nothing says how one row is told apart from another"), "{:?}", w);
+        // a key of several fields, and a kind that inherits it: nothing
+        assert!(coded(&[base, ("types/spend.yaml", "entity: Spend\ndescription: s\nproperties: { date: { type: date, key: true }, location: { type: string, key: true }, spend: number }\n"), ("types/acme.yaml", "entity: AcmeSpend\ndescription: a\nextends: Spend\n")], "W171").is_empty());
+        // no fields: nothing to tell apart
+        assert!(coded(&[base, ("types/x.yaml", "entity: X\ndescription: x\n")], "W171").is_empty());
+        // bound to a source: W103 says it, W171 doesn't
+        let files = [base, src, ("types/spend.yaml", "entity: Spend\ndescription: s\nproperties: { date: date, spend: number }\nsource: { connection: wh, table: spend }\n")];
+        assert!(coded(&files, "W171").is_empty() && coded(&files, "W103").len() == 1);
+        // a kind of a keyless parent: the parent's to fix, said once
+        let w = coded(&[base, ("types/spend.yaml", "entity: Spend\ndescription: s\nproperties: { date: date, spend: number }\n"), ("types/acme.yaml", "entity: AcmeSpend\ndescription: a\nextends: Spend\n")], "W171");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].starts_with("Spend:"), "{:?}", w);
+        // a parent whose rows are its kinds': each kind needs its own key, and says so
+        let w = coded(&[base, src, ("types/spend.yaml", "entity: Spend\ndescription: s\nrows: kinds\nproperties: { date: date, spend: number }\n"), ("types/acme.yaml", "entity: AcmeSpend\ndescription: a\nextends: Spend\nsource: { connection: wh, table: acme }\n")], "W171");
+        assert!(w.is_empty(), "the bound kind hears W103 instead: {:?}", w);
+    }
+
+    /// W172 (0.4.14): a link no field connects. Quiet with `via:`, a table, `resolved: elsewhere`, a field
+    /// named as the other end's key (either way round), and where W135 already speaks.
+    #[test]
+    fn w172_a_link_nothing_connects() {
+        let base = ("ontology.yaml", "name: links\nformat: 5\n");
+        let contract = ("types/contract.yaml", "entity: Contract\ndescription: c\nproperties: { contract_id: { type: string, key: true } }\n");
+        let spend = |link: &str| format!("entity: Spend\ndescription: s\nproperties: {{ spend_id: {{ type: string, key: true }}, contract_ref: string }}\nrelationships:\n  defined_by: {{ to: Contract, cardinality: many-to-one{} }}\n", link);
+        let w = coded(&[base, contract, ("types/spend.yaml", &spend(""))], "W172");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].starts_with("Spend: link `Spend.defined_by` joins Spend to Contract, but no field says which rows go together"), "{:?}", w);
+        for fixed in [", via: contract_ref", ", resolved: elsewhere", ", source: { connection: wh, table: pairs, from_key: spend_id, to_key: contract_id }"] {
+            let files = [base, contract, ("sources/wh.yaml", "connection: wh\nkind: bigquery\n"), ("types/spend.yaml", &spend(fixed))];
+            assert!(coded(&files, "W172").is_empty(), "{}", fixed);
+        }
+        // a field named as the other end's key, on either end
+        let named = "entity: Spend\ndescription: s\nproperties: { spend_id: { type: string, key: true }, contract_id: string }\nrelationships:\n  defined_by: { to: Contract, cardinality: many-to-one }\n";
+        assert!(coded(&[base, contract, ("types/spend.yaml", named)], "W172").is_empty());
+        let reverse = "entity: Contract\ndescription: c\nproperties: { contract_id: { type: string, key: true } }\nrelationships:\n  covers: { to: Spend, cardinality: one-to-many }\n";
+        assert!(coded(&[base, ("types/contract.yaml", reverse), ("types/spend.yaml", named)], "W172").is_empty());
+        // both keyed `id` with a guardrail: W135 says it, W172 doesn't
+        let files = [
+            base,
+            ("types/a.yaml", "entity: A\ndescription: a\nproperties: { id: { type: string, key: true } }\nrelationships:\n  to_b: { to: B, cardinality: many-to-one }\n"),
+            ("types/b.yaml", "entity: B\ndescription: b\nproperties: { id: { type: string, key: true } }\n"),
+            ("constraints/c.yaml", "constraints:\n  - { id: C-1, name: guarded, applies_to: A.to_b, rule: 'true', severity: warn }\n"),
+        ];
+        assert_eq!((coded(&files, "W135").len(), coded(&files, "W172").len()), (1, 0));
+        // a key of several fields: a daily spend row names its day and place in the daily revenue table
+        let spend = "entity: Spend\ndescription: s\nproperties: { date: { type: date, key: true }, location: { type: string, key: true }, campaign_id: { type: string, key: true } }\nrelationships:\n  same_day: { to: Revenue, cardinality: many-to-one }\n";
+        let revenue = |link: &str| format!("entity: Revenue\ndescription: r\nproperties: {{ date: {{ type: date, key: true }}, location: {{ type: string, key: true }} }}\n{}", link);
+        assert!(coded(&[base, ("types/spend.yaml", spend), ("types/revenue.yaml", &revenue(""))], "W172").is_empty());
+        // the other way round too: each spend row names the revenue day it falls on
+        let back = revenue("relationships:\n  spends: { to: Spend, cardinality: one-to-many }\n");
+        assert!(coded(&[base, ("types/spend.yaml", spend), ("types/revenue.yaml", &back)], "W172").is_empty());
+        // a key field the holder lacks: nothing connects
+        let thin = "entity: Plan\ndescription: p\nproperties: { plan_id: { type: string, key: true }, date: date }\nrelationships:\n  for_day: { to: Revenue, cardinality: many-to-one }\n";
+        assert!(coded(&[base, ("types/plan.yaml", thin), ("types/revenue.yaml", &revenue(""))], "W172").iter().any(|w| w.contains("`Plan.for_day`")));
+        // two tables keyed alike are not linked by their own keys
+        let twin = "entity: Orders\ndescription: o\nproperties: { date: { type: date, key: true }, location: { type: string, key: true } }\nrelationships:\n  same_day: { to: Revenue, cardinality: one-to-one }\n";
+        assert_eq!(coded(&[base, ("types/orders.yaml", twin), ("types/revenue.yaml", &revenue(""))], "W172").len(), 1);
+        // a link to a retired entity: nobody fixes it
+        let old = "entity: Contract\ndescription: c\nretired: { since: 2026-11-01, use: Spend }\nproperties: { contract_id: { type: string, key: true } }\n";
+        assert!(coded(&[base, ("types/contract.yaml", old), ("types/spend.yaml", &spend_link(""))], "W172").is_empty());
+    }
+
+    fn spend_link(link: &str) -> String {
+        format!("entity: Spend\ndescription: s\nproperties: {{ spend_id: {{ type: string, key: true }}, contract_ref: string }}\nrelationships:\n  defined_by: {{ to: Contract, cardinality: many-to-one{} }}\n", link)
+    }
+
+    /// W173 (0.4.14): text fields that say where data lives, on an entity with no binding of its own.
+    /// Narrow: only the listed names, only text, never on a bound entity, never an inherited field.
+    #[test]
+    fn w173_where_data_lives_held_as_text() {
+        let base = ("ontology.yaml", "name: where\nformat: 5\n");
+        let w = coded(&[base, ("types/m.yaml", "entity: TableMapping\ndescription: m\nproperties: { mapping_id: { type: string, key: true }, warehouse: string, schema_name: string, table_name: { type: string, description: t }, geo_level: string }\n")], "W173");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].starts_with("TableMapping: entity `TableMapping` keeps `warehouse`, `schema_name` and `table_name` as text. This looks like where data lives: use a source and a binding. Name the system with `add_source`"), "{:?}", w);
+        assert!(w[0].ends_with("Leave out any table nobody has named: `where_is` never finds a table written in a field"), "{:?}", w);
+        // an ordinary word alone is not where data lives (a shipment's warehouse, a connecting flight); two together are
+        assert!(coded(&[base, ("types/s.yaml", "entity: Shipment\ndescription: s\nproperties: { shipment_id: { type: string, key: true }, warehouse: string }\n")], "W173").is_empty());
+        assert!(coded(&[base, ("types/f.yaml", "entity: Flight\ndescription: f\nproperties: { flight_id: { type: string, key: true }, connection: string, table: string }\n")], "W173").len() == 1);
+        // bound to a source: a row of a table about tables (a sync log), not where this entity lives
+        assert!(coded(&[base, ("sources/wh.yaml", "connection: wh\nkind: bigquery\n"), ("types/m.yaml", "entity: SyncedTable\ndescription: m\nproperties: { row_id: { type: string, key: true }, table_name: string }\nsource: { connection: wh, table: synced }\n")], "W173").is_empty());
+        // not text, or not one of the names
+        assert!(coded(&[base, ("types/m.yaml", "entity: Booking\ndescription: b\nproperties: { booking_id: { type: string, key: true }, table: integer, project_id: string, warehouse_status: string }\n")], "W173").is_empty());
+        // a kind's inherited field is its parent's to fix
+        let w = coded(&[base, ("types/m.yaml", "entity: Mapping\ndescription: m\nproperties: { mapping_id: { type: string, key: true }, table_name: string }\n"), ("types/k.yaml", "entity: AcmeMapping\ndescription: k\nextends: Mapping\n")], "W173");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].starts_with("Mapping:"), "{:?}", w);
     }
 
     #[test]

@@ -1,0 +1,25 @@
+entity: BusinessRevenueDaily
+area: Marketing Data Contracts
+description: Marketing Data v1 business outcome input. One row per day and location within a brand, revenue feed, and geography level. If multiple feeds share a table, require a revenue_feed column and include it in the grain. Document overlap before combining feeds, and never add across geography levels representing the same sales.
+properties:
+  date: date
+  location:
+    type: string
+    description: 'Code at the geography level declared in the table mapping: state, DMA, or ZIP.'
+  revenue:
+    type: number
+    description: Business-reported revenue in the declared currency. Confirm source of truth and treatment of refunds, discounts, tax, and shipping before verifying a binding.
+  orders: integer
+relationships:
+  defined_by_contract:
+    to: MarketingDataContract
+    cardinality: many-to-one
+    description: The shared contract containing the business-revenue schema.
+decided:
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Use the four specified columns for the reusable business revenue input.
+    status: decided

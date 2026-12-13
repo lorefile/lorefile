@@ -70,7 +70,7 @@ entities:
       date_stop:             date
       hours_since_date_stop: { type: integer, description: "Filled in by the agent: hours between the end of date_stop (account time zone) and when the row was fetched" }
     relationships:
-      for_campaign: { to: Campaign, cardinality: many-to-one }
+      for_campaign: { to: Campaign, cardinality: many-to-one, resolved: elsewhere, description: "The campaign the object belongs to: object_id itself on a campaign row; for an ad group or an ad, Google Ads says which" }
       counts:       { to: ConversionAction, cardinality: many-to-one, description: "When segmented by conversion action" }
     source:
       connection: google_ads

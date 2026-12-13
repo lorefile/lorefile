@@ -1,0 +1,14 @@
+entity: Brand
+area: Client Onboarding
+description: The business or brand whose spend and revenue are measured. Create a brand row only once its identity is confirmed.
+properties:
+  brand_id:
+    type: string
+    key: true
+  client_id: string
+  name: string
+relationships:
+  onboarded_for:
+    to: Client
+    cardinality: many-to-one
+    description: The company coordinating onboarding for this measured brand.

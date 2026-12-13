@@ -34,7 +34,7 @@ properties:
 relationships:
   belongs_to:  { to: Account, cardinality: many-to-one }
   contains:    { to: AdSet, cardinality: one-to-many }
-  measured_by: { to: LiftStudy, cardinality: many-to-many, description: "Lift studies this campaign is a test cell of" }
+  measured_by: { to: LiftStudy, cardinality: many-to-many, resolved: elsewhere, description: "Lift studies this campaign is a test cell of; the study's cells in Meta hold the pairs" }
 source:
   connection: meta_ads
   tool: get_campaigns

@@ -320,6 +320,8 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .nt-sec{display:flex;flex-direction:column;gap:var(--sp-3);padding-top:var(--sp-4);border-top:var(--hair) solid var(--rule)}
 .nt-sec-h{font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;color:var(--ink-2)}
 .nt-look{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3)}.nt-look b{color:var(--warn)}
+.nd-card{border-left:3px solid var(--warn);gap:var(--sp-2)}.nd-chips{gap:var(--sp-2)}.nd-chips .chip{margin:0}
+.nd-say{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);color:var(--ink-2)}
 .nt-sec .namebox{gap:var(--sp-2)}
 /* on a phone, Notes is a fold-out under the title with the same head, its glyph turned 90° */
 .main.reading > .notes-fold{margin:0 calc(-1 * var(--page-pad));width:auto;max-width:none;border-top:var(--hair) solid var(--rule);border-bottom:var(--hair) solid var(--rule);background:var(--card)}
@@ -852,6 +854,49 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
 .gr-rows{display:flex;flex-direction:column;gap:var(--sp-3);max-width:860px}.gr-rows-in{display:flex;flex-direction:column;gap:var(--sp-2)}
 .gr-row{display:flex;gap:var(--sp-2);align-items:baseline;flex-wrap:wrap;padding:var(--sp-2) var(--sp-3);border:var(--hair) solid var(--rule);border-radius:var(--r-card);background:var(--card)}
 .gr-rows.twin{position:absolute;left:-10000px;width:600px}.gr-rows.twin:focus-within{position:static;width:auto}
+/* the Graph's Everything (0.4.14): every entity a circle in its area's colour, every link a line, each area a disc */
+.gr-mode{gap:var(--sp-2)}
+.wg-stage{cursor:grab;touch-action:none}.wg-stage.drag{cursor:grabbing}
+.wg-svg:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.wg-disc{fill:var(--draw-tile);stroke:var(--rule);stroke-width:1;vector-effect:non-scaling-stroke}
+.wg-edge{fill:none;stroke:var(--draw-line);stroke-width:1;vector-effect:non-scaling-stroke}
+.wg-edge.across{stroke:var(--draw-line-soft)}.wg-edge.faint{opacity:.25}
+.wg-edge.hot{stroke:var(--accent);stroke-width:2}
+.wg-bundle{fill:none;stroke:var(--draw-line-soft);vector-effect:non-scaling-stroke;stroke-linecap:round}
+.wg-n{fill:var(--ink-2);stroke:var(--card);stroke-width:1.5;vector-effect:non-scaling-stroke;cursor:pointer}
+.wg-c1{fill:var(--area-1)}.wg-c2{fill:var(--area-2)}.wg-c3{fill:var(--area-3)}.wg-c4{fill:var(--area-4)}.wg-c5{fill:var(--area-5)}.wg-c6{fill:var(--area-6)}.wg-c7{fill:var(--area-7)}.wg-c8{fill:var(--area-8)}.wg-c9{fill:var(--area-9)}.wg-c10{fill:var(--area-10)}.wg-c11{fill:var(--area-11)}.wg-c12{fill:var(--area-12)}.wg-c13{fill:var(--area-13)}.wg-c14{fill:var(--area-14)}
+.wg-n.hit{stroke:var(--accent);stroke-width:2.5}
+.wg-n.sel{stroke:var(--accent);stroke-width:3.5}
+.wg-n.outline{fill:var(--draw-tile);stroke:var(--draw-edge)}
+.wg-n.dim,.wg-lbl.dim{opacity:.25}
+.wg-n.faint{opacity:.18}
+.wg-area{font-family:var(--sans);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;pointer-events:none;paint-order:stroke;stroke:var(--draw-tile);stroke-linejoin:round}
+.wg-area.wg-c0{fill:var(--ink-2)}
+.wg-lbl{font-family:var(--sans);fill:var(--ink);paint-order:stroke;stroke:var(--draw-ground);stroke-linejoin:round;pointer-events:none}
+.wg-lbl.hit{fill:var(--accent);font-weight:var(--fw-strong)}
+.wg-head{fill:var(--draw-edge);stroke:none}
+.wg-ln{font-family:var(--serif);font-style:italic;fill:var(--accent);paint-order:stroke;stroke:var(--draw-ground);stroke-linejoin:round;pointer-events:none}
+.wg-find{position:absolute;left:var(--sp-3);top:var(--sp-3);z-index:var(--z-sticky);display:flex;gap:var(--sp-2);align-items:center;background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-control);padding:var(--sp-1) var(--sp-2);max-width:calc(100% - var(--sp-6))}
+.wg-find input{min-height:var(--h-compact);width:14em;max-width:100%}
+.wg-tip{position:absolute;left:50%;bottom:var(--sp-3);transform:translateX(-50%);z-index:var(--z-sticky);background:var(--ink);color:var(--card);font-size:var(--fs-small);border-radius:var(--r-control);padding:var(--sp-1) var(--sp-3);pointer-events:none}
+.wg-empty{display:flex;flex-direction:column;gap:var(--sp-3);align-items:flex-start;padding:var(--sp-6)}
+/* History as lanes (0.4.14): main one line on the left, each suggestion, import or draft a coloured lane beside it */
+.hl{display:flex;flex-direction:column;border-top:var(--hair) solid var(--rule)}
+.hl-row{display:grid;grid-template-columns:auto minmax(0,1fr);border-bottom:var(--hair) solid var(--rule)}
+.hl-row:hover{background:var(--tint)}
+.hl-g{position:relative}.hl-g .hl-sp{display:block}.hl-g .hl-draw{position:absolute;top:0;left:0;height:100%;overflow:hidden}
+.hl-c{padding:var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-1);display:flex;flex-direction:column;gap:var(--sp-1);min-width:0}
+.hl-h{display:flex;align-items:center;gap:var(--sp-2) var(--sp-3);min-height:var(--h-compact);min-width:0}
+.hl-msg{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--fw-strong)}
+.hl-row.side .hl-msg{font-weight:var(--fw-mid)}.hl-row.end .hl-msg{color:var(--ink-2);font-style:italic}
+.hl-meta,.hl-acts{display:inline-flex;align-items:center;gap:var(--sp-2);flex:0 0 auto;white-space:nowrap}
+.hl-line{fill:none;stroke:currentColor;stroke-width:2.5}
+.hl-dot{fill:currentColor;stroke:var(--card);stroke-width:2}.hl-dot.open{fill:var(--card);stroke:currentColor;stroke-width:2.5}
+.hl-ring{fill:var(--card);stroke:currentColor;stroke-width:2.5}.hl-x{fill:none;stroke:currentColor;stroke-width:2}
+.hl-main{color:var(--ink-2)}.hl-suggestion{color:var(--area-6)}.hl-import{color:var(--area-2)}.hl-draft{color:var(--area-3)}
+.hl-key{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:center;font-size:var(--fs-small);color:var(--ink-2)}.hl-key svg{flex:0 0 auto}
+.hl-more{padding-top:var(--sp-2)}
+.wg-area-rows summary{cursor:pointer;font-weight:var(--fw-mid)}.wg-ents{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-4);padding:var(--sp-2) 0 var(--sp-3) var(--sp-4)}
 .gr-crumbs{font-size:var(--fs-small)}.gr-crumbs:empty{display:none}.gr-hint{margin-top:calc(-1 * var(--sp-2))}
 .gr-stage{min-height:520px}.gr-svg .gr-rect{fill:var(--draw-tile);stroke:var(--draw-edge);stroke-width:1}
 .gr-node{cursor:pointer;outline:none}.gr-node.sel .gr-rect,.gr-node:focus-visible .gr-rect{stroke:var(--accent);stroke-width:2.5}
@@ -868,6 +913,7 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
 @media (width < 720px){
   .gr-stage{display:none}
   .pl-wrap{overflow:visible}.pl-stage{flex:none;aspect-ratio:4/3;min-height:0;height:auto}
+  .hl-h{flex-wrap:wrap}.hl-msg{white-space:normal;flex-basis:100%;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3}
   .pl-aside.up{position:fixed;left:0;right:0;bottom:0;height:60vh;z-index:var(--z-drawer);box-shadow:var(--shadow-modal);border-radius:var(--r-card) var(--r-card) 0 0;border-top:var(--hair) solid var(--rule)}
   #app .pl-aside.up{overflow-y:auto;overscroll-behavior:contain}
   .pl-item .top{stroke-width:1.2}
@@ -1214,7 +1260,9 @@ const TOKENS = {};
 const TOKEN = (n) => TOKENS[n] || (TOKENS[n] = getComputedStyle(document.documentElement).getPropertyValue(n).trim());
 // an area's own colour when it names one of the eight, else the colour of its position, as before
 // a sub-area has its area's colour: positions count the top areas only
-const domainColor = (d) => { const doms = (O.domains || []).filter(x => !x.top && (x.name !== 'Other' || (O.manifest.areas || []).some(m => m.name === 'Other'))); let i = doms.findIndex(x => x.name === d); if (i < 0) i = doms.findIndex(x => x.name === areaTop(d)); if (i < 0) return TOKEN('--ink-2'); const c = doms[i].color; return TOKEN('--area-' + (AREA_COLORS[c] || (i % 14) + 1)); };
+// an area's colour as its place in the palette, 1 to 14; 0 is none (second ink)
+const domainIdx = (d) => { const doms = (O.domains || []).filter(x => !x.top && (x.name !== 'Other' || (O.manifest.areas || []).some(m => m.name === 'Other'))); let i = doms.findIndex(x => x.name === d); if (i < 0) i = doms.findIndex(x => x.name === areaTop(d)); if (i < 0) return 0; return AREA_COLORS[doms[i].color] || (i % 14) + 1; };
+const domainColor = (d) => { const k = domainIdx(d); return k ? TOKEN('--area-' + k) : TOKEN('--ink-2'); };
 const describe = async (name) => DC[name] || (DC[name] = await api(B + '/api/describe?name=' + encodeURIComponent(name)));
 
 // ---------- derived facts ----------
@@ -1397,7 +1445,8 @@ function onHash(){
   // before the summary has loaded there is nothing to draw: boot() renders the route once it has
   if (!O) return;
   // one #graph/… to another moves the centre in place, without building the whole screen again
-  if (prev.screen === 'graph' && route.screen === 'graph' && $('gr-rows') && PL) { renderNav(); drawGraph(false); return; }
+  if (prev.screen === 'graph' && route.screen === 'graph' && route.arg && $('gr-rows') && PL) { renderNav(); drawGraph(false); return; }
+  if (prev.screen === 'graph' && route.screen === 'graph' && !route.arg && $('wg-stage') && PL) { renderNav(); drawWhole(true); return; }
   renderNav(); render();
 }
 window.addEventListener('hashchange', onHash);
@@ -1917,12 +1966,12 @@ function renderFooter(){
   const status = blank ? `<span class="ft-state">empty: <button type="button" class="lnk ft-first" onclick="go('entities')">add the first entity</button></span>${warns ? `<a onclick="go('diagnostics')">${plural(warns, 'warning')}</a>` : ''}`
     : `<span class="ft-state">${icon(O.ok ? 'check' : 'stop', 'sm')}${O.ok ? 'valid' : 'invalid'}</span><a onclick="go('diagnostics')">${plural(errs, 'error')} · ${plural(warns, 'warning')}</a>`;
   // history: what it is, in the header's words, and the page that shows it (branches are not in the app yet)
-  const g = O.git, br = g && g.branch ? ' · branch ' + g.branch : '';
+  const g = O.git;
   const off = ['History off', `This folder is a git repository${g && g.branch ? ' on branch ' + g.branch : ''}, but this server does not save changes to its history`];
   const hist = historyUnknown(O.history) ? ['History: unknown right now', UNKNOWN_WHY] : !g ? null : nested() ? ['History kept by the repository around it', 'Saves here stay uncommitted until you commit them in that repository']
     : O.editable && !O.commit_edits ? off
     : ['History on', `Every save is kept in this space's history${g.branch ? ', on branch ' + g.branch : ''}`];
-  const git = !hist ? '' : historyUnknown(O.history) ? hist[0] : hist[0] + br + (g.dirty ? ' · uncommitted changes' : '');
+  const git = !hist ? '' : historyUnknown(O.history) ? hist[0] : hist[0] + (g.dirty ? ' · uncommitted changes' : '');
   const ca = pageItem('connect_agent');
   $('footer').innerHTML = `${status}${git ? `<button type="button" class="lnk ft-git" onclick="go('history')" title="${esc(hist[1] + '. Open History')}">${esc(git)}</button>` : ''}<span class="ft-push"></span>${ca === undefined ? `<button type="button" class="lnk" id="ft-connect" aria-expanded="false" aria-controls="ft-pop" onclick="connectPop()">Connect an agent</button>` : ca ? `<a class="ft-app" href="${linkHref(ca)}">${esc(ca.label)}</a>` : ''}`;
   if (ca !== undefined) $('h-more').setAttribute('aria-label', 'More: Reload, Summary.md' + (ca ? ', ' + ca.label : ''));
@@ -2415,7 +2464,9 @@ function ghostCells(L){
   return out;
 }
 function drawPlane(keepCam, opts){
-  const host = $('pl-stage'); if (!host || !PL) return;
+  const host = $('pl-stage');
+  if (!host && $('wg-stage') && PL) { drawWhole(true); return; }
+  if (!host || !PL) return;
   ensureGlyphs(); prefs();
   // the layers: a narrowing or "entities off" draws from the server's tiles, asked once per choice
   pl.lv = lyOverview();
@@ -2722,6 +2773,7 @@ function selectItem(key, opts){
   if (key.startsWith('fold:')) { zoomBy(1.8); return; }
   if (key === 'first') { go('entities'); return; }
   if (key.startsWith('e:') && PL && PL.partial && !PL.have.has(key.slice(2)) && !(opts && opts.fetched)) { ensureEntities([key.slice(2)]).then(() => selectItem(key, { ...(opts || {}), fetched: true })); return; }
+  if (wholeOn() && key.startsWith('e:') && $('wg-stage')) { wgSelect(wgIdx(key.slice(2)), !!(opts && opts.fly)); return; }
   if (route.screen === 'graph') { if (key.startsWith('e:')) graphMove(key.slice(2)); else selectGraph(key); return; }
   if (route.screen === 'list') { pl.sel = key; planeAside(); if (tier() === 'phone') { const sh = $('pl-aside'); if (sh) sh.classList.add('up'); } return; }
   pl.sel = key; pl.focus = key;
@@ -2809,7 +2861,9 @@ function planeGo(i){ const h = pl.hits[i || 0]; if (!h) return; pl.find = ''; co
 const LAYERS = {
   overview: [['entities', 'Entities'], ['guardrails', 'Guardrails'], ['links', 'Links'], ['areas', 'Areas'], ['kinds', 'Kinds'], ['metrics', 'Metrics'], ['actions', 'Actions'], ['sources', 'Sources'], ['agents', 'Agents']],
   graph: [['entities', 'Entities'], ['guardrails', 'Guardrails'], ['links', 'Links'], ['kinds', 'Kinds'], ['metrics', 'Metrics'], ['functions', 'Functions'], ['actions', 'Actions'], ['sources', 'Sources']],
-  list: [['entities', 'Entities'], ['guardrails', 'Guardrails'], ['links', 'Links'], ['metrics', 'Metrics'], ['actions', 'Actions'], ['sources', 'Sources'], ['agents', 'Agents']]
+  list: [['entities', 'Entities'], ['guardrails', 'Guardrails'], ['links', 'Links'], ['metrics', 'Metrics'], ['actions', 'Actions'], ['sources', 'Sources'], ['agents', 'Agents']],
+  // the Graph's Everything: entities and the links between them (0.4.14)
+  whole: [['entities', 'Entities'], ['links', 'Links']]
 };
 const LY_KEYS = ['entities', 'guardrails', 'links', 'areas', 'kinds', 'metrics', 'functions', 'actions', 'sources', 'agents'];
 // a layer's kind of thing as the server names it (areas and kinds are drawn, not listed)
@@ -2895,7 +2949,7 @@ function lySaveView(){
 function lyForgetView(){ const v = lyViewNow(); if (!v.startsWith('s:')) return; keep(viewsKey(), (store(viewsKey(), []) || []).filter(x => 's:' + x.name !== v)); lyRefreshCtl('#ly-view'); }
 function lyCopy(){ const url = location.origin + location.pathname + '#' + lyBase() + '?' + lyQuery(lyState(), true); copyText(url); }
 // which view is on screen, for its list of layers
-const lyView = () => pl.overlay ? 'graph' : route.screen === 'list' || (tier() === 'phone' && route.screen === 'home' && !ui.phoneDrawing) ? 'list' : (route.screen === 'graph' || graphTab()) ? 'graph' : 'overview';
+const lyView = () => pl.overlay ? 'graph' : route.screen === 'list' || (tier() === 'phone' && route.screen === 'home' && !ui.phoneDrawing) ? 'list' : wholeOn() ? 'whole' : (route.screen === 'graph' || graphTab()) ? 'graph' : 'overview';
 const lyKey = (view, s) => [PL && PL.version, view, lyKinds(view, s).join(','), lyParams(s)].join('|');
 const lyData = (view) => { const s = lyState(); return LY.dataKey === lyKey(view, s) ? LY.data : null; };
 // the counts, the choices and (on the Overview) the tiles for the choice, from the server; null while it is on its way
@@ -2904,7 +2958,7 @@ async function lyFetch(view){
   if (LY.dataKey === key && LY.data) return LY.data;
   if (LY.asking === key || LY.errKey === key) return null;
   LY.asking = key; const seq = ++LY.seq;
-  let r = null; try { r = await api(B + '/api/layers?show=' + encodeURIComponent(lyKinds(view, s).join(',')) + (view === 'overview' ? '&tiles=1' : '') + lyAmp(s)); } catch (e) { r = { error: "the server did not answer" }; }
+  let r = null; try { r = await api(B + '/api/layers?show=' + encodeURIComponent(lyKinds(view, s).join(',')) + (view === 'overview' || view === 'whole' ? '&tiles=1' : '') + lyAmp(s)); } catch (e) { r = { error: "the server did not answer" }; }
   if (LY.asking === key) LY.asking = '';
   if (seq !== LY.seq) return null;
   if (r && !r.error) { LY.data = r; LY.dataKey = key; LY.err = ''; LY.errKey = ''; } else { LY.data = null; LY.dataKey = ''; LY.err = (r && r.error) || "couldn't narrow"; LY.errKey = key; lyLine(); }
@@ -3002,7 +3056,7 @@ function lyOptions(list, cur, anyWord){
   return `<option value="" ${cur ? '' : 'selected'}>${esc(anyWord || 'any')}</option>${cur && !has ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : ''}${list.map(([n, c]) => `<option value="${esc(n)}" ${n === cur ? 'selected' : ''}>${esc(n)}${c !== undefined && c !== null ? ' · ' + lyNum(c) : ''}</option>`).join('')}`;
 }
 function layersCtl(drawing, M){
-  const view = drawing === 'graph' ? 'graph' : drawing === 'list' ? 'list' : 'overview';
+  const view = drawing === 'graph' ? 'graph' : drawing === 'list' ? 'list' : drawing === 'whole' ? 'whole' : 'overview';
   if (M) LY.M = M;
   const s = lyState(), list = LAYERS[view], shownN = list.filter(([k]) => s.show[k]).length, nar = lyNarrowed(s);
   const C = lyCounts(view, M || LY.M, s), D = lyData(view);
@@ -3072,7 +3126,7 @@ function placeLayers(){
 // a change: the view on screen is drawn again, the line under the toolbar says what is hidden, the address follows
 async function lyRedraw(focus){
   const view = lyView(); focus = focus || lyFocusKey($('layers'));
-  if (view === 'graph') await drawGraph(true);
+  if (view === 'graph' || view === 'whole') await drawGraph(true);
   else if (view === 'list') { planeBar(); await planeList(); planeAside(); }
   else drawPlane(true);
   lySyncAddress(); lyLine();
@@ -3338,17 +3392,20 @@ function renderPlaneScreen(){
   const phoneList = tier() === 'phone' && route.screen === 'home' && !pl.overlay && !ui.phoneDrawing;
   const tab = pl.overlay ? 'graph' : route.screen === 'graph' ? 'graph' : (route.screen === 'list' || phoneList) ? 'list' : 'home';
   const banner = (PL.space.reasons || []).filter(r => r.light === 'red').length ? `<div class="banner bad">${esc(plural(PL.space.reasons.filter(r => r.light === 'red').length, 'error'))}: agents may get wrong answers · <button type="button" class="lnk" onclick="go('diagnostics')">Problems</button></div>`  : (!O.ok && !PL.space.empty ? `<div class="banner bad">${esc(plural(O.diagnostics.filter(d => d.level === 'error').length, 'error'))}: agents may get wrong answers · <button type="button" class="lnk" onclick="go('diagnostics')">Problems</button></div>` : '');
-  const desc = { home: 'Everything this space knows, on one plate. Click something to read about it in Notes.', graph: 'One entity in the middle, everything it touches around it. Click a neighbour to move there.', list: 'Everything the Layers show, as rows: entities, guardrails, links, actions, metrics, sources, agents. Sort by any column.' }[tab];
-  const tools = tab === 'home' && PL.space.editable && !pl.overlay ? `<button class="small" onclick="pl.sel='newarea';ui.area={name:'',description:''};drawPlane(true)">${icon('plus', 'sm')} New area</button>` : '';
+  const whole = tab === 'graph' && wholeOn();
+  const desc = { home: 'Everything this space knows, on one plate. Click something to read about it in Notes.', graph: whole ? 'Every entity and every link, grouped by area. Click one to read it in Notes; pinch, or Ctrl or ⌘ and scroll, to zoom.' : 'One entity in the middle, everything it touches around it. Click a neighbour to move there.', list: 'Everything the Layers show, as rows: entities, guardrails, links, actions, metrics, sources, agents. Sort by any column.' }[tab];
+  const tools = tab === 'home' && PL.space.editable && !pl.overlay ? `<button class="small" onclick="pl.sel='newarea';ui.area={name:'',description:''};drawPlane(true)">${icon('plus', 'sm')} New area</button>` : tab === 'graph' && !pl.overlay ? graphModeHtml() : '';
   const head = pageHead({ eyebrow: '<span class="caps">Home</span>', title: esc(PL.space.name), desc: esc(desc), tools });
   const tabBtn = (k, t) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="${k === 'home' ? 'ui.phoneDrawing=true;' : k === 'list' ? 'ui.phoneDrawing=false;' : ''}go(${jq(k)})">${t}</button>`;
   const toolbar = `<div class="pl-toolbar"><div class="pl-views" role="tablist" aria-label="Views">${tabBtn('home', 'Overview')}${tabBtn('graph', 'Graph')}${tabBtn('list', 'List')}</div><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div><div id="ly-line" class="ly-line" role="status" aria-live="polite" hidden></div>`;
   const body = tab === 'list'
     ? `<div id="pl-list" class="pl-list"></div>${phoneList ? `<button class="small self-start" onclick="ui.phoneDrawing=true;renderPlaneScreen()">Show the drawing</button>` : ''}`
+    : tab === 'graph' && whole
+      ? `<figure class="plate"><div id="wg-stage" class="pl-stage wg-stage"></div><figcaption id="plate-cap" class="plate-cap"></figcaption></figure><div id="wg-rows" class="gr-rows twin"></div>`
     : tab === 'graph'
       ? `<div id="gr-crumbs" class="gr-crumbs"></div><figure class="plate"><div id="gr-stage" class="pl-stage gr-stage"></div><figcaption id="plate-cap" class="plate-cap"></figcaption></figure><div id="gr-rows" class="gr-rows"></div>`
       : `<figure class="plate"><div id="pl-stage" class="pl-stage"></div><div class="plate-foot">${legendHtml()}<figcaption id="plate-cap" class="plate-cap"></figcaption></div></figure><div id="pl-list" class="pl-list" hidden></div>`;
-  const skip = tab === 'home' ? `<a href="#" class="pl-skip" onclick="event.preventDefault();go('list')">Skip to list</a>` : tab === 'graph' ? `<a href="#gr-rows" class="pl-skip" onclick="event.preventDefault();const t=document.querySelector('#gr-rows button');if(t)t.focus()">Skip to rows</a>` : '';
+  const skip = tab === 'home' || whole ? `<a href="#" class="pl-skip" onclick="event.preventDefault();go('list')">Skip to list</a>` : tab === 'graph' ? `<a href="#gr-rows" class="pl-skip" onclick="event.preventDefault();const t=document.querySelector('#gr-rows button');if(t)t.focus()">Skip to rows</a>` : '';
   // already on this screen: switch the tab in place (the head, the toolbar, Notes and the scroll stay)
   const wrap = v.querySelector('.pl-wrap'), bodyEl = $('pl-body');
   if (wrap && bodyEl && $('pl-aside') && !pl.overlay && wrap.dataset.space === PL.space.id) {
@@ -3362,7 +3419,441 @@ function renderPlaneScreen(){
   else if (tab === 'list') { planeBar(); planeList(); planeAside(); }
   else drawPlane(true);
 }
-window.addEventListener('resize', () => { if (route.screen === 'home' && PL && !pl.moved) drawPlane(false); else if ((route.screen === 'graph' || graphTab()) && PL && $('gr-rows')) drawGraph(true); });
+window.addEventListener('resize', () => { if (route.screen === 'home' && PL && !pl.moved) drawPlane(false); else if ((route.screen === 'graph' || graphTab()) && PL && ($('gr-rows') || $('wg-stage'))) drawGraph(true); });
+
+// ---------- the whole graph's layout: every entity and every link at once (0.4.14) ----------
+// Pure, so node runs it (tests/ui_whole_graph.rs). Two steps, both the same on every draw: each top area is laid out
+// on its own (a small force layout of its entities and the links inside it, its sub-areas pulled together), then
+// the areas are placed as discs, pulled together by the links between them and kept apart. An entity's place is
+// its area's middle plus its place inside the area. No library: the page works offline.
+const WG = { gap: 96, pad: 56, areaGap: 170, far: 0.5, labels: 260 };
+const wgTop = (a) => String(a || 'Other').split(' / ')[0];
+// a circle's radius from how many links it has: 7 to 16
+const wgRadius = (deg) => 7 + Math.min(9, Math.sqrt(deg) * 2);
+function wgLayout(D){
+  const nodes = D.nodes || [], N = nodes.length;
+  const links = (D.links || []).filter(l => l[0] !== l[1] && nodes[l[0]] && nodes[l[1]]);
+  const deg = new Array(N).fill(0); links.forEach(l => { deg[l[0]]++; deg[l[1]]++; });
+  const r = deg.map(wgRadius);
+  // the areas in the space's own order, then any other in the order met
+  const order = [], gOf = new Map();
+  (D.areas || []).map(wgTop).concat(nodes.map(n => wgTop(n.area))).forEach(t => { if (!gOf.has(t)) { gOf.set(t, order.length); order.push(t); } });
+  const groups = order.map(name => ({ name, items: [] }));
+  nodes.forEach((n, i) => groups[gOf.get(wgTop(n.area))].items.push(i));
+  const live = groups.filter(g => g.items.length);
+  const subOrder = new Map(); (D.areas || []).forEach((a, k) => subOrder.set(a, k));
+  const x = new Float64Array(N), y = new Float64Array(N);
+  // --- step 1: inside each area ---
+  const inner = (g) => {
+    const items = g.items.slice();
+    items.sort((a, b) => ((subOrder.get(nodes[a].area) ?? 1e9) - (subOrder.get(nodes[b].area) ?? 1e9)) || (deg[b] - deg[a]) || (nodes[a].name < nodes[b].name ? -1 : nodes[a].name > nodes[b].name ? 1 : 0));
+    const n = items.length, at = new Map(items.map((v, k) => [v, k]));
+    const px = new Float64Array(n), py = new Float64Array(n), rad = items.map(v => r[v]);
+    // a sunflower to start from: the best-linked in the middle
+    for (let k = 0; k < n; k++) { const a = k * 2.399963, d = WG.gap * 0.62 * Math.sqrt(k + 0.5); px[k] = Math.cos(a) * d; py[k] = Math.sin(a) * d; }
+    const own = links.filter(l => at.has(l[0]) && at.has(l[1])).map(l => [at.get(l[0]), at.get(l[1])]);
+    const sub = items.map(v => nodes[v].area || ''), subs = new Set(sub).size;
+    // a grid of cells keyed by a whole number (0.4.14 review: string keys made 5,000 entities take seconds)
+    const gridOf = (cell) => { const grid = new Map(); for (let k = 0; k < n; k++) { const key = (Math.floor(px[k] / cell) + 32768) * 65536 + (Math.floor(py[k] / cell) + 32768); let c = grid.get(key); if (!c) grid.set(key, c = []); c.push(k); } return grid; };
+    const near = (grid, cell, k, f) => { const cx = Math.floor(px[k] / cell) + 32768, cy = Math.floor(py[k] / cell) + 32768; for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const c = grid.get((cx + i) * 65536 + cy + j); if (c) for (const m of c) if (m > k) f(m); } };
+    if (n > 1) {
+      // fewer rounds as an area grows: each round is about n, and a large area settles sooner per round
+      const iters = n > 2000 ? 50 : n > 1000 ? 70 : n > 400 ? 110 : n > 150 ? 180 : 260, cell = WG.gap * 2.2;
+      const fx = new Float64Array(n), fy = new Float64Array(n);
+      for (let it = 0; it < iters; it++) {
+        const step = WG.gap * 0.35 * (1 - it / iters) + 2;
+        fx.fill(0); fy.fill(0);
+        // pushed apart by everything near, through a grid of cells so a large area stays quick
+        const grid = gridOf(cell);
+        for (let k = 0; k < n; k++) {
+          const cx = Math.floor(px[k] / cell) + 32768, cy = Math.floor(py[k] / cell) + 32768;
+          for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+            const c = grid.get((cx + i) * 65536 + cy + j); if (!c) continue;
+            for (const m of c) {
+              if (m <= k) continue;
+              let dx = px[k] - px[m], dy = py[k] - py[m], d2 = dx * dx + dy * dy;
+              if (d2 < 0.01) { dx = ((k * 7 + m * 13) % 11) - 5 || 1; dy = ((k * 5 + m * 3) % 7) - 3 || 1; d2 = dx * dx + dy * dy; }
+              if (d2 > cell * cell) continue;
+              const d = Math.sqrt(d2), f = (WG.gap * WG.gap) / d2 * 0.9;
+              fx[k] += dx / d * f; fy[k] += dy / d * f; fx[m] -= dx / d * f; fy[m] -= dy / d * f;
+            }
+          }
+        }
+        // a link pulls its ends to a comfortable length
+        for (const [a, b] of own) { const dx = px[b] - px[a], dy = py[b] - py[a], d = Math.sqrt(dx * dx + dy * dy) || 1, f = (d - WG.gap) * 0.06; fx[a] += dx / d * f; fy[a] += dy / d * f; fx[b] -= dx / d * f; fy[b] -= dy / d * f; }
+        // a sub-area keeps together
+        if (subs > 1) { const sx = {}, sy = {}, sn = {}; for (let k = 0; k < n; k++) { sx[sub[k]] = (sx[sub[k]] || 0) + px[k]; sy[sub[k]] = (sy[sub[k]] || 0) + py[k]; sn[sub[k]] = (sn[sub[k]] || 0) + 1; } for (let k = 0; k < n; k++) { const s = sub[k]; fx[k] += (sx[s] / sn[s] - px[k]) * 0.05; fy[k] += (sy[s] / sn[s] - py[k]) * 0.05; } }
+        // everything leans to the middle; no step is longer than the cooling allows
+        for (let k = 0; k < n; k++) { fx[k] -= px[k] * 0.012; fy[k] -= py[k] * 0.012; const f = Math.sqrt(fx[k] * fx[k] + fy[k] * fy[k]); if (f > step) { fx[k] *= step / f; fy[k] *= step / f; } px[k] += fx[k]; py[k] += fy[k]; }
+      }
+      // no two circles closer than their radii and room for a name under each: only near circles can be,
+      // so each pass looks through the same kind of grid (0.4.14 review: every pair, once, left large areas
+      // overlapping and took seconds)
+      const reach = 2 * wgRadius(1e9) + 34;
+      // a crowded area that pushing alone doesn't free is spread out evenly from its middle, a little at a
+      // time, and pushed again, until no two circles touch
+      for (let round = 0; round < 30; round++) {
+        let moved = false;
+        for (let pass = 0; pass < 12; pass++) {
+          moved = false;
+          const grid = gridOf(reach);
+          for (let k = 0; k < n; k++) near(grid, reach, k, (m) => {
+            const need = rad[k] + rad[m] + 34, dx = px[m] - px[k], dy = py[m] - py[k], d = Math.sqrt(dx * dx + dy * dy);
+            if (d < need) { const p = (need - d) / 2 + 0.01, ux = d > 0.01 ? dx / d : ((k * 7 + m * 13) % 11) - 5 || 1, uy = d > 0.01 ? dy / d : ((k * 5 + m * 3) % 7) - 3 || 1; px[k] -= ux * p; py[k] -= uy * p; px[m] += ux * p; py[m] += uy * p; moved = true; }
+          });
+          if (!moved) break;
+        }
+        if (!moved) break;
+        let cx = 0, cy = 0; for (let k = 0; k < n; k++) { cx += px[k]; cy += py[k]; } cx /= n; cy /= n;
+        for (let k = 0; k < n; k++) { px[k] = cx + (px[k] - cx) * 1.12; py[k] = cy + (py[k] - cy) * 1.12; }
+      }
+    }
+    // centred on its middle; the disc holds every circle and its name
+    let mx = 0, my = 0; for (let k = 0; k < n; k++) { mx += px[k]; my += py[k]; } mx /= n; my /= n;
+    let R = 0; for (let k = 0; k < n; k++) { px[k] -= mx; py[k] -= my; R = Math.max(R, Math.sqrt(px[k] * px[k] + py[k] * py[k]) + rad[k]); }
+    g.R = R + WG.pad; g.px = px; g.py = py; g.list = items;
+  };
+  live.forEach(inner);
+  // --- step 2: the areas as discs, pulled together by the links between them, never over each other ---
+  const G = live.length, ax = new Float64Array(G), ay = new Float64Array(G), gi = new Map(live.map((g, k) => [g.name, k]));
+  const w = new Map();
+  links.forEach(l => { const a = gi.get(wgTop(nodes[l[0]].area)), b = gi.get(wgTop(nodes[l[1]].area)); if (a === b) return; const key = a < b ? a + ',' + b : b + ',' + a; w.set(key, (w.get(key) || 0) + 1); });
+  const pairs = [...w].map(([k, n]) => { const [a, b] = k.split(',').map(Number); return [a, b, n]; });
+  const big = live.reduce((m, g) => Math.max(m, g.R), 0);
+  for (let k = 0; k < G; k++) { const a = k * 2.399963, d = (big + WG.areaGap) * 0.9 * Math.sqrt(k + 0.5); ax[k] = Math.cos(a) * d; ay[k] = Math.sin(a) * d; }
+  if (G > 1) {
+    const iters = 500;
+    for (let it = 0; it < iters; it++) {
+      const t = 1 - it / iters, fx = new Float64Array(G), fy = new Float64Array(G);
+      for (const [a, b, n] of pairs) { const dx = ax[b] - ax[a], dy = ay[b] - ay[a], d = Math.sqrt(dx * dx + dy * dy) || 1, want = live[a].R + live[b].R + WG.areaGap, f = (d - want) * 0.02 * Math.min(4, Math.log2(1 + n)); fx[a] += dx / d * f; fy[a] += dy / d * f; fx[b] -= dx / d * f; fy[b] -= dy / d * f; }
+      for (let a = 0; a < G; a++) for (let b = a + 1; b < G; b++) { const dx = ax[b] - ax[a], dy = ay[b] - ay[a], d = Math.sqrt(dx * dx + dy * dy) || 1, want = live[a].R + live[b].R + WG.areaGap; if (d < want) { const f = (want - d) * 0.25; fx[a] -= dx / d * f; fy[a] -= dy / d * f; fx[b] += dx / d * f; fy[b] += dy / d * f; } }
+      for (let a = 0; a < G; a++) { fx[a] -= ax[a] * 0.004; fy[a] -= ay[a] * 0.004; const lim = 40 * t + 2, f = Math.sqrt(fx[a] * fx[a] + fy[a] * fy[a]); if (f > lim) { fx[a] *= lim / f; fy[a] *= lim / f; } ax[a] += fx[a]; ay[a] += fy[a]; }
+    }
+    for (let pass = 0; pass < 200; pass++) {
+      let moved = false;
+      for (let a = 0; a < G; a++) for (let b = a + 1; b < G; b++) { const dx = ax[b] - ax[a], dy = ay[b] - ay[a], d = Math.sqrt(dx * dx + dy * dy) || 0.01, want = live[a].R + live[b].R + WG.areaGap * 0.5; if (d < want) { const p = (want - d) / 2 + 0.5, ux = dx / d, uy = dy / d; ax[a] -= ux * p; ay[a] -= uy * p; ax[b] += ux * p; ay[b] += uy * p; moved = true; } }
+      if (!moved) break;
+    }
+  }
+  live.forEach((g, k) => { g.x = ax[k]; g.y = ay[k]; g.list.forEach((v, j) => { x[v] = ax[k] + g.px[j]; y[v] = ay[k] + g.py[j]; }); });
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  live.forEach(g => { x0 = Math.min(x0, g.x - g.R); y0 = Math.min(y0, g.y - g.R); x1 = Math.max(x1, g.x + g.R); y1 = Math.max(y1, g.y + g.R); });
+  if (!live.length) { x0 = y0 = -100; x1 = y1 = 100; }
+  const groupOf = new Array(N); live.forEach((g, k) => g.items.forEach(v => { groupOf[v] = k; }));
+  return { x, y, r, deg, links, groupOf, pairs, groups: live.map(g => ({ name: g.name, x: g.x, y: g.y, R: g.R, n: g.items.length })), bounds: { x0, y0, x1, y1 } };
+}
+// which names to write at this zoom: the selected and found ones first, then the best-linked, none over another
+// and at most WG.labels. In: the layout, the camera, the view's size, the order to try. Out: places in `nodes`.
+function wgLabels(D, L, cam, W, H, want){
+  const k = cam.k, out = [], taken = [];
+  const vx0 = -cam.x / k, vy0 = -cam.y / k, vx1 = vx0 + W / k, vy1 = vy0 + H / k;
+  const seen = new Set(want || []);
+  const order = (want || []).concat(D.nodes.map((_, i) => i).filter(i => !seen.has(i) && L.x[i] > vx0 - 60 && L.x[i] < vx1 + 60 && L.y[i] > vy0 - 60 && L.y[i] < vy1 + 60).sort((a, b) => L.deg[b] - L.deg[a] || a - b));
+  for (const i of order) {
+    const t = D.nodes[i].label || D.nodes[i].name, cw = Math.min(t.length, 24) * 6.6 + 6, sx = L.x[i] * k + cam.x, sy = (L.y[i] + L.r[i]) * k + cam.y + 3;
+    const box = [sx - cw / 2, sy, sx + cw / 2, sy + 15];
+    const forced = seen.has(i);
+    if (!forced && (k < 0.42 || taken.some(b => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3]))) continue;
+    taken.push(box); out.push(i);
+    if (out.length >= WG.labels) break;
+  }
+  return out;
+}
+// the area names to write at zoom `k` (font `fa` px): inside the top of each disc, on two lines when one is wider than
+// the disc, cut short past that; a name that would touch one already written is cut shorter, then left out until a
+// closer zoom has room (its disc keeps its colour and its name on hover). The biggest areas first. Out: [{ i, lines,
+// y }], `y` the first line's baseline in the layout's units.
+function wgAreaWords(L, k, fa){
+  const per = fa * 0.8, lh = fa * 1.3, out = [], taken = [];
+  const order = L.groups.map((g, i) => i).sort((a, b) => L.groups[b].n - L.groups[a].n || a - b);
+  const cut = (s, n) => s.length <= n ? s : s.slice(0, Math.max(2, n - 1)).trimEnd() + '…';
+  for (const i of order) {
+    const g = L.groups[i], name = g.name.toUpperCase(), room = Math.max(4, Math.floor(Math.max(40, g.R * k * 1.5) / per));
+    const tries = [];
+    if (name.length <= room) tries.push([name]);
+    const w = name.split(' '); let a = ''; while (w.length && (a + ' ' + w[0]).trim().length <= room) a = (a + ' ' + w.shift()).trim();
+    if (a && w.length) tries.push([a, cut(w.join(' '), room)]);
+    tries.push([cut(name, room)], [cut(name, Math.ceil(room * 0.6))]);
+    for (const lines of tries) {
+      const wide = Math.max(...lines.map(s => s.length)) * per, base = (g.y - g.R) * k + Math.min(22, WG.pad * 0.5 * k) - (lines.length - 1) * lh;
+      const box = [g.x * k - wide / 2 - 4, base - fa - 2, g.x * k + wide / 2 + 4, base + (lines.length - 1) * lh + fa * 0.3 + 2];
+      if (taken.some(b => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])) continue;
+      taken.push(box); out.push({ i, lines, y: base / k }); break;
+    }
+  }
+  return out;
+}
+// ---------- the whole graph on the page ----------
+// Graph opens on Everything (#graph): every entity and every link, grouped and coloured by area. #graph/<name> is the
+// view around one entity. A small space's entities and links are the plane's; a large one's come once per version
+// from /api/plane?every=1. Pan, zoom, Find, and a click opens the entity in Notes; the Layers narrow and hide.
+const WGV = { key: '', D: null, L: null, cam: null, moved: false, sel: -1, hits: [], at: 0, q: '', far: null, busy: false, at0: 0 };
+const wholeOn = () => route.screen === 'graph' && !route.arg && !pl.overlay;
+async function wholeData(){
+  if (!PL) return null;
+  if (!PL.partial) {
+    const at = new Map(PL.entities.map((e, i) => [e.name, i]));
+    return { areas: PL.areas.map(a => a.name), nodes: PL.entities.map(e => ({ name: e.name, label: e.label, area: e.area, light: e.light })), links: PL.links.filter(l => at.has(l.from) && at.has(l.to)).map(l => [at.get(l.from), at.get(l.to), l.name]) };
+  }
+  let r = null; try { r = await api(B + '/api/plane?every=1'); } catch (e) { r = null; }
+  if (!r || r.error || !r.entities) return null;
+  return { areas: r.areas || [], nodes: r.entities.map(e => ({ name: e[0], label: e[1] || e[0], area: e[2], light: e[3] })), links: r.links || [] };
+}
+const wgIdx = (name) => WGV.D ? WGV.D.nodes.findIndex(n => n.name === name) : -1;
+const wgArea = (i) => wgTop(WGV.D.nodes[i].area);
+async function drawWhole(keep){
+  const st = $('wg-stage'); if (!st || !PL) return;
+  if (!nEnt()) { st.innerHTML = `<div class="wg-empty"><b>No entities yet</b>${PL.space.editable ? `<button class="primary small" onclick="go('entities')">Add an entity</button>` : ''}</div>`; wgBar(); planeAside(); return; }
+  const key = PL.version + '|' + PL.space.id;
+  if (WGV.key !== key || !WGV.L) {
+    if (WGV.busy) return;
+    WGV.busy = true; st.innerHTML = loadingHtml(`Laying out ${plural(nEnt(), 'entity', 'entities')}…`);
+    const D = await wholeData();
+    await new Promise(res => setTimeout(res, 0));
+    WGV.busy = false;
+    if (!$('wg-stage')) return;
+    if (!D) { st.innerHTML = `<div class="wg-empty"><b>Couldn't read every entity</b><button class="small" onclick="WGV.key='';drawWhole()">Try again</button></div>`; return; }
+    // laid out again only when what it draws changed (its entities, their areas, its links), not after every
+    // save (0.4.14 review): a description or a grade keeps the picture where it was
+    const sig = D.nodes.length + '|' + D.nodes.map(n => n.name + '\u0001' + (n.area || '')).join('\u0002') + '|' + D.links.map(l => l[0] + ',' + l[1]).join(';');
+    const same = WGV.sig === sig && WGV.L;
+    const t0 = performance.now();
+    WGV.D = D; if (!same) { WGV.L = wgLayout(D); WGV.ms = Math.round(performance.now() - t0); WGV.far = null; } WGV.sig = sig; WGV.key = key;
+    if (!keep && !same) { WGV.cam = null; WGV.moved = false; }
+  }
+  const sel = pl.sel && pl.sel.startsWith('e:') ? wgIdx(pl.sel.slice(2)) : -1; WGV.sel = sel;
+  wgBar(); wgPaint(); wgRows();
+  if (!keep || !WGV.cam || !WGV.moved) wgFit(); else wgApply();
+  planeAside();
+}
+// the Layers on the whole graph: what the narrowing leaves out is faint, or gone with "Hide instead of dim"
+function wgLayers(){
+  const s = lyState(), layered = lyLayered(s), D = layered ? lyData('whole') : null;
+  // the server's answer for the narrowing, once (another part of the page may have asked first): drawn when here
+  if (layered && !D && !WGV.lyWait) {
+    WGV.lyWait = true;
+    const wait = () => { if (!$('wg-stage') || lyView() !== 'whole') { WGV.lyWait = false; return; } if (lyData('whole')) { WGV.lyWait = false; wgPaint(); wgApply(); lyLine(); } else if (LY.asking) setTimeout(wait, 120); else if (LY.errKey) WGV.lyWait = false; else lyFetch('whole').then(() => setTimeout(wait, 0)); };
+    lyFetch('whole').then(() => setTimeout(wait, 0));
+  }
+  const T = (n) => D && D.tiles ? D.tiles[n] || null : null;
+  const inIt = (n) => !layered ? true : !D ? true : !!(T(n) && T(n)[0]);
+  return { s, inIt, links: s.show.links, hide: !!s.hide && layered && !!D, outline: !s.show.entities };
+}
+function wgPaint(){
+  const st = $('wg-stage'), D = WGV.D, L = WGV.L; if (!st || !D || !L) return;
+  const ly = wgLayers(), sel = WGV.sel, far = (WGV.cam ? WGV.cam.k : 1) < WG.far && L.links.length > 60;
+  WGV.far = far;
+  const out = D.nodes.map(n => !ly.inIt(n.name));
+  const near = new Set(); if (sel >= 0) { near.add(sel); L.links.forEach(l => { if (l[0] === sel) near.add(l[1]); if (l[1] === sel) near.add(l[0]); }); }
+  const P = (i) => `${L.x[i].toFixed(1)},${L.y[i].toFixed(1)}`;
+  let inside = '', across = '', hot = '', bundles = '', faint = '';
+  const pairs = new Map();
+  if (ly.links) for (const l of L.links) {
+    if (ly.hide && (out[l[0]] || out[l[1]])) continue;
+    const s = `M${P(l[0])}L${P(l[1])}`;
+    if (sel >= 0 && (l[0] === sel || l[1] === sel)) hot += s;
+    else if (out[l[0]] || out[l[1]]) { if (L.groupOf[l[0]] === L.groupOf[l[1]] || !far) faint += s; }
+    else if (L.groupOf[l[0]] === L.groupOf[l[1]]) inside += s;
+    else if (far) { const a = Math.min(L.groupOf[l[0]], L.groupOf[l[1]]), b = Math.max(L.groupOf[l[0]], L.groupOf[l[1]]), k = a + ',' + b; pairs.set(k, (pairs.get(k) || 0) + 1); }
+    else across += s;
+  }
+  // far out, the links between two areas are one line, as thick as how many there are (the Overview's decision 12)
+  for (const [k, n] of pairs) {
+    const [a, b] = k.split(',').map(Number), A = L.groups[a], Bg = L.groups[b], dx = Bg.x - A.x, dy = Bg.y - A.y, d = Math.hypot(dx, dy) || 1;
+    bundles += `<path class="wg-bundle" d="M${(A.x + dx / d * A.R).toFixed(1)},${(A.y + dy / d * A.R).toFixed(1)}L${(Bg.x - dx / d * Bg.R).toFixed(1)},${(Bg.y - dy / d * Bg.R).toFixed(1)}" stroke-width="${(1 + Math.log2(n) * 0.9).toFixed(1)}"><title>${esc(`${plural(n, 'link')} between ${A.name} and ${Bg.name}`)}</title></path>`;
+  }
+  const discs = L.groups.map(g => `<circle class="wg-disc" cx="${g.x.toFixed(1)}" cy="${g.y.toFixed(1)}" r="${g.R.toFixed(1)}"><title>${esc(`${g.name}: ${plural(g.n, 'entity', 'entities')}`)}</title></circle>`).join('');
+  const hits = new Set(WGV.hits);
+  let dots = '';
+  D.nodes.forEach((n, i) => {
+    if (ly.hide && out[i] && i !== sel) return;
+    const cls = `wg-n wg-c${domainIdx(n.area) || 0}${i === sel ? ' sel' : ''}${hits.has(i) ? ' hit' : ''}${sel >= 0 && !near.has(i) ? ' dim' : ''}${out[i] ? ' faint' : ''}${ly.outline ? ' outline' : ''}`;
+    dots += `<circle class="${cls}" data-i="${i}" cx="${L.x[i].toFixed(1)}" cy="${L.y[i].toFixed(1)}" r="${L.r[i].toFixed(1)}"/>`;
+  });
+  const aria = `Every entity and every link: ${plural(D.nodes.length, 'entity', 'entities')} in ${plural(L.groups.length, 'area')}, ${plural(L.links.length, 'link')}. Use Find to go to one, or the list after the drawing.`;
+  const inner = `${bundles}<path class="wg-edge across" d="${across}"/>${discs}<path class="wg-edge faint" d="${faint}"/><path class="wg-edge" d="${inside}"/><path class="wg-edge hot" d="${hot}"/><path id="wg-heads" class="wg-head" d=""/>${dots}<g id="wg-names"></g><g id="wg-lbls"></g><g id="wg-areas"></g>`;
+  const cam = $('wg-cam');
+  if (cam && $('wg-svg')) { cam.innerHTML = inner; $('wg-svg').setAttribute('aria-label', aria); }
+  else { st.innerHTML = `<svg id="wg-svg" class="pl-svg wg-svg" role="img" aria-label="${esc(aria)}" tabindex="0"><rect class="gr-bg" x="-100000" y="-100000" width="200000" height="200000" fill="transparent"/><g id="wg-cam">${inner}</g></svg><div class="wg-find"><label class="sr" for="wg-q">Find an entity</label><input id="wg-q" placeholder="Find an entity…" value="${esc(WGV.q)}" oninput="wgFind(this.value)" onkeydown="wgFindKey(event)"><span class="hint" id="wg-hits" role="status" aria-live="polite"></span></div>`; wgWire(); }
+  wgFindLine();
+}
+// names and area words for this zoom: areas always, at one size on screen; entities as wgLabels picks them
+function wgWords(){
+  const D = WGV.D, L = WGV.L, st = $('wg-stage'), cam = WGV.cam; if (!D || !L || !st || !cam) return;
+  const k = cam.k, ly = wgLayers();
+  const fa = parseFloat(TOKEN('--fs-micro')) || 11, fn = parseFloat(TOKEN('--fs-small')) || 12;
+  // each area's name, never touching another (wgAreaWords); every disc says its area's name on hover
+  const areas = wgAreaWords(L, k, fa).map(({ i, lines, y }) => { const g = L.groups[i]; return `<text class="wg-area wg-c${domainIdx(g.name) || 0}" x="${g.x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="${(fa / k).toFixed(2)}" stroke-width="${(4 / k).toFixed(2)}">${lines.map((s, n) => `<tspan x="${g.x.toFixed(1)}" dy="${n ? (fa * 1.3 / k).toFixed(2) : 0}">${esc(s)}</tspan>`).join('')}</text>`; }).join('');
+  const a = $('wg-areas'); if (a) a.innerHTML = areas;
+  const want = [WGV.sel, ...WGV.hits.slice(0, 40)].filter(i => i >= 0);
+  const pick = wgLabels(D, L, cam, st.clientWidth || 900, st.clientHeight || 600, want).filter(i => !(ly.hide && !ly.inIt(D.nodes[i].name) && i !== WGV.sel));
+  const hits = new Set(WGV.hits);
+  const near = new Set(); if (WGV.sel >= 0) L.links.forEach(l => { if (l[0] === WGV.sel) near.add(l[1]); if (l[1] === WGV.sel) near.add(l[0]); });
+  // which way each link points, close enough in to see it: a small head at the end it points to; the selected
+  // entity's links say their names halfway along
+  let heads = '', names = '';
+  if (ly.links && k >= 0.55 && L.links.length <= 4000) {
+    const W = (st.clientWidth || 900) / k, H = (st.clientHeight || 600) / k, x0 = -cam.x / k, y0 = -cam.y / k, a = 7 / k, b = 3.5 / k;
+    for (const l of L.links) {
+      const [f, to] = l, tx = L.x[to], ty = L.y[to];
+      if (tx < x0 - 20 || tx > x0 + W + 20 || ty < y0 - 20 || ty > y0 + H + 20) continue;
+      if (ly.hide && (!ly.inIt(D.nodes[f].name) || !ly.inIt(D.nodes[to].name))) continue;
+      if (L.groupOf[f] !== L.groupOf[to] && WGV.far) continue;
+      const dx = tx - L.x[f], dy = ty - L.y[f], d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d, px = tx - ux * (L.r[to] + 1.5 / k), py = ty - uy * (L.r[to] + 1.5 / k);
+      heads += `M${(px - ux * a - uy * b).toFixed(1)},${(py - uy * a + ux * b).toFixed(1)}L${px.toFixed(1)},${py.toFixed(1)}L${(px - ux * a + uy * b).toFixed(1)},${(py - uy * a - ux * b).toFixed(1)}Z`;
+      if (WGV.sel >= 0 && (f === WGV.sel || to === WGV.sel) && k >= 0.7) names += `<text class="wg-ln" x="${((L.x[f] + tx) / 2).toFixed(1)}" y="${((L.y[f] + ty) / 2 - 4 / k).toFixed(1)}" text-anchor="middle" font-size="${(fn / k).toFixed(2)}" stroke-width="${(3 / k).toFixed(2)}">${esc(linkWords(l[2]))}</text>`;
+    }
+  }
+  const hd = $('wg-heads'); if (hd) hd.setAttribute('d', heads);
+  const nm = $('wg-names'); if (nm) nm.innerHTML = names;
+  const lb = $('wg-lbls'); if (lb) lb.innerHTML = pick.map(i => { const t = D.nodes[i].label || D.nodes[i].name; return `<text class="wg-lbl${hits.has(i) || i === WGV.sel ? ' hit' : ''}${WGV.sel >= 0 && i !== WGV.sel && !near.has(i) ? ' dim' : ''}" x="${L.x[i].toFixed(1)}" y="${(L.y[i] + L.r[i] + 13 / k).toFixed(1)}" text-anchor="middle" font-size="${(fn / k).toFixed(2)}" stroke-width="${(3 / k).toFixed(2)}">${esc(t.length > 24 ? t.slice(0, 23) + '…' : t)}</text>`; }).join('');
+}
+let WG_RAF = 0;
+function wgApply(){
+  const g = $('wg-cam'); if (!g || !WGV.cam) return;
+  const c = WGV.cam; g.setAttribute('transform', `translate(${c.x.toFixed(1)},${c.y.toFixed(1)}) scale(${c.k.toFixed(4)})`);
+  const z = $('gr-zoom'); if (z) z.textContent = Math.round(c.k * 100) + '%';
+  const far = c.k < WG.far && WGV.L && WGV.L.links.length > 60;
+  if (WGV.far !== null && far !== WGV.far) { wgPaint(); }
+  cancelAnimationFrame(WG_RAF); WG_RAF = requestAnimationFrame(wgWords);
+}
+function wgFit(){
+  const st = $('wg-stage'), L = WGV.L; if (!st || !L) return;
+  const w = st.clientWidth || 900, h = st.clientHeight || 600, b = L.bounds, pad = 24;
+  const k = Math.max(0.03, Math.min(1.4, Math.min((w - pad * 2) / Math.max(1, b.x1 - b.x0), (h - pad * 2) / Math.max(1, b.y1 - b.y0))));
+  // Fit all is as far out as it goes: further, the areas' names would pile into one knot
+  WGV.kMin = k;
+  WGV.cam = { k, x: w / 2 - (b.x0 + b.x1) / 2 * k, y: h / 2 - (b.y0 + b.y1) / 2 * k }; WGV.moved = false; wgApply();
+}
+function wgZoom(f, px, py){
+  const st = $('wg-stage'); if (!st || !WGV.cam) return;
+  px = px === undefined ? st.clientWidth / 2 : px; py = py === undefined ? st.clientHeight / 2 : py;
+  const c = WGV.cam, k = Math.max(WGV.kMin || 0.03, Math.min(4, c.k * f));
+  if (Math.abs(k - c.k) < 1e-6) return;
+  WGV.cam = { k, x: px - (px - c.x) * k / c.k, y: py - (py - c.y) * k / c.k }; WGV.moved = true; wgApply();
+}
+// fly to an entity: centred, at least at 100% so its name reads
+function wgFly(i){
+  const st = $('wg-stage'), L = WGV.L; if (!st || !L || i < 0) return;
+  const k = Math.max(WGV.cam ? WGV.cam.k : 1, 1), w = st.clientWidth, h = st.clientHeight;
+  const to = { k, x: w / 2 - L.x[i] * k, y: h / 2 - L.y[i] * k }; WGV.moved = true;
+  if (reduced() || !WGV.cam) { WGV.cam = to; wgApply(); return; }
+  const from = { ...WGV.cam }, t0 = performance.now();
+  const step = (t) => { const p = Math.min(1, (t - t0) / 260), e = p < .5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; WGV.cam = { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, k: from.k + (to.k - from.k) * e }; wgApply(); if (p < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+// a plain scroll over the drawing: a moment's hint how to zoom instead
+let WG_TIP = 0;
+function wgTip(){
+  const st = $('wg-stage'); if (!st) return;
+  let el = $('wg-tip'); if (!el) { el = document.createElement('div'); el.id = 'wg-tip'; el.className = 'wg-tip'; el.setAttribute('role', 'status'); st.appendChild(el); }
+  el.textContent = `To zoom, hold ${/Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl'} and scroll, pinch, or use + and −`;
+  el.hidden = false; clearTimeout(WG_TIP); WG_TIP = setTimeout(() => { el.hidden = true; }, 1600);
+}
+// a click: the entity in Notes, its links lit; another click on it, or a double click, puts it in the middle
+async function wgSelect(i, fly){
+  if (i < 0 || !WGV.D) { WGV.sel = -1; pl.sel = null; wgPaint(); wgApply(); planeAside(); return; }
+  const name = WGV.D.nodes[i].name;
+  // lit at once; a large space's card follows once its entity is here
+  WGV.sel = i; pl.sel = 'e:' + name;
+  wgPaint(); wgApply();
+  if (PL.partial && !PL.have.has(name)) { await ensureEntities([name]); if (pl.sel !== 'e:' + name) return; }
+  planeAside();
+  announce(`${WGV.D.nodes[i].label || name}, in ${wgArea(i)}, selected`);
+  if (fly) wgFly(i);
+  if (tier() === 'phone') { const sh = $('pl-aside'); if (sh) sh.classList.add('up'); }
+}
+const wgFold = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+function wgFind(q){
+  WGV.q = q; const t = wgFold(q.trim());
+  WGV.hits = t && WGV.D ? WGV.D.nodes.map((n, i) => wgFold(n.label).includes(t) || wgFold(n.name).includes(t) ? i : -1).filter(i => i >= 0) : [];
+  WGV.at = 0; wgPaint(); wgApply();
+  if (WGV.hits.length) wgFly(WGV.hits[0]);
+}
+function wgFindKey(ev){
+  if (ev.key === 'Enter' && WGV.hits.length) { ev.preventDefault(); const i = WGV.hits[WGV.at % WGV.hits.length]; WGV.at++; wgSelect(i, true); }
+  else if (ev.key === 'Escape') { ev.target.value = ''; wgFind(''); }
+}
+function wgFindLine(){
+  const el = $('wg-hits'); if (!el) return;
+  el.textContent = !WGV.q.trim() ? '' : !WGV.hits.length ? 'none found' : WGV.hits.length === 1 ? '1 found · Enter opens it' : `${fmtN(WGV.hits.length)} found · Enter for each in turn`;
+}
+function wgWire(){
+  const svg = $('wg-svg'), st = $('wg-stage'); if (!svg || !st) return;
+  const pts = new Map(); let drag = null, pinch = null;
+  svg.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+    svg.setPointerCapture(ev.pointerId); pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), k: WGV.cam.k }; drag = null; return; }
+    drag = { x: ev.clientX, y: ev.clientY, cx: WGV.cam.x, cy: WGV.cam.y, moved: false, target: ev.target };
+  });
+  svg.addEventListener('pointermove', (ev) => {
+    if (!pts.has(ev.pointerId)) return; pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (pinch && pts.size === 2) { const [a, b] = [...pts.values()], r = svg.getBoundingClientRect(), d = Math.hypot(a[0] - b[0], a[1] - b[1]); wgZoom(pinch.k * d / Math.max(1, pinch.d) / WGV.cam.k, (a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top); return; }
+    if (!drag) return;
+    const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    drag.moved = true; st.classList.add('drag');
+    WGV.cam = { ...WGV.cam, x: drag.cx + dx, y: drag.cy + dy }; WGV.moved = true;
+    const g = $('wg-cam'); if (g) g.setAttribute('transform', `translate(${WGV.cam.x.toFixed(1)},${WGV.cam.y.toFixed(1)}) scale(${WGV.cam.k.toFixed(4)})`);
+  });
+  const up = (ev) => {
+    pts.delete(ev.pointerId); if (pts.size < 2) pinch = null;
+    st.classList.remove('drag');
+    const was = drag; drag = null; if (!was) return;
+    if (was.moved) { wgApply(); return; }
+    const n = was.target && was.target.closest && was.target.closest('.wg-n');
+    // a second click on the same circle soon after puts it in the middle ("Around one"): the pointer is held
+    // by the drawing, so a browser's own double click never reaches the circle (0.4.14 review)
+    const i = n ? Number(n.dataset.i) : -1, now = Date.now();
+    if (i >= 0 && last.i === i && now - last.at < 450) { last.i = -1; go('graph', WGV.D.nodes[i].name); return; }
+    last.i = i; last.at = now;
+    if (n) wgSelect(i);
+    else if (WGV.sel >= 0) wgSelect(-1);
+  };
+  const last = { i: -1, at: 0 };
+  svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
+  svg.addEventListener('keyup', (ev) => { if (ev.key === 'Enter' && WGV.sel >= 0) go('graph', WGV.D.nodes[WGV.sel].name); });
+  // plain scrolling scrolls the page; Ctrl or ⌘ with the wheel zooms, as a trackpad's pinch does (it comes as Ctrl)
+  svg.addEventListener('wheel', (ev) => {
+    if (!ev.ctrlKey && !ev.metaKey) { wgTip(); return; }
+    // a pinch sends small steps, a wheel's notch a large one: each zooms by a comfortable amount
+    ev.preventDefault(); const r = svg.getBoundingClientRect(); wgZoom(Math.exp(-ev.deltaY * (Math.abs(ev.deltaY) < 30 ? 0.01 : 0.002)), ev.clientX - r.left, ev.clientY - r.top);
+  }, { passive: false });
+  svg.addEventListener('keydown', (ev) => {
+    const k = ev.key, step = 80;
+    if (k === '+' || k === '=') wgZoom(1.25); else if (k === '-' || k === '_') wgZoom(0.8); else if (k === '0') wgFit();
+    else if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown') { WGV.cam = { ...WGV.cam, x: WGV.cam.x + (k === 'ArrowLeft' ? step : k === 'ArrowRight' ? -step : 0), y: WGV.cam.y + (k === 'ArrowUp' ? step : k === 'ArrowDown' ? -step : 0) }; WGV.moved = true; wgApply(); }
+    else if (k === '/') { const q = $('wg-q'); if (q) q.focus(); ev.stopPropagation(); }
+    else if (k === 'Escape' && WGV.sel >= 0) wgSelect(-1);
+    else return;
+    ev.preventDefault();
+  });
+}
+// the toolbar: the Layers and the zoom, as the Graph has them; the caption says what is drawn
+function wgBar(){
+  const el = $('pl-bar'); if (!el || !PL) return;
+  const lyFocus = lyFocusKey($('layers'));
+  setOver('');
+  const D = WGV.D, L = WGV.L;
+  plateCaption(D && L ? `Figure: every entity and every link, in ${plural(L.groups.length, 'area')}. Far out, the links between two areas are one line.` : 'Figure: every entity and every link.');
+  el.innerHTML = `<span class="grow"></span>${layersCtl('whole')}<span class="pl-zoom"><button class="small" onclick="wgZoom(0.8)" aria-label="Zoom out">−</button><span id="gr-zoom" class="hint">${Math.round((WGV.cam ? WGV.cam.k : 1) * 100)}%</span><button class="small" onclick="wgZoom(1.25)" aria-label="Zoom in">+</button><button class="small" onclick="wgFit()" title="Show everything (0)">Fit all</button></span>`;
+  fitToolbar(); placeLayers(); lyLine(); lySyncAddress(); lyRefocus(lyFocus);
+}
+// the drawing's twin for screen readers and phones: each area, folded, with its entities
+function wgRows(){
+  const el = $('wg-rows'), D = WGV.D, L = WGV.L; if (!el || !D || !L) return;
+  const by = L.groups.map(() => []); D.nodes.forEach((n, i) => by[L.groupOf[i]].push(i));
+  el.innerHTML = `<h4>Every entity, by area</h4>` + L.groups.map((g, k) => `<details class="wg-area-rows"><summary>${esc(g.name)} · ${fmtN(g.n)}</summary><div class="wg-ents">${by[k].sort((a, b) => L.deg[b] - L.deg[a]).map(i => `<button type="button" class="lnk" onclick="wgSelect(${i},true)">${esc(D.nodes[i].label || D.nodes[i].name)}</button>`).join('')}</div></details>`).join('');
+  el.classList.toggle('twin', tier() !== 'phone');
+}
+// Everything or Around one: the two ways the Graph draws, beside the page's title
+function graphModeHtml(){
+  const one = !wholeOn();
+  return `<div class="gr-mode row" role="group" aria-label="What the graph shows"><button type="button" class="chip pick ${one ? '' : 'on'}" aria-pressed="${!one}" onclick="go('graph')">Everything</button><button type="button" class="chip pick ${one ? 'on' : ''}" aria-pressed="${one}" onclick="graphOne()">Around one entity</button></div>`;
+}
+// Around one entity: the one selected, else the last in the middle, else the most important
+function graphOne(){ const n = (pl.sel && pl.sel.startsWith('e:') ? pl.sel.slice(2) : '') || route.arg || GR.centre || mostImportant(); if (n) go('graph', n); }
 
 // ---------- the Graph: one entity in the middle, everything it touches around it (Part 5) ----------
 // The page builds it from /api/plane (PL), /api/summary (O) and /api/describe of the centre (DC);
@@ -3482,6 +3973,7 @@ function graphRows(M){
 }
 function selectGraph(key){ pl.sel = key; GR.sheet = true; planeAside(); if (tier() === 'phone') { const sh = $('pl-aside'); if (sh) sh.classList.add('up'); } }
 async function drawGraph(keep){
+  if (wholeOn()) { if ($('wg-stage')) return drawWhole(keep); if ($('gr-rows')) renderPlaneScreen(); return; }
   const rowsEl = $('gr-rows'); if (!rowsEl || !PL) return;
   if (!PL.entities.length && !pl.overlay) { $('gr-stage') && ($('gr-stage').innerHTML = ''); rowsEl.innerHTML = `<div class="card"><b>No entities yet</b>${PL.space.editable ? `<button class="primary small self-start" onclick="go('entities')">Add an entity</button>` : ''}</div>`; planeBar(); planeAside(); return; }
   // a large space: the centre the address or the selection names, fetched before it is drawn
@@ -3703,7 +4195,7 @@ function drawGraphSvg(M){
     if (!rows.length && !(side === 'out' && self)) {
       const x = side === 'out' ? GW.cw / 2 + 60 : -GW.cw / 2 - 60, anchor = side === 'out' ? 'start' : 'end';
       const back = side === 'in' && M.out.some(b => b.labels.some(l => l.dir === 'in'));
-      s += `<text x="${x}" y="-4" text-anchor="${anchor}" class="sub">${side === 'out' ? `${esc(labelOf(name))} links to nothing.` : back ? `Nothing else links to ${esc(labelOf(name))}.` : `Nothing links to ${esc(labelOf(name))}.`}</text>${editable && side === 'in' ? `<g class="gr-node gr-addlink" data-key="addlink" role="button" tabindex="-1" aria-label="Add a link from ${esc(name)}"><text x="${x}" y="14" text-anchor="${anchor}" class="sub lnkt">Add a link</text></g>` : ''}`;
+      s += `<text x="${x}" y="-4" text-anchor="${anchor}" class="sub cnt">${side === 'out' ? `${esc(labelOf(name))} links to nothing.` : back ? `Nothing else links to ${esc(labelOf(name))}.` : `Nothing links to ${esc(labelOf(name))}.`}</text>${editable && side === 'in' ? `<g class="gr-node gr-addlink" data-key="addlink" role="button" tabindex="-1" aria-label="Add a link from ${esc(name)}"><text x="${x}" y="14" text-anchor="${anchor}" class="sub lnkt">Add a link</text></g>` : ''}`;
     }
     return { svg: s, rows };
   };
@@ -3754,9 +4246,12 @@ function drawGraphSvg(M){
       logic += `<g class="gr-edge gr-logicline"><path d="M${x + GW.chip / 2},${y + GW.chipH} C${x + GW.chip / 2},${cy0 - 30} ${tx},${cy0 - 30} ${tx},${cy0}"/></g>`;
       logic += `<g class="gr-node gr-chip${c.sev ? ' sev-' + c.sev : ''}${pl.sel === c.key ? ' sel' : ''}${c.dim ? ' dim' : ''}" data-key="${esc(c.key)}" role="button" tabindex="-1" aria-label="${esc(`${c.label}: ${c.sub}${c.also && c.also.length ? '; also counts ' + c.also.join(', ') : ''}`)}" transform="translate(${x},${y})"><title>${esc(`${c.label} · ${csub}`)}</title><rect width="${GW.chip}" height="${GW.chipH}" rx="9" class="gr-rect"/><text x="10" y="18" class="lbl">${esc(fitText(c.glyph + ' ' + c.label, GW.chip - 20 - (c.light && c.light !== 'none' ? 14 : 0), fLbl))}</text><text x="10" y="34" class="sub">${esc(fitText(csub, GW.chip - 20, fSub))}</text>${c.light && c.light !== 'none' ? badgeSvg(c.light, GW.chip - 10, 10) : ''}</g>`;
     });
-    if (!chips.length) logic += `<text x="0" y="${cy0 - 40}" text-anchor="middle" class="sub">${M.narrowed ? `No ${orWords(logicKinds)} on ${esc(e.label)} in these layers.` : logicKinds.length === 4 ? 'Nothing in its logic yet.' : `No ${orWords(logicKinds)} on ${esc(e.label)}.`}</text>`;
-    const n0 = Math.min(per, Math.max(1, chips.length)), lx = Math.min(-GW.cw / 2, -(n0 * GW.chip + (n0 - 1) * gap) / 2);
-    logic = `<text x="${lx}" y="${cy0 - 70 - GW.chipH - Math.max(0, rows - 1) * (GW.chipH + 14) - 14}" class="pl-tierlbl">${logicKinds.length === 1 ? logicKinds[0].toUpperCase() : 'LOGIC'}</text>` + logic;
+    // nothing in its logic: one line just over the centre, never a tier's name over an empty band (0.4.14)
+    if (!chips.length) logic = `<text x="0" y="${cy0 - 14}" text-anchor="middle" class="sub cnt">${M.narrowed ? `No ${orWords(logicKinds)} on ${esc(e.label)} in these layers.` : logicKinds.length === 4 ? 'Nothing in its logic yet: no metric, function, guardrail or action uses it.' : `No ${orWords(logicKinds)} on ${esc(e.label)}.`}</text>`;
+    else {
+      const n0 = Math.min(per, chips.length), lx = Math.min(-GW.cw / 2, -(n0 * GW.chip + (n0 - 1) * gap) / 2);
+      logic = `<text x="${lx}" y="${cy0 - 70 - GW.chipH - Math.max(0, rows - 1) * (GW.chipH + 14) - 14}" class="pl-tierlbl">${logicKinds.length === 1 ? logicKinds[0].toUpperCase() : 'LOGIC'}</text>` + logic;
+    }
   }
   // --- rows and family below: the source, the parent, the kinds ---
   let fam = '';
@@ -5553,7 +6048,7 @@ function gitDiffHtml(text){
   }
   return out.map(x => `<div class="${x.cls}">${esc(x.text)}</div>`).join('');
 }
-// History › Branches: main (what agents read), then each draft, proposal and import waiting to join it
+// History, when the lanes can't be read: main (what agents read), then each draft, suggestion and import waiting to join it
 function branchesHtml(BR){
   if (!BR || !BR.on) return '';
   const rows = BR.branches || [];
@@ -5561,7 +6056,7 @@ function branchesHtml(BR){
   const line = (b) => {
     let what = '', act = '';
     if (b.kind === 'proposal') {
-      what = `${tag('proposal', 'warn', 'small')}<span>${esc(b.who || 'an agent')}</span><span class="hint">${esc(b.headline || b.subject || '')}</span>${tag(b.state || 'open', b.state === 'set aside' ? 'plain' : 'warn', 'small')}`;
+      what = `${tag('suggestion', 'warn', 'small')}<span>${esc(b.who || 'an agent')}</span><span class="hint">${esc(b.headline || b.subject || '')}</span>${tag(b.state || 'waiting', b.state === 'set aside' ? 'plain' : 'warn', 'small')}`;
       act = `<button class="small" onclick="go('review',${jq(b.id)})">Review</button>`;
     } else if (b.kind === 'draft') {
       what = `${tag('draft', 'plain', 'small')}<span>${esc(b.mine ? 'yours' : b.who || '')}</span><span class="hint">${esc(plural(b.changes || 0, 'change'))}${b.since ? ' · since ' + esc(when(b.since)) : ''}${b.behind ? ' · ' + esc(BR.main.name) + ' moved since' : ''}</span>`;
@@ -5571,11 +6066,11 @@ function branchesHtml(BR){
       act = show(b);
     }
     const diff = ui.brShow === b.name ? `<div class="diff">${(ui.brDiff || {})[b.name] === undefined ? '…' : gitDiffHtml(ui.brDiff[b.name])}</div>` : '';
-    return `<div class="br-row"><span class="mono">${esc(b.name)}</span>${what}<span class="push"></span>${act}</div>${diff}`;
+    return `<div class="br-row">${what}<span class="push"></span>${act}</div>${diff}`;
   };
-  const main = `<div class="br-row"><span class="mono">${esc(BR.main.name)}</span>${tag('what agents read', 'plain', 'small')}<span class="hint">${esc(BR.main.message || '')}${BR.main.at ? ' · ' + esc(when(BR.main.at)) : ''}</span></div>`;
+  const main = `<div class="br-row"><b>${esc(BR.main.name)}</b>${tag('what agents read', 'plain', 'small')}<span class="hint">${esc(BR.main.message || '')}${BR.main.at ? ' · ' + esc(when(BR.main.at)) : ''}</span></div>`;
   const none = rows.length ? '' : `<div class="hint">Nothing waiting: every change is on ${esc(BR.main.name)}.</div>`;
-  return `<div class="card"><b>Branches</b><div class="hint">${esc(BR.main.name)} is what agents read. Your edits from this page wait on your draft until ${AUTH && AUTH.review_required ? 'another person accepts them' : TEAM_ON() ? 'another person accepts them or you publish them' : 'you publish them'}; each agent proposal waits on its own branch until someone accepts it. The folder always stays on ${esc(BR.main.name)}.</div><div class="br-list">${main}${rows.map(line).join('')}${none}</div></div>`;
+  return `<div class="card"><b>Waiting beside ${esc(BR.main.name)}</b><div class="hint">${esc(BR.main.name)} is what agents read. Your edits from this page wait on your draft until ${AUTH && AUTH.review_required ? 'another person accepts them' : TEAM_ON() ? 'another person accepts them or you publish them' : 'you publish them'}; each agent's suggestion waits beside it until someone accepts it. The folder always stays on ${esc(BR.main.name)}.</div><div class="br-list">${main}${rows.map(line).join('')}${none}</div></div>`;
 }
 async function branchShow(name){
   ui.brShow = ui.brShow === name ? null : name; ui.brDiff = ui.brDiff || {}; render();
@@ -5596,10 +6091,118 @@ function earlierHtml(E){
   const more = E.total > E.changes.length ? `<div class="row"><span class="hint">The newest ${fmtN(E.changes.length)} of ${fmtN(E.total)}.</span><button class="small" onclick="ui.histEarlier=B;render()">Show all</button></div>` : '';
   return `<section id="earlier" class="col" aria-labelledby="earlier-h"><h2 class="title-s" id="earlier-h">Before this copy</h2><div class="hint">This space was loaded from a file or copied from elsewhere, and this is the list that came with it. It is only to read: nothing here can be undone, and nobody here checked who wrote it.</div>${E.changes.map(row).join('')}${more}</section>`;
 }
+// ---------- History as lanes: main one line, each suggestion, import or draft a lane beside it (0.4.14) ----------
+// Pure, so node runs it (tests/ui_whole_graph.rs). In: main's changes, newest first (`commits`, each `hash`, `at`,
+// `first`), and the lanes (`lanes`: `from`, the change on main it started from, or none when the list doesn't show
+// it, then `from_at` places it by time; `joined`, the change on main it joined at, if it did; `steps`, its own
+// changes, newest first; `ended`, when it was set aside). Out: one row per change on main, per step of a lane and per
+// end, newest first, each with the column its dot is in, the lines that cross it and the curves at its dot.
+function hlRows(L){
+  const commits = L.commits || [], lanes = L.lanes || [];
+  const at = (s) => { const t = Date.parse(s || ''); return isNaN(t) ? 0 : t; };
+  const onMain = new Map(commits.map((c, i) => [c.hash, i]));
+  // main keeps its own order whatever the clocks said (a sync keeps each change's first date): each change is
+  // placed no later than the one above it (0.4.14 review)
+  let prev = Infinity;
+  const rows = commits.map((c, i) => { const t = Math.min(at(c.at), prev); prev = t; return { kind: 'main', c, i, t, col: 0 }; });
+  // a lane still open or set aside that is older than every change listed belongs further down, past the
+  // window: it is left out until more is shown, so it never widens every row (0.4.14 review)
+  const oldest = commits.length ? prev : -Infinity, cut = (L.total || 0) > commits.length;
+  const older = (l) => cut && !l.joined && Math.max(at(l.ended), ...(l.steps || []).map(s => at(s.at))) < oldest;
+  lanes.forEach((l, k) => {
+    if (older(l)) return;
+    (l.steps || []).forEach((s, j) => rows.push({ kind: 'step', c: s, lane: k, j, t: at(s.at), col: -1 }));
+    if (l.ended && !l.joined) rows.push({ kind: 'end', lane: k, t: at(l.ended), col: -1 });
+  });
+  // newest first; on a tie, main in its own order, an end before a step, steps in their lane's order
+  const rank = (r) => r.kind === 'end' ? 0 : r.kind === 'main' ? 1 : 2;
+  rows.sort((a, b) => (b.t - a.t) || (a.kind === 'main' && b.kind === 'main' ? a.i - b.i : 0) || (rank(a) - rank(b)) || (a.lane !== undefined && a.lane === b.lane ? a.j - b.j : 0));
+  const mainRow = (hash) => rows.findIndex(r => r.kind === 'main' && r.c.hash === hash);
+  // where a lane started: its change on main, else the first change on main older than it, else off the bottom
+  const fromRow = (l) => { if (l.from && onMain.has(l.from)) return mainRow(l.from); if (l.from_at) { const t = at(l.from_at), n = rows.findIndex(r => r.kind === 'main' && r.t < t); return n >= 0 ? n : -1; } return -1; };
+  // a lane's own rows always sit between where it joined (above) and where it started (below), whatever the clocks said
+  lanes.forEach((l, k) => {
+    const mine = rows.filter(r => r.lane === k && r.kind !== 'main'); if (!mine.length) return;
+    const top = l.joined && onMain.has(l.joined) ? mainRow(l.joined) : -1, f = fromRow(l), bottom = f >= 0 ? f : rows.length;
+    if (mine.every(r => { const n = rows.indexOf(r); return n > top && n < bottom; })) return;
+    mine.forEach(r => rows.splice(rows.indexOf(r), 1));
+    const ins = top >= 0 ? mainRow(l.joined) + 1 : Math.max(0, Math.min(rows.length, (fromRow(l) >= 0 ? fromRow(l) : rows.length)));
+    rows.splice(ins, 0, ...mine.sort((a, b) => rank(a) - rank(b) || a.j - b.j));
+  });
+  // each lane's span: from its top (where it joined, its end, or its newest step) to where it started
+  const span = lanes.map((l, k) => {
+    const mine = rows.map((r, n) => r.lane === k && r.kind !== 'main' ? n : -1).filter(n => n >= 0);
+    const join = l.joined && onMain.has(l.joined) ? mainRow(l.joined) : -1, from = fromRow(l);
+    if (!mine.length && join < 0) return null;
+    const top = join >= 0 ? join : Math.min(...mine);
+    return { k, top, bottom: from >= 0 ? from : rows.length, join, from };
+  });
+  // columns: a lane takes the first column free over its whole span (column 0 is main's); two lanes may share one
+  // when one starts at the row where the other ends, as one curves in from above and the other leaves below
+  const busy = [];
+  span.filter(Boolean).sort((a, b) => a.top - b.top || a.k - b.k).forEach(s => {
+    let c = 1; while ((busy[c] || []).some(([a, b]) => s.top < b && s.bottom > a)) c++;
+    (busy[c] = busy[c] || []).push([s.top, s.bottom]); s.col = c;
+  });
+  const cols = Math.max(1, busy.length);
+  const mainTop = rows.findIndex(r => r.kind === 'main');
+  let mainBottom = -1; rows.forEach((r, n) => { if (r.kind === 'main') mainBottom = n; });
+  // main goes on below the list when the list is not the whole history
+  const mainOn = mainBottom >= 0 && !rows[mainBottom].c.first && (L.total || 0) > commits.length;
+  return rows.map((r, n) => {
+    if (r.kind !== 'main') r.col = span[r.lane] ? span[r.lane].col : 1;
+    const through = [], curves = [];
+    if (mainTop >= 0 && n > mainTop && (n < mainBottom || mainOn) && r.kind !== 'main') through.push({ col: 0, lane: -1 });
+    span.forEach(s => {
+      if (!s) return;
+      if (n > s.top && n < s.bottom && !(r.lane === s.k && r.kind !== 'main')) through.push({ col: s.col, lane: s.k });
+      if (n === s.join) curves.push({ to: s.col, lane: s.k, way: 'join' });
+      if (n === s.from) curves.push({ to: s.col, lane: s.k, way: 'from' });
+    });
+    const sp = r.kind === 'main' ? null : span[r.lane];
+    const up = r.kind === 'main' ? n > mainTop : r.kind === 'end' ? false : !!sp && n > sp.top;
+    const down = r.kind === 'main' ? n < mainBottom || mainOn : !!sp && n < sp.bottom;
+    return { ...r, n, up, down, through, curves, cols };
+  });
+}
+// ---------- History on the page ----------
+// a change's words without the tool's own preface and count ("An agent learned: 15 changes: added …"), as
+// its lane says it: the review counts a suggestion's changes, and rows are not changes (0.4.14)
+const plainMsg = (m) => { const s = String(m || '').replace(/^An agent learned: /, '').replace(/^\d[\d,]* changes?: /, ''); return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; };
+const HL_KIND = { suggestion: 'an agent’s suggestion', import: 'an import', draft: 'a person’s draft' };
+const HL_H = 46, HL_COL = 18;
+// one row's piece of the drawing: the lines that go through it, its dot, and the curves where a lane starts or joins
+function hlSvg(r, lanes){
+  // many lanes open at once: narrower columns, so the words keep their room
+  const col = r.cols > 6 ? 12 : HL_COL, X = (c) => 14 + c * col, w = 14 + r.cols * col + 10, mid = HL_H / 2;
+  const cls = (lane) => lane < 0 ? 'hl-main' : 'hl-' + esc((lanes[lane] || {}).kind || 'suggestion');
+  const me = r.kind === 'main' ? -1 : r.lane, x = X(r.col);
+  let s = '';
+  r.through.forEach(t => { s += `<path class="hl-line ${cls(t.lane)}" d="M${X(t.col)},0V4000"/>`; });
+  if (r.up) s += `<path class="hl-line ${cls(me)}" d="M${x},0V${mid}"/>`;
+  if (r.down) s += `<path class="hl-line ${cls(me)}" d="M${x},${mid}V4000"/>`;
+  r.curves.forEach(c => { const x2 = X(c.to); s += c.way === 'join' ? `<path class="hl-line ${cls(c.lane)}" d="M${x},${mid}C${x2},${mid} ${x2},${mid} ${x2},${HL_H}V4000"/>` : `<path class="hl-line ${cls(c.lane)}" d="M${x2},0V${mid - 12}C${x2},${mid} ${x2},${mid} ${x},${mid}"/>`; });
+  s += r.kind === 'end' ? `<g class="${cls(me)}"><circle class="hl-ring" cx="${x}" cy="${mid}" r="7"/><path class="hl-x" d="M${x - 3},${mid - 3}l6,6m0,-6l-6,6"/></g>`
+    : `<circle class="hl-dot ${cls(me)}${r.kind === 'step' && lanes[r.lane] && lanes[r.lane].state !== 'joined' && r.j === 0 && !lanes[r.lane].ended ? ' open' : ''}" cx="${x}" cy="${mid}" r="${r.kind === 'main' ? 6 : 5}"/>`;
+  return `<svg class="hl-sp" width="${w}" height="1" aria-hidden="true"></svg><svg class="hl-draw" width="${w}" aria-hidden="true">${s}</svg>`;
+}
+function hlKeyHtml(lanes){
+  const kinds = ['suggestion', 'import', 'draft'].filter(k => lanes.some(l => l.kind === k));
+  if (!lanes.length) return '';
+  const dot = (c) => `<svg width="14" height="14" class="${c}" aria-hidden="true"><circle cx="7" cy="7" r="5" class="hl-dot"/></svg>`;
+  return `<div class="hl-key">${dot('hl-main')}<span>main: what agents read</span>${kinds.map(k => `${dot('hl-' + k)}<span>${esc(HL_KIND[k])}</span>`).join('')}<span class="hint">A lane joins main when someone accepts or publishes it, and ends when someone sets it aside.</span></div>`;
+}
 async function renderHistory(v){
-  const [L, BR] = await Promise.all([api(B + '/api/git/log?limit=100' + (ui.histEarlier === B ? '&earlier=all' : '')), api(B + '/api/git/branches').catch(() => null)]);
-  ui.hist = L.commits || []; ui.histDiff = ui.histDiff || {};
-  const head = useHead('History', 'Every change to this space, newest first: who made it (an agent or a person), when, and what it did. Show lists it line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.');
+  const lim = Math.max(100, Math.min(500, ui.histLimit || 100));
+  // Show and Hide draw again from what was just read: working the lanes out again costs the server a git call
+  // or more per lane (0.4.14 review); the old Branches list is asked only where there are no lanes
+  const url = B + '/api/git/log?lanes=1&limit=' + lim + (ui.histEarlier === B ? '&earlier=all' : '');
+  const reuse = ui.histReuse && ui.histCache && ui.histCache.url === url; ui.histReuse = false;
+  const L = reuse ? ui.histCache.L : await api(url);
+  const BR = reuse ? ui.histCache.BR : L.lanes ? null : await api(B + '/api/git/branches').catch(() => null);
+  ui.histCache = { url, L, BR };
+  ui.hist = L.commits || []; ui.histDiff = ui.histDiff || {}; ui.histLanes = L.lanes || [];
+  const head = useHead('History', 'Every change to this space, newest first: who made it (an agent or a person), when, and what it did. Main, the line on the left, is what agents read; each suggestion, import or draft is a lane beside it until it joins main or is set aside. Show lists a change line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.');
   if (L.builtin) { v.innerHTML = main(head + `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and has no history of its own. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space</a> and that space starts one.` : 'Copy it into a space and that space starts one.'}</div>`); return; }
   const h = L.history || '';
   let state = '';
@@ -5609,26 +6212,61 @@ async function renderHistory(v){
   else if (h === 'off (no repository yet)') state = `<div class="card need"><b>History is off for this space</b><div>Start it and every change from now on is saved here, with who made it and a way back.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   else if (h.startsWith('off (inside')) state = `<div class="banner">This space lives inside another git repository, so its history is that repository's: changes made here stay uncommitted until someone commits them (Settings). Below are that repository's commits that touched this space.</div>`;
   else if (L.error) state = `<div class="banner">${esc(L.error)}</div>`;
-  const row = (c) => {
-    const open = ui.histShow === c.hash;
-    const nFiles = c.files_total || (c.files || []).length;
-    const files = (c.files || []).slice(0, 3).join(', ') + (nFiles > 3 ? ` +${fmtN(nFiles - 3)} more` : '');
-    const dv = ui.histDiff[c.hash];
-    // a commit of many files (readiness WP 10): its files first, a page at a time, each file's diff on click
-    const diff = !open ? '' : dv === undefined ? '<div class="diff">…</div>' : typeof dv === 'object' ? histFilesHtml(c.hash, dv) : `<div class="diff">${gitDiffHtml(dv)}</div>`;
-    const undo = c.first ? '' : `<button class="small" ${ro()?'disabled':''} title="${ro()?'start with --allow-edit':'Put these files back as they were before this change'}" onclick="histUndo(${jq(c.hash)})">Undo</button>`;
-    const merged = c.merged ? `<div class="hint">Merged <span class="mono">${esc(c.merged)}</span> · ${c.accepted_by ? `Written by ${esc(whoSaid(c.author))} · Accepted by ${esc(c.accepted_by)}` : `${c.merged.startsWith('drafts/') ? 'Published' : 'Accepted'} by ${esc(whoSaid(c.author))}`}</div>` : '';
-    return `<div class="card hist"><div class="row"><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span>${tag(c.kind === 'agent' ? 'agent' : 'person', c.kind === 'agent' ? 'warn' : 'plain', 'small')}<span class="hint">${esc(c.author)}</span><span class="push"></span><button class="small" onclick="histShow(${jq(c.hash)})">${open ? 'Hide' : 'Show'}</button>${undo}</div><b class="title-s">${esc(c.message)}</b>${merged}<div class="mono hint">${esc(c.short)}${files ? ' · ' + esc(files) : ''}</div>${diff}</div>`;
+  if (L.lanes_error) state += `<div class="banner">Couldn't read the lanes beside main: ${esc(L.lanes_error)}. Main's changes are listed as they are.</div>`;
+  if (L.lanes_more) state += `<div class="hint">The newest ${fmtN((L.lanes || []).filter(l => l.state !== 'joined').length)} waiting or set-aside lanes are drawn; ${fmtN(L.lanes_more)} more wait on <button type="button" class="lnk" onclick="go('agents')">Agents</button>.</div>`;
+  const lanes = ui.histLanes, R = hlRows({ commits: ui.hist, lanes, total: L.total || 0 });
+  const joinedAt = {}; lanes.forEach(l => { if (l.joined) joinedAt[l.joined] = l; });
+  const diffOf = (hash) => { const open = ui.histShow === hash, dv = ui.histDiff[hash]; return !open ? '' : dv === undefined ? '<div class="diff">…</div>' : typeof dv === 'object' ? histFilesHtml(hash, dv) : `<div class="diff">${gitDiffHtml(dv)}</div>`; };
+  const showBtn = (hash) => hash ? `<button class="small" onclick="histShow(${jq(hash)})">${ui.histShow === hash ? 'Hide' : 'Show'}</button>` : '';
+  const filesLine = (c) => { const n = c.files_total || (c.files || []).length, f = (c.files || []).slice(0, 3).join(', ') + (n > 3 ? ` +${fmtN(n - 3)} more` : ''); return f ? `<span title="${esc(c.short || '')}">${esc(f)}</span>` : ''; };
+  const whoTag = (kind) => tag(kind === 'agent' ? 'agent' : 'person', kind === 'agent' ? 'warn' : 'plain', 'small');
+  const isAgent = (author) => /^agent\b/i.test(String(author || '').trim()) || /\bagent\b/i.test(String(author || '').split(' via ')[0]);
+  // a lane that joined main, in words: who sent it and who took it in
+  const joinWords = (c, l) => {
+    const by = c.accepted_by || whoSaid(c.author);
+    if (!l) return c.merged ? `Joined main · ${c.merged.startsWith('drafts/') ? 'published' : 'accepted'} by ${esc(by)}` : '';
+    if (l.kind === 'draft') return `Joined main · written by ${esc(l.who)} · ${c.accepted_by ? 'accepted' : 'published'} by ${esc(by)}`;
+    const back = l.taken_back_by ? ` · taken back by ${esc(l.taken_back_by)}, so it waits again` : l.partly ? ' · the rest waits beside main' : '';
+    return `${l.partly ? 'Part of it joined main' : 'Joined main'} · ${l.kind === 'import' ? 'imported' : 'suggested'} by ${esc(l.who)} · accepted by ${esc(by)}${back}`;
   };
-  const list = ui.hist.length ? ui.hist.map(row).join('') + (L.total > ui.hist.length ? `<div class="hint">The newest ${ui.hist.length} of ${L.total} changes. The rest are in git: <code>git -C ${esc(O.dir)} log</code></div>` : '') : (state ? '' : `<div class="empty-st"><p>No changes yet. The first save from this page, or the first thing an agent saves, shows up here, like <span class="serif">Accepted metric success</span>.</p></div>`);
-  v.innerHTML = main(head + state + branchesHtml(BR) + list + earlierHtml(L.earlier), '', 'reading');
+  // what a waiting lane offers on its newest step: the review, or one's own draft's next step
+  const laneActs = (l) => {
+    if (l.state !== 'waiting') return '';
+    if (l.kind === 'draft') return !l.mine ? '' : !(AUTH && AUTH.review_required) ? `<button class="small" onclick="draftDo('publish')">Publish</button>` : DRAFT && DRAFT.draft && DRAFT.draft.review && DRAFT.draft.review.waiting ? '<span class="hint">waiting for another person</span>' : `<button class="small" onclick="draftDo('ask')">Ask for review</button>`;
+    return l.proposal ? `<button class="small primary" onclick="go('review',${jq(l.proposal)})">Review</button>` : '';
+  };
+  const waitWords = (l) => l.kind === 'draft' ? `Waiting · ${l.mine ? 'your draft: ' : ''}not published yet` : l.partly ? `Waiting · the rest of it is not on main yet, so agents don’t read it` : `Waiting · not on main yet, so agents don’t read it`;
+  const row = (r) => {
+    if (r.kind === 'main') {
+      const c = r.c, l = joinedAt[c.hash];
+      const undo = c.first ? '' : `<button class="small" ${ro()?'disabled':''} title="${ro()?'start with --allow-edit':'Put these files back as they were before this change'}" onclick="histUndo(${jq(c.hash)})">Undo</button>`;
+      const sub = joinWords(c, l);
+      // a suggestion taken back since waits again: its review is one click away
+      const again = l && l.taken_back_by && l.proposal ? `<button class="small primary" onclick="go('review',${jq(l.proposal)})">Review</button>` : '';
+      return `<div class="hl-row"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><b class="hl-msg" title="${esc(c.message)}">${esc(plainMsg(c.message))}</b><span class="hl-meta">${whoTag(c.kind)}<span class="hint">${esc(whoSaid(c.author))}</span><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span></span><span class="hl-acts">${showBtn(c.hash)}${undo}${again}</span></div>${sub ? `<div class="hint">${sub}</div>` : ''}<div class="mono hint">${filesLine(c)}</div>${diffOf(c.hash)}</div></div>`;
+    }
+    const l = lanes[r.lane] || {};
+    if (r.kind === 'end') {
+      return `<div class="hl-row side end"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><span class="hl-msg">Set aside${l.ended_by ? ' by ' + esc(l.ended_by) : ''}${l.why ? `: “${esc(l.why)}”` : ''}</span><span class="hl-meta">${tag('set aside', 'plain', 'small')}<span class="when" title="${esc(l.ended)}">${esc(when(l.ended))}</span></span><span class="hl-acts">${l.proposal ? `<button class="small" onclick="go('review',${jq(l.proposal)})">Look again</button>` : ''}</span></div><div class="hint">${l.partly ? 'It ends here: the rest of it never reached main.' : 'It ends here: nothing of it reached main.'}</div></div></div>`;
+    }
+    const s = r.c, newest = r.j === 0, last = r.j === (l.steps || []).length - 1;
+    const more = last && (l.steps_total || 0) > (l.steps || []).length ? `<div class="hint">and ${fmtN(l.steps_total - l.steps.length)} earlier ${l.steps_total - l.steps.length === 1 ? 'change' : 'changes'} in this lane</div>` : '';
+    const note = newest && l.state === 'waiting' ? `<div class="hint">${waitWords(l)}</div>` : '';
+    const acts = showBtn(s.hash) + (newest ? laneActs(l) : '');
+    return `<div class="hl-row side"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><span class="hl-msg" title="${esc(s.message)}">${esc(cap(s.message || ''))}</span><span class="hl-meta">${whoTag(l.kind === 'draft' || !isAgent(s.author) ? 'person' : 'agent')}<span class="hint">${esc(s.who || whoSaid(s.author))}</span><span class="when" title="${esc(s.at)}">${esc(when(s.at))}</span></span><span class="hl-acts">${acts}</span></div>${note}${s.hash ? `<div class="mono hint">${filesLine(s)}</div>` : ''}${more}${s.hash ? diffOf(s.hash) : ''}</div></div>`;
+  };
+  const more = L.total > ui.hist.length ? `<div class="row hl-more"><span class="hint">The newest ${fmtN(ui.hist.length)} of ${fmtN(L.total)} changes.</span>${lim < 500 ? `<button class="small" onclick="ui.histLimit=${Math.min(500, lim + 100)};render()">Show ${fmtN(Math.min(100, L.total - ui.hist.length))} more</button>` : `<span class="hint">The rest are in git: <code>git -C ${esc(O.dir)} log</code></span>`}</div>` : '';
+  const list = R.length ? `${hlKeyHtml(lanes)}<div class="hl" role="list" aria-label="Changes, newest first">${R.map(r => row(r).replace('<div class="hl-row', '<div role="listitem" class="hl-row')).join('')}</div>${more}` : (state ? '' : `<div class="empty-st"><p>No changes yet. The first save from this page, or the first thing an agent saves, shows up here, like <span class="serif">Accepted metric success</span>.</p></div>`);
+  // a space whose history is not its own (no lanes): what still waits, in plain words, as before
+  const waiting = !L.lanes && BR && BR.on && (BR.branches || []).length ? branchesHtml(BR) : '';
+  v.innerHTML = main(head + state + waiting + list + earlierHtml(L.earlier), '', 'reading');
 }
 async function histShow(hash){
-  ui.histShow = ui.histShow === hash ? null : hash; render();
+  ui.histShow = ui.histShow === hash ? null : hash; ui.histReuse = true; render();
   if (ui.histShow && ui.histDiff[hash] === undefined) {
     const r = await api(B + '/api/git/show?hash=' + encodeURIComponent(hash));
     ui.histDiff[hash] = r.error ? '' : (r.paged ? r : r.diff); if (r.error) toast({ error: r.error });
-    if (route.screen === 'history') render();
+    if (route.screen === 'history') { ui.histReuse = true; render(); }
   }
 }
 // a large commit's files, 200 at a time: name, what happened to it, lines added and removed, and Show for its diff
@@ -5997,7 +6635,23 @@ async function loadNeeds(){
 function renderNeedsPill(){
   const b = $('h-needs'); if (!b) return; const n = NEEDS && NEEDS.total;
   b.hidden = !n;
-  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: moving the space to the format this Lorefile writes, checks that answer differently since you last looked, proposals, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
+  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: moving the space to the format this Lorefile writes, checks that answer differently since you last looked, agents’ suggestions, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
+}
+// one waiting suggestion on Needs you (0.4.14): the review's own title, who sent it and when, what it holds counted
+// the review's way (a change is one thing the review lists; rows written into an entity are named beside them), the
+// agent's own sentence, and Review
+function needCard(p){
+  const c = (PR.cards || {})[p.id] || {}, t = c.tally;
+  const title = (c.large && c.title) || c.headline || (p.kind === 'draft' ? p.file : cap(p.summary || p.file));
+  const conn = /connection "/.test(p.via || '') ? 'an AI connection' : /\(token "/.test(p.via || '') ? 'an AI app' : '';
+  // the name its app gave when it connected ("agent via MCP (Claude Code)"), else how the page names a sender
+  const named = /^agent via MCP \(([^"(),]+)\)/.exec(p.via || ''), sender = senderOf(p.via) === 'An agent' ? (named ? named[1].trim() : 'an agent') : senderOf(p.via);
+  const from = `From ${esc(sender)}${conn ? ', ' + conn : ''}${p.created_at ? ' · ' + esc(localWhen(p.created_at)) : ''}`;
+  const chips = t ? t.kinds.map(k => `<span class="chip">${esc(k.words)}</span>`).join('') + (t.rows ? `<span class="hint">with ${esc(plural(t.rows, 'row'))} of data</span>` : '') : '';
+  const flags = (c.chips || []).filter(x => x !== 'bundle' && x !== 'import').map(x => tag(x, x === "can't accept" || x === 'removes' ? 'stop' : 'warn', 'small')).join('');
+  const asks = c.questions ? `<span class="hint">${esc(plural(c.questions, 'question'))} for you</span>` : '';
+  const said = (p.reason || '').trim();
+  return `<div class="card nd-card"><div class="row"><b class="title-s grow">${esc(title)}</b>${flags}</div><div class="hint">${from}</div>${chips || asks ? `<div class="row nd-chips">${chips}${asks}</div>` : ''}${said ? `<div class="nd-say">“${esc(said.length > 280 ? said.slice(0, 279) + '…' : said)}”</div>` : ''}<div class="row"><span class="push"></span><button class="primary small" onclick="go('review',${jq(p.id)})">Review</button></div></div>`;
 }
 async function renderNeeds(v){
   v.innerHTML = main(loadingHtml('Counting what waits…'), '', 'reading');
@@ -6009,7 +6663,7 @@ async function renderNeeds(v){
   const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && !p.mine), said = (p) => ((PR.cards || {})[p.id] || {}).headline;
   const back = cameBack();
   let h = (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your draft came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your draft is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('history')">See your draft</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
-  h += sec('Proposals waiting', g.proposals, pending.slice(0, 10).map(p => `<div class="nt-look"><span>${esc(p.kind === 'draft' ? said(p) || p.file : cap(p.summary || p.file))} <span class="hint">· ${esc(senderOf(p.via))} · ${esc(localWhen(p.created_at))}</span></span><button class="small" onclick="go('review',${jq(p.id)})">Review</button></div>`).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
+  h += sec('Suggestions waiting', g.proposals, pending.slice(0, 10).map(needCard).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
   if (g.inUse) {
     let iu = await inUseHtml();
     if (iu === null) { let rows = []; if (PAGED()) { try { rows = ((await api(listUrl('graded', { review: 1, limit: 10 }))).rows) || []; } catch (e) { rows = []; } } else rows = ((O.trust && O.trust.items) || []).filter(x => x.grade === 'proposed' || x.changed_since).slice(0, 10); iu = rows.map(iuRow).join('') + (g.inUse > rows.length ? `<div class="hint">${grouped(g.inUse - rows.length)} more on Agents.</div>` : ''); }
@@ -6023,7 +6677,7 @@ async function renderNeeds(v){
   const typeRow = (d) => { const m = /^type `([^`]+)`: ?/.exec(d.message || ''); return `<div class="nt-look"><span>${m ? `<button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(m[1])})">${esc(m[1])}</button>: ${esc(d.message.slice(m[0].length))}` : esc(d.message)}</span></div>`; };
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
   h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
-  const body = h || `<div class="card"><b>Nothing waits for you</b><div class="hint">A move to a newer format, checks that answer differently since you last looked, proposals, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.</div></div>`;
+  const body = h || `<div class="card"><b>Nothing waits for you</b><div class="hint">A move to a newer format, checks that answer differently since you last looked, agents’ suggestions, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.</div></div>`;
   v.innerHTML = main(pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Needs you', desc: 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total ? nameBar() : '') + body, '', 'reading');
 }
 

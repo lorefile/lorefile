@@ -1,0 +1,36 @@
+entity: BusinessRevenueDaily
+area: Marketing Data
+description: The business revenue table template. One row per day and location. Each brand's table at each geography level will be a kind of it with its own source; never add across levels of the same sales.
+properties:
+  date:
+    type: date
+    key: true
+  location:
+    type: string
+    key: true
+    description: Code at the table's geography level.
+  revenue:
+    type: number
+    description: Revenue the business reports, in the table's currency.
+  orders: integer
+decided:
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Use the four specified columns for the reusable business revenue input.
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Which tables hold each brand's revenue, and at which levels (state, DMA, ZIP)?
+    status: open
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Does revenue include refunds, discounts, tax and shipping, and in which currency and time zone?
+    status: open

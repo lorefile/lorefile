@@ -64,8 +64,8 @@ entities:
       ip_address:           { type: string, description: "Personal data", sensitivity: personal }
       is_internal:          { type: boolean, description: "Filled in by the agent by the business's own rule: staff, QA, test accounts, internal IPs" }
     relationships:
-      in_project: { to: AmplitudeProject, cardinality: many-to-one }
-      for_group:  { to: AmplitudeGroup, cardinality: many-to-many, description: "Through `groups`" }
+      in_project: { to: AmplitudeProject, cardinality: many-to-one, resolved: elsewhere, description: "An export holds one project's events: the export says which, not the row" }
+      for_group:  { to: AmplitudeGroup, cardinality: many-to-many, resolved: elsewhere, description: "Through `groups`, a map of group type to value rather than a key" }
     source:
       connection: amplitude_export
       table: "EVENTS_{{amplitude_project_id}}"   # TODO verify: the export table's name in your warehouse

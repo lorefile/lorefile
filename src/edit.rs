@@ -3167,7 +3167,7 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
         let files: Vec<String> = files.into_iter().take(LOG_FILES).collect();
         let mut c = json!({
             "hash": e.id, "short": e.short, "author": e.author, "email": e.email, "kind": kind_of(&e.author),
-            "at": e.at, "ago": e.ago, "first": e.parents.is_empty(), "message": e.subject, "files": files,
+            "at": e.at, "ago": e.ago, "first": e.parents.is_empty(), "message": e.subject, "files": files, "parents": e.parents,
         });
         if n_files > LOG_FILES {
             c["files_total"] = json!(n_files);

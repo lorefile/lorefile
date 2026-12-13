@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/agency-client-starter
 now: "2026-12-02T12:00:00Z"
-space_sha256: 0f848ed02a2103145cf706dac8b6e8d3a632f12336e4480e3f667fed63d38623
+space_sha256: 8b5b8333bf32ddab5ea6162d167787533f87a4ab366792134792fbf2525bf721
 checks:
   - pin: agency-client-starter/client_prepare_model_input/fail
     action: client_prepare_model_input

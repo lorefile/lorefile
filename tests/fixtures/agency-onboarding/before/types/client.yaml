@@ -1,0 +1,39 @@
+entity: Client
+area: Client Onboarding
+description: A company being onboarded. Record who is coordinating onboarding without assuming they own the brands being measured.
+properties:
+  client_id:
+    type: string
+    key: true
+  name: string
+  onboarding_contact: string
+  contact_role: string
+  organization_role_status: string
+  warehouse_status: string
+  media_sources_status: string
+  revenue_sources_status: string
+  brand_and_geo_status: string
+  access_setup: string
+  onboarding_context: string
+  verification_status: string
+instances:
+  - client_id: acme-agency
+    name: Acme Agency
+    onboarding_contact: Jordan Lee
+    contact_role: Data lead at Acme Agency
+    organization_role_status: 'Open: confirm whether Acme Agency is the measured business or a partner onboarding brands it manages.'
+    warehouse_status: BigQuery was suggested by Sam Rivera; not confirmed. No project, dataset, or table names supplied.
+    media_sources_status: Google Ads and Meta Ads were mentioned by Sam Rivera; not confirmed. Other platforms unknown.
+    revenue_sources_status: No source or revenue definition confirmed.
+    brand_and_geo_status: Brand names and supported state, DMA, or ZIP levels not confirmed.
+    access_setup: Pat Morgan proposed a service account with three BigQuery roles. Proposed setup only; no access verified. Do not store credentials in Lorefile.
+    onboarding_context: 'Jordan asked for a data and access checklist before the call.'
+    verification_status: Pending source, brand, access, and table confirmation.
+    decided:
+      - by: Pat Morgan
+        at: 2026-12-12
+        source:
+          kind: slack
+          ref: Acme Agency onboarding thread
+        statement: Record the onboarding context while leaving the company's role, sources, brand list, and access unconfirmed.
+        status: open

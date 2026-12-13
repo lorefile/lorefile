@@ -41,8 +41,8 @@ properties:
 relationships:
   part_of:     { to: Campaign, cardinality: many-to-one }
   contains:    { to: Ad, cardinality: one-to-many }
-  targets:     { to: Audience, cardinality: many-to-many, description: "Custom and lookalike audiences included or excluded in targeting" }
-  delivers_on: { to: Placement, cardinality: many-to-many, description: "Placements the ad set may deliver on" }
+  targets:     { to: Audience, cardinality: many-to-many, resolved: elsewhere, description: "Custom and lookalike audiences included or excluded in targeting; the targeting spec in Meta holds the pairs" }
+  delivers_on: { to: Placement, cardinality: many-to-many, resolved: elsewhere, description: "Placements the ad set may deliver on; the targeting spec in Meta holds the pairs" }
 source:
   connection: meta_ads
   tool: get_adsets

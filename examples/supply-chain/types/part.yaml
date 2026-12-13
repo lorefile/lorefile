@@ -11,7 +11,7 @@ properties:
   min_suppliers:   { type: integer, description: "Dual-sourcing target: how many approved suppliers this part should have" }
   stock_days:      { type: integer, description: "Days of inventory on hand at target production rate" }
 relationships:
-  used_in: { to: Assembly, cardinality: many-to-many, description: "Assemblies whose bill of materials includes this part" }
+  used_in: { to: Assembly, cardinality: many-to-many, resolved: elsewhere, description: "Assemblies whose bill of materials includes this part; the bill of materials lives in the engineering system" }
 source:
   connection: erp_files
   table: parts

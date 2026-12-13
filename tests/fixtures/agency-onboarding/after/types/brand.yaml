@@ -1,0 +1,22 @@
+entity: Brand
+area: Client Onboarding
+description: A business or brand whose spend and revenue are measured. A row only once its identity is confirmed.
+properties:
+  brand_id:
+    type: string
+    key: true
+  client_id: string
+  name: string
+relationships:
+  onboarded_for:
+    to: Client
+    cardinality: many-to-one
+    description: The company coordinating onboarding for this brand.
+decided:
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Which brands will be measured?
+    status: open

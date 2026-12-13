@@ -129,9 +129,11 @@ fn a_format_3_space_loads_clean_and_says_where_each_field_came_from() {
     let dir = fixture();
     let v = cli(&dir, &["validate"]);
     assert_eq!(v["ok"], true, "{}", v);
-    // the fixture stays format 3 on purpose: read in memory, W157 its only warning
-    assert!(v["diagnostics"].as_array().unwrap().iter().all(|d| d["code"] == "W157"), "no other warning (kinds on two axes are quiet): {}", v["diagnostics"]);
-    assert!(diags(&dir, &["--layout"]).iter().all(|d| d["code"] == "W157"), "the fixture keeps the layout convention");
+    // the fixture stays format 3 on purpose: read in memory, W157 its only warning, and since 0.4.14
+    // W172 on the two links to a Stand (neither a bag's row nor a task's says its stand)
+    let expected = |d: &Json| d["code"] == "W157" || (d["code"] == "W172" && ["link `Bag.parked_near`", "link `TurnaroundTask.at_stand`"].iter().any(|l| d["message"].as_str().unwrap_or("").starts_with(l)));
+    assert!(v["diagnostics"].as_array().unwrap().iter().all(expected), "no other warning (kinds on two axes are quiet): {}", v["diagnostics"]);
+    assert!(diags(&dir, &["--layout"]).iter().all(expected), "the fixture keeps the layout convention");
     let task = cli(&dir, &["describe", "TurnaroundTask"]);
     let fields: Vec<(String, String)> = task["properties"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["field_set"].as_str().unwrap_or("").to_string())).collect();
     for (f, set) in [("task_id", ""), ("recorded_by", "audit"), ("start_scheduled_at", "planned_actual"), ("end_actual_at", "planned_actual")] {

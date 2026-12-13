@@ -5,7 +5,7 @@
 # in_active_experiment, which the approver reads. GA-012 reads it too, so the check fails, as in 0.3.6.
 space: packs/google-ads
 now: "2026-12-02T12:00:00Z"
-space_sha256: 59825e479ccacca38f76fb61979481f0f50a3f72fa527fecf9e016da317a64a6
+space_sha256: 77b669672a00ccda7655943f28e738e0419694c0fdb50b93441063e90de7336d
 checks:
   - pin: google-ads/change_budget/pass
     action: change_budget

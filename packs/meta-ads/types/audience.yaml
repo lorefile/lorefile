@@ -26,7 +26,7 @@ properties:
   data_source_type:              { type: string, description: "data_source.type, e.g. FILE_IMPORTED, EVENT_BASED, SEED_BASED" }
   time_created:                  datetime
 relationships:
-  seeded_from: { to: Audience, cardinality: many-to-one, description: "For a lookalike, the seed audience" }
+  seeded_from: { to: Audience, cardinality: many-to-one, via: origin_audience_id, description: "For a lookalike, the seed audience" }
 source:
   connection: meta_ads
   tool: get_custom_audiences   # TODO verify: tool name on your Meta Ads MCP server

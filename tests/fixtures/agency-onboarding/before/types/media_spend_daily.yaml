@@ -1,0 +1,29 @@
+entity: MediaSpendDaily
+area: Marketing Data Contracts
+description: Marketing Data v1 paid-media input. One row per day, location, and campaign within a brand, platform, and geography level. If multiple platforms share a table, require a platform column and include it in the grain. Load different geography levels separately; never add across state, DMA, and ZIP representations of the same spend.
+properties:
+  date: date
+  location:
+    type: string
+    description: 'Code at the geography level declared in the table mapping: state, DMA, or ZIP. Keep as text to preserve any leading zeros.'
+  campaign_id: string
+  campaign_name: string
+  spend:
+    type: number
+    description: Media spend in the currency declared in the table mapping.
+  platform_revenue:
+    type: number
+    description: Revenue attributed by the ad platform. Never treat as business revenue or sum it into BusinessRevenueDaily.
+relationships:
+  defined_by_contract:
+    to: MarketingDataContract
+    cardinality: many-to-one
+    description: The shared contract containing the paid-media schema.
+decided:
+  - by: Pat Morgan
+    at: 2026-12-12
+    source:
+      kind: slack
+      ref: Acme Agency onboarding thread
+    statement: Use the six specified columns for the reusable paid-media input.
+    status: decided

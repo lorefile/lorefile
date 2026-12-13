@@ -1,0 +1,9 @@
+name: acme-onboarding
+format: 5
+areas:
+  - name: Marketing Data Contracts
+    description: Reusable, versioned input definitions and onboarding requirements.
+    entities: []
+  - name: Client Onboarding
+    description: Client and partner onboarding records, brand ownership, and verified physical table mappings.
+    entities: []

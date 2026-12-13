@@ -436,6 +436,10 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                     "fields": ps.iter().filter(|(n, _)| !t.inherited.contains_key(n)).map(|(n, p)| field_json("add", n, p)).collect::<Vec<_>>(),
                     "structural": true,
                 });
+                let rows = rows_written(None, t);
+                if rows > 0 {
+                    j["rows_written"] = json!(rows);
+                }
                 // a kind: its own fields listed, its parent's folded into one line
                 if let Some(p) = &t.parent {
                     let inh: Vec<String> = t.inherited.keys().cloned().collect();
@@ -684,7 +688,14 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
     for s in after.sources.values() {
         let sentence = words::source_sentence(&s.kind, crate::sources::masked(&s.server).as_deref());
         match before.sources.get(&s.connection) {
-            None => out.push(json!({ "kind": "source", "op": "add", "name": s.connection, "label": s.connection, "sentence": sentence, "description": s.description })),
+            // a system nobody has confirmed says so on its card (0.4.14)
+            None => {
+                let sentence = match crate::sources::not_live(s) {
+                    Some(st) => format!("{} ({}: it doesn't exist yet)", sentence, st),
+                    None => sentence,
+                };
+                out.push(json!({ "kind": "source", "op": "add", "name": s.connection, "label": s.connection, "sentence": sentence, "description": s.description }))
+            }
             Some(b) if same(b, s) => {}
             Some(b) => {
                 let mut diffs = Vec::new();
@@ -702,6 +713,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                 diffs.extend(diff_text("authority", b.authority.as_deref().unwrap_or(""), s.authority.as_deref().unwrap_or("")));
                 diffs.extend(diff_text("sensitivity", b.sensitivity.as_deref().unwrap_or(""), s.sensitivity.as_deref().unwrap_or("")));
                 diffs.extend(diff_text("retention", b.retention.as_deref().unwrap_or(""), s.retention.as_deref().unwrap_or("")));
+                diffs.extend(diff_text("status", crate::sources::not_live(b).as_deref().unwrap_or("live"), crate::sources::not_live(s).as_deref().unwrap_or("live")));
                 if !same(&b.config, &s.config) {
                     // a value that could be a secret is never shown, not even in a review
                     let shown = |x: &crate::schema::SourceDef| serde_json::to_string(&crate::sources::safe_config(x)).unwrap_or_default();
@@ -899,15 +911,62 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     if let Some(d) = diffs.iter().find(|d| d["what"] == "area") {
         said.push(format!("moves from {} to {}", d["before"].as_str().unwrap_or(""), d["after"].as_str().unwrap_or("")));
     }
+    // rows written into it (`instances:`): data inside this change, named beside it, never counted as changes (0.4.14)
+    let rows = rows_written(Some(b), t);
+    if rows > 0 {
+        said.push(format!("{} written", plural(rows, "row")));
+    }
     if said.is_empty() && fields.is_empty() && diffs.is_empty() {
         said.push(UNLISTED.into());
     }
     let mut j = json!({ "kind": "entity", "op": "change", "name": t.name, "label": label(&t.name), "fields": fields, "diffs": diffs, "summary": said.join(", "), "structural": structural });
+    if rows > 0 {
+        j["rows_written"] = json!(rows);
+    }
     if !kind_said.is_empty() {
         j["sentence"] = json!(kind_said.join("; "));
         j["summary"] = json!(format!("{}{}", kind_said.join("; "), if said.is_empty() { String::new() } else { format!("; {}", said.join(", ")) }));
     }
     j
+}
+
+/// How many of an entity's inline rows (`instances:`) are new, changed or gone between two versions of it, each
+/// row known by its key fields' values (by its place when it has no key). What Needs you and the review call
+/// "rows": data written inside an entity, said beside it and never counted as a change of its own (0.4.14).
+pub fn rows_written(before: Option<&TypeDef>, after: &TypeDef) -> usize {
+    let keys = after.key_properties();
+    let named = |rows: &[indexmap::IndexMap<String, serde_yaml::Value>]| -> HashMap<String, String> {
+        rows.iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let k = if keys.is_empty() { format!("#{}", i) } else { keys.iter().map(|k| r.get(k).map(|v| serde_yaml::to_string(v).unwrap_or_default().trim().to_string()).unwrap_or_default()).collect::<Vec<_>>().join("|") };
+                (k, serde_json::to_string(&serde_json::to_value(r).unwrap_or(Json::Null)).unwrap_or_default())
+            })
+            .collect()
+    };
+    let a = named(&after.instances);
+    let b = before.map(|b| named(&b.instances)).unwrap_or_default();
+    a.iter().filter(|(k, v)| b.get(*k) != Some(*v)).count() + b.keys().filter(|k| !a.contains_key(*k)).count()
+}
+
+/// The counts a card shows (0.4.14): how many of each kind of thing a suggestion adds, changes or removes, in the
+/// review's own words and order, and the rows it writes into entities. The one counting rule: a change is one
+/// thing the review lists; rows are data inside an entity's change, named beside the counts, never in them.
+pub fn tally(changes: &[Json]) -> Json {
+    let order = ["private", "space", "policy", "people", "area", "rule", "action", "entity", "field_set", "metric", "source", "link", "word", "function"];
+    let mut kinds: Vec<Json> = Vec::new();
+    for k in order {
+        let n = changes.iter().filter(|c| c["kind"] == k).count();
+        if n > 0 {
+            kinds.push(json!({ "kind": k, "n": n, "words": kind_noun(k, n) }));
+        }
+    }
+    let others = changes.iter().filter(|c| !order.contains(&c["kind"].as_str().unwrap_or(""))).count();
+    if others > 0 {
+        kinds.push(json!({ "kind": "other", "n": others, "words": plural(others, "other change") }));
+    }
+    let rows: usize = changes.iter().filter_map(|c| c["rows_written"].as_u64()).sum::<u64>() as usize;
+    json!({ "changes": changes.len(), "kinds": kinds, "rows": rows })
 }
 
 /// What an entity's change says when none of what `entity_change` compares differs.
@@ -1247,7 +1306,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
         }
         // what the warning is about comes from its subject; a field's name is still in the message
         let n = match (&d.subject, d.code) {
-            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111") => s.name.clone(),
+            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173") => s.name.clone(),
             _ => first_name(&d.message),
         };
         let about = d.subject.as_ref().map(|s| s.kind).unwrap_or("");
@@ -1263,6 +1322,9 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
             "W107" => json!({ "code": d.code, "text": format!("{} links the wrong way round for its inputs.", n) }),
             "W108" => json!({ "code": d.code, "text": format!("\"{}\" points at {}, which doesn't exist.", n, d.message.split('`').nth(3).unwrap_or("")) }),
             "W111" => json!({ "code": d.code, "text": format!("Nobody can run {}: it doesn't say where.", n) }),
+            "W171" => json!({ "code": d.code, "text": format!("{} has no key, so nothing says how one row is told apart from another.", label(&n)) }),
+            "W172" => json!({ "code": d.code, "text": format!("The link {} says nothing about which rows go together.", n) }),
+            "W173" => json!({ "code": d.code, "text": format!("{} keeps where data lives in its fields, where Lorefile can't find it.", label(&n)) }),
             // said twice: usually Not now (the agent should reuse what exists), or different on purpose with a why
             "W115" | "W116" | "W117" => match &d.pair {
                 Some([a, b]) => json!({ "code": d.code, "text": d.message, "ask": "Accept anyway: they are different on purpose", "fix": { "op": "distinct", "a": a, "b": b } }),
@@ -2048,10 +2110,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 114] = [
+const CODES: [&str; 117] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173",
 ];
 
 /// Is this one of the codes the validator gives?
@@ -2170,7 +2232,7 @@ pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
         }
     }
     let asks = r["questions"].as_array().map(|q| q.iter().filter(|x| x.get("ask").is_some()).count()).unwrap_or(0);
-    json!({ "headline": r["headline"], "line": line.join(" · "), "questions": asks, "chips": chips, "agent": r["context"]["agent"] })
+    json!({ "headline": r["headline"], "line": line.join(" · "), "questions": asks, "chips": chips, "agent": r["context"]["agent"], "tally": tally(r["changes"].as_array().map(|v| v.as_slice()).unwrap_or(&[])) })
 }
 
 /// The waiting proposals that touch an entity (screen-gaps batch 3): for each, who sent it, how
