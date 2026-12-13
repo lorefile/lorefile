@@ -700,7 +700,7 @@ pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option
                 if let Some(p) = p {
                     j["who"] = json!(crate::review::agent_label(&p.via));
                     j["via"] = json!(p.via);
-                    j["headline"] = json!(if p.summary.trim().is_empty() { format!("a change to {}", p.file) } else { p.summary.clone() });
+                    j["headline"] = json!(p.headline.clone().filter(|h| !h.trim().is_empty()).unwrap_or_else(|| if p.summary.trim().is_empty() { format!("a change to {}", p.file) } else { p.summary.clone() }));
                     j["files"] = json!(p.parts().len());
                 }
             }
@@ -715,7 +715,7 @@ pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option
                             _ => continue,
                         }
                         j["via"] = json!(p.via);
-                        j["headline"] = json!(if p.summary.trim().is_empty() { format!("{} files", p.parts().len()) } else { p.summary.clone() });
+                        j["headline"] = json!(p.headline.clone().filter(|h| !h.trim().is_empty()).unwrap_or_else(|| if p.summary.trim().is_empty() { format!("{} files", p.parts().len()) } else { p.summary.clone() }));
                     }
                 }
                 let elsewhere = began_elsewhere(&repo.top, &head, &b.name, &b.tip)?;
@@ -817,6 +817,10 @@ pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Propo
         if let (Some(by), "pending") = (p.taken_back_by.as_deref(), p.status.as_str()) {
             j["taken_back_by"] = json!(crate::trust::who_said(by));
         }
+        // the title its card and review give it, kept when it was sent (0.4.16): the lane says it too
+        if let Some(h) = p.headline.as_deref().filter(|h| !h.trim().is_empty()) {
+            j["title"] = json!(h);
+        }
     };
     let record = |id: &str| proposals.iter().find(|p| p.id == id);
     let sender = |p: &crate::proposals::Proposal| if p.via.to_ascii_lowercase().starts_with("agent") { crate::review::agent_label(&p.via) } else { crate::trust::who_said(&p.via) };
@@ -886,6 +890,9 @@ pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Propo
         let mut j = json!({ "kind": kind_words(b.kind, p), "id": b.id, "proposal": p.map(|p| p.id.clone()), "who": who, "state": state, "joined": Json::Null, "from": base, "from_at": from_at(&base), "ended": ended, "ended_by": by, "why": why, "show": b.name, "steps": list, "steps_total": total });
         if p.is_some_and(|p| !p.accepted_groups.is_empty()) {
             j["partly"] = json!(true);
+        }
+        if let Some(h) = p.and_then(|p| p.headline.as_deref()).filter(|h| !h.trim().is_empty()) {
+            j["title"] = json!(h);
         }
         if b.kind == Kind::Draft {
             j["mine"] = json!(mine == Some(b.id.as_str()));

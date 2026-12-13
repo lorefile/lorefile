@@ -957,8 +957,11 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
 
     // --- agents ---
     let mut agents: Vec<Json> = Vec::new();
+    // a sender that is an OAuth connection of this server, by its name; any other (an app's own sign-in, which
+    // `agent_name` now names too, 0.4.16) is one of the agents seen in activity
+    let connection = |via: &str| -> Option<String> { crate::mcp::split_via(via.trim()).0.contains("(connection \"").then(|| review::agent_name(via)) };
     let waiting_of = |name: &str, key: Option<&str>| -> usize {
-        pending.iter().filter(|p| { let a = review::agent_name(&p.via); if a != "An agent" { a == name } else { key == Some(&format!("activity:{}", crate::mcp::split_via(p.via.trim()).0)[..]) } }).count()
+        pending.iter().filter(|p| match connection(&p.via) { Some(a) => a == name, None => key == Some(&format!("activity:{}", crate::mcp::split_via(p.via.trim()).0)[..]) }).count()
     };
     let recent_of = |name: Option<&str>, via: Option<&str>| -> Vec<Json> {
         let mut out: Vec<Json> = Vec::new();
@@ -969,7 +972,7 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
         };
         for p in inp.proposals.iter().filter(|p| recent_day(&p.created_at)) {
             let mine = match name {
-                Some(n) => review::agent_name(&p.via) == n,
+                Some(n) => connection(&p.via).as_deref() == Some(n),
                 // one agent whatever caller a person bound to it (#68)
                 None => via.map(|v| crate::mcp::split_via(p.via.trim()).0 == v).unwrap_or(false),
             };
@@ -1020,8 +1023,7 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
     let mut extra: Vec<(String, String, String)> = Vec::new(); // (key, name, via)
     let vias = inp.activity.iter().filter(|a| days_ago(a["at"].as_str().unwrap_or(""), inp.today).map(|d| d < 30).unwrap_or(false)).map(|a| a["who"].as_str().unwrap_or("").to_string()).chain(inp.proposals.iter().filter(|p| days_ago(&p.created_at, inp.today).map(|d| d < 30).unwrap_or(false)).map(|p| p.via.clone()));
     for via in vias {
-        let conn = review::agent_name(&via);
-        if conn != "An agent" {
+        if connection(&via).is_some() {
             // a connection that has since gone, or one bound elsewhere, shows only in activity
             continue;
         }

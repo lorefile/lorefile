@@ -282,6 +282,13 @@ pub(crate) fn proposal_text(root: &Path, id: &str) -> Option<Option<String>> {
     Some(b.store.state().proposal(id).inspect_err(note_failure).ok().flatten())
 }
 
+/// One proposal's JSON in the store of `root`, an error kept as one (0.4.16): `Ok(None)` there is none. For a store
+/// only; a folder's caller reads its file.
+pub(crate) fn proposal_text_checked(root: &Path, id: &str) -> Result<Option<String>, String> {
+    let Some(b) = binding(root) else { return Ok(None) };
+    b.store.state().proposal(id).inspect_err(note_failure).map_err(|e| e.to_string())
+}
+
 /// What keeping a proposal in a store came to.
 pub(crate) enum Put {
     Kept,

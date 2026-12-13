@@ -203,6 +203,8 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
         p.names = names;
         p.loosens = Some(loosens);
         p.tally = Some(tally);
+        // its headline as its review gives it (0.4.16), so every place that names it says the same
+        p.headline = Some(crate::review::policy_headline(p, ont, &after_ont, &whole).unwrap_or_else(|| crate::review::headline(p, &whole)));
     })?;
     if branch {
         proposals::open_branch_kind(root, spaces_root, &mut p, crate::branch::Kind::Import);

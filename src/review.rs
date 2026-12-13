@@ -966,7 +966,9 @@ pub fn tally(changes: &[Json]) -> Json {
         kinds.push(json!({ "kind": "other", "n": others, "words": plural(others, "other change") }));
     }
     let rows: usize = changes.iter().filter_map(|c| c["rows_written"].as_u64()).sum::<u64>() as usize;
-    json!({ "changes": changes.len(), "kinds": kinds, "rows": rows })
+    // how many take something away, for the card's "removes" mark (0.4.16)
+    let removes = changes.iter().filter(|c| c["op"] == "remove").count();
+    json!({ "changes": changes.len(), "kinds": kinds, "rows": rows, "removes": removes })
 }
 
 /// What an entity's change says when none of what `entity_change` compares differs.
@@ -1043,7 +1045,48 @@ pub fn agent_name(via: &str) -> String {
             }
         }
     }
+    // an app that runs Lorefile and connects AI apps itself names the connection in its sign-in label (0.4.16)
+    if let Some(app) = host_app(via) {
+        return app;
+    }
     "An agent".into()
+}
+
+/// The AI app an app that runs Lorefile inside it connected, from the label its sign-in gives
+/// (`ServeOptions::identify`): `agent via MCP (host "sam-via-chatgpt") as sam at globex.com` → "ChatGPT". The label
+/// is the host's own words, never the agent's (its letters are a-z, 0-9, `-`, `_` and `.`), written
+/// `<who>-via-<app>`; the app's name is read back from the part after the last `-via-`, when it is an AI app Lorefile
+/// knows by name (a best effort: the app writes the label). `None` for any other label, or any other word.
+pub fn host_app(via: &str) -> Option<String> {
+    let label = crate::mcp::split_via(via.trim()).0;
+    let name = label.strip_prefix(&format!("{} (host \"", crate::mcp::VIA))?.split('"').next()?;
+    let app = name.rsplit_once("-via-")?.1.trim_matches(['-', '_', '.']);
+    if app.is_empty() || matches!(app, "an-ai-app" | "agent-token" | "a-token") {
+        return None;
+    }
+    // only an AI app this list knows: any other word could be a person's name ("x-via-vinay" must never title a
+    // suggestion "Vinay suggests …"), or not an app at all ("okta-via-sso"), so it reads as before
+    let known = [("chatgpt", "ChatGPT"), ("claude", "Claude"), ("claude-ai", "Claude"), ("claude-code", "Claude Code"), ("claude-desktop", "Claude Desktop"), ("cursor", "Cursor"), ("codex", "Codex"), ("gemini", "Gemini"), ("copilot", "Copilot"), ("github-copilot", "GitHub Copilot"), ("windsurf", "Windsurf"), ("perplexity", "Perplexity")];
+    known.iter().find(|(k, _)| *k == app).map(|(_, n)| n.to_string())
+}
+
+/// Who sent a suggestion and how it reached Lorefile, as a card says it under its title (0.4.16): the AI app's name
+/// ("ChatGPT", "Claude, for Sam", "Claude Code") and the way, "an AI connection" (an OAuth connection, or one an app
+/// that runs Lorefile made), "an AI app" (a named token), or nothing more (an agent on this computer, a person).
+pub fn sender(via: &str) -> Json {
+    let is_agent = big::is_agent(via);
+    let label = crate::mcp::split_via(via.trim()).0;
+    let name = if !is_agent { crate::trust::who_said(via) } else if host_app(via).is_some() || label.contains("(connection \"") { agent_name(via) } else { agent_label(via) };
+    let how = if !is_agent {
+        ""
+    } else if label.contains("(connection \"") || host_app(via).is_some() {
+        "an AI connection"
+    } else if label.starts_with(&format!("{} (token \"", crate::mcp::VIA)) {
+        "an AI app"
+    } else {
+        ""
+    };
+    json!({ "name": name, "how": how })
 }
 
 /// The person an author stands for (#108): whose AI app it is (`agent via MCP (token "Claude", made
@@ -1096,8 +1139,11 @@ pub fn behind(via: &str) -> Behind {
 /// Who a review is from: the person whose draft it is (#108), a person's AI app and whose it is
 /// ("Claude, for Sam"), else as `agent_name` says.
 fn from_whom(p: &Proposal) -> String {
-    if p.kind == crate::asks::DRAFT {
-        crate::trust::who_said(&p.via)
+    // a person's own draft or import (`lorefile import --by Priya`) is theirs, never "an agent"'s (0.4.16)
+    if p.kind == crate::asks::DRAFT || !big::is_agent(&p.via) {
+        let who = crate::trust::who_said(&p.via);
+        let mut c = who.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
     } else if big::is_agent(&p.via) && person_behind(&p.via).is_some() {
         agent_label(&p.via)
     } else {
@@ -1118,6 +1164,10 @@ fn theirs(app: &str, via: &str) -> String {
 pub fn agent_label(via: &str) -> String {
     // the caller a person bound (" as Assistant", #68) is not who the agent is
     let via = crate::mcp::split_via(via).0;
+    // an app that runs Lorefile named the AI app it connected (0.4.16)
+    if let Some(app) = host_app(via) {
+        return app;
+    }
     // only that exact start: a library caller's name is never read as a token's, nor a host's
     for form in ["token", "host"] {
         if let Some(rest) = via.strip_prefix(&format!("{} ({} \"", crate::mcp::VIA, form)) {
@@ -1217,11 +1267,24 @@ pub fn headline(p: &Proposal, changes: &[Json]) -> String {
     if changes.is_empty() {
         return format!("{} a change that changes nothing in meaning", suggests);
     }
+    // a rename is what the suggestion does, and says how many other changes come with it (its links and words
+    // follow it, and anything else it holds is counted, never hidden)
+    if let Some(r) = changes.iter().find(|c| c["op"] == "rename") {
+        let others = changes.len() - 1;
+        let with = if others == 0 { String::new() } else { format!(", with {}", plural(others, "other change")) };
+        return format!("{} to rename {} to {}{}", wants, r["from"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""), with);
+    }
+    // one rule for every suggestion of several changes, a bundle or an import as much as a patch (0.4.16): who, how
+    // many, how many of them take something away, and the first things it is about. Never the first removal as if
+    // it were all of it, and never a removal left out of the title, which History keeps
+    if changes.len() > 1 {
+        let (labels, more) = named(changes);
+        let removes = changes.iter().filter(|c| c["op"] == "remove").count();
+        let including = if removes == 0 { String::new() } else { format!(", including {}", plural(removes, "removal")) };
+        return format!("{} {}{}: {}{}", suggests, plural(changes.len(), "change"), including, labels.join(", "), if more > 0 { ", …" } else { "" });
+    }
     if let Some(r) = changes.iter().find(|c| c["op"] == "remove") {
         return format!("{} to remove {}", wants, r["label"].as_str().unwrap_or("something"));
-    }
-    if let Some(r) = changes.iter().find(|c| c["op"] == "rename") {
-        return format!("{} to rename {} to {}", wants, r["from"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""));
     }
     if changes.len() == 1 {
         let c = &changes[0];
@@ -1257,8 +1320,8 @@ pub fn headline(p: &Proposal, changes: &[Json]) -> String {
     format!("{} {}: {}{}", suggests, plural(changes.len(), "change"), labels.join(", "), if more > 0 { ", …" } else { "" })
 }
 
-/// The first three things a change is about, guardrails before the rest (they decide what is allowed),
-/// and how many more there are.
+/// The first three things a change is about, guardrails before the rest (they decide what is allowed), the
+/// things themselves before the links between them, and how many more there are.
 fn named(changes: &[Json]) -> (Vec<String>, usize) {
     let weight = |c: &Json| match c["kind"].as_str().unwrap_or("") {
         "private" => 0,
@@ -1266,6 +1329,7 @@ fn named(changes: &[Json]) -> (Vec<String>, usize) {
         "rule" => 2,
         "action" => 3,
         "source" => 5,
+        "link" => 6,
         _ => 4,
     };
     let mut order: Vec<&Json> = changes.iter().collect();
@@ -2232,7 +2296,7 @@ pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
         }
     }
     let asks = r["questions"].as_array().map(|q| q.iter().filter(|x| x.get("ask").is_some()).count()).unwrap_or(0);
-    json!({ "headline": r["headline"], "line": line.join(" · "), "questions": asks, "chips": chips, "agent": r["context"]["agent"], "tally": tally(r["changes"].as_array().map(|v| v.as_slice()).unwrap_or(&[])) })
+    json!({ "headline": r["headline"], "line": line.join(" · "), "questions": asks, "chips": chips, "agent": r["context"]["agent"], "sender": sender(&p.via), "tally": tally(r["changes"].as_array().map(|v| v.as_slice()).unwrap_or(&[])) })
 }
 
 /// The waiting proposals that touch an entity (screen-gaps batch 3): for each, who sent it, how
@@ -2445,6 +2509,50 @@ mod tests {
         assert_eq!(agent_label("agent via library (host acme)"), "host acme");
     }
 
+    /// 0.4.16, seen live: an app that runs Lorefile connects ChatGPT for a person and signs it in as
+    /// `host "sam-via-chatgpt"`. Headlines said "An agent", Needs you "From an agent". The AI app is read back
+    /// from the label's `-via-` part, the host's own words; a label that names no app stays as it was.
+    #[test]
+    fn an_apps_connection_is_named_by_the_ai_app_it_connected() {
+        let live = "agent via MCP (host \"sam-via-chatgpt\") as sam at globex.com";
+        assert_eq!(host_app(live).as_deref(), Some("ChatGPT"));
+        assert_eq!(agent_name(live), "ChatGPT");
+        assert_eq!(agent_label(live), "ChatGPT");
+        assert_eq!(how_words(live), "asked in a chat with ChatGPT");
+        assert_eq!(sender(live), json!({ "name": "ChatGPT", "how": "an AI connection" }));
+        assert_eq!(host_app("agent via MCP (host \"jane.doe-via-claude-code\") as jane.doe at acme.com").as_deref(), Some("Claude Code"));
+        // no app Lorefile knows in the label (a word that could be a person's name, or no app at all): as before
+        for (via, label) in [("agent via MCP (host \"acme-sign-in\")", "acme-sign-in"), ("agent via MCP (host \"sam-via-agent-token\") as workspace token", "sam-via-agent-token"), ("agent via MCP (host \"someone-via-an-ai-app\")", "someone-via-an-ai-app"), ("agent via MCP (host \"x-via-priya\")", "x-via-priya"), ("agent via MCP (host \"okta-via-sso\")", "okta-via-sso")] {
+            assert_eq!(host_app(via), None, "{}", via);
+            assert_eq!(agent_label(via), label, "{}", via);
+            assert_eq!(agent_name(via), "An agent", "{}", via);
+        }
+        // only a host's label is read so: an agent's own name never is, nor a token's
+        assert_eq!(host_app("agent via MCP (sam-via-chatgpt)"), None);
+        assert_eq!(host_app("agent via MCP (token \"sam-via-chatgpt\", made 5 Dec)"), None);
+        // the other senders, as a card says them
+        assert_eq!(sender("agent via MCP (connection \"ChatGPT\", approved 27 Nov)"), json!({ "name": "ChatGPT", "how": "an AI connection" }));
+        assert_eq!(sender("agent via MCP (token \"Claude\", made 5 Dec, for Sam)"), json!({ "name": "Claude, for Sam", "how": "an AI app" }));
+        assert_eq!(sender("agent via MCP (Claude Code)"), json!({ "name": "Claude Code", "how": "" }));
+        assert_eq!(sender("Sam via page"), json!({ "name": "Sam", "how": "" }));
+    }
+
+    /// 0.4.16: a suggestion of several changes is headlined by one rule, who, how many and what about; the first
+    /// removal is never its headline. One change still says what it does.
+    #[test]
+    fn several_changes_are_headlined_by_one_rule_and_one_by_what_it_does() {
+        let p = Proposal { via: "agent via MCP (host \"sam-via-chatgpt\") as sam at globex.com".into(), ..Default::default() };
+        let c = |kind: &str, op: &str, label: &str| json!({ "kind": kind, "op": op, "label": label });
+        let several = [c("link", "remove", "Business revenue daily defined by contract Marketing data contract"), c("entity", "change", "Media spend daily"), c("entity", "change", "Business revenue daily"), c("link", "remove", "Media spend daily defined by contract Marketing data contract")];
+        assert_eq!(headline(&p, &several), "ChatGPT suggests 4 changes, including 2 removals: Media spend daily, Business revenue daily, Business revenue daily defined by contract Marketing data contract, …");
+        assert_eq!(headline(&p, &several[1..3]), "ChatGPT suggests 2 changes: Media spend daily, Business revenue daily");
+        let renamed = [json!({ "kind": "entity", "op": "rename", "from": "Order", "name": "Purchase", "label": "Purchase" }), c("link", "remove", "Order placed by Customer"), c("entity", "change", "Customer")];
+        assert_eq!(headline(&p, &renamed), "ChatGPT wants to rename Order to Purchase, with 2 other changes");
+        assert_eq!(headline(&p, &several[..1]), "ChatGPT wants to remove Business revenue daily defined by contract Marketing data contract");
+        let t = tally(&several);
+        assert_eq!((t["changes"].as_u64(), t["removes"].as_u64()), (Some(4), Some(2)), "{}", t);
+    }
+
     /// A space in a temp folder, loaded; `more` lays texts over it (`None` deletes).
     fn space(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("lorefile-review-unit-{}-{}", tag, std::process::id()));
@@ -2495,7 +2603,9 @@ mod tests {
         assert_eq!(renames.len(), 1, "{:?}", c);
         assert_eq!((renames[0]["from"].as_str(), renames[0]["name"].as_str()), (Some("Order"), Some("Purchase")));
         assert!(!c.iter().any(|x| x["op"] == "remove" || (x["kind"] == "entity" && x["op"] == "add")), "not a removal and an addition: {:?}", c);
-        assert_eq!(headline(&Proposal::default(), &c), "An agent wants to rename Order to Purchase");
+        // a rename reads as one, and says how many other changes the review lists with it (0.4.16)
+        let h = headline(&Proposal::default(), &c);
+        assert_eq!(h, if c.len() == 1 { "An agent wants to rename Order to Purchase".to_string() } else { format!("An agent wants to rename Order to Purchase, with {}", plural(c.len() - 1, "other change")) });
         // a column with the same type and description under a new name
         let renamed_col = ORDER.replace("coupon: { type: string", "promo: { type: string");
         let (after, _) = load(&dir, &[("types/order.yaml", Some(&renamed_col))]);

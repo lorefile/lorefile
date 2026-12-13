@@ -629,7 +629,8 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
             if pending && big.stale.is_none() {
                 big.stale = Some("The proposed files do not load; set it aside and ask the agent again.".into());
             }
-            big.headline = headline(p, &[]);
+            // its files don't load: the title it was sent with, never "a change that changes nothing"
+            big.headline = p.headline.clone().filter(|h| !h.trim().is_empty()).unwrap_or_else(|| { let t = title(p); if t.is_empty() { headline(p, &[]) } else { t } });
             return big;
         }
     };
@@ -1427,7 +1428,9 @@ pub fn card(p: &Proposal, loosens: bool) -> Json {
     let who = from_words(&p.via);
     let n = if p.files.is_empty() { usize::from(!p.file.is_empty()) } else { p.files.len() };
     let t = title(p);
-    let head = if t.is_empty() { format!("{} suggests a change to {}", capital(&who), plural(n, "file")) } else { format!("{} \u{b7} from {}", t, who) };
+    // the headline its review gives it, kept when it was sent (0.4.16): Needs you, Agents, the review and History say
+    // the same; one sent before has the sender and its size
+    let head = p.headline.clone().filter(|h| !h.trim().is_empty()).unwrap_or_else(|| format!("{} suggests a change to {}", capital(&who), plural(n, "file")));
     let mut line = p.summary.trim().to_string();
     if let Some(c) = line.get(..1) {
         line = format!("{}{}", c.to_uppercase(), &line[1..]);
@@ -1439,9 +1442,13 @@ pub fn card(p: &Proposal, loosens: bool) -> Json {
     if loosens {
         chips.push(super::THROUGH);
     }
+    // it takes something away: said on the card, as a single suggestion's card says it (0.4.16)
+    if p.tally.as_ref().and_then(|t| t["removes"].as_u64()).unwrap_or(0) > 0 {
+        chips.push("removes");
+    }
     // its counts as the review counts them, kept when it was sent (0.4.14), and a title without the
     // sender, which Needs you says on its own line
-    let mut j = json!({ "headline": head, "title": if t.is_empty() { capital(&plural(n, "file")) } else { t }, "line": line, "questions": 0, "chips": chips, "agent": who, "large": true });
+    let mut j = json!({ "headline": head, "title": if t.is_empty() { capital(&plural(n, "file")) } else { t }, "line": line, "questions": 0, "chips": chips, "agent": who, "sender": super::sender(&p.via), "large": true });
     if let Some(tally) = &p.tally {
         j["tally"] = tally.clone();
     }

@@ -128,6 +128,11 @@ pub struct Proposal {
     /// sent, so Needs you shows them without compiling it again (0.4.14). Older ones have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tally: Option<Json>,
+    /// A bundle's or an import's headline as its review says it (`review::headline`), worked out when it was
+    /// sent, so its card on Needs you and Agents says the same without compiling it again (0.4.16). Older
+    /// ones have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
     /// The people who accepted it while the policy asked for more than one (`approvers: N`),
     /// oldest first, each once; the Nth Accept writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -561,6 +566,39 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
     }
 }
 
+/// Why a proposal could not be read (`lookup`).
+#[derive(Debug)]
+pub enum Unread {
+    /// Where it is kept didn't answer just now: a store that failed, a disk read that failed. Asked again, it may.
+    NoAnswer(String),
+    /// Its saved copy doesn't read as a proposal: asking again won't change that.
+    Damaged(String),
+}
+
+/// `get`, telling "there is none" (`Ok(None)`) from "it could not be read" (`Err`): where it is kept didn't answer
+/// just now, or its saved copy is damaged. The review asks this way (0.4.16), so a read that failed right after Accept
+/// is never said as "there is no proposal".
+pub fn lookup(root: &Path, id: &str) -> Result<Option<Proposal>, Unread> {
+    if !plain_id(id) {
+        return Ok(None);
+    }
+    let read = |t: String| serde_json::from_str::<Proposal>(&t).map(Proposal::normalize).map_err(|e| Unread::Damaged(e.to_string()));
+    if crate::store::is_bound(root) {
+        return match crate::store::proposal_text_checked(root, id) {
+            Ok(Some(t)) => read(t).map(Some),
+            Ok(None) => Ok(None),
+            Err(e) => Err(Unread::NoAnswer(e)),
+        };
+    }
+    let file = format!("{}.json", id);
+    match crate::spaces::read_own(root, &format!("proposals/{}", file)) {
+        Ok(t) => read(t).map(|p| Some(approvals_given_here(root, &file, p))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(Unread::Damaged(e.to_string())),
+        Err(e) => Err(Unread::NoAnswer(e.to_string())),
+    }
+}
+
 /// The proposal in the file `file`, less the approvals nobody here is known to have given (0.4.8). A
 /// space's policy may want several people's Accept (#76), and each is kept in the proposal's file. In a
 /// file git holds they may have come with the repository, so none of them counts; the proposal itself
@@ -569,6 +607,12 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
 fn approvals_given_here(root: &Path, file: &str, mut p: Proposal) -> Proposal {
     if !p.approvals.is_empty() && p.status != "accepted" && !matches!(crate::history::held(root, &format!(".lorefile/proposals/{}", file)), Ok(false)) {
         p.approvals.clear();
+    }
+    // the title and counts a bundle kept when it was sent (0.4.16) count only when this computer wrote them: one
+    // that came with the repository is shown as an older one is, its review working them out again
+    if (p.headline.is_some() || p.tally.is_some()) && !matches!(crate::history::held(root, &format!(".lorefile/proposals/{}", file)), Ok(false)) {
+        p.headline = None;
+        p.tally = None;
     }
     p
 }
