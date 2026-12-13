@@ -5665,7 +5665,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             let id = percent_decode(p.trim_start_matches("/api/proposals/").trim_end_matches("/review"));
             let all = proposals::list(&st.dir);
             let drafted = draft_for(&id);
-            match drafted.as_ref().map(|s| s.proposal.clone()).or_else(|| proposals::get(&st.dir, &id)) {
+            // a record that could not be read just now is said as that, never as "there is no proposal" (0.4.16):
+            // right after Accept the page reads it again, and tries once more on this answer
+            let found = match drafted.as_ref().map(|s| s.proposal.clone()) {
+                Some(p) => Ok(Some(p)),
+                None => proposals::lookup(&st.dir, &id),
+            };
+            let found = match found {
+                Ok(f) => f,
+                Err(e) => return json_response_private(503, &json!({ "error": format!("Couldn't read suggestion {} just now: {}. Try again in a moment.", id, e), "retry": true, "id": id })),
+            };
+            match found {
                 Some(prop) => {
                     let own = match &drafted {
                         Some(s) => own_draft(req, ctx, s, &page_by(&body)),
@@ -5685,6 +5695,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     if large || j["changes"].as_array().map(|c| c.len() >= review::big::LARGE_CHANGES).unwrap_or(false) {
                         let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
                         j = review::big::summary(&b, &prop, &ctx);
+                        // accepted: Undo (or Take it back), as a single suggestion's review offers it (0.4.16)
+                        if prop.status == "accepted" {
+                            let (ok, why) = review::take_back_state(ont, &prop, ctx.history_on);
+                            j["take_back"] = json!({ "possible": ok && ctx.editable, "why_not": why, "undo": prop.commit });
+                        }
                     } else if prop.check.is_none() {
                         // the Picture tab (#139): the same sections Accept this section only takes, from
                         // the big review's one compile of this version; old fields as they were

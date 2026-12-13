@@ -128,6 +128,11 @@ pub struct Proposal {
     /// sent, so Needs you shows them without compiling it again (0.4.14). Older ones have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tally: Option<Json>,
+    /// A bundle's or an import's headline as its review says it (`review::headline`), worked out when it was
+    /// sent, so its card on Needs you and Agents says the same without compiling it again (0.4.16). Older
+    /// ones have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
     /// The people who accepted it while the policy asked for more than one (`approvers: N`),
     /// oldest first, each once; the Nth Accept writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -558,6 +563,29 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
             let file = format!("{}.json", id);
             crate::spaces::read_own(root, &format!("proposals/{}", file)).ok().and_then(read).map(|p| approvals_given_here(root, &file, p))
         }
+    }
+}
+
+/// `get`, telling "there is none" (`Ok(None)`) from "it could not be read just now" (`Err`, in words): a store or
+/// a disk that failed to answer, or a record that doesn't read as one. The review asks this way (0.4.16), so a read
+/// that failed right after Accept is never said as "there is no proposal".
+pub fn lookup(root: &Path, id: &str) -> Result<Option<Proposal>, String> {
+    if !plain_id(id) {
+        return Ok(None);
+    }
+    let read = |t: String| serde_json::from_str::<Proposal>(&t).map(Proposal::normalize).map_err(|e| format!("its record doesn't read as one ({})", e));
+    if crate::store::bound(root) {
+        return match crate::store::proposal_text_checked(root, id) {
+            Ok(Some(t)) => read(t).map(Some),
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
+        };
+    }
+    let file = format!("{}.json", id);
+    match crate::spaces::read_own(root, &format!("proposals/{}", file)) {
+        Ok(t) => read(t).map(|p| Some(approvals_given_here(root, &file, p))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
 }
 

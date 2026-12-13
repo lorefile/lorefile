@@ -509,7 +509,9 @@ fn a_large_proposal_is_listed_without_its_texts_and_drawn_as_no_ghost_and_a_smal
     let small = all.iter().find(|p| p["id"] != id.as_str()).unwrap();
     assert!(small.get("slim").is_none() && small["content"].as_str().unwrap().contains("punter"), "a small one as before: {}", small);
     assert_eq!(props["cards"][&id]["large"], true);
-    assert!(props["cards"][&id]["headline"].as_str().unwrap().contains("airside draft 2"), "{}", props["cards"][&id]);
+    // its title keeps the agent's words; its headline is its review's, the same everywhere (0.4.16)
+    assert!(props["cards"][&id]["title"].as_str().unwrap().contains("airside draft 2"), "{}", props["cards"][&id]);
+    assert_eq!(props["cards"][&id]["headline"], page_get(port, &format!("/api/proposals/{}/review", id), "Priya")["headline"], "{}", props["cards"][&id]);
     // a small proposal's review is today's, cards and all
     let sid = small["id"].as_str().unwrap();
     let srv_small = page_get(port, &format!("/api/proposals/{}/review", sid), "Priya");
@@ -560,7 +562,10 @@ fn an_import_from_the_command_line_is_worded_as_the_persons() {
     assert_eq!(rv["title"], "Import \u{201c}The baggage draft\u{201d}");
     assert_eq!((rv["context"]["agent"].as_str(), rv["context"]["how"].as_str(), rv["context"]["by_person"].as_bool()), (Some("Priya"), Some("from the command line"), Some(true)), "{}", rv["context"]);
     let props = page_get(port, "/api/proposals", "Vinay");
-    assert_eq!(props["cards"][&id]["headline"], "Import \u{201c}The baggage draft\u{201d} \u{b7} from Priya");
+    // one headline, the review's, on its card too (0.4.16): the person's, never an agent's
+    assert_eq!(props["cards"][&id]["headline"], rv["headline"], "{}", props["cards"][&id]);
+    assert!(rv["headline"].as_str().is_some_and(|h| h.starts_with("Priya suggests ")), "{}", rv["headline"]);
+    assert_eq!(props["cards"][&id]["title"], "Import \u{201c}The baggage draft\u{201d}");
     drop(srv);
     let _ = fs::remove_dir_all(&s);
 }

@@ -6642,10 +6642,11 @@ function renderNeedsPill(){
 // agent's own sentence, and Review
 function needCard(p){
   const c = (PR.cards || {})[p.id] || {}, t = c.tally;
-  const title = (c.large && c.title) || c.headline || (p.kind === 'draft' ? p.file : cap(p.summary || p.file));
-  const conn = /connection "/.test(p.via || '') ? 'an AI connection' : /\(token "/.test(p.via || '') ? 'an AI app' : '';
-  // the name its app gave when it connected ("agent via MCP (Claude Code)"), else how the page names a sender
-  const named = /^agent via MCP \(([^"(),]+)\)/.exec(p.via || ''), sender = senderOf(p.via) === 'An agent' ? (named ? named[1].trim() : 'an agent') : senderOf(p.via);
+  const title = c.headline || c.title || (p.kind === 'draft' ? p.file : cap(p.summary || p.file));
+  // who sent it and how, as the server names them (0.4.16): "ChatGPT, an AI connection"; an older answer without
+  // them, as the page reads the sender
+  const conn = c.sender ? c.sender.how : /connection "/.test(p.via || '') ? 'an AI connection' : /\(token "/.test(p.via || '') ? 'an AI app' : '';
+  const named = /^agent via MCP \(([^"(),]+)\)/.exec(p.via || ''), sender = c.sender && c.sender.name ? (c.sender.name === 'An agent' ? 'an agent' : c.sender.name) : senderOf(p.via) === 'An agent' ? (named ? named[1].trim() : 'an agent') : senderOf(p.via);
   const from = `From ${esc(sender)}${conn ? ', ' + conn : ''}${p.created_at ? ' · ' + esc(localWhen(p.created_at)) : ''}`;
   const chips = t ? t.kinds.map(k => `<span class="chip">${esc(k.words)}</span>`).join('') + (t.rows ? `<span class="hint">with ${esc(plural(t.rows, 'row'))} of data</span>` : '') : '';
   const flags = (c.chips || []).filter(x => x !== 'bundle' && x !== 'import').map(x => tag(x, x === "can't accept" || x === 'removes' ? 'stop' : 'warn', 'small')).join('');
@@ -6815,8 +6816,19 @@ async function renderReview(v){
   const [id, sub] = route.arg.split('/');
   if (sub === 'graph' || sub === 'map') return renderReviewMap(v, id);
   v.innerHTML = main(loadingHtml('Loading the review…'));
-  const r = await api(B + '/api/proposals/' + encodeURIComponent(id) + '/review' + runQuery(id));
-  if (r.missing || r.error) { v.innerHTML = main(`${useHead('Review', '')}<div class="card"><b>${esc(r.error || ('There is no proposal ' + id))}</b><div class="hint">It may be in another space, or the link is wrong.</div><button class="small self-start" onclick="go('agents')">Go to Agents</button></div>`); return; }
+  // right after Accept, or when the server couldn't read it just now (`retry`), it is asked again a few times
+  // before the page says anything is wrong (0.4.16)
+  const just = ui.justAccepted && ui.justAccepted.id === id && Date.now() - (ui.justAccepted.at || 0) < 120000 ? ui.justAccepted : null;
+  let r = null;
+  for (let n = 0; n < 4; n++) {
+    r = await api(B + '/api/proposals/' + encodeURIComponent(id) + '/review' + runQuery(id));
+    if (!(r.retry || (just && (r.missing || r.error)))) break;
+    await new Promise(res => setTimeout(res, 400 * (n + 1)));
+    if (route.screen !== 'review') return;
+  }
+  if (just && !(r.missing || r.error)) ui.justAccepted = null;
+  if (just && (r.missing || r.error)) { v.innerHTML = main(`${useHead('Review', '')}<div class="card"><div class="rv-state ok">✓ Accepted${just.headline ? ': ' + esc(just.headline) : ''}</div><div>It is saved on main, where agents read it.</div><div class="hint">The review couldn't be read back just now (${esc(r.error || 'no answer')}). History has the change, with Undo.</div><div class="row"><button class="small" onclick="renderReview($('view'))">Try again</button><button class="small" onclick="go('history')">Open History</button><button class="small" onclick="go('agents')">Go to Agents</button></div></div>`); return; }
+  if (r.missing || r.error) { v.innerHTML = main(`${useHead('Review', '')}<div class="card"><b>${esc(r.error || ('There is no proposal ' + id))}</b><div class="hint">${r.retry ? 'The server could not read it just now.' : 'It may be in another space, or the link is wrong.'}</div><div class="row">${r.retry ? `<button class="small" onclick="renderReview($('view'))">Try again</button>` : ''}<button class="small self-start" onclick="go('agents')">Go to Agents</button></div></div>`); return; }
   const fresh = !(ui.rv && ui.rv.id === r.id);
   RV = r; ui.rv = fresh ? { id: r.id, all: {}, files: false, why: null, fixes: {}, confirmRemove: false } : ui.rv;
   // the Picture tab (issue 139): opened on first, its place kept while the same review is drawn again
@@ -6917,9 +6929,9 @@ function bigHtml(r){
   const pending = r.status === 'pending';
   const meta = [c.agent ? 'from ' + c.agent : '', localWhen(c.at), pluralN(c.files || 0, 'file'), r.branch && pending ? 'on its own branch ' + r.branch : ''].filter(Boolean).map(esc).join(' · ');
   const says = (c.says || '').trim();
-  const quote = says && !(r.title || '').includes(says.replace(/\.$/, '')) ? `<div class="rv-says"><span class="hint">${esc(c.agent)} says:</span> “${esc(says.length > 400 && !ui.rv.more ? says.slice(0, 400) + '…' : says)}”${says.length > 400 ? ` <button type="button" class="lnk" onclick="ui.rv.more=!ui.rv.more;renderReviewAgain()">${ui.rv.more ? 'less' : 'more'}</button>` : ''}</div>` : '';
+  const quote = says && !(r.headline || r.title || '').includes(says.replace(/\.$/, '')) ? `<div class="rv-says"><span class="hint">${esc(c.agent)} says:</span> “${esc(says.length > 400 && !ui.rv.more ? says.slice(0, 400) + '…' : says)}”${says.length > 400 ? ` <button type="button" class="lnk" onclick="ui.rv.more=!ui.rv.more;renderReviewAgain()">${ui.rv.more ? 'less' : 'more'}</button>` : ''}</div>` : '';
   let state = '';
-  if (r.status === 'accepted') state = `<div class="rv-state ok">✓ Accepted by ${esc(d.accepted_by || 'a person')} ${esc(localWhen(d.at))}</div>`;
+  if (r.status === 'accepted') { const tb = r.take_back || {}; state = `<div class="rv-state ok">✓ Accepted by ${esc(d.accepted_by || 'a person')} ${esc(localWhen(d.at))}</div>` + (tb.possible ? `<div class="row">${nameBtn(tb.undo ? 'Undo' : 'Take it back', 'Type your name first', `takeBack(${jq(id)})`)}<span class="hint">${tb.undo ? 'History is on: this is the commit’s Undo.' : 'Puts the files back as they were; the suggestion waits again.'}</span></div>` : (tb.why_not ? `<div class="hint">${esc(tb.why_not)}</div>` : '')); }
   else if (r.status === 'set_aside') state = `<div class="rv-state">– Set aside by ${esc(d.decided_by || 'a person')} ${esc(localWhen(d.at))}${d.why ? `: “${esc(d.why)}”` : ''}</div>${can.reopen ? `<div class="row">${nameBtn('Look again', 'Type your name first', `reopenP(${jq(id)})`)}</div>` : ''}`;
   else if (r.status === 'replaced') state = `<div class="rv-state">↷ Replaced by a newer version from the same chat.</div>`;
   const done = (r.accepted_groups || []).length ? `<div class="bg-sect"><span class="caps">Accepted so far</span>${r.accepted_groups.map(g => `<div class="hint">✓ ${esc(g.words)} · by ${esc(whoSaid(g.by))} ${esc(localWhen(g.at))}${g.commit ? ` · <span class="mono">${esc(g.commit)}</span>` : ''}</div>`).join('')}</div>` : '';
@@ -6970,7 +6982,7 @@ function bigHtml(r){
   }
   const nameBox = (pending && (can.accept || can.dismiss)) || (r.status === 'set_aside' && can.reopen) ? nameBoxHtml('rv-name') : '';
   const on = pcOn(r);
-  return `<div class="rv bg-summary${on ? ' rv-wide' : ''}"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.title || r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${notes}${done}${pcTabsHtml(r, () => `${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}`)}${on ? errors : ''}${nameBox}${files}${actions}${on && pending ? pcActHint(r, r.total) : ''}</div>`;
+  return `<div class="rv bg-summary${on ? ' rv-wide' : ''}"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.headline || r.title)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${notes}${done}${pcTabsHtml(r, () => `${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}`)}${on ? errors : ''}${nameBox}${files}${actions}${on && pending ? pcActHint(r, r.total) : ''}</div>`;
 }
 // draw again, keeping the focus on the control that had it (a whole-screen redraw would drop it)
 function bgDraw(focusId){
@@ -7029,7 +7041,7 @@ async function bgAcceptAll(id){
   if (gone && !confirm(`Accepting all of it also removes ${gone}. Accept all ${fmtN(r.total)} changes?`)) return;
   if (!decideName()) return;
   const res = await post(B + '/api/proposals/accept', { id, seen: r.fingerprint || '', fixes: [] });
-  if (res.written) { toast(res); ui.bg = null; ui.rv = null; await loadSummary(); if (r.draft) go('needs'); else renderReview($('view')); return; }
+  if (res.written) { toast(res); ui.bg = null; ui.rv = null; ui.justAccepted = { id, res, headline: r.headline || r.title || '', at: Date.now() }; await loadSummary(); if (r.draft) go('needs'); else renderReview($('view')); return; }
   if (res.approved) { toast(res); ui.rv = null; renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   if (res.stale) renderReview($('view'));
@@ -7686,7 +7698,7 @@ async function acceptP(id){
   });
   const left = runLeft(r);
   const res = await post(B + '/api/proposals/accept', left.length ? { id, seen: r.fingerprint || '', fixes, leave_out: left } : { id, seen: r.fingerprint || '', fixes });
-  if (res.written) { toast(res); ui.rv = null; await loadSummary(); if (r.draft) go('needs'); else renderReview($('view')); return; }
+  if (res.written) { toast(res); ui.rv = null; ui.justAccepted = { id, res, headline: r.headline || '', at: Date.now() }; await loadSummary(); if (r.draft) go('needs'); else renderReview($('view')); return; }
   if (res.approved) { toast(res); ui.rv = null; renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   renderReview($('view'));
