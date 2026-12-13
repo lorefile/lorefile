@@ -282,11 +282,6 @@ pub(crate) fn proposal_text(root: &Path, id: &str) -> Option<Option<String>> {
     Some(b.store.state().proposal(id).inspect_err(note_failure).ok().flatten())
 }
 
-/// Whether `root` is a space kept in a store (not a folder).
-pub(crate) fn bound(root: &Path) -> bool {
-    binding(root).is_some()
-}
-
 /// One proposal's JSON in the store of `root`, an error kept as one (0.4.16): `Ok(None)` there is none. For a store
 /// only; a folder's caller reads its file.
 pub(crate) fn proposal_text_checked(root: &Path, id: &str) -> Result<Option<String>, String> {

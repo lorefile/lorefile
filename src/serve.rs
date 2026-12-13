@@ -2407,7 +2407,8 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
         }),
         _ => None,
     };
-    let what = { let t = review::big::title(p); if t.is_empty() { big.headline.clone() } else { t } };
+    // the suggestion's own title, the one its card, review and History say (0.4.16)
+    let what = if big.headline.trim().is_empty() { review::big::title(p) } else { big.headline.clone() };
     let line = format!("Accept {}: {}", plan.words, what);
     let reason = p.reason.clone();
     let owners_as_teams = p.kind == crate::bundle::IMPORT && plan.files.iter().any(|(f, _)| edit::is_people_file(f));
@@ -5671,9 +5672,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 Some(p) => Ok(Some(p)),
                 None => proposals::lookup(&st.dir, &id),
             };
+            // the reason stays in the server's log, never on the page (it may name where things are kept)
             let found = match found {
                 Ok(f) => f,
-                Err(e) => return json_response_private(503, &json!({ "error": format!("Couldn't read suggestion {} just now: {}. Try again in a moment.", id, e), "retry": true, "id": id })),
+                Err(proposals::Unread::NoAnswer(e)) => {
+                    crate::notice(&format!("warn  suggestion {} could not be read just now: {}", id, e));
+                    return json_response_private(503, &json!({ "error": format!("Couldn't read suggestion {} just now.", id), "retry": true, "id": id }));
+                }
+                Err(proposals::Unread::Damaged(e)) => {
+                    crate::notice(&format!("warn  suggestion {}'s saved copy is damaged: {}", id, e));
+                    return json_response_private(500, &json!({ "error": format!("Suggestion {}'s saved copy is damaged, so it can't be shown.", id), "damaged": true, "id": id }));
+                }
             };
             match found {
                 Some(prop) => {

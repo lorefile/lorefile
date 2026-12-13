@@ -629,7 +629,8 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
             if pending && big.stale.is_none() {
                 big.stale = Some("The proposed files do not load; set it aside and ask the agent again.".into());
             }
-            big.headline = headline(p, &[]);
+            // its files don't load: the title it was sent with, never "a change that changes nothing"
+            big.headline = p.headline.clone().filter(|h| !h.trim().is_empty()).unwrap_or_else(|| { let t = title(p); if t.is_empty() { headline(p, &[]) } else { t } });
             return big;
         }
     };

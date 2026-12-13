@@ -7,38 +7,40 @@ Two glitches seen live on 0.4.15, right after an AI sent a corrected bundle that
 ### Upgrading from 0.4.15
 
 - Nothing to do.
-- A suggestion of several changes is titled "ChatGPT suggests 10 changes: Media spend daily, Business revenue daily, …" everywhere. Before, one that removed something was titled by its first removal ("An agent wants to remove …"). One change still says what it does ("… wants to remove …"), and a rename still reads as a rename.
+- A suggestion of several changes is titled "ChatGPT suggests 10 changes, including 2 removals: Media spend daily, Business revenue daily, …" everywhere. Before, one that removed something was titled by its first removal ("An agent wants to remove …"). One change still says what it does ("… wants to remove …"), and a rename still reads as a rename, now with how many other changes come with it ("… wants to rename Order to Purchase, with 2 other changes").
+- An app that runs Lorefile and connects AI apps itself (`ServeOptions::identify`) is read for the AI app's name: its sign-in label `<who>-via-<app>` (`sam-via-chatgpt`) reads as "ChatGPT", for an AI app Lorefile knows by name (ChatGPT, Claude, Claude Code, Cursor, Codex, Gemini, Copilot and a few more). Any other word reads as before, so a label can never title a suggestion with a person's name.
 - `GET /api/proposals/<id>/review` answers 503 with `retry: true` when the suggestion's record can't be read just then. Before, it answered 404 "There is no proposal …". An accepted bundle's or import's review now carries `take_back`, as any accepted review does.
 - Each card in `GET /api/proposals` carries `sender` (`name`, and `how`: "an AI connection", "an AI app" or nothing). A bundle's or an import's card carries the review's `headline`, kept on its record when it was sent (`headline`), and says `removes` in its chips and `tally`.
+- The library's `Waiting.summary` for a bundle or an import is now that title ("… suggests 10 changes, including 2 removals: …"), as the review gives it.
 
-### Fixed: a bundle's title, the same on every screen (#145)
+### Fixed: a bundle had a different title on every screen (#145)
 
-An AI was asked to fix its earlier suggestion. It sent a bundle with `replaces` that keyed two entities and dropped two links that connected nothing: ten changes in all. Each screen titled it differently.
+An AI was asked to fix its earlier suggestion. It sent a bundle with `replaces` that gave two entities a key and dropped two links that connected nothing: ten changes in all. Each screen titled it differently.
 
 ```
                      BEFORE (0.4.15)                                   AFTER (0.4.16)
-Needs you            Bundle of 6 files · From an agent                 ChatGPT suggests 10 changes: Media spend daily,
-                                                                         Business revenue daily, … · From ChatGPT, an AI
-                                                                         connection · [removes]
-Review heading       Bundle of 6 files                                 ChatGPT suggests 10 changes: Media spend daily, …
-Review headline      An agent wants to remove Business revenue daily   the same
+Needs you            Bundle of 6 files · From an agent                 ChatGPT suggests 10 changes, including 2 removals:
+                                                                         Media spend daily, Business revenue daily, …
+                                                                         From ChatGPT, an AI connection · [removes]
+Review heading       Bundle of 6 files                                 the same title
+Review headline      An agent wants to remove Business revenue daily   the same title
                      defined by contract Marketing data contract
-History, the commit  Accept: An agent wants to remove Business         Accept: ChatGPT suggests 10 changes: Media spend
-                     revenue daily defined by contract …               daily, …
+History, the commit  Accept: An agent wants to remove Business         Accept: ChatGPT suggests 10 changes, including
+                     revenue daily defined by contract …               2 removals: Media spend daily, …
 ```
 
-- **One rule.** A suggestion of several changes says who sent it, how many changes, and the first things it is about, entities before the links between them. A bundle keeps that headline on its record when it is sent, so its card says it without working the review out again. What it removes still shows: a "removes" mark on its card, and the counts on its review.
-- **Who sent it.** An app that runs Lorefile and connects AI apps itself (`ServeOptions::identify`) signs each one in with a label of its own, `<who>-via-<app>` (`sam-via-chatgpt`). Lorefile now reads the AI app back from that label: "ChatGPT", in the title and in History. Before, it said "an agent". A label that names no app reads as before. A person's own import (`lorefile import --by Priya`) is now titled as Priya's, not an agent's.
+- **One rule.** A suggestion of several changes says who sent it, how many changes, how many of them remove something, and the first things it is about, entities before the links between them. A bundle keeps that title on its record when it is sent, so its card says it without working the review out again. Its card has a "removes" mark, and its review counts what goes. In History, a suggestion's lane carries the same title, with the agent's own words under it.
+- **Who sent it.** An app that runs Lorefile and connects AI apps itself signs each one in with a label of its own, like `sam-via-chatgpt`. Lorefile now reads the AI app back from that label: "ChatGPT", in the title, on Needs you ("From ChatGPT, an AI connection") and in History. Before, it said "an agent". A label with no app in it is shown as before. A person's own import (`lorefile import --by Priya`) is now titled as Priya's, not an agent's.
 
 ### Fixed: right after Accept, the review said the suggestion didn't exist
 
 ```
 BEFORE (0.4.15), right after "Accept all 10"           AFTER (0.4.16)
 There is no proposal p-20261213-170000-3 in …          ✓ Accepted by Sam just now
-It may be in another space, or the link is wrong.      [Undo]  History is on: this is the commit's Undo.
+It may be in another space, or the link is wrong.      [Undo]  Undo puts the space back as it was before this Accept.
 ```
 
-- **A record that can't be read is said as that.** When a suggestion's record couldn't be read just then, from the store of an app that runs Lorefile or from disk, the review answered "There is no proposal …". It now answers that it couldn't read the suggestion just now (503, `retry`). The page asks again a few times. Right after Accept, if the record still can't be read, it shows the suggestion as accepted, with what was saved and a link to History.
+- **A suggestion that can't be read is said as that.** When a suggestion couldn't be read just then, from where an app that runs Lorefile keeps it, or from this computer's disk, the review answered "There is no proposal …". It now says it couldn't read it just now, and the page asks again a few times. Right after Accept, if it still can't be read, the page shows the suggestion as accepted, with a link to History. A saved copy that is damaged says so, and is not asked again.
 - **An accepted bundle offers Undo.** A single suggestion's review showed "Accepted by … · Undo" after Accept, and a bundle's or an import's showed only "Accepted by …". Now both offer Undo (or Take it back, with history off).
 - Tests: `tests/bundle_review.rs` sends the live case (a first bundle, then the corrected one with `replaces`) and checks the same headline on its card, its review and the Accept commit, the "removes" mark, and Undo after Accept. It also makes a record unreadable and gets 503, not "There is no proposal". Unit tests cover reading the AI app from an app's label and the one headline rule.
 
@@ -48,8 +50,10 @@ None.
 
 ### Known issues
 
-- A bundle sent before 0.4.16 has no headline on its record: its card says "ChatGPT suggests a change to 6 files" until it is sent again. Its review and its Accept use the new headline.
-- Lorefile can't tell from its side why the live record couldn't be read just after Accept (the app's store, or one copy of the space not yet up to date). It now says it couldn't read it and asks again, and the page shows the accepted state.
+- A bundle sent before 0.4.16 has no title on its record: its card says "ChatGPT suggests a change to 6 files", with no "removes" mark, until the AI sends it again. Its review and its Accept use the new title.
+- If the space changes after a bundle is sent, its card keeps the count from then; its review and Accept count today's. A bundle's record that came with the repository has its kept title and count set aside, as its approvals are.
+- The app's sign-in label is read for the AI app's name as the app wrote it: an app that names a connection after what the AI app called itself passes that name on.
+- Right after Accept, Lorefile can't tell why a suggestion couldn't be read: the app that runs it didn't answer, or one copy of the space hadn't caught up. The page asks again, then shows it accepted.
 - 0.4.15's known issues stand.
 
 ## 0.4.15 (2026-12-13)
