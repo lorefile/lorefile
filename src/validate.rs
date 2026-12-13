@@ -1548,20 +1548,35 @@ pub fn open_on_link(ont: &Ontology, rel: &crate::ontology::Relationship) -> Vec<
     r.diags
 }
 
-/// W171, W172 and W173 across the whole space: what `summary` counts (0.4.15). Linear in the space.
+/// W103 (a bound entity with no key) and W171 to W173 across the whole space: what `summary` counts and
+/// what a propose answer names as still there elsewhere (0.4.15). Linear in the space.
 pub fn open_in_model(ont: &Ontology) -> Vec<Diag> {
     let mut r = Report::default();
+    for t in ont.types.values().filter(|t| live(t) && t.key_property().is_none() && t.source.as_ref().is_some_and(|s| ont.sources.contains_key(&s.connection))) {
+        r.warn_on("W103", &t.file, ("entity", &t.name), format!("type `{}` is bound to data but no property has `key: true`", t.name));
+    }
     modelling_checks(ont, &mut r);
     r.diags
 }
 
-/// The op that fixes a warning, in a few words, for an agent (0.4.15): what `fix` says beside it.
-pub fn fix_for(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "W171" | "W103" => "propose_patch `set_key {type, key: [the field or fields that name one row]}`",
-        "W172" => "propose_patch `set_relationship_via {type, relationship, via: <the field holding the other end's key>}` (or `resolved: elsewhere`), or drop the link",
-        "W173" => "propose_patch `add_source` (`status: proposed` until someone confirms it), then `set_source` on each entity whose rows those are; then send the entity's file without those fields",
-        "W101" => "propose_patch `set_type_description {type, text}`",
+/// Whether a warning is one an agent can fix from what it was told, so a propose answer names it as
+/// still there in what it touched (0.4.15): no key, a link that doesn't say how its rows meet, where data
+/// lives in text fields, an entity with no description. Not one only a person acts on (a review date,
+/// a preview, a grade to give again).
+pub fn agent_fixes(d: &Diag) -> bool {
+    matches!(d.code, "W103" | "W171" | "W172" | "W173") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
+}
+
+/// How to fix a warning, in plain words for an agent (0.4.15): the change in the file first, then the
+/// op that makes it, and never by making up what nobody said.
+pub fn fix_for(d: &Diag) -> Option<String> {
+    let name = d.subject.as_ref().map(|s| s.name.as_str()).unwrap_or("the entity");
+    Some(match d.code {
+        "W171" | "W103" => format!("Mark the field, or the fields together, that name one row `key: true`: in {}'s file, or propose_patch `set_key {{type: {}, key: [fields]}}`. Only fields you were told; if none names one row, leave it and tell the user.", name, name),
+        "W172" => "If no row of one names a row of the other (one only follows the other's rules), drop the link: send the entity's file without it, and say what it follows in the description. If a field on either end holds the other end's key, name it: `via: <field>` (or propose_patch `set_relationship_via {type, relationship, via}`). Write `resolved: elsewhere` only when the pairs are kept somewhere a check can't read, and say where in the description. Never add a field to make a link fit.".to_string(),
+        "W173" => "Name the system as a source (propose_patch `add_source`, `status: proposed` until someone confirms it). Bind an entity with `set_source` only where someone named the table; otherwise leave the binding out and ask with a `decided:` entry, `status: open`. Then send the entity's file without those fields; if nothing is left in it, tell the user it can go.".to_string(),
+        "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),
+        "W101" => "Say what it is: a `description:` in its file.".to_string(),
         _ => return None,
     })
 }

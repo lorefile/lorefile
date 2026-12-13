@@ -211,6 +211,8 @@ pub struct Outcome {
     /// Warnings that were there before, in what this change touched, and are still there (0.4.15): kept
     /// apart from `diagnostics`, so an agent that rewrites a definition hears what is still wrong in it.
     pub still_open: Vec<Diag>,
+    /// The same kind of warnings in definitions this change didn't touch, said in one line (`elsewhere`).
+    pub elsewhere: Vec<Diag>,
 }
 
 /// What a suggestion touched, to find the warnings still open in it (0.4.15): the whole files it sent
@@ -245,10 +247,10 @@ impl Touched {
 /// How many still-open warnings an answer lists in words; the rest are counted (`more_still_open`).
 pub const SHOWN_STILL_OPEN: usize = 20;
 
-/// The sentence a propose answer gives with what is still open (0.4.15).
+/// The sentence a propose answer gives with the warnings still there in what it touched (0.4.15).
 pub fn still_open_words(n: usize) -> String {
     format!(
-        "{} already in what you changed and still open (`still_open`). Fix each one you can from what you were told, with the op beside it, never by inventing a table, a key or a name, and tell the user which you left, and why.",
+        "{} already in what you changed and still there (`still_open`). Fix each one you can from what you were told (each one's `fix` says how), never by inventing a table, a field, a key or a name, and tell the user which you left, and why. Don't tell the user it is done while any is left.",
         match n {
             1 => "1 warning was".to_string(),
             n if n <= SHOWN_STILL_OPEN => format!("{} warnings were", n),
@@ -257,10 +259,28 @@ pub fn still_open_words(n: usize) -> String {
     )
 }
 
+/// The warnings still there in what a suggestion didn't touch (0.4.15), in one line: how many, and the
+/// first three by name, so an agent never says "all fixed" while one waits elsewhere, nor rewrites what
+/// it wasn't asked to.
+pub fn elsewhere_line(diags: &[Diag]) -> Option<String> {
+    if diags.is_empty() {
+        return None;
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for d in diags {
+        let n = d.subject.as_ref().map(|s| format!("{} ({})", s.name, d.code)).unwrap_or_else(|| d.code.to_string());
+        if !seen.contains(&n) && seen.len() < 3 {
+            seen.push(n);
+        }
+    }
+    let more = if diags.len() > seen.len() { ", …" } else { "" };
+    Some(format!("{} more in definitions you didn't change: {}{}. Fix {} only if the user asked you to change {}.", diags.len(), seen.join(", "), more, if diags.len() == 1 { "it" } else { "them" }, if diags.len() == 1 { "it" } else { "them" }))
+}
+
 /// A diagnostic as an agent reads it in an answer: its words and, where there is one, the op that fixes it.
 pub fn with_fix(d: &Diag) -> Json {
     let mut j = serde_json::to_value(d).unwrap_or(Json::Null);
-    if let Some(f) = crate::validate::fix_for(d.code) {
+    if let Some(f) = crate::validate::fix_for(d) {
         j["fix"] = json!(f);
     }
     j
@@ -319,8 +339,11 @@ impl Outcome {
     /// `diagnostics` to `still_open` (0.4.15): what the change adds stays where it was.
     pub fn split_still_open(&mut self, before: &Report, touched: &Touched) {
         let had = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message);
-        let (open, rest): (Vec<Diag>, Vec<Diag>) = std::mem::take(&mut self.diagnostics).into_iter().partition(|d| d.level == Level::Warning && had(d) && touched.has(d));
-        self.diagnostics = rest;
+        let (mut open, rest): (Vec<Diag>, Vec<Diag>) = std::mem::take(&mut self.diagnostics).into_iter().partition(|d| d.level == Level::Warning && crate::validate::agent_fixes(d) && had(d) && touched.has(d));
+        open.sort_by(|a, b| a.code.cmp(b.code));
+        // one already there about a definition in the same file it didn't touch is not what it adds: it is
+        // said in `elsewhere` (0.4.15 review)
+        self.diagnostics = rest.into_iter().filter(|d| !(d.level == Level::Warning && crate::validate::agent_fixes(d) && had(d))).collect();
         self.still_open = open;
     }
 
@@ -343,6 +366,9 @@ impl Outcome {
                 j["more_still_open"] = json!(self.still_open.len() - SHOWN_STILL_OPEN);
             }
             j["fix_first"] = json!(still_open_words(self.still_open.len()));
+        }
+        if let Some(w) = elsewhere_line(&self.elsewhere) {
+            j["elsewhere"] = json!(w);
         }
         if !self.files.is_empty() {
             j["files"] = json!(self.files);

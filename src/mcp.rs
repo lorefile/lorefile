@@ -46,7 +46,7 @@ const KINDS_RULE: &str = "Entities can be kinds of others (`extends`): a kind ge
 const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails, and often a source of its own (one client's or one brand's table), so ask `where_is` about the kind.";
 /// How to model, as every agent that may suggest is told it (0.4.14): the shapes Lorefile can use, each
 /// in one short sentence, and the warnings (W171, W172, W173) that answer when a suggestion misses one.
-const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, key or name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Every propose answer lists the warnings your change adds and those still open in what it touched (`still_open`), each with the op that fixes it: fix each one you can from what you were told, and tell the user which you left and why.";
+const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, and tell the user which you left and why.";
 /// What agents are told about saving what a run taught (0.3.6, #11).
 const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
 
@@ -61,6 +61,11 @@ pub const VIA: &str = "agent via MCP";
 /// or `agent via library (shop-assistant)` with the name the program gave. The words are the
 /// library's, never the caller's, so a proposal it queues is always an agent's.
 pub const LIBRARY_VIA: &str = "agent via library";
+
+/// "1 warning", "4 warnings".
+fn plural_warnings(n: usize) -> String {
+    format!("{} warning{}", n, if n == 1 { "" } else { "s" })
+}
 
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
 const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"];
@@ -804,7 +809,11 @@ impl<'a> Server<'a> {
         if let Some(why) = &out.refused {
             return Self::text(format!("{}: {}", out.file, why), true);
         }
-        let note = Self::outcome_note(out, edit, queued);
+        let mut note = Self::outcome_note(out, edit, queued);
+        // what is still there in what it changed is said where an agent looks first (0.4.15 review)
+        if !out.still_open.is_empty() {
+            note = format!("{}; {} already in what you changed {} still there (`still_open`): fix {} before you tell the user it is done", note.trim_end_matches('.'), plural_warnings(out.still_open.len()), if out.still_open.len() == 1 { "is" } else { "are" }, if out.still_open.len() == 1 { "it" } else { "them" });
+        }
         let mut j = out.to_json();
         if !summary.is_empty() {
             j["summary"] = json!(summary);
@@ -1185,21 +1194,69 @@ impl<'a> Server<'a> {
 
     /// `summary` with no area: the whole text, or the map when the space is large or the text
     /// would pass the ceiling (decision 4). A small space answers exactly as it always did.
-    /// An entity's or a link's warnings still open (W103, W171 to W173), each with the op that fixes it, on
-    /// `describe` and `where_is` (0.4.15). Nothing is added when there are none.
-    fn open_warnings(ont: &Ontology, j: &mut Json) {
-        let diags = match j["kind"].as_str() {
+    /// `set_key` for a caller who may not see private definitions (0.4.15 review): refused when it names a
+    /// private field (said back as it wrote it), or when the entity's key is a field it may not see, which
+    /// it would take the key off (said without that field's name). The refusal's words.
+    fn set_key_private(ont: &Ontology, set: &crate::private::PrivateSet, op: &Json) -> Option<String> {
+        if op["op"] != "set_key" || set.is_empty() {
+            return None;
+        }
+        let t = ont.type_(op["type"].as_str().unwrap_or("").trim())?;
+        let named: Vec<String> = match &op["key"] {
+            Json::String(s) => vec![s.trim().to_string()],
+            Json::Array(a) => a.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).collect(),
+            _ => Vec::new(),
+        };
+        let private = |f: &str| set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, f));
+        if let Some(f) = named.iter().find(|f| private(f)) {
+            return Some(crate::private::not_shown(&format!("{}.{}", op["type"].as_str().unwrap_or("").trim(), f)));
+        }
+        t.key_properties().iter().any(|k| private(k)).then(|| format!("{}'s key can't be set from this connection. Ask with include_private: true on a local connection.", op["type"].as_str().unwrap_or("").trim()))
+    }
+
+    /// A describe or where_is answer from the public view with its `open_warnings` kept only where the
+    /// whole space has the same warning (0.4.15 review): a field the caller may not see is still a field.
+    fn open_confirmed(mut out: Json, public: &Ontology, full: &Ontology, where_is: bool) -> Json {
+        let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) else { return out };
+        if j.get("open_warnings").is_none() {
+            return out;
+        }
+        let whole = Self::open_of(full, &j, where_is);
+        let shown: Vec<validate::Diag> = Self::open_of(public, &j, where_is).into_iter().filter(|d| whole.iter().any(|w| w.code == d.code && w.message == d.message)).collect();
+        Self::put_open(&mut j, &shown);
+        out["content"][0]["text"] = json!(Self::pretty(&j));
+        out
+    }
+
+    /// An entity's or a link's warnings still there (W103, W171 to W173) for `describe` (its kind says which)
+    /// or `where_is` (always an entity, named in `type`), worked out for that one definition (0.4.15).
+    fn open_of(ont: &Ontology, j: &Json, where_is: bool) -> Vec<validate::Diag> {
+        if where_is {
+            return j["type"].as_str().filter(|n| ont.type_(n).is_some()).map(|n| validate::open_on_entity(ont, n)).unwrap_or_default();
+        }
+        match j["kind"].as_str() {
             Some("relationship") => {
                 let q = j["qualified"].as_str().unwrap_or("").to_string();
                 ont.relationships.iter().find(|r| r.qualified() == q).map(|r| validate::open_on_link(ont, r)).unwrap_or_default()
             }
-            // `describe` of an entity says `kind: type` and its name; `where_is` names it in `type`
             Some("type") => j["name"].as_str().filter(|n| ont.type_(n).is_some()).map(|n| validate::open_on_entity(ont, n)).unwrap_or_default(),
-            None => j["type"].as_str().filter(|n| ont.type_(n).is_some()).map(|n| validate::open_on_entity(ont, n)).unwrap_or_default(),
             _ => Vec::new(),
-        };
-        if !diags.is_empty() {
-            j["open_warnings"] = json!(diags.iter().map(|d| json!({ "code": d.code, "text": d.message, "fix": validate::fix_for(d.code) })).collect::<Vec<_>>());
+        }
+    }
+
+    /// `open_warnings` on an answer, each with its fix, at most `edit::SHOWN_STILL_OPEN` (the rest counted),
+    /// so a fact table with forty unjoined links stays under the ceiling. Nothing when there are none.
+    fn put_open(j: &mut Json, diags: &[validate::Diag]) {
+        if let Some(o) = j.as_object_mut() {
+            o.remove("open_warnings");
+            o.remove("more_open_warnings");
+        }
+        if diags.is_empty() {
+            return;
+        }
+        j["open_warnings"] = json!(diags.iter().take(edit::SHOWN_STILL_OPEN).map(|d| json!({ "code": d.code, "message": d.message, "fix": validate::fix_for(d) })).collect::<Vec<_>>());
+        if diags.len() > edit::SHOWN_STILL_OPEN {
+            j["more_open_warnings"] = json!(diags.len() - edit::SHOWN_STILL_OPEN);
         }
     }
 
@@ -1207,31 +1264,33 @@ impl<'a> Server<'a> {
     /// entities keep where data lives as text, and the first few by name. Nothing when there are none; a
     /// few hundred characters at most whatever the space's size.
     fn open_line(ont: &Ontology) -> String {
-        let diags = validate::open_in_model(ont);
+        Self::open_line_of(&validate::open_in_model(ont))
+    }
+
+    /// `open_line` from the warnings themselves.
+    fn open_line_of(diags: &[validate::Diag]) -> String {
         if diags.is_empty() {
             return String::new();
         }
         let n = |code: &str| diags.iter().filter(|d| d.code == code).count();
         let mut parts = Vec::new();
-        for (code, one, many) in [("W171", "entity with no key", "entities with no key"), ("W172", "link that connects nothing", "links that connect nothing"), ("W173", "entity keeping where data lives as text", "entities keeping where data lives as text")] {
-            match n(code) {
+        for (code, one, many) in [("W171", "entity with no key", "entities with no key"), ("W172", "link that doesn't say which rows go together", "links that don't say which rows go together"), ("W173", "entity that writes where its data lives in text fields", "entities that write where their data lives in text fields")] {
+            match n(code) + if code == "W171" { n("W103") } else { 0 } {
                 0 => {}
                 1 => parts.push(format!("1 {} ({})", one, code)),
                 k => parts.push(format!("{} {} ({})", crate::ontology::grouped(k), many, code)),
             }
         }
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut names: Vec<String> = Vec::new();
-        for d in &diags {
-            if let Some(s) = &d.subject {
-                if !names.contains(&s.name) {
-                    names.push(s.name.clone());
-                }
+        for s in diags.iter().filter_map(|d| d.subject.as_ref()) {
+            if seen.insert(s.name.as_str()) && names.len() < 6 {
+                names.push(s.name.clone());
             }
         }
-        let more = names.len().saturating_sub(6);
-        names.truncate(6);
+        let more = seen.len().saturating_sub(names.len());
         let tail = if more > 0 { format!(" and {} more", crate::ontology::grouped(more)) } else { String::new() };
-        format!("\n\nStill open in how this space is modelled: {}. `describe` shows each with the op that fixes it: {}{}. Fix the ones in what you change.\n", parts.join(", "), names.join(", "), tail)
+        format!("\n\nStill wrong in how this space is modelled: {}. `describe` or `where_is` each for how to fix it: {}{}. When you change one of them, fix these in it too.\n", parts.join(", "), names.join(", "), tail)
     }
 
     fn summary_text(ont: &Ontology, budget: usize) -> String {
@@ -1971,6 +2030,9 @@ impl<'a> Server<'a> {
                 if let Some(n) = ops.iter().find_map(|op| crate::private::touched_by_op(self.ont, p.set, op)) {
                     return refuse(n);
                 }
+                if let Some(why) = ops.iter().find_map(|op| Self::set_key_private(self.ont, p.set, op)) {
+                    return Self::text(why, true);
+                }
                 Self::diags_held_back(self.call_tool_inner(name, args), p)
             }
             "propose_change" => {
@@ -2006,8 +2068,10 @@ impl<'a> Server<'a> {
                 }
                 Self::diags_held_back(self.learn_file_hidden(p, args), p)
             }
-            "describe" | "constraints_for" | "neighbors" | "path" => view().call_tool_inner(name, args),
-            "where_is" if args.get("url").is_none_or(|u| u.is_null()) => view().call_tool_inner(name, args),
+            // an entity's open warnings worked out on the public view are said only where the whole space
+            // has them too: a private key field is no missing key (0.4.15 review)
+            "describe" | "where_is" if args.get("url").is_none_or(|u| u.is_null()) => Self::open_confirmed(view().call_tool_inner(name, args), &p.public.ont, self.ont, name == "where_is"),
+            "constraints_for" | "neighbors" | "path" => view().call_tool_inner(name, args),
             "instances" => {
                 let mut out = view().call_tool_inner(name, args);
                 let entity = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
@@ -2032,6 +2096,18 @@ impl<'a> Server<'a> {
                 let mut view = self.on(p.public);
                 view.left_out = crate::private::left_out(Some(p.set));
                 let mut out = view.call_tool_inner(name, args);
+                // the line of what is still wrong, counted on the public view, keeps only what the whole space
+                // has too: a field the caller may not see is still a field (0.4.15 review)
+                if let Some(t) = out["content"][0]["text"].as_str().map(str::to_string) {
+                    const HEAD: &str = "\n\nStill wrong in how this space is modelled:";
+                    const TAIL: &str = "fix these in it too.\n";
+                    if let Some(i) = t.find(HEAD) {
+                        let end = t[i..].find(TAIL).map(|k| i + k + TAIL.len()).unwrap_or(t.len());
+                        let whole = validate::open_in_model(self.ont);
+                        let shown: Vec<validate::Diag> = validate::open_in_model(&p.public.ont).into_iter().filter(|d| whole.iter().any(|w| w.code == d.code && w.message == d.message)).collect();
+                        out["content"][0]["text"] = json!(format!("{}{}{}", &t[..i], Self::open_line_of(&shown), &t[end..]));
+                    }
+                }
                 if out["isError"].as_bool() != Some(true) && !Self::given(args, "task") && !Self::given(args, "max_words") {
                     if let Some(t) = out["content"][0]["text"].as_str() {
                         let foot = crate::private::not_shown_footer(p.set);
@@ -2117,7 +2193,8 @@ impl<'a> Server<'a> {
                         crate::sources::describe_more(ont, &self.data, &self.waiting(), &mut j);
                         // what is still wrong in it, with the op that fixes each (0.4.15): an agent reads
                         // before it writes, even where its client never showed it the connect-time text
-                        Self::open_warnings(ont, &mut j);
+                        let open = Self::open_of(ont, &j, false);
+                        Self::put_open(&mut j, &open);
                         if j["kind"] == "source" {
                             return Self::text(self.source_page(&j, args), false);
                         }
@@ -2261,7 +2338,8 @@ impl<'a> Server<'a> {
                 let n = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
                 match self.data.where_is(&n) {
                     Ok(mut j) => {
-                        Self::open_warnings(ont, &mut j);
+                        let open = Self::open_of(ont, &j, true);
+                        Self::put_open(&mut j, &open);
                         Self::text(Self::pretty(&j), false)
                     }
                     Err(e) => self.data_error(e),
@@ -2417,8 +2495,9 @@ impl<'a> Server<'a> {
                 let before = validate::validate(ont);
                 let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
                 // what was already wrong in the file it sent, apart from what it adds (0.4.15)
-                let sent = out.file.clone();
-                out.split_still_open(&before, &edit::Touched::Files(vec![sent]));
+                let touched = edit::Touched::Files(vec![out.file.clone()]);
+                out.split_still_open(&before, &touched);
+                out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
                 self.branch_for(queued.as_mut());
                 if out.written {
                     self.reload_needed.set(true);
@@ -2478,7 +2557,9 @@ impl<'a> Server<'a> {
                             let (mut out, mut queued) = Self::propose_many(ont, edit, &before, &plan, &reason, &self.via, Some(replay));
                             // what was already wrong in the definitions its ops changed (0.4.15)
                             let defs = plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect();
-                            out.split_still_open(&before, &edit::Touched::Defs(defs));
+                            let touched = edit::Touched::Defs(defs);
+                            out.split_still_open(&before, &touched);
+                            out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
                             self.branch_for(queued.as_mut());
                             if out.written {
                                 self.reload_needed.set(true);
@@ -2500,7 +2581,9 @@ impl<'a> Server<'a> {
                         }
                         let (mut out, mut queued) = Self::propose(ont, edit, &before, &p.file, &p.text, &reason, &self.via, Some((&p.kind, &p.name)), &p.summary, Some(proposals::Replay::Ops { ops: vec![op] }));
                         // what was already wrong in the definition the op changed (0.4.15)
-                        out.split_still_open(&before, &edit::Touched::Defs(vec![(p.kind.clone(), p.name.clone(), p.file.clone())]));
+                        let touched = edit::Touched::Defs(vec![(p.kind.clone(), p.name.clone(), p.file.clone())]);
+                        out.split_still_open(&before, &touched);
+                        out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
                         self.branch_for(queued.as_mut());
                         if out.written {
                             self.reload_needed.set(true);
