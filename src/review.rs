@@ -1322,8 +1322,9 @@ pub fn headline(p: &Proposal, changes: &[Json]) -> String {
 
 /// A suggestion whose every change only adds decided facts that point at files or links (0.4.17): "An agent
 /// wants to link a file to Onboarding step". `None` for anything else, which `headline` words.
-fn refs_headline(p: &Proposal, changes: &[Json], refs: &[Json]) -> Option<String> {
-    if refs.is_empty() || changes.is_empty() || p.promote.is_some() || p.learned.is_some() || p.run.is_some() {
+fn refs_headline(p: &Proposal, changes: &[Json], refs: &[Json], only_adds: bool) -> Option<String> {
+    // every decision a person had is kept as it was: a removal or a new wording is never left out of the title
+    if !only_adds || refs.is_empty() || changes.is_empty() || p.promote.is_some() || p.learned.is_some() || p.run.is_some() {
         return None;
     }
     let only_decided = changes.iter().all(|c| c["op"] == "change" && c["fields"].as_array().is_none_or(|f| f.is_empty()) && c["diffs"].as_array().is_some_and(|d| !d.is_empty() && d.iter().all(|x| x["what"] == "decided")));
@@ -1893,6 +1894,8 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     let mut through: Vec<String> = Vec::new();
     // the files and links it adds as evidence, kept in the user's own storage (0.4.17)
     let mut refs_added: Vec<Json> = Vec::new();
+    // and whether that is all it does to what was decided: nothing removed or reworded
+    let mut refs_only = false;
     if p.status == "pending" {
         let prepared = prepare(ont, p);
         match &prepared {
@@ -1919,6 +1922,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                         changes = compare_whole(ont, &a);
                         through = lets_through(ont, &a, &changes);
                         refs_added = crate::references::added(ont, &a);
+                        refs_only = crate::references::only_adds_references(ont, &a);
                         policy_head = policy_headline(p, ont, &a, &changes);
                         after_pair = Some((a, r));
                     }
@@ -1957,6 +1961,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                 changes = pair.as_ref().map(|(b, a)| compare_whole(b, a)).unwrap_or_default();
                 through = pair.as_ref().map(|(b, a)| lets_through(b, a, &changes)).unwrap_or_default();
                 refs_added = pair.as_ref().map(|(b, a)| crate::references::added(b, a)).unwrap_or_default();
+                refs_only = pair.as_ref().is_some_and(|(b, a)| crate::references::only_adds_references(b, a));
                 policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
                 after_files = vec![];
                 summaries = HashMap::new();
@@ -1977,6 +1982,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         changes = pair.as_ref().map(|(b, a)| compare_whole(b, a)).unwrap_or_default();
         through = pair.as_ref().map(|(b, a)| lets_through(b, a, &changes)).unwrap_or_default();
         refs_added = pair.as_ref().map(|(b, a)| crate::references::added(b, a)).unwrap_or_default();
+        refs_only = pair.as_ref().is_some_and(|(b, a)| crate::references::only_adds_references(b, a));
         policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
         after_files = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
         summaries = if p.files.is_empty() { [(p.file.clone(), p.summary.clone())].into_iter().collect() } else { p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect() };
@@ -1989,7 +1995,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
             notes.push(json!({ "kind": "left_out", "text": format!("The changes below are the whole proposal as the agent sent it. Claim{} {} {} not written: see each claim above, and History for what was.", if not.len() == 1 { "" } else { "s" }, not.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "), if not.len() == 1 { "was" } else { "were" }) }));
         }
     }
-    j["headline"] = json!(policy_head.or_else(|| refs_headline(p, &changes, &refs_added)).unwrap_or_else(|| headline(p, &changes)));
+    j["headline"] = json!(policy_head.or_else(|| refs_headline(p, &changes, &refs_added, refs_only)).unwrap_or_else(|| headline(p, &changes)));
     j["lets_through"] = json!(through);
     j["counts"] = counts(&changes);
     if !refs_added.is_empty() {

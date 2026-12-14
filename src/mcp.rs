@@ -49,13 +49,13 @@ const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind ge
 const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, and tell the user which you left and why.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
-const REFERENCES_RULE: &str = "A screenshot, an email, call notes or a PDF the user gives you as evidence is a reference file, not data, and Lorefile never stores it. When it is worth keeping, call `where_is` with `file` (a few words about it): it names the place this space keeps files (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), the default one and its saving rule. Save the file there with your own connector, following the rule, then link it to what it shows with `propose_patch` op `add_decision`, its `decided.source` being {kind: \"file\", ref: its path there, link: its https address as your connector gave it back}. Never invent a link or a path. If the space names no place, or your connector can't write there, tell the user and link nothing. `describe` lists a definition's `references`; open one with your own connector: Lorefile never fetches it.";
+const REFERENCES_RULE: &str = "A screenshot, an email, call notes or a PDF the user gives you as proof of something is a reference file, not data, and Lorefile never stores it (a file whose rows and columns are data goes to `match_file`; when unsure which, ask). When the user wants it kept (ask first if they haven't said so), call `where_is` with `file` (a few words about it): it names the places this space keeps files (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), the default one and its saving rule. Save the file there with your own connector, following the rule, then link it with `propose_patch` op `add_decision` on the narrowest definition it settles (one client's fact on that client's row), its `decided.source` being {kind: \"file\", ref: its path there, link: its https address as your connector gave it back}, and `by` and `at` who decided what it shows and when, as for any decision. Never invent a link or a path. If you can't save it, tell the user where it goes (the place and the path) and link it once they say it is there. `describe` lists a definition's `references`; open one with your own connector: Lorefile never fetches it.";
 /// The references sentence for a connection that only reads (0.4.17).
 const REFERENCES_READ: &str = "Definitions may list `references` (in `describe`): screenshots, emails and call notes kept in the user's own storage, each with its link. Open one with your own connector: Lorefile never stores or fetches them. `where_is` with `file` says where this space keeps such files.";
 /// What agents are told about saving what a run taught (0.3.6, #11).
 const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
 
-const FILE_RECIPE: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). If they ask you to save the file, they mean its shape and meaning, not its rows: ask the questions `match_file` returns, then call `learn_file` with the answers. Save a file without saying which number counts only when the user says so, and pass their words as `skip_because`. Lorefile never stores rows or example values. A saved file waits for a person to accept it in Lorefile; give the user the `review_at` link when there is one.";
+const FILE_RECIPE: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). If they ask you to save the file, they mean its shape and meaning, not its rows: ask the questions `match_file` returns, then call `learn_file` with the answers. Save a file without saying which number counts only when the user says so, and pass their words as `skip_because`. Lorefile never stores rows or example values. A saved file waits for a person to accept it in Lorefile; give the user the `review_at` link when there is one. A screenshot, an email or a PDF kept as proof is not this: see `where_is` with `file`.";
 const FILE_RECIPE_READ: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). Lorefile never stores rows or example values.";
 
 /// Who an agent's change is by over MCP: stdio, Claude Code's header. A connection that signed
@@ -323,11 +323,10 @@ pub fn core_tool_definitions() -> Json {
         }),
         json!({
             "name": "where_is",
-            "description": "Where an entity's rows live and how to read them: the source, its kind, the table and the key. Or, with `file`, where this space keeps reference files (screenshots, emails, call notes) and how to save one. Lorefile does not fetch rows or files; use your own tools.",
+            "description": "Where an entity's rows live and how to read them: the source, its kind, the table and the key. Lorefile does not fetch the rows; use your own tools. With `file`: where to keep a user's file.",
             "inputSchema": { "type": "object", "properties": {
                 "type": { "type": "string", "description": "An entity's name, e.g. Order" },
-                "url": { "type": "string", "description": "Or the address of a page you are on" },
-                "file": { "type": "string", "description": "Or a few words about a file the user gave you to keep, e.g. \"screenshot of the kickoff thread\"" }
+                "url": { "type": "string", "description": "Or the address of a page you are on" }
             } }
         }),
         json!({
@@ -369,7 +368,7 @@ pub fn core_tool_definitions() -> Json {
 /// sentences. A caller that may not propose is not told to save.
 fn core_instructions(scope: &str, can_propose: bool) -> String {
     format!(
-        "{} Call `summary` first: it says what this business's words, rules and actions are. Before you say an action is possible, call `validate` with the action and its inputs: it answers pass, warn, fail or unknown, and who must approve first. `constraints_for` lists the rules on an action or an entity by name. `where_is` says where an entity's rows live; read them with your own tools. `where_is` with `file` says where this space keeps screenshots, emails and call notes (the user's own storage, never Lorefile) and how to save one with your own tools. {}If a definition is marked proposed or UNVERIFIED, say so before you rely on it.",
+        "{} Call `summary` first: it says what this business's words, rules and actions are. Before you say an action is possible, call `validate` with the action and its inputs: it answers pass, warn, fail or unknown, and who must approve first. `constraints_for` lists the rules on an action or an entity by name. `where_is` says where an entity's rows live; read them with your own tools. {}If a definition is marked proposed or UNVERIFIED, say so before you rely on it.",
         scope,
         if can_propose { "When the user settles what something means, save it with `propose_patch`. Never put where rows live, or an open question, in a description: tell the user a connection with every tool can save them. " } else { "" }
     )
@@ -2341,7 +2340,7 @@ impl<'a> Server<'a> {
                 Err(e) => Self::text(e, true),
             },
             // a file the user gave the agent to keep (0.4.17): where this space keeps such files, never Lorefile
-            "where_is" if args.get("file").is_some_and(|f| !f.is_null()) => {
+            "where_is" if args.get("file").is_some_and(|f| !f.is_null()) && Self::arg_str(args, &["type", "name"]).is_none_or(|n| n.trim().is_empty()) => {
                 let words = args.get("file").and_then(|f| f.as_str()).unwrap_or("");
                 Self::text(Self::pretty(&crate::references::where_to_save(ont, words, true)), false)
             }
@@ -3613,7 +3612,7 @@ impl Hub<'_> {
                     Ok(r) => {
                         let mut r = note(self, r);
                         // a connection that may only read is told so in `where_is(file)` (0.4.17): it can't link a file
-                        if !self.can_propose && name == "where_is" && args.get("file").is_some_and(|f| !f.is_null()) && !r["isError"].as_bool().unwrap_or(false) {
+                        if !self.can_propose && name == "where_is" && args.get("file").is_some_and(|f| !f.is_null()) && ["type", "name"].iter().all(|k| args.get(*k).and_then(|t| t.as_str()).is_none_or(|t| t.trim().is_empty())) && !r["isError"].as_bool().unwrap_or(false) {
                             if let Some(mut j) = r["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
                                 crate::references::for_reader(&mut j);
                                 r["content"][0]["text"] = json!(Server::pretty(&j));

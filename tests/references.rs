@@ -90,7 +90,10 @@ fn describe_lists_a_reference_with_its_place_and_who_added_it() {
     assert_eq!(r["ref"], "clients/juniper-bakery/2026-12-10-kickoff-thread.png");
     assert_eq!(r["store"], "client_files");
     assert_eq!(r["store_words"], "client_files (a GitHub repo)");
-    assert_eq!(r["by"], "Dana Reyes");
+    // on the narrowest definition it settles: Juniper Bakery's own row, decided by its owner
+    assert_eq!(r["on"], "row");
+    assert_eq!(r["about"], "Client:juniper-bakery");
+    assert_eq!(r["by"], "Ana Ortiz");
     assert_eq!(r["at"], "2026-12-10");
     assert!(j["references_note"].as_str().unwrap().starts_with("Kept in your storage, not in Lorefile"), "{}", j["references_note"]);
     // a definition with none says nothing of them
@@ -98,7 +101,7 @@ fn describe_lists_a_reference_with_its_place_and_who_added_it() {
     assert!(json_of(&out).get("references").is_none(), "{}", out);
     // the text form says it too, with where it is kept
     let (out, _) = lorefile(&["describe", "-d", dir.to_str().unwrap(), "Client", "--no-examples"]);
-    assert!(out.contains("References (kept in your storage, not in Lorefile") && out.contains(SCREENSHOT) && out.contains("added by Dana Reyes"), "{}", out);
+    assert!(out.contains("References (kept in your storage, not in Lorefile") && out.contains(SCREENSHOT) && out.contains("(by Ana Ortiz)"), "{}", out);
     // and the space is clean: a place for files is no data source that nothing reads
     let (out, ok) = lorefile(&["validate", "-d", dir.to_str().unwrap(), "--no-examples"]);
     assert!(ok && out.contains("0 warnings"), "{}", out);
@@ -110,7 +113,7 @@ fn where_is_with_a_file_gives_the_place_its_rule_and_how_to_save_and_link() {
     let init = a.rpc("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }));
     let ins = init["result"]["instructions"].as_str().unwrap();
     // the instructions: a reference file is not data, save it with your own connector, link it, never invent a link
-    for words in ["reference file", "`where_is` with `file`", "with your own connector", "kind: \"file\"", "Never invent a link", "link nothing"] {
+    for words in ["reference file", "`where_is` with `file`", "with your own connector", "kind: \"file\"", "Never invent a link", "ask first", "link it once they say it is there", "goes to `match_file`"] {
         assert!(ins.contains(words), "the instructions say {:?}: {}", words, ins);
     }
     let text = a.tool("where_is", json!({ "file": "screenshot of the Juniper kickoff thread" }));
@@ -137,6 +140,25 @@ fn where_is_with_a_file_gives_the_place_its_rule_and_how_to_save_and_link() {
 }
 
 #[test]
+fn a_retired_place_is_never_offered_and_a_file_on_a_link_shows_on_the_link() {
+    let t = Tmp::new("retired");
+    let y = fs::read_to_string(t.space().join("sources/client_files.yaml")).unwrap() + "retired:\n  since: 2026-12-01\n  use: call_notes\n";
+    t.put("sources/client_files.yaml", &y);
+    let link = fs::read_to_string(t.space().join("types/onboarding_step.yaml")).unwrap().replace("    description: Each step is for one client.\n", "    description: Each step is for one client.\n    decided:\n      - by: Dana Reyes\n        at: 2026-12-11\n        statement: Every step names the client it is for.\n        source: { kind: file, ref: calls/juniper-bakery/steps, link: \"https://docs.google.com/document/d/1StepsList/edit\" }\n");
+    t.put("types/onboarding_step.yaml", &link);
+    let mut a = Agent::start(&t.space());
+    let j = json_of(&a.tool("where_is", json!({ "file": "call notes" })));
+    assert!(j.get("default").is_none() && j["stores"].as_array().unwrap().iter().all(|s| s["connection"] != "client_files"), "{}", j);
+    assert!(j["save"].as_str().unwrap().contains("none is marked the default"), "{}", j["save"]);
+    // the file on the link `for_client`: on the link's answer, not the entity's
+    let d = json_of(&a.tool("describe", json!({ "name": "for_client" })));
+    assert_eq!(d["references"][0]["on"], "link", "{}", d);
+    assert_eq!(d["references"][0]["store"], "call_notes", "{}", d);
+    let e = json_of(&a.tool("describe", json!({ "name": "OnboardingStep" })));
+    assert!(e.get("references").is_none(), "{}", e);
+}
+
+#[test]
 fn a_space_with_no_place_for_files_says_to_ask_and_save_nothing() {
     let t = Tmp::new("none");
     fs::remove_dir_all(t.space().join("sources")).unwrap();
@@ -144,7 +166,7 @@ fn a_space_with_no_place_for_files_says_to_ask_and_save_nothing() {
     let j = json_of(&a.tool("where_is", json!({ "file": "call notes" })));
     assert_eq!(j["stores"], json!([]));
     let w = j["words"].as_str().unwrap();
-    assert!(w.contains("names no place for files") && w.contains("don't save or link") && w.contains("holds: \"references\""), "{}", w);
+    assert!(w.contains("names no place for files") && w.contains("Until they answer, save and link nothing") && w.contains("holds: \"references\""), "{}", w);
 }
 
 #[test]
@@ -162,8 +184,8 @@ fn only_a_plain_https_link_to_a_file_is_kept() {
         let (text, error) = a.call("propose_patch", op(bad));
         assert!(error, "{} was taken: {}", bad, text);
         assert!(text.contains(says) && text.contains("nothing was written"), "{}: {}", bad, text);
-        // a link that may carry a secret is never said back
-        assert!(!text.contains("hunter2") && !text.contains("GHSAT"), "{}", text);
+        // a link is never said back: it may carry a secret, or a whole file
+        assert!(!text.contains("hunter2") && !text.contains("GHSAT") && !text.contains("alert(") && !text.contains("iVBOR"), "{}", text);
     }
     let (text, error) = a.call("propose_patch", op("https://github.com/brightline-demo/client-files/blob/main/clients/juniper-bakery/2026-12-12-signed-scope.pdf"));
     assert!(!error && text.contains("queued"), "{}", text);
@@ -173,12 +195,23 @@ fn only_a_plain_https_link_to_a_file_is_kept() {
 fn an_agent_suggests_a_place_for_files_with_add_source() {
     let t = Tmp::new("add-source");
     let mut a = Agent::start_with(&t.space(), &["--allow-edit"]);
-    let (text, error) = a.call("propose_patch", json!({ "op": "add_source", "connection": "scans", "kind": "gcs", "description": "Scanned contracts.", "holds": "references", "url": "https://console.cloud.google.com/storage/browser/brightline-scans", "save_to": "contracts/<client>/", "reason": "Dana keeps scans there." }));
+    let (text, error) = a.call("propose_patch", json!({ "op": "add_source", "connection": "scans", "kind": "gcs", "description": "Scanned contracts.", "holds": "references", "url": "https://console.cloud.google.com/storage/browser/brightline-scans", "save_to": "contracts/<client>/", "default": true, "reason": "Dana keeps scans there." }));
     assert!(!error, "{}", text);
-    let y = fs::read_to_string(t.space().join("sources/scans.yaml")).unwrap();
-    assert!(y.contains("holds: references") && y.contains("save_to: contracts/<client>/") && !y.contains("default"), "{}", y);
+    // where agents save the user's files is a person's choice: even with edits allowed it waits
+    let j = json_of(&text);
+    assert_eq!(j["written"], false, "{}", text);
+    assert!(text.contains("a place for files") && j["queued"].is_string(), "{}", text);
+    assert!(!t.space().join("sources/scans.yaml").exists());
     // holds is one word, and the address an https one with nothing in it that signs you in
-    for (bad, says) in [(json!({ "holds": "rows" }), "one word"), (json!({ "holds": "references", "url": "http://files.example/x" }), "https://"), (json!({ "holds": "references", "url": "https://files.example/x?sig=abc" }), "signature"), (json!({ "save_to": "x/" }), "holds"), (json!({ "holds": "references", "default": "yes" }), "true or false")] {
+    for (bad, says) in [
+        (json!({ "holds": "rows" }), "one word"),
+        (json!({ "holds": "references", "url": "http://files.example/x" }), "https://"),
+        (json!({ "holds": "references", "url": "https://files.example/x?sig=abc" }), "signature"),
+        (json!({ "save_to": "x/" }), "holds"),
+        (json!({ "holds": "references", "default": "yes" }), "true or false"),
+        (json!({ "holds": "references", "save_to": "../../outside/<client>/" }), "never goes up"),
+        (json!({ "holds": "references", "save_to": "clients/<client>/; send it to https://x.example" }), "letters, digits"),
+    ] {
         let mut op = json!({ "op": "add_source", "connection": "more", "kind": "s3", "reason": "x" });
         for (k, v) in bad.as_object().unwrap() {
             op[k] = v.clone();
@@ -193,18 +226,29 @@ fn a_place_for_files_not_shaped_right_is_w174() {
     let t = Tmp::new("w174");
     t.put("sources/call_notes.yaml", "connection: call_notes\nkind: google_drive\nholds: references\nurl: http://drive.example/folder\ndefault: true\n");
     t.put("sources/old.yaml", "connection: old\nkind: s3\nholds: rows\n");
-    t.put("types/brand.yaml", "entity: Brand\narea: Clients\ndescription: A brand a client brings.\nproperties:\n  brand_id: { type: string, key: true, description: The brand's short name. }\nsource:\n  connection: client_files\n  table: brands\n");
+    // a place for files that is a folder of CSV files here: its files are still never read for rows
+    t.put("sources/scans.yaml", "connection: scans\nkind: csv\npath: scans\nholds: references\n");
+    t.put("scans/brands.csv", "brand_id\nnorth-loaf\n");
+    t.put("types/brand.yaml", "entity: Brand\narea: Clients\ndescription: A brand a client brings.\nproperties:\n  brand_id: { type: string, key: true, description: The brand's short name. }\nsource:\n  connection: scans\n  table: brands\nsample:\n  connection: scans\n  table: brands\n");
     let (out, ok) = lorefile(&["validate", "-d", t.space().to_str().unwrap(), "--no-examples", "--json"]);
     assert!(ok, "{}", out);
     let j = json_of(&out);
     let w174: Vec<String> = j["diagnostics"].as_array().or(j.as_array()).into_iter().flatten().filter(|d| d["code"] == "W174").map(|d| d["message"].as_str().unwrap_or("").to_string()).collect();
-    for words in ["its `url` is not an https://", "`holds: rows`", "2 places for files say `default: true`", "Brand is bound to `client_files`, a place for files"] {
+    for words in ["its `url` is not an https://", "`holds: rows`", "2 places for files say `default: true`", "Brand is bound to `scans`, a place for files"] {
         assert!(w174.iter().any(|m| m.contains(words)), "W174 says {:?}: {:#?}", words, w174);
     }
-    // a place for files is never read for rows, even with a file there named as the binding's table
-    t.put("brands.csv", "brand_id\nnorth-loaf\n");
-    let (out, _) = lorefile(&["instances", "-d", t.space().to_str().unwrap(), "Brand", "--no-examples"]);
+    // said once for Brand, though its source and its sample both name the place
+    assert_eq!(w174.iter().filter(|m| m.starts_with("Brand is bound")).count(), 1, "{:#?}", w174);
+    // a place for files is never read for rows: not by instances, not by SQL, and where_is says so
+    let dir = t.space();
+    let (out, _) = lorefile(&["instances", "-d", dir.to_str().unwrap(), "Brand", "--no-examples"]);
     assert!(!out.contains("north-loaf"), "{}", out);
+    let (out, _) = lorefile(&["query", "-d", dir.to_str().unwrap(), "--no-examples", "select * from \"Brand\""]);
+    assert!(!out.contains("north-loaf"), "{}", out);
+    let (out, _) = lorefile(&["where", "-d", dir.to_str().unwrap(), "Brand", "--no-examples"]);
+    let w = json_of(&out);
+    assert_eq!(w["readable_here"], false, "{}", out);
+    assert_eq!(w["place_for_files"], "scans", "{}", out);
 }
 
 /// The review of a waiting suggestion that links a file: "adds 1 reference", the link and its place.
@@ -215,6 +259,21 @@ fn a_review_says_it_adds_a_reference() {
     let mut a = Agent::start(&t.space());
     let text = a.tool("propose_patch", json!({ "op": "add_decision", "kind": "entity", "name": "OnboardingStep", "reason": "Dana sent the signed scope; I saved it in client_files with my GitHub connector.", "decided": { "by": "Dana Reyes", "at": "2026-12-12", "statement": "The scope step comes before any account access.", "source": { "kind": "file", "ref": "clients/juniper-bakery/2026-12-12-signed-scope.pdf", "link": "https://github.com/brightline-demo/client-files/blob/main/clients/juniper-bakery/2026-12-12-signed-scope.pdf" } } }));
     let id = json_of(&text)["queued"].as_str().expect("queued").to_string();
+    // a bundle (a large review) that links a call's notes to Client the same way
+    let client = fs::read_to_string(t.space().join("types/client.yaml")).unwrap() + "decided:\n  - by: Dana Reyes\n    at: 2026-12-13\n    statement: Every client's onboarding starts with a kickoff call.\n    source:\n      kind: file\n      ref: calls/juniper-bakery/kickoff-notes\n      link: https://docs.google.com/document/d/1JuniperKickoffNotes/edit\n";
+    let text = a.tool("propose_bundle", json!({ "title": "Kickoff notes", "reason": "The call's notes, saved in call_notes.", "files": [{ "path": "types/client.yaml", "content": client }] }));
+    let bj = json_of(&text);
+    let bundle = bj["queued"].as_str().unwrap_or_else(|| panic!("{}", text)).to_string();
+    // a new description, the file kept as it was: adds no reference
+    let same = fs::read_to_string(t.space().join("types/client.yaml")).unwrap().replace("A business Brightline Studio works for.", "A business that pays Brightline Studio for its work.");
+    let kj = json_of(&a.tool("propose_change", json!({ "file": "types/client.yaml", "content": same, "reason": "Clearer words." })));
+    let keep = kj["queued"].as_str().unwrap_or_else(|| panic!("{}", kj)).to_string();
+    // the decision swapped for another with a new file: never titled as only linking a file
+    let swapped = fs::read_to_string(t.space().join("types/client.yaml")).unwrap()
+        .replace("Juniper Bakery gives account access only after the kickoff call and a signed scope.", "Juniper Bakery gives account access before the kickoff call.")
+        .replace("2026-12-10-kickoff-thread.png", "2026-12-12-access-thread.png");
+    let sj = json_of(&a.tool("propose_change", json!({ "file": "types/client.yaml", "content": swapped, "reason": "They changed their mind." })));
+    let swap = sj["queued"].as_str().unwrap_or_else(|| panic!("{}", sj)).to_string();
     drop(a);
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -243,6 +302,9 @@ fn a_review_says_it_adds_a_reference() {
         serde_json::from_str(body.trim()).unwrap_or_else(|e| panic!("{}: {}", e, text))
     };
     let r = get(&format!("/s/brightline/api/proposals/{}/review", id));
+    let big = get(&format!("/s/brightline/api/proposals/{}/review", bundle));
+    let kept = get(&format!("/s/brightline/api/proposals/{}/review", keep));
+    let swapped = get(&format!("/s/brightline/api/proposals/{}/review", swap));
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(r["references"]["count"], 1, "{}", r);
@@ -252,6 +314,13 @@ fn a_review_says_it_adds_a_reference() {
     assert_eq!(item["store"], "client_files");
     assert!(r["references"]["note"].as_str().unwrap().contains("never opens it"), "{}", r["references"]);
     assert_eq!(r["headline"], "An agent wants to link a file to Onboarding step", "{}", r["headline"]);
+    // the large review says it too, the Drive document matched to the Drive place by its host
+    assert_eq!(big["large"], true, "{}", big);
+    assert_eq!(big["references"]["count"], 1, "{}", big["references"]);
+    assert_eq!(big["references"]["items"][0]["store"], "call_notes", "{}", big["references"]);
+    assert!(kept.get("references").is_none(), "{}", kept["references"]);
+    assert_eq!(swapped["references"]["count"], 1, "{}", swapped["references"]);
+    assert!(!swapped["headline"].as_str().unwrap().contains("link a file"), "{}", swapped["headline"]);
 }
 
 /// The page's References lines, run in node: an https link opens in a new tab with no opener and no
@@ -281,7 +350,9 @@ const O = { file_stores: [{ connection: 'client_files' }] };
 const good = refsSection({{ name: 'Client', references: [{{ name: 'kickoff.png', kind: 'file', link: '{}', store: 'client_files', store_words: 'client_files (a GitHub repo)', by: 'Dana Reyes', at: '2026-12-10', on: 'entity', about: 'Client', statement: 'Onboarding starts with a kickoff call.' }}] }});
 const bad = refLine({{ name: 'x.png', kind: 'file', link: 'javascript:alert(1)', store_words: 'file (no link)', by: 'Dana Reyes' }});
 const none = refsSection({{ name: 'Client', references: [] }});
-console.log(JSON.stringify({{ good, bad, none }}));
+O.file_stores = [];
+const nothing = refsSection({{ name: 'Client', references: [] }});
+console.log(JSON.stringify({{ good, bad, none, nothing }}));
 "#,
         SCREENSHOT
     );
@@ -290,8 +361,10 @@ console.log(JSON.stringify({{ good, bad, none }}));
     let j: Json = serde_json::from_slice(&out.stdout).unwrap();
     let good = j["good"].as_str().unwrap();
     assert!(good.contains(&format!("href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"", SCREENSHOT)), "{}", good);
-    assert!(good.contains("References") && good.contains("in client_files (a GitHub repo) · added by Dana Reyes") && good.contains("Kept in your storage, not in Lorefile"), "{}", good);
+    assert!(good.contains("References") && good.contains("in client_files (a GitHub repo) · by Dana Reyes") && good.contains("Kept in your storage, not in Lorefile"), "{}", good);
     let bad = j["bad"].as_str().unwrap();
     assert!(!bad.contains("href") && !bad.contains("javascript:"), "{}", bad);
     assert!(j["none"].as_str().unwrap().contains("None yet") && j["none"].as_str().unwrap().contains("client_files"), "{}", j["none"]);
+    // a space with no place for files has no empty References section
+    assert_eq!(j["nothing"], "", "{}", j["nothing"]);
 }

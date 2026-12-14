@@ -1881,6 +1881,17 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     for conn in names {
         let (was, now) = (before.sources.get(conn), after.sources.get(conn));
         let website = was.is_some_and(crate::site::is_website) || now.is_some_and(crate::site::is_website);
+        // a place for files (0.4.17): where agents are told to save the user's files, so adding one,
+        // changing it or making a source one waits for a person, as a website's settings do
+        let place = was.is_some_and(crate::references::is_store) || now.is_some_and(crate::references::is_store);
+        if place && !website && was.map(said) != now.map(said) {
+            out.push(match (was, now) {
+                (None, _) => format!("it adds `{}` as a place for files (a person decides where agents save the user's files)", conn),
+                (_, None) => format!("it removes `{}`, a place for files (a person decides where agents save the user's files)", conn),
+                _ => format!("it changes `{}`, a place for files (a person decides where agents save the user's files)", conn),
+            });
+            continue;
+        }
         if !website || was.map(said) == now.map(said) {
             continue;
         }

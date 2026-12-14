@@ -1949,10 +1949,10 @@ decided:
 
 ### References: files kept in your storage
 
-A screenshot, an email, call notes or a signed PDF is often the evidence for a definition. **Lorefile never stores the file.** It stays in your own storage (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), and Lorefile keeps only the map: where your files live, and on each definition a link to the files it rests on, so any AI can find the original later. Lorefile never opens, fetches, previews, uploads or copies a file, holds no login for these places, and runs no connector: an agent saves a file with its own connector, then links it.
+A screenshot, an email, call notes or a signed PDF is often the proof behind a definition. **Lorefile never stores the file.** It stays in your own storage (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), and Lorefile keeps only the map: where your files live, and on each definition a link to the files it rests on, so any AI can find the original later. Lorefile never opens, fetches, previews, uploads or copies a file, holds no login for these places, and runs no connector: an AI saves a file with its own connector, then links it.
 
-- **Before (0.4.16):** an AI saved a client's onboarding from Slack screenshots. All Lorefile could keep was `source: { kind: slack, ref: "#client-onboarding (screenshot supplied by the user; permalink unavailable)" }`. The screenshot lived only in that chat, so no AI could find it again.
-- **After (0.4.17):** the AI saves the screenshot in the space's place for files with its own GitHub connector, following the saving rule, and links it. The client's page lists it under References with "Open", and `describe("Client")` gives the link to any AI.
+- **Before (0.4.16):** an AI saved a client's onboarding from Slack screenshots pasted into the chat. All Lorefile could keep was `source: { kind: slack, ref: "#client-onboarding (screenshot supplied by the user; permalink unavailable)" }`. The screenshot lived only in that chat, so no AI could find it again.
+- **After (0.4.17):** the AI asks to keep it, saves it in the space's place for files with its own connector, following the saving rule, and links it to that client. The client's page lists it under References with "Open", and `describe("Client")` gives the link to any AI.
 
 **Where your files live** is a source whose own settings say `holds: references`. A source keeps any setting in format 5, so nothing here is a new key:
 
@@ -1963,28 +1963,32 @@ kind: github                       # github, google_drive, markdown (an Obsidian
 description: Screenshots, emails and call notes about our clients.
 holds: references                  # a place for files, never rows
 url: https://github.com/brightline-demo/client-files    # https only, no login, no token
-save_to: clients/<client>/<yyyy-mm-dd>-<what>.<ext>     # the saving rule agents follow
-default: true                      # new files go here
+save_to: clients/<client>/<yyyy-mm-dd>-<what>.<ext>     # the saving rule: a path inside the place
+default: true                      # new files go here; with none marked, agents ask
 ```
 
-**A reference** is a decision whose source is the file: `kind: file` (known by name from 0.4.17), its path in that place as `ref`, and its https address as `link`. It sits on the definition the file is about, like any decision:
+**A reference** is a decision whose source is the file: `kind: file` (known by name from 0.4.17), its path in that place as `ref`, and its https address as `link`. It goes on the narrowest definition the file settles: a rule for every client on the entity or a guardrail, one client's fact on that client's row. As for any decision, `by` is who decided or said what the file shows, `at` the day the file shows, and `statement` what it settles, in our own words:
 
 ```yaml
 # types/client.yaml (part)
-decided:
-  - by: Dana Reyes                 # who gave the file
-    at: 2026-12-10
-    statement: Onboarding starts with a kickoff call and a signed scope before any account access.
-    source:
-      kind: file
-      ref: clients/juniper-bakery/2026-12-10-kickoff-thread.png
-      link: https://github.com/brightline-demo/client-files/blob/main/clients/juniper-bakery/2026-12-10-kickoff-thread.png
+instances:
+  - client_id: juniper-bakery
+    name: Juniper Bakery
+    decided:
+      - by: Ana Ortiz                # who decided it: the client's owner, in the thread
+        at: 2026-12-10
+        statement: Juniper Bakery gives account access only after the kickoff call and a signed scope.
+        source:
+          kind: file
+          ref: clients/juniper-bakery/2026-12-10-kickoff-thread.png
+          link: https://github.com/brightline-demo/client-files/blob/main/clients/juniper-bakery/2026-12-10-kickoff-thread.png
 ```
 
-- **The page.** Each entity's Notes has a **References** section: each file's name, the place it is in ("in client_files (a GitHub repo)"), who added it, "Open" (a new tab, with `rel="noopener noreferrer"`), and the line "Kept in your storage, not in Lorefile". Sources has a **Where your files live** group with the default marked, its address, saving rule and the connector that saves there. A review that links files says "Adds 2 references" with each link, so a person can open them before accepting.
-- **Agents.** `where_is(file="screenshot of the kickoff thread")` names the places for files (the default first), the saving rule, how to save (`save`) and how to link (`then`: `propose_patch` op `add_decision` with `source: {kind: file, ref, link}`), and the files already linked whose words match (`found`). `summary` has a "Where your files live" section, and `describe` lists a definition's `references`. The instructions every agent gets say: save the file with your own connector, never invent a link or a path, and when the space names no place or your connector can't write there, tell the user and link nothing. A space with no place for files gets "ask the user where they keep files like this" and the `add_source` op that names one (`holds: "references"`, `url`, `save_to`, `default`).
-- **Only plain https links.** A reference's `link` is an `https://` address with no login before the host and no token, key or signature in it (signed addresses expire and sign you in). `javascript:`, `data:`, `http:` and `file:` links are refused by every op, and the refusal never says the link back. A link written by hand that isn't one is never drawn as a link (W139). A place whose `url` isn't one, two defaults, a `holds:` other than `references`, or an entity bound to a place for files is W174; Lorefile never reads a place for files for rows.
-- **Which AI can save.** Saving needs a connector that can write to that place: an AI with a GitHub connector that can commit files, or a Drive connector that can upload. A connector that only reads (some chat apps' GitHub connectors do) can find a file and open it, but can't save a new one: the AI then says so and links nothing.
+- **The page.** Each entity's Notes has a **References** section (in a space with a place for files): each file's name, the place it is in ("in client_files (a GitHub repo)"), who decided what it shows and when, the definition or row it is on, "Open" (a new tab, with `rel="noopener noreferrer"`), and "Kept in your storage, not in Lorefile". Sources has a **Where your files live** group with the default marked, its address, saving rule and the connector that saves there. A review that links files is titled so ("An agent wants to link a file to Onboarding step") and says "Adds 1 reference" with each link, so a person can open it before accepting.
+- **Agents.** `where_is(file="screenshot of the kickoff thread")` names the places for files (the default first), the saving rule, how to save (`save`) and how to link (`then`: `propose_patch` op `add_decision` with `source: {kind: file, ref, link}`), and the files already linked whose words match (`found`). `summary` has a "Where your files live" section, and `describe` lists a definition's `references`. The instructions every agent gets say: a file whose rows are data goes to `match_file`, a file kept as proof to `where_is(file)`; ask before saving; never invent a link or a path. When the AI can't save it itself, it tells the user where it goes (the place and the path the rule gives) and links it once the user says it is there. In a space with no place for files, it asks the user where they keep such files, then sends the new place and the link together (`add_source` with `holds: "references"`, `url`, `save_to`, `default`, then `add_decision`).
+- **A person decides where files go.** Adding a place for files, changing one or making a source one always waits for a person, even when the server lets agents write: one agent can't send everyone's files somewhere else. The saving rule is a path inside the place (no `/…`, `~` or `..`, no address).
+- **Only plain links, never a secret.** A `kind: file` link is an `https://` address. For every decision, a `javascript:`, `data:` or `file:` link, a login before the host, or a token, key or signature in the `?` or `#` part is refused by every op (W139 when written by hand), and so is a `ref` that holds one; the refusal names only the kind of address (`javascript:`), never the link. Answers and the page show such a link or path, if one is in a file, as "not shown". A place whose `url` or saving rule isn't right, two defaults, a `holds:` other than `references`, or an entity or metric bound to a place for files is W174; Lorefile never reads a place for files for rows. A host alone never names a place: a Google Docs link is "in call_notes" only when its path follows call_notes' saving rule.
+- **Which AI can save a file.** Saving needs a connector that can write there, and the file's bytes. Claude Code, Cursor and the Codex CLI can commit a file that is on disk to a GitHub repo. An AI app with Google Drive or GitHub write tools (for example GitHub's own MCP server added as a connector) can write a file it has the content of, such as notes it wrote. ChatGPT's and Claude's built-in GitHub connectors read only, as far as we know, and a picture pasted into a chat is usually not something the AI can hand to a connector. Then the AI says where the file goes, the user saves it, and the AI links it.
 
 ### Origin and policy
 
@@ -2997,7 +3001,7 @@ let space = Space::load("me/")?.on_event(Arc::new(move |e: &Event| { let _ = tx.
 | W171 | An entity has fields and no key, its own or its parent's, so nothing says how one row is told apart from another: mark the field that names one row `key: true`, or the fields whose values together name one row; never make one up. Not said where W103 is (a bound entity), on a kind whose parent has no key either, or on a parent whose rows are its kinds' ([Modelled so agents can use it](#modelled-so-agents-can-use-it)) |
 | W172 | A link that no field connects: no `via:`, no table of its own, not `resolved: elsewhere`, and no fields of one end named as every field of the other's key (a row's own key doesn't count), so no row says which row it is linked to. Not said where W135 is, nor on a link of a retired entity ([Modelled so agents can use it](#modelled-so-agents-can-use-it)) |
 | W173 | An entity with no binding of its own keeps where data lives in text fields: one of `table_name`, `full_table_name`, `source_table`, `schema_name` or `database_name`, or two of those and `table`, `dataset`, `dataset_name`, `warehouse`, `warehouse_name`, `connection` and `connection_name`. That belongs in a source and a binding, where `where_is` finds it ([Modelled so agents can use it](#modelled-so-agents-can-use-it)) |
-| W174 | A place for files (a source with `holds: references`) that is not shaped right: a `url` that is not a plain https address (a login, a `?` part, a token), a `save_to` that is not one short line, a `default` that is not true or false, two places marked `default: true`, a `holds:` other than `references`, `save_to` or `default` on a source that holds no references, or an entity bound to a place for files, whose files Lorefile never reads ([References](#references-files-kept-in-your-storage)) |
+| W174 | A place for files (a source with `holds: references`) that is not shaped right: a `url` that is not a plain https address (a login, a `?` part, a token), a `save_to` that is not a short path inside the place (no `/…`, `~` or `..`, no address, nothing secret), a `default` that is not true or false, two places marked `default: true`, a `holds:` other than `references`, `save_to` or `default` on a source that holds no references, or an entity or a metric bound to a place for files, whose files Lorefile never reads for rows ([References](#references-files-kept-in-your-storage)) |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs

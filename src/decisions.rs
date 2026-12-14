@@ -24,7 +24,8 @@ pub struct Row {
     /// decided, open or conflict.
     pub status: String,
     pub statement: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// As written; answers show each through `references::shown_source` (0.4.17).
+    #[serde(skip_serializing_if = "Vec::is_empty", serialize_with = "shown_sources")]
     pub sources: Vec<DecisionSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<String>,
@@ -37,6 +38,11 @@ pub struct Row {
     pub facts: Option<String>,
 }
 
+/// A row's sources as answers give them: never a link or a path that holds a secret.
+fn shown_sources<S: serde::Serializer>(v: &[DecisionSource], s: S) -> Result<S::Ok, S::Error> {
+    serde::Serialize::serialize(&v.iter().map(crate::references::shown_source).collect::<Vec<_>>(), s)
+}
+
 impl Row {
     fn of(on: &'static str, name: String, open: &str, file: &str, d: &Decision) -> Row {
         Row { on, name, id: d.id.clone(), by: d.by.trim().to_string(), at: d.at.trim().to_string(), status: d.status_word(), statement: d.statement.trim().to_string(), sources: d.sources(), supersedes: d.supersedes.clone(), file: file.to_string(), open: open.to_string(), facts: list_facts(d) }
@@ -47,7 +53,7 @@ impl Row {
     /// says so inside the same parenthesis: "(run Invoice run#4 · reported by an agent · confirmed in
     /// the chat · accepted 2026-12-07)".
     pub fn line(&self) -> String {
-        let mut src: Vec<String> = self.sources.iter().map(|s| format!("{}{}", s.kind, s.reference.as_deref().map(|r| format!(" {}", r)).unwrap_or_default())).collect();
+        let mut src: Vec<String> = self.sources.iter().map(crate::references::shown_source).map(|s| format!("{}{}", s.kind, s.reference.as_deref().map(|r| format!(" {}", r)).unwrap_or_default())).collect();
         let when = if self.at.is_empty() { String::new() } else { format!(", {}", self.at) };
         let who = if self.by.is_empty() { "someone".to_string() } else { self.by.clone() };
         let facts = self.facts.as_deref().map(|f| if src.is_empty() { f.to_string() } else { format!(" · {}", f) });
@@ -192,9 +198,14 @@ pub fn with_words(j: &mut serde_json::Value) {
         serde_json::Value::Object(m) => {
             if let Some(serde_json::Value::Array(list)) = m.get_mut("decided") {
                 for d in list.iter_mut() {
-                    let Ok(dec) = serde_json::from_value::<Decision>(d.clone()) else { continue };
-                    if let (Some(w), Some(o)) = (facts_sentence(&dec), d.as_object_mut()) {
-                        o.insert("words".into(), serde_json::Value::String(w));
+                    if let Ok(dec) = serde_json::from_value::<Decision>(d.clone()) {
+                        if let (Some(w), Some(o)) = (facts_sentence(&dec), d.as_object_mut()) {
+                            o.insert("words".into(), serde_json::Value::String(w));
+                        }
+                    }
+                    // a link or a path that holds a secret is never answered (0.4.17)
+                    if let Some(src) = d.get_mut("source") {
+                        crate::references::scrub_source(src);
                     }
                 }
             }
@@ -529,15 +540,20 @@ pub fn problems(d: &Decision) -> Vec<String> {
             // `run` (a step of an agent's run, learn_run) is a known kind since format 5
             out.push(format!("`source.kind: {}` is not one of {}; it is kept as written", s.kind.trim(), DECISION_SOURCES.join(", ")));
         }
+        // a path or id that holds a secret (0.4.17): never kept, never said back
+        if s.reference.as_deref().is_some_and(crate::references::ref_secret) {
+            out.push("`source.ref` looks like it holds a login, a token or a key; keep the file's path or id only".to_string());
+        }
         if let Some(l) = s.link.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
             let low = l.to_ascii_lowercase();
             if !(low.starts_with("https://") || low.starts_with("http://")) {
-                // never echoed past a few characters: a `data:` link can be a whole file
-                let shown: String = l.chars().take(40).collect();
-                out.push(format!("`source.link: {}{}` is not a web address; Lorefile shows it as a link and never fetches it", shown, if l.chars().count() > 40 { "…" } else { "" }));
+                // never echoed: only its kind of address (`javascript:`, `data:`, `postgresql:`), as a link
+                // can hold a password or a whole file
+                let scheme: String = l.split(':').next().filter(|x| x.len() < l.len() && x.len() <= 20 && x.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))).map(|x| format!(" (a `{}:` address)", x.to_ascii_lowercase())).unwrap_or_default();
+                out.push(format!("`source.link`{} is not a web address; Lorefile shows only https and http links and never fetches one", scheme));
             } else if k == crate::references::FILE_KIND && !low.starts_with("https://") {
                 // a file in the user's own storage (0.4.17): its https address, or none
-                out.push("a `kind: file` source's `link` is the file's https:// address in your own storage; Lorefile keeps only https links to files".to_string());
+                out.push("a `kind: file` source's `link` is the file's https:// address in your own storage; Lorefile keeps only https links to files. With no https address, leave `link` out and keep the file's path in `ref`".to_string());
             } else if let Some(why) = crate::references::link_problem(&format!("https://{}", &l[l.find("://").map(|i| i + 3).unwrap_or(0)..])).filter(|w| !w.starts_with("is not an https")) {
                 // a login, a token or a signature in the address: never kept, and the link isn't echoed
                 out.push(format!("`source.link` {}", why));

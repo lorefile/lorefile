@@ -2970,7 +2970,7 @@ impl Ontology {
                 md.push_str("\nReferences (kept in your storage, not in Lorefile; open them with your own tools):\n");
                 for r in refs.iter().take(20) {
                     let at = r["link"].as_str().or(r["ref"].as_str()).unwrap_or("");
-                    md.push_str(&format!("- {} in {}: {}{}\n", r["name"].as_str().unwrap_or(""), r["store_words"].as_str().unwrap_or(""), at, r["by"].as_str().filter(|b| !b.is_empty()).map(|b| format!(" (added by {})", b)).unwrap_or_default()));
+                    md.push_str(&format!("- {} in {}: {}{}\n", r["name"].as_str().unwrap_or(""), r["store_words"].as_str().unwrap_or(""), at, r["by"].as_str().filter(|b| !b.is_empty()).map(|b| format!(" (by {})", b)).unwrap_or_default()));
                 }
                 if refs.len() > 20 {
                     md.push_str(&format!("- … {} more: describe(name) as JSON lists them all\n", refs.len() - 20));
@@ -3657,7 +3657,8 @@ impl Ontology {
             plural(st.actions, "action"),
             plural(st.metrics, "metric"),
             plural(st.functions, "function"),
-            plural(st.sources, "data source"),
+            // a place for files (0.4.17) holds no rows: it is named under Start here instead
+            plural(st.sources - self.sources.values().filter(|s| crate::references::is_store(s)).count(), "data source"),
             plural(st.glossary_terms, "word")
         ));
         if self.graded.has_file {

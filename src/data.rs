@@ -788,7 +788,7 @@ pub fn query_for(ont: &Ontology, entity: &str) -> Option<Json> {
     let t = ont.type_(entity)?;
     let base = if t.is_where_kind() { t.rows_of.as_ref().and_then(|b| ont.types.get(b))? } else { t };
     // rows read from notes have no SQL view in this release (#70)
-    let here = !base.instances.is_empty() || base.rows_binding().and_then(|b| ont.sources.get(&b.connection)).map(|s| crate::sources::readable_kind(&s.kind) && !is_markdown(s)).unwrap_or(false);
+    let here = !base.instances.is_empty() || crate::references::rows_binding(ont, base).and_then(|b| ont.sources.get(&b.connection)).map(|s| crate::sources::readable_kind(&s.kind) && !is_markdown(s)).unwrap_or(false);
     if !here {
         return None;
     }
@@ -936,9 +936,9 @@ impl<'a> DataLayer<'a> {
     /// The binding a type's rows are read through, if it resolves: its `sample:` when it has one
     /// (format 3), else its source.
     fn binding_of<'b>(&'b self, t: &'b TypeDef) -> Option<(&'b SourceDef, &'b TypeSource)> {
-        let b = t.rows_binding()?;
         // a place for files (`holds: references`, 0.4.17) is never read here: Lorefile keeps only links to them (W174)
-        self.ont.sources.get(&b.connection).filter(|s| !crate::references::is_store(s)).map(move |s| (s, b))
+        let b = crate::references::rows_binding(self.ont, t)?;
+        self.ont.sources.get(&b.connection).map(move |s| (s, b))
     }
 
     /// When a type's rows here are sample rows (its own `sample:`, or its parent's for a kind that
@@ -947,7 +947,8 @@ impl<'a> DataLayer<'a> {
     pub fn sample_note(&self, type_name: &str) -> Option<String> {
         let t = self.ont.type_(type_name)?;
         let base = if t.is_where_kind() { t.rows_of.as_ref().and_then(|b| self.ont.types.get(b))? } else { t };
-        let s = base.sample.as_ref()?;
+        // sample rows in a place for files are never read (0.4.17)
+        let s = base.sample.as_ref().filter(|s| !self.ont.sources.get(&s.connection).is_some_and(crate::references::is_store))?;
         let at = if s.table.is_empty() { s.tool.as_str() } else { s.table.as_str() };
         Some(match &base.source {
             Some(real) => format!("From the sample rows ({}.{}), not from {}: the real {} rows are there, read them with your own connector.", s.connection, at, real.connection, base.name),
@@ -1690,6 +1691,18 @@ impl<'a> DataLayer<'a> {
         let mut j = self.where_is_inner(type_name)?;
         let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
         let base = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)).unwrap_or(t);
+        // bound to a place for files (0.4.17, W174): nothing is read from it, whatever its kind
+        if let Some(place) = crate::references::bound_place(self.ont, base) {
+            j["readable_here"] = json!(false);
+            j["place_for_files"] = json!(place);
+            j["hint"] = json!(format!("{} is bound to `{}`, a place for files (`holds: references`): Lorefile never reads the files there for rows (W174). Bind it to where its rows live.", base.name, place));
+            if let Some(o) = j.as_object_mut() {
+                o.remove("recipe");
+                if base.sample.as_ref().is_some_and(|b| b.connection == place) {
+                    o.remove("sample");
+                }
+            }
+        }
         // which rows the binding keeps and how columns become fields (format 4)
         if let Some(b) = base.source.as_ref() {
             if !b.filter.is_empty() {

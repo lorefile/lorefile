@@ -4593,7 +4593,7 @@ function boardHtml(){
 // never fetched) and the definition it is on; agents ask the same with list(kind="decision", status="open")
 const settleGo = (d) => ({ metric: 'metric', variant: 'metric', guardrail: 'constraint', word: 'term', action: 'action', skip: 'action', link: 'type' })[d.on] || 'type';
 // where a decision was made: its link a person opens (Lorefile never fetches it), or the place's own id
-const srcLink = (s) => s.link && /^https?:\/\//.test(s.link) ? `<a href="${esc(s.link)}" target="_blank" rel="noopener noreferrer">${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}</a>` : `${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}`;
+const srcLink = (s) => s.link && /^https?:\/\/[^\s@/]+(\/|$)/i.test(s.link) && !/[?#&](sig|signature|token|key|code|auth|hmac|rlkey|x-amz-signature|x-goog-signature)=/i.test(s.link) ? `<a href="${esc(s.link)}" target="_blank" rel="noopener noreferrer">${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}</a>` : `${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}`;
 // references (0.4.17): screenshots, emails, call notes and PDFs kept in the person's own storage (a GitHub repo, a
 // Drive folder, an Obsidian vault, a bucket). Lorefile keeps only the link, on the definition the file is about, and
 // never opens, fetches or previews it: each line is a name, where it is, who added it, and Open (an https link only)
@@ -4611,7 +4611,8 @@ function refOnWords(r){
 function refLine(r){
   const open = httpsOnly(r.link) ? `<a class="ref-open" href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">Open<span aria-hidden="true"> ↗</span><span class="sr"> ${esc(r.name)} in a new tab</span></a>` : `<span class="hint">${esc(r.link_hidden || 'no link')}</span>`;
   const where = r.store ? `in ${r.store_words}` : (r.store_words ? `on ${r.store_words}` : '');
-  const who = r.by ? `added by ${r.by}${r.at ? ', ' + shortDate(r.at) : ''}` : '';
+  // who decided or said what it shows, and when, as on any decision; who saved it is in its facts
+  const who = r.by ? `by ${r.by}${r.at ? ', ' + shortDate(r.at) : ''}` : '';
   const bits = [where, who, refOnWords(r)].filter(Boolean).map(esc).join(' · ');
   return `<div class="ref"><div class="ref-h"><span class="ref-name">${esc(r.name || 'a file')}</span>${open}</div>${bits ? `<div class="hint">${bits}</div>` : ''}${r.statement ? `<div class="ref-says">${esc(r.statement)}</div>` : ''}${r.facts ? `<div class="hint">${esc(r.facts)}</div>` : ''}</div>`;
 }
@@ -4620,7 +4621,7 @@ function refLine(r){
 function refsSection(d){
   const list = d.references || [];
   const places = O && O.file_stores || [];
-  if (!list.length) return `<div class="nt-sec" id="refs"><div class="nt-sec-h">References</div><div class="hint">None yet. When someone gives an agent a screenshot, an email or call notes about ${esc(d.name)}, the agent can save it ${places.length ? `in ${esc(places[0].connection)}` : 'in your own storage'} and link it here.${places.length ? '' : ' First say where your files live, on Sources.'}</div></div>`;
+  if (!list.length) return places.length ? `<div class="nt-sec" id="refs"><div class="nt-sec-h">References</div><div class="hint">None yet. When someone gives an agent a screenshot, an email or call notes about ${esc(d.name)}, the agent can save it in ${esc(places[0].connection)} and link it here.</div></div>` : '';
   return `<div class="nt-sec" id="refs"><div class="nt-sec-h">References <span class="hint">· ${list.length}</span></div><div class="refs">${list.map(refLine).join('')}</div><div class="ref-kept">${esc(REFS_KEPT)}</div></div>`;
 }
 // who decided a definition, when and where, newest last: on a metric's page (its variants' too) and a guardrail's
@@ -4934,12 +4935,13 @@ async function renderSources(v){
   const empty = (O.sources||[]).some(x => !x.file_store) ? '' : `<div class="empty-st"><p>No sources yet. A source says where rows live, like <span class="serif">a Shopify export, a Postgres database or an MCP server</span>.</p></div>`;
   const tools = `<button class="small" ${ro()?'disabled':''} onclick="startNew('source')">${icon('plus', 'sm')} New source</button>` + lstBox('sources', 'Filter sources', SL, 'ph-find');
   // where the files live, said at the top too: on a space with many sources the group is far down (0.4.17)
-  const places = (O.file_stores || []), placeLine = places.length ? `<p class="hint">Your files (screenshots, emails, call notes) live in ${esc(places.slice(0, 3).map(x => x.connection).join(', '))}${places.length > 3 ? ` and ${places.length - 3} more` : ''}, in your own storage. <button type="button" class="lnk" onclick="const g=$('files-live');if(g)g.scrollIntoView({block:'start'})">Where your files live</button></p>` : '';
+  const places = (O.file_stores || []), placeLine = places.length ? `<p class="hint">Your files (screenshots, emails, call notes) live in ${esc(places.slice(0, 3).map(x => x.connection).join(', '))}${places.length > 3 ? ` and ${places.length - 3} more` : ''}, in your own storage. <button type="button" class="lnk" onclick="filesJump()">Where your files live</button></p>` : '';
   v.innerHTML = main(roBanner() + stepHead(1, 'Where the data lives', 'Rows stay in these systems. The ontology only knows what they are and where to look.', tools) + placeLine + unbound + empty + lstHead(SL) + (rows ? `<div class="src-rows">${rows}</div>` : '') + lstFoot(SL) + filesGroupHtml() + `<p class="hint">A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.</p>`, '', 'reading');
 }
 // "Where your files live" on Sources (0.4.17): the places people keep reference files (a GitHub repo, a Drive folder,
 // an Obsidian vault, a bucket), the default first and marked. Lorefile keeps only links to the files, never the files,
 // and holds no login for these places: an agent saves a file there with its own connector
+function filesJump(){ const g = $('files-live'); if (g) g.scrollIntoView({ block: 'start' }); }
 function filesGroupHtml(){
   const places = (O && O.file_stores) || [];
   const head = `<h4 class="lg-h" id="files-live">Where your files live</h4>`;
@@ -7035,7 +7037,7 @@ function bigHtml(r){
   }
   const nameBox = (pending && (can.accept || can.dismiss)) || (r.status === 'set_aside' && can.reopen) ? nameBoxHtml('rv-name') : '';
   const on = pcOn(r);
-  return `<div class="rv bg-summary${on ? ' rv-wide' : ''}"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.headline || r.title)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${notes}${done}${pcTabsHtml(r, () => `${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}`)}${on ? errors : ''}${nameBox}${files}${actions}${on && pending ? pcActHint(r, r.total) : ''}</div>`;
+  return `<div class="rv bg-summary${on ? ' rv-wide' : ''}"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.headline || r.title)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${refsReviewHtml(r)}${notes}${done}${pcTabsHtml(r, () => `${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}`)}${on ? errors : ''}${nameBox}${files}${actions}${on && pending ? pcActHint(r, r.total) : ''}</div>`;
 }
 // draw again, keeping the focus on the control that had it (a whole-screen redraw would drop it)
 function bgDraw(focusId){
@@ -7711,8 +7713,9 @@ function reviewHtml(r){
 // Lorefile never opens one, so the person opens it in their own storage before accepting
 function refsReviewHtml(r){
   const R = r.references; if (!R || !R.count) return '';
-  const more = R.count > (R.items || []).length ? `<div class="hint">and ${R.count - R.items.length} more in Details</div>` : '';
-  return `<div class="rv-note rv-refs"><span aria-hidden="true">↗</span><span><b>${esc(cap(R.words || ''))}</b><div class="refs">${(R.items || []).map(x => refLine(Object.assign({}, x, { statement: x.statement ? `${x.about}: ${x.statement}` : '' }))).join('')}</div>${more}<div class="ref-kept">${esc(R.note || REFS_KEPT)} Open one to check it before you accept.</div></span></div>`;
+  const items = R.items || [];
+  const more = R.count > items.length ? `<div class="hint">and ${R.count - items.length} more</div>` : '';
+  return `<div class="rv-note rv-refs"><span aria-hidden="true">↗</span><span><b>${esc(cap(R.words || ''))}</b><div class="refs">${items.map(x => refLine(Object.assign({}, x, { statement: x.statement ? `${x.on === 'entity' ? labelOf(x.about) : x.about}: ${x.statement}` : '' }))).join('')}</div>${more}<div class="ref-kept">${esc(R.note || REFS_KEPT)} Open one to check it before you accept.</div></span></div>`;
 }
 function copyText(t){ try { navigator.clipboard.writeText(t); note('Copied'); } catch (e) { note('Copy did not work here; select the text instead', true); } }
 // a run's proposal (learn_run): each claim beside the step that showed it, with Keep / Leave out before Accept.

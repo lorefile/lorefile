@@ -716,7 +716,8 @@ impl<'c> Builder<'c> {
             return Ok(());
         }
         // rows are read through the sample when there is one (format 3), else the source
-        if let Some(b) = t.rows_binding() {
+        // never through a place for files (0.4.17, W174): its files are not rows
+        if let Some(b) = crate::references::rows_binding(ont, t) {
             let src = ont.sources.get(&b.connection).ok_or_else(|| anyhow!("unknown connection `{}`", b.connection))?;
             if !is_duck_kind(&src.kind) {
                 self.unreadable.insert(t.name.clone(), src.kind.clone());
@@ -824,7 +825,9 @@ impl<'c> Builder<'c> {
         let decisions: Vec<String> = crate::decisions::all(ont)
             .iter()
             .map(|d| {
-                let first = d.sources.first();
+                // never a link or a path that holds a secret (0.4.17)
+                let shown: Vec<crate::schema::DecisionSource> = d.sources.iter().map(crate::references::shown_source).collect();
+                let first = shown.first();
                 format!(
                     "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     lit(d.on),
@@ -838,7 +841,7 @@ impl<'c> Builder<'c> {
                     lit_opt(first.map(|s| s.kind.as_str()).unwrap_or("")),
                     lit_opt(first.and_then(|s| s.reference.as_deref()).unwrap_or("")),
                     lit_opt(first.and_then(|s| s.link.as_deref()).unwrap_or("")),
-                    json_lit(&serde_json::to_value(&d.sources).unwrap_or(Json::Null)),
+                    json_lit(&serde_json::to_value(&shown).unwrap_or(Json::Null)),
                     lit_opt(d.supersedes.as_deref().unwrap_or("")),
                     lit(&d.file),
                 )
