@@ -12,7 +12,7 @@ An AI now hears what its suggestion leaves out of date or says twice, and sends 
 - A bundle's `warnings` counts W177 to W180 too.
 - `learn_file` and `learn_run` answer with the same warnings, each with its `fix` (`learn_run`'s answer gains `warnings`, `diagnostics` and `fix_first`), and take `replaces`. A newer learn of the same file, or of the same run, still replaces the waiting one by itself.
 - W175 also reads an entity's description and its own fields' ("TBD: who owns each brand"), said once per entity; "Pending:" and "Unconfirmed:" there are left to rows, a description starting with its own name's word ("Open: true while…" on a field `open`) describes itself, and "Open questions …" is one only with a colon or a stop after it.
-- `learn_file` and `learn_run` replace only the caller's own waiting learn of the same file or run, and with `replaces` only the one it names; what was already wrong in what they touched is `still_open`, apart from what they add.
+- `learn_file` and `learn_run` with `replaces` replace only the one it names (without it, a newer learn of the same file or run replaces the waiting one, as before); what was already wrong in what they touched is `still_open`, apart from what they add.
 - `supersedes:` may name the day an earlier decision with no `id` was made (`supersedes: 2026-12-12`), when it is the only one that day on the same row, field or definition; a decision never supersedes itself. A decision another one replaces is no longer open: To settle and `list(kind="decision", status="open")` (and `status="conflict"`) leave it out. A change that takes a question out of To settle waits for a person, even with `--allow-edit`, and its review says "This answers Priya Shah's open question … (2026-12-12): it leaves To settle."
 - `set_source_info` takes `description` (it can't be emptied).
 - A review answer's `references` counts each file or link once (`count`), with `uses` (how many places cite them) and each item's `group`; its words say "adds 1 reference, cited on 5 things". The plain "accepted by" notes come once per person, with `by`.
@@ -92,6 +92,7 @@ None. Every pinned verdict holds.
 - W179 can't read a link, so it asks rather than knows: a suggestion whose link really proves three facts hears it once.
 - W180 compares names and fields only, not meanings: a new entity with another name for the same thing is caught only when it shares most fields (W116).
 - W177 to W180 leave out what is private for every caller, so a person who may see private definitions isn't asked about them either.
+- A newer learn of the same file or run replaces the waiting one whoever sent it, as before 0.4.18 (only `replaces` checks who sent it).
 - Who owns a suggestion to replace is its author label (an AI app and the person, where the app says one), not a key of its own.
 - "Not shown to you" on the page's accepted-by note goes by the name the page knows (a sign-in, or a name typed in this browser).
 - 0.4.17's known issues stand.

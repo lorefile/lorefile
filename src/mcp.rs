@@ -2885,11 +2885,11 @@ impl<'a> Server<'a> {
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
         let pending = self.pending_learned();
-        // the same file still waiting, the caller's own: an identical draft is not queued twice; a different one
-        // replaces it. With `replaces`, only the one it names is replaced (0.4.18 review)
+        // the same file still waiting: an identical draft is not queued twice; a different one replaces it, as
+        // before 0.4.18. With `replaces`, only the one it names is replaced (0.4.18 review)
         let earlier = pending
             .iter()
-            .find(|p| p.learned.as_ref().map(|l| learn::same_headers(&l.headers, &planned.learned.headers)).unwrap_or(false) && self.own_waiting(p, &p.id))
+            .find(|p| p.learned.as_ref().map(|l| learn::same_headers(&l.headers, &planned.learned.headers)).unwrap_or(false))
             .filter(|p| replaces.as_deref().is_none_or(|id| id == p.id));
         if let Some(old) = earlier {
             let old_files: Vec<(String, String)> = if old.files.is_empty() { vec![(old.file.clone(), old.content.clone())] } else { old.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect() };
@@ -2925,7 +2925,8 @@ impl<'a> Server<'a> {
         let mut queued = queued;
         self.branch_for(queued.as_mut());
         let mut replaced = None;
-        let resent = earlier.is_some() || replaces.is_some();
+        // a correction of its own: questions alone are never sent round again
+        let resent = replaces.is_some() || earlier.is_some_and(|p| p.via == self.via);
         if let Some(old) = earlier {
             if out.written || queued.is_some() {
                 let by = queued.as_ref().map(|p| p.id.clone()).or_else(|| out.commit.clone()).unwrap_or_else(|| "a written change".into());
@@ -3063,8 +3064,8 @@ impl<'a> Server<'a> {
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
         // the same run still waiting: an identical one is not queued twice; a changed one replaces it
-        // the caller's own; with `replaces`, only the one it names is replaced (0.4.18 review)
-        let earlier = self.pending_runs().into_iter().find(|p| p.run.as_ref().map(|r| r.name == input.run_name).unwrap_or(false) && self.own_waiting(p, &p.id)).filter(|p| replaces.as_deref().is_none_or(|id| id == p.id));
+        // as before 0.4.18; with `replaces`, only the one it names is replaced (0.4.18 review)
+        let earlier = self.pending_runs().into_iter().find(|p| p.run.as_ref().map(|r| r.name == input.run_name).unwrap_or(false)).filter(|p| replaces.as_deref().is_none_or(|id| id == p.id));
         if let Some(old) = &earlier {
             let old_files: Vec<(String, String)> = if old.files.is_empty() { vec![(old.file.clone(), old.content.clone())] } else { old.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect() };
             if old_files == plan.files {
@@ -3157,7 +3158,7 @@ impl<'a> Server<'a> {
         if !out.still_open.is_empty() {
             j["still_open"] = json!(out.still_open.iter().take(edit::SHOWN_STILL_OPEN).map(edit::with_fix).collect::<Vec<_>>());
         }
-        if let Some(words) = Self::adds_words(&out, Some(p), earlier.is_some() || replaces.is_some()) {
+        if let Some(words) = Self::adds_words(&out, Some(p), replaces.is_some() || earlier.as_ref().is_some_and(|e| e.via == self.via)) {
             j["fix_first"] = json!(format!("{}.", crate::self_check::cap_first(&words)));
         }
         let notes: Vec<String> = kept.iter().filter_map(|k| k.note.as_ref().map(|n| format!("Claim {}: {}", k.n, n))).chain(both_wait).collect();
