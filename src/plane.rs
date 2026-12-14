@@ -691,6 +691,8 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
             "name": s.connection, "kind": s.kind, "words": source_words(&s.kind), "icon": source_icon(&s.kind),
             "description": s.description, "entities": ents, "metrics": metrics,
             "light": light.word(), "reasons": rs.iter().map(Reason::to_json).collect::<Vec<_>>(),
+            // a place for files (0.4.17): it holds the person's files, never rows
+            "holds_files": crate::references::is_store(s),
         }));
         source_light.insert(s.connection.clone(), (light, rs));
     }

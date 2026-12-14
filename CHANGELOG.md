@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.4.17 (2026-12-14)
+
+References. A screenshot, an email, call notes or a signed PDF can now be kept as evidence for a definition without Lorefile storing it. The file stays in your own storage (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), and Lorefile keeps only the link and what the file is about, so any AI can find the original later. Lorefile never opens, fetches, previews, uploads or copies a file, holds no login for these places, and runs no connector: the AI saves the file with its own connector, then links it. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.16
+
+- Nothing to do. A space with no place for files works as before; its Sources page says how to add one.
+- A decision's `source.kind` may be `file` (known by name from 0.4.17; an older copy keeps it with W139, as it does any word it doesn't know). `stability/decision-source-kinds.txt` lists it.
+- `github`, `google_drive`, `dropbox` and `onedrive` are source kinds Lorefile knows by name (`stability/source-kinds.txt`).
+- `where_is` takes `file` (experimental): a few words about a file the user gave the AI. `propose_patch` op `add_source` takes `holds`, `save_to` and `default`. Both are listed in `stability/mcp.txt`.
+- `describe` answers carry `references` and `references_note` when a definition has any; a review answer carries `references` (`count`, `words`, `note`, `items`); the page's space answer carries `file_stores`; a source's row carries `file_store` when it is a place for files.
+- A decision's link with a login before the host, or a token, key or signature in it, is now refused by every op (W139 when written by hand), for any kind; it was kept before. A `kind: file` link must be https.
+- New warning W174: a place for files that is not shaped right (see the README's code table).
+
+### New: where your files live, and a link to each file (#147)
+
+The case that drove it: an AI saved a client's onboarding from Slack screenshots the user pasted into the chat.
+
+```
+BEFORE (0.4.16)                                        AFTER (0.4.17)
+
+types/client.yaml                                      sources/client_files.yaml
+  decided:                                               kind: github
+    - by: Dana Reyes                                     holds: references
+      statement: Onboarding starts with a kickoff call.  url: https://github.com/brightline-demo/client-files
+      source:                                            save_to: clients/<client>/<yyyy-mm-dd>-<what>.<ext>
+        kind: slack                                      default: true
+        ref: "#client-onboarding (screenshot supplied
+              by the user; permalink unavailable)"     types/client.yaml
+                                                         decided:
+The screenshot lived only in that chat.                    - by: Dana Reyes
+No AI could find it again.                                   statement: Onboarding starts with a kickoff call.
+                                                             source:
+                                                               kind: file
+                                                               ref: clients/juniper-bakery/2026-12-10-kickoff-thread.png
+                                                               link: https://github.com/brightline-demo/client-files/blob/main/…png
+
+                                                       The AI saved it with its own GitHub connector.
+                                                       Any AI finds it with describe("Client").
+```
+
+What a person sees on the client's page:
+
+```
+┌ Notes ─────────────────────────────────────────┐
+│ REFERENCES · 1                                  │
+│ 2026-12-10-kickoff-thread.png          Open ↗   │
+│ in client_files (a GitHub repo) · added by      │
+│ Dana Reyes, 10 Dec                              │
+│ Onboarding starts with a kickoff call and a     │
+│ signed scope before any account access.         │
+│ Kept in your storage, not in Lorefile. Lorefile │
+│ has only the link and never opens it.           │
+└─────────────────────────────────────────────────┘
+```
+
+- **Where your files live** is a source whose own settings say `holds: references`, with its https address (`url`), a saving rule (`save_to`) and `default: true` on the one new files go to. Sources shows them in their own group, the default marked, with the connector that saves there. A place for files is never read for rows, and the summary counts it apart from data sources.
+- **A reference** is a `decided:` entry whose source is the file: `kind: file`, its path as `ref`, its https address as `link`. Each entity's Notes lists them under References: the file's name, the place it is in, who added it, "Open" (a new tab, `rel="noopener noreferrer"`) and "Kept in your storage, not in Lorefile". Nothing is fetched or previewed.
+- **Telling the AI.** The instructions every agent gets say: a file the user gives as evidence is not data; call `where_is` with `file`, save it there with your own connector following the saving rule, link it with `add_decision`, never invent a link or a path, and if you can't save it, say so and link nothing. `where_is(file="…")` answers with the places (default first), the rule, how to save, how to link, and the files already linked whose words match. `summary` has a "Where your files live" section. A connection that may only read is told it can't link a file.
+- **The review.** A suggestion that links files says so in its title ("An agent wants to link a file to Onboarding step") and shows "Adds 1 reference" with each link and its place, so a person can open it before accepting. The waiting card says "adds 1 reference" too.
+- **Only plain https links.** `javascript:`, `data:`, `http:` and `file:` links are refused, as are links with a login or a token, key or signature in them; the refusal never repeats the link.
+
+### Which AI can save a file
+
+Saving needs a connector that can write to that place: an AI whose GitHub connector can commit files, or whose Google Drive connector can upload. A connector that can only read finds and opens a linked file but can't save a new one; the AI then says so and links nothing. Lorefile itself never saves anything there.
+
+### Known issues
+
+- A large review (a bundle or an import) and its card don't show the references it adds yet; a small suggestion and its card do.
+- A Drive, Dropbox or OneDrive file is matched to its place by the address's host, as a file's address there doesn't sit under its folder's: with two Drive places, such a file shows its host instead of a place.
+- The metric and guardrail pages show a file's link in Decided, as before, without the place's name.
+
 ## 0.4.16 (2026-12-13)
 
 Two glitches seen live on 0.4.15, right after an AI sent a corrected bundle that replaced its earlier one. Its title was different on every screen and said the wrong thing, and right after Accept the review said the suggestion didn't exist. Now a bundle is titled like any suggestion, the same everywhere, and the review after Accept shows it accepted, with Undo. The file format is still 5, and no check's answer changes.

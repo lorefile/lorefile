@@ -1,0 +1,8 @@
+connection: client_files
+kind: github
+description: Screenshots, emails and call notes about our clients. The files stay in this repo; Lorefile keeps only links to them.
+holds: references
+url: https://github.com/brightline-demo/client-files
+save_to: clients/<client>/<yyyy-mm-dd>-<what>.<ext>
+default: true
+owner: Dana Reyes

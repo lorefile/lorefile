@@ -2418,7 +2418,7 @@ impl Decision {
 }
 
 /// Where a decision was made: the kind of place (`gmail`, `slack`, `call`, `document`, `contract`,
-/// `meeting`, `url`), the place's own id for it, and a link a person can open.
+/// `meeting`, `url`, `file`), the place's own id for it, and a link a person can open.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -2434,8 +2434,9 @@ pub struct DecisionSource {
 
 /// The kinds of place a decision is pointed at, known by name. Not part of the file format (amendment
 /// M5): `stability/decision-source-kinds.txt` lists them, the list may grow in a 0.4.x release, and
-/// another word is kept as written with W139.
-pub const DECISION_SOURCES: [&str; 8] = ["gmail", "slack", "call", "document", "contract", "meeting", "url", "run"];
+/// another word is kept as written with W139. `file` (0.4.17): a plain file kept in the user's own
+/// storage (a screenshot, a PDF, a saved email), its path in `ref` and its https address in `link`.
+pub const DECISION_SOURCES: [&str; 9] = ["gmail", "slack", "call", "document", "contract", "meeting", "url", "run", "file"];
 
 /// An approved exception to one rule, for one row (format 4): on an entity, for that row in every
 /// action; on an action, for that row in this action only (`input` names which input's row).

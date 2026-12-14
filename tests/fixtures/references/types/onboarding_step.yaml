@@ -1,0 +1,20 @@
+entity: OnboardingStep
+area: Clients
+description: One step of a client's onboarding, in the order Brightline does them.
+properties:
+  step_id:
+    type: string
+    key: true
+    description: The step's short name, like kickoff or scope.
+  client_id:
+    type: string
+    description: The client the step is for.
+  title:
+    type: string
+    description: What the step is, in a few words.
+relationships:
+  for_client:
+    to: Client
+    cardinality: many-to-one
+    via: client_id
+    description: Each step is for one client.

@@ -454,6 +454,10 @@ pub fn safe_json(s: &SourceDef) -> Json {
     if !keys.is_empty() {
         j["config_keys"] = json!(keys);
     }
+    // a place for files (`holds: references`, 0.4.17): its address, saving rule and default, never a file
+    if let Some(st) = crate::references::read(s) {
+        j["file_store"] = crate::references::store_json(&st);
+    }
     j["file"] = json!(s.file);
     j
 }
@@ -639,7 +643,7 @@ pub fn describe_more(ont: &Ontology, data: &crate::data::DataLayer, proposals: &
 /// The kinds of system Lorefile knows by name: those it reads here (csv, parquet, duckdb,
 /// postgres, s3 …), those agents query with their own access, and the other places rows are
 /// commonly kept. Another word is kept as written and warned about (W138): it is declared only.
-pub const KNOWN_KINDS: [&str; 60] = [
+pub const KNOWN_KINDS: [&str; 64] = [
     "csv", "parquet", "duckdb", "json", "jsonl", "postgres", "postgresql", "mysql", "mariadb", "sqlite", "s3", "gcs", "azure_blob", "iceberg", "delta",
     "snowflake", "bigquery", "redshift", "databricks", "sqlserver", "mssql", "oracle", "clickhouse", "trino", "presto", "athena", "synapse", "sql",
     "mongodb", "mongo", "firestore", "dynamodb", "elasticsearch", "bigtable", "kafka",
@@ -649,6 +653,8 @@ pub const KNOWN_KINDS: [&str; 60] = [
     "website",
     // a folder of Markdown notes, one row a note, read here (0.4.4, #70)
     "markdown",
+    // places people keep files (0.4.17): a source that says `holds: references` keeps only links to them
+    "github", "google_drive", "dropbox", "onedrive",
 ];
 
 /// A placeholder written where a real name is not known yet: `TODO`, `TBD`, `FIXME`, `XXX` or

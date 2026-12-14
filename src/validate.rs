@@ -654,6 +654,10 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
     for (file, conn, msg) in crate::site::secret_problems(ont) {
         r.warn_on("W130", &file, ("source", &conn), msg);
     }
+    // W174 (0.4.17): a place for files (`holds: references`) that is not shaped right
+    for (file, (kind, name), msg) in crate::references::problems(ont) {
+        r.warn_on("W174", &file, (kind, &name), msg);
+    }
     // W138: unknown source kinds and placeholder names: declared only (B3f, item 12)
     for (file, (kind, name), msg) in crate::sources::placeholders(ont) {
         r.warn_on("W138", &file, (kind, &name), msg);

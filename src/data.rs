@@ -937,7 +937,8 @@ impl<'a> DataLayer<'a> {
     /// (format 3), else its source.
     fn binding_of<'b>(&'b self, t: &'b TypeDef) -> Option<(&'b SourceDef, &'b TypeSource)> {
         let b = t.rows_binding()?;
-        self.ont.sources.get(&b.connection).map(move |s| (s, b))
+        // a place for files (`holds: references`, 0.4.17) is never read here: Lorefile keeps only links to them (W174)
+        self.ont.sources.get(&b.connection).filter(|s| !crate::references::is_store(s)).map(move |s| (s, b))
     }
 
     /// When a type's rows here are sample rows (its own `sample:`, or its parent's for a kind that

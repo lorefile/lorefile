@@ -561,7 +561,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_constraint" => (&["applies_to", "name", "rule"], &["id", "severity", "rationale", "owner", "file"]),
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "file", "does"]),
         "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
-        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "status", "pages", "notes"]),
+        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "status", "pages", "notes", "holds", "save_to", "default"]),
         "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention", "status"]),
         "add_term" => (&["term", "means"], &["description", "file"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "sql", "owner", "caveats", "basis", "variants", "file"]),
@@ -636,7 +636,7 @@ fn listed_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'stati
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "does"]),
         "add_term" => (&["term", "means"], &["description"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "owner", "caveats", "basis", "variants", "sql"]),
-        "add_source" => (&["connection", "kind"], &["server", "description", "project", "dataset", "path", "owner", "authority", "sensitivity", "retention", "status", "url", "account", "pages", "notes"]),
+        "add_source" => (&["connection", "kind"], &["server", "description", "project", "dataset", "path", "owner", "authority", "sensitivity", "retention", "status", "url", "account", "pages", "notes", "holds", "save_to", "default"]),
         "add_field_set" => (&["name"], &["description", "properties"]),
         "include_field_set" => (&["type", "set"], &["prefix"]),
         _ => return None,
@@ -3235,6 +3235,10 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if let Some(why) = body.get("notes").filter(|v| !v.is_null()).and_then(crate::site::notes_refusal) {
                 return Err(why);
             }
+            // a place for files (0.4.17): `holds: references`, its https address, the saving rule, the default
+            if let Some(why) = crate::references::op_refusal(body) {
+                return Err(why);
+            }
             // who owns it, how far its rows are the truth, who may see them, how long they are kept
             for (k, v) in source_info(body)? {
                 if !v.is_empty() {
@@ -3255,9 +3259,20 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                     m.insert(key(k), serde_yaml::to_value(v).map_err(|e| e.to_string())?);
                 }
             }
+            if body.get("holds").is_some_and(|v| !v.is_null()) {
+                m.insert(key("holds"), Yaml::String(crate::references::HOLDS.to_string()));
+                let rule = field(body, "save_to");
+                if !rule.is_empty() {
+                    m.insert(key("save_to"), Yaml::String(rule.to_string()));
+                }
+                if body.get("default").and_then(|v| v.as_bool()) == Some(true) {
+                    m.insert(key("default"), Yaml::Bool(true));
+                }
+            }
             let content = write_yaml("", &Yaml::Mapping(m))?;
             let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "source", &connection, &content, None)?;
-            Ok(Patch { file: rel, text, kind: "source".into(), name: connection.clone(), summary: format!("added the {} source {}", kind, connection) })
+            let summary = if body.get("holds").is_some_and(|v| !v.is_null()) { format!("added {}, a place for files ({})", connection, crate::references::kind_words(&kind)) } else { format!("added the {} source {}", kind, connection) };
+            Ok(Patch { file: rel, text, kind: "source".into(), name: connection.clone(), summary })
         }
         "add_term" => {
             let term = field(body, "term").to_string();

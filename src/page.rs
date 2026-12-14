@@ -277,6 +277,8 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
         "constraint_files": constraint_files.iter().take(300).collect::<Vec<_>>(),
         "actions": [],
         "sources": ont.sources.values().take(200).map(crate::sources::safe_json).collect::<Vec<_>>(),
+        // where reference files live (0.4.17): the places for files, the default first
+        "file_stores": crate::references::stores_json(ont).into_iter().take(50).collect::<Vec<_>>(),
         "glossary": [],
         "metrics": [],
         "functions": [],

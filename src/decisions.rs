@@ -530,8 +530,17 @@ pub fn problems(d: &Decision) -> Vec<String> {
             out.push(format!("`source.kind: {}` is not one of {}; it is kept as written", s.kind.trim(), DECISION_SOURCES.join(", ")));
         }
         if let Some(l) = s.link.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
-            if !(l.starts_with("https://") || l.starts_with("http://")) {
-                out.push(format!("`source.link: {}` is not a web address; Lorefile shows it as a link and never fetches it", l));
+            let low = l.to_ascii_lowercase();
+            if !(low.starts_with("https://") || low.starts_with("http://")) {
+                // never echoed past a few characters: a `data:` link can be a whole file
+                let shown: String = l.chars().take(40).collect();
+                out.push(format!("`source.link: {}{}` is not a web address; Lorefile shows it as a link and never fetches it", shown, if l.chars().count() > 40 { "…" } else { "" }));
+            } else if k == crate::references::FILE_KIND && !low.starts_with("https://") {
+                // a file in the user's own storage (0.4.17): its https address, or none
+                out.push("a `kind: file` source's `link` is the file's https:// address in your own storage; Lorefile keeps only https links to files".to_string());
+            } else if let Some(why) = crate::references::link_problem(&format!("https://{}", &l[l.find("://").map(|i| i + 3).unwrap_or(0)..])).filter(|w| !w.starts_with("is not an https")) {
+                // a login, a token or a signature in the address: never kept, and the link isn't echoed
+                out.push(format!("`source.link` {}", why));
             }
         }
     }

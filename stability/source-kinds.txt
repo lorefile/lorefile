@@ -12,6 +12,7 @@ crm
 csv
 databricks
 delta
+dropbox
 duckdb
 dynamodb
 elasticsearch
@@ -21,7 +22,9 @@ file
 firestore
 from_user
 gcs
+github
 gmail
+google_drive
 google_sheets
 graphql
 http
@@ -39,6 +42,7 @@ mongodb
 mssql
 mysql
 notion
+onedrive
 oracle
 parquet
 postgres
