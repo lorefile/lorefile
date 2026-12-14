@@ -217,6 +217,7 @@ validate         suggestions
 validate         summary
 validate         unverified
 validate         verdict
+where_is         ai
 where_is         columns
 where_is         columns.name
 where_is         connection

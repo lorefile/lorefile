@@ -458,8 +458,78 @@ pub fn safe_json(s: &SourceDef) -> Json {
     if let Some(st) = crate::references::read(s) {
         j["file_store"] = crate::references::store_json(&st);
     }
+    // what kind of place it is and what the AI does there (0.4.17)
+    j["place"] = json!(place_of(s));
+    j["marks"] = json!(marks(s));
     j["file"] = json!(s.file);
     j
+}
+
+/// The kinds of place the Sources page groups by (0.4.17), in chip order, each with its words: a
+/// place for files (`holds: references`), a folder of Markdown notes, a website, an MCP server (an
+/// AI tool), and the rest, where data lives.
+pub const PLACES: [(&str, &str); 5] = [("data", "Data"), ("files", "Files"), ("notes", "Notes"), ("websites", "Websites"), ("ai_tools", "AI tools")];
+
+/// Which kind of place a source is: `files`, `notes`, `websites`, `ai_tools` or `data`.
+pub fn place_of(s: &SourceDef) -> &'static str {
+    if crate::references::is_store(s) {
+        return "files";
+    }
+    match s.kind.trim().to_ascii_lowercase().as_str() {
+        "markdown" => "notes",
+        "website" => "websites",
+        "mcp" => "ai_tools",
+        _ => "data",
+    }
+}
+
+/// What the AI does at a place, and whether it exists yet, as the page, `summary` and `where_is`
+/// all say it (0.4.17): "AI reads" everywhere (Lorefile never does: it keeps the address); "AI
+/// saves here" on a place for files that is the default or has a saving rule; "not confirmed" for
+/// a proposed source, "planned" for a planned one.
+pub fn marks(s: &SourceDef) -> Vec<&'static str> {
+    let mut out = vec!["AI reads"];
+    if crate::references::read(s).is_some_and(|st| st.default || st.save_to.is_some()) {
+        out.push("AI saves here");
+    }
+    match not_live(s).as_deref() {
+        Some("proposed") => out.push("not confirmed"),
+        Some("planned") => out.push("planned"),
+        _ => {}
+    }
+    out
+}
+
+/// What a place holds, in a few words: "holds your files, 3 linked", "holds the rows of Client and
+/// Order", "holds notes for Client", "holds nothing bound yet".
+pub fn holds_line(ont: &Ontology, s: &SourceDef) -> String {
+    if crate::references::is_store(s) {
+        let n = crate::references::all(ont).iter().filter(|r| r["store"] == s.connection.as_str()).count();
+        return match n {
+            0 => "holds your files; none linked yet".to_string(),
+            1 => "holds your files; 1 linked".to_string(),
+            n => format!("holds your files; {} linked", n),
+        };
+    }
+    let uses = ont.source_uses(s);
+    // the entities whose rows are there; what else reads it (a metric, a link, a function) is on its detail
+    let entities: Vec<&String> = uses.feeds.iter().filter(|n| ont.types.contains_key(n.as_str())).collect();
+    let names: Vec<String> = entities.iter().take(3).map(|n| n.to_string()).collect();
+    if names.is_empty() {
+        return match (uses.feeds.first(), uses.samples.is_empty()) {
+            (Some(f), _) => format!("used by {}{}", f, if uses.feeds.len() > 1 { format!(" and {} more", uses.feeds.len() - 1) } else { String::new() }),
+            (None, true) => "holds nothing bound yet".to_string(),
+            (None, false) => format!("holds sample rows for {}", crate::policy::and_list(&uses.samples.iter().take(3).cloned().collect::<Vec<_>>())),
+        };
+    }
+    let more = entities.len().saturating_sub(3);
+    let list = if more > 0 { format!("{} and {} more", names.join(", "), more) } else { crate::policy::and_list(&names) };
+    match place_of(s) {
+        "notes" => format!("holds notes for {}", list),
+        "websites" => format!("holds pages for {}", list),
+        "ai_tools" => format!("answers for {}", list),
+        _ => format!("holds the rows of {}", list),
+    }
 }
 
 /// What a source holds: each binding to it, one line each. `role` is `rows` (the entity's real

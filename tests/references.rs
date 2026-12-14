@@ -123,6 +123,8 @@ fn where_is_with_a_file_gives_the_place_its_rule_and_how_to_save_and_link() {
     assert_eq!(j["stores"][0]["connection"], "client_files", "the default first");
     assert_eq!(j["stores"][0]["save_to"], "clients/<client>/<yyyy-mm-dd>-<what>.<ext>");
     assert_eq!(j["stores"][1]["connection"], "call_notes");
+    // what the AI does there, in the words the page and the summary use
+    assert_eq!(j["stores"][0]["ai"], json!(["AI reads", "AI saves here"]), "{}", j["stores"][0]);
     let save = j["save"].as_str().unwrap();
     assert!(save.contains("your own GitHub connector") && save.contains("clients/<client>/") && save.contains("never stores"), "{}", save);
     let then = j["then"].as_str().unwrap();
@@ -137,6 +139,7 @@ fn where_is_with_a_file_gives_the_place_its_rule_and_how_to_save_and_link() {
     let s = a.summary(json!({}));
     assert!(s.contains("## Where your files live") && s.contains("**client_files** (a GitHub repo, default)") && s.contains("save to clients/<client>/"), "{}", s);
     assert!(s.contains("0 data sources · 2 places for files") && !s.contains("## Data sources"), "{}", s);
+    assert!(s.contains("save to clients/<client>/<yyyy-mm-dd>-<what>.<ext> · AI reads · AI saves here") && s.contains("your own logins"), "{}", s);
 }
 
 #[test]
@@ -275,6 +278,8 @@ fn a_review_says_it_adds_a_reference() {
     let sj = json_of(&a.tool("propose_change", json!({ "file": "types/client.yaml", "content": swapped, "reason": "They changed their mind." })));
     let swap = sj["queued"].as_str().unwrap_or_else(|| panic!("{}", sj)).to_string();
     drop(a);
+    // a data source nobody has confirmed yet, beside the two places for files: one list of places
+    t.put("sources/shop.yaml", "connection: shop\nkind: postgres\nstatus: proposed\ndescription: The shop's orders, if it is the one.\n");
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
@@ -305,6 +310,8 @@ fn a_review_says_it_adds_a_reference() {
     let big = get(&format!("/s/brightline/api/proposals/{}/review", bundle));
     let kept = get(&format!("/s/brightline/api/proposals/{}/review", keep));
     let swapped = get(&format!("/s/brightline/api/proposals/{}/review", swap));
+    let places = get("/s/brightline/api/list?kind=source");
+    let files_only = get("/s/brightline/api/list?kind=source&place=files");
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(r["references"]["count"], 1, "{}", r);
@@ -321,6 +328,18 @@ fn a_review_says_it_adds_a_reference() {
     assert!(kept.get("references").is_none(), "{}", kept["references"]);
     assert_eq!(swapped["references"]["count"], 1, "{}", swapped["references"]);
     assert!(!swapped["headline"].as_str().unwrap().contains("link a file"), "{}", swapped["headline"]);
+    // Sources is one list of places (0.4.17): a chip per kind with its count, a filter, and marks
+    let count = |k: &str| places["places"].as_array().unwrap().iter().find(|c| c["place"] == k).map(|c| c["count"].clone()).unwrap();
+    assert_eq!((count("data"), count("files"), count("notes")), (json!(1), json!(2), json!(0)), "{}", places["places"]);
+    assert_eq!(places["total"], 3);
+    let row = |name: &str| places["rows"].as_array().unwrap().iter().find(|r| r["connection"] == name).cloned().unwrap();
+    assert_eq!(row("shop")["marks"], json!(["AI reads", "not confirmed"]));
+    assert_eq!(row("shop")["place"], "data");
+    assert_eq!(row("shop")["holds_line"], "holds nothing bound yet");
+    assert_eq!(row("client_files")["marks"], json!(["AI reads", "AI saves here"]));
+    assert_eq!(row("client_files")["holds_line"], "holds your files; 1 linked");
+    assert_eq!(files_only["total"], 2, "{}", files_only);
+    assert!(files_only["rows"].as_array().unwrap().iter().all(|r| r["place"] == "files"), "{}", files_only);
 }
 
 /// The page's References lines, run in node: an https link opens in a new tab with no opener and no
@@ -335,6 +354,9 @@ fn the_page_draws_a_reference_as_a_link_it_never_opens() {
     for never in ["<img", "<iframe", "<object", "fetch(", "src="] {
         assert!(!code.contains(never), "the References code never loads a file: {}", never);
     }
+    // Sources is "Where things live", one list with chips; the YAML screen is "YAML files" (0.4.17)
+    assert!(PAGE.contains("stepHead(1, 'Where things live', 'Lorefile keeps the addresses. Your AI reads and saves with its own logins.'") && !PAGE.contains("'Where the data lives'"));
+    assert!(PAGE.contains("['files', 'YAML files', 'document']") && !PAGE.contains("Open in Files"));
     let has_node = Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
     if !has_node {
         assert!(std::env::var_os("CI").is_none(), "node is needed for the page's References check, and CI has it");

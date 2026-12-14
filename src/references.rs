@@ -491,7 +491,18 @@ pub fn store_json(s: &Store) -> Json {
 /// Every place for files, the default first, with `default` true on the one new files go to.
 pub fn stores_json(ont: &Ontology) -> Vec<Json> {
     let d = default_store(ont).map(|s| s.connection);
-    stores(ont).iter().map(|s| { let mut j = store_json(s); j["default"] = json!(d.as_deref() == Some(s.connection.as_str())); j }).collect()
+    stores(ont)
+        .iter()
+        .map(|s| {
+            let mut j = store_json(s);
+            j["default"] = json!(d.as_deref() == Some(s.connection.as_str()));
+            // what the AI does there, as the page and the summary say it (0.4.17)
+            if let Some(src) = ont.sources.get(&s.connection) {
+                j["ai"] = json!(crate::sources::marks(src));
+            }
+            j
+        })
+        .collect()
 }
 
 /// How to save into one place, in a sentence an agent follows.
@@ -582,12 +593,13 @@ pub fn summary_section(ont: &Ontology) -> String {
         return String::new();
     }
     let d = default_store(ont).map(|s| s.connection);
-    let mut md = String::from("## Where your files live\n\nScreenshots, emails, call notes and PDFs stay in the user's own storage; Lorefile keeps only links to them, on the definition each one is about. Save a new one with your own connector, then link it: `where_is(file=\"…\")` says how.\n\n");
+    let mut md = String::from("## Where your files live\n\nScreenshots, emails, call notes and PDFs stay in the user's own storage; Lorefile keeps only the addresses and a link to each file, on the definition it is about. You read and save there with your own logins: `where_is(file=\"…\")` says how.\n\n");
     for s in all.iter().take(20) {
         let tag = if d.as_deref() == Some(s.connection.as_str()) { ", default" } else { "" };
         let at = s.url.as_deref().map(|u| format!(": {}", u)).unwrap_or_default();
         let rule = s.save_to.as_deref().map(|r| format!(" · save to {}", r)).unwrap_or_default();
-        md.push_str(&format!("- **{}** ({}{}){}{}\n", s.connection, kind_words(&s.kind), tag, at, rule));
+        let ai = ont.sources.get(&s.connection).map(|src| format!(" · {}", crate::sources::marks(src).join(" · "))).unwrap_or_default();
+        md.push_str(&format!("- **{}** ({}{}){}{}{}\n", s.connection, kind_words(&s.kind), tag, at, rule, ai));
     }
     if all.len() > 20 {
         md.push_str(&format!("- … {} more places for files\n", all.len() - 20));

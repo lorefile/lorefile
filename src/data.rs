@@ -1751,6 +1751,10 @@ impl<'a> DataLayer<'a> {
             j["extension"] = json!(file);
             j["extension_words"] = json!(format!("{}. Rows this space adds are in {}; `set_row` writes there.", w, file));
         }
+        // what the AI does at the place its rows live, in the words the page and summary use (0.4.17)
+        if let Some(s) = j["connection"].as_str().and_then(|c| self.ont.sources.get(c)) {
+            j["ai"] = json!(crate::sources::marks(s));
+        }
         Ok(j)
     }
 

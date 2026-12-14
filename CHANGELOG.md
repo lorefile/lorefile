@@ -13,6 +13,7 @@ References. A screenshot, an email, call notes or a signed PDF can now be kept a
 - `describe` answers carry `references` and `references_note` when a definition has any (`stability/answers.txt`); a review answer, small or large, carries `references` (`count`, `words`, `note`, `items`); the page's space answer carries `file_stores`; a source's row carries `file_store` when it is a place for files.
 - Stricter about secrets in decisions, for every kind: a link with a login before the host, or a token, key or signature in its `?` or `#` part, and a `ref` holding one, are now refused by every op (W139 when written by hand); they were kept before. Answers, lists, the review board, the SQL `decisions` table and the page show such a link or path as "not shown". A refusal of a link that is no web address names only its kind (`javascript:`) and no longer repeats its first 40 characters. A `kind: file` link must be https.
 - New warning W174: a place for files that is not shaped right (see the README's code table).
+- Sources is titled "Where things live" and lists every place in one list; the sidebar's **Files** (Lorefile's own YAML files) is now **YAML files**. `GET /api/list?kind=source` takes `place` (`data`, `files`, `notes`, `websites`, `ai_tools`) and answers `places` (each kind with its count); each source row carries `place`, `marks` and `holds_line`, and `describe` of a source carries `place` and `marks` (`stability/answers.txt`). `where_is` answers `ai` (the marks of the place its rows live in), and each place in `where_is(file)` answers `ai` too.
 
 ### New: where your files live, and a link to each file (#147)
 
@@ -58,10 +59,36 @@ What a person sees on the client's page:
 └─────────────────────────────────────────────────┘
 ```
 
-- **Where your files live** is a source whose own settings say `holds: references`, with its https address (`url`), a saving rule (`save_to`, a path inside the place) and `default: true` on the one new files go to. Sources shows them in their own group, the default marked, with the connector that saves there. A place for files is never read for rows, and the summary counts it apart from data sources. Only a person adds or changes one.
+- **Where your files live** is a source whose own settings say `holds: references`, with its https address (`url`), a saving rule (`save_to`, a path inside the place) and `default: true` on the one new files go to. Sources lists them with every other place, marked "AI reads" and "AI saves here", with the connector that saves there. A place for files is never read for rows, and the summary counts it apart from data sources. Only a person adds or changes one.
 - **A reference** is a `decided:` entry whose source is the file: `kind: file`, its path as `ref`, its https address as `link`, on the narrowest definition it settles (one client's fact on that client's row). Each entity's Notes lists them under References: the file's name, the place it is in, who decided what it shows and when, where it sits, "Open" (a new tab, `rel="noopener noreferrer"`) and "Kept in your storage, not in Lorefile". Nothing is fetched or previewed.
 - **Telling the AI.** The instructions every agent gets say: a file kept as proof is not data (a file whose rows are data goes to `match_file`); ask before keeping it; call `where_is` with `file`; save it there with your own connector following the saving rule; link it with `add_decision`; never invent a link or a path; and if you can't save it yourself, tell the user where it goes and link it once they say it is there. `where_is(file="…")` answers with the places (default first), the rule, how to save, how to link, and the files already linked whose words match. In a space with no place, the AI asks the user where they keep such files and sends the place and the link together. `summary` has a "Where your files live" section. A connection that may only read is told it can't link a file.
 - **The review.** A suggestion that links files says so in its title ("An agent wants to link a file to Onboarding step") and shows "Adds 1 reference" with each link and its place, so a person can open it before accepting; a large review (a bundle, an import) shows them too. The waiting card of a small suggestion says "adds 1 reference".
+
+### Sources is one map of where things live
+
+Lorefile never reads or saves files itself: it is the address book. So Sources now lists every place things live, data and files alike, each marked by what the AI does there.
+
+```
+BEFORE (0.4.17 as first built)                       AFTER (0.4.17)
+Where the data lives                                 Where things live
+Rows stay in these systems.                          Lorefile keeps the addresses. Your AI reads and
+                                                     saves with its own logins.
+shop  postgres  lives in its own system              [All 5] [Data 2] [Files 2] [Notes 1]
+...                                                  ▤ shop  postgres  AI reads  not confirmed
+WHERE YOUR FILES LIVE                                  Holds nothing bound yet
+client_files  a GitHub repo  default                 ⌕ client_notes  markdown  AI reads
+  Where       https://github.com/…                     Holds notes for Client
+  Saving rule clients/<client>/…                     📎 client_files  a GitHub repo  AI reads  AI saves here
+                                                       Holds your files; 1 linked
+                                                       Where · Saving rule · Saved with
+Sidebar: Files                                       Sidebar: YAML files
+```
+
+- **One list, one row layout.** An icon by kind, the name, a short "holds …" line, and the marks. The separate "Where your files live" group is gone; a place for files keeps its detail (where, saving rule, saved with) on its row.
+- **Chips with counts** across the top: All · Data · Files · Notes, plus Websites and AI tools (MCP servers) when the space has them. A kind with no places has no chip.
+- **Marks:** "AI reads" on every place; "AI saves here" on a place for files that is the default or has a saving rule; "not confirmed" for `status: proposed` ("planned" for `status: planned`).
+- **The AI hears the same words:** the summary's "Where your files live" lines end "AI reads · AI saves here", and `where_is` answers `ai` with the same marks. The summary of a space with no place for files is unchanged.
+- **YAML files:** the sidebar's Files, which shows Lorefile's own YAML files, is renamed so it isn't mistaken for your files.
 
 ### Which AI can save a file
 
