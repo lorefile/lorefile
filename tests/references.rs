@@ -365,6 +365,10 @@ fn the_page_draws_a_reference_as_a_link_it_never_opens() {
     let stubs = r#"
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const shortDate = (at) => at;
+const icon = () => '';
+// the page's ⓘ, as text: what it explains stays in the page
+const info = (about, html) => html ? '<span class="info">' + html + '</span>' : '';
+const splitLead = (html) => ({ lead: String(html), rest: '' });
 const O = { file_stores: [{ connection: 'client_files' }] };
 "#;
     let body = format!(
@@ -383,7 +387,9 @@ console.log(JSON.stringify({{ good, bad, none, nothing }}));
     let j: Json = serde_json::from_slice(&out.stdout).unwrap();
     let good = j["good"].as_str().unwrap();
     assert!(good.contains(&format!("href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"", SCREENSHOT)), "{}", good);
-    assert!(good.contains("References") && good.contains("in client_files (a GitHub repo) · by Dana Reyes") && good.contains("Kept in your storage, not in Lorefile"), "{}", good);
+    assert!(good.contains("References") && good.contains("in client_files (a GitHub repo) · by Dana Reyes") && good.contains("In your storage"), "{}", good);
+    // the longer words sit behind ⓘ, still in the page
+    assert!(good.contains("<span class=\"info\">Kept in your storage, not in Lorefile"), "{}", good);
     let bad = j["bad"].as_str().unwrap();
     assert!(!bad.contains("href") && !bad.contains("javascript:"), "{}", bad);
     assert!(j["none"].as_str().unwrap().contains("None yet") && j["none"].as_str().unwrap().contains("client_files"), "{}", j["none"]);

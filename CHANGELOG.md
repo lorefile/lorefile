@@ -90,6 +90,52 @@ Sidebar: Files                                       Sidebar: YAML files
 - **The AI hears the same words:** the summary's "Where your files live" lines end "AI reads · AI saves here", and `where_is` answers `ai` with the same marks. The summary of a space with no place for files is unchanged.
 - **YAML files:** the sidebar's Files, which shows Lorefile's own YAML files, is renamed so it isn't mistaken for your files.
 
+### Less text on every screen, the rest behind ⓘ
+
+The page explained too much on screen. Now each screen has a title and at most one short sentence under it, and every longer explanation sits behind an ⓘ button next to the thing it explains. Nothing is lost: the words are the same, in the page, one click away. What someone must see to act safely stays visible, short: errors and warnings, "Nothing changes until you accept", "This server runs with --no-auth, so everybody who reaches it is the owner", and an "In your storage" badge on references.
+
+```
+BEFORE                                                    AFTER
+History                                                   History ⓘ
+Every change to this space, newest first: who made it     Every change, newest first.
+(an agent or a person), when, and what it did. Main, the
+line on the left, is what agents read; each suggestion,   ● main: what agents read  ● a person's draft ⓘ
+import or draft is a lane beside it until it joins main
+or is set aside. Show lists a change line by line; Undo
+puts those files back as they were before it, …
+● main: what agents read ● a person's draft A lane joins
+main when someone accepts or publishes it, and ends when
+someone sets it aside.
+
+Review                                                    Review
+PLAIN WORDS Section = a part of your business (an area)   PLAIN WORDS ⓘ
+· Kind of thing = something you keep records of (an …)
+It waits on its own branch, claude/…. Accept merges it    On its own branch ⓘ
+into main, which agents read; Not now leaves the branch
+set aside.
+
+Sidebar: Everything here is YAML files. Agents read the   Sidebar: Plain YAML files ⓘ
+same files over MCP.
+```
+
+Visible words, before and after, on a small space with every kind of place and one waiting suggestion (1440 × 900; the whole page, then the main column):
+
+| Screen | Whole page | Main column |
+|---|---|---|
+| Home (Overview) | 207 → 154 | 126 → 82 |
+| An entity page with Notes | 429 → 301 | 348 → 229 |
+| Sources | 556 → 422 | 475 → 350 |
+| A review (Picture) | 391 → 333 | 310 → 261 |
+| History | 212 → 113 | 131 → 41 |
+| Needs you | 141 → 124 | 60 → 52 |
+| Agents | | 983 → 361 |
+| Settings | | 821 → 561 |
+| Logic | | 142 → 47 |
+
+- **One info button for the whole page:** ⓘ opens a small popover on click, tap or Enter, closes on Esc (back to the button), a second click or a click elsewhere, says `About <thing>` to a screen reader, and stays inside a narrow window. No library.
+- **Where it went:** every page's intro (one short sentence stays, the rest behind ⓘ by the title); each tab's intro; the review's plain-words line and its branch sentence; the sidebar's note; the Notes panel's paragraphs; What to do next; empty states; "Kept in your storage, not in Lorefile" (an "In your storage" badge stays); a place's settings and connector notes on Sources; the read-only banner's file path; the tools' descriptions on Agents; Settings' longer cards (history, previews, who writes the YAML, the export formats, connecting over HTTPS).
+- Home's drawing uses the same icons as Sources for a place for files, Markdown notes and a website.
+
 ### Which AI can save a file
 
 Saving needs a connector that can write to that place, and the file's bytes. Claude Code, Cursor and the Codex CLI can commit a file that is on disk to a GitHub repo. An AI app whose Google Drive or GitHub connector can write (for example GitHub's own MCP server added as a connector) can save a file it has the content of, such as notes it wrote. ChatGPT's and Claude's built-in GitHub connectors only read, as far as we know, and a picture pasted into a chat is usually not something the AI can hand to a connector. Then the AI tells the user where the file goes and links it once they have saved it. Lorefile itself never saves anything there.
