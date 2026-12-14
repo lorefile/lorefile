@@ -38,7 +38,7 @@ fn what(kind: &str, key: &str) -> String {
         (_, "source.tool") => "the tool",
         (_, "source.measure") => "what is counted",
         (_, "source.filter") => "which rows count",
-        ("entity" | "field_set", "instances") => "its sample rows",
+        ("entity" | "field_set", "instances") => "its rows",
         ("entity", "extends") => "a kind of",
         (_, "private") => "who may read it",
         (_, "iri") => "IRI",
@@ -172,6 +172,9 @@ fn lines(kind: &str, key: &str, name: &str, b: &Json, a: &Json) -> Vec<Json> {
             if short || (gone.is_empty() && new.is_empty()) {
                 // short and plain, or the same entries in another order (or one of them twice)
                 vec![told(key, name, b, a, |v| list(v).iter().map(say).collect::<Vec<_>>().join(", "))]
+            } else if key == "instances" && gone.iter().chain(&new).all(|v| v.is_object()) {
+                // rows (0.4.18): a row kept under its key is changed field by field, never "taken out" and added again
+                rows_lines(kind, key, name, &gone, &new)
             } else if gone.len() == new.len() {
                 gone.iter().zip(&new).map(|(x, y)| told(key, name, x, y, say)).collect()
             } else {
@@ -180,6 +183,43 @@ fn lines(kind: &str, key: &str, name: &str, b: &Json, a: &Json) -> Vec<Json> {
         }
         _ => vec![told(key, name, b, a, plain)],
     }
+}
+
+/// What names one row: its first key and that key's value (`client_id`, `acme`), as rows are written key first.
+fn row_id(v: &Json) -> Option<(String, Json)> {
+    v.as_object()?.iter().next().filter(|(k, _)| k.as_str() != "decided").map(|(k, v)| (k.clone(), v.clone()))
+}
+
+/// Rows that differ (0.4.18): one under the same key before and after is changed, each field that differs a
+/// line of its own ("row acme › status"); one that is only before is taken out, one only after is added.
+fn rows_lines(kind: &str, key: &str, name: &str, gone: &[&Json], new: &[&Json]) -> Vec<Json> {
+    let mut out = Vec::new();
+    let mut paired: Vec<usize> = Vec::new();
+    for x in gone {
+        let mate = row_id(x).and_then(|id| new.iter().position(|y| row_id(y).as_ref() == Some(&id)).filter(|j| !paired.contains(j)).map(|j| (id, j)));
+        match mate {
+            Some(((_, v), j)) => {
+                paired.push(j);
+                let row = format!("row {}", plain(&v));
+                out.extend(lines(kind, &format!("{}.{}", key, plain(&v)), &row, x, new[j]).into_iter().map(|mut d| {
+                    // "row acme › status", from the map's own words for each key
+                    if let Some(w) = d["what"].as_str().map(|w| w.to_string()) {
+                        if !w.starts_with(&row) {
+                            d["what"] = json!(format!("{} › {}", row, w));
+                        }
+                    }
+                    d
+                }));
+            }
+            None => out.push(line(key, name, item("instances", x), String::new())),
+        }
+    }
+    for (j, y) in new.iter().enumerate() {
+        if !paired.contains(&j) {
+            out.push(line(key, name, String::new(), item("instances", y)));
+        }
+    }
+    out
 }
 
 /// Every key two definitions differ in, the weighty ones first. `skip`: keys with a place of their own.
@@ -283,6 +323,8 @@ fn summary(diffs: &[Json]) -> String {
         let n = match d["at"].as_str().unwrap_or("") {
             "how" => "how it is counted".to_string(),
             "rows" => "where its rows come from".to_string(),
+            // a row's own fields are said once, as its rows (0.4.18): the line below each names the row and field
+            k if k == "instances" || k.starts_with("instances.") => "its rows".to_string(),
             k => k.split('.').map(|p| p.replace('_', " ")).collect::<Vec<_>>().join(" › "),
         };
         if !names.contains(&n) {

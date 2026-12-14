@@ -46,7 +46,7 @@ const KINDS_RULE: &str = "Entities can be kinds of others (`extends`): a kind ge
 const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails, and often a source of its own (one client's or one brand's table), so ask `where_is` about the kind.";
 /// How to model, as every agent that may suggest is told it (0.4.14): the shapes Lorefile can use, each
 /// in one short sentence, and the warnings (W171, W172, W173) that answer when a suggestion misses one.
-const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, and tell the user which you left and why.";
+const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 const REFERENCES_RULE: &str = "A screenshot, an email, call notes or a PDF the user gives you as proof of something is a reference file, not data, and Lorefile never stores it (a file whose rows and columns are data goes to `match_file`; when unsure which, ask). When the user wants it kept (ask first if they haven't said so), call `where_is` with `file` (a few words about it): it names the places this space keeps files (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), the default one and its saving rule. Save the file there with your own connector, following the rule, then link it with `propose_patch` op `add_decision` on the narrowest definition it settles (one client's fact on that client's row), its `decided.source` being {kind: \"file\", ref: its path there, link: its https address as your connector gave it back}, and `by` and `at` who decided what it shows and when, as for any decision. Never invent a link or a path. If you can't save it, tell the user where it goes (the place and the path) and link it once they say it is there. `describe` lists a definition's `references`; open one with your own connector: Lorefile never fetches it.";
@@ -163,6 +163,7 @@ fn file_schema(learn: bool) -> Json {
         props["description"] = json!({ "type": "string", "description": "What one row is, e.g. \"One order line sold with a promo code, from the monthly promo-sales export.\"" });
         props["key"] = json!({ "type": "string", "description": "The column that identifies one row, when you know it" });
         props["reason"] = json!({ "type": "string", "description": "One sentence for the person who reviews it, e.g. what the user said" });
+        props["replaces"] = json!({ "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place. A newer learn of the same file replaces the waiting one by itself" });
         props["skip_because"] = json!({ "type": "string", "maxLength": 300, "description": "Only with answers that say no number: the user's own words asking to save the file without one, e.g. \"just save it, I'll say later\"" });
         props["answers"] = json!({
             "type": "object",
@@ -557,38 +558,41 @@ fn tool_list() -> Json {
                 "steps": { "type": "array", "maxItems": 200, "description": "[experimental] The steps, at most 200: {n, action (at most 80 characters), result (at most 300)}, one line each, with no address and nothing secret. Only the steps a claim cites are kept", "items": { "type": "object", "additionalProperties": false, "properties": { "n": { "type": "integer" }, "action": { "type": "string" }, "result": { "type": "string" } }, "required": ["n", "action"] } },
                 "claims": { "type": "array", "maxItems": 20, "description": "[experimental] At most 20 claims, each a propose_patch op with `evidence_step` (a step number, or a list of up to three) and optionally `statement` (one line in your own words; never copied from a step)", "items": { "type": "object", "additionalProperties": true } },
                 "reason": { "type": "string", "description": "[experimental] One sentence for the person who reviews it" },
+                "replaces": { "type": "string", "description": "[experimental] The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
                 "answers": { "type": "object", "description": "[experimental] The user's answers, after you asked them: `by` (who the run was for: a name or a role, never an agent) and `confirmed` (the numbers of the claims the user said yes to, for those that change what agents may do)", "additionalProperties": false, "properties": { "by": { "type": "string" }, "confirmed": { "type": "array", "items": { "type": "integer" } } } }
             }, "required": ["run_name", "run_at", "steps", "claims"] }
         },
         {
             "name": "propose_patch",
-            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Give every entity a key; where rows live is a source and a binding, never text fields; an open question is a decision with `status: open`; the answer lists the warnings it adds and those still open in what it touched (`still_open`), each with its fix. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_key {type, key: [the field or fields whose values together name one row]}: `key: true` on each, off the others · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description, via (the field, on either end, that holds the other end's key), resolved (`elsewhere`: the pairs are kept where a check can't read them)} · set_relationship_via {type, relationship, via or resolved}: how an existing link's rows meet; an empty one removes it · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention, status (live, planned, or proposed for a system nobody has confirmed yet); for kind website: url, account (the name the site shows when signed in, never a login), and pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts); for a place the user keeps files (kind github, google_drive, markdown for an Obsidian vault, gcs, s3): holds: \"references\", url (its https address), save_to (the saving rule, like clients/<client>/) and default: true} · add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\"), status live|planned|proposed}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept, whether it exists yet; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, a team's own code), kept, shown and exported; never where rows live, which is a source and a binding; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). · set_review_by {kind area|entity|guardrail|action|metric|function|word, name, decision (a decision's `id`), field or link (part of an entity), review_by (a date, 2026-06-30; empty takes it out)}: when a person should look at it again (preview review-by; experimental); it always waits for a person, since a review date says a person looked again. **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url|file, ref (that place's id; for a file, its path in the user's own storage), link (an https address; for a file, the one your connector gave back when you saved it)}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists. promote {kind entity|term|metric|action|guardrail|function, name, to, decision}: one of this space's definitions (or one decided fact, by id) moved up into the space `to` it builds on, queued there for a person; never in `ops`.",
+            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Look at what is there first and extend it (a field on the entity whose rows have it, a row, a link) before you add something new; a field is optional unless `required: true`. Give every entity a key; where rows live is a source and a binding, never text fields; an open question is a decision with `status: open`; the answer lists the warnings it adds and those still open in what it touched (`still_open`), each with its fix. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_key {type, key: [the field or fields whose values together name one row]}: `key: true` on each, off the others · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description, via (the field, on either end, that holds the other end's key), resolved (`elsewhere`: the pairs are kept where a check can't read them)} · set_relationship_via {type, relationship, via or resolved}: how an existing link's rows meet; an empty one removes it · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention, status (live, planned, or proposed for a system nobody has confirmed yet); for kind website: url, account (the name the site shows when signed in, never a login), and pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts); for a place the user keeps files (kind github, google_drive, markdown for an Obsidian vault, gcs, s3): holds: \"references\", url (its https address), save_to (the saving rule, like clients/<client>/) and default: true} · add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\"), status live|planned|proposed, description}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept, whether it exists yet (planned: agreed, not set up yet), what it holds; an empty one removes it (never the description) · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, a team's own code), kept, shown and exported; never where rows live, which is a source and a binding; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). · set_review_by {kind area|entity|guardrail|action|metric|function|word, name, decision (a decision's `id`), field or link (part of an entity), review_by (a date, 2026-06-30; empty takes it out)}: when a person should look at it again (preview review-by; experimental); it always waits for a person, since a review date says a person looked again. **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url|file, ref (that place's id; for a file, its path in the user's own storage), link (an https address; for a file, the one your connector gave back when you saved it)}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id, or the day it was made when it has none: `2026-12-12`)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists. promote {kind entity|term|metric|action|guardrail|function, name, to, decision}: one of this space's definitions (or one decided fact, by id) moved up into the space `to` it builds on, queued there for a person; never in `ops`.",
             "inputSchema": { "type": "object", "properties": {
                 "op": { "type": "string", "enum": crate::patch::OPS.as_slice() },
                 "decided": { "description": "Who decided this, when and where: {by, at, source: {kind, ref, link}, statement, status} or a list; goes on what the op makes or changes", "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
                 "ops": { "type": "array", "description": "Several ops as one change, in the order they depend on each other; each item has the same fields as a single call", "items": { "type": "object", "additionalProperties": true } },
-                "reason": { "type": "string", "description": "One sentence on why, for the person who reviews it" }
+                "reason": { "type": "string", "description": "One sentence on why, for the person who reviews it" },
+                "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" }
             }, "additionalProperties": true }
         },
         {
             "name": "propose_change",
-            "description": "Propose a change to the ontology: send the full new text of one YAML file plus a reason. trust.yaml (the grades) and people.yaml (who is who) are written by Lorefile only and are refused here. It is compiled and checked first. When the server allows edits and the change is clean it is written; otherwise it is queued for a person to review in the web page, and you get the proposal id. Use it when you learn something the ontology is missing, such as a type, a field, a link or a guardrail. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write open questions as `decided:` entries with `status: open`; the answer lists the warnings the file adds and those still open in it (`still_open`), each with its fix.",
+            "description": "Propose a change to the ontology: send the full new text of one YAML file plus a reason. trust.yaml (the grades) and people.yaml (who is who) are written by Lorefile only and are refused here. It is compiled and checked first. When the server allows edits and the change is clean it is written; otherwise it is queued for a person to review in the web page, and you get the proposal id. Use it when you learn something the ontology is missing, such as a type, a field, a link or a guardrail. Look at what is there first and extend it before you add something new. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write open questions as `decided:` entries with `status: open`; the answer lists the warnings the file adds and those still open in it (`still_open`), each with its fix, and `replaces` sends the corrected file in place of your earlier one.",
             "inputSchema": { "type": "object", "properties": {
                 "file": { "type": "string", "description": "Path relative to the ontology folder, ending in .yaml, e.g. types/supplier.yaml" },
                 "content": { "type": "string", "description": "The full new text of the file" },
-                "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed" }
+                "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed" },
+                "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" }
             }, "required": ["file", "content"] }
         },
         {
             "name": "propose_bundle",
-            "description": "Propose many files as one change, for a large draft (a new area, an import you prepared): up to 500 files and 5 MB of text, each with its path relative to the ontology folder and its full new text, plus a reason. The whole set is compiled and checked as one first; if it is clean it becomes one proposal on its own branch (imports/<id>) that a person reviews and accepts as one in the web page. It is never written straight away, even when the server allows edits: agents keep reading main until a person accepts it. Paths are YAML files inside the space only (no .., no absolute paths, nothing under .git or data/); trust.yaml and people.yaml are written by Lorefile only and are refused. For one small fact use propose_patch; for one file, propose_change. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write open questions as `decided:` entries with `status: open`. The answer lists the warnings the bundle adds (`diagnostics`) and those still open in the files it sends (`still_open`), each with its fix, and `fix_first`: send the corrected files again with `replaces` set to its `queued` id.",
+            "description": "Propose many files as one change, for a large draft (a new area, an import you prepared): up to 500 files and 5 MB of text, each with its path relative to the ontology folder and its full new text, plus a reason. The whole set is compiled and checked as one first; if it is clean it becomes one proposal on its own branch (imports/<id>) that a person reviews and accepts as one in the web page. It is never written straight away, even when the server allows edits: agents keep reading main until a person accepts it. Paths are YAML files inside the space only (no .., no absolute paths, nothing under .git or data/); trust.yaml and people.yaml are written by Lorefile only and are refused. For one small fact use propose_patch; for one file, propose_change. Look at what is there first and extend it before you add something new. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write open questions as `decided:` entries with `status: open`. The answer lists the warnings the bundle adds (`diagnostics`) and those still open in the files it sends (`still_open`), each with its fix, and `fix_first`: send the corrected files again with `replaces` set to its `queued` id.",
             "inputSchema": { "type": "object", "properties": {
                 "files": { "type": "array", "minItems": 1, "maxItems": 500, "description": "Every file of the change", "items": { "type": "object", "additionalProperties": false, "required": ["path", "content"], "properties": {
                     "path": { "type": "string", "description": "Relative to the ontology folder, ending in .yaml, e.g. types/baggage/bags/bag.yaml" },
                     "content": { "type": "string", "description": "The file's full new text" }
                 } } },
                 "reason": { "type": "string", "description": "One or two sentences for the person who reviews it" },
-                "replaces": { "type": "string", "description": "The id of your own earlier bundle still waiting for review: this corrected one takes its place, so a person reviews only this one" }
+                "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" }
             }, "required": ["files"] }
         }
     ])
@@ -816,6 +820,11 @@ impl<'a> Server<'a> {
             return Self::text(format!("{}: {}", out.file, why), true);
         }
         let mut note = Self::outcome_note(out, edit, queued);
+        // what it adds, said where an agent looks first, with how to send the fix in its place (0.4.18); only
+        // questions (W177 to W180) are answered by looking, never by a change made to silence one
+        if let Some(words) = Self::adds_words(out, queued, false) {
+            note = format!("{}; {}", note.trim_end_matches('.'), words);
+        }
         // what is still there in what it changed is said where an agent looks first (0.4.15 review)
         if !out.still_open.is_empty() {
             note = format!("{}; {} already in what you changed {} still there (`still_open`): fix {} before you tell the user it is done", note.trim_end_matches('.'), plural_warnings(out.still_open.len()), if out.still_open.len() == 1 { "is" } else { "are" }, if out.still_open.len() == 1 { "it" } else { "them" });
@@ -840,6 +849,143 @@ impl<'a> Server<'a> {
 
     /// A waiting proposal is also its own branch, `proposals/<id>`, where the space's history is
     /// its own (and not `--no-commit-edits`): agents go on reading `main` until a person accepts it.
+    /// What a suggestion leaves out of date or says twice, laid over the space (0.4.18, W177 to W180): added
+    /// to the warnings it adds, each with its `fix`, so the agent corrects it before a person reads it.
+    fn self_checks(ont: &Ontology, files: &[(String, String)], out: &mut Outcome) {
+        if out.refused.is_some() || !out.ok || files.is_empty() {
+            return;
+        }
+        // compiled only: the check of the whole space is the answer's own already (0.4.18 review)
+        let ov: crate::loader::Overrides = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        if let Ok(after) = edit::compile_many(&ont.root, &ov) {
+            out.diagnostics.extend(crate::self_check::of_change(ont, &after));
+        }
+    }
+
+    /// What an answer adds to its note for the warnings the change adds (0.4.18), or `None` with none: with only
+    /// questions (W177 to W180), look and never silence one; otherwise fix each one you can and send the corrected
+    /// suggestion with `replaces`. `resent`: it was sent as the corrected one, so questions are never sent round again.
+    fn adds_words(out: &Outcome, queued: Option<&Proposal>, resent: bool) -> Option<String> {
+        let warning = |d: &&validate::Diag| d.level == crate::validate::Level::Warning;
+        let adds = out.diagnostics.iter().filter(warning).count();
+        let asks = out.diagnostics.iter().filter(warning).filter(|d| crate::self_check::asks(d)).count();
+        if adds == 0 || !out.ok {
+            return None;
+        }
+        Some(if adds == asks {
+            crate::self_check::asks_words(asks, if resent { None } else { queued.map(|p| p.id.as_str()) })
+        } else {
+            match queued {
+                Some(p) => format!("it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told and send the corrected suggestion with `replaces: \"{}\"`, so the person reviews only that one", plural_warnings(adds), p.id),
+                None => format!("it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told", plural_warnings(adds)),
+            }
+        })
+    }
+
+    /// `args` without `replaces`, for a tool whose own arguments are checked strictly (`learn_file`, `learn_run`).
+    fn without_replaces(args: &Json) -> Json {
+        let mut a = args.clone();
+        if let Some(o) = a.as_object_mut() {
+            o.remove("replaces");
+        }
+        a
+    }
+
+    /// `replaces`, checked before anything is proposed (0.4.18: any suggestion of yours still waiting, not
+    /// only a bundle): `Ok(None)` without one, `Err` with the answer that refuses it. The id is never echoed.
+    fn replaces_arg(&self, ont: &Ontology, args: &Json) -> Result<Option<String>, Json> {
+        let Some(v) = args.get("replaces").filter(|v| !v.is_null()) else { return Ok(None) };
+        let id = v.as_str().map(str::trim).unwrap_or("");
+        match proposals::plain_id(id).then(|| proposals::get(&ont.root, id)).flatten() {
+            Some(old) if self.own_waiting(&old, id) => Ok(Some(id.to_string())),
+            _ => Err(Self::text("`replaces` must name a suggestion of yours still waiting for review, by the id an earlier propose answer gave you (its `queued`). Nothing was proposed: send it again with that id, or without `replaces` to queue it beside the other.", true)),
+        }
+    }
+
+    /// A suggestion this connection sent that still waits for a person (not a reported check).
+    fn own_waiting(&self, p: &Proposal, id: &str) -> bool {
+        // inside an app that runs Lorefile, a label that names no person may be shared by everyone using that
+        // app, so it owns nothing to replace (0.4.18 review)
+        if self.embedded && split_via(&self.via).1.is_none() {
+            return false;
+        }
+        p.id == id && p.status == "pending" && p.via == self.via && p.check.is_none()
+    }
+
+    /// The earlier suggestion set aside as replaced by `new_id`, under the decision lock, so a person's
+    /// Accept of it meanwhile is never overwritten: `replaced` or `replaced_not` on the answer.
+    fn set_aside_replaced(&self, ont: &Ontology, id: &str, new_id: &str, j: &mut Json) {
+        match edit::SpaceLock::take(&ont.root, edit::DECIDE_LOCK) {
+            Ok(_lock) => self.set_aside_replaced_held(ont, id, new_id, j),
+            Err(_) => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
+        }
+    }
+
+    /// `set_aside_replaced` for a caller that already holds the decision lock (`learn_file`, `learn_run`): the
+    /// lock is never taken twice in one call (0.4.18 review).
+    fn set_aside_replaced_held(&self, ont: &Ontology, id: &str, new_id: &str, j: &mut Json) {
+        let done = proposals::get(&ont.root, id).filter(|p| self.own_waiting(p, id)).and_then(|old| proposals::dismiss_replaced(&ont.root, &old.id, new_id).ok().filter(|p| p.status == "replaced").map(|_| old));
+        match done {
+            Some(old) => {
+                if let Some(root) = &self.history_root {
+                    let _ = proposals::close_branch(&ont.root, root, &old);
+                }
+                proposals::log(&ont.root, &self.via, &format!("replaced {} with {} (a corrected suggestion from the same chat)", old.id, new_id), &old.file);
+                crate::events::emit(&ont.root, crate::events::dismissed(&old.id, &self.via));
+                j["replaced"] = json!(old.id);
+            }
+            None => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
+        }
+    }
+
+    /// The earlier suggestion set aside because its correction was written straight away (edit mode), saying
+    /// so, never "replaced by" a suggestion that isn't one; the decision lock is held by the caller.
+    fn set_aside_written_held(&self, ont: &Ontology, id: &str, out: &Outcome, j: &mut Json) {
+        let why = format!("replaced by a corrected change written directly{}", out.commit.as_deref().map(|c| format!(" (commit {})", c)).unwrap_or_default());
+        match proposals::get(&ont.root, id).filter(|p| self.own_waiting(p, id)).and_then(|old| proposals::set_aside(&ont.root, &old.id, &self.via, &why).ok()) {
+            Some(old) => {
+                if let Some(root) = &self.history_root {
+                    let _ = proposals::close_branch(&ont.root, root, &old);
+                }
+                proposals::log(&ont.root, &self.via, &format!("set aside {}: {}", old.id, why), &old.file);
+                crate::events::emit(&ont.root, crate::events::dismissed(&old.id, &self.via));
+                j["replaced"] = json!(old.id);
+            }
+            None => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
+        }
+    }
+
+    /// A propose answer (MCP text) with the earlier suggestion replaced when `replaces` named one and this
+    /// one was queued or written.
+    fn with_replaced(&self, ont: &Ontology, answer: Json, replaces: Option<String>, out: &Outcome, queued: Option<&Proposal>) -> Json {
+        let Some(id) = replaces else { return answer };
+        let Some(text) = answer["content"][0]["text"].as_str() else { return answer };
+        let Ok(mut j) = serde_json::from_str::<Json>(text) else { return answer };
+        match (queued, out.written) {
+            (Some(p), _) => self.set_aside_replaced(ont, &id, &p.id, &mut j),
+            // written straight away (edit mode): the earlier one is set aside with why, never "replaced by" a
+            // suggestion that isn't one (0.4.18 review)
+            (None, true) => match edit::SpaceLock::take(&ont.root, edit::DECIDE_LOCK) {
+                Ok(_lock) => self.set_aside_written_held(ont, &id, out, &mut j),
+                Err(_) => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
+            },
+            _ => return answer,
+        }
+        // a correction whose only warnings are questions about what it means (W177 to W180): asked once is
+        // enough, so it is never sent round again for those alone
+        let warning = |d: &&validate::Diag| d.level == crate::validate::Level::Warning;
+        let asks = out.diagnostics.iter().filter(warning).filter(|d| crate::self_check::asks(d)).count();
+        let other = out.diagnostics.iter().filter(warning).count() - asks;
+        if asks > 0 && other == 0 {
+            if let Some(note) = j["note"].as_str().map(|n| n.to_string()) {
+                if let Some(at) = note.find("; it asks ") {
+                    j["note"] = json!(format!("{}; {}", &note[..at], crate::self_check::asks_words(asks, None)));
+                }
+            }
+        }
+        Self::text(Self::pretty(&j), false)
+    }
+
     fn branch_for(&self, queued: Option<&mut Proposal>) {
         if let (Some(p), Some(root)) = (queued, &self.history_root) {
             if self.edit.policy != edit::CommitPolicy::Never {
@@ -1093,41 +1239,21 @@ impl<'a> Server<'a> {
         }
         // a corrected bundle in place of the caller's own earlier one still waiting (0.4.14): the person
         // then reviews only the corrected one. The id is never echoed (a private name would show as one).
-        let mine = |p: &Proposal, id: &str| p.id == id && p.status == "pending" && p.kind == crate::bundle::BUNDLE && p.via == self.via;
-        let replaces: Option<String> = match args.get("replaces").filter(|v| !v.is_null()) {
-            None => None,
-            Some(v) => {
-                let id = v.as_str().map(str::trim).unwrap_or("");
-                match proposals::plain_id(id).then(|| proposals::get(&ont.root, id)).flatten() {
-                    Some(old) if mine(&old, id) => Some(id.to_string()),
-                    _ => return Self::text("`replaces` must name a bundle of yours still waiting for review, by the id an earlier propose_bundle gave you (its `queued`). Nothing was queued: send it again with that id, or without `replaces` to queue it beside the other.", true),
-                }
-            }
+        // (0.4.18: any suggestion of this connection's still waiting, not only a bundle)
+        let replaces = match self.replaces_arg(ont, args) {
+            Ok(r) => r,
+            Err(refused) => return refused,
         };
         let before = validate::validate(ont);
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
         let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
         match crate::bundle::queue_within(ont, &before, &spaces_root, &files, &reason, &self.via, "", crate::bundle::BUNDLE, branch, self.max_bundle) {
-            Ok(q) => {
+            Ok(mut q) => {
+                q.resent = replaces.is_some();
                 let mut j = crate::bundle::answer(&q, self.review_link(&q.proposal.id), self.edit);
                 if let Some(id) = replaces {
-                    // one decision at a time per space: looked at again and set aside under the decision
-                    // lock, so a person's Accept of the earlier one meanwhile is never overwritten
-                    let done = edit::SpaceLock::take(&ont.root, edit::DECIDE_LOCK).ok().and_then(|_lock| {
-                        let old = proposals::get(&ont.root, &id).filter(|p| mine(p, &id))?;
-                        proposals::dismiss_replaced(&ont.root, &old.id, &q.proposal.id).ok().filter(|p| p.status == "replaced").map(|_| old)
-                    });
-                    match done {
-                        Some(old) => {
-                            if let Some(root) = &self.history_root {
-                                let _ = proposals::close_branch(&ont.root, root, &old);
-                            }
-                            proposals::log(&ont.root, &self.via, &format!("replaced {} with {} (a corrected bundle from the same chat)", old.id, q.proposal.id), &old.file);
-                            crate::events::emit(&ont.root, crate::events::dismissed(&old.id, &self.via));
-                            j["replaced"] = json!(old.id);
-                        }
-                        None => j["replaced_not"] = json!(format!("The earlier bundle, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
-                    }
+                    // one decision at a time per space: looked at again and set aside under the decision lock
+                    self.set_aside_replaced(ont, &id, &q.proposal.id, &mut j);
                 }
                 Self::text(Self::pretty(&j), false)
             }
@@ -2503,19 +2629,26 @@ impl<'a> Server<'a> {
                 if let Some(why) = crate::decisions::agent_file_problem(&was, &content) {
                     return Self::text(format!("{} (nothing was written)", why), true);
                 }
+                let replaces = match self.replaces_arg(ont, args) {
+                    Ok(r) => r,
+                    Err(refused) => return refused,
+                };
                 let before = validate::validate(ont);
                 let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
                 // what was already wrong in the file it sent, apart from what it adds (0.4.15)
                 let touched = edit::Touched::Files(vec![out.file.clone()]);
                 out.split_still_open(&before, &touched);
                 out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
+                // what it leaves out of date or says twice (0.4.18)
+                Self::self_checks(ont, &[(out.file.clone(), content.clone())], &mut out);
                 self.branch_for(queued.as_mut());
                 if out.written {
                     self.reload_needed.set(true);
                     self.saved.replace(out.state.take());
                 }
                 let review = queued.as_ref().and_then(|p| self.review_link(&p.id));
-                Self::propose_change_result(&out, self.edit, queued.as_ref(), "", review, self.hint_for(&out))
+                let answer = Self::propose_change_result(&out, self.edit, queued.as_ref(), "", review, self.hint_for(&out));
+                self.with_replaced(ont, answer, replaces, &out, queued.as_ref())
             }
             "propose_bundle" => self.propose_bundle(ont, args),
             "propose_patch" if Self::arg_str(args, &["op"]).as_deref() == Some("record_check") => Self::record_check(ont, args, &self.via),
@@ -2560,6 +2693,10 @@ impl<'a> Server<'a> {
                     }
                     None => None,
                 };
+                let replaces = match self.replaces_arg(ont, args) {
+                    Ok(r) => r,
+                    Err(refused) => return refused,
+                };
                 if let Some(ops) = ops {
                     return match patch::plan_many(ont, ops) {
                         Ok(plan) => {
@@ -2571,6 +2708,8 @@ impl<'a> Server<'a> {
                             let touched = edit::Touched::Defs(defs);
                             out.split_still_open(&before, &touched);
                             out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
+                            // what it leaves out of date or says twice (0.4.18)
+                            Self::self_checks(ont, &plan.files, &mut out);
                             self.branch_for(queued.as_mut());
                             if out.written {
                                 self.reload_needed.set(true);
@@ -2578,7 +2717,8 @@ impl<'a> Server<'a> {
                             }
                             let summary = if plan.sentences().len() == 1 { plan.sentences()[0].clone() } else { format!("{} changes: {}", plan.sentences().len(), plan.sentences().join("; ")) };
                             let review = queued.as_ref().and_then(|p| self.review_link(&p.id));
-                            Self::propose_change_result(&out, edit, queued.as_ref(), &summary, review, self.hint_for(&out))
+                            let answer = Self::propose_change_result(&out, edit, queued.as_ref(), &summary, review, self.hint_for(&out));
+                            self.with_replaced(ont, answer, replaces, &out, queued.as_ref())
                         }
                         Err(e) => Self::text(self.refusal(&e), true),
                     };
@@ -2595,13 +2735,16 @@ impl<'a> Server<'a> {
                         let touched = edit::Touched::Defs(vec![(p.kind.clone(), p.name.clone(), p.file.clone())]);
                         out.split_still_open(&before, &touched);
                         out.elsewhere = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
+                        // what it leaves out of date or says twice (0.4.18)
+                        Self::self_checks(ont, &[(p.file.clone(), p.text.clone())], &mut out);
                         self.branch_for(queued.as_mut());
                         if out.written {
                             self.reload_needed.set(true);
                             self.saved.replace(out.state.take());
                         }
                         let review = queued.as_ref().and_then(|p| self.review_link(&p.id));
-                        Self::propose_change_result(&out, edit, queued.as_ref(), &p.summary, review, self.hint_for(&out))
+                        let answer = Self::propose_change_result(&out, edit, queued.as_ref(), &p.summary, review, self.hint_for(&out));
+                        self.with_replaced(ont, answer, replaces, &out, queued.as_ref())
                     }
                     Err(e) => Self::text(self.refusal(&e), true),
                 }
@@ -2684,6 +2827,12 @@ impl<'a> Server<'a> {
 
     /// `learn_file`, matching the file against `view`'s space and writing to this one.
     fn learn_file_on(&self, view: &Server<'_>, hidden: Option<&Private<'_>>, args: &Json) -> Json {
+        // `replaces` (0.4.18): the caller's own suggestion still waiting, checked first; the file's own arguments without it
+        let replaces = match self.replaces_arg(self.ont, args) {
+            Ok(r) => r,
+            Err(refused) => return refused,
+        };
+        let args = &Self::without_replaces(args);
         let input = match learn::parse(args) {
             Ok(i) => i,
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
@@ -2736,8 +2885,12 @@ impl<'a> Server<'a> {
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
         let pending = self.pending_learned();
-        // the same file still waiting: an identical draft is not queued twice; a different one replaces it
-        let earlier = pending.iter().find(|p| p.learned.as_ref().map(|l| learn::same_headers(&l.headers, &planned.learned.headers)).unwrap_or(false));
+        // the same file still waiting: an identical draft is not queued twice; a different one replaces it, as
+        // before 0.4.18. With `replaces`, only the one it names is replaced (0.4.18 review)
+        let earlier = pending
+            .iter()
+            .find(|p| p.learned.as_ref().map(|l| learn::same_headers(&l.headers, &planned.learned.headers)).unwrap_or(false))
+            .filter(|p| replaces.as_deref().is_none_or(|id| id == p.id));
         if let Some(old) = earlier {
             let old_files: Vec<(String, String)> = if old.files.is_empty() { vec![(old.file.clone(), old.content.clone())] } else { old.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect() };
             if old_files == plan.files {
@@ -2760,6 +2913,11 @@ impl<'a> Server<'a> {
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
+        // what was already there in what it changed stays apart (`still_open`), and what it leaves out of date
+        // or says twice (0.4.18, W177 to W180) is added to what validate says it adds
+        let touched = edit::Touched::Defs(plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect());
+        out.split_still_open(&before, &touched);
+        Self::self_checks(self.ont, &plan.files, &mut out);
         if out.written {
             self.reload_needed.set(true);
             self.saved.replace(out.state.take());
@@ -2767,6 +2925,8 @@ impl<'a> Server<'a> {
         let mut queued = queued;
         self.branch_for(queued.as_mut());
         let mut replaced = None;
+        // a correction of its own: questions alone are never sent round again
+        let resent = replaces.is_some() || earlier.is_some_and(|p| p.via == self.via);
         if let Some(old) = earlier {
             if out.written || queued.is_some() {
                 let by = queued.as_ref().map(|p| p.id.clone()).or_else(|| out.commit.clone()).unwrap_or_else(|| "a written change".into());
@@ -2779,8 +2939,23 @@ impl<'a> Server<'a> {
                 }
             }
         }
-        let note = Self::outcome_note(&out, self.edit, queued.as_ref());
+        let mut note = Self::outcome_note(&out, self.edit, queued.as_ref());
+        if let Some(words) = Self::adds_words(&out, queued.as_ref(), resent) {
+            note = format!("{}; {}", note.trim_end_matches('.'), words);
+        }
         let mut j = out.to_json();
+        // the waiting one `replaces` named, when it isn't the earlier version of this file: set aside under the
+        // decision lock this call already holds (written straight away: set aside, saying so)
+        if let Some(id) = replaces.as_ref().filter(|id| replaced.as_deref() != Some(id.as_str())) {
+            match (queued.as_ref(), out.written) {
+                (Some(p), _) => self.set_aside_replaced_held(self.ont, id, &p.id, &mut j),
+                (None, true) => self.set_aside_written_held(self.ont, id, &out, &mut j),
+                _ => {}
+            }
+            if let Some(r) = j.get("replaced").and_then(|r| r.as_str()) {
+                replaced = Some(r.to_string());
+            }
+        }
         j["saved"] = json!(out.written || queued.is_some());
         j["queued"] = json!(queued.as_ref().map(|p| p.id.clone()));
         j["learned"] = json!(planned.line);
@@ -2832,6 +3007,12 @@ impl<'a> Server<'a> {
     /// run it was, a dry run that saves nothing and gives the questions. Always queued, never written,
     /// whatever the edit mode; the cited steps are kept in the proposal's record only.
     fn learn_run(&self, args: &Json) -> Json {
+        // `replaces` (0.4.18): the caller's own suggestion still waiting, checked first
+        let replaces = match self.replaces_arg(self.ont, args) {
+            Ok(r) => r,
+            Err(refused) => return refused,
+        };
+        let args = &Self::without_replaces(args);
         let input = match crate::run::parse(args) {
             Ok(i) => i,
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
@@ -2883,7 +3064,8 @@ impl<'a> Server<'a> {
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
         // the same run still waiting: an identical one is not queued twice; a changed one replaces it
-        let earlier = self.pending_runs().into_iter().find(|p| p.run.as_ref().map(|r| r.name == input.run_name).unwrap_or(false));
+        // as before 0.4.18; with `replaces`, only the one it names is replaced (0.4.18 review)
+        let earlier = self.pending_runs().into_iter().find(|p| p.run.as_ref().map(|r| r.name == input.run_name).unwrap_or(false)).filter(|p| replaces.as_deref().is_none_or(|id| id == p.id));
         if let Some(old) = &earlier {
             let old_files: Vec<(String, String)> = if old.files.is_empty() { vec![(old.file.clone(), old.content.clone())] } else { old.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect() };
             if old_files == plan.files {
@@ -2922,10 +3104,15 @@ impl<'a> Server<'a> {
             left_out: vec![],
             known: vec![],
         };
-        let (out, mut queued) = Self::propose_many_titled(self.ont, edit, &before, &plan, &reason, &self.via, Some(&title), Some(replay), |p| p.run = Some(record));
+        let (mut out, mut queued) = Self::propose_many_titled(self.ont, edit, &before, &plan, &reason, &self.via, Some(&title), Some(replay), |p| p.run = Some(record));
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
+        // what was already there in what it changed stays apart (`still_open`), and what it leaves out of date
+        // or says twice (0.4.18, W177 to W180) is added to what validate says it adds
+        let touched = edit::Touched::Defs(plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect());
+        out.split_still_open(&before, &touched);
+        Self::self_checks(self.ont, &plan.files, &mut out);
         self.branch_for(queued.as_mut());
         let mut replaced = None;
         let mut both_wait = None;
@@ -2953,8 +3140,26 @@ impl<'a> Server<'a> {
         if let Some(l) = self.review_link(&p.id) {
             j["review_at"] = json!(l);
         }
-        if let Some(r) = replaced {
+        if let Some(r) = &replaced {
             j["replaced"] = json!(r);
+        }
+        // the waiting one `replaces` named, when it isn't the earlier version of this run: set aside under the
+        // decision lock this call already holds
+        if let Some(id) = replaces.as_ref().filter(|id| replaced.as_deref() != Some(id.as_str())) {
+            self.set_aside_replaced_held(self.ont, id, &p.id, &mut j);
+        }
+        // the warnings it adds, each with its fix, what was already there in what it changed, and how to send the
+        // corrected run in its place (0.4.18)
+        let warnings: Vec<Json> = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Warning).map(edit::with_fix).collect();
+        j["warnings"] = json!(warnings.len());
+        if !warnings.is_empty() {
+            j["diagnostics"] = json!(warnings);
+        }
+        if !out.still_open.is_empty() {
+            j["still_open"] = json!(out.still_open.iter().take(edit::SHOWN_STILL_OPEN).map(edit::with_fix).collect::<Vec<_>>());
+        }
+        if let Some(words) = Self::adds_words(&out, Some(p), replaces.is_some() || earlier.as_ref().is_some_and(|e| e.via == self.via)) {
+            j["fix_first"] = json!(format!("{}.", crate::self_check::cap_first(&words)));
         }
         let notes: Vec<String> = kept.iter().filter_map(|k| k.note.as_ref().map(|n| format!("Claim {}: {}", k.n, n))).chain(both_wait).collect();
         if !notes.is_empty() {

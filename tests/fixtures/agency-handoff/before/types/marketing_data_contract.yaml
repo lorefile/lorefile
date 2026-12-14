@@ -1,0 +1,15 @@
+entity: MarketingDataContract
+area: Marketing Data Contracts
+description: A versioned data contract that can be reused across clients.
+properties:
+  contract_id:
+    type: string
+    key: true
+  name: string
+  version: string
+  requirements: string
+instances:
+  - contract_id: marketing-data-v1
+    name: Marketing Data
+    version: v1
+    requirements: Marketing Data v1 defines MediaSpendDaily. Use one brand, one geography level and one platform per bound table. Keep access secrets out of Lorefile.

@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.4.18 (2026-12-15)
+
+An AI now hears what its suggestion leaves out of date or says twice, and sends the corrected one in its place, before a person reads it. A chat agent recorded an agency's new client in one suggestion that Lorefile 0.4.17 passed with no warning, and a person had to find five weak spots by hand. Each is now a warning with its fix in the agent's answer, and the corrected suggestion replaces the first, so the person reviews one. Every AI is also told to look at what a space already has and extend it before adding anything, since many people's AIs write to one space. The review page lost five glitches. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.17
+
+- Nothing to do. A space may show two new warnings, W175 (open questions kept as text, "Open: …") and W176 (columns with their types written as text), each with its fix; neither stops a save.
+- Four new warnings are said only to an agent in its propose answer and to a person on the review, never by `validate`: W177 (a decision beside an open question it may answer), W178 (a source not live yet whose words and status stay as they were), W179 (one link cited as the proof for three facts or more), W180 (a new entity or link like one already there).
+- `propose_patch` and `propose_change` take `replaces`, as `propose_bundle` did: the id of the caller's own suggestion still waiting. The answer says `replaced` (or `replaced_not`). `replaces` now names any suggestion of the same connection still waiting, not only a bundle (`stability/mcp.txt`). Inside an app that runs Lorefile, a connection whose name says no person owns nothing to replace. A corrected change written straight away (edit mode) sets the earlier one aside, saying so, rather than "replaced by" a suggestion that isn't one.
+- A bundle's `warnings` counts W177 to W180 too.
+- `learn_file` and `learn_run` answer with the same warnings, each with its `fix` (`learn_run`'s answer gains `warnings`, `diagnostics` and `fix_first`), and take `replaces`. A newer learn of the same file, or of the same run, still replaces the waiting one by itself.
+- W175 also reads an entity's description and its own fields' ("TBD: who owns each brand"), said once per entity; "Pending:" and "Unconfirmed:" there are left to rows, a description starting with its own name's word ("Open: true while…" on a field `open`) describes itself, and "Open questions …" is one only with a colon or a stop after it.
+- `learn_file` and `learn_run` with `replaces` replace only the one it names (without it, a newer learn of the same file or run replaces the waiting one, as before); what was already wrong in what they touched is `still_open`, apart from what they add.
+- `supersedes:` may name the day an earlier decision with no `id` was made (`supersedes: 2026-12-12`), when it is the only one that day on the same row, field or definition; a decision never supersedes itself. A decision another one replaces is no longer open: To settle and `list(kind="decision", status="open")` (and `status="conflict"`) leave it out. A change that takes a question out of To settle waits for a person, even with `--allow-edit`, and its review says "This answers Priya Shah's open question … (2026-12-12): it leaves To settle."
+- `set_source_info` takes `description` (it can't be emptied).
+- A review answer's `references` counts each file or link once (`count`), with `uses` (how many places cite them) and each item's `group`; its words say "adds 1 reference, cited on 5 things". The plain "accepted by" notes come once per person, with `by`.
+- In a review's Details, an inline row is "its rows" (it said "its sample rows"), and a row kept under its key reads as changed, field by field.
+
+### New: an agent hears what its suggestion leaves out of date or says twice
+
+The case that drove it, with every name made up (tests/fixtures/agency-handoff): an agency, Harbor & Pine, brings a new client, Fennel Outdoor. The agent sent one suggestion.
+
+```
+WHAT THE AGENT SENT (0.4.17: "0 problems")         WHAT IT HEARS NOW (0.4.18), each with its fix
+
+MeasurementDiscovery fennel-onboarding             W175 row `fennel-onboarding` keeps open questions as text:
+  budget_decision_status: "Open: Robin and Sam          `budget_decision_status` ("Open: Robin and Sam to pick…")…
+    to pick the first budget decision."                 make each an open question on the row (`status: open`)
+
+MarketingDataContract v1 requirements:             W176 row `marketing-data-v1` lists columns with their types as
+  "… impressions and reach as INT64 and                 text: `reach` (INT64), `frequency` (FLOAT64). A column a
+   frequency as FLOAT64 …"                              table may have is a field of the entity whose rows have it
+                                                        (this text names MediaSpendDaily): a field is optional
+                                                        unless `required: true`
+
+Client harbor-pine: a new decision "Confirmed     W177 row `harbor-pine` of Client has an open question (Priya
+  Harbor & Pine is the agency…"; its question          Shah, 2026-12-12) … nothing says your decision answers it,
+  of 12 Dec stays `status: open`                       so it stays in To settle. If it answers it, add
+                                                       `supersedes: 2026-12-12`
+
+source harbor_bigquery: a new decision "the       W178 … still says what it said before: status proposed,
+  agreed route", description still "BigQuery           "BigQuery was suggested …". `set_source_info` with a new
+  was suggested … not confirmed"                       `description`, and `status: planned` once agreed
+
+one pull request cited on 5 facts, some of        W179 you cite "Fennel onboarding package, merged pull request
+  them from an email thread                            #5" as the proof for 5 different facts … check each is there
+```
+
+- **The corrected one takes its place.** The answer ends: "fix each one you can … and send the corrected suggestion with `replaces: "p-…"`, so the person reviews only that one". The first is then replaced; the person sees one suggestion.
+- **Asked, never silenced.** W177 to W180 are questions about what the suggestion means (a decision may answer nothing; a description may still be true). When they are all a suggestion hears, its answer says to look at each, correct what is wrong, leave what is right and say why, and never to change something only to make a question go away (a `supersedes` on a question it doesn't answer). On a corrected one sent with `replaces`, it says to leave each that is right and never to send it round again for those alone; bundles the same.
+- **Never what is private.** W175 to W180 are worked out without private definitions, private fields and private decisions, for every caller: no warning quotes, names or gives away one.
+- **Two roles, two fields.** What every agent is told adds: "When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text."
+- **Look first, extend before adding** (W180, and in what every agent is told when it connects and in the three write tools' descriptions): "Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits." A new entity named like one already there and sharing fields (`MediaSpend` beside `MediaSpendDaily`), or a second link between two entities a link already joins through the same field, is asked about. Not asked: a kind and its parent, two entities a link joins, one whose rows name the other's (an ad's `adset_id`, an order line's `order_id`), one the same suggestion retires, a link with its own table or another field. Two metrics with one recipe, two entities sharing most fields and one word meaning two things were W115 to W117 already.
+- **Kept narrow.** W175 reads "To confirm" and "To decide" as a question only when a colon, a stop or "whether", "if", "which" follows ("To confirm your booking, reply YES" is not one), and never on a row whose key is itself the word (a status list's `pending`). W176 needs a text that types two columns or more ("sent as JSON" is prose). W179 counts only what is decided, never an open question citing where it was asked. A large review asks W177 to W180 too.
+- **What every agent is told** adds: a column a table may have is a field of its entity, optional unless `required: true`; a link is proof only for what is in it; a decision that answers an open question says `supersedes`; a source's words and status are checked when a decision is added to it.
+- **To settle** leaves out an open question a later decision replaces (`supersedes`, by id or by day).
+- Tests: `tests/self_check.rs` (13), through the real program: the live shape hears all five; the corrected one (two roles as two fields and links, the source's words said once) replaces it and hears only W179, asked once; `replaces` refused for another's or a missing id without echoing it; `supersedes` by day closes the question; W180 for an entity and a link; W175 and W176 from `validate`; a suggestion that only asks; nothing private quoted; closing a question waits for a person with edits on; `learn_file` and `learn_run` each hear an open question and typed columns written as text, and their corrected one replaces the first, also when its file shape or run name changed; ordinary descriptions ("Open questions asked in the survey") are no open question.
+
+### Fixed: five glitches on the review page
+
+```
+BEFORE (0.4.17)                                          AFTER (0.4.18)
+
+Adds 5 references                                        Adds 1 reference, cited on 5 things
+  Onboarding package, merged PR · Open ↗                   Onboarding package, merged PR · Open ↗
+  Onboarding package, merged PR · Open ↗                   on github.com · cited on 5 things
+  … five cards for one link                                  • Brand fennel-outdoor: Record …
+                                                             • Client fennel-outdoor: Use a dedicated …
+
+★ Brand is accepted by Priya. After you accept, it is    (nothing, when Priya is the one looking; for someone
+  accepted by you instead.  (once per thing, ×5)          else, one line: "Brand, Client and … are accepted by
+                                                          Priya. After you accept, they are accepted by you instead.")
+
+[ Accept all 5 ] [ Not now ]                             [ Accept all 5 ] [ Not now ]
+Changes 4 kinds of thi…  (text under the bar)            (the bar sits on the bottom; nothing shows under it)
+
+Details: its sample rows: harbor-pine, … → taken out     Details: row harbor-pine › organization role status:
+         its sample rows: harbor-pine, … (added)                  Role not confirmed yet. → Agency and data partner…
+
+Changes 4 kinds of things; and 1 other thing             Changes 4 kinds of things and 1 source.
+  (metrics, guardrails, words…).
+```
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- W179 can't read a link, so it asks rather than knows: a suggestion whose link really proves three facts hears it once.
+- W180 compares names and fields only, not meanings: a new entity with another name for the same thing is caught only when it shares most fields (W116).
+- W177 to W180 leave out what is private for every caller, so a person who may see private definitions isn't asked about them either.
+- A newer learn of the same file or run replaces the waiting one whoever sent it, as before 0.4.18 (only `replaces` checks who sent it).
+- Who owns a suggestion to replace is its author label (an AI app and the person, where the app says one), not a key of its own.
+- "Not shown to you" on the page's accepted-by note goes by the name the page knows (a sign-in, or a name typed in this browser).
+- 0.4.17's known issues stand.
+
 ## 0.4.17 (2026-12-14)
 
 References. A screenshot, an email, call notes or a signed PDF can now be kept as proof behind a definition without Lorefile storing it. The file stays in your own storage (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), and Lorefile keeps only the link and what the file is about, so any AI can find the original later. Lorefile never opens, fetches, previews, uploads or copies a file, holds no login for these places, and runs no connector: the AI saves the file with its own connector, then links it. The file format is still 5, and no check's answer changes.

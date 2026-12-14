@@ -1,0 +1,15 @@
+entity: Brand
+area: Client Onboarding
+description: The business or brand whose spend and revenue are measured. Create a brand row only once its identity is confirmed.
+properties:
+  brand_id:
+    type: string
+    key: true
+  client_id: string
+  name: string
+relationships:
+  belongs_to:
+    to: Client
+    cardinality: many-to-one
+    via: client_id
+    description: The client this brand belongs to, the company that signs for it.

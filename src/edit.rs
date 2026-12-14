@@ -1800,6 +1800,13 @@ pub fn held_for_a_person(root: &Path, before: &Ontology, files: &[(String, Strin
     let mut out = if before.graded.has_file { trust::would_overwrite_graded(before, &after) } else { vec![] };
     out.extend(skips_changed(before, &after));
     out.extend(person_only(before, &after));
+    // an open question leaves To settle only when a person sees it go (0.4.18 review): a `supersedes` an agent
+    // writes, by id or by day, waits for a person even with edits on
+    let key = |r: &crate::decisions::Row| format!("{}|{}|{}|{:?}|{}|{}|{}", r.on, r.open, r.name, r.id, r.by, r.at, r.statement);
+    let still: std::collections::HashSet<String> = crate::decisions::to_settle(&after).iter().map(key).collect();
+    if crate::decisions::to_settle(before).iter().any(|q| !still.contains(&key(q))) {
+        out.push("it answers an open question, which then leaves To settle (a person sees that go)".into());
+    }
     // a space built on this one may keep the guardrail for an action that is written here. Neither that
     // space nor the guardrail is named: this caller may have no access to it. Whatever the change is: a
     // word can give the name a guardrail is on another meaning

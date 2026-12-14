@@ -1461,8 +1461,11 @@ fn ticked_list(items: &[&String]) -> String {
 ///   `WHERE_FIELDS` (`table_name`, …), or two of those and `WHERE_WORDS` (`warehouse`, `dataset`, …)
 ///   together. That belongs in a source and a binding, where `where_is` finds it.
 fn modelling_checks(ont: &Ontology, r: &mut Report) {
+    // worked out only when a row is there to read (W175, W176 never quote a private field)
+    let private = ont.types.values().any(|t| !t.instances.is_empty() || t.own_properties().any(|(_, p)| reads_open(&p.normalize().description))).then(|| crate::private::PrivateSet::of(ont));
     for t in ont.types.values() {
         entity_model(ont, t, r);
+        text_model(ont, t, r, private.as_ref());
     }
     for rel in &ont.relationships {
         link_model(ont, rel, r);
@@ -1509,6 +1512,164 @@ fn entity_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report) {
     }
 }
 
+/// How a text that is really an open question starts (W175): "Open: …", "TBD", "To confirm …". A bare
+/// "open" or "pending" is left alone: it is often a status a row really has.
+const OPEN_STARTS: [&str; 13] = ["open:", "open -", "open –", "open questions", "open question", "tbd", "tbc", "to be confirmed", "to be decided", "to confirm", "to decide", "pending:", "unconfirmed:"];
+
+/// Whether a text starts the way an open question kept as text does (W175). "To confirm …" and "To decide …"
+/// count only as a question ("To confirm: …", "To confirm whether …"), never as an instruction ("To confirm
+/// your booking, reply YES", 0.4.18 review).
+pub fn reads_open(text: &str) -> bool {
+    let t = text.trim().trim_start_matches(['\'', '"', '“', '‘']).trim_start().to_lowercase();
+    OPEN_STARTS.iter().any(|m| {
+        t.strip_prefix(m).is_some_and(|rest| {
+            // "To confirm …", "Open questions …": a question only with a colon, a stop or "whether" after
+            if m.starts_with("to ") || m.starts_with("open question") {
+                let r = rest.trim_start();
+                rest.is_empty() || r.starts_with(':') || r.starts_with('.') || r.starts_with('-') || r.starts_with('–') || [" whether", " if ", " which", " who ", " what ", " when "].iter().any(|w| rest.starts_with(w))
+            } else {
+                rest.is_empty() || m.ends_with(':') || !rest.starts_with(|c: char| c.is_alphanumeric())
+            }
+        })
+    })
+}
+
+/// Column types a warehouse writes in capitals (W176): `reach INT64`, `frequency as FLOAT64`.
+const COLUMN_TYPES: &str = "INT64|FLOAT64|NUMERIC|BIGNUMERIC|BOOL|BOOLEAN|STRING|BYTES|DATE|DATETIME|TIMESTAMP|INTEGER|BIGINT|SMALLINT|VARCHAR|DOUBLE|DECIMAL|FLOAT|JSON";
+
+/// The columns a text names with their types (W176), each once, in the order written: ("reach", "INT64").
+pub fn columns_in_text(text: &str) -> Vec<(String, String)> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(&format!(r"\b([a-z][a-z0-9_]*)\s+(?:as\s+|:\s*)?({})\b", COLUMN_TYPES)).unwrap());
+    let mut out: Vec<(String, String)> = Vec::new();
+    for c in re.captures_iter(text) {
+        let name = c[1].to_string();
+        // "a STRING", "the DATE": a word before a type is a column only when it is not an ordinary small word
+        if matches!(name.as_str(), "a" | "an" | "the" | "as" | "and" | "or" | "of" | "is" | "are" | "be" | "in" | "to" | "per") {
+            continue;
+        }
+        if !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, c[2].to_string()));
+        }
+    }
+    out
+}
+
+/// W175 and W176 on one entity's inline rows (0.4.18).
+/// - W175: a row keeps an open question as text ("Open: …", "TBD"). Text never reaches To settle, so
+///   nobody is asked; an open question is a `decided:` entry with `status: open`.
+/// - W176: a row (or the entity's description) lists columns with their types as text ("reach as
+///   INT64"), and no entity has a field by that name. A column a table may have is a field of the
+///   entity whose rows have it, optional unless `required: true`.
+fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, private: Option<&crate::private::PrivateSet>) {
+    if !live(t) {
+        return;
+    }
+    let kp = t.key_property();
+    let row_name = |inst: &indexmap::IndexMap<String, serde_yaml::Value>| kp.as_ref().and_then(|k| inst.get(k)).or_else(|| inst.get("id")).or_else(|| inst.get("name")).map(crate::ontology::yaml_words).unwrap_or_else(|| "?".into());
+    let is_field = |name: &str| ont.types.values().any(|x| x.properties.keys().any(|k| k.eq_ignore_ascii_case(name)));
+    let mut said_columns: Vec<String> = Vec::new();
+    let columns = |text: &str, said: &mut Vec<String>| -> Vec<(String, String)> {
+        // a text that types two columns or more lists columns; one typed word is prose ("sent as JSON", 0.4.18 review)
+        let typed = columns_in_text(text);
+        if typed.len() < 2 {
+            return Vec::new();
+        }
+        let found: Vec<(String, String)> = typed.into_iter().filter(|(n, _)| !is_field(n) && !said.contains(n)).collect();
+        said.extend(found.iter().map(|(n, _)| n.clone()));
+        found
+    };
+    let shown = |text: &str| -> String {
+        let one: String = text.trim().chars().take(60).collect();
+        if text.trim().chars().count() > 60 { format!("{}…", one.trim_end()) } else { one }
+    };
+    let typed = |cols: &[(String, String)]| -> String {
+        let t: Vec<String> = cols.iter().take(6).map(|(n, ty)| format!("`{}` ({})", n, ty)).collect();
+        let more = if cols.len() > 6 { format!(" and {} more", cols.len() - 6) } else { String::new() };
+        format!("{}{}", t.join(", "), more)
+    };
+    // the entities a text names, never a private one (a hint to a caller who may not see it would give it away)
+    let hidden = std::cell::OnceCell::new();
+    let named_entities = |text: &str| -> Vec<String> {
+        let names: Vec<&String> = ont.types.keys().filter(|n| *n != &t.name && text.contains(n.as_str())).collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let set: &crate::private::PrivateSet = match private {
+            Some(set) => set,
+            None => hidden.get_or_init(|| crate::private::PrivateSet::of(ont)),
+        };
+        names.into_iter().filter(|n| !set.is_private(crate::private::Kind::Entity, n)).cloned().collect()
+    };
+    let in_words = |names: &[String]| if names.is_empty() { String::new() } else { format!(" (this text names {})", names.join(" and ")) };
+    // an open question kept in a description (0.4.18): the entity's own, and each of its own fields' (never a
+    // private field's), said once for the entity. "Pending:" and "Unconfirmed:" are left to rows: a field named
+    // for them describes itself that way
+    // a description that starts with its own name's word ("open": "Open: true while…") describes itself
+    let open_desc = |text: &str, name: &str| {
+        let t = text.trim().trim_start_matches(['\'', '"', '“', '‘']).trim_start().to_lowercase();
+        let first: String = t.chars().take_while(|c| c.is_alphanumeric()).collect();
+        let own = crate::ontology::snake(name).split('_').any(|w| !first.is_empty() && w == first);
+        reads_open(text) && !own && !t.starts_with("pending") && !t.starts_with("unconfirmed")
+    };
+    let mut said_open: Vec<String> = Vec::new();
+    if open_desc(&t.description, &t.name) {
+        said_open.push(format!("its description (\"{}\")", shown(&t.description)));
+    }
+    for (k, spec) in t.own_properties() {
+        let d = spec.normalize().description;
+        if open_desc(&d, k) && !private.is_some_and(|set| set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, k))) {
+            said_open.push(format!("`{}`'s description (\"{}\")", k, shown(&d)));
+        }
+    }
+    if !said_open.is_empty() {
+        let more = if said_open.len() > 6 { format!(" and {} more", said_open.len() - 6) } else { String::new() };
+        r.warn_on("W175", &t.file, ("entity", &t.name), format!("entity `{}` keeps {} as text in {}{}. Text never reaches To settle, so nobody is asked: say in a description only what is known, and ask the question as a `decided:` entry, `status: open`, on the entity or the field", t.name, if said_open.len() == 1 { "an open question" } else { "open questions" }, said_open.iter().take(6).cloned().collect::<Vec<_>>().join(", "), more));
+    }
+    let desc_cols = columns(&t.description, &mut said_columns);
+    if !desc_cols.is_empty() {
+        r.warn_on("W176", &t.file, ("entity", &t.name), format!("entity `{}`'s description lists columns with their types as text: {}. A column a table may have is a field of the entity whose rows have it{}, even when only some tables have it: a field is optional unless `required: true`", t.name, typed(&desc_cols), in_words(&named_entities(&t.description))));
+    }
+    for inst in &t.instances {
+        let mut open: Vec<(String, String)> = Vec::new();
+        let mut cols: Vec<(String, String)> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        // a row of statuses whose key is itself one of the words ("pending": "Pending: payment authorised")
+        let row_is_a_word = kp.as_ref().and_then(|k| inst.get(k)).map(crate::ontology::yaml_words).is_some_and(|w| reads_open(&w.replace(['_', '-'], " ")) || OPEN_STARTS.iter().any(|m| m.trim_end_matches(':') == w.to_lowercase()));
+        for (k, v) in inst {
+            if k == "decided" || kp.as_deref() == Some(k.as_str()) {
+                continue;
+            }
+            // a private field's value is never quoted in a warning anyone may read (0.4.18 review)
+            if private.is_some_and(|set| set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, k))) {
+                continue;
+            }
+            let serde_yaml::Value::String(s) = v else { continue };
+            if reads_open(s) && !row_is_a_word {
+                open.push((k.clone(), shown(s)));
+            }
+            let found = columns(s, &mut said_columns);
+            if !found.is_empty() {
+                for n in named_entities(s) {
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+                cols.extend(found);
+            }
+        }
+        let row = row_name(inst);
+        if !open.is_empty() {
+            let list: Vec<String> = open.iter().take(6).map(|(k, s)| format!("`{}` (\"{}\")", k, s)).collect();
+            let more = if open.len() > 6 { format!(" and {} more", open.len() - 6) } else { String::new() };
+            r.warn_on("W175", &t.file, ("entity", &t.name), format!("row `{}` of `{}` keeps {} as text: {}{}. Text never reaches To settle, so nobody is asked: make each an open question on the row (a `decided:` entry, `status: open`), and keep in the field only what is known", row, t.name, if open.len() == 1 { "an open question" } else { "open questions" }, list.join(", "), more));
+        }
+        if !cols.is_empty() {
+            r.warn_on("W176", &t.file, ("entity", &t.name), format!("row `{}` of `{}` lists columns with their types as text: {}. A column a table may have is a field of the entity whose rows have it{}, even when only some tables have it: a field is optional unless `required: true`", row, t.name, typed(&cols), in_words(&names)));
+        }
+    }
+}
+
 /// W172 on one link.
 fn link_model(ont: &Ontology, rel: &crate::ontology::Relationship, r: &mut Report) {
     if rel.retired.is_some() {
@@ -1539,6 +1700,8 @@ pub fn open_on_entity(ont: &Ontology, name: &str) -> Vec<Diag> {
         r.warn_on("W103", &t.file, ("entity", &t.name), format!("type `{}` is bound to data but no property has `key: true`", t.name));
     }
     entity_model(ont, t, &mut r);
+    let private = (!t.instances.is_empty() || t.own_properties().any(|(_, p)| reads_open(&p.normalize().description))).then(|| crate::private::PrivateSet::of(ont));
+    text_model(ont, t, &mut r, private.as_ref());
     for rel in ont.relationships.iter().filter(|rel| rel.from == t.name) {
         link_model(ont, rel, &mut r);
     }
@@ -1568,7 +1731,7 @@ pub fn open_in_model(ont: &Ontology) -> Vec<Diag> {
 /// lives in text fields, an entity with no description. Not one only a person acts on (a review date,
 /// a preview, a grade to give again).
 pub fn agent_fixes(d: &Diag) -> bool {
-    matches!(d.code, "W103" | "W171" | "W172" | "W173") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
+    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
 }
 
 /// How to fix a warning, in plain words for an agent (0.4.15): the change in the file first, then the
@@ -1579,6 +1742,14 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W171" | "W103" => format!("Mark the field, or the fields together, that name one row `key: true`: in {}'s file, or propose_patch `set_key {{type: {}, key: [fields]}}`. Only fields you were told; if none names one row, leave it and tell the user.", name, name),
         "W172" => "If no row of one names a row of the other (one only follows the other's rules), drop the link: send the entity's file without it, and say what it follows in the description. If a field on either end holds the other end's key, name it: `via: <field>` (or propose_patch `set_relationship_via {type, relationship, via}`). Write `resolved: elsewhere` only when the pairs are kept somewhere a check can't read, and say where in the description. Never add a field to make a link fit.".to_string(),
         "W173" => "Name the system as a source (propose_patch `add_source`, `status: proposed` until someone confirms it). Bind an entity with `set_source` only where someone named the table; otherwise leave the binding out and ask with a `decided:` entry, `status: open`. Then send the entity's file without those fields; if nothing is left in it, tell the user it can go.".to_string(),
+        "W175" if d.message.starts_with("entity ") => format!("Say in the description only what is known (propose_patch `set_type_description` or `set_property_description`), and ask the question as an open decision: propose_patch `add_decision {{kind: entity, name: {}, field (when it is about one), decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it. Only what you were told: if you don't know who asked it or where, leave it and tell the user.", name),
+        "W175" => format!("Write each as an open question on the row: propose_patch `set_row {{type: {}, key, set: {{field: what is known, or empty}}, decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it; the decision that answers it says `supersedes` (the question's `id`, or the date it was asked).", name),
+        "W176" => "Add each column the text types, those written together too (\"impressions and reach as INT64\" is two), to the entity whose rows have it: propose_patch `add_property {type, property, datatype, description}` (INT64 is integer, FLOAT64 and NUMERIC are number). A field that is not a key may be empty unless `required: true`, so a column only some tables have is still a field: say in its description when it is empty (\"only when the platform reports it; empty otherwise\") and anything a reader must not do with it. Then take the column list out of the text. Only columns you were told about; if no entity here has those rows, ask with an open decision.".to_string(),
+        "W177" => "If your decision answers the open question, add `supersedes` to it (the question's `id`, or the date it was asked, as this warning says): the question then leaves To settle. If only part is answered, also add a new open question with what is left. If it answers nothing, leave the question as it is.".to_string(),
+        "W178" => "If what the source says is no longer true, change it in the same suggestion: propose_patch `set_source_info {connection, status, description}` (status `planned`: agreed but not set up yet; `live`: in use). If it is still true, leave it.".to_string(),
+        "W180" if d.message.starts_with("link ") => "Use the link already there, or change it (`set_relationship_via`, `set_relationship_description`). Add a second one only when its rows meet through another field (its own `via:`), and say each one's role in its description.".to_string(),
+        "W180" => "Read the one already there (`describe`). If it is the same thing, add to it instead: fields with `add_property`, rows with `set_row`, a link with `add_relationship`, and leave the new one out. If it is a kind of it, say `extends`. If it is different, say how in its description.".to_string(),
+        "W179" => "Check each fact is in what the link shows. A fact you learned in an email, a call or a chat cites that (`source: {kind: gmail, ref}`), or both (`source: [{…}, {…}]`): never a link that doesn't say it. If you can't open the link, ask the user where each fact came from; never guess.".to_string(),
         "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),
         "W101" => "Say what it is: a `description:` in its file.".to_string(),
         _ => return None,
@@ -1967,7 +2138,8 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
             _ => ("entity", row.open.clone()),
         }
     };
-    for row in &rows {
+    let named = crate::decisions::Named::of(&rows);
+    for (i, row) in rows.iter().enumerate() {
         let on = subject(row);
         let what = format!("{} {}", row.on, row.name);
         let mut probs: Vec<String> = Vec::new();
@@ -1990,8 +2162,13 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
                 }
             }
             if let Some(sup) = &row.supersedes {
-                if !ids.contains_key(&(row.open.clone(), sup.trim().to_string())) {
-                    probs.push(format!("`supersedes: {}` names no decision on it (give the earlier one `id: {}`)", sup, sup));
+                // an id on the same definition, or the day the only decision with no id on the same item was made (0.4.18)
+                if named.which(&rows, i).is_none() {
+                    if crate::decisions::is_day(sup) {
+                        probs.push(format!("`supersedes: {}` names no decision on it: none without an `id` was made that day on the same item, or more than one was (give the earlier one an `id` and name that)", sup.trim()));
+                    } else {
+                        probs.push(format!("`supersedes: {}` names no decision on it (give the earlier one `id: {}`, or name the day it was made when it has no id)", sup, sup));
+                    }
                 }
             }
         }

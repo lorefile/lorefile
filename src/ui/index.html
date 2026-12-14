@@ -321,7 +321,7 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .nt-sec-h{font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;color:var(--ink-2)}
 .nt-look{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3)}.nt-look b{color:var(--warn)}
 .info{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:var(--sp-1)}.info-btn{display:inline-flex;align-items:center;justify-content:center;min-height:0;padding:var(--sp-1);border:none;background:none;color:var(--ink-2);cursor:pointer;border-radius:var(--r-round);line-height:1}.info-btn:hover,.info-btn[aria-expanded="true"]{color:var(--accent);background:none}.info-btn:focus-visible{outline:var(--hair) solid var(--accent);outline-offset:1px}.info-pop{position:absolute;top:calc(100% + var(--sp-1));left:0;z-index:var(--z-pop);width:max-content;max-width:min(22rem,calc(100vw - 2 * var(--sp-4)));background:var(--card);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);font:var(--fw-normal) var(--fs-ui)/var(--lh-ui) var(--sans);color:var(--ink);text-transform:none;letter-spacing:0;white-space:normal;text-align:left;cursor:auto}.info-pop[hidden]{display:none}.info-pop p{margin:0 0 var(--sp-2)}.lead{margin:var(--sp-1) 0}
-.refs{display:flex;flex-direction:column}.ref{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.ref:first-child{border-top:var(--hair) solid var(--rule)}.ref-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.ref-name{font-weight:var(--fw-strong);overflow-wrap:anywhere;min-width:0}.ref-open{flex:0 0 auto;font-weight:var(--fw-strong)}.ref-says{font-size:var(--fs-ui)}.ref-kept{font-size:var(--fs-small);color:var(--ink-2)}
+.refs{display:flex;flex-direction:column}.ref{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.ref:first-child{border-top:var(--hair) solid var(--rule)}.ref-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.ref-name{font-weight:var(--fw-strong);overflow-wrap:anywhere;min-width:0}.ref-open{flex:0 0 auto;font-weight:var(--fw-strong)}.ref-says{font-size:var(--fs-ui)}.ref-uses{margin:0;padding-left:var(--sp-5);font-size:var(--fs-ui);display:flex;flex-direction:column;gap:var(--sp-1)}.ref-kept{font-size:var(--fs-small);color:var(--ink-2)}
 .nd-card{border-left:3px solid var(--warn);gap:var(--sp-2)}.nd-chips{gap:var(--sp-2)}.nd-chips .chip{margin:0}
 .nd-say{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);color:var(--ink-2)}
 .nt-sec .namebox{gap:var(--sp-2)}
@@ -576,6 +576,8 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .bg-file{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap;padding:var(--sp-1) 0;border-bottom:var(--hair) solid var(--rule)}.bg-file .mono{font-size:var(--fs-small);overflow-wrap:anywhere;min-width:0}
 /* the review's Picture tab (0.4.13, issue 139): the plain sentence, the plain words, sections as tinted regions, cards with stamps, labelled connections */
 .main.reading > .rv.rv-wide{max-width:1180px}
+/* the reading page pads its foot by --sp-7, not --page-pad: the Accept bar sits on the very bottom, nothing shows under it (0.4.18) */
+@media (width >= 720px){.main.reading .rv-actions{bottom:calc(-1 * var(--sp-7))}}
 .rv.rv-wide > :not(.pc-panel):not(.pc-tabs):not(.rv-actions):not(.rv-band){max-width:calc(var(--measure) + var(--w-stamp) + var(--sp-5))}
 .rv-band{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-3) 0;border-top:var(--hair) solid var(--rule);border-bottom:var(--hair) solid var(--rule)}
 .rv-plain{margin:0;font:var(--fw-strong) var(--fs-read)/var(--lh-read) var(--serif)}.rv-plain .quiet{font-weight:var(--fw-normal);color:var(--ink-2)}
@@ -7059,7 +7061,7 @@ function bigHtml(r){
   else if (r.status === 'set_aside') state = `<div class="rv-state">– Set aside by ${esc(d.decided_by || 'a person')} ${esc(localWhen(d.at))}${d.why ? `: “${esc(d.why)}”` : ''}</div>${can.reopen ? `<div class="row">${nameBtn('Look again', 'Type your name first', `reopenP(${jq(id)})`)}</div>` : ''}`;
   else if (r.status === 'replaced') state = `<div class="rv-state">↷ Replaced by a newer version from the same chat.</div>`;
   const done = (r.accepted_groups || []).length ? `<div class="bg-sect"><span class="caps">Accepted so far</span>${r.accepted_groups.map(g => `<div class="hint">✓ ${esc(g.words)} · by ${esc(whoSaid(g.by))} ${esc(localWhen(g.at))}${g.commit ? ` · <span class="mono">${esc(g.commit)}</span>` : ''}</div>`).join('')}</div>` : '';
-  const notes = (r.notes || []).map(n => `<div class="rv-note ${n.kind === 'stale' ? 'bad' : ''}"><span aria-hidden="true">${n.kind === 'stale' ? '✗' : '⟳'}</span> <span>${esc(n.text)}${n.copy ? `<div class="row mt-1"><code class="block grow">${esc(n.copy)}</code><button class="small" onclick="copyText(${jq(n.copy)})">Copy</button></div>` : ''}</span></div>`).join('');
+  const notes = (r.notes || []).filter(n => !acceptedByMe(n)).map(n => `<div class="rv-note ${n.kind === 'stale' ? 'bad' : ''}"><span aria-hidden="true">${n.kind === 'stale' ? '✗' : '⟳'}</span> <span>${esc(n.text)}${n.copy ? `<div class="row mt-1"><code class="block grow">${esc(n.copy)}</code><button class="small" onclick="copyText(${jq(n.copy)})">Copy</button></div>` : ''}</span></div>`).join('');
   // the counts: one line, errors and warnings at its right
   const warnBtn = r.warnings ? `<button type="button" class="lnk" aria-expanded="${b.warn}" onclick="ui.bg.warn=!ui.bg.warn;renderReviewAgain()">${esc(pluralN(r.warnings, 'warning'))}</button>` : '0 warnings';
   const stats = `<div class="bg-stats"><span class="bg-line">${esc(r.total ? r.line || pluralN(r.total, 'change') : 'Nothing changes in meaning')}</span><span class="push"></span><span class="hint">${esc(pluralN(r.errors_count || 0, 'error'))} · ${warnBtn}</span></div>`;
@@ -7347,7 +7349,16 @@ function pcSentence(r, M){
   const parts = [clause('adds', n.add), clause('changes', n.change), clause('removes', n.remove)].filter(Boolean);
   const counted = [0, 1, 2].reduce((s, i) => s + n.add[i] + n.change[i] + n.remove[i], 0), other = Math.max(0, M.total - counted);
   let s = parts.join('; ');
-  if (other) s += (s ? '; and ' : 'Changes ') + `${fmtN(other)} other ${other === 1 ? 'thing' : 'things'} (metrics, guardrails, words…)`;
+  if (other) {
+    // what they are, by kind, when the list says (0.4.18): "and 1 source", not "1 other thing (metrics, guardrails, words…)"
+    const KW = { source: ['source', 'sources'], metric: ['metric', 'metrics'], rule: ['guardrail', 'guardrails'], word: ['word', 'words'], action: ['action', 'actions'], function: ['function', 'functions'] };
+    const by = {}; (r.large ? [] : (r.changes || [])).forEach(c => { if (KW[c.kind]) by[c.kind] = (by[c.kind] || 0) + 1; });
+    const named = Object.keys(by).map(k => `${fmtN(by[k])} ${by[k] === 1 ? KW[k][0] : KW[k][1]}`), namedN = Object.values(by).reduce((t, x) => t + x, 0);
+    const words = named.length && namedN === other ? (named.length > 1 ? named.slice(0, -1).join(', ') + ' and ' + named[named.length - 1] : named[0]) : `${fmtN(other)} other ${other === 1 ? 'thing' : 'things'} (metrics, guardrails, words…)`;
+    // "… and 5 connections, plus 1 source": one "and" a sentence
+    const last = s.split('; ').pop();
+    s += (s ? (last.includes(' and ') ? ', plus ' : ' and ') : 'Changes ') + words;
+  }
   return s ? s.charAt(0).toUpperCase() + s.slice(1) + '.' : 'Nothing to draw: it changes no section, kind of thing or connection.';
 }
 function pcPlainHtml(r, M){
@@ -7748,7 +7759,7 @@ function reviewHtml(r){
     state = `<div class="rv-state">↷ Replaced by a newer version from the same chat. <button type="button" class="lnk" onclick="go('review',${jq(d.replaced_by || '')})">Open the newer one</button></div>`;
   }
   const noteIcon = { replayed: '⟳', stale: '✗', grade: '★', comments: '#', replaces: '↷', undo: '↶', known: '=', left_out: '−' };
-  const notes = (r.notes || []).filter(n => n.kind !== 'undo').map(n => `<div class="rv-note ${n.kind === 'stale' ? 'bad' : ''}"><span aria-hidden="true">${noteIcon[n.kind] || '·'}</span> <span>${esc(n.text)}${n.kind === 'replaces' ? ` <button type="button" class="lnk" onclick="go('review',${jq(n.id)})">see it</button>` : ''}${n.copy ? `<div class="row mt-1"><code class="block grow">${esc(n.copy)}</code><button class="small" onclick="copyText(${jq(n.copy)})">Copy</button></div>` : ''}</span></div>`).join('');
+  const notes = (r.notes || []).filter(n => n.kind !== 'undo' && !acceptedByMe(n)).map(n => `<div class="rv-note ${n.kind === 'stale' ? 'bad' : ''}"><span aria-hidden="true">${noteIcon[n.kind] || '·'}</span> <span>${esc(n.text)}${n.kind === 'replaces' ? ` <button type="button" class="lnk" onclick="go('review',${jq(n.id)})">see it</button>` : ''}${n.copy ? `<div class="row mt-1"><code class="block grow">${esc(n.copy)}</code><button class="small" onclick="copyText(${jq(n.copy)})">Copy</button></div>` : ''}</span></div>`).join('');
   const counts = r.counts || {};
   const countRow = (label, list) => (list && list.length) ? `<div class="rv-count"><span class="rv-count-l">${label}</span><span>${list.map(esc).join(' · ')}</span></div>` : '';
   const kindsHint = hintLine((r.changes || []).map(x => KIND_HINT[x.kind]));
@@ -7783,9 +7794,32 @@ function reviewHtml(r){
 function refsReviewHtml(r){
   const R = r.references; if (!R || !R.count) return '';
   const items = R.items || [];
-  const more = R.count > items.length ? `<div class="hint">and ${R.count - items.length} more</div>` : '';
-  return `<div class="rv-note rv-refs"><span aria-hidden="true">↗</span><span><b>${esc(cap(R.words || ''))}</b><div class="refs">${items.map(x => refLine(Object.assign({}, x, { statement: x.statement ? `${x.on === 'entity' ? labelOf(x.about) : x.about}: ${x.statement}` : '' }))).join('')}</div>${more}<div class="ref-kept"><span class="tag plain small">In your storage</span>${info('where references are kept', esc((R.note || REFS_KEPT) + ' Open one to check it before you accept.'))}</div></span></div>`;
+  const uses = R.uses || R.count;
+  const more = uses > items.length ? `<div class="hint">and cited ${fmtN(uses - items.length)} more times</div>` : '';
+  // each file or link once (0.4.18), with every thing it is cited on under it: "Brand REDVANLY", not "the row redvanly"
+  const groups = [];
+  items.forEach((x, i) => { const g = x.group == null ? 'i' + i : x.group; let at = groups.find(e => e.g === g); if (!at) { at = { g, list: [] }; groups.push(at); } at.list.push(x); });
+  const said = (x) => `${refUse(x)}: ${x.statement || ''}`;
+  const card = (list) => {
+    if (list.length === 1) return refLine(Object.assign({}, list[0], { statement: list[0].statement ? said(list[0]) : '' }));
+    const x = list[0];
+    const open = httpsOnly(x.link) ? `<a class="ref-open" href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">Open<span aria-hidden="true"> ↗</span><span class="sr"> ${esc(x.name)} in a new tab</span></a>` : `<span class="hint">${esc(x.link_hidden || 'no link')}</span>`;
+    const where = x.store ? `in ${x.store_words}` : (x.store_words ? `on ${x.store_words}` : '');
+    const use = (u) => `<li><b>${esc(refUse(u))}</b>${u.statement ? ': ' + esc(u.statement) : ''}${u.by ? ` <span class="hint">· by ${esc(u.by)}${u.at ? ', ' + esc(shortDate(u.at)) : ''}</span>` : ''}</li>`;
+    return `<div class="ref"><div class="ref-h"><span class="ref-name">${esc(x.name || 'a file')}</span>${open}</div><div class="hint">${esc([where, `cited on ${list.length} things`].filter(Boolean).join(' · '))}</div><ul class="ref-uses">${list.map(use).join('')}</ul></div>`;
+  };
+  return `<div class="rv-note rv-refs"><span aria-hidden="true">↗</span><span><b>${esc(cap(R.words || ''))}</b><div class="refs">${groups.map(e => card(e.list)).join('')}</div>${more}<div class="ref-kept"><span class="tag plain small">In your storage</span>${info('where references are kept', esc((R.note || REFS_KEPT) + ' Open one to check it before you accept.'))}</div></span></div>`;
 }
+// what a citation is on, as a person reads it: "Brand redvanly", "Client", "Order.status", "source shop" (0.4.18)
+function refUse(x){
+  const a = String(x.about || '');
+  if (x.on === 'row') { const i = a.indexOf(':'); return i > 0 ? `${labelOf(a.slice(0, i))} ${a.slice(i + 1)}` : a; }
+  if (x.on === 'entity') return labelOf(a);
+  if (x.on === 'source') return `source ${a}`;
+  return a;
+}
+// "X is accepted by you. After you accept, it is accepted by you instead" says nothing (0.4.18): left out
+const acceptedByMe = (n) => n.kind === 'grade' && !!n.by && !!ME() && String(n.by).trim().toLowerCase() === String(ME()).trim().toLowerCase();
 function copyText(t){ try { navigator.clipboard.writeText(t); note('Copied'); } catch (e) { note('Copy did not work here; select the text instead', true); } }
 // a run's proposal (learn_run): each claim beside the step that showed it, with Keep / Leave out before Accept.
 // The step text comes from the proposal's record on this computer; the YAML only says which run and step.
