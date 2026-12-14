@@ -1282,7 +1282,7 @@ fn source_info(body: &Json) -> Result<Vec<(&'static str, String)>, String> {
                     if v.chars().count() > 2000 {
                         return Err("a source's description is at most 2,000 characters".into());
                     }
-                    if crate::sheets::secret_value(&v).is_some() || v.split_whitespace().any(|w| crate::sheets::secret_value(w).is_some()) {
+                    if crate::sheets::secret_value(&v).is_some() || v.split_whitespace().any(|w| crate::sheets::secret_value(w).is_some() || crate::references::ref_secret(w) || (w.contains("://") && ['?', '#', '@'].iter().any(|c| w.contains(*c)) && crate::references::link_problem(w).is_some())) {
                         return Err("a source's description says what it holds; this looks like a secret, which never goes in Lorefile".into());
                     }
                     v
@@ -3813,7 +3813,8 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let mut said = Vec::new();
             for (k, v) in &set {
                 text = set_source_line(&text, &connection, k, v)?;
-                said.push(if v.is_empty() { format!("no {}", k) } else { format!("{} {}", k, v) });
+                // a new description is said as that, never written out whole in the summary and the commit line
+                said.push(if v.is_empty() { format!("no {}", k) } else if *k == "description" { "a new description".to_string() } else { format!("{} {}", k, v) });
             }
             Ok(Patch { file: s.file.clone(), text, kind: "source".into(), name: connection.clone(), summary: format!("set {} on the source {}", said.join(", "), connection) })
         }

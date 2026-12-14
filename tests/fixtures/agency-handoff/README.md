@@ -6,8 +6,8 @@ source, and an open question from 12 Dec about the agency's role. Every name is 
 Pine, Fennel Outdoor, Priya Shah, Sam Lee, Robin Park).
 
 `tests/self_check.rs` sends the suggestion the agent sent, in this shape, and checks what Lorefile
-answers. Lorefile 0.4.17 answered it with no warning. It had six weak spots, each now a warning
-with its fix in the agent's answer:
+answers. Lorefile 0.4.17 answered it with no warning. It had five weak spots, each now a warning
+with its fix in the agent's answer, and a sixth check asks about what it adds:
 
 1. Open questions kept as text in a new row ("Open: pick the first budget decision") (W175).
 2. Optional delivery columns written as text in the contract ("reach as INT64") instead of fields of
@@ -18,4 +18,7 @@ with its fix in the agent's answer:
    confirmed" and its status stays `proposed` (W178).
 5. One merged pull request cited as the proof for five facts, some of which came from an email
    thread (W179).
-6. A new entity named like one already there (W180).
+6. A new entity or link like one already there (W180), tested on its own.
+
+The corrected suggestion in the test gives each of the agency's two roles its own field and link
+(`data_partner_id`, `Client.data_partner`) and says the warehouse's state once, on its source.

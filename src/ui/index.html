@@ -577,7 +577,7 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 /* the review's Picture tab (0.4.13, issue 139): the plain sentence, the plain words, sections as tinted regions, cards with stamps, labelled connections */
 .main.reading > .rv.rv-wide{max-width:1180px}
 /* the reading page pads its foot by --sp-7, not --page-pad: the Accept bar sits on the very bottom, nothing shows under it (0.4.18) */
-.main.reading .rv-actions{bottom:calc(-1 * var(--sp-7))}
+@media (width >= 720px){.main.reading .rv-actions{bottom:calc(-1 * var(--sp-7))}}
 .rv.rv-wide > :not(.pc-panel):not(.pc-tabs):not(.rv-actions):not(.rv-band){max-width:calc(var(--measure) + var(--w-stamp) + var(--sp-5))}
 .rv-band{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-3) 0;border-top:var(--hair) solid var(--rule);border-bottom:var(--hair) solid var(--rule)}
 .rv-plain{margin:0;font:var(--fw-strong) var(--fs-read)/var(--lh-read) var(--serif)}.rv-plain .quiet{font-weight:var(--fw-normal);color:var(--ink-2)}
@@ -7355,7 +7355,9 @@ function pcSentence(r, M){
     const by = {}; (r.large ? [] : (r.changes || [])).forEach(c => { if (KW[c.kind]) by[c.kind] = (by[c.kind] || 0) + 1; });
     const named = Object.keys(by).map(k => `${fmtN(by[k])} ${by[k] === 1 ? KW[k][0] : KW[k][1]}`), namedN = Object.values(by).reduce((t, x) => t + x, 0);
     const words = named.length && namedN === other ? (named.length > 1 ? named.slice(0, -1).join(', ') + ' and ' + named[named.length - 1] : named[0]) : `${fmtN(other)} other ${other === 1 ? 'thing' : 'things'} (metrics, guardrails, words…)`;
-    s += (s ? ' and ' : 'Changes ') + words;
+    // "… and 5 connections, plus 1 source": one "and" a sentence
+    const last = s.split('; ').pop();
+    s += (s ? (last.includes(' and ') ? ', plus ' : ' and ') : 'Changes ') + words;
   }
   return s ? s.charAt(0).toUpperCase() + s.slice(1) + '.' : 'Nothing to draw: it changes no section, kind of thing or connection.';
 }

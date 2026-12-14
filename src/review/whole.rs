@@ -172,7 +172,7 @@ fn lines(kind: &str, key: &str, name: &str, b: &Json, a: &Json) -> Vec<Json> {
             if short || (gone.is_empty() && new.is_empty()) {
                 // short and plain, or the same entries in another order (or one of them twice)
                 vec![told(key, name, b, a, |v| list(v).iter().map(say).collect::<Vec<_>>().join(", "))]
-            } else if top == "instances" && gone.iter().chain(&new).all(|v| v.is_object()) {
+            } else if key == "instances" && gone.iter().chain(&new).all(|v| v.is_object()) {
                 // rows (0.4.18): a row kept under its key is changed field by field, never "taken out" and added again
                 rows_lines(kind, key, name, &gone, &new)
             } else if gone.len() == new.len() {

@@ -36,6 +36,9 @@ pub struct Row {
     /// decision's `extra:`): "reported by an agent · confirmed in the chat · accepted 2026-12-07".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facts: Option<String>,
+    /// It says `private: true` itself (0.4.18): what W177 to W180 never quote, wherever it sits (a row's too).
+    #[serde(skip)]
+    pub private: bool,
 }
 
 /// A row's sources as answers give them: never a link or a path that holds a secret.
@@ -45,7 +48,7 @@ fn shown_sources<S: serde::Serializer>(v: &[DecisionSource], s: S) -> Result<S::
 
 impl Row {
     fn of(on: &'static str, name: String, open: &str, file: &str, d: &Decision) -> Row {
-        Row { on, name, id: d.id.clone(), by: d.by.trim().to_string(), at: d.at.trim().to_string(), status: d.status_word(), statement: d.statement.trim().to_string(), sources: d.sources(), supersedes: d.supersedes.clone(), file: file.to_string(), open: open.to_string(), facts: list_facts(d) }
+        Row { on, name, id: d.id.clone(), by: d.by.trim().to_string(), at: d.at.trim().to_string(), status: d.status_word(), statement: d.statement.trim().to_string(), sources: d.sources(), supersedes: d.supersedes.clone(), file: file.to_string(), open: open.to_string(), facts: list_facts(d), private: d.private }
     }
 
     /// One line for `list`: "open · metric revenue · Head of finance, 2026-11-20 (gmail 7f3e…): Revenue excludes staff orders."
@@ -429,13 +432,13 @@ pub fn all(ont: &Ontology) -> Vec<Row> {
     // approved exceptions are decisions too: a skip that says who and when, and every waiver
     for a in ont.actions.values() {
         for k in a.skips.iter().filter(|k| k.by.is_some() || k.at.is_some() || k.source.is_some()) {
-            out.push(Row { on: "skip", name: format!("{} skips {}", a.name, k.id), id: None, by: k.by.clone().unwrap_or_default(), at: k.at.clone().unwrap_or_default(), status: "decided".into(), statement: k.reason.trim().to_string(), sources: k.source.clone().into_iter().collect(), supersedes: None, file: a.file.clone(), open: a.name.clone(), facts: None });
+            out.push(Row { on: "skip", name: format!("{} skips {}", a.name, k.id), id: None, by: k.by.clone().unwrap_or_default(), at: k.at.clone().unwrap_or_default(), status: "decided".into(), statement: k.reason.trim().to_string(), sources: k.source.clone().into_iter().collect(), supersedes: None, file: a.file.clone(), open: a.name.clone(), facts: None, private: false });
         }
     }
     let waivers = ont.types.values().map(|t| (&t.name, &t.file, &t.waivers)).chain(ont.actions.values().map(|a| (&a.name, &a.file, &a.waivers)));
     for (owner, file, ws) in waivers {
         for w in ws {
-            out.push(Row { on: "waiver", name: format!("{} waives {} for {}", owner, w.rule, w.row), id: None, by: w.by.trim().to_string(), at: w.at.trim().to_string(), status: "decided".into(), statement: w.reason.trim().to_string(), sources: w.source.clone().into_iter().collect(), supersedes: None, file: file.clone(), open: owner.clone(), facts: None });
+            out.push(Row { on: "waiver", name: format!("{} waives {} for {}", owner, w.rule, w.row), id: None, by: w.by.trim().to_string(), at: w.at.trim().to_string(), status: "decided".into(), statement: w.reason.trim().to_string(), sources: w.source.clone().into_iter().collect(), supersedes: None, file: file.clone(), open: owner.clone(), facts: None, private: false });
         }
     }
     out
@@ -446,29 +449,57 @@ pub fn is_day(s: &str) -> bool {
     chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").is_ok()
 }
 
-/// The decision `rows[i]` replaces (its `supersedes:`), by its place in `rows` (0.4.18): the one with that
-/// `id` on the same definition, or, written as a date, the only decision with no id on the same item (the
-/// same row, field or definition) made that day: `supersedes: 2026-12-12` closes the question asked then.
-pub fn supersedes_which(rows: &[Row], i: usize) -> Option<usize> {
-    let r = &rows[i];
-    let sup = r.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    if let Some(j) = rows.iter().position(|x| x.open == r.open && x.id.as_deref().map(str::trim) == Some(sup)) {
-        return Some(j);
+/// The decisions `supersedes:` can name, indexed once (0.4.18 review): by id on a definition, and the ones
+/// with no id by the item and day they were made. Linear in the rows, however many say `supersedes:`.
+pub struct Named {
+    by_id: std::collections::HashMap<(String, String), usize>,
+    by_day: std::collections::HashMap<(&'static str, String, String, String), Vec<usize>>,
+}
+
+impl Named {
+    pub fn of(rows: &[Row]) -> Named {
+        let mut by_id = std::collections::HashMap::new();
+        let mut by_day: std::collections::HashMap<(&'static str, String, String, String), Vec<usize>> = std::collections::HashMap::new();
+        for (j, x) in rows.iter().enumerate() {
+            match x.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) => {
+                    by_id.entry((x.open.clone(), id.to_string())).or_insert(j);
+                }
+                None => by_day.entry((x.on, x.open.clone(), x.name.clone(), x.at.trim().to_string())).or_default().push(j),
+            }
+        }
+        Named { by_id, by_day }
     }
-    if !is_day(sup) {
-        return None;
-    }
-    let same_day: Vec<usize> = rows.iter().enumerate().filter(|(j, x)| *j != i && x.open == r.open && x.name == r.name && x.on == r.on && x.id.is_none() && x.at.trim() == sup).map(|(j, _)| j).collect();
-    match same_day.as_slice() {
-        [one] => Some(*one),
-        _ => None,
+
+    /// The decision `rows[i]` replaces (its `supersedes:`), by its place in `rows`: the one with that `id` on
+    /// the same definition, or, written as a day, the only decision with no id on the same item (the same
+    /// row, field or definition) made that day: `supersedes: 2026-12-12` closes the question asked then.
+    /// Never itself.
+    pub fn which(&self, rows: &[Row], i: usize) -> Option<usize> {
+        let r = &rows[i];
+        let sup = r.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        if let Some(j) = self.by_id.get(&(r.open.clone(), sup.to_string())).copied().filter(|j| *j != i) {
+            return Some(j);
+        }
+        if !is_day(sup) {
+            return None;
+        }
+        let same: Vec<usize> = self.by_day.get(&(r.on, r.open.clone(), r.name.clone(), sup.to_string())).map(|v| v.iter().copied().filter(|j| *j != i).collect()).unwrap_or_default();
+        match same.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
     }
 }
 
 /// The places in `rows` of the decisions a later one replaces (`supersedes:`): an open question there is
 /// answered, so To settle and `status: open` leave it out (0.4.18).
 pub fn replaced(rows: &[Row]) -> std::collections::HashSet<usize> {
-    (0..rows.len()).filter_map(|i| supersedes_which(rows, i)).collect()
+    if !rows.iter().any(|r| r.supersedes.is_some()) {
+        return std::collections::HashSet::new();
+    }
+    let named = Named::of(rows);
+    (0..rows.len()).filter(|i| rows[*i].supersedes.is_some()).filter_map(|i| named.which(rows, i)).collect()
 }
 
 /// The questions still to settle: open, or two sources that disagree, and not replaced by a later
@@ -499,7 +530,7 @@ pub fn select(ont: &Ontology, f: &Filter) -> Vec<Row> {
         .enumerate()
         // `open` is everything not settled: an open question, and two sources that disagree, that no later
         // decision replaces (`supersedes:`, 0.4.18)
-        .filter(|(i, r)| f.status.as_ref().map(|s| { let s = s.trim().to_ascii_lowercase(); (r.status == s || (s == "open" && r.status == "conflict")) && !(s == "open" && gone.contains(i)) }).unwrap_or(true))
+        .filter(|(i, r)| f.status.as_ref().map(|s| { let s = s.trim().to_ascii_lowercase(); (r.status == s || (s == "open" && r.status == "conflict")) && !((s == "open" || s == "conflict") && gone.contains(i)) }).unwrap_or(true))
         .map(|(_, r)| r)
         .filter(|r| has(&r.by, &f.by))
         .filter(|r| f.source_kind.as_ref().map(|k| r.sources.iter().any(|s| s.kind.eq_ignore_ascii_case(k.trim()))).unwrap_or(true))

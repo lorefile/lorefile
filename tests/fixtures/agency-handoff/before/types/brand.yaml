@@ -8,8 +8,8 @@ properties:
   client_id: string
   name: string
 relationships:
-  onboarded_for:
+  belongs_to:
     to: Client
     cardinality: many-to-one
     via: client_id
-    description: The company coordinating onboarding for this measured brand.
+    description: The client this brand belongs to, the company that signs for it.

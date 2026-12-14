@@ -103,8 +103,11 @@ fn corrected_ops() -> Value {
     closes["supersedes"] = json!("2026-12-12");
     json!([
         { "op": "set_row", "type": "Brand", "key": "fennel-outdoor", "set": { "client_id": "fennel-outdoor", "name": "Fennel Outdoor" }, "decided": email("Sam Lee", "2026-12-08", "Record Fennel Outdoor as the measured brand and its own contracting client.") },
-        { "op": "set_row", "type": "Client", "key": "harbor-pine", "set": { "organization_role_status": "Agency and data partner for Fennel Outdoor." }, "decided": [closes, open("Which project, dataset and tables will Harbor & Pine use, and with what access?")] },
-        { "op": "set_row", "type": "Client", "key": "fennel-outdoor", "set": { "name": "Fennel Outdoor", "lifecycle_stage": "onboarding", "warehouse_status": "Agreed route: the agency's BigQuery, not verified." }, "decided": pr("Use a dedicated input dataset and a separate output path.") },
+        // two roles, each a field holding the other's key and a link (the client that signs, the agency that supplies its data)
+        { "op": "add_property", "type": "Client", "property": "data_partner_id", "datatype": "string", "description": "The client_id of the agency that supplies this client's data, when one does." },
+        { "op": "add_relationship", "type": "Client", "name": "data_partner", "to": "Client", "cardinality": "many-to-one", "via": "data_partner_id", "description": "The agency that supplies this client's data; the client itself signs." },
+        { "op": "set_row", "type": "Client", "key": "harbor-pine", "set": { "organization_role_status": "Agency and data partner for Fennel Outdoor.", "warehouse_status": "See the source harbor_bigquery." }, "decided": [closes, open("Which project, dataset and tables will Harbor & Pine use, and with what access?")] },
+        { "op": "set_row", "type": "Client", "key": "fennel-outdoor", "set": { "name": "Fennel Outdoor", "lifecycle_stage": "onboarding", "data_partner_id": "harbor-pine", "warehouse_status": "See the source harbor_bigquery." }, "decided": pr("Use a dedicated input dataset and a separate output path.") },
         { "op": "set_row", "type": "MeasurementDiscovery", "key": "fennel-onboarding", "set": { "client_id": "fennel-outdoor", "requested_service": "First model for 2027 planning." }, "decided": [open("Which budget decision should the first model inform?"), open("Which channel does the first test hold out?")] },
         { "op": "add_property", "type": "MediaSpendDaily", "property": "impressions", "datatype": "integer", "description": "Only when the platform reports it at this grain; empty otherwise." },
         { "op": "add_property", "type": "MediaSpendDaily", "property": "reach", "datatype": "integer", "description": "Unique reach at this row's grain, only when reported; never add it across rows." },
@@ -152,10 +155,9 @@ fn the_corrected_suggestion_takes_the_first_ones_place_and_leaves_only_questions
         assert!(!got.iter().any(|g| g.starts_with(gone)), "{} still there: {:?}", gone, got);
     }
     // one pull request still proves three facts: a question asked once, never a reason to send it again
-    if got.iter().any(|g| g.starts_with("W179")) {
-        let note = second["note"].as_str().unwrap();
-        assert!(note.contains("don't send it again") && !note.contains("replaces:"), "{}", note);
-    }
+    assert!(got.iter().any(|g| g.starts_with("W179")), "{:?}", got);
+    let note = second["note"].as_str().unwrap();
+    assert!(note.contains("don't send it again") && !note.contains("replaces:"), "{}", note);
     // the first waits no more: replaced by the second
     let p: Value = serde_json::from_str(&walk_find(&dir, &format!("{}.json", id))).unwrap();
     assert_eq!(p["status"], "replaced", "{}", p);
@@ -215,7 +217,7 @@ fn a_new_entity_or_link_like_one_already_there_is_asked_about() {
     ], "reason": "Spend and ownership" }))])[0]);
     let w = said(&a["diagnostics"], "W180");
     assert!(w.contains("`MediaSpend` looks like `MediaSpendDaily`"), "{}", a);
-    assert!(w.contains("which `Brand.onboarded_for` already joins"), "{}", a);
+    assert!(w.contains("which `Brand.belongs_to` already joins"), "{}", a);
 }
 
 #[test]
@@ -233,4 +235,55 @@ fn a_space_with_open_questions_or_columns_as_text_says_so() {
     let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--no-examples", "--dir", dir.to_str().unwrap()]).output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(out.contains("W175") && out.contains("W176"), "{}", out);
+}
+
+/// Only questions about what it means (here W177): the agent is told to look, never to change something to
+/// silence one, nor to send it round again for that alone.
+#[test]
+fn a_suggestion_that_only_asks_says_look_and_never_silence_it() {
+    let dir = space("asks");
+    let a = answer(&talk(&dir, &[call(1, "propose_patch", json!({ "op": "set_row", "type": "Client", "key": "harbor-pine", "set": { "onboarding_context": "Kickoff call booked." }, "decided": email("Sam Lee", "2026-12-14", "Booked the kickoff call for next week."), "reason": "Kickoff booked" }))])[0]);
+    assert_eq!(codes(&a["diagnostics"]), vec!["W177 Client".to_string()], "{}", a);
+    let note = a["note"].as_str().unwrap();
+    assert!(note.contains("Never change something only to make a question go away") && note.contains(&format!("`replaces: \"{}\"`", a["queued"].as_str().unwrap())), "{}", note);
+}
+
+/// A caller who may not see private definitions never reads them in these warnings: a private open question
+/// is not quoted by W177, a private field's value not by W175, a private entity not named by W180.
+#[test]
+fn the_new_warnings_never_quote_what_is_private() {
+    let dir = space("private");
+    let file = dir.join("types/client.yaml");
+    let text = fs::read_to_string(&file).unwrap()
+        .replace("  organization_role_status: string\n", "  organization_role_status: string\n  internal_note:\n    type: string\n    private: true\n")
+        .replace("    organization_role_status: Role not confirmed yet.\n", "    organization_role_status: Role not confirmed yet.\n    internal_note: 'TBD: secret margin plan'\n")
+        .replace("        status: open\n", "        status: open\n      - by: Priya Shah\n        at: 2026-12-13\n        source:\n          kind: slack\n          ref: Leadership thread\n        statement: Decide whether to share the secret margin plan.\n        status: open\n        private: true\n");
+    fs::write(&file, text).unwrap();
+    fs::write(dir.join("types/hidden_spend.yaml"), "entity: MediaSpendDaily2\nprivate: true\ndescription: Hidden.\nproperties:\n  date: { type: date, key: true }\n  location: string\n  spend: number\n").unwrap();
+    let a = answer(&talk(&dir, &[call(1, "propose_patch", json!({ "ops": [
+        { "op": "set_row", "type": "Client", "key": "harbor-pine", "set": { "onboarding_context": "Kickoff call booked." }, "decided": email("Sam Lee", "2026-12-14", "Booked the kickoff call for next week.") },
+        { "op": "add_type", "name": "MediaSpendDaily3", "domain": "Marketing Data Contracts", "description": "Spend.", "properties": { "date": "date", "location": "string", "spend": "number", "campaign_id": { "type": "string", "key": true } } }
+    ], "reason": "Kickoff" }))])[0]);
+    let all = a.to_string();
+    assert!(!all.contains("secret margin plan") && !all.contains("Decide whether to share") && !all.contains("MediaSpendDaily2"), "{}", all);
+}
+
+/// With edits on, a change that answers an open question (so it leaves To settle) still waits for a person.
+#[test]
+fn closing_a_question_waits_for_a_person_even_with_edits_on() {
+    let dir = space("edit");
+    let mut closes = email("Sam Lee", "2026-12-08", "Confirmed Harbor & Pine is the agency and data partner.");
+    closes["supersedes"] = json!("2026-12-12");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["mcp", "--dir", dir.to_str().unwrap(), "--no-examples", "--allow-edit"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"chat"}}})).unwrap();
+        writeln!(stdin, "{}", call(1, "propose_patch", json!({ "op": "set_row", "type": "Client", "key": "harbor-pine", "set": { "organization_role_status": "Agency and data partner." }, "decided": closes, "reason": "Role confirmed" }))).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let reply: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().nth(1).unwrap()).unwrap();
+    let a = answer(&reply);
+    assert_eq!(a["written"], false, "{}", a);
+    assert!(a["queued"].as_str().is_some() && a["note"].as_str().unwrap().contains("leaves To settle"), "{}", a);
+    assert!(fs::read_to_string(dir.join("types/client.yaml")).unwrap().contains("Role not confirmed yet."), "nothing written");
 }

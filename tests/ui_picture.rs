@@ -101,7 +101,7 @@ fn a_small_suggestion_draws_every_card_in_its_section_and_no_arrow_through_a_car
     assert!(got["edges"].as_array().unwrap().iter().any(|e| e[0] == "PurchaseOrder" && e[1] == "Supplier" && e[2] == "placed with"), "labelled with the connection's words: {}", got["edges"]);
     assert_eq!(got["same"], true, "the same parts give the same picture");
     assert_eq!(got["sentence"], "Adds 2 sections, 6 kinds of things and 5 connections.");
-    assert_eq!(got["more"], "Adds 2 sections, 6 kinds of things and 5 connections; and 3 other things (metrics, guardrails, words…).");
+    assert_eq!(got["more"], "Adds 2 sections, 6 kinds of things and 5 connections, plus 3 other things (metrics, guardrails, words…).");
     assert_eq!(got["noAdd"], serde_json::json!(["Variant"]), "the filter takes the new cards out");
 }
 

@@ -38,6 +38,8 @@ pub struct Queued {
     /// The warnings that were already there in the files it sends and are still there (0.4.15): what an
     /// agent rewriting a definition has to hear too.
     pub still_open: Vec<validate::Diag>,
+    /// Sent with `replaces` (0.4.18): questions it still asks are said as asked once, never "send it again".
+    pub resent: bool,
     /// The same kind of warnings in definitions it doesn't touch (`elsewhere`, one line).
     pub elsewhere: Vec<validate::Diag>,
     pub stats: crate::ontology::Stats,
@@ -213,8 +215,10 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &rels[0]);
     crate::events::emit(root, crate::events::created(&p, &summary, ont));
     let mut added: Vec<validate::Diag> = out.diagnostics.iter().filter(|d| d.level == Level::Warning).cloned().collect();
-    // what it leaves out of date or says twice, against the space as it was (0.4.18, W177 to W180)
-    added.extend(crate::self_check::of_change(ont, &after_ont));
+    // what it leaves out of date or says twice, against the space as it was (0.4.18, W177 to W180), counted too
+    let asked = crate::self_check::of_change(ont, &after_ont);
+    let warnings = warnings + asked.len();
+    added.extend(asked);
     // already there, in what it sends, and still there: kept apart from what it adds (0.4.15)
     let was = |d: &validate::Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message);
     let listed = |d: &validate::Diag| out.diagnostics.iter().any(|x| x.code == d.code && x.message == d.message);
@@ -223,7 +227,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     still_open.sort_by(|a, b| a.code.cmp(b.code));
     // the same kind in what it didn't touch, said in one line
     let elsewhere: Vec<validate::Diag> = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
-    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, stats: after_ont.stats(), summary, format: raised.map(|r| r.words) })
+    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -268,15 +272,21 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
         if q.added.len() > SHOWN_WARNINGS {
             j["more_warnings"] = json!(q.added.len() - SHOWN_WARNINGS);
         }
-        j["fix_first"] = json!(format!(
-            "{}. Fix each one you can from what you were told, never by inventing a table or a name: send the corrected files with propose_bundle again, with `replaces: \"{}\"`, so the person reviews only the corrected one. Tell the user which you left, and why.",
-            match q.added.len() {
-                1 => "1 warning above".to_string(),
-                n if n <= SHOWN_WARNINGS => format!("{} warnings above", n),
-                n => format!("{} warnings: the first {} above, the rest counted in `more_warnings`", n, SHOWN_WARNINGS),
-            },
-            p.id
-        ));
+        let asks = q.added.iter().filter(|d| crate::self_check::asks(d)).count();
+        j["fix_first"] = if asks == q.added.len() {
+            // only questions about what it means (W177 to W180, 0.4.18 review): looked at, never silenced
+            json!(crate::self_check::asks_words(asks, if q.resent { None } else { Some(p.id.as_str()) }))
+        } else {
+            json!(format!(
+                "{}. Fix each one you can from what you were told, never by inventing a table or a name: send the corrected files with propose_bundle again, with `replaces: \"{}\"`, so the person reviews only the corrected one. Tell the user which you left, and why.",
+                match q.added.len() {
+                    1 => "1 warning above".to_string(),
+                    n if n <= SHOWN_WARNINGS => format!("{} warnings above", n),
+                    n => format!("{} warnings: the first {} above, the rest counted in `more_warnings`", n, SHOWN_WARNINGS),
+                },
+                p.id
+            ))
+        };
     }
     // what was already wrong in the files it sends and is still there (0.4.15), apart from what it adds
     if !q.still_open.is_empty() {

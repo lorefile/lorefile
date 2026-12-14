@@ -24,6 +24,18 @@ pub fn asks(d: &Diag) -> bool {
     matches!(d.code, "W177" | "W178" | "W179" | "W180")
 }
 
+/// What an answer says when every warning a suggestion adds is a question about what it means (`asks`):
+/// look at each, change what is wrong, leave what is right and say why; never change something only to
+/// silence one. `queued`: the suggestion's id on its first send; `None` on the corrected one (`replaces`),
+/// which is never sent round again for questions alone.
+pub fn asks_words(n: usize, queued: Option<&str>) -> String {
+    let qs = if n == 1 { "1 question".to_string() } else { format!("{} questions", n) };
+    match queued {
+        Some(id) => format!("it asks {} about what it changes (`diagnostics`, each with its `fix`): look at each. Where one shows something wrong, correct it and send the corrected suggestion with `replaces: \"{}\"`; where it is right as it is, leave it and tell the user why. Never change something only to make a question go away", qs, id),
+        None => format!("it still asks {} about what it changes (`diagnostics`): you sent this as the corrected one, so leave each that is right as it is, tell the user which you left and why, and don't send it again for {} alone", qs, if n == 1 { "it" } else { "those" }),
+    }
+}
+
 /// How many facts one link may prove in a suggestion before an agent is asked to check each (W179).
 pub const MANY_FACTS: usize = 3;
 
@@ -38,12 +50,62 @@ pub fn for_review(before: &Ontology, after: &Ontology) -> Vec<serde_json::Value>
     found(before, after).into_iter().map(|(d, words)| serde_json::json!({ "code": d.code, "text": words, "file": d.file })).collect()
 }
 
+/// The open questions a suggestion closes (they leave To settle), as the review tells a person (0.4.18
+/// review): "This answers Priya Shah's open question \"…\" (2026-12-12): it leaves To settle."
+pub fn settles(before: &Ontology, after: &Ontology) -> Vec<String> {
+    let pb;
+    let pa;
+    let (before, after) = match public(before, after) {
+        Some((b, a)) => {
+            pb = b;
+            pa = a;
+            (&pb, &pa)
+        }
+        None => (before, after),
+    };
+    let key = |r: &Row| format!("{}|{}|{}|{:?}|{}|{}|{}", r.on, r.open, r.name, r.id, r.by, r.at, r.statement);
+    let still: std::collections::HashSet<String> = crate::decisions::to_settle(after).iter().map(key).collect();
+    crate::decisions::to_settle(before)
+        .into_iter()
+        .filter(|q| !q.private)
+        .filter(|q| !still.contains(&key(q)))
+        .filter(|q| crate::decisions::all(after).iter().any(|x| key(x) == key(q)))
+        .map(|q| {
+            let who = if q.by.is_empty() { "an".to_string() } else { format!("{}'s", q.by) };
+            let when = if q.at.is_empty() { String::new() } else { format!(" ({})", q.at) };
+            format!("This answers {} open question on {}, \"{}\"{}: it leaves To settle.", who, where_words(&q).replace('`', ""), said(&q.statement), when)
+        })
+        .collect()
+}
+
+/// The space without what is private, before and after, when anything is (0.4.18 review): a warning never
+/// quotes, names or gives away a private definition, a private field's value or a private decision, to
+/// any caller. `None` when nothing is private.
+fn public(before: &Ontology, after: &Ontology) -> Option<(Ontology, Ontology)> {
+    let (sb, sa) = (crate::private::PrivateSet::of(before), crate::private::PrivateSet::of(after));
+    if sb.is_empty() && sa.is_empty() {
+        return None;
+    }
+    Some((crate::private::public_view(before, &sb), crate::private::public_view(after, &sa)))
+}
+
 /// Each warning with the sentence a person reads for it.
 fn found(before: &Ontology, after: &Ontology) -> Vec<(Diag, String)> {
+    let pb;
+    let pa;
+    let (before, after) = match public(before, after) {
+        Some((b, a)) => {
+            pb = b;
+            pa = a;
+            (&pb, &pa)
+        }
+        None => (before, after),
+    };
     let mut out = Vec::new();
     twice_over(before, after, &mut out);
-    let was = crate::decisions::all(before);
-    let now = crate::decisions::all(after);
+    // a decision that says `private: true` is never quoted, wherever it sits (a row's own decisions too)
+    let was: Vec<Row> = crate::decisions::all(before).into_iter().filter(|r| !r.private).collect();
+    let now: Vec<Row> = crate::decisions::all(after).into_iter().filter(|r| !r.private).collect();
     let key = |r: &Row| format!("{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}", r.on, r.open, r.name, r.id, r.by, r.at, r.status, r.statement, r.sources);
     let old: std::collections::HashSet<String> = was.iter().map(key).collect();
     let fresh: Vec<usize> = (0..now.len()).filter(|i| !old.contains(&key(&now[*i]))).collect();
@@ -59,7 +121,7 @@ fn found(before: &Ontology, after: &Ontology) -> Vec<(Diag, String)> {
 /// A name's words, lower case, one plural `s` off: `MediaSpendDaily` and `media_spend_daily` give
 /// media, spend, daily; `Clients` gives client.
 fn words(name: &str) -> Vec<String> {
-    crate::ontology::snake(name).split(|c: char| c == '_' || c == ' ' || c == '-').filter(|w| !w.is_empty()).map(|w| {
+    crate::ontology::snake(name).split(['_', ' ', '-']).filter(|w| !w.is_empty()).map(|w| {
         let w = w.to_lowercase();
         if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_string() } else { w }
     }).collect()
@@ -70,19 +132,40 @@ const PLAIN_FIELDS: [&str; 8] = ["id", "name", "description", "created_at", "upd
 
 /// W180: a new entity like one already there, a new link beside one already there.
 fn twice_over(before: &Ontology, after: &Ontology, out: &mut Vec<(Diag, String)>) {
-    for (name, t) in after.types.iter().filter(|(n, _)| before.type_(n).is_none()) {
+    // the entities already there and still there after it (one it retires or renames is no reason), each
+    // with its name's words, worked out once (0.4.18 review)
+    let there: Vec<(&String, &crate::schema::TypeDef, Vec<String>)> = before
+        .types
+        .iter()
+        .filter(|(n, o)| o.retired.is_none() && after.types.get(*n).is_some_and(|a| a.retired.is_none()))
+        .map(|(n, o)| (n, o, words(n)))
+        .collect();
+    for (name, t) in after.types.iter().filter(|(n, _)| !before.types.contains_key(*n)) {
         let mine = words(name);
         let fields: Vec<String> = t.properties.keys().map(|k| k.to_lowercase()).filter(|k| !PLAIN_FIELDS.contains(&k.as_str())).collect();
-        for (other, o) in before.types.iter().filter(|(_, o)| o.retired.is_none()) {
-            // a kind of the other, or its parent, is meant to be like it
-            if t.parent.as_deref() == Some(other.as_str()) || o.parent.as_deref() == Some(name.as_str()) {
+        for (other, o, theirs) in there.iter().map(|(n, o, w)| (*n, *o, w)) {
+            let same_name = mine == *theirs;
+            let held = !mine.is_empty() && !theirs.is_empty() && (mine.iter().all(|w| theirs.contains(w)) || theirs.iter().all(|w| mine.contains(w)));
+            if !(same_name || held) {
                 continue;
             }
-            let theirs = words(other);
+            // a kind of the other, or its parent, is meant to be like it; two a link joins, or one whose rows
+            // name the other's (an ad's `adset_id`), are two things that meet (0.4.18 review)
+            if after.is_a(name, other) || after.is_a(other, name) {
+                continue;
+            }
+            if after.relationships.iter().any(|r| (r.from == *name && r.to == *other) || (r.from == *other && r.to == *name)) {
+                continue;
+            }
+            let names_other = |x: &crate::schema::TypeDef, y: &crate::schema::TypeDef| {
+                let keys: Vec<&String> = y.properties.iter().filter(|(_, p)| p.normalize().key).map(|(k, _)| k).collect();
+                !keys.is_empty() && keys.iter().all(|k| x.properties.iter().any(|(n, p)| n.eq_ignore_ascii_case(k) && !p.normalize().key))
+            };
+            if names_other(t, o) || names_other(o, t) {
+                continue;
+            }
             let shared: Vec<&String> = fields.iter().filter(|f| o.properties.keys().any(|k| k.eq_ignore_ascii_case(f))).collect();
-            let same_name = mine == theirs;
-            let held = !mine.is_empty() && !theirs.is_empty() && (mine.iter().all(|w| theirs.contains(w)) || theirs.iter().all(|w| mine.contains(w)));
-            if !(same_name || (held && shared.len() >= 2)) {
+            if !same_name && shared.len() < 2 {
                 continue;
             }
             let why = if same_name { "the same name".to_string() } else { format!("a name that holds the other's words, and {} shared field{} ({})", shared.len(), if shared.len() == 1 { "" } else { "s" }, shared.iter().take(4).map(|s| format!("`{}`", s)).collect::<Vec<_>>().join(", ")) };
@@ -99,13 +182,26 @@ fn twice_over(before: &Ontology, after: &Ontology, out: &mut Vec<(Diag, String)>
             break;
         }
     }
-    let had = |a: &str, b: &str| before.relationships.iter().filter(|r| r.retired.is_none()).find(|r| (r.from == a && r.to == b) || (r.from == b && r.to == a));
-    for rel in after.relationships.iter().filter(|r| r.retired.is_none() && !before.relationships.iter().any(|b| b.from == r.from && b.name == r.name)) {
+    // the links already there and still there after it, by the two entities they join (either way round)
+    let live_after: std::collections::HashSet<(&str, &str)> = after.relationships.iter().filter(|r| r.retired.is_none()).map(|r| (r.from.as_str(), r.name.as_str())).collect();
+    let mut by_pair: std::collections::HashMap<(String, String), &crate::ontology::Relationship> = std::collections::HashMap::new();
+    for r in before.relationships.iter().filter(|r| r.retired.is_none() && live_after.contains(&(r.from.as_str(), r.name.as_str()))) {
+        let pair = if r.from <= r.to { (r.from.clone(), r.to.clone()) } else { (r.to.clone(), r.from.clone()) };
+        by_pair.entry(pair).or_insert(r);
+    }
+    let was: std::collections::HashSet<(&str, &str)> = before.relationships.iter().map(|r| (r.from.as_str(), r.name.as_str())).collect();
+    let had = |a: &str, b: &str| by_pair.get(&if a <= b { (a.to_string(), b.to_string()) } else { (b.to_string(), a.to_string()) }).copied();
+    for rel in after.relationships.iter().filter(|r| r.retired.is_none() && !was.contains(&(r.from.as_str(), r.name.as_str()))) {
         // a link between two entities that were there before, which a link already joins
-        if before.type_(&rel.from).is_none() || before.type_(&rel.to).is_none() {
+        if !before.types.contains_key(&rel.from) || !before.types.contains_key(&rel.to) {
             continue;
         }
         let Some(old) = had(&rel.from, &rel.to) else { continue };
+        // its own table, or another field than the one already there: rows that meet another way (a brand's
+        // signing client and its agency), each link its own role (0.4.18 review)
+        if rel.source.is_some() || (rel.via.is_some() && old.via.is_some() && rel.via != old.via) {
+            continue;
+        }
         out.push(warn(
             "W180",
             &rel.file,
@@ -176,7 +272,8 @@ fn answered(now: &[Row], fresh: &[usize], old: &std::collections::HashSet<String
         let beside: Vec<&Row> = fresh.iter().map(|i| &now[*i]).filter(|n| n.on == open.on && n.open == open.open && n.name == open.name && n.status == "decided").collect();
         let Some(first) = beside.first() else { continue };
         // how the new decision names the question: its id, or the day it was asked when that day is its own
-        let same_day = now.iter().filter(|x| x.on == open.on && x.open == open.open && x.name == open.name && x.id.is_none() && x.at.trim() == open.at.trim()).count();
+        // the decisions with no id made that day on the item, this suggestion's own left out: they never name themselves
+        let same_day = now.iter().enumerate().filter(|(j, x)| !fresh.contains(j) && x.on == open.on && x.open == open.open && x.name == open.name && x.id.is_none() && x.at.trim() == open.at.trim()).count();
         let name_it = match (&open.id, crate::decisions::is_day(&open.at), same_day) {
             (Some(id), _, _) => format!("add `supersedes: {}` to your decision", id.trim()),
             (None, true, 1) => format!("add `supersedes: {}` (the day it was asked) to your decision", open.at.trim()),
@@ -238,11 +335,17 @@ fn sources_said(before: &Ontology, after: &Ontology, now: &[Row], fresh: &[usize
     }
 }
 
+/// One fact a link is cited for: its decision's place, the link's name and how it is shown.
+type Cited = (usize, String, String);
+
 /// W179: one link (or one file) cited as the proof for `MANY_FACTS` or more different facts this suggestion adds.
 fn one_link_many_facts(now: &[Row], fresh: &[usize], out: &mut Vec<(Diag, String)>) {
-    // grouped by what is cited, in the order first cited: its link, or its path when it has none
-    let mut groups: Vec<(String, Vec<(usize, String, String)>)> = Vec::new();
-    for i in fresh {
+    // grouped by what is cited, in the order first cited: its link, or its path when it has none. Only what
+    // it says was decided: an open question citing where it was asked proves nothing (0.4.18 review)
+    let mut groups: Vec<(String, Vec<Cited>)> = Vec::new();
+    let mut place: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut seen: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
+    for i in fresh.iter().filter(|i| now[**i].status == "decided") {
         let r = &now[*i];
         for src in r.sources.iter().filter(|s| crate::references::is_reference(s)) {
             // grouped by what is really cited; said as answers show it (a secret link or path is "(not shown)")
@@ -250,13 +353,12 @@ fn one_link_many_facts(now: &[Row], fresh: &[usize], out: &mut Vec<(Diag, String
             let shown = crate::references::shown_source(src);
             let what = shown.link.clone().filter(|l| !l.trim().is_empty()).or_else(|| shown.reference.clone()).unwrap_or_default();
             let name = shown.reference.clone().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| what.clone());
-            match groups.iter_mut().find(|(w, _)| *w == cited) {
-                Some((_, list)) => {
-                    if !list.iter().any(|(j, _, _)| now[*j].statement == r.statement) {
-                        list.push((*i, name, what));
-                    }
-                }
-                None => groups.push((cited, vec![(*i, name, what)])),
+            let g = *place.entry(cited.clone()).or_insert_with(|| {
+                groups.push((cited.clone(), Vec::new()));
+                groups.len() - 1
+            });
+            if seen.insert((g, r.statement.clone())) {
+                groups[g].1.push((*i, name, what));
             }
         }
     }

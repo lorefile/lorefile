@@ -92,14 +92,15 @@ fn a_bundle_rewording_definitions_hears_what_is_still_open_in_them_and_only_ther
     assert_eq!((j["ok"].clone(), j["warnings"].clone()), (json!(true), json!(0)), "it adds nothing wrong: {}", j);
     assert!(j.get("diagnostics").is_none(), "{}", j);
     // what was already wrong in the four definitions it rewrote, apart from what it adds, with the op for each
-    assert_eq!(codes(&j["still_open"]), ["W171 BusinessRevenueDaily", "W171 MediaSpendDaily", "W172 BusinessRevenueDaily", "W172 MediaSpendDaily"], "{}", j);
+    // and, from 0.4.18, the open question the client's row keeps as text ("Open: confirm …", W175)
+    assert_eq!(codes(&j["still_open"]), ["W171 BusinessRevenueDaily", "W171 MediaSpendDaily", "W172 BusinessRevenueDaily", "W172 MediaSpendDaily", "W175 Client"], "{}", j);
     let w171 = j["still_open"].as_array().unwrap().iter().find(|d| d["code"] == "W171").unwrap();
     assert!(w171["fix"].as_str().unwrap().contains("set_key"), "{}", w171);
     let w172 = j["still_open"].as_array().unwrap().iter().find(|d| d["code"] == "W172").unwrap();
     assert!(w172["fix"].as_str().unwrap().contains("set_relationship_via"), "{}", w172);
     let fix = j["fix_first"].as_str().unwrap();
-    assert!(fix.starts_with("4 warnings were already in what you changed and still there (`still_open`)."), "{}", fix);
-    assert!(j["note"].as_str().unwrap().contains("4 already in these files are still there (`still_open`): fix them before you tell the user it is done"), "{}", j["note"]);
+    assert!(fix.starts_with("5 warnings were already in what you changed and still there (`still_open`)."), "{}", fix);
+    assert!(j["note"].as_str().unwrap().contains("5 already in these files are still there (`still_open`): fix them before you tell the user it is done"), "{}", j["note"]);
     // the one it didn't touch is named in a line, to fix only if asked
     assert!(j["elsewhere"].as_str().unwrap().starts_with("1 more in definitions you didn't change: MarketingTableMapping (W173). Fix it only if the user asked you to change it."), "{}", j);
     // the link's fix says to drop a link no row names, first, and never to add a field
@@ -199,7 +200,8 @@ fn a_link_fix_and_a_whole_file_each_hear_their_own() {
     let j = answer(&r[0]);
     assert!(!codes(&j["diagnostics"]).iter().any(|c| c.starts_with("W171")), "the key it didn't touch isn't what it adds: {}", j);
     assert!(j.get("still_open").is_none(), "{}", j);
-    assert!(j["elsewhere"].as_str().unwrap().contains("MediaSpendDaily (W171)"), "{}", j);
+    // MediaSpendDaily's own W171 is among them (the first three are named; from 0.4.18 the client's W175 is one)
+    assert!(j["elsewhere"].as_str().unwrap().starts_with("5 more in definitions you didn't change: ") && j["elsewhere"].as_str().unwrap().contains("Client (W175)"), "{}", j);
     let c = answer(&r[1]);
     assert_eq!(codes(&c["still_open"]), ["W171 BusinessRevenueDaily", "W172 BusinessRevenueDaily"], "{}", c);
     let _ = fs::remove_dir_all(&dir);

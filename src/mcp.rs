@@ -46,7 +46,7 @@ const KINDS_RULE: &str = "Entities can be kinds of others (`extends`): a kind ge
 const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails, and often a source of its own (one client's or one brand's table), so ask `where_is` about the kind.";
 /// How to model, as every agent that may suggest is told it (0.4.14): the shapes Lorefile can use, each
 /// in one short sentence, and the warnings (W171, W172, W173) that answer when a suggestion misses one.
-const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so change or extend what exists, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field is optional unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why.";
+const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 const REFERENCES_RULE: &str = "A screenshot, an email, call notes or a PDF the user gives you as proof of something is a reference file, not data, and Lorefile never stores it (a file whose rows and columns are data goes to `match_file`; when unsure which, ask). When the user wants it kept (ask first if they haven't said so), call `where_is` with `file` (a few words about it): it names the places this space keeps files (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), the default one and its saving rule. Save the file there with your own connector, following the rule, then link it with `propose_patch` op `add_decision` on the narrowest definition it settles (one client's fact on that client's row), its `decided.source` being {kind: \"file\", ref: its path there, link: its https address as your connector gave it back}, and `by` and `at` who decided what it shows and when, as for any decision. Never invent a link or a path. If you can't save it, tell the user where it goes (the place and the path) and link it once they say it is there. `describe` lists a definition's `references`; open one with your own connector: Lorefile never fetches it.";
@@ -820,7 +820,12 @@ impl<'a> Server<'a> {
         let mut note = Self::outcome_note(out, edit, queued);
         // what it adds, said where an agent looks first, with how to send the fix in its place (0.4.18)
         let adds = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Warning).count();
-        if adds > 0 && out.ok {
+        let asks = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Warning && crate::self_check::asks(d)).count();
+        if adds > 0 && adds == asks && out.ok {
+            // only questions about what it means (W177 to W180): answered by looking, never by a change made to
+            // silence one, such as a `supersedes` on a question it doesn't answer (0.4.18 review)
+            note = format!("{}; {}", note.trim_end_matches('.'), crate::self_check::asks_words(asks, queued.map(|p| p.id.as_str())));
+        } else if adds > 0 && out.ok {
             note = match queued {
                 Some(p) => format!("{}; it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told and send the corrected suggestion with `replaces: \"{}\"`, so the person reviews only that one", note.trim_end_matches('.'), plural_warnings(adds), p.id),
                 None => format!("{}; it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told", note.trim_end_matches('.'), plural_warnings(adds)),
@@ -856,8 +861,9 @@ impl<'a> Server<'a> {
         if out.refused.is_some() || !out.ok || files.is_empty() {
             return;
         }
-        let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
-        if let Some((after, _)) = crate::review::overlay(&ont.root, &ov) {
+        // compiled only: the check of the whole space is the answer's own already (0.4.18 review)
+        let ov: crate::loader::Overrides = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        if let Ok(after) = edit::compile_many(&ont.root, &ov) {
             out.diagnostics.extend(crate::self_check::of_change(ont, &after));
         }
     }
@@ -875,6 +881,11 @@ impl<'a> Server<'a> {
 
     /// A suggestion this connection sent that still waits for a person (not a reported check).
     fn own_waiting(&self, p: &Proposal, id: &str) -> bool {
+        // inside an app that runs Lorefile, a label that names no person may be shared by everyone using that
+        // app, so it owns nothing to replace (0.4.18 review)
+        if self.embedded && split_via(&self.via).1.is_none() {
+            return false;
+        }
         p.id == id && p.status == "pending" && p.via == self.via && p.check.is_none()
     }
 
@@ -902,14 +913,32 @@ impl<'a> Server<'a> {
     /// one was queued or written.
     fn with_replaced(&self, ont: &Ontology, answer: Json, replaces: Option<String>, out: &Outcome, queued: Option<&Proposal>) -> Json {
         let Some(id) = replaces else { return answer };
-        let new_id = match (queued, out.written) {
-            (Some(p), _) => p.id.clone(),
-            (None, true) => out.commit.clone().unwrap_or_else(|| "a change written directly".to_string()),
-            _ => return answer,
-        };
         let Some(text) = answer["content"][0]["text"].as_str() else { return answer };
         let Ok(mut j) = serde_json::from_str::<Json>(text) else { return answer };
-        self.set_aside_replaced(ont, &id, &new_id, &mut j);
+        match (queued, out.written) {
+            (Some(p), _) => self.set_aside_replaced(ont, &id, &p.id, &mut j),
+            // written straight away (edit mode): the earlier one is set aside with why, never "replaced by" a
+            // suggestion that isn't one (0.4.18 review)
+            (None, true) => {
+                let why = format!("replaced by a corrected change written directly{}", out.commit.as_deref().map(|c| format!(" (commit {})", c)).unwrap_or_default());
+                let done = edit::SpaceLock::take(&ont.root, edit::DECIDE_LOCK).ok().and_then(|_lock| {
+                    let old = proposals::get(&ont.root, &id).filter(|p| self.own_waiting(p, &id))?;
+                    proposals::set_aside(&ont.root, &old.id, &self.via, &why).ok()
+                });
+                match done {
+                    Some(old) => {
+                        if let Some(root) = &self.history_root {
+                            let _ = proposals::close_branch(&ont.root, root, &old);
+                        }
+                        proposals::log(&ont.root, &self.via, &format!("set aside {}: {}", old.id, why), &old.file);
+                        crate::events::emit(&ont.root, crate::events::dismissed(&old.id, &self.via));
+                        j["replaced"] = json!(old.id);
+                    }
+                    None => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
+                }
+            }
+            _ => return answer,
+        }
         // a correction whose only warnings are questions about what it means (W177 to W180): asked once is
         // enough, so it is never sent round again for those alone
         let warning = |d: &&validate::Diag| d.level == crate::validate::Level::Warning;
@@ -917,9 +946,8 @@ impl<'a> Server<'a> {
         let other = out.diagnostics.iter().filter(warning).count() - asks;
         if asks > 0 && other == 0 {
             if let Some(note) = j["note"].as_str().map(|n| n.to_string()) {
-                if let (Some(at), Some(end)) = (note.find("; it adds "), note.find("only that one")) {
-                    let words = format!("; it still asks {} about what it changes (`diagnostics`): you sent this as the corrected one, so leave each that is right as it is, tell the user which you left and why, and don't send it again for {} alone", if asks == 1 { "1 question".to_string() } else { format!("{} questions", asks) }, if asks == 1 { "it" } else { "those" });
-                    j["note"] = json!(format!("{}{}{}", &note[..at], words, &note[end + "only that one".len()..]));
+                if let Some(at) = note.find("; it asks ") {
+                    j["note"] = json!(format!("{}; {}", &note[..at], crate::self_check::asks_words(asks, None)));
                 }
             }
         }
@@ -1188,7 +1216,8 @@ impl<'a> Server<'a> {
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
         let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
         match crate::bundle::queue_within(ont, &before, &spaces_root, &files, &reason, &self.via, "", crate::bundle::BUNDLE, branch, self.max_bundle) {
-            Ok(q) => {
+            Ok(mut q) => {
+                q.resent = replaces.is_some();
                 let mut j = crate::bundle::answer(&q, self.review_link(&q.proposal.id), self.edit);
                 if let Some(id) = replaces {
                     // one decision at a time per space: looked at again and set aside under the decision lock

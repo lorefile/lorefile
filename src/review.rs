@@ -1413,7 +1413,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
             "W172" => json!({ "code": d.code, "text": format!("The link {} says nothing about which rows go together.", n) }),
             "W173" => json!({ "code": d.code, "text": format!("{} keeps where data lives in its fields, where Lorefile can't find it.", label(&n)) }),
             "W175" => json!({ "code": d.code, "text": format!("A row of {} keeps open questions as text (\"Open: …\"), so nobody is asked in To settle.", label(&n)) }),
-            "W176" => json!({ "code": d.code, "text": format!("A row of {} lists columns with their types as text. They belong on the entity whose rows have them, as fields.", label(&n)) }),
+            "W176" => json!({ "code": d.code, "text": format!("{} lists columns with their types as text. They belong on the entity whose rows have them, as fields.", if d.message.starts_with("row ") { format!("A row of {}", label(&n)) } else { format!("{}'s description", label(&n)) }) }),
             // said twice: usually Not now (the agent should reuse what exists), or different on purpose with a why
             "W115" | "W116" | "W117" => match &d.pair {
                 Some([a, b]) => json!({ "code": d.code, "text": d.message, "ask": "Accept anyway: they are different on purpose", "fix": { "op": "distinct", "a": a, "b": b } }),
@@ -2011,9 +2011,13 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         Some((a, r)) => questions(report, a, r, p),
         None => (vec![], vec![], report.diags.iter().filter(|d| d.level == Level::Warning).count()),
     };
-    // what it leaves out of date or says twice, against the space as it is (0.4.18, W177 to W180)
+    // what it leaves out of date or says twice, against the space as it is (0.4.18, W177 to W180), and the
+    // open questions it answers, which leave To settle when it is accepted
     if let Some((a, _)) = &after_pair {
         qs.extend(crate::self_check::for_review(ont, a));
+        for text in crate::self_check::settles(ont, a) {
+            notes.push(json!({ "kind": "settles", "text": text }));
+        }
     }
     // "changed since it was accepted; a person has to accept it again": Accept is that, or it keeps the
     // grade it had (`trust::regrade`)

@@ -117,6 +117,8 @@ pub struct Big {
     pub fingerprint: String,
     pub errors: Vec<Json>,
     pub questions: Vec<Json>,
+    /// The open questions it answers, which leave To settle when it is accepted (0.4.18), in words.
+    pub settles: Vec<String>,
     pub warnings: usize,
     pub other_warnings: usize,
     pub first: Vec<Json>,
@@ -581,6 +583,7 @@ type Checked = (Vec<(String, String)>, Ontology, Report);
 fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
     let pending = p.status == "pending";
     let mut big = Big {
+        settles: vec![],
         stale: None,
         replayed: false,
         changes: vec![],
@@ -684,7 +687,10 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
     }
     if let Some((files, a_ont, a_rep)) = &fresh {
         big.fingerprint = fingerprint(files);
-        let (qs, errors, other) = questions(report, a_ont, a_rep, p);
+        let (mut qs, errors, other) = questions(report, a_ont, a_rep, p);
+        // what it leaves out of date or says twice (0.4.18, W177 to W180): a large review asks it too
+        qs.extend(crate::self_check::for_review(ont, a_ont));
+        big.settles = crate::self_check::settles(ont, a_ont);
         big.warnings = qs.iter().filter(|q| q.get("code").and_then(|c| c.as_str()).map(|c| c.starts_with('W')).unwrap_or(false)).count();
         big.errors = errors;
         big.other_warnings = other;
@@ -1215,6 +1221,9 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
     }
     if b.replayed {
         notes.push(json!({ "kind": "replayed", "text": "The space changed since this was proposed; here it is applied to today's files." }));
+    }
+    for text in &b.settles {
+        notes.push(json!({ "kind": "settles", "text": text }));
     }
     let editable = ctx.editable && p.status == "pending";
     let mut why_not: Option<String> = if !ctx.editable { Some(READ_ONLY.into()) } else { None };

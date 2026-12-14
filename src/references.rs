@@ -477,33 +477,29 @@ fn same_key(r: &Json) -> (Json, Json, Json, Json, Json) {
     (r["kind"].clone(), r["ref"].clone(), r["ref_hidden"].clone(), r["link"].clone(), r["link_hidden"].clone())
 }
 
+/// What groups citations of one file or link on the review (0.4.18): its key, except a link or path that is
+/// not shown, which stands alone (two secret links are never said to be one).
+fn group_key(r: &Json, i: usize) -> String {
+    if r.get("link_hidden").is_some() || r.get("ref_hidden").is_some() {
+        return format!("#{}", i);
+    }
+    serde_json::to_string(&same_key(r)).unwrap_or_default()
+}
+
 /// How many different files and links these are: one link cited on five rows is one (0.4.18).
 pub fn distinct(refs: &[Json]) -> usize {
-    let mut seen: Vec<(Json, Json, Json, Json, Json)> = Vec::new();
-    for r in refs {
-        let k = same_key(r);
-        if !seen.contains(&k) {
-            seen.push(k);
-        }
-    }
-    seen.len()
+    refs.iter().enumerate().map(|(i, r)| group_key(r, i)).collect::<std::collections::HashSet<_>>().len()
 }
 
 /// The review's `references` (0.4.18): each file or link once, with the things it is cited on. `count` is
 /// how many different ones, `uses` how many places they are cited; `items` keeps every citation, each with
 /// `group` (its file's or link's place in that list), so the page draws one card per file or link.
 pub fn added_json(refs: &[Json]) -> Json {
-    let mut keys: Vec<(Json, Json, Json, Json, Json)> = Vec::new();
+    let mut keys: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut items: Vec<Json> = Vec::new();
-    for r in refs {
-        let k = same_key(r);
-        let g = match keys.iter().position(|x| *x == k) {
-            Some(g) => g,
-            None => {
-                keys.push(k);
-                keys.len() - 1
-            }
-        };
+    for (i, r) in refs.iter().enumerate() {
+        let next = keys.len();
+        let g = *keys.entry(group_key(r, i)).or_insert(next);
         if items.len() < 50 {
             let mut one = r.clone();
             one["group"] = json!(g);
