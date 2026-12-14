@@ -323,6 +323,8 @@ fn summary(diffs: &[Json]) -> String {
         let n = match d["at"].as_str().unwrap_or("") {
             "how" => "how it is counted".to_string(),
             "rows" => "where its rows come from".to_string(),
+            // a row's own fields are said once, as its rows (0.4.18): the line below each names the row and field
+            k if k == "instances" || k.starts_with("instances.") => "its rows".to_string(),
             k => k.split('.').map(|p| p.replace('_', " ")).collect::<Vec<_>>().join(" › "),
         };
         if !names.contains(&n) {
