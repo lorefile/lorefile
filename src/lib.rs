@@ -198,6 +198,7 @@ mod proposals;
 #[cfg(feature = "rdf")]
 mod rdf;
 mod reach;
+mod references;
 mod rules;
 mod run;
 mod schema;

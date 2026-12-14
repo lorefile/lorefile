@@ -1,0 +1,6 @@
+connection: call_notes
+kind: google_drive
+description: Notes from client calls, one document a call.
+holds: references
+url: https://drive.google.com/drive/folders/brightline-call-notes
+save_to: calls/<client>/

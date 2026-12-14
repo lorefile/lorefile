@@ -1320,6 +1320,28 @@ pub fn headline(p: &Proposal, changes: &[Json]) -> String {
     format!("{} {}: {}{}", suggests, plural(changes.len(), "change"), labels.join(", "), if more > 0 { ", …" } else { "" })
 }
 
+/// A suggestion whose every change only adds decided facts that point at files or links (0.4.17): "An agent
+/// wants to link a file to Onboarding step". `None` for anything else, which `headline` words.
+fn refs_headline(p: &Proposal, changes: &[Json], refs: &[Json], only_adds: bool) -> Option<String> {
+    // every decision a person had is kept as it was: a removal or a new wording is never left out of the title
+    if !only_adds || refs.is_empty() || changes.is_empty() || p.promote.is_some() || p.learned.is_some() || p.run.is_some() {
+        return None;
+    }
+    let only_decided = changes.iter().all(|c| c["op"] == "change" && c["fields"].as_array().is_none_or(|f| f.is_empty()) && c["diffs"].as_array().is_some_and(|d| !d.is_empty() && d.iter().all(|x| x["what"] == "decided")));
+    if !only_decided {
+        return None;
+    }
+    let who = from_whom(p);
+    let wants = if who == "An agent" { "An agent wants".to_string() } else { format!("{} wants", who) };
+    let what = match (refs.iter().all(|r| r["kind"] == crate::references::FILE_KIND), refs.len()) {
+        (true, 1) => "a file".to_string(),
+        (true, n) => format!("{} files", n),
+        (false, n) => plural(n, "reference"),
+    };
+    let (labels, more) = named(changes);
+    Some(format!("{} to link {} to {}{}", wants, what, labels.join(", "), if more > 0 { ", …" } else { "" }))
+}
+
 /// The first three things a change is about, guardrails before the rest (they decide what is allowed), the
 /// things themselves before the links between them, and how many more there are.
 fn named(changes: &[Json]) -> (Vec<String>, usize) {
@@ -1870,6 +1892,10 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     // a change to the policy is headlined as one (re-check of 0.4.4 lane D, 3)
     let policy_head: Option<String>;
     let mut through: Vec<String> = Vec::new();
+    // the files and links it adds as evidence, kept in the user's own storage (0.4.17)
+    let mut refs_added: Vec<Json> = Vec::new();
+    // and whether that is all it does to what was decided: nothing removed or reworded
+    let mut refs_only = false;
     if p.status == "pending" {
         let prepared = prepare(ont, p);
         match &prepared {
@@ -1895,6 +1921,8 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                     Some((a, r)) => {
                         changes = compare_whole(ont, &a);
                         through = lets_through(ont, &a, &changes);
+                        refs_added = crate::references::added(ont, &a);
+                        refs_only = crate::references::only_adds_references(ont, &a);
                         policy_head = policy_headline(p, ont, &a, &changes);
                         after_pair = Some((a, r));
                     }
@@ -1932,6 +1960,8 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                 let pair = own_texts(ont, p);
                 changes = pair.as_ref().map(|(b, a)| compare_whole(b, a)).unwrap_or_default();
                 through = pair.as_ref().map(|(b, a)| lets_through(b, a, &changes)).unwrap_or_default();
+                refs_added = pair.as_ref().map(|(b, a)| crate::references::added(b, a)).unwrap_or_default();
+                refs_only = pair.as_ref().is_some_and(|(b, a)| crate::references::only_adds_references(b, a));
                 policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
                 after_files = vec![];
                 summaries = HashMap::new();
@@ -1951,6 +1981,8 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         let pair = own_texts(ont, p);
         changes = pair.as_ref().map(|(b, a)| compare_whole(b, a)).unwrap_or_default();
         through = pair.as_ref().map(|(b, a)| lets_through(b, a, &changes)).unwrap_or_default();
+        refs_added = pair.as_ref().map(|(b, a)| crate::references::added(b, a)).unwrap_or_default();
+        refs_only = pair.as_ref().is_some_and(|(b, a)| crate::references::only_adds_references(b, a));
         policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
         after_files = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
         summaries = if p.files.is_empty() { [(p.file.clone(), p.summary.clone())].into_iter().collect() } else { p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect() };
@@ -1963,9 +1995,12 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
             notes.push(json!({ "kind": "left_out", "text": format!("The changes below are the whole proposal as the agent sent it. Claim{} {} {} not written: see each claim above, and History for what was.", if not.len() == 1 { "" } else { "s" }, not.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "), if not.len() == 1 { "was" } else { "were" }) }));
         }
     }
-    j["headline"] = json!(policy_head.unwrap_or_else(|| headline(p, &changes)));
+    j["headline"] = json!(policy_head.or_else(|| refs_headline(p, &changes, &refs_added, refs_only)).unwrap_or_else(|| headline(p, &changes)));
     j["lets_through"] = json!(through);
     j["counts"] = counts(&changes);
+    if !refs_added.is_empty() {
+        j["references"] = json!({ "count": refs_added.len(), "words": crate::references::added_words(refs_added.len()), "note": crate::references::KEPT, "items": refs_added.iter().take(50).collect::<Vec<_>>() });
+    }
     j["map"] = json!(changes.iter().any(|c| (c["kind"] == "entity" && c["structural"] == true) || c["kind"] == "link"));
 
     // warnings in words: only what this proposal adds
@@ -2174,10 +2209,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 117] = [
+const CODES: [&str; 118] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174",
 ];
 
 /// Is this one of the codes the validator gives?
@@ -2294,6 +2329,10 @@ pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
         if let Some(a) = c[k].as_array().filter(|a| !a.is_empty()) {
             line.push(format!("{} {}", w, a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")));
         }
+    }
+    // the files and links it adds as evidence (0.4.17): "adds 1 reference"
+    if let Some(w) = r["references"]["words"].as_str() {
+        line.push(w.to_string());
     }
     let asks = r["questions"].as_array().map(|q| q.iter().filter(|x| x.get("ask").is_some()).count()).unwrap_or(0);
     json!({ "headline": r["headline"], "line": line.join(" · "), "questions": asks, "chips": chips, "agent": r["context"]["agent"], "sender": sender(&p.via), "tally": tally(r["changes"].as_array().map(|v| v.as_slice()).unwrap_or(&[])) })

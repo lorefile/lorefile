@@ -1217,6 +1217,8 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
         // the guardrails each action's check runs, by id (the Graph's action card lists them)
         "action_rules": ont.actions.values().map(|a| (a.name.clone(), json!(ont.check_plan(a).runs.iter().map(|p| p.rule.id.clone()).collect::<Vec<_>>()))).collect::<serde_json::Map<String, Json>>(),
         "sources": ont.sources.values().map(crate::sources::safe_json).collect::<Vec<_>>(),
+        // where reference files live (0.4.17): the places for files, the default first
+        "file_stores": crate::references::stores_json(ont),
         "glossary": ont.glossary,
         "metrics": ont.metrics.values().map(|m| metric_json(m, ont)).collect::<Vec<_>>(),
         "functions": ont.functions.values().collect::<Vec<_>>(),

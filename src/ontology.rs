@@ -2327,6 +2327,8 @@ impl Ontology {
         self.with_extra(&mut j);
         // each decision's facts in words: who reported it, where it was confirmed, when accepted (#67)
         crate::decisions::with_words(&mut j);
+        // the files and links that are evidence for it, kept in the user's own storage (0.4.17)
+        crate::references::with_references(self, &mut j);
         self.with_review(&mut j);
         self.with_layer(&mut j);
         self.retired_first(name, &mut j);
@@ -2963,6 +2965,17 @@ impl Ontology {
             if let Some(w) = j["extension_words"].as_str() {
                 md.push_str(&format!("Added here ({}): {}\n", j["extension"].as_str().unwrap_or(""), w));
             }
+            // the files and links that are evidence for it (0.4.17), kept in the user's own storage
+            if let Some(refs) = j["references"].as_array().filter(|r| !r.is_empty()) {
+                md.push_str("\nReferences (kept in your storage, not in Lorefile; open them with your own tools):\n");
+                for r in refs.iter().take(20) {
+                    let at = r["link"].as_str().or(r["ref"].as_str()).unwrap_or("");
+                    md.push_str(&format!("- {} in {}: {}{}\n", r["name"].as_str().unwrap_or(""), r["store_words"].as_str().unwrap_or(""), at, r["by"].as_str().filter(|b| !b.is_empty()).map(|b| format!(" (by {})", b)).unwrap_or_default()));
+                }
+                if refs.len() > 20 {
+                    md.push_str(&format!("- … {} more: describe(name) as JSON lists them all\n", refs.len() - 20));
+                }
+            }
         }
         // a retired definition says so first, then the old definition, for reading old reports
         Some(match self.retired_of(name) {
@@ -3155,8 +3168,9 @@ impl Ontology {
             used.extend(functions.iter().filter(|f| f.runs.as_ref().map(|r| r.kind == "mcp" && (r.server == s.connection || Some(r.server.as_str()) == s.server.as_deref())).unwrap_or(false)).map(|f| format!("function {}", f.name)));
             used
         };
+        // a place for files (`holds: references`, 0.4.17) holds no rows: it has its own section below
         let sources: Vec<&SourceDef> = match scope {
-            None => self.sources.values().filter(|s| s.retired.is_none()).collect(),
+            None => self.sources.values().filter(|s| s.retired.is_none() && !crate::references::is_store(s)).collect(),
             Some(_) => self.sources.values().filter(|s| s.retired.is_none() && !fed_by(s).is_empty()).collect(),
         };
         // in an area's summary, where the rest of a part is: the whole summary says what it always said
@@ -3171,9 +3185,12 @@ impl Ontology {
                 if !self.manifest.description.is_empty() {
                     md.push_str(&format!("{}\n\n", self.manifest.description.trim()));
                 }
+                // a place for files (0.4.17) holds no rows: counted on its own
+                let places = self.sources.values().filter(|s| crate::references::is_store(s)).count();
                 md.push_str(&format!(
-                    "{} types · {} relationships · {} rules · {} actions · {} data sources\n\n",
-                    st.types, st.relationships, st.constraints, st.actions, st.sources
+                    "{} types · {} relationships · {} rules · {} actions · {} data sources{}\n\n",
+                    st.types, st.relationships, st.constraints, st.actions, st.sources - places,
+                    match places { 0 => String::new(), 1 => " · 1 place for files".to_string(), n => format!(" · {} places for files", n) }
                 ));
             }
             Some(s) => {
@@ -3353,6 +3370,10 @@ impl Ontology {
                 md.push_str(&format!("- … {} more data sources: {}\n", sources.len() - caps[SOURCES], rest("source", "", caps[SOURCES])));
             }
             md.push('\n');
+        }
+        // where reference files live (0.4.17): the user's own storage, never Lorefile
+        if scope.is_none() {
+            md.push_str(&crate::references::summary_section(self));
         }
 
         if !metrics.is_empty() {
@@ -3636,7 +3657,8 @@ impl Ontology {
             plural(st.actions, "action"),
             plural(st.metrics, "metric"),
             plural(st.functions, "function"),
-            plural(st.sources, "data source"),
+            // a place for files (0.4.17) holds no rows: it is named under Start here instead
+            plural(st.sources - self.sources.values().filter(|s| crate::references::is_store(s)).count(), "data source"),
             plural(st.glossary_terms, "word")
         ));
         if self.graded.has_file {
@@ -3668,6 +3690,13 @@ impl Ontology {
         let kinds = self.types.values().filter(|t| t.parent.is_some()).count();
         if kinds > 0 {
             tail.push_str(&format!("- {} are kinds of another (`extends`): a kind's numbers are part of, or beside, its parent's; never add a parent's number and a kind's number.\n", plural(kinds, "entity")));
+        }
+        // where reference files live (0.4.17), as one line in the map
+        let places = crate::references::stores(self);
+        if !places.is_empty() {
+            let d = crate::references::default_store(self).map(|s| s.connection);
+            let names: Vec<String> = places.iter().take(5).map(|s| format!("{} ({}{})", s.connection, crate::references::kind_words(&s.kind), if d.as_deref() == Some(s.connection.as_str()) { ", default" } else { "" })).collect();
+            tail.push_str(&format!("- Where your files live: {}{}. Screenshots, emails and call notes stay there; Lorefile keeps only links. where_is(file=\"…\") says how to save one.\n", names.join(", "), if places.len() > 5 { format!(" and {} more", places.len() - 5) } else { String::new() }));
         }
         tail.push_str("\n## How to go deeper\n");
         tail.push_str("- summary(area=\"…\"): one area in full, as a small space's summary reads; a top area with many sub-areas lists them.\n");

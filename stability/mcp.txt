@@ -225,8 +225,10 @@ propose_patch op add_source.authority                            a value
 propose_patch op add_source.connection                           a value, required
 propose_patch op add_source.database                             a value
 propose_patch op add_source.dataset                              a value
+propose_patch op add_source.default                              a value
 propose_patch op add_source.description                          a value
 propose_patch op add_source.env                                  a value
+propose_patch op add_source.holds                                a value
 propose_patch op add_source.kind                                 a value, required
 propose_patch op add_source.notes                                a value
 propose_patch op add_source.owner                                a value
@@ -234,6 +236,7 @@ propose_patch op add_source.pages                                a value
 propose_patch op add_source.path                                 a value
 propose_patch op add_source.project                              a value
 propose_patch op add_source.retention                            a value
+propose_patch op add_source.save_to                              a value
 propose_patch op add_source.schema                               a value
 propose_patch op add_source.sensitivity                          a value
 propose_patch op add_source.server                               a value
@@ -429,6 +432,7 @@ validate inputs                                                  map of any valu
 validate kinds                                                   map of text
 validate metrics                                                 map of any value
 where_is                                                         stable, reads only
+where_is file                                                    [experimental] text
 where_is include_private                                         true or false
 where_is type                                                    text
 where_is url                                                     text

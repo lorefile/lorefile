@@ -236,6 +236,17 @@ pub fn source_icon(kind: &str) -> &'static str {
     }
 }
 
+/// A place's icon by the kind of place it is (0.4.17), as the Sources list draws it: a place for
+/// files, Markdown notes, a website, then the source's own kind.
+fn place_icon(s: &crate::schema::SourceDef) -> &'static str {
+    match crate::sources::place_of(s) {
+        "files" => "paperclip",
+        "notes" => "book",
+        "websites" => "globe",
+        _ => source_icon(&s.kind),
+    }
+}
+
 /// What a source is, in a few words.
 fn source_words(kind: &str) -> &'static str {
     match kind.to_ascii_lowercase().as_str() {
@@ -688,9 +699,11 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
         let metrics: Vec<String> = ont.metrics.values().filter(|m| sources_of(m).iter().any(|x| x.connection == s.connection)).map(|m| m.name.clone()).collect();
         let light = light_of(&rs, Light::None);
         source_json.push(json!({
-            "name": s.connection, "kind": s.kind, "words": source_words(&s.kind), "icon": source_icon(&s.kind),
+            "name": s.connection, "kind": s.kind, "words": source_words(&s.kind), "icon": place_icon(s),
             "description": s.description, "entities": ents, "metrics": metrics,
             "light": light.word(), "reasons": rs.iter().map(Reason::to_json).collect::<Vec<_>>(),
+            // a place for files (0.4.17): it holds the person's files, never rows
+            "holds_files": crate::references::is_store(s),
         }));
         source_light.insert(s.connection.clone(), (light, rs));
     }

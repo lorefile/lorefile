@@ -132,6 +132,8 @@ pub struct Big {
     pub policy_note: Option<String>,
     /// What the review's Picture tab draws (`picture::build`): sections, cards, connections.
     pub picture: Json,
+    /// The files and links it adds as evidence, kept in the user's own storage (0.4.17).
+    pub references: Vec<Json>,
     items: Vec<FileItems>,
     defined: HashMap<(String, String), (usize, usize)>,
 }
@@ -596,6 +598,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         policy: None,
         policy_note: None,
         picture: Json::Null,
+        references: vec![],
         items: vec![],
         defined: HashMap::new(),
     };
@@ -636,6 +639,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
     };
     let mut changes = compare_whole(m, a);
     big.lets_through = lets_through(m, a, &changes);
+    big.references = crate::references::added(m, a);
     // each change: the entity it belongs to, and its groups
     for c in changes.iter_mut() {
         let kind = c["kind"].as_str().unwrap_or("").to_string();
@@ -1263,6 +1267,10 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
     }
     if p.status == "pending" && !b.files.is_empty() {
         j["fingerprint"] = json!(b.fingerprint);
+    }
+    // "adds 2 references" with each link and its place (0.4.17), as a small review says it
+    if !b.references.is_empty() {
+        j["references"] = json!({ "count": b.references.len(), "words": crate::references::added_words(b.references.len()), "note": crate::references::KEPT, "items": b.references.iter().take(50).collect::<Vec<_>>() });
     }
     j
 }

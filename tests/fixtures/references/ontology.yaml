@@ -1,0 +1,6 @@
+name: brightline
+format: 5
+description: Brightline Studio, a small agency, onboarding its clients. Every name here is made up.
+areas:
+  - name: Clients
+    description: The clients Brightline onboards and how each onboarding goes.

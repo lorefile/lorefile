@@ -320,6 +320,8 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .nt-sec{display:flex;flex-direction:column;gap:var(--sp-3);padding-top:var(--sp-4);border-top:var(--hair) solid var(--rule)}
 .nt-sec-h{font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;color:var(--ink-2)}
 .nt-look{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3)}.nt-look b{color:var(--warn)}
+.info{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:var(--sp-1)}.info-btn{display:inline-flex;align-items:center;justify-content:center;min-height:0;padding:var(--sp-1);border:none;background:none;color:var(--ink-2);cursor:pointer;border-radius:var(--r-round);line-height:1}.info-btn:hover,.info-btn[aria-expanded="true"]{color:var(--accent);background:none}.info-btn:focus-visible{outline:var(--hair) solid var(--accent);outline-offset:1px}.info-pop{position:absolute;top:calc(100% + var(--sp-1));left:0;z-index:var(--z-pop);width:max-content;max-width:min(22rem,calc(100vw - 2 * var(--sp-4)));background:var(--card);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);font:var(--fw-normal) var(--fs-ui)/var(--lh-ui) var(--sans);color:var(--ink);text-transform:none;letter-spacing:0;white-space:normal;text-align:left;cursor:auto}.info-pop[hidden]{display:none}.info-pop p{margin:0 0 var(--sp-2)}.lead{margin:var(--sp-1) 0}
+.refs{display:flex;flex-direction:column}.ref{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.ref:first-child{border-top:var(--hair) solid var(--rule)}.ref-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.ref-name{font-weight:var(--fw-strong);overflow-wrap:anywhere;min-width:0}.ref-open{flex:0 0 auto;font-weight:var(--fw-strong)}.ref-says{font-size:var(--fs-ui)}.ref-kept{font-size:var(--fs-small);color:var(--ink-2)}
 .nd-card{border-left:3px solid var(--warn);gap:var(--sp-2)}.nd-chips{gap:var(--sp-2)}.nd-chips .chip{margin:0}
 .nd-say{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);color:var(--ink-2)}
 .nt-sec .namebox{gap:var(--sp-2)}
@@ -518,7 +520,7 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .rule-dl{grid-template-columns:130px minmax(0,1fr);border-top:none;padding-top:0}
 .src-rows{display:flex;flex-direction:column}.src-row{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-4) 0;border-top:var(--hair) solid var(--rule)}.src-row:last-child{border-bottom:var(--hair) solid var(--rule)}
 /* a source's facts, settings, holdings and recipe (screen-gaps batch 3) */
-.src-facts{font-size:var(--fs-ui);color:var(--ink)}.src-set .mono{font-size:var(--fs-small);overflow-wrap:anywhere}
+.src-facts{font-size:var(--fs-ui);color:var(--ink)}.src-ic{display:inline-flex;align-self:center;color:var(--ink-2)}.src-holds-line{font-size:var(--fs-ui);color:var(--ink-2)}.src-set .mono{font-size:var(--fs-small);overflow-wrap:anywhere}
 .src-holds{display:flex;flex-direction:column;gap:var(--sp-1)}.src-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-1) var(--sp-3);padding:var(--sp-1) 0;border-bottom:var(--hair) solid var(--rule);font-size:var(--fs-ui)}.src-h .mono{font-size:var(--fs-small);overflow-wrap:anywhere}.src-h .stamp{align-self:center}
 .src-loaded.ok{color:var(--ok)}.src-loaded.bad{color:var(--stop)}
 .reads{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-3) var(--sp-4);border-left:var(--stamp-line) solid var(--rule-strong);background:var(--card)}.reads .mono{font-size:var(--fs-small);overflow-wrap:anywhere;white-space:pre-wrap}
@@ -1396,7 +1398,7 @@ function switchSpace(v){
 }
 function renderNoSpace(message){
   $('h-sp-name').textContent = 'Pick a space'; $('h-sp-ver').textContent = ''; setMode(SPACES && SPACES.editable ? 'edit mode' : 'read-only', SPACES && SPACES.editable ? 'edit' : 'read-only');
-  $('nav').innerHTML = `<div class="hint pad">A space is one ontology: one brand, one business unit, one client. Pick one at the top, or create the first.</div>`;
+  $('nav').innerHTML = `<div class="hint pad">${(x => x.lead + (x.rest ? info('A space is one', x.rest) : ''))(splitLead(`A space is one ontology: one brand, one business unit, one client. Pick one at the top, or create the first.`))}</div>`;
   $('footer').innerHTML = SPACES ? `<span>${plural(SPACES.spaces.filter(s => !s.builtin).length, 'space')} of yours in <code title="${esc(SPACES.root)}">${esc(shortPath(SPACES.root))}</code></span>` : '';
   const why = message ? `<div class="banner">${esc(message)}</div>` : (SPACE ? `<div class="banner">There is no space called <b>${esc(SPACE)}</b> here. Pick one at the top.</div>` : '');
   ui.ns = ui.ns || { name: '', from: 'blank' };
@@ -1481,8 +1483,8 @@ const olderBanner = () => !older() || route.screen === 'needs' ? '' : `<div clas
 // the space's home is a bucket (issue 110): a line on every screen while nothing can be saved to it
 const storageBanner = () => O.storage && O.storage.problem ? `<div class="banner">${esc(O.storage.problem)} You can go on reading what this server has.</div>` : '';
 const roBanner = () => storageBanner() + olderBanner() + (!ro() ? '' : shipped()
-  ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only: browse it to see how things are done. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
-  : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things from this page. Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.</div>`);
+  ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only.${info('this example', 'Browse it to see how things are done.')} ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
+  : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things here.${info('read-only', `Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.`)}</div>`);
 const canCopySpace = () => !!(SPACES && SPACES.can_create);
 // read-only never hides a file: where Edit YAML would be greyed out, View YAML opens the same file to read and copy
 const yamlBtn = (file, name, kind, editLabel, viewLabel) => `<button class="small" onclick="openEditor(${jq(file)},${jq(name)},'${kind}')">${esc(ro() ? (viewLabel || 'View YAML') : (editLabel || 'Edit YAML'))}</button>`;
@@ -1614,7 +1616,7 @@ const resizer = (key) => `<div class="resizer" data-panel="${key}" role="separat
 const panel = (key, name, inner) => `<div class="panel-body">${panelHead(key, name)}<div class="panel-scroll">${inner}</div></div>${panelRail(key, name)}${resizer(key)}`;
 // the Index: `inner` is its rows; data-at tells a phone which of the two steps to show, the list or the item (UI-17)
 const listCol = (inner, at, name) => `<div class="list" data-at="${at || (route.arg || ui.newType || ui.editor ? 'item' : 'list')}">${panel('list', name || 'List', inner)}</div>`;
-const IDX_NAME = () => ({ entities: 'Entities', actions: 'Actions', files: 'Files' })[route.screen] || 'List';
+const IDX_NAME = () => ({ entities: 'Entities', actions: 'Actions', files: 'YAML files' })[route.screen] || 'List';
 // on a phone, the way back from an item to its list
 const phoneBack = (label, js) => `<button type="button" class="lnk phone-back" onclick="${js}">${icon('chevron-left', 'sm')} ${esc(label)}</button>`;
 // Notes, the right panel
@@ -1662,7 +1664,7 @@ function marked(text, q){
 function jumpCommands(q){
   const can = O && !ro(), f = fold(q.trim());
   const out = [];
-  const screens = [['home', 'Home', 'home'], ['graph', 'Graph', 'link'], ['list', 'List', 'sheet'], ['sources', 'Sources', 'cylinder'], ['entities', 'Entities', 'cube'], ['links', 'Links', 'link'], ['logic', 'Logic', 'chart'], ['words', 'Words', 'tag'], ['rules', 'Guardrails', 'shield'], ['actions', 'Actions', 'bolt'], ['usage', 'How to use it', 'chat'], ['agents', 'Agents', 'plug'], ['areas', 'Review board', 'ok'], ['people', 'People', 'people'], ['history', 'History', 'clock'], ['data', 'Data & SQL', 'sheet'], ['files', 'Files', 'document'], ['settings', 'Settings', 'gear']];
+  const screens = [['home', 'Home', 'home'], ['graph', 'Graph', 'link'], ['list', 'List', 'sheet'], ['sources', 'Sources', 'cylinder'], ['entities', 'Entities', 'cube'], ['links', 'Links', 'link'], ['logic', 'Logic', 'chart'], ['words', 'Words', 'tag'], ['rules', 'Guardrails', 'shield'], ['actions', 'Actions', 'bolt'], ['usage', 'How to use it', 'chat'], ['agents', 'Agents', 'plug'], ['areas', 'Review board', 'ok'], ['people', 'People', 'people'], ['history', 'History', 'clock'], ['data', 'Data & SQL', 'sheet'], ['files', 'YAML files', 'document'], ['settings', 'Settings', 'gear']];
   if (O) screens.forEach(([k, t, g]) => { const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); if (it !== null) out.push(it ? { label: 'Go to ' + it.label, glyph: g, run: () => openLink(it) } : { label: 'Go to ' + t, glyph: g, run: () => go(k) }); });
   if (can) {
     const focusIn = (sel) => setTimeout(() => { const i = document.querySelector(sel); if (i) i.focus(); }, 350);
@@ -1903,14 +1905,14 @@ function renderNav(){
     ['rules', 'Guardrails', 'shield', f.rules.length ? `${f.rules.length} · ${f.noOwner.length ? f.noOwner.length + ' with no sign-off' : 'every one signed off'}` : 'none yet', f.noOwner.length],
     ['actions', 'Actions', 'bolt', (PAGED() ? PCOUNT('actions') : (O.actions||[]).length) ? `${plural(PAGED() ? PCOUNT('actions') : (O.actions||[]).length, 'thing')} agents may do` : 'none yet', 0]
   ];
-  const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['usage', 'How to use it', 'chat', 'what agents can answer now', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['people', 'People', 'people', 'who owns and decides', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'Files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
+  const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['usage', 'How to use it', 'chat', 'what agents can answer now', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['people', 'People', 'people', 'who owns and decides', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'YAML files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
   const row = (k, t, g, s, count, lead, active, done) => `<button type="button" class="step${active ? ' active' : ''}" ${active ? 'aria-current="page"' : ''} title="${esc(t + ': ' + s)}" aria-label="${esc(t + ': ' + s + (count ? ` (${count} to look at)` : ''))}" onclick="go('${k}')"><span class="lead">${lead ? `<span class="num">${lead}</span>` : ''}${icon(g, 'ng' + (lead ? ' folded-only' : ''))}</span><span class="t">${esc(t)}</span><span class="st">${count ? tag(String(count), 'warn') : (done ? `<span class="done">${icon('check', 'sm')}</span>` : '')}</span></button>`;
   let h = panelHead('nav', 'Contents') + '<div class="nav-scroll">';
   h += row('home', 'Home', 'home', 'how things are', 0, '', HOME_SCREENS.includes(route.screen), false);
   h += '<h4>Build</h4>' + build.map(([k, t, g, s, c], i) => row(k, t, g, s, c, String(i + 1), route.screen === k, true)).join('');
   h += '<h4>Use</h4>' + use.map(([k, t, g, s, b]) => { const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); return it === null ? '' : it ? menuRow(it, g) : row(k, t, g, s, b, '', route.screen === k || (k === 'agents' && route.screen === 'review'), false); }).join('');
   h += menuHtml();
-  h += `<div class="navhint hint">Everything here is YAML files. Agents read the same files over MCP.</div></div>` + resizer('nav');
+  h += `<div class="navhint hint">Plain YAML files${info('the files', 'Everything here is YAML files. Agents read the same files over MCP.')}</div></div>` + resizer('nav');
   n.setAttribute('aria-label', 'Contents');
   n.innerHTML = h;
   // folded, the head's button is the way back: it says so
@@ -2039,7 +2041,7 @@ function nextSteps(){
   if (f.noOwner.length) nudges.push([`${plural(f.noOwner.length, 'guardrail')} ${f.noOwner.length === 1 ? 'has' : 'have'} no sign-off`, PAGED() ? f.noOwner.filter(Boolean).map(r => r.id).join(', ') + (f.noOwner.filter(Boolean).length < f.noOwner.length ? '…' : '') : f.noOwner.map(r => r.id).join(', '), 'Name an owner', `go('rules',${jq(f.noOwner[0].id)})`]);
   const ag = pageItem('agents');
   if (!nudges.length) nudges.push(['Nothing waiting', 'Every field has words, every link a sentence, every entity a table, every metric an owner. Agents have what they need.', ag === undefined ? 'See agents' : ag ? esc(ag.label) : '', ag === undefined ? "go('agents')" : "openLink(pageItem('agents'))"]);
-  return `<h4 title="Beyond what the meter counts (fields described, links explained, entities with data): owners, grades and what agents proposed">What to do next</h4>` + nudges.map(([t, d, cta, js]) => `<div class="card"><b>${esc(t)}</b><div class="hint">${esc(d)}</div>${cta ? `<button class="small self-start" onclick="${js}">${cta}</button>` : ''}</div>`).join('');
+  return `<h4 title="Beyond what the meter counts (fields described, links explained, entities with data): owners, grades and what agents proposed">What to do next</h4>` + nudges.map(([t, d, cta, js]) => { const x = splitLead(esc(d)); return `<div class="card"><b>${esc(t)}${x.rest ? info(t, x.rest) : ''}</b>${x.lead ? `<div class="hint">${x.lead}</div>` : ''}${cta ? `<button class="small self-start" onclick="${js}">${cta}</button>` : ''}</div>`; }).join('');
 }
 // ---------- plane ----------
 // Home (isometric) and Map (flat, opened up) are one drawing, fed by GET /api/plane: the same
@@ -2081,6 +2083,7 @@ const GLYPHS = {
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M16 9l-3 3 3 3"/>',
   'panel-r': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M8 9l3 3-3 3"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.01"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   'chevron-down': '<path d="M6 9l6 6 6-6"/>',
@@ -3294,7 +3297,7 @@ function planeAside(){
     h = m ? `<div class="pl-card"><div class="row"><span class="sig">Σ</span><h2>${esc(m.label)}</h2><span class="lbw push">${m.light !== 'none' ? `<span class="lb ${m.light}">${lightIcon(m.light)}</span> ` : ''}${esc(m.light === 'none' ? 'nothing to fix' : LIGHTS[m.light][1])}</span></div><div>${esc(m.sentence ? m.sentence + '.' : 'Counted by its own recipe; see Logic.')}</div><div class="hint">${m.entities.length ? 'Counts ' + esc(m.entities.map(labelOf).join(', ')) : 'Not tied to one entity'}${m.uses.length ? ' · uses ' + esc(m.uses.join(', ')) : ''}</div>${gradeLine('metric', m.name)}<div class="gline"><span class="gl-i ${m.owner ? '' : 'warn'}">${m.owner ? '·' : '!'}</span>${ownerPicker('metric', m.name, m.owner || '')}</div>${m.caveats ? `<div class="hint">Caveat: ${esc(m.caveats)}</div>` : ''}${reasonLines(m.reasons, editable)}<div class="row"><button class="primary small" onclick="go('logic',${jq(m.name)})">Open its page</button>${close}</div></div>` : '';
   } else if (key && key.startsWith('s:')) {
     const s = srcOf2(key.slice(2));
-    h = s ? `<div class="pl-card"><div class="row"><svg width="20" height="20" aria-hidden="true"><use href="#g-${esc(s.icon)}"/></svg><h2>${esc(s.name)}</h2></div><div class="hint">source · ${esc(s.words)}</div>${s.description ? `<div>${esc(s.description)}</div>` : ''}<div class="drow"><span class="hint">Rows of</span><span>${s.entities.length ? esc(s.entities.map(labelOf).join(', ')) : 'not used yet'}</span></div><div class="drow"><span class="hint">Metrics</span><span>${s.metrics.length ? esc(s.metrics.map(labelOf).join(', ')) : 'none'}</span></div>${reasonLines(s.reasons, false)}<div class="hint">Lorefile keeps what the rows mean, never the rows.</div><div class="row"><button class="primary small" onclick="go('sources')">Open in Sources</button>${close}</div></div>` : '';
+    h = s ? `<div class="pl-card"><div class="row"><svg width="20" height="20" aria-hidden="true"><use href="#g-${esc(s.icon)}"/></svg><h2>${esc(s.name)}</h2></div><div class="hint">source · ${esc(s.words)}</div>${s.description ? `<div>${esc(s.description)}</div>` : ''}${s.holds_files ? `<div class="hint">${(x => x.lead + (x.rest ? info('A place for your', x.rest) : ''))(splitLead(`A place for your files (screenshots, emails, call notes), not rows. Lorefile keeps only links to them and never opens one.`))}</div>${reasonLines(s.reasons, false)}` : `<div class="drow"><span class="hint">Rows of</span><span>${s.entities.length ? esc(s.entities.map(labelOf).join(', ')) : 'not used yet'}</span></div><div class="drow"><span class="hint">Metrics</span><span>${s.metrics.length ? esc(s.metrics.map(labelOf).join(', ')) : 'none'}</span></div>${reasonLines(s.reasons, false)}<div class="hint">Lorefile keeps what the rows mean, never the rows.</div>`}<div class="row"><button class="primary small" onclick="go('sources')">Open in Sources</button>${close}</div></div>` : '';
   } else if (key && key.startsWith('a:')) {
     const a = agOf(key.slice(2));
     if (a) {
@@ -4566,7 +4569,7 @@ function boardRow(a, sub, subs, open){
 }
 function boardHtml(){
   const r = BOARD || {};
-  const head = useHead('Review board', `Area by area: how much of ${esc(O.manifest.name)} a person has read and accepted, who stands behind it, and what is left. Agents ask the same with <code>list(kind="area")</code>.`, `<input id="bd-find" class="ph-find" placeholder="Find an area…" aria-label="Find an area" value="${esc(ui.bd.q)}" oninput="ui.bd.q=this.value;renderBoardAgain()">`);
+  const head = useHead('Review board', `What a person has accepted, area by area. Area by area: how much of ${esc(O.manifest.name)} a person has read and accepted, who stands behind it, and what is left. Agents ask the same with <code>list(kind="area")</code>.`, `<input id="bd-find" class="ph-find" placeholder="Find an area…" aria-label="Find an area" value="${esc(ui.bd.q)}" oninput="ui.bd.q=this.value;renderBoardAgain()">`);
   if (r.error) return head + `<div class="failed">Couldn’t count the areas: ${esc(r.error)} <button class="small" onclick="BOARD=null;renderBoard($('view'))">Retry</button></div>`;
   const rows = r.areas || [], c = r.counts || {};
   const total = (c.checked || 0) + (c.accepted || 0) + (c.proposed || 0) + (c.ungraded || 0), done = (c.checked || 0) + (c.accepted || 0);
@@ -4592,12 +4595,43 @@ function boardHtml(){
 // never fetched) and the definition it is on; agents ask the same with list(kind="decision", status="open")
 const settleGo = (d) => ({ metric: 'metric', variant: 'metric', guardrail: 'constraint', word: 'term', action: 'action', skip: 'action', link: 'type' })[d.on] || 'type';
 // where a decision was made: its link a person opens (Lorefile never fetches it), or the place's own id
-const srcLink = (s) => s.link && /^https?:\/\//.test(s.link) ? `<a href="${esc(s.link)}" target="_blank" rel="noopener noreferrer">${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}</a>` : `${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}`;
+const srcLink = (s) => s.link && /^https?:\/\/[^\s@/]+(\/|$)/i.test(s.link) && !/[?#&](sig|signature|token|key|code|auth|hmac|rlkey|x-amz-signature|x-goog-signature)=/i.test(s.link) ? `<a href="${esc(s.link)}" target="_blank" rel="noopener noreferrer">${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}</a>` : `${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}`;
+// references (0.4.17): screenshots, emails, call notes and PDFs kept in the person's own storage (a GitHub repo, a
+// Drive folder, an Obsidian vault, a bucket). Lorefile keeps only the link, on the definition the file is about, and
+// never opens, fetches or previews it: each line is a name, where it is, who added it, and Open (an https link only)
+const REFS_KEPT = 'Kept in your storage, not in Lorefile. Lorefile has only the link and never opens it.';
+const httpsOnly = (l) => typeof l === 'string' && /^https:\/\/[^\s]+$/i.test(l);
+function refOnWords(r){
+  const a = String(r.about || '');
+  if (r.on === 'field') return `on the field ${a.split('.').slice(1).join('.')}`;
+  if (r.on === 'row') return `on the row ${a.split(':').slice(1).join(':')}`;
+  if (r.on === 'link') return `on the link ${a}`;
+  if (r.on === 'binding') return 'on where its rows live';
+  if (r.on === 'variant') return `on ${a}`;
+  return '';
+}
+function refLine(r){
+  const open = httpsOnly(r.link) ? `<a class="ref-open" href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">Open<span aria-hidden="true"> ↗</span><span class="sr"> ${esc(r.name)} in a new tab</span></a>` : `<span class="hint">${esc(r.link_hidden || 'no link')}</span>`;
+  const where = r.store ? `in ${r.store_words}` : (r.store_words ? `on ${r.store_words}` : '');
+  // who decided or said what it shows, and when, as on any decision; who saved it is in its facts
+  const who = r.by ? `by ${r.by}${r.at ? ', ' + shortDate(r.at) : ''}` : '';
+  const bits = [where, who, refOnWords(r)].filter(Boolean).map(esc).join(' · ');
+  return `<div class="ref"><div class="ref-h"><span class="ref-name">${esc(r.name || 'a file')}</span>${open}</div>${bits ? `<div class="hint">${bits}</div>` : ''}${r.statement ? `<div class="ref-says">${esc(r.statement)}</div>` : ''}${r.facts ? `<div class="hint">${esc(r.facts)}</div>` : ''}</div>`;
+}
+// a definition's References in its Notes: each file or link, then the line that says where they are kept; with none,
+// what an agent does with a file someone gives it
+function refsSection(d){
+  const list = d.references || [];
+  const places = O && O.file_stores || [];
+  if (!list.length) return places.length ? `<div class="nt-sec" id="refs"><div class="nt-sec-h">References</div><div class="hint">${(x => x.lead + (x.rest ? info('None yet When someone', x.rest) : ''))(splitLead(`None yet. When someone gives an agent a screenshot, an email or call notes about ${esc(d.name)}, the agent can save it in ${esc(places[0].connection)} and link it here.`))}</div></div>` : '';
+  return `<div class="nt-sec" id="refs"><div class="nt-sec-h">References <span class="hint">· ${list.length}</span></div><div class="refs">${list.map(refLine).join('')}</div><div class="ref-kept"><span class="tag plain small">In your storage</span>${info('where references are kept', esc(REFS_KEPT))}</div></div>`;
+}
 // who decided a definition, when and where, newest last: on a metric's page (its variants' too) and a guardrail's
 function decidedHtml(list){
   if (!list || !list.length) return '';
   const one = (d) => { const src = [].concat(d.source || []); return `<div class="drow"><span class="hint">${esc(d.when ? 'when ' + d.when : (d.status && d.status !== 'decided' ? d.status : 'decided'))}</span><span>${esc(d.statement || '')}<br><span class="hint">${esc(d.by || 'someone')}${d.at ? ', ' + esc(d.at) : ''}${src.length ? ' · ' + src.map(srcLink).join(' · ') : ''}${d.when && d.status && d.status !== 'decided' ? ' · ' + esc(d.status) : ''}</span>${d.words ? `<br><span class="hint">${esc(d.words)}</span>` : ''}</span></div>`; };
-  return `<h4 class="lg-h">Decided</h4><div class="details">${list.map(one).join('')}</div>`;
+  const links = list.some(d => [].concat(d.source || []).some(x => x && x.link));
+  return `<h4 class="lg-h">Decided</h4><div class="details">${list.map(one).join('')}</div>${links ? `<div class="ref-kept"><span class="tag plain small">In your storage</span>${info('where the links lead', 'Each link opens where it is kept, in your own storage: ' + esc(REFS_KEPT.split('. ').slice(1).join('. ')))}</div>` : ''}`;
 }
 function settleHtml(list){
   if (!list.length) return '';
@@ -4881,26 +4915,55 @@ async function createSpace(){
 async function renderSources(v){
   const f = facts();
   const readable = (k) => ['csv', 'parquet', 'duckdb'].includes(String(k).toLowerCase());
-  // the sources, a page at a time; what each one serves comes from the server
-  const SL = await lstOpenAt('sources', listUrl('source', { q: LQ.sources }), 100);
+  // every place things live, a page at a time, narrowed by kind of place (0.4.17): Lorefile keeps the addresses
+  // and never reads or saves there itself; each place is marked by what the AI does there
+  const place = ui.srcPlace || '';
+  const SL = await lstOpenAt('sources', listUrl('source', { q: LQ.sources, place }), 100);
   // the first names, then "N more": the server sends at most 30 of each
   const firstOf = (names, count) => (names || []).concat((count || 0) > (names || []).length ? [`${grouped(count - names.length)} more`] : []);
   const rows = SL.rows.map((s, i) => {
-    const used = firstOf(s.used_by, s.used_count), samples = firstOf(s.sample_for, s.sample_count);
     SRC[s.connection] = s;
+    const used = firstOf(s.used_by, s.used_count), samples = firstOf(s.sample_for, s.sample_count);
     // where its rows are: read here (and whether its files loaded, from the files themselves), or in the system itself
-    const where = s.kind === 'from_user' ? 'files people give agents' : s.reach === 'readable' || (!s.reach && readable(s.kind)) ? 'readable here' : 'lives in its own system · not readable here';
-    // what it feeds as the real system, and what only takes sample rows from it, told apart
-    // (the server's words: "feeds 55 entities and 1 link · sample rows for 99 entities")
+    const where = s.file_store ? 'your storage · Lorefile keeps the address' : s.kind === 'from_user' ? 'files people give agents' : s.reach === 'readable' || (!s.reach && readable(s.kind)) ? 'readable here' : 'lives in its own system · not readable here';
+    // what only takes sample rows from it, told apart (the server's words: "feeds 55 entities · sample rows for 99 entities")
     const parts = String(s.used || '').split(' · '), feedsWords = used.length ? parts[0] : '', sampleWords = used.length ? parts[1] : parts[0];
-    const uses = samples.length ? `${used.length ? `<div class="hint"><b>${esc(cap(feedsWords || ''))}</b>: ${esc(used.join(', '))}</div>` : ''}<div class="hint"><b>${esc(cap(sampleWords || ''))}</b>: ${esc(samples.join(', '))}. Rows to try a rule on, not the real system's.</div>` : `<div class="hint">${used.length ? 'Used by ' + esc(used.join(', ')) : 'Not used by anything yet'}</div>`;
-    return `<div class="src-row${s.retired ? ' is-retired' : ''}" ${lstAt(SL, i)}><div class="f-line"><span class="f-name">${esc(s.connection)}</span>${tag(s.kind)}${retiredTag(s.retired)}${privateTag(s.private)}<span class="f-kind">${esc(where)}</span><span class="push">${yamlBtn(s.file, s.connection, 'source')}</span></div>${s.description ? `<p class="say-ro">${esc(s.description)}</p>` : `<p class="say-ro none">No description yet.</p>`}${srcFacts(s)}${s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : ''}${srcDetail(s)}${uses}</div>`;
+    const uses = samples.length ? `${used.length ? `<div class="hint"><b>${esc(cap(feedsWords || ''))}</b>: ${esc(used.join(', '))}</div>` : ''}<div class="hint"><b>${esc(cap(sampleWords || ''))}</b>: ${esc(samples.join(', '))}. Rows to try a rule on, not the real system's.</div>` : '';
+    const head = `<div class="f-line"><span class="src-ic" aria-hidden="true">${icon(placeIcon(s))}</span><span class="f-name">${esc(s.connection)}</span>${tag(s.file_store ? s.file_store.kind_words : s.kind)}${markTags(s)}${retiredTag(s.retired)}${privateTag(s.private)}<span class="f-kind">${esc(where)}</span><span class="push">${yamlBtn(s.file, s.connection, 'source')}</span></div>${s.holds_line ? `<div class="src-holds-line">${esc(cap(s.holds_line))}</div>` : ''}`;
+    const desc = s.description ? `<p class="say-ro">${esc(s.description)}</p>` : `<p class="say-ro none">No description yet.</p>`;
+    // a place for files says its settings in its own detail (where, saving rule, saved with), not as names
+    if (s.file_store) return `<div class="src-row${s.retired ? ' is-retired' : ''}" ${lstAt(SL, i)}>${head}${desc}${s.facts ? `<div class="src-facts">${esc(s.facts)}</div>` : ''}${fileDetail(s.file_store)}</div>`;
+    return `<div class="src-row${s.retired ? ' is-retired' : ''}" ${lstAt(SL, i)}>${head}${desc}${srcFacts(s)}${s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : ''}${srcDetail(s)}${uses}</div>`;
   }).join('');
   const named = f.unbound.filter(Boolean), ubWords = named.length < f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') : f.unbound.map(t => t.name).join(' and ');
-  const unbound = f.unbound.length ? `<div class="card need"><b>${esc(ubWords)} ${f.unbound.length === 1 ? 'has' : 'have'} no data behind ${f.unbound.length === 1 ? 'it' : 'them'}</b><div class="muted">Described, but no table is bound, so agents can read the rules and not the rows.</div><div class="row">${named.map(t => `<button class="small" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">Bind ${esc(t.name)}</button>`).join('')}</div></div>` : '';
-  const empty = (O.sources||[]).length ? '' : `<div class="empty-st"><p>No sources yet. A source says where rows live, like <span class="serif">a Shopify export, a Postgres database or an MCP server</span>.</p></div>`;
-  const tools = `<button class="small" ${ro()?'disabled':''} onclick="startNew('source')">${icon('plus', 'sm')} New source</button>` + lstBox('sources', 'Filter sources', SL, 'ph-find');
-  v.innerHTML = main(roBanner() + stepHead(1, 'Where the data lives', 'Rows stay in these systems. The ontology only knows what they are and where to look.', tools) + unbound + empty + lstHead(SL) + (rows ? `<div class="src-rows">${rows}</div>` : '') + lstFoot(SL) + `<p class="hint">A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.</p>`, '', 'reading');
+  const unbound = f.unbound.length && !place ? `<div class="card need"><b>${esc(ubWords)} ${f.unbound.length === 1 ? 'has' : 'have'} no data behind ${f.unbound.length === 1 ? 'it' : 'them'}</b><div class="muted">Described, but no table is bound, so agents can read the rules and not the rows.</div><div class="row">${named.map(t => `<button class="small" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">Bind ${esc(t.name)}</button>`).join('')}</div></div>` : '';
+  const empty = (O.sources||[]).length ? '' : `<div class="empty-st"><p>No places yet. A place says where things live: rows in <span class="serif">a Shopify export, a Postgres database or an MCP server</span>, or your files in a GitHub repo or a Drive folder.</p></div>`;
+  const tools = `<button class="small" ${ro()?'disabled':''} onclick="startNew('source')">${icon('plus', 'sm')} New source</button>` + lstBox('sources', 'Filter places', SL, 'ph-find');
+  // a chip for each kind of place this space has, with its count; a kind with none has no chip
+  const counts = (SL.extra && SL.extra.places) || [], all = counts.reduce((n, c) => n + (c.count || 0), 0);
+  const chip = (k, words, n) => `<button type="button" class="chip pick ${place === k ? 'on' : ''}" aria-pressed="${place === k}" onclick="srcPlace(${jq(k)})">${esc(words)} ${grouped(n)}</button>`;
+  const chips = counts.some(c => c.count) ? `<div class="idx-filters src-chips" role="group" aria-label="Kinds of place">${chip('', 'All', all)}${counts.filter(c => c.count || c.place === place).map(c => chip(c.place, c.words, c.count || 0)).join('')}</div>` : '';
+  const noFiles = !counts.some(c => c.place === 'files' && c.count) ? ` Your files (screenshots, emails, call notes) can have a place too: a GitHub repo, a Google Drive folder, an Obsidian vault or a bucket, as a source with <span class="mono">holds: references</span>, its address and a saving rule. Agents save files there with their own connector, and Lorefile keeps only the link to each.` : '';
+  v.innerHTML = main(roBanner() + stepHead(1, 'Where things live', 'Lorefile keeps the addresses. Your AI reads and saves with its own logins.', tools) + chips + unbound + empty + lstHead(SL) + (rows ? `<div class="src-rows">${rows}</div>` : '') + lstFoot(SL) + lead('places', `A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.${noFiles}`, 'Each place is a few lines of YAML.'), '', 'reading');
+}
+function srcPlace(k){ ui.srcPlace = k || ''; render(); }
+// a place's icon, by the kind of place it is, then its kind
+function placeIcon(s){
+  const k = String(s.kind || '').toLowerCase();
+  if (s.place === 'files' || s.file_store) return 'paperclip';
+  if (s.place === 'notes') return 'book';
+  if (s.place === 'websites') return 'globe';
+  if (s.place === 'ai_tools') return 'plug';
+  if (['csv', 'parquet', 'excel', 'sheets', 'google_sheets'].includes(k)) return 'sheet';
+  if (['s3', 'gcs', 'azure_blob'].includes(k)) return 'bucket';
+  return 'cylinder';
+}
+// what the AI does at a place, and whether it exists yet: "AI reads", "AI saves here", "not confirmed"
+const markTags = (s) => (s.marks || []).map(m => tag(m, m === 'AI saves here' ? 'ok' : m === 'AI reads' ? 'plain' : 'warn', 'small')).join('');
+// a place for files' own detail: where it is, the saving rule agents follow, and the connector that saves there
+function fileDetail(st){
+  const row = (label, body) => `<div class="src-h"><span class="hint">${esc(label)}</span><span>${body}</span></div>`;
+  return `<div class="src-holds">${row('Where', httpsOnly(st.url) ? `<a href="${esc(st.url)}" target="_blank" rel="noopener noreferrer" class="mono">${esc(st.url)}</a>` : `<span class="hint">${esc(st.url_hidden || 'no address given')}</span>`)}${row('Saving rule', st.save_to ? `<span class="mono">${esc(st.save_to)}</span>` : '<span class="hint">none: agents ask where to put each file</span>')}${row('Saved with', esc(st.save_with || 'the agent’s own connector') + info('saving', 'Lorefile never opens, copies or uploads a file, and holds no login for this place.'))}</div>${st.default ? '<div class="hint">New files go here.</div>' : ''}`;
 }
 // the sources this page has drawn, by connection: what "Show all" and "Look" start from
 const SRC = {};
@@ -4909,9 +4972,9 @@ const SRC = {};
 function srcFacts(s){
   let h = s.facts ? `<div class="src-facts">${esc(s.facts)}</div>` : '';
   const set = [];
-  if (s.server) set.push(`MCP server <span class="mono">${esc(s.server)}</span> (the name in each agent's own MCP settings)`);
+  if (s.server) set.push(`MCP server <span class="mono">${esc(s.server)}</span>${info('the MCP server', 'The name in each agent’s own MCP settings.')}`);
   if (s.path) set.push(`files in <span class="mono">${esc(s.path)}</span>`);
-  if ((s.config_keys || []).length) set.push(`settings ${s.config_keys.map(k => `<span class="mono">${esc(k.key)}</span>${k.env ? ` from <span class="mono">$${esc(k.env)}</span>` : ''}`).join(', ')} <span class="hint">(names only: a value is never shown here)</span>`);
+  if ((s.config_keys || []).length) set.push(`settings ${s.config_keys.map(k => `<span class="mono">${esc(k.key)}</span>${k.env ? ` from <span class="mono">$${esc(k.env)}</span>` : ''}`).join(', ')}${info('the settings', 'Names only: a value is never shown here.')}`);
   if (set.length) h += `<div class="hint src-set">${set.join(' · ')}</div>`;
   const l = s.loaded;
   if (l) {
@@ -4963,7 +5026,7 @@ function siteBlock(st){
   if ((st.pages_hidden || []).length) h += row((st.pages || []).length ? '' : 'Pages', `<span class="hint">not shown, as they look like they hold a login or a secret: ${esc(st.pages_hidden.join(', '))}</span>`);
   if (st.notes_hidden) h += row('Notes', '<span class="hint">Not shown: one looks like it holds a secret. Take it out of the file.</span>');
   else h += (st.notes || []).map((t, i) => row(i ? '' : 'Notes', `– ${esc(t)}`)).join('');
-  return `<div class="src-holds">${h}<div class="hint">${esc(st.words || 'Lorefile never opens this site and holds no login for it.')}</div></div>`;
+  return `<div class="src-holds">${h}<div class="hint">Lorefile never opens it${info('the site', esc(st.words || 'Lorefile never opens this site and holds no login for it.'))}</div></div>`;
 }
 // "Show all" or "Show the unreviewed": every line of what it holds, from describe (the same as MCP's)
 async function srcHolds(conn, which){
@@ -5009,7 +5072,7 @@ async function readsHtml(w, name, o){
   const rc = w.recipe || (sample && sample.recipe) || { how: here ? 'read_here' : 'fetch', words: w.hint || '' };
   const sql = (w.recipe && w.recipe.how === 'read_here' && w.recipe.sql) || (sample && sample.recipe && sample.recipe.sql) || '';
   let h = readsBlock(here || !w.connection ? rc : (w.recipe || rc));
-  if (sample) h += `<div class="hint">Sample rows, not the truth: <span class="mono">${esc(sample.connection)}.${esc(sample.table)}</span>${sample.row_count !== undefined ? ` · ${plural(sample.row_count, 'row')}` : ''}. Use them to try a rule; the real rows stay in ${esc(w.connection || 'their own system')}.</div>`;
+  if (sample) h += `<div class="hint">${(x => x.lead + (x.rest ? info('Sample rows not the', x.rest) : ''))(splitLead(`Sample rows, not the truth: <span class="mono">${esc(sample.connection)}.${esc(sample.table)}</span>${sample.row_count !== undefined ? ` · ${plural(sample.row_count, 'row')}` : ''}. Use them to try a rule; the real rows stay in ${esc(w.connection || 'their own system')}.`))}</div>`;
   if (sql) h += `<div class="row"><button class="small" onclick="openSql(${jq(sql)})">${esc(o.open || 'Query these rows')}</button><span class="hint mono">${esc(sql)}</span></div>`;
   if (o.rows && (here || sample)) h += await rowsTable(name, o.rows);
   return h;
@@ -5021,7 +5084,61 @@ function openSql(q){ ui.sql = q; ui.sqlOut = null; ui.sqlRun = true; go('data');
 // one page head for every screen (Part 5): eyebrow, serif title, one sans sentence, tools at the right
 // loading (design system Part 9): one quiet line with a moving dot, where the content will be
 const loadingHtml = (text) => `<div class="loading" role="status"><span class="ld-dot" aria-hidden="true"></span>${esc(text)}</div>`;
-const pageHead = (o) => `<div class="ph"><div class="ph-text">${o.eyebrow ? `<div class="ph-eyebrow">${o.eyebrow}</div>` : ''}<h1>${o.title}</h1>${o.desc ? `<div class="ph-desc">${o.desc}</div>` : ''}</div>${o.tools ? `<div class="ph-tools">${o.tools}</div>` : ''}</div>`;
+// ---- ⓘ (0.4.17): one info button for the whole page. A screen shows a title and at most one short sentence;
+// the longer explanation sits behind ⓘ next to the thing it explains, in the page (screen readers and tests read
+// it), opened by click, tap or Enter, closed by Esc, a second click or a click elsewhere, and kept inside the window
+let INFO_N = 0;
+const plainText = (html) => String(html || '').replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim();
+function info(about, html){
+  if (!html || !plainText(html)) return '';
+  const id = 'info-' + (++INFO_N);
+  return `<span class="info"><button type="button" class="info-btn" aria-label="About ${esc(plainText(about))}" aria-expanded="false" aria-controls="${id}" onclick="infoToggle(this)">${icon('info', 'sm')}</button><span class="info-pop" id="${id}" role="note" hidden>${html}</span></span>`;
+}
+function infoClose(except){
+  document.querySelectorAll('.info-btn[aria-expanded="true"]').forEach(b => { if (b === except) return; b.setAttribute('aria-expanded', 'false'); const p = $(b.getAttribute('aria-controls')); if (p) { p.hidden = true; p.style.removeProperty('transform'); } });
+}
+function infoToggle(b){
+  const p = $(b.getAttribute('aria-controls')); if (!p) return;
+  const open = b.getAttribute('aria-expanded') !== 'true';
+  infoClose(b);
+  b.setAttribute('aria-expanded', String(open)); p.hidden = !open;
+  if (!open) return;
+  // inside the window: moved left or right by what would stick out, a margin kept
+  p.style.removeProperty('transform');
+  const r = p.getBoundingClientRect(), m = 12, w = document.documentElement.clientWidth;
+  const shift = r.right > w - m ? (w - m) - r.right : r.left < m ? m - r.left : 0;
+  if (shift) p.style.transform = `translateX(${Math.round(shift)}px)`;
+}
+document.addEventListener('click', (ev) => { if (!(ev.target.closest && ev.target.closest('.info'))) infoClose(); });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  const b = document.querySelector('.info-btn[aria-expanded="true"]'); if (!b) return;
+  ev.stopPropagation(); infoClose(); b.focus();
+}, true);
+// a short first sentence and the rest: the sentence stays visible when it is short (about 12 words), else all goes
+// behind ⓘ. Sentences end at `.`, `?` or `!` outside a tag
+const LEAD_WORDS = 13;
+function splitLead(html){
+  const s = String(html || ''); let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '<') depth++; else if (c === '>') depth = Math.max(0, depth - 1);
+    else if (!depth && (c === '.' || c === '?' || c === '!') && (i + 1 === s.length || s[i + 1] === ' ' || s[i + 1] === '<')) {
+      const lead = s.slice(0, i + 1), rest = s.slice(i + 1).trim();
+      return plainText(lead).split(' ').length <= LEAD_WORDS ? { lead, rest } : { lead: '', rest: s };
+    }
+  }
+  return plainText(s).split(' ').length <= LEAD_WORDS ? { lead: s, rest: '' } : { lead: '', rest: s };
+}
+// a hint paragraph cut to one short sentence, the rest behind ⓘ; `short` says it when the first sentence is long
+function lead(about, html, short, cls){
+  const d = splitLead(html), seen = d.lead || short || '';
+  const more = d.lead ? d.rest : html;
+  if (!seen && !more) return '';
+  return `<p class="hint lead${cls ? ' ' + cls : ''}">${seen}${more ? (seen ? ' ' : '') + info(about, more) : ''}</p>`;
+}
+// a page's head: its title, one short sentence under it, and the rest of what it says behind ⓘ by the title
+const pageHead = (o) => { const d = o.desc ? splitLead(o.desc) : { lead: '', rest: '' }; return `<div class="ph"><div class="ph-text">${o.eyebrow ? `<div class="ph-eyebrow">${o.eyebrow}</div>` : ''}<h1>${o.title}${d.rest ? info(o.title, d.rest) : ''}</h1>${d.lead ? `<div class="ph-desc">${d.lead}</div>` : ''}</div>${o.tools ? `<div class="ph-tools">${o.tools}</div>` : ''}</div>`; };
 const skey = (s) => String(s).replace(/[^\w-]/g, '_');
 const isGraded = (t) => !t.changed_since && (t.grade === 'accepted' || t.grade === 'checked');
 // what a field is, in a few words: "number (USD)", "string · key", "enum · placed / paid", or "enum · 7 values" (values on hover)
@@ -5191,7 +5308,7 @@ function extraHtml(d){
   const parts = [...(d.properties || []).filter(p => extraOf(p.extra)).map(p => ['field', p.name, p.extra]), ...(d.relationships || []).filter(r => extraOf(r.extra)).map(r => ['link', r.name, r.extra])];
   if (!own && !parts.length) return '';
   const body = (own ? extraDl(own) : '') + parts.map(([k, n, x]) => `<div class="hint lg-sub">On the ${k} <span class="mono">${esc(n)}</span></div>${extraDl(x)}`).join('');
-  return `<section class="hub-sec"><h3 class="hub-h"><span>Extra · not read by any check</span></h3>${body}<div class="hint">Written under <span class="mono">extra:</span> in the YAML. Lorefile keeps it and shows it; no check, verdict or grade reads it.</div></section>`;
+  return `<section class="hub-sec"><h3 class="hub-h"><span>Extra · not read by any check</span></h3>${body}<div class="hint">${(x => x.lead + (x.rest ? info('Written under extra in', x.rest) : ''))(splitLead(`Written under <span class="mono">extra:</span> in the YAML. Lorefile keeps it and shows it; no check, verdict or grade reads it.`))}</div></section>`;
 }
 function fieldRow(p, d){
   const id = 'f-' + p.name;
@@ -5228,7 +5345,7 @@ function entityNotes(d, ft, own, undesc){
   const gradable = (src || rowsOf ? 1 : 0) + terms.length + d.constraints.length;
   const graded = ((src || rowsOf) && isGraded(TR('binding', d.name)) ? 1 : 0) + terms.filter(g => isGraded(TR('term', g.term))).length + d.constraints.filter(c => isGraded(TR('guardrail', c.id))).length;
   const sum = `On this page: ${own.length - undesc.length} of ${plural(own.length, 'field')} described${undesc.length ? `, ${undesc.length} not yet` : ''}${d.description ? '' : ', and no description'}.${gradable ? ` ${graded} of the ${gradable} things here that can be graded ${graded === 1 ? 'is' : 'are'} graded.` : ''}`;
-  let h = `<div class="nt-title"><h2>About ${esc(d.name)}</h2>${stamp(d.description ? { grade: 'ungraded' } : { grade: 'undescribed' }, { big: true })}</div><p class="hint">${esc(sum)}</p><p class="hint">Descriptions and field sentences have no grade yet, so their stamps say ungraded. The source, the words people use and the guardrails can be graded; the About tab has them.</p>`;
+  let h = `<div class="nt-title"><h2>About ${esc(d.name)}${info('this page', `<p>${esc(sum)}</p>Descriptions and field sentences have no grade yet, so their stamps say ungraded. The source, the words people use and the guardrails can be graded; the About tab has them.`)}</h2>${stamp(d.description ? { grade: 'ungraded' } : { grade: 'undescribed' }, { big: true })}</div>`;
   const row = (t, dd) => `<dt>${t}</dt><dd>${dd}</dd>`;
   let dl = row('Area', areaLine(d.name, d.domain, !!d.domain_follows, d.extends, 'page'));
   dl += row('Owner', ownerPicker('entity', d.name, d.owner || '') + (d.owner && d.owner.includes('@') ? `<span class="mono hint">${esc(d.owner)}</span>` : ''));
@@ -5246,6 +5363,7 @@ function entityNotes(d, ft, own, undesc){
   if (!src && !rowsOf) look.push(['No data behind it', '']);
   if (!d.owner) look.push(['Nobody owns it yet', '']);
   h += `<div class="nt-sec"><div class="nt-sec-h">Look at</div>${look.length ? look.map(([t, b]) => `<div class="nt-look"><b>${esc(t)}</b>${b}</div>`).join('') : '<div class="hint">Nothing here: every field has words and it has data behind it.</div>'}</div>`;
+  h += refsSection(d);
   // its words, what uses it, the rules on its actions and the proposals that touch it are on the About tab
   const advice = ft.advice || (O.advice || []).filter(x => (x.entities || []).includes(d.name));
   if (advice.length) h += `<div class="nt-sec"><div class="nt-sec-h">A suggestion, not a problem</div>${advice.map(x => `<div>${esc(x.text)}</div>`).join('')}<div class="hint">A common parent is made with the make_parent op, by an agent or in the YAML.</div></div>`;
@@ -5288,7 +5406,7 @@ async function thingsBody(d, own, inh){
   if (ui.typeTab === 'about') {
     body = await hubBody(d, own, inh);
   } else if (ui.typeTab === 'fields') {
-    body = `<p class="hint lg-intro">Every field needs plain words. That sentence is what an agent reads when it decides what the field means.</p><div class="lg-rows">${own.map(p => fieldRow(p, d)).join('')}</div>`
+    body = `${lead('this tab', `Every field needs plain words. That sentence is what an agent reads when it decides what the field means.`, '', 'lg-intro')}<div class="lg-rows">${own.map(p => fieldRow(p, d)).join('')}</div>`
       + (ro() ? '' : `<div class="lg-after"><button class="small" onclick="ui.typeTab='yaml';openEditor(${jq(d.file)},${jq(d.name)},'type')">${icon('plus', 'sm')} Add a field (edit YAML)</button></div>`)
       + await setSections(d)
       + (inh.length ? `<h4 class="lg-h">From ${esc(d.extends)} <span class="hint">· the parent's fields, read-only here</span></h4><div class="lg-rows">${inh.map(inheritedRow).join('')}</div>` : '');
@@ -5296,16 +5414,16 @@ async function thingsBody(d, own, inh){
     const can = !ro();
     const out = d.relationships.filter(r => !r.from).map(r => linkLine(d.name, d.name, r.name, r.to, r.cardinality, r.description, can, '', r.retired, r.private)), inc = d.incoming.filter(r => !r.ends_at).map(r => linkLine(d.name, r.from, r.name, d.name, r.cardinality, r.description, can, '', null, r.private));
     const fromL = d.relationships.filter(r => r.from).map(r => linkLine(d.name, r.from, r.name, r.to, r.cardinality, r.description, can, '', r.retired)).concat(d.incoming.filter(r => r.ends_at).map(r => linkLine(d.name, r.from, r.name, r.ends_at, r.cardinality, r.description, can)));
-    body = `<p class="hint lg-intro">How ${esc(d.name)} connects to other entities. Each link's sentence is what an agent reads when it follows it.</p>` + (out.concat(inc).length ? `<div class="lg-rows">${out.concat(inc).join('')}</div>` : (fromL.length ? '' : `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p></div>`))
+    body = `${lead('this tab', `How ${esc(d.name)} connects to other entities. Each link's sentence is what an agent reads when it follows it.`, '', 'lg-intro')}` + (out.concat(inc).length ? `<div class="lg-rows">${out.concat(inc).join('')}</div>` : (fromL.length ? '' : `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p></div>`))
       + (fromL.length ? `<h4 class="lg-h">From ${esc(d.extends)}</h4><div class="lg-rows">${fromL.join('')}</div>` : '')
       + (ro() ? '' : `<div class="lg-after"><button class="small" onclick="ui.lf.from=${jq(d.name)};ui.lfOpen=true;go('links')">${icon('plus', 'sm')} Add a link from ${esc(d.name)}</button></div>`);
   } else if (ui.typeTab === 'graph') {
-    body = `<p class="hint lg-intro">${esc(d.name)} in the middle, everything it touches around it. Click a neighbour to open its page here; double-click anything to open it.</p><div class="ent-graph"><div class="pl-toolbar emb"><span></span><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div><div id="ly-line" class="ly-line" role="status" aria-live="polite" hidden></div><div id="gr-crumbs" class="gr-crumbs"></div><figure class="plate"><div id="gr-stage" class="pl-stage gr-stage"></div><figcaption id="plate-cap" class="plate-cap"></figcaption></figure><div id="gr-rows" class="gr-rows"></div><div id="pl-live" class="sr" aria-live="polite"></div></div>`;
+    body = `${lead('this tab', `${esc(d.name)} in the middle, everything it touches around it. Click a neighbour to open its page here; double-click anything to open it.`, '', 'lg-intro')}<div class="ent-graph"><div class="pl-toolbar emb"><span></span><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div><div id="ly-line" class="ly-line" role="status" aria-live="polite" hidden></div><div id="gr-crumbs" class="gr-crumbs"></div><figure class="plate"><div id="gr-stage" class="pl-stage gr-stage"></div><figcaption id="plate-cap" class="plate-cap"></figcaption></figure><div id="gr-rows" class="gr-rows"></div><div id="pl-live" class="sr" aria-live="polite"></div></div>`;
   } else if (ui.typeTab === 'data') {
     body = await dataTab(d);
   } else {
     const y = yamlText(await yamlOf(d.file));
-    body = `<p class="hint lg-intro">This is the file an agent reads. Everything on the other tabs is a friendlier view of it.</p><div class="row"><span class="mono hint">${esc(d.file)}</span>${yamlBtn(d.file, d.name, 'type')}</div><pre>${esc(y)}</pre>`;
+    body = `${lead('this tab', `This is the file an agent reads. Everything on the other tabs is a friendlier view of it.`, '', 'lg-intro')}<div class="row"><span class="mono hint">${esc(d.file)}</span>${yamlBtn(d.file, d.name, 'type')}</div><pre>${esc(y)}</pre>`;
   }
   return body;
 }
@@ -5386,7 +5504,7 @@ function colsBlock(d, w){
   const sc = w.field_columns && w.sample && w.sample.field_columns ? w.sample.field_columns : null;
   const colOf = (at) => String(at).split(/→|\./).pop().trim();
   const rows = Object.entries(fc).map(([f, at]) => { const diff = colOf(at) !== f; const s2 = sc && sc[f] && colOf(sc[f]) !== colOf(at) ? sc[f] : ''; return `<span class="mono">${esc(d.name)}.${esc(f)}</span><span><span class="mono">← ${esc(at)}</span>${diff ? ' <span class="diff small">named differently</span>' : ''}${s2 ? ` <span class="hint">sample: <span class="mono">${esc(s2)}</span></span>` : ''}</span>`; }).join('');
-  return `<h4 class="lg-h">Which column holds each field</h4><div class="hint">What an agent selects when it reads ${esc(d.name)}. A field with no <span class="mono">columns:</span> entry is read from the column of its own name.</div><div class="cols">${rows}</div>`;
+  return `<h4 class="lg-h">Which column holds each field</h4><div class="hint">${(x => x.lead + (x.rest ? info('What an agent selects', x.rest) : ''))(splitLead(`What an agent selects when it reads ${esc(d.name)}. A field with no <span class="mono">columns:</span> entry is read from the column of its own name.`))}</div><div class="cols">${rows}</div>`;
 }
 function newTypeForm(extendsName){ const p = extendsName && ((O.types || []).find(t => t.name === extendsName) || DC[extendsName]); ui.newType = { name: '', domain: (p && p.domain) || ((O.manifest.areas || [])[0] || {}).name || '', desc: '', extends: extendsName || '', newArea: (O.manifest.areas || []).length ? null : '' }; if (route.screen !== 'entities') go('entities'); render(); }
 function newTypeHtml(){
@@ -5438,7 +5556,7 @@ const ioText = (m) => Object.entries(m || {}).map(([k, t]) => `${k}: ${t}`).join
 const srcOf = (m) => m.source ? m.source.connection : ((m.variants || []).map(x => x.source.connection).join(' and ') || 'sql');
 // the kinds in the page's words, with the plain hint a screen shows the first time it names one
 const HINTS = { entity: ['Entity', 'a kind of thing in your business'], field: ['Field', 'one fact about an entity, like a column'], link: ['Link', 'how two entities connect'], metric: ['Metric', 'a number every agent computes the same way'], function: ['Function', 'an operation an agent can run with its own tools'], guardrail: ['Guardrail', 'a rule an action must not break'], action: ['Action', 'something agents may do'], source: ['Source', 'where an entity’s rows come from'], word: ['Also called', 'another word people use for an entity'], kind: ['A kind of', 'an entity that is a narrower version of another, with all its fields'], person: ['Person', 'someone who owns or decides something: a name, nothing more (who can sign in: Settings › Team)'], team: ['Team', 'a group that owns things, like Growth team (not the people who sign in here)'], area: ['Area', 'a group of entities, like Pipeline'], graph: ['Graph', 'one entity in the middle, everything it touches around it'] };
-const hintLine = (kinds) => { const ks = [...new Set(kinds)].filter(k => HINTS[k]); return ks.length ? `<div class="hint kinds-hint">${ks.map(k => `${HINTS[k][0]}: ${esc(HINTS[k][1])}`).join(' · ')}</div>` : ''; };
+const hintLine = (kinds) => { const ks = [...new Set(kinds)].filter(k => HINTS[k]); return ks.length ? `<div class="hint kinds-hint">What these words mean${info('these words', ks.map(k => `${HINTS[k][0]}: ${esc(HINTS[k][1])}`).join('<br>'))}</div>` : ''; };
 const SOURCE_WORDS = { from_user: 'files people give agents', mcp: 'tools on an MCP server', bigquery: 'a BigQuery dataset', snowflake: 'a Snowflake database', postgres: 'a Postgres database', duckdb: 'a DuckDB database', csv: 'CSV files', parquet: 'Parquet files', s3: 'files in S3', http: 'an HTTP API' };
 const sourceWords = (conn) => { const s = (O.sources || []).find(x => x.connection === conn); return s ? (SOURCE_WORDS[s.kind] || s.kind) : 'not under sources/'; };
 const BASIS_WORDS = { transactional: 'counted from records, not modelled', attributed: 'credited to channels by an attribution model', modelled: 'estimated by a model', experimental: 'measured by an experiment' };
@@ -5478,7 +5596,7 @@ async function renderLogic(v){
   ui.open = ui.open || {};
   const det = (key, inner) => `<details ${ui.open[key] ? 'open' : ''} ontoggle="ui.open[${jq(key)}]=this.open"><summary>Details</summary><div class="details">${inner}</div></details>`;
   const drow = (k, val) => `<div class="drow"><span class="hint">${k}</span><span>${val}</span></div>`;
-  const intro = `<p class="hint lg-intro"><b>Metrics</b>: what counts for this business and where the number comes from, so every agent computes it the same way tomorrow. <b>Functions</b>: what an agent can run, with what goes in, what comes out and which tool does it. Neither runs here: the agent reads the recipe and calls the tool with its own login.</p>`;
+  const intro = `${lead('metrics and functions', `<b>Metrics</b>: what counts for this business and where the number comes from, so every agent computes it the same way tomorrow. <b>Functions</b>: what an agent can run, with what goes in, what comes out and which tool does it. Neither runs here: the agent reads the recipe and calls the tool with its own login.`, 'Metrics say what counts; functions say what an agent can run.', 'lg-intro')}`;
   const mcards = ML.rows.map((m, i) => {
     const sentences = (m.sentences || []).filter(Boolean);
     const lead = m.sentence ? esc(m.sentence) + '.' : (sentences.length ? esc(sentences[0]) + '.' : 'Counted by its own recipe; see Details.');
@@ -5495,10 +5613,10 @@ async function renderLogic(v){
     const details = det('f:' + fn.name, drow('In', `<span class="mono">${esc(ioText(fn.inputs))}</span>`) + drow('Out', `<span class="mono">${esc(ioText(fn.outputs))}</span>`) + drow('Runs', esc(runsText(fn.runs))) + ((fn.may_be_called_by||[]).length ? drow('Called by', esc(fn.may_be_called_by.join(', '))) : '') + drow('Name', `<span class="mono">${esc(fn.name)}</span> · <span class="mono hint">${esc(fn.file)}</span> ${yamlBtn(fn.file, fn.name, 'function')}`));
     return `<div class="lg m-row${fn.retired ? ' is-retired' : ''}" ${lstAt(FL, i)}><span class="lg-stamp">${tag((fn.runs||{}).kind ? 'runs: ' + fn.runs.kind : 'runs where?', fn.runs ? 'plain' : 'warn', 'caps')}</span><div class="lg-line f-line"><span class="title-s">${esc(labelOf(fn.name))}</span><span class="f-kind mono">${esc(fn.name)}</span>${retiredTag(fn.retired)}${privateTag(fn.private)}</div><div class="lg-say col">${fn.description ? `<p class="say-ro">${esc(fn.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}<div class="muted">${takes}</div><div class="hint">Runs: ${esc(runsText(fn.runs))}</div>${fn.caveats ? `<div class="small">Caveat: ${esc(fn.caveats)}</div>` : ''}<div class="gline">${ownerPicker('function', fn.name, fn.owner || '')}${fn.owner ? '' : '<span class="hint">Nobody owns it yet.</span>'}</div>${details}</div></div>`;
   }).join('');
-  const emptyM = f.metrics.length ? '' : `<div class="card need"><b>No metrics yet</b><div class="muted">Start with <span class="mono">success</span>: the one number this business is run on, and where it comes from. The first time an agent does the reporting it can save this for you with <span class="mono">propose_patch</span>; you accept it under Agents.</div></div>`;
-  const emptyF = f.fns.length ? '' : `<div class="card need"><b>No functions yet</b><div class="muted">A function is a contract plus a pointer: inputs, outputs, and the MCP tool or endpoint that does the work. Forecasting, cancelling an order, moving a budget. Agents read it to know what to call.</div></div>`;
+  const emptyM = f.metrics.length ? '' : `<div class="card need"><b>No metrics yet${info('metrics', 'Start with <span class="mono">success</span>: the one number this business is run on, and where it comes from. The first time an agent does the reporting it can save this for you with <span class="mono">propose_patch</span>; you accept it under Agents.')}</b></div>`;
+  const emptyF = f.fns.length ? '' : `<div class="card need"><b>No functions yet${info('functions', 'A function is a contract plus a pointer: inputs, outputs, and the MCP tool or endpoint that does the work. Forecasting, cancelling an order, moving a budget. Agents read it to know what to call.')}</b></div>`;
   const tools = ro() ? '' : `<button class="small" onclick="startNew('metric')">${icon('plus', 'sm')} New metric</button><button class="small" onclick="startNew('function')">${icon('plus', 'sm')} New function</button>`;
-  v.innerHTML = main(roBanner() + stepHead(4, 'Logic', 'The metrics and the functions of this business, written down once so every agent uses the same ones.', tools) + intro + nameBar()
+  v.innerHTML = main(roBanner() + stepHead(4, 'Logic', 'The numbers and tools agents share. The metrics and the functions of this business, written down once so every agent uses the same ones.', tools) + intro + nameBar()
     + `<h4 class="lg-h">Metrics · ${f.metrics.length}</h4>` + hintLine(['metric', 'function', 'source']) + (f.metrics.length ? gradeMeaning() : '') + emptyM + filters + lstBox('metrics', 'Filter metrics', ML) + narrowLine + looseNote + lstHead(ML) + (mcards ? stampedRows(ML.rows.map(m => TR('metric', m.name)), mcards, 'metric') : (LQ.metrics || narrowed ? (looseNote ? '' : '<div class="hint">No metrics match.</div>') : '')) + lstFoot(ML)
     + `<h4 class="lg-h">Functions · ${f.fns.length}</h4>` + emptyF + lstBox('fns', 'Filter functions', FL) + lstHead(FL) + (fcards ? `<div class="lg-rows">${fcards}</div>` : (LQ.fns ? '<div class="hint">No functions match.</div>' : '')) + lstFoot(FL), '', 'reading');
   if (ui.focusOwner) { ui.focusOwner = false; const b = document.querySelector('.owner-fix button'); if (b) { b.scrollIntoView({ block: 'center' }); b.focus(); } }
@@ -5558,7 +5676,7 @@ async function renderWords(v){
   const L = await lstOpen('words', listUrl('word', { q: LQ.words, area: w.area, grade: w.grade, about: w.about, sort: w.sort, choices: 1 }), 300);
   if (route.screen !== 'words') return;
   const C = (L.extra && L.extra.choices) || {};
-  const head = stepHead(5, 'Words', `The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means, so an agent that reads “${esc((L.rows[0] && L.rows[0].term) || 'BRS')}” knows which entity that is. Accept a word when it means what it says.`);
+  const head = stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means, so an agent that reads “${esc((L.rows[0] && L.rows[0].term) || 'BRS')}” knows which entity that is. Accept a word when it means what it says.`);
   const sortSel = `<label class="flt-f"><span class="label">Order</span><select id="wf-sort" onchange="wfSet('sort',this.value,'wf-sort')"><option value="" ${w.sort ? '' : 'selected'}>as the files have them</option><option value="name" ${w.sort === 'name' ? 'selected' : ''}>A to Z</option></select></label>`;
   const entityBox = `<label class="flt-f"><span class="label">Entity</span><span class="row"><input id="wf-about" class="w-short" list="wf-names" autocomplete="off" placeholder="any entity" value="${esc(w.about)}" oninput="suggestNames('wf-names',this.value)" onchange="wfSet('about',this.value.trim(),'wf-about')" onkeydown="if(event.key==='Enter'){event.preventDefault();wfSet('about',this.value.trim(),'wf-about')}"><datalist id="wf-names"></datalist></span></label>`;
   const filters = f.words || narrowed ? `<div class="flt" role="group" aria-label="Narrow the words">${filterSel('wf-area', 'Area', 'area', C.area, w.area, 'wfSet', 'every area', areaChoice)}${filterSel('wf-grade', 'Grade', 'grade', C.grade, w.grade, 'wfSet', 'any grade', (g) => WF_GRADES[g] || g)}${entityBox}${sortSel}${narrowed ? `<button type="button" class="lnk" onclick="ui.wf={area:'',grade:'',about:'',sort:ui.wf.sort};delete LISTS.words;render()">Show every word</button>` : ''}</div>` : '';
@@ -5607,7 +5725,7 @@ function renderUsage(v){
   q.push(['Teach', 'Save that: our success metric is paid orders from the warehouse.', 'propose_patch(op: add_metric, …) → the Logic step gets a metric everyone shares', null]);
   USAGE_Q = q;
   const setup = `<div class="card"><b>Three steps</b><div>1. Connect: <code>claude mcp add lorefile -- lorefile mcp --dir ${esc(O.root)}</code>${O.single ? '' : `, then say <code>space: "${esc(O.space.id)}"</code>`}.<br>2. Ask, in Claude, ChatGPT or Cursor. The agent calls <span class="mono">summary</span> once, then the tools shown below.<br>3. Teach. When you settle a definition in the conversation, the agent offers to save it; you accept it under Agents.</div></div>`;
-  const story = `<div class="card"><b>The demo, in two days</b><div><b>Monday.</b> "Give me last week's performance." The agent reads <span class="mono">summary</span>, ${f.metrics[0] ? `sees the metric <span class="mono">${esc(f.metrics[0].name)}</span> and where it comes from` : 'finds no metric, works it out from the sources, and offers to save what it settled'}, fetches the rows through the ${bound && bound.source_kind ? esc(bound.source_kind) : 'data'} MCP with your login, and reports.<br><b>Tuesday.</b> A colleague asks the same thing. Same files, same definition, same number.</div></div>`;
+  const story = `<div class="card"><b>The demo, in two days${info('the demo', `<b>Monday.</b> "Give me last week's performance." The agent reads <span class="mono">summary</span>, ${f.metrics[0] ? `sees the metric <span class="mono">${esc(f.metrics[0].name)}</span> and where it comes from` : 'finds no metric, works it out from the sources, and offers to save what it settled'}, fetches the rows through the ${bound && bound.source_kind ? esc(bound.source_kind) : 'data'} MCP with your login, and reports.<br><b>Tuesday.</b> A colleague asks the same thing. Same files, same definition, same number.`)}</b><div>Ask on Monday; on Tuesday a colleague gets the same number.</div></div>`;
   const groups = ['Understand', 'Numbers', 'Act', 'Run', 'Teach'];
   const cards = groups.map(g => { const items = q.map((x, i) => [x, i]).filter(([x]) => x[0] === g); if (!items.length) return ''; return `<h4>${g}</h4>` + items.map(([x, i]) => `<div class="card"><b>“${esc(x[1])}”</b><div class="hint">What the agent does: ${esc(x[2])}</div>${x[3] ? `<div class="row"><button class="small" onclick="tryQ(${i})">Try it from here</button></div><pre id="q-out-${i}" class="is-hidden"></pre>` : ''}</div>`).join(''); }).join('');
   v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'How to use it', desc: `The chat happens in your AI tool. This page shows what that tool can now answer about ${esc(O.manifest.name)}, and which ontology call answers it. Every “Try it” runs the real tool.` })}` + setup + story + cards);
@@ -5627,7 +5745,7 @@ async function renderFiles(v){
   list += lstFoot(FL);
   const g = ui.file && ui.file.includes('/') ? ui.file.split('/')[0] + '/' : '(root)';
   const isTrust = ui.file === 'trust.yaml';
-  v.innerHTML = listCol(list, ui.filePicked ? 'item' : 'list', 'Files') + main(phoneBack('Files', 'ui.filePicked=false;render()') + (isTrust ? `<div>${pageHead({ eyebrow: '<span class="caps">Files</span>', title: 'trust.yaml', desc: `Who stands behind what. Written by Lorefile when a person accepts or checks something, one line per graded thing; agents cannot change it, and the page does not edit it by hand. A line whose definition changed since stops counting until a person looks again.` })}</div><pre id="file-view" class="yaml pre-tall">…</pre>` : `<div>${pageHead({ eyebrow: '<span class="caps">Files</span>', title: esc(ui.file || 'No files'), desc: `${esc(FOLDER_NOTES[g] || '')} Everything the agent knows is in files like this one; the other pages are friendlier views of them. You rarely write one by hand: the builders and <span class="mono">propose_patch</span> do, and you read and accept.` })}</div><pre id="file-view" class="yaml pre-tall">…</pre><div class="row">${ui.file ? yamlBtn(ui.file, ui.file, 'file', 'Edit this file') : ''}</div>`));
+  v.innerHTML = listCol(list, ui.filePicked ? 'item' : 'list', 'YAML files') + main(phoneBack('YAML files', 'ui.filePicked=false;render()') + (isTrust ? `<div>${pageHead({ eyebrow: '<span class="caps">YAML files</span>', title: 'trust.yaml', desc: `Who stands behind what. Written by Lorefile when a person accepts or checks something, one line per graded thing; agents cannot change it, and the page does not edit it by hand. A line whose definition changed since stops counting until a person looks again.` })}</div><pre id="file-view" class="yaml pre-tall">…</pre>` : `<div>${pageHead({ eyebrow: '<span class="caps">YAML files</span>', title: esc(ui.file || 'No files'), desc: `What the agent reads, file by file. ${esc(FOLDER_NOTES[g] || '')} Everything the agent knows is in files like this one; the other pages are friendlier views of them. You rarely write one by hand: the builders and <span class="mono">propose_patch</span> do, and you read and accept.` })}</div><pre id="file-view" class="yaml pre-tall">…</pre><div class="row">${ui.file ? yamlBtn(ui.file, ui.file, 'file', 'Edit this file') : ''}</div>`));
   if (ui.file) { const y = yamlText(await yamlOf(ui.file)); const el = $('file-view'); if (el) el.textContent = y; }
 }
 
@@ -5719,7 +5837,7 @@ function tokensCard(){
   const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
   const why = NAMED_TOKENS && NAMED_TOKENS.error ? `<div class="hint">${esc(NAMED_TOKENS.error)}</div>` : '';
   const off = NAMED_TOKENS && NAMED_TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';
-  return `<div class="card"><b>Named tokens <span class="hint normal">for tools that send a bearer token</span></b>${why}${off}${list.length ? rows : none}<div class="hint">To change one, revoke it and make it again. The agent token (Agents › Connect) is yours: full rights.</div></div>`;
+  return `<div class="card"><b>Named tokens <span class="hint normal">for tools that send a bearer token</span></b>${why}${off}${list.length ? rows : none}<div class="hint">${(x => x.lead + (x.rest ? info('To change one revoke', x.rest) : ''))(splitLead(`To change one, revoke it and make it again. The agent token (Agents › Connect) is yours: full rights.`))}</div></div>`;
 }
 async function revokeToken(name){
   if (!confirm(PERSON() ? `Remove ${name}? That app stops working at once.` : `Revoke ${name}? The tool that uses it gets a 401 on its next request.`)) return;
@@ -5737,7 +5855,7 @@ function teamCard(){
   if (!TEAM || TEAM.error && !TEAM.people) return '';
   const list = TEAM.people || [], own = TEAM.owner;
   const head = `<b>Team</b>`;
-  if (!TEAM.used) return `<div class="card">${head}<div class="hint">This server runs with --no-auth, so everybody who reaches it is the owner. Start it with a login to add people.</div></div>`;
+  if (!TEAM.used) return `<div class="card">${head}<div class="hint">${(x => x.lead + (x.rest ? info('This server runs with', x.rest) : ''))(splitLead(`This server runs with --no-auth, so everybody who reaches it is the owner. Start it with a login to add people.`))}</div></div>`;
   const ownerRow = own ? `<div class="row"><b>${esc(nameReady() ? ME() : 'You')}</b><span class="hint">owner</span></div>` : '';
   const rows = ownerRow + list.map(p => `<div class="row"><b>${esc(p.name)}</b><span class="hint">${own ? esc(hereWords(p.last_seen)) : p.name === TEAM.me ? 'you' : ''}</span><span class="push"></span>${own ? `<button class="small danger" onclick="removePerson(${jq(p.name)})">Remove</button>` : ''}</div>`).join('');
   const link = LINK_SHOWN ? `<div class="need-line" role="status"><b>${esc(LINK_SHOWN.name)}’s sign-in link</b><div class="cmd"><code class="block">${esc(LINK_SHOWN.link)}</code><button class="small" onclick="copyText(LINK_SHOWN.link)">Copy</button></div><div class="hint">Shown once. Give it to ${esc(LINK_SHOWN.name)} and nobody else: whoever opens it is ${esc(LINK_SHOWN.name)} here.</div>${onThisComputer() ? `<div class="hint warnc">This link works on this computer only, as you opened the page at <code>${esc(location.host)}</code>. For another computer, put the address people reach this server by in its place.</div>` : ''}${LINK_SHOWN.drafts.length ? `<div class="hint warnc">There is a draft under this name already, in ${LINK_SHOWN.drafts.map(esc).join(', ')}: it is ${esc(LINK_SHOWN.name)}’s now. If it was somebody else’s, remove ${esc(LINK_SHOWN.name)} and add them under another name.</div>` : ''}</div>` : '';
@@ -5766,9 +5884,9 @@ function myAiCard(){
   const list = (NAMED_TOKENS && NAMED_TOKENS.tokens) || [];
   const rows = list.map(t => `<div class="row"><b>${esc(t.app || t.name)}</b><span class="hint">${t.level === 'read' ? 'reads' : 'reads and suggests'} · made ${esc(shortDate(t.created))} · ${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Remove</button></div>`).join('');
   const cmd = AI_SHOWN && `claude mcp add --transport http lorefile ${location.origin}/mcp --header "Authorization: Bearer ${AI_SHOWN.token}"`;
-  const shown = AI_SHOWN ? `<div class="need-line" role="status"><b>${esc(ME())}’s ${esc(AI_SHOWN.app)}</b><div class="cmd"><code class="block">${esc(AI_SHOWN.token)}</code><button class="small" onclick="copyText(AI_SHOWN.token)">Copy</button></div><div class="hint">Shown once. Paste it into the app’s MCP settings, as the bearer token for <code>${esc(location.origin)}/mcp</code>. For Claude Code:</div><div class="cmd"><code class="block">${esc(cmd)}</code><button class="small" onclick="copyText(AI_SHOWN.cmd)">Copy</button></div></div>` : '';
+  const shown = AI_SHOWN ? `<div class="need-line" role="status"><b>${esc(ME())}’s ${esc(AI_SHOWN.app)}</b><div class="cmd"><code class="block">${esc(AI_SHOWN.token)}</code><button class="small" onclick="copyText(AI_SHOWN.token)">Copy</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Shown once Paste it', x.rest) : ''))(splitLead(`Shown once. Paste it into the app’s MCP settings, as the bearer token for <code>${esc(location.origin)}/mcp</code>. For Claude Code:`))}</div><div class="cmd"><code class="block">${esc(cmd)}</code><button class="small" onclick="copyText(AI_SHOWN.cmd)">Copy</button></div></div>` : '';
   if (AI_SHOWN) AI_SHOWN.cmd = cmd;
-  return `<div class="card" id="my-ai"><b>Connect my AI</b>${rows}${shown}<div class="row"><input id="ai-app" class="w-name" placeholder="e.g. Claude" aria-label="The app’s name" autocomplete="off" onkeydown="if(event.key==='Enter')connectAi()"><label class="chk"><input type="checkbox" id="ai-suggest" checked> it may suggest</label><button class="small" onclick="connectAi()">Make a token</button></div><div class="hint">It may suggest, in your name. A person accepts. It never opens this page, and it reads no private definition.</div>${oauthOn() && connectorUrl() ? `<div class="hint">ChatGPT and Claude (claude.ai, Desktop, mobile) sign in instead: add a connector with <code>${esc(connectorUrl())}</code>, choose OAuth, and press Allow in this browser.</div>` : `<div class="hint">ChatGPT and Claude’s own apps (claude.ai, Desktop, mobile) take no token. They sign in over an HTTPS address, which this server hasn’t here: ask whoever runs it. Claude Code and most editors take the token.</div>`}</div>`;
+  return `<div class="card" id="my-ai"><b>Connect my AI</b>${rows}${shown}<div class="row"><input id="ai-app" class="w-name" placeholder="e.g. Claude" aria-label="The app’s name" autocomplete="off" onkeydown="if(event.key==='Enter')connectAi()"><label class="chk"><input type="checkbox" id="ai-suggest" checked> it may suggest</label><button class="small" onclick="connectAi()">Make a token</button></div><div class="hint">${(x => x.lead + (x.rest ? info('It may suggest in', x.rest) : ''))(splitLead(`It may suggest, in your name. A person accepts. It never opens this page, and it reads no private definition.`))}</div>${oauthOn() && connectorUrl() ? `<div class="hint">ChatGPT and Claude (claude.ai, Desktop, mobile) sign in instead: add a connector with <code>${esc(connectorUrl())}</code>, choose OAuth, and press Allow in this browser.</div>` : `<div class="hint">${(x => x.lead + (x.rest ? info('ChatGPT and Claude’s own', x.rest) : ''))(splitLead(`ChatGPT and Claude’s own apps (claude.ai, Desktop, mobile) take no token. They sign in over an HTTPS address, which this server hasn’t here: ask whoever runs it. Claude Code and most editors take the token.`))}</div>`}</div>`;
 }
 async function connectAi(){
   const app = (($('ai-app') || {}).value || '').trim(); if (!app) { note('Name the app, like Claude.', true); return; }
@@ -5826,10 +5944,10 @@ function connectorRecipes(){
 // change to ontology.yaml (the set_preview op). Lorefile never turns one on by itself; an agent can only propose it.
 async function previewsCard(){
   let P = null; try { P = await api(B + '/api/previews'); } catch (e) { P = null; }
-  const head = `<b>Previews</b><div class="muted">Previews are features being tried out. They may change or be withdrawn in any later release. Copies of Lorefile that don't have a preview will not read this space while it is on.</div>`;
+  const head = `<b>Previews${info('previews', 'Previews are features being tried out. They may change or be withdrawn in any later release. Copies of Lorefile that don’t have a preview will not read this space while it is on.')}</b><div class="muted">Features being tried out.</div>`;
   if (!P || P.error) return `<div class="card">${head}<div class="hint">Couldn't read the previews: ${esc((P && P.error) || 'the server did not answer')}</div></div>`;
   const list = P.previews || [];
-  if (!list.length) return `<div class="card">${head}<div class="hint">Lorefile ${esc(P.version || O.version || '')} has no previews, so there is nothing to turn on. When a later version brings one, it is listed here with an On/Off switch.</div></div>`;
+  if (!list.length) return `<div class="card">${head}<div class="hint">${(x => x.lead + (x.rest ? info('Lorefile has no previews', x.rest) : ''))(splitLead(`Lorefile ${esc(P.version || O.version || '')} has no previews, so there is nothing to turn on. When a later version brings one, it is listed here with an On/Off switch.`))}</div></div>`;
   const why = shipped() ? 'a shipped example stays as it ships' : ro() ? 'start the server with --allow-edit to change one' : older() ? 'move the space to the newer format first, on Needs you' : '';
   const rows = list.map(p => {
     const used = p.used || [], label = p.on ? 'On' : 'Off';
@@ -5860,11 +5978,11 @@ async function renderSettings(v){
   const vc = await storageCard() + historyCard(g);
   const row = (k, val) => `<tr><th class="w-short">${k}</th><td>${val}</td></tr>`;
   const editRow = O.editable ? 'on' + (historyUnknown(O.history) ? ', history unknown right now' : O.commit_edits ? ', each change is saved to history' : (nested() ? ', changes stay uncommitted until you commit above' : ', history is off')) : 'off · start with <code>--allow-edit</code>';
-  const server = `<div class="card"><b>This server</b><table>${row('Version', esc(O.version || ''))}${row('Folder of spaces', `<code>${esc(O.root)}</code>${O.single ? ' (one ontology folder)' : ''}`)}${row('This space', `<code>${esc(O.dir)}</code>`)}${row('Edit mode', editRow)}${row('Shipped examples', (SPACES && SPACES.spaces.some(s => s.builtin)) ? 'shown in the picker, read-only · hide with <code>--no-examples</code>' : 'hidden')}${row('MCP for agents', PERSON() ? (BY_APP() ? 'Your AI apps connect through the app you signed in with.' : 'Your AI apps connect with tokens of their own: see Connect my AI above.') : `<div class="col">${O.storage ? '' : `<div class="hint">On this machine (stdio: Claude Desktop, Cursor, or a <code>.mcp.json</code> next to the code for Claude Code)</div>${cmdRow(stdioCmd(), 'stdio')}`}<div class="hint">From a container or another machine (HTTP: Claude Code)</div>${httpRow()}${connectorRow()}<div class="hint">${loginOn() ? 'The copy button copies the real token. ' : ''}${esc(DESKTOP_HTTPS)}${O.single ? '' : ` Tool calls say <code>space: "${esc(O.space.id)}"</code>.`}</div></div>`)}${row('Sign in', BY_APP() ? `as ${esc(PERSON())}, through the app you signed in with: sign out there` : loginOn() ? PERSON() ? `as ${esc(PERSON())}, with your own link · <a onclick="signOut()">Sign out</a> <span class="hint">(every browser of yours; your link signs you in again)</span>` : `with the token the server printed · <a onclick="signOut()">Sign out</a> <span class="hint">(signs out every browser on this server: they share the login token)</span>` : 'off (<code>--no-auth</code>): anyone who can reach this address can open it')}${row('Export for other tools', `<div class="col"><div><b>Apache Ossie</b> · <a href="${B}/api/export?format=ossie" download>Download</a> (one JSON file)</div><div class="hint">The semantic model, ontology and mapping that Snowflake, dbt, Cube, Atlan, DataHub and NVIDIA's Auto Ontology read, in Apache Ossie's draft format. Guardrails, actions and sources ride along in a part those tools keep but do not use, so importing it back loses nothing. As YAML files: <code>lorefile export --ossie --dir ${esc(O.dir)} --out ossie</code></div>${O.rdf ? `<div><b>OWL, SKOS and SHACL</b> · <a href="${B}/api/export?format=turtle" download>Turtle</a> · <a href="${B}/api/export?format=jsonld" download>JSON-LD</a></div><div class="hint">One graph for Protégé, GraphDB, Stardog or TopBraid: entities as OWL classes, words as SKOS labels, guardrails as SHACL shapes. Actions, metrics and sources ride along as lorefile: statements, so importing it back loses nothing. Every IRI starts with <code>${esc(O.namespace || '')}</code> unless an entity sets its own. <code>lorefile export --rdf --dir ${esc(O.dir)} --out space.ttl</code></div>` : `<div class="hint">OWL, SKOS and SHACL export is not in this build (built without the <code>rdf</code> feature).</div>`}</div>`)}</table></div>`;
-  const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">${BY_APP() ? 'The app you signed in with says so' : 'Your sign-in link says so'}, and every change you make here does too. Your edits wait on your own draft until another person accepts them${(TEAM && TEAM.review_required) || (AUTH && AUTH.review_required) ? '' : ' or you publish them'}.</div></div>` + (BY_APP() ? '' : myAiCard()) : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
+  const server = `<div class="card"><b>This server</b><table>${row('Version', esc(O.version || ''))}${row('Folder of spaces', `<code>${esc(O.root)}</code>${O.single ? ' (one ontology folder)' : ''}`)}${row('This space', `<code>${esc(O.dir)}</code>`)}${row('Edit mode', editRow)}${row('Shipped examples', (SPACES && SPACES.spaces.some(s => s.builtin)) ? 'shown in the picker, read-only · hide with <code>--no-examples</code>' : 'hidden')}${row('MCP for agents', PERSON() ? (BY_APP() ? 'Your AI apps connect through the app you signed in with.' : 'Your AI apps connect with tokens of their own: see Connect my AI above.') : `<div class="col">${O.storage ? '' : `<div class="hint">On this machine (stdio: Claude Desktop, Cursor, or a <code>.mcp.json</code> next to the code for Claude Code)</div>${cmdRow(stdioCmd(), 'stdio')}`}<div class="hint">From a container or another machine (HTTP: Claude Code)</div>${httpRow()}${connectorRow()}<div class="hint">${loginOn() ? 'The copy button copies the real token. ' : ''}${info('connecting', esc(DESKTOP_HTTPS))}${O.single ? '' : ` Tool calls say <code>space: "${esc(O.space.id)}"</code>.`}</div></div>`)}${row('Sign in', BY_APP() ? `as ${esc(PERSON())}, through the app you signed in with: sign out there` : loginOn() ? PERSON() ? `as ${esc(PERSON())}, with your own link · <a onclick="signOut()">Sign out</a> <span class="hint">(every browser of yours; your link signs you in again)</span>` : `with the token the server printed · <a onclick="signOut()">Sign out</a> <span class="hint">(signs out every browser on this server: they share the login token)</span>` : 'off (<code>--no-auth</code>): anyone who can reach this address can open it')}${row('Export for other tools', `<div class="col"><div><b>Apache Ossie</b> · <a href="${B}/api/export?format=ossie" download>Download</a> (one JSON file)</div><div class="hint">For Snowflake, dbt, Cube and other semantic tools.${info('Ossie', `The semantic model, ontology and mapping that Snowflake, dbt, Cube, Atlan, DataHub and NVIDIA's Auto Ontology read, in Apache Ossie's draft format. Guardrails, actions and sources ride along in a part those tools keep but do not use, so importing it back loses nothing. As YAML files: <code>lorefile export --ossie --dir ${esc(O.dir)} --out ossie</code>`)}</div>${O.rdf ? `<div><b>OWL, SKOS and SHACL</b> · <a href="${B}/api/export?format=turtle" download>Turtle</a> · <a href="${B}/api/export?format=jsonld" download>JSON-LD</a></div><div class="hint">For Protégé, GraphDB, Stardog or TopBraid.${info('RDF', `One graph for Protégé, GraphDB, Stardog or TopBraid: entities as OWL classes, words as SKOS labels, guardrails as SHACL shapes. Actions, metrics and sources ride along as lorefile: statements, so importing it back loses nothing. Every IRI starts with <code>${esc(O.namespace || '')}</code> unless an entity sets its own. <code>lorefile export --rdf --dir ${esc(O.dir)} --out space.ttl</code>`)}</div>` : `<div class="hint">OWL, SKOS and SHACL export is not in this build (built without the <code>rdf</code> feature).</div>`}</div>`)}</table></div>`;
+  const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">${(x => x.lead + (x.rest ? info('and every change you', x.rest) : ''))(splitLead(`${BY_APP() ? 'The app you signed in with says so' : 'Your sign-in link says so'}, and every change you make here does too. Your edits wait on your own draft until another person accepts them${(TEAM && TEAM.review_required) || (AUTH && AUTH.review_required) ? '' : ' or you publish them'}.`))}</div></div>` + (BY_APP() ? '' : myAiCard()) : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Kept in this browser', x.rest) : ''))(splitLead(`Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}`))}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
-  const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people. An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and Files lets you read what the agent reads.</div></div>`;
-  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + words + server + fromLegend() + previews + connectionsCard() + who);
+  const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people.${info('who writes the YAML', 'An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and YAML files lets you read what the agent reads.')}</div></div>`;
+  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `This space, its history and how agents connect. Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + words + server + fromLegend() + previews + connectionsCard() + who);
 }
 const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
 // a count where none reads as words: "no links", "1 link", "3 links"
@@ -5880,7 +5998,7 @@ function historyCard(g){
   if (historyUnknown(h)) return `<div class="card need" id="vc"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
   if (g.unreadable) return unreadableCard(g.unreadable, 'vc');
   if (h === 'off (git not found)') return `<div class="card need" id="vc"><b>History is off</b><div>git was not found on this computer, so changes are saved as files but nothing records who changed what. Install git (most developer machines have it already) and restart the server, or use the Lorefile download, which needs no git program; a new space then starts its history by itself.</div></div>`;
-  if (h === 'off (no repository yet)') return `<div class="card need" id="vc"><b>History is off for this space</b><div>This space was made before history started by itself, or by hand. Start it and every change from now on is saved as a commit you can read and undo on the History page. It stays on this computer until you share it.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
+  if (h === 'off (no repository yet)') return `<div class="card need" id="vc"><b>History is off for this space${info('history', 'This space was made before history started by itself, or by hand. Start it and every change from now on is saved as a commit you can read and undo on the History page. It stays on this computer until you share it.')}</b><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   if (g.nested) {
     const push = g.remote ? `<div class="row"><button class="small" ${ro()?'disabled':''} onclick="gitDo('push')">Push to ${esc(g.push_label || g.remote_label || g.remote)}</button><span class="hint">${g.ahead ? plural(g.ahead, 'commit') + ' not pushed yet' : 'nothing waiting to push'}</span></div>` : '';
     return `<div class="card" id="vc"><b>History</b><div>This space lives inside the git repository at <code>${esc(g.root)}</code>, branch <b>${esc(g.branch)}</b>, so that repository keeps its history${O.commit_edits ? ', and each change made here is committed to it (<code>--commit-edits</code>)' : ': changes made here stay uncommitted until you commit them'}. Share it from there with git as usual.</div>${uncommittedBox(g, n => `${plural(n, 'uncommitted change')} in this space:`) || `<div class="okc">${icon('ok', 'sm')} Everything in this space is committed.</div>`}${push}${pushRefusedHtml()}</div>`;
@@ -6070,7 +6188,7 @@ function branchesHtml(BR){
   };
   const main = `<div class="br-row"><b>${esc(BR.main.name)}</b>${tag('what agents read', 'plain', 'small')}<span class="hint">${esc(BR.main.message || '')}${BR.main.at ? ' · ' + esc(when(BR.main.at)) : ''}</span></div>`;
   const none = rows.length ? '' : `<div class="hint">Nothing waiting: every change is on ${esc(BR.main.name)}.</div>`;
-  return `<div class="card"><b>Waiting beside ${esc(BR.main.name)}</b><div class="hint">${esc(BR.main.name)} is what agents read. Your edits from this page wait on your draft until ${AUTH && AUTH.review_required ? 'another person accepts them' : TEAM_ON() ? 'another person accepts them or you publish them' : 'you publish them'}; each agent's suggestion waits beside it until someone accepts it. The folder always stays on ${esc(BR.main.name)}.</div><div class="br-list">${main}${rows.map(line).join('')}${none}</div></div>`;
+  return `<div class="card"><b>Waiting beside ${esc(BR.main.name)}</b><div class="hint">${(x => x.lead + (x.rest ? info('is what agents read', x.rest) : ''))(splitLead(`${esc(BR.main.name)} is what agents read. Your edits from this page wait on your draft until ${AUTH && AUTH.review_required ? 'another person accepts them' : TEAM_ON() ? 'another person accepts them or you publish them' : 'you publish them'}; each agent's suggestion waits beside it until someone accepts it. The folder always stays on ${esc(BR.main.name)}.`))}</div><div class="br-list">${main}${rows.map(line).join('')}${none}</div></div>`;
 }
 async function branchShow(name){
   ui.brShow = ui.brShow === name ? null : name; ui.brDiff = ui.brDiff || {}; render();
@@ -6190,7 +6308,7 @@ function hlKeyHtml(lanes){
   const kinds = ['suggestion', 'import', 'draft'].filter(k => lanes.some(l => l.kind === k));
   if (!lanes.length) return '';
   const dot = (c) => `<svg width="14" height="14" class="${c}" aria-hidden="true"><circle cx="7" cy="7" r="5" class="hl-dot"/></svg>`;
-  return `<div class="hl-key">${dot('hl-main')}<span>main: what agents read</span>${kinds.map(k => `${dot('hl-' + k)}<span>${esc(HL_KIND[k])}</span>`).join('')}<span class="hint">A lane joins main when someone accepts or publishes it, and ends when someone sets it aside.</span></div>`;
+  return `<div class="hl-key">${dot('hl-main')}<span>main: what agents read</span>${kinds.map(k => `${dot('hl-' + k)}<span>${esc(HL_KIND[k])}</span>`).join('')}${info('the lanes', 'A lane joins main when someone accepts or publishes it, and ends when someone sets it aside.')}</div>`;
 }
 async function renderHistory(v){
   const lim = Math.max(100, Math.min(500, ui.histLimit || 100));
@@ -6202,7 +6320,7 @@ async function renderHistory(v){
   const BR = reuse ? ui.histCache.BR : L.lanes ? null : await api(B + '/api/git/branches').catch(() => null);
   ui.histCache = { url, L, BR };
   ui.hist = L.commits || []; ui.histDiff = ui.histDiff || {}; ui.histLanes = L.lanes || [];
-  const head = useHead('History', 'Every change to this space, newest first: who made it (an agent or a person), when, and what it did. Main, the line on the left, is what agents read; each suggestion, import or draft is a lane beside it until it joins main or is set aside. Show lists a change line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.');
+  const head = useHead('History', 'Every change, newest first. Every change to this space, newest first: who made it (an agent or a person), when, and what it did. Main, the line on the left, is what agents read; each suggestion, import or draft is a lane beside it until it joins main or is set aside. Show lists a change line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.');
   if (L.builtin) { v.innerHTML = main(head + `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and has no history of its own. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space</a> and that space starts one.` : 'Copy it into a space and that space starts one.'}</div>`); return; }
   const h = L.history || '';
   let state = '';
@@ -6359,7 +6477,7 @@ async function coverageHtml(){
     : kind === 'action' ? `<div class="lg g-row no-line"><span class="lg-stamp"></span><div class="lg-say"><button type="button" class="lnk g-name" onclick="go('actions',${jq(x.action)})">${esc(human(x.action))}</button> <span class="f-kind">takes ${esc(Object.entries(x.inputs || {}).map(([k, t]) => k + ': ' + t).join(', ') || 'nothing')}</span></div></div>`
     : `<div class="lg g-row no-line"><span class="lg-stamp"></span><div class="lg-say"><button type="button" class="lnk g-name" onclick="go('entities',${jq(x.name)})">${esc(x.name)}</button> <span class="f-kind">${esc(x.group || x.domain || '')}</span></div></div>`;
   const why = { unreached: 'No action\'s check runs these: no action takes what they are about, none creates (or takes both ends of) their link, and none lists them in checks. Validate warns about each (W127).', checks_nothing: 'Their check runs no guardrail at all: nothing is on what they take, and they list nothing in checks.', no_rule: 'No guardrail is on these, their parents or their links.' }[tab];
-  const more = r.total > rows.length ? `<div class="hint idx-foot">${grouped(rows.length)} of ${grouped(r.total)} shown. Narrow by area, or ask an agent: list(kind="${kind}", coverage="${tab}"${area ? `, area="${area}"` : ''}).</div>` : '';
+  const more = r.total > rows.length ? `<div class="hint idx-foot">${(x => x.lead + (x.rest ? info('of shown Narrow by', x.rest) : ''))(splitLead(`${grouped(rows.length)} of ${grouped(r.total)} shown. Narrow by area, or ask an agent: list(kind="${kind}", coverage="${tab}"${area ? `, area="${area}"` : ''}).`))}</div>` : '';
   return pageHead({ eyebrow: '<span class="caps">Chapter 5 of 6 · Build</span>', title: 'Coverage', desc: 'What no guardrail guards, and what no action checks. An agent asks the same with list(coverage=…).' })
     + `<div class="stack-form">${picker}</div><div class="tabs" id="cov-tabs" role="tablist" aria-label="Coverage">${tabs}</div><div id="cov-panel" role="tabpanel"><p class="hint">${esc(why)}</p>${r.error ? `<div class="failed">${esc(r.error)}</div>` : rows.length ? `<div class="lg-rows">${rows.map(line).join('')}</div>` : `<div class="hint">None${area ? ' in ' + esc(area) : ''}.</div>`}${more}</div>`;
 }
@@ -6577,7 +6695,7 @@ async function hubBody(d, own, inh){
   [ML, AL, WL, GL].forEach(x => noteGrades(x.rows || []));
   for (const m of ML.rows || []) if (m && m.name === undefined) m.name = m.metric;   // the list names a metric under `metric`
   const sec = (title, n, body, more) => `<section class="hub-sec"><h3 class="hub-h"><span>${esc(title)}${n !== undefined ? ` · ${grouped(n)}` : ''}</span>${more || ''}</h3>${body}</section>`;
-  const none = (s) => `<div class="hint">${esc(s)}</div>`;
+  const none = (s) => { const x = splitLead(esc(s)); return `<div class="hint">${x.lead || ''}${x.rest ? info('this', x.rest) : ''}</div>`; };
   const tabLink = (tab, label) => `<button type="button" class="lnk" onclick="switchTab('${tab}')">${esc(label)}</button>`;
   // where it sits and where its rows are, in one line
   const src = d.source && d.source.connection ? d.source : null;
@@ -6611,7 +6729,7 @@ async function hubBody(d, own, inh){
   // the proposals waiting that touch it (describe's `waiting`, as MCP gives it)
   if ((d.waiting || []).length) h += sec('Waiting for review', d.waiting.length, d.waiting.map(x => `<div class="nt-look"><span>${esc(x.words)}${Array.isArray(x.what) && x.what.length ? `: <span class="mono">${esc(x.what.slice(0, 4).join(', '))}${x.what.length > 4 ? ', …' : ''}</span>` : ''}</span><button class="small" onclick="go('review',${jq(x.id)})">Review</button></div>`).join(''));
   h += extraHtml(d);
-  h += `<div class="hint mt-1">Agents read the same with <span class="mono">describe("${esc(name)}")</span> (its fields, links and rules, the actions that take it, the metrics that count it) and <span class="mono">list(kind="word", about="${esc(name)}")</span> for its words; what waits for review is the page's own.</div>`;
+  h += `<div class="hint mt-1">What agents read${info('what agents read', `Agents read the same with <span class="mono">describe("${esc(name)}")</span> (its fields, links and rules, the actions that take it, the metrics that count it) and <span class="mono">list(kind="word", about="${esc(name)}")</span> for its words; what waits for review is the page's own.`)}</div>`;
   return h;
 }
 
@@ -6681,7 +6799,7 @@ async function renderNeeds(v){
   const typeRow = (d) => { const m = /^type `([^`]+)`: ?/.exec(d.message || ''); return `<div class="nt-look"><span>${m ? `<button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(m[1])})">${esc(m[1])}</button>: ${esc(d.message.slice(m[0].length))}` : esc(d.message)}</span></div>`; };
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
   h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
-  const body = h || `<div class="card"><b>Nothing waits for you</b><div class="hint">A move to a newer format, checks that answer differently since you last looked, agents’ suggestions, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.</div></div>`;
+  const body = h || `<div class="card"><b>Nothing waits for you${info('what shows here', `A move to a newer format, checks that answer differently since you last looked, agents’ suggestions, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.`)}</b></div>`;
   v.innerHTML = main(pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Needs you', desc: 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total ? nameBar() : '') + body, '', 'reading');
 }
 
@@ -6744,7 +6862,7 @@ async function seenSec(n){
   if (PAGED()) { try { rows = ((await api(listUrl('diagnostic', { code: 'W156', limit: 10 }))).rows) || []; } catch (e) { rows = []; } }
   else rows = (O.diagnostics || []).filter(d => d.code === 'W156').slice(0, 10);
   const more = n > rows.length ? `<div class="hint">${grouped(n - rows.length)} more under <button type="button" class="lnk" onclick="LQ.diags='W156';delete LISTS.diags;go('diagnostics')">Diagnostics</button>.</div>` : '';
-  return `<section class="hub-sec"><h3 class="hub-h"><span>Checks that answer differently · ${grouped(n)}</span></h3><div class="card need"><b>${n === 1 ? '1 check answers' : grouped(n) + ' checks answer'} differently since you last looked (Lorefile ${esc(O.version || '')})</b>${rows.map(d => `<div class="nt-look"><span>${ticks(d.message)}</span></div>`).join('')}${more}<div class="hint">Each line names the change and where the CHANGELOG says more. Saying you have seen them stops these lines until a later Lorefile announces another.</div><div class="row"><span class="push"></span>${seenBtn()}</div></div></section>`;
+  return `<section class="hub-sec"><h3 class="hub-h"><span>Checks that answer differently · ${grouped(n)}</span></h3><div class="card need"><b>${n === 1 ? '1 check answers' : grouped(n) + ' checks answer'} differently since you last looked (Lorefile ${esc(O.version || '')})</b>${rows.map(d => `<div class="nt-look"><span>${ticks(d.message)}</span></div>`).join('')}${more}<div class="hint">${(x => x.lead + (x.rest ? info('Each line names the', x.rest) : ''))(splitLead(`Each line names the change and where the CHANGELOG says more. Saying you have seen them stops these lines until a later Lorefile announces another.`))}</div><div class="row"><span class="push"></span>${seenBtn()}</div></div></section>`;
 }
 async function seenGo(){ if (!decideName()) return; const r = await post(B + '/api/seen', {}); await afterWrite(r); }
 
@@ -6800,9 +6918,9 @@ async function renderAgents(v){
     items = IL ? IL.rows : ((O.trust && O.trust.items) || []).filter(x => x.grade === 'proposed' || x.changed_since);
     inUse = items.length ? `<div class="hint strong mt-1">In use, not reviewed</div>` + hintLine(items.map(x => ({ metric: 'metric', binding: 'source', term: 'word', guardrail: 'guardrail' })[x.kind])) + gradeMeaning() + items.map(iuRow).join('') + (IL ? lstFoot(IL) : '') : '';
   }
-  const tools = `<div class="card"><b>What an agent can ask</b>${TOOLS.map(t => `<div class="kv"><span class="mono kv-k">${esc(t.name)}</span><span class="muted">${esc(t.description.split('.')[0])}.</span></div>`).join('')}<div class="row mt-1"><select id="tool-name" onchange="toolTemplate()">${TOOLS.map(t => `<option>${esc(t.name)}</option>`).join('')}</select><button class="small" onclick="runTool()">Call it from here</button></div><textarea id="tool-args" class="autogrow mono" rows="3" spellcheck="false">{"query": "lead time"}</textarea><pre id="tool-out" class="is-hidden"></pre></div>`;
-  const spaceNote = O.single ? '' : `<div class="hint">One server holds every space here. Agents pass <code>space: "${esc(O.space.id)}"</code> in each tool call (the tool list names the spaces); add <code>--space ${esc(O.space.id)}</code> to the command instead for a server that only ever sees this one.</div>`;
-  const connect = PERSON() ? (BY_APP() ? appConnectCard() : myAiCard()) : `<div class="card"><b>Connect</b>${O.storage ? '' : `<div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(agentWrites() ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div>`}<div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">${esc(DESKTOP_HTTPS)}</div>${connectorRecipes()}</div>`;
+  const tools = `<div class="card"><b>What an agent can ask</b>${TOOLS.map(t => { const x = splitLead(esc(t.description)); return `<div class="kv"><span class="mono kv-k">${esc(t.name)}</span><span class="muted">${x.lead || esc(t.description.split('.')[0].split(' ').slice(0, 8).join(' ')) + '…'}${info(t.name, esc(t.description))}</span></div>`; }).join('')}<div class="row mt-1"><select id="tool-name" onchange="toolTemplate()">${TOOLS.map(t => `<option>${esc(t.name)}</option>`).join('')}</select><button class="small" onclick="runTool()">Call it from here</button></div><textarea id="tool-args" class="autogrow mono" rows="3" spellcheck="false">{"query": "lead time"}</textarea><pre id="tool-out" class="is-hidden"></pre></div>`;
+  const spaceNote = O.single ? '' : `<div class="hint">${(x => x.lead + (x.rest ? info('One server holds every', x.rest) : ''))(splitLead(`One server holds every space here. Agents pass <code>space: "${esc(O.space.id)}"</code> in each tool call (the tool list names the spaces); add <code>--space ${esc(O.space.id)}</code> to the command instead for a server that only ever sees this one.`))}</div>`;
+  const connect = PERSON() ? (BY_APP() ? appConnectCard() : myAiCard()) : `<div class="card"><b>Connect</b>${O.storage ? '' : `<div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(agentWrites() ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div>`}<div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">ChatGPT and Claude need a public HTTPS address.${info('connecting', esc(DESKTOP_HTTPS))}</div>${connectorRecipes()}</div>`;
   const activity = (PR.activity||[]).length ? PR.activity.slice(0, 30).map(a => `<div class="kv"><i class="act-dot ${/agent/.test(a.who) ? 'agent' : 'person'}"></i><span>${esc(a.text)} <span class="muted">· ${esc(whoSaid(a.who) === 'a person' || /agent/.test(a.who) ? a.who : whoSaid(a.who))} · ${esc(localWhen(a.at))}</span></span></div>`).join('') : '<div class="muted">No activity recorded yet.</div>';
   const roNote = ro() ? `<div class="banner">This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. You can still read each review.</div>` : '';
   v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pending.length || items.length || (IU && IU.total) || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);
@@ -6982,13 +7100,13 @@ function bigHtml(r){
     const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; ${r.draft ? esc(r.draft.who) + ' sees this' : 'kept with the suggestion'})</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" ${r.draft ? 'maxlength="300"' : ''} oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn(r.draft ? 'Give it back' : 'Set aside', 'Type your name to set aside', `dismissP(${jq(id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const topBtn = top && can.groups ? nameBtn(`Accept ${top.name} (${pluralN(top.entities, 'entity', 'entities')} and what belongs to them)${(top.take || []).length > 1 ? ' with ' + top.take.slice(1).map(gname).join(', ') : ''}`, 'Type your name to accept', `bgAccept(${jq(JSON.stringify(top.take && top.take.length ? top.take : [top.key]))})`, 'small') : '';
     const topSlot = topBtn && !pcOn(r) ? `<span class="bg-top">${topBtn}</span>` : '';
-    actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.branch ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.</div>` : ''}`;
+    actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.branch ? `<div class="hint">On its own branch${info('the branch', `It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.`)}</div>` : ''}`;
   } else {
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>`;
   }
   const nameBox = (pending && (can.accept || can.dismiss)) || (r.status === 'set_aside' && can.reopen) ? nameBoxHtml('rv-name') : '';
   const on = pcOn(r);
-  return `<div class="rv bg-summary${on ? ' rv-wide' : ''}"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.headline || r.title)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${notes}${done}${pcTabsHtml(r, () => `${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}`)}${on ? errors : ''}${nameBox}${files}${actions}${on && pending ? pcActHint(r, r.total) : ''}</div>`;
+  return `<div class="rv bg-summary${on ? ' rv-wide' : ''}"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.headline || r.title)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${refsReviewHtml(r)}${notes}${done}${pcTabsHtml(r, () => `${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}`)}${on ? errors : ''}${nameBox}${files}${actions}${on && pending ? pcActHint(r, r.total) : ''}</div>`;
 }
 // draw again, keeping the focus on the control that had it (a whole-screen redraw would drop it)
 function bgDraw(focusId){
@@ -7234,7 +7352,7 @@ function pcSentence(r, M){
 }
 function pcPlainHtml(r, M){
   const pending = r.status === 'pending';
-  return `<div class="rv-band"><p class="rv-plain">${pcSentence(r, M)}${pending ? ' <span class="quiet">Nothing changes until you accept.</span>' : ''}</p><div class="plainkey" aria-label="Plain words"><span class="caps">Plain words</span><span><b>${pword('section', 'Section')}</b> = a part of your business (an area)</span><span class="sep">·</span><span><b>${pword('thing', 'Kind of thing')}</b> = something you keep records of (an entity)</span><span class="sep">·</span><span><b>${pword('column', 'Column')}</b> = a field</span><span class="sep">·</span><span><b>${pword('connection', 'Connection')}</b> = how two things relate (a link)</span></div></div>`;
+  return `<div class="rv-band"><p class="rv-plain">${pcSentence(r, M)}${pending ? ' <span class="quiet">Nothing changes until you accept.</span>' : ''}</p><div class="plainkey" aria-label="Plain words"><span class="caps">Plain words</span>${info('the plain words', `<span><b>Section</b> = a part of your business (an area)</span><br><span><b>Kind of thing</b> = something you keep records of (an entity)</span><br><span><b>Column</b> = a field</span><br><span><b>Connection</b> = how two things relate (a link)</span>`)}</div></div>`;
 }
 // the head of the review, then the two tabs: Picture, and Details (today's text as it was, drawn only when shown)
 function pcTabsHtml(r, details){
@@ -7537,7 +7655,7 @@ function pcNotesCard(name){
   const eyebrow = s ? `<div class="nt-eyebrow"><span class="caps">${pword('thing', 'Kind of thing')} · in</span> <button type="button" class="lnk caps pc-tint" data-tint="${esc(s.color)}" onclick="pcNotesOpen('s',${jq(s.key)})">${esc(s.name)}</button></div>` : `<div class="nt-eyebrow caps">${pword('thing', 'Kind of thing')} · already in your space · ${esc(c.area)}</div>`;
   const title = `<div class="nt-title"><h2>${esc(c.label)}</h2>${pcStamp(op)}</div>${c.label !== c.name ? `<div class="mono hint">${esc(c.name)}</div>` : ''}${c.was ? `<div class="hint">Renamed from <span class="mono">${esc(c.was)}</span></div>` : ''}${c.kind_of ? `<div class="hint">A kind of ${esc(labelOf(c.kind_of))}</div>` : ''}`;
   const desc = (own && own.description) || c.description;
-  const what = `<h4>What it is</h4><p class="say">${desc ? esc(desc) : '<span class="hint">No description yet.</span>'}</p><p class="hint">${c.key ? `One record per ${esc(pcKeyNoun(c.key))}. The ${pword('key', 'key')} column is <span class="mono">${esc(c.key)}</span>.` : `No ${pword('key', 'key')} column yet: no single column picks out exactly one record.`}</p>`;
+  const what = `<h4>What it is</h4><p class="say">${desc ? esc(desc) : '<span class="hint">No description yet.</span>'}</p>${lead('The column is No', `${c.key ? `One record per ${esc(pcKeyNoun(c.key))}. The ${pword('key', 'key')} column is <span class="mono">${esc(c.key)}</span>.` : `No ${pword('key', 'key')} column yet: no single column picks out exactly one record.`}`, '', '')}`;
   let cols;
   if (op === 'same') cols = `<h4>${pword('column', 'Columns')} · ${fmtN(c.fields || 0)}</h4><p class="hint">This suggestion doesn't change it. <button type="button" class="lnk" onclick="go('entities',${jq(name)})">Open its page</button> to read them.</p>`;
   else if (!ready) cols = `<h4>${pword('column', 'Columns')} · ${fmtN(c.fields || 0)}</h4>${loadingHtml('Reading its columns…')}`;
@@ -7652,13 +7770,21 @@ function reviewHtml(r){
   if (r.status === 'pending') {
     const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; ${r.draft ? esc(r.draft.who) + ' sees this' : 'kept with the suggestion'})</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" ${r.draft ? 'maxlength="300"' : ''} oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn(r.draft ? 'Give it back' : 'Set aside', r.draft ? 'Type your name to give it back' : 'Type your name to set aside', `dismissP(${jq(r.id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const confirmRm = removes.length && ui.rv.confirmRemove ? `<div class="rv-note bad"><span aria-hidden="true">−</span> <span>Accepting removes ${removes.map(x => esc(x.label)).join(', ')}. Press again to confirm.</span></div>` : '';
-    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runKept(r) < ((r.run || {}).claims || []).length ? `Accept ${runKept(r)} of ${r.run.claims.length} as {n}` : on ? `Accept all ${fmtN((r.changes || []).length)}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.draft ? `<div class="hint">It is ${esc(r.draft.who)}’s draft, <span class="mono">${esc(r.branch)}</span>. Accept puts it on main, which AI apps read, and History names you both; Not now gives it back.</div>` : r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
+    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runKept(r) < ((r.run || {}).claims || []).length ? `Accept ${runKept(r)} of ${r.run.claims.length} as {n}` : on ? `Accept all ${fmtN((r.changes || []).length)}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${policyLine(r)}${r.draft ? `<div class="hint">${esc(r.draft.who)}’s draft${info('the draft', `It is ${esc(r.draft.who)}’s draft, <span class="mono">${esc(r.branch)}</span>. Accept puts it on main, which AI apps read, and History names you both; Not now gives it back.`)}</div>` : r.branch && r.status === 'pending' ? `<div class="hint">On its own branch${info('the branch', `It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.`)}</div>` : ''}`;
   } else {
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/map')})">Show on the map</button>` : ''}</div>`;
   }
   const files = ui.rv.files ? (r.files || []).map(f => `<div class="small mt-1"><b class="mono">${esc(f.file)}</b> <span class="hint">${esc((f.summaries || []).join('; '))}${f.comments_lost ? ` · loses ${plural(f.comments_lost, 'comment')}` : ''}</span></div><div class="diff">${diffHtml(f.before, f.after)}</div>`).join('') : '';
   const details = () => `${r.run ? runHtml(r) : ''}<div class="rv-counts">${countRow('Adds', counts.adds)}${countRow('Changes', counts.changes)}${countRow('Removes', counts.removes)}${kindsHint}</div><div class="rv-changes">${changes()}</div>`;
-  return `<div class="rv${on ? ' rv-wide' : ''}"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.run ? r.run.headline : r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${r.status !== 'pending' ? nameBox : ''}${notes}${pcTabsHtml(r, details)}${errors}${questions}${asks.length ? '' : ''}${others}${advice}${undo && r.status === 'pending' ? `<div class="hint">${esc(undo.text)}</div>` : ''}${r.status === 'pending' ? nameBox : ''}${files}${actions}${on && r.status === 'pending' ? pcActHint(r, (r.changes || []).length) : ''}</div>`;
+  return `<div class="rv${on ? ' rv-wide' : ''}"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.run ? r.run.headline : r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${throughHtml(r)}${refsReviewHtml(r)}${r.status !== 'pending' ? nameBox : ''}${notes}${pcTabsHtml(r, details)}${errors}${questions}${asks.length ? '' : ''}${others}${advice}${undo && r.status === 'pending' ? `<div class="hint">${esc(undo.text)}</div>` : ''}${r.status === 'pending' ? nameBox : ''}${files}${actions}${on && r.status === 'pending' ? pcActHint(r, (r.changes || []).length) : ''}</div>`;
+}
+// "adds 2 references" on a review (0.4.17): each file or link the suggestion adds as evidence, with where it is kept;
+// Lorefile never opens one, so the person opens it in their own storage before accepting
+function refsReviewHtml(r){
+  const R = r.references; if (!R || !R.count) return '';
+  const items = R.items || [];
+  const more = R.count > items.length ? `<div class="hint">and ${R.count - items.length} more</div>` : '';
+  return `<div class="rv-note rv-refs"><span aria-hidden="true">↗</span><span><b>${esc(cap(R.words || ''))}</b><div class="refs">${items.map(x => refLine(Object.assign({}, x, { statement: x.statement ? `${x.on === 'entity' ? labelOf(x.about) : x.about}: ${x.statement}` : '' }))).join('')}</div>${more}<div class="ref-kept"><span class="tag plain small">In your storage</span>${info('where references are kept', esc((R.note || REFS_KEPT) + ' Open one to check it before you accept.'))}</div></span></div>`;
 }
 function copyText(t){ try { navigator.clipboard.writeText(t); note('Copied'); } catch (e) { note('Copy did not work here; select the text instead', true); } }
 // a run's proposal (learn_run): each claim beside the step that showed it, with Keep / Leave out before Accept.
@@ -7829,13 +7955,13 @@ function editorHtml(){
   const back = String(e.seen || '').startsWith('back-');
   return head + (back ? `<div class="banner" id="ed-back">Your draft takes this file out, and ${esc((DRAFT && DRAFT.draft && DRAFT.draft.main) || 'main')} still has it, as below. Save puts it back. To take it out after all: Save, Update my draft, then delete it again.</div>` : '') + `<div id="ed-diags"></div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" ${e.isNew?'oninput="ui.editor.touched=true"':''}>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="${e.isNew?'saveNew()':'saveEdit()'}">Save</button><button onclick="cancelEdit()">Cancel</button><span class="hint">⌘/Ctrl+S saves · the whole ontology is compiled with your text in place before anything is written</span><span class="grow"></span>${e.isNew || back ?'':'<button class="danger" onclick="deleteFile()">Delete file</button>'}</div>`;
 }
-// read-only: the same file, readonly, with no Save or Delete; Copy YAML, Open in Files and (for a shipped space) copy it into a space of your own
+// read-only: the same file, readonly, with no Save or Delete; Copy YAML, Open in YAML files and (for a shipped space) copy it into a space of your own
 function viewerHtml(e){
   const what = O.space && O.space.group === 'pack' ? 'pack' : 'example';
   const why = shipped()
     ? `This ${what} ${shippedWords()} and stays read-only. ${canCopySpace() ? 'Copy it into a space of your own to change it.' : (SPACES && !SPACES.editable ? 'Start the server with <code>--allow-edit</code> to copy it into a space of your own and change it there.' : 'You can read and copy it here.')}`
     : `Read-only: this server was started without edit mode. Start it with <code>--allow-edit</code> to change it, or edit <code>${esc(O.dir)}/${esc(e.file)}</code> on disk.`;
-  return `<div class="row"><h1>${esc(e.name)}<small>viewing ${esc(e.file)}</small></h1></div><div class="banner">${why}</div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" readonly>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="copyYaml()">Copy YAML</button>${route.screen === 'files' ? '' : `<button onclick="ui.file=ui.editor.file;go('files')">Open in Files</button>`}${shipped() && canCopySpace() ? `<button onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy this ${what} into a space</button>` : ''}<button onclick="cancelEdit()">Back</button></div>`;
+  return `<div class="row"><h1>${esc(e.name)}<small>viewing ${esc(e.file)}</small></h1></div><div class="banner">${why}</div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" readonly>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="copyYaml()">Copy YAML</button>${route.screen === 'files' ? '' : `<button onclick="ui.file=ui.editor.file;go('files')">Open in YAML files</button>`}${shipped() && canCopySpace() ? `<button onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy this ${what} into a space</button>` : ''}<button onclick="cancelEdit()">Back</button></div>`;
 }
 async function copyYaml(){
   const e = ui.editor; if (!e) return;

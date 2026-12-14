@@ -1,0 +1,26 @@
+entity: Client
+area: Clients
+description: A business Brightline Studio works for.
+properties:
+  client_id:
+    type: string
+    key: true
+    description: The client's short name, like juniper-bakery.
+  name:
+    type: string
+    description: The client's business name.
+  stage:
+    type: string
+    description: Where the onboarding is, in Brightline's words.
+instances:
+  - client_id: juniper-bakery
+    name: Juniper Bakery
+    stage: kickoff booked
+    decided:
+      - by: Ana Ortiz
+        at: 2026-12-10
+        statement: Juniper Bakery gives account access only after the kickoff call and a signed scope.
+        source:
+          kind: file
+          ref: clients/juniper-bakery/2026-12-10-kickoff-thread.png
+          link: https://github.com/brightline-demo/client-files/blob/main/clients/juniper-bakery/2026-12-10-kickoff-thread.png

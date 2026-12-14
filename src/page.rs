@@ -277,6 +277,8 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
         "constraint_files": constraint_files.iter().take(300).collect::<Vec<_>>(),
         "actions": [],
         "sources": ont.sources.values().take(200).map(crate::sources::safe_json).collect::<Vec<_>>(),
+        // where reference files live (0.4.17): the places for files, the default first
+        "file_stores": crate::references::stores_json(ont).into_iter().take(50).collect::<Vec<_>>(),
         "glossary": [],
         "metrics": [],
         "functions": [],
@@ -359,6 +361,8 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     let mut groups_out: Option<Json> = None;
     // what each filter can be (`choices=1`)
     let mut choices_out: Option<Json> = None;
+    // the Sources page's chips (0.4.17): how many places of each kind the other filters leave
+    let mut places_out: Option<Json> = None;
 
     let (kind, total, mut rows): (String, usize, Vec<Json>) = match word.as_str() {
         "file" | "files" => {
@@ -436,6 +440,13 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
             if let Some(want) = param(p, "name") {
                 let set: HashSet<&str> = want.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
                 names.retain(|n| set.contains(n.as_str()));
+            }
+            if k == Listed::Source {
+                let place = |n: &String| ont.sources.get(n).map(crate::sources::place_of).unwrap_or("data");
+                places_out = Some(json!(crate::sources::PLACES.iter().map(|(key, words)| json!({ "place": key, "words": words, "count": names.iter().filter(|n| place(n) == *key).count() })).collect::<Vec<_>>()));
+                if let Some(want) = param(p, "place") {
+                    names.retain(|n| place(n) == want);
+                }
             }
             let areas = Areas::of(ont);
             if let (Listed::Entity, Some(out)) = (k, param(p, "not_area")) {
@@ -532,6 +543,9 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     }
     if let Some(c) = choices_out {
         j["choices"] = c;
+    }
+    if let Some(pl) = places_out {
+        j["places"] = pl;
     }
     if kind == "guardrail" {
         // the Guardrails screen's chips count every guardrail by severity, whatever the filter
@@ -698,6 +712,8 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
             j["used_by"] = json!(uses.feeds.iter().take(30).collect::<Vec<_>>());
             j["sample_count"] = json!(uses.samples.len());
             j["sample_for"] = json!(uses.samples.iter().take(30).collect::<Vec<_>>());
+            // what it holds, in a few words, for the one list of places (0.4.17)
+            j["holds_line"] = json!(crate::sources::holds_line(ont, s));
             j
         }
         Listed::Word => {

@@ -1,5 +1,151 @@
 # Changelog
 
+## 0.4.17 (2026-12-14)
+
+References. A screenshot, an email, call notes or a signed PDF can now be kept as proof behind a definition without Lorefile storing it. The file stays in your own storage (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), and Lorefile keeps only the link and what the file is about, so any AI can find the original later. Lorefile never opens, fetches, previews, uploads or copies a file, holds no login for these places, and runs no connector: the AI saves the file with its own connector, then links it. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.16
+
+- Nothing to do. A space with no place for files works as before; its Sources page says how to add one.
+- A decision's `source.kind` may be `file` (known by name from 0.4.17; an older copy keeps it with W139, as it does any word it doesn't know). `stability/decision-source-kinds.txt` lists it.
+- `github`, `google_drive`, `dropbox` and `onedrive` are source kinds Lorefile knows by name (`stability/source-kinds.txt`).
+- `where_is` takes `file` (experimental): a few words about a file the user gave the AI. `propose_patch` op `add_source` takes `holds`, `save_to` and `default`. Both are listed in `stability/mcp.txt`. Adding or changing a place for files always waits for a person, even with `--allow-edit`.
+- `describe` answers carry `references` and `references_note` when a definition has any (`stability/answers.txt`); a review answer, small or large, carries `references` (`count`, `words`, `note`, `items`); the page's space answer carries `file_stores`; a source's row carries `file_store` when it is a place for files.
+- Stricter about secrets in decisions, for every kind: a link with a login before the host, or a token, key or signature in its `?` or `#` part, and a `ref` holding one, are now refused by every op (W139 when written by hand); they were kept before. Answers, lists, the review board, the SQL `decisions` table and the page show such a link or path as "not shown". A refusal of a link that is no web address names only its kind (`javascript:`) and no longer repeats its first 40 characters. A `kind: file` link must be https.
+- New warning W174: a place for files that is not shaped right (see the README's code table).
+- Sources is titled "Where things live" and lists every place in one list; the sidebar's **Files** (Lorefile's own YAML files) is now **YAML files**. `GET /api/list?kind=source` takes `place` (`data`, `files`, `notes`, `websites`, `ai_tools`) and answers `places` (each kind with its count); each source row carries `place`, `marks` and `holds_line`, and `describe` of a source carries `place` and `marks` (`stability/answers.txt`). `where_is` answers `ai` (the marks of the place its rows live in), and each place in `where_is(file)` answers `ai` too.
+
+### New: where your files live, and a link to each file (#147)
+
+The case that drove it: an AI saved a client's onboarding from Slack screenshots the user pasted into the chat.
+
+```
+BEFORE (0.4.16)                                        AFTER (0.4.17)
+
+types/client.yaml                                      sources/client_files.yaml
+  decided:                                               kind: github
+    - by: Dana Reyes                                     holds: references
+      statement: Onboarding starts with a kickoff call.  url: https://github.com/brightline-demo/client-files
+      source:                                            save_to: clients/<client>/<yyyy-mm-dd>-<what>.<ext>
+        kind: slack                                      default: true
+        ref: "#client-onboarding (screenshot supplied
+              by the user; permalink unavailable)"     types/client.yaml, on Juniper Bakery's row
+                                                         decided:
+The screenshot lived only in that chat.                    - by: Ana Ortiz
+No AI could find it again.                                   at: 2026-12-10
+                                                             statement: Juniper Bakery gives account access only
+                                                               after the kickoff call and a signed scope.
+                                                             source:
+                                                               kind: file
+                                                               ref: clients/juniper-bakery/2026-12-10-kickoff-thread.png
+                                                               link: https://github.com/brightline-demo/client-files/blob/main/…png
+
+                                                       Saved by the AI with its own connector, once the user said so.
+                                                       Any AI finds it with describe("Client").
+```
+
+What a person sees on the client's page:
+
+```
+┌ Notes ─────────────────────────────────────────┐
+│ REFERENCES · 1                                  │
+│ 2026-12-10-kickoff-thread.png          Open ↗   │
+│ in client_files (a GitHub repo) · by Ana Ortiz, │
+│ 10 Dec · on the row juniper-bakery              │
+│ Juniper Bakery gives account access only after  │
+│ the kickoff call and a signed scope.            │
+│ Kept in your storage, not in Lorefile. Lorefile │
+│ has only the link and never opens it.           │
+└─────────────────────────────────────────────────┘
+```
+
+- **Where your files live** is a source whose own settings say `holds: references`, with its https address (`url`), a saving rule (`save_to`, a path inside the place) and `default: true` on the one new files go to. Sources lists them with every other place, marked "AI reads" and "AI saves here", with the connector that saves there. A place for files is never read for rows, and the summary counts it apart from data sources. Only a person adds or changes one.
+- **A reference** is a `decided:` entry whose source is the file: `kind: file`, its path as `ref`, its https address as `link`, on the narrowest definition it settles (one client's fact on that client's row). Each entity's Notes lists them under References: the file's name, the place it is in, who decided what it shows and when, where it sits, "Open" (a new tab, `rel="noopener noreferrer"`) and "Kept in your storage, not in Lorefile". Nothing is fetched or previewed.
+- **Telling the AI.** The instructions every agent gets say: a file kept as proof is not data (a file whose rows are data goes to `match_file`); ask before keeping it; call `where_is` with `file`; save it there with your own connector following the saving rule; link it with `add_decision`; never invent a link or a path; and if you can't save it yourself, tell the user where it goes and link it once they say it is there. `where_is(file="…")` answers with the places (default first), the rule, how to save, how to link, and the files already linked whose words match. In a space with no place, the AI asks the user where they keep such files and sends the place and the link together. `summary` has a "Where your files live" section. A connection that may only read is told it can't link a file.
+- **The review.** A suggestion that links files says so in its title ("An agent wants to link a file to Onboarding step") and shows "Adds 1 reference" with each link and its place, so a person can open it before accepting; a large review (a bundle, an import) shows them too. The waiting card of a small suggestion says "adds 1 reference".
+
+### Sources is one map of where things live
+
+Lorefile never reads or saves files itself: it is the address book. So Sources now lists every place things live, data and files alike, each marked by what the AI does there.
+
+```
+BEFORE (0.4.17 as first built)                       AFTER (0.4.17)
+Where the data lives                                 Where things live
+Rows stay in these systems.                          Lorefile keeps the addresses. Your AI reads and
+                                                     saves with its own logins.
+shop  postgres  lives in its own system              [All 5] [Data 2] [Files 2] [Notes 1]
+...                                                  ▤ shop  postgres  AI reads  not confirmed
+WHERE YOUR FILES LIVE                                  Holds nothing bound yet
+client_files  a GitHub repo  default                 ⌕ client_notes  markdown  AI reads
+  Where       https://github.com/…                     Holds notes for Client
+  Saving rule clients/<client>/…                     📎 client_files  a GitHub repo  AI reads  AI saves here
+                                                       Holds your files; 1 linked
+                                                       Where · Saving rule · Saved with
+Sidebar: Files                                       Sidebar: YAML files
+```
+
+- **One list, one row layout.** An icon by kind, the name, a short "holds …" line, and the marks. The separate "Where your files live" group is gone; a place for files keeps its detail (where, saving rule, saved with) on its row.
+- **Chips with counts** across the top: All · Data · Files · Notes, plus Websites and AI tools (MCP servers) when the space has them. A kind with no places has no chip.
+- **Marks:** "AI reads" on every place; "AI saves here" on a place for files that is the default or has a saving rule; "not confirmed" for `status: proposed` ("planned" for `status: planned`).
+- **The AI hears the same words:** the summary's "Where your files live" lines end "AI reads · AI saves here", and `where_is` answers `ai` with the same marks. The summary of a space with no place for files is unchanged.
+- **YAML files:** the sidebar's Files, which shows Lorefile's own YAML files, is renamed so it isn't mistaken for your files.
+
+### Less text on every screen, the rest behind ⓘ
+
+The page explained too much on screen. Now each screen has a title and at most one short sentence under it, and every longer explanation sits behind an ⓘ button next to the thing it explains. Nothing is lost: the words are the same, in the page, one click away. What someone must see to act safely stays visible, short: errors and warnings, "Nothing changes until you accept", "This server runs with --no-auth, so everybody who reaches it is the owner", and an "In your storage" badge on references.
+
+```
+BEFORE                                                    AFTER
+History                                                   History ⓘ
+Every change to this space, newest first: who made it     Every change, newest first.
+(an agent or a person), when, and what it did. Main, the
+line on the left, is what agents read; each suggestion,   ● main: what agents read  ● a person's draft ⓘ
+import or draft is a lane beside it until it joins main
+or is set aside. Show lists a change line by line; Undo
+puts those files back as they were before it, …
+● main: what agents read ● a person's draft A lane joins
+main when someone accepts or publishes it, and ends when
+someone sets it aside.
+
+Review                                                    Review
+PLAIN WORDS Section = a part of your business (an area)   PLAIN WORDS ⓘ
+· Kind of thing = something you keep records of (an …)
+It waits on its own branch, claude/…. Accept merges it    On its own branch ⓘ
+into main, which agents read; Not now leaves the branch
+set aside.
+
+Sidebar: Everything here is YAML files. Agents read the   Sidebar: Plain YAML files ⓘ
+same files over MCP.
+```
+
+Visible words, before and after, on a small space with every kind of place and one waiting suggestion (1440 × 900; the whole page, then the main column):
+
+| Screen | Whole page | Main column |
+|---|---|---|
+| Home (Overview) | 207 → 154 | 126 → 82 |
+| An entity page with Notes | 429 → 301 | 348 → 229 |
+| Sources | 556 → 422 | 475 → 350 |
+| A review (Picture) | 391 → 333 | 310 → 261 |
+| History | 212 → 113 | 131 → 41 |
+| Needs you | 141 → 124 | 60 → 52 |
+| Agents | | 983 → 361 |
+| Settings | | 821 → 561 |
+| Logic | | 142 → 47 |
+
+- **One info button for the whole page:** ⓘ opens a small popover on click, tap or Enter, closes on Esc (back to the button), a second click or a click elsewhere, says `About <thing>` to a screen reader, and stays inside a narrow window. No library.
+- **Where it went:** every page's intro (one short sentence stays, the rest behind ⓘ by the title); each tab's intro; the review's plain-words line and its branch sentence; the sidebar's note; the Notes panel's paragraphs; What to do next; empty states; "Kept in your storage, not in Lorefile" (an "In your storage" badge stays); a place's settings and connector notes on Sources; the read-only banner's file path; the tools' descriptions on Agents; Settings' longer cards (history, previews, who writes the YAML, the export formats, connecting over HTTPS).
+- Home's drawing uses the same icons as Sources for a place for files, Markdown notes and a website.
+
+### Which AI can save a file
+
+Saving needs a connector that can write to that place, and the file's bytes. Claude Code, Cursor and the Codex CLI can commit a file that is on disk to a GitHub repo. An AI app whose Google Drive or GitHub connector can write (for example GitHub's own MCP server added as a connector) can save a file it has the content of, such as notes it wrote. ChatGPT's and Claude's built-in GitHub connectors only read, as far as we know, and a picture pasted into a chat is usually not something the AI can hand to a connector. Then the AI tells the user where the file goes and links it once they have saved it. Lorefile itself never saves anything there.
+
+### Known issues
+
+- A large review's card (a bundle or an import on Needs you) doesn't say how many references it adds; its review does.
+- The metric and guardrail pages show a file's link in Decided, as before, without the place's name.
+- A Drive, Dropbox or OneDrive file is matched to its place only by its path following the place's saving rule: their addresses name the file, not the folder.
+
 ## 0.4.16 (2026-12-13)
 
 Two glitches seen live on 0.4.15, right after an AI sent a corrected bundle that replaced its earlier one. Its title was different on every screen and said the wrong thing, and right after Accept the review said the suggestion didn't exist. Now a bundle is titled like any suggestion, the same everywhere, and the review after Accept shows it accepted, with Undo. The file format is still 5, and no check's answer changes.
