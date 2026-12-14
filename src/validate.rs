@@ -1462,7 +1462,7 @@ fn ticked_list(items: &[&String]) -> String {
 ///   together. That belongs in a source and a binding, where `where_is` finds it.
 fn modelling_checks(ont: &Ontology, r: &mut Report) {
     // worked out only when a row is there to read (W175, W176 never quote a private field)
-    let private = ont.types.values().any(|t| !t.instances.is_empty()).then(|| crate::private::PrivateSet::of(ont));
+    let private = ont.types.values().any(|t| !t.instances.is_empty() || t.own_properties().any(|(_, p)| reads_open(&p.normalize().description))).then(|| crate::private::PrivateSet::of(ont));
     for t in ont.types.values() {
         entity_model(ont, t, r);
         text_model(ont, t, r, private.as_ref());
@@ -1561,7 +1561,7 @@ pub fn columns_in_text(text: &str) -> Vec<(String, String)> {
 ///   INT64"), and no entity has a field by that name. A column a table may have is a field of the
 ///   entity whose rows have it, optional unless `required: true`.
 fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, private: Option<&crate::private::PrivateSet>) {
-    if !live(t) || (t.instances.is_empty() && columns_in_text(&t.description).len() < 2) {
+    if !live(t) {
         return;
     }
     let kp = t.key_property();
@@ -1589,6 +1589,24 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
     };
     let named_entities = |text: &str| -> Vec<String> { ont.types.keys().filter(|n| *n != &t.name && text.contains(n.as_str())).cloned().collect() };
     let in_words = |names: &[String]| if names.is_empty() { String::new() } else { format!(" (this text names {})", names.join(" and ")) };
+    // an open question kept in a description (0.4.18): the entity's own, and each of its own fields' (never a
+    // private field's), said once for the entity. "Pending:" and "Unconfirmed:" are left to rows: a field named
+    // for them describes itself that way
+    let open_desc = |text: &str| reads_open(text) && !text.trim().to_lowercase().starts_with("pending") && !text.trim().to_lowercase().starts_with("unconfirmed");
+    let mut said_open: Vec<String> = Vec::new();
+    if open_desc(&t.description) {
+        said_open.push(format!("its description (\"{}\")", shown(&t.description)));
+    }
+    for (k, spec) in t.own_properties() {
+        let d = spec.normalize().description;
+        if open_desc(&d) && !private.is_some_and(|set| set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, k))) {
+            said_open.push(format!("`{}`'s description (\"{}\")", k, shown(&d)));
+        }
+    }
+    if !said_open.is_empty() {
+        let more = if said_open.len() > 6 { format!(" and {} more", said_open.len() - 6) } else { String::new() };
+        r.warn_on("W175", &t.file, ("entity", &t.name), format!("entity `{}` keeps {} as text in {}{}. Text never reaches To settle, so nobody is asked: say in a description only what is known, and ask the question as a `decided:` entry, `status: open`, on the entity or the field", t.name, if said_open.len() == 1 { "an open question" } else { "open questions" }, said_open.iter().take(6).cloned().collect::<Vec<_>>().join(", "), more));
+    }
     let desc_cols = columns(&t.description, &mut said_columns);
     if !desc_cols.is_empty() {
         r.warn_on("W176", &t.file, ("entity", &t.name), format!("entity `{}`'s description lists columns with their types as text: {}. A column a table may have is a field of the entity whose rows have it{}, even when only some tables have it: a field is optional unless `required: true`", t.name, typed(&desc_cols), in_words(&named_entities(&t.description))));
@@ -1663,7 +1681,7 @@ pub fn open_on_entity(ont: &Ontology, name: &str) -> Vec<Diag> {
         r.warn_on("W103", &t.file, ("entity", &t.name), format!("type `{}` is bound to data but no property has `key: true`", t.name));
     }
     entity_model(ont, t, &mut r);
-    let private = (!t.instances.is_empty()).then(|| crate::private::PrivateSet::of(ont));
+    let private = (!t.instances.is_empty() || t.own_properties().any(|(_, p)| reads_open(&p.normalize().description))).then(|| crate::private::PrivateSet::of(ont));
     text_model(ont, t, &mut r, private.as_ref());
     for rel in ont.relationships.iter().filter(|rel| rel.from == t.name) {
         link_model(ont, rel, &mut r);
@@ -1705,6 +1723,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W171" | "W103" => format!("Mark the field, or the fields together, that name one row `key: true`: in {}'s file, or propose_patch `set_key {{type: {}, key: [fields]}}`. Only fields you were told; if none names one row, leave it and tell the user.", name, name),
         "W172" => "If no row of one names a row of the other (one only follows the other's rules), drop the link: send the entity's file without it, and say what it follows in the description. If a field on either end holds the other end's key, name it: `via: <field>` (or propose_patch `set_relationship_via {type, relationship, via}`). Write `resolved: elsewhere` only when the pairs are kept somewhere a check can't read, and say where in the description. Never add a field to make a link fit.".to_string(),
         "W173" => "Name the system as a source (propose_patch `add_source`, `status: proposed` until someone confirms it). Bind an entity with `set_source` only where someone named the table; otherwise leave the binding out and ask with a `decided:` entry, `status: open`. Then send the entity's file without those fields; if nothing is left in it, tell the user it can go.".to_string(),
+        "W175" if d.message.starts_with("entity ") => format!("Say in the description only what is known (propose_patch `set_type_description` or `set_property_description`), and ask the question as an open decision: propose_patch `add_decision {{kind: entity, name: {}, field (when it is about one), decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it.", name),
         "W175" => format!("Write each as an open question on the row: propose_patch `set_row {{type: {}, key, set: {{field: what is known, or empty}}, decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it; the decision that answers it says `supersedes` (the question's `id`, or the date it was asked).", name),
         "W176" => "Add each column the text types, those written together too (\"impressions and reach as INT64\" is two), to the entity whose rows have it: propose_patch `add_property {type, property, datatype, description}` (INT64 is integer, FLOAT64 and NUMERIC are number). A field that is not a key may be empty unless `required: true`, so a column only some tables have is still a field: say in its description when it is empty (\"only when the platform reports it; empty otherwise\") and anything a reader must not do with it. Then take the column list out of the text. Only columns you were told about; if no entity here has those rows, ask with an open decision.".to_string(),
         "W177" => "If your decision answers the open question, add `supersedes` to it (the question's `id`, or the date it was asked, as this warning says): the question then leaves To settle. If only part is answered, also add a new open question with what is left. If it answers nothing, leave the question as it is.".to_string(),

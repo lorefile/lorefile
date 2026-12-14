@@ -163,6 +163,7 @@ fn file_schema(learn: bool) -> Json {
         props["description"] = json!({ "type": "string", "description": "What one row is, e.g. \"One order line sold with a promo code, from the monthly promo-sales export.\"" });
         props["key"] = json!({ "type": "string", "description": "The column that identifies one row, when you know it" });
         props["reason"] = json!({ "type": "string", "description": "One sentence for the person who reviews it, e.g. what the user said" });
+        props["replaces"] = json!({ "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place. A newer learn of the same file replaces the waiting one by itself" });
         props["skip_because"] = json!({ "type": "string", "maxLength": 300, "description": "Only with answers that say no number: the user's own words asking to save the file without one, e.g. \"just save it, I'll say later\"" });
         props["answers"] = json!({
             "type": "object",
@@ -557,6 +558,7 @@ fn tool_list() -> Json {
                 "steps": { "type": "array", "maxItems": 200, "description": "[experimental] The steps, at most 200: {n, action (at most 80 characters), result (at most 300)}, one line each, with no address and nothing secret. Only the steps a claim cites are kept", "items": { "type": "object", "additionalProperties": false, "properties": { "n": { "type": "integer" }, "action": { "type": "string" }, "result": { "type": "string" } }, "required": ["n", "action"] } },
                 "claims": { "type": "array", "maxItems": 20, "description": "[experimental] At most 20 claims, each a propose_patch op with `evidence_step` (a step number, or a list of up to three) and optionally `statement` (one line in your own words; never copied from a step)", "items": { "type": "object", "additionalProperties": true } },
                 "reason": { "type": "string", "description": "[experimental] One sentence for the person who reviews it" },
+                "replaces": { "type": "string", "description": "[experimental] The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
                 "answers": { "type": "object", "description": "[experimental] The user's answers, after you asked them: `by` (who the run was for: a name or a role, never an agent) and `confirmed` (the numbers of the claims the user said yes to, for those that change what agents may do)", "additionalProperties": false, "properties": { "by": { "type": "string" }, "confirmed": { "type": "array", "items": { "type": "integer" } } } }
             }, "required": ["run_name", "run_at", "steps", "claims"] }
         },
@@ -818,18 +820,10 @@ impl<'a> Server<'a> {
             return Self::text(format!("{}: {}", out.file, why), true);
         }
         let mut note = Self::outcome_note(out, edit, queued);
-        // what it adds, said where an agent looks first, with how to send the fix in its place (0.4.18)
-        let adds = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Warning).count();
-        let asks = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Warning && crate::self_check::asks(d)).count();
-        if adds > 0 && adds == asks && out.ok {
-            // only questions about what it means (W177 to W180): answered by looking, never by a change made to
-            // silence one, such as a `supersedes` on a question it doesn't answer (0.4.18 review)
-            note = format!("{}; {}", note.trim_end_matches('.'), crate::self_check::asks_words(asks, queued.map(|p| p.id.as_str())));
-        } else if adds > 0 && out.ok {
-            note = match queued {
-                Some(p) => format!("{}; it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told and send the corrected suggestion with `replaces: \"{}\"`, so the person reviews only that one", note.trim_end_matches('.'), plural_warnings(adds), p.id),
-                None => format!("{}; it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told", note.trim_end_matches('.'), plural_warnings(adds)),
-            };
+        // what it adds, said where an agent looks first, with how to send the fix in its place (0.4.18); only
+        // questions (W177 to W180) are answered by looking, never by a change made to silence one
+        if let Some(words) = Self::adds_words(out, queued, false) {
+            note = format!("{}; {}", note.trim_end_matches('.'), words);
         }
         // what is still there in what it changed is said where an agent looks first (0.4.15 review)
         if !out.still_open.is_empty() {
@@ -866,6 +860,35 @@ impl<'a> Server<'a> {
         if let Ok(after) = edit::compile_many(&ont.root, &ov) {
             out.diagnostics.extend(crate::self_check::of_change(ont, &after));
         }
+    }
+
+    /// What an answer adds to its note for the warnings the change adds (0.4.18), or `None` with none: with only
+    /// questions (W177 to W180), look and never silence one; otherwise fix each one you can and send the corrected
+    /// suggestion with `replaces`. `resent`: it was sent as the corrected one, so questions are never sent round again.
+    fn adds_words(out: &Outcome, queued: Option<&Proposal>, resent: bool) -> Option<String> {
+        let warning = |d: &&validate::Diag| d.level == crate::validate::Level::Warning;
+        let adds = out.diagnostics.iter().filter(warning).count();
+        let asks = out.diagnostics.iter().filter(warning).filter(|d| crate::self_check::asks(d)).count();
+        if adds == 0 || !out.ok {
+            return None;
+        }
+        Some(if adds == asks {
+            crate::self_check::asks_words(asks, if resent { None } else { queued.map(|p| p.id.as_str()) })
+        } else {
+            match queued {
+                Some(p) => format!("it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told and send the corrected suggestion with `replaces: \"{}\"`, so the person reviews only that one", plural_warnings(adds), p.id),
+                None => format!("it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told", plural_warnings(adds)),
+            }
+        })
+    }
+
+    /// `args` without `replaces`, for a tool whose own arguments are checked strictly (`learn_file`, `learn_run`).
+    fn without_replaces(args: &Json) -> Json {
+        let mut a = args.clone();
+        if let Some(o) = a.as_object_mut() {
+            o.remove("replaces");
+        }
+        a
     }
 
     /// `replaces`, checked before anything is proposed (0.4.18: any suggestion of yours still waiting, not
@@ -2795,6 +2818,12 @@ impl<'a> Server<'a> {
 
     /// `learn_file`, matching the file against `view`'s space and writing to this one.
     fn learn_file_on(&self, view: &Server<'_>, hidden: Option<&Private<'_>>, args: &Json) -> Json {
+        // `replaces` (0.4.18): the caller's own suggestion still waiting, checked first; the file's own arguments without it
+        let replaces = match self.replaces_arg(self.ont, args) {
+            Ok(r) => r,
+            Err(refused) => return refused,
+        };
+        let args = &Self::without_replaces(args);
         let input = match learn::parse(args) {
             Ok(i) => i,
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
@@ -2871,6 +2900,8 @@ impl<'a> Server<'a> {
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
+        // what it leaves out of date or says twice (0.4.18, W177 to W180), beside what validate says it adds
+        Self::self_checks(self.ont, &plan.files, &mut out);
         if out.written {
             self.reload_needed.set(true);
             self.saved.replace(out.state.take());
@@ -2878,6 +2909,7 @@ impl<'a> Server<'a> {
         let mut queued = queued;
         self.branch_for(queued.as_mut());
         let mut replaced = None;
+        let resent = earlier.is_some() || replaces.is_some();
         if let Some(old) = earlier {
             if out.written || queued.is_some() {
                 let by = queued.as_ref().map(|p| p.id.clone()).or_else(|| out.commit.clone()).unwrap_or_else(|| "a written change".into());
@@ -2890,8 +2922,18 @@ impl<'a> Server<'a> {
                 }
             }
         }
-        let note = Self::outcome_note(&out, self.edit, queued.as_ref());
+        let mut note = Self::outcome_note(&out, self.edit, queued.as_ref());
+        if let Some(words) = Self::adds_words(&out, queued.as_ref(), resent) {
+            note = format!("{}; {}", note.trim_end_matches('.'), words);
+        }
         let mut j = out.to_json();
+        // the waiting one `replaces` named, set aside when it isn't the earlier version of this file already
+        if let (Some(id), Some(p)) = (replaces.as_ref().filter(|id| replaced.as_deref() != Some(id.as_str())), queued.as_ref()) {
+            self.set_aside_replaced(self.ont, id, &p.id, &mut j);
+            if let Some(r) = j.get("replaced").cloned() {
+                replaced = r.as_str().map(str::to_string);
+            }
+        }
         j["saved"] = json!(out.written || queued.is_some());
         j["queued"] = json!(queued.as_ref().map(|p| p.id.clone()));
         j["learned"] = json!(planned.line);
@@ -2943,6 +2985,12 @@ impl<'a> Server<'a> {
     /// run it was, a dry run that saves nothing and gives the questions. Always queued, never written,
     /// whatever the edit mode; the cited steps are kept in the proposal's record only.
     fn learn_run(&self, args: &Json) -> Json {
+        // `replaces` (0.4.18): the caller's own suggestion still waiting, checked first
+        let replaces = match self.replaces_arg(self.ont, args) {
+            Ok(r) => r,
+            Err(refused) => return refused,
+        };
+        let args = &Self::without_replaces(args);
         let input = match crate::run::parse(args) {
             Ok(i) => i,
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
@@ -3033,10 +3081,12 @@ impl<'a> Server<'a> {
             left_out: vec![],
             known: vec![],
         };
-        let (out, mut queued) = Self::propose_many_titled(self.ont, edit, &before, &plan, &reason, &self.via, Some(&title), Some(replay), |p| p.run = Some(record));
+        let (mut out, mut queued) = Self::propose_many_titled(self.ont, edit, &before, &plan, &reason, &self.via, Some(&title), Some(replay), |p| p.run = Some(record));
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
+        // what it leaves out of date or says twice (0.4.18, W177 to W180), beside what validate says it adds
+        Self::self_checks(self.ont, &plan.files, &mut out);
         self.branch_for(queued.as_mut());
         let mut replaced = None;
         let mut both_wait = None;
@@ -3064,8 +3114,21 @@ impl<'a> Server<'a> {
         if let Some(l) = self.review_link(&p.id) {
             j["review_at"] = json!(l);
         }
-        if let Some(r) = replaced {
+        if let Some(r) = &replaced {
             j["replaced"] = json!(r);
+        }
+        // the waiting one `replaces` named, set aside when it isn't the earlier version of this run already
+        if let Some(id) = replaces.as_ref().filter(|id| replaced.as_deref() != Some(id.as_str())) {
+            self.set_aside_replaced(self.ont, id, &p.id, &mut j);
+        }
+        // the warnings it adds, each with its fix, and how to send the corrected run in its place (0.4.18)
+        let warnings: Vec<Json> = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Warning).map(edit::with_fix).collect();
+        if !warnings.is_empty() {
+            j["warnings"] = json!(warnings.len());
+            j["diagnostics"] = json!(warnings);
+        }
+        if let Some(words) = Self::adds_words(&out, Some(p), earlier.is_some() || replaces.is_some()) {
+            j["fix_first"] = json!(format!("{}.", crate::self_check::cap_first(&words)));
         }
         let notes: Vec<String> = kept.iter().filter_map(|k| k.note.as_ref().map(|n| format!("Claim {}: {}", k.n, n))).chain(both_wait).collect();
         if !notes.is_empty() {

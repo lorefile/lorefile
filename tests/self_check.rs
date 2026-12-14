@@ -287,3 +287,91 @@ fn closing_a_question_waits_for_a_person_even_with_edits_on() {
     assert!(a["queued"].as_str().is_some() && a["note"].as_str().unwrap().contains("leaves To settle"), "{}", a);
     assert!(fs::read_to_string(dir.join("types/client.yaml")).unwrap().contains("Role not confirmed yet."), "nothing written");
 }
+
+/// Every waiting suggestion in the space, by id and status.
+fn proposals_now(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    fn walk(d: &Path, out: &mut Vec<(String, String)>) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("p-") && n.ends_with(".json")) {
+                if let Ok(v) = serde_json::from_str::<Value>(&fs::read_to_string(&p).unwrap_or_default()) {
+                    out.push((v["id"].as_str().unwrap_or("").to_string(), v["status"].as_str().unwrap_or("").to_string()));
+                }
+            }
+        }
+    }
+    walk(&dir.join(".lorefile"), &mut out);
+    out
+}
+
+/// learn_file hears the same checks (0.4.18): an open question and typed columns written in what it saves
+/// (W175, W176), each with its fix, and the note says how to send the corrected one in its place. Sent
+/// again, corrected, the earlier one is replaced: one suggestion waits. (learn_file cites no links, so W179
+/// can't come from it.)
+#[test]
+fn learn_file_hears_the_checks_and_its_correction_replaces_it() {
+    let dir = space("learn-file");
+    let columns = json!([
+        { "name": "day", "examples": ["2026-12-01", "2026-12-02"] },
+        { "name": "dma", "examples": ["501", "803"] },
+        { "name": "ad_cost", "examples": ["120.5", "88"] }
+    ]);
+    let first = answer(&talk(&dir, &[call(1, "learn_file", json!({
+        "file_name": "partner_delivery.csv", "columns": columns, "entity": "PartnerDelivery",
+        "description": "Open: which grain this is. Delivery as the partner reports it: impressions as INT64 and reach as INT64.",
+        "answers": {}, "skip_because": "just keep the shape for now", "reason": "The partner's delivery file"
+    }))])[0]);
+    assert_eq!(first["saved"], true, "{}", first);
+    let id = first["queued"].as_str().unwrap().to_string();
+    let got = codes(&first["diagnostics"]);
+    assert!(got.contains(&"W175 PartnerDelivery".to_string()) && got.contains(&"W176 PartnerDelivery".to_string()), "{:?} {}", got, first);
+    for d in first["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W175" || d["code"] == "W176") {
+        assert!(d["fix"].as_str().is_some_and(|f| !f.is_empty()), "no fix: {}", d);
+    }
+    assert!(first["note"].as_str().unwrap().contains(&format!("`replaces: \"{}\"`", id)), "{}", first["note"]);
+    let second = answer(&talk(&dir, &[call(2, "learn_file", json!({
+        "file_name": "partner_delivery.csv", "columns": columns, "entity": "PartnerDelivery",
+        "description": "One day of one DMA's paid delivery, as the partner reports it.",
+        "answers": {}, "skip_because": "just keep the shape for now", "reason": "The same, corrected", "replaces": id
+    }))])[0]);
+    assert_eq!(second["replaced"], json!(id), "{}", second);
+    assert!(!codes(&second["diagnostics"]).iter().any(|c| c.starts_with("W175") || c.starts_with("W176")), "{}", second);
+    let waiting: Vec<_> = proposals_now(&dir).into_iter().filter(|(_, s)| s == "pending").collect();
+    assert_eq!(waiting.len(), 1, "{:?}", waiting);
+}
+
+/// learn_run hears them too: a claim that writes an open question and typed columns into a description, with
+/// fixes, and the corrected run, sent again, takes the first one's place. (A run's proof is its own steps,
+/// never a link, so W179 can't come from it.)
+#[test]
+fn learn_run_hears_the_checks_and_its_correction_replaces_it() {
+    let dir = space("learn-run");
+    let run = |text: &str, replaces: Option<&str>| {
+        let mut a = json!({
+            "run_name": "partner handoff check, 14 Dec", "run_at": "2026-12-14",
+            "steps": [{ "n": 1, "action": "read the brand list", "result": "Fennel Outdoor listed as a brand" }],
+            "claims": [{ "op": "set_type_description", "type": "Brand", "text": text, "evidence_step": 1 }],
+            "answers": { "by": "Robin Park", "confirmed": [] },
+            "reason": "What the handoff check showed"
+        });
+        if let Some(r) = replaces {
+            a["replaces"] = json!(r);
+        }
+        answer(&talk(&dir, &[call(1, "learn_run", a)])[0])
+    };
+    let first = run("TBD: who owns each brand. Delivery columns: impressions as INT64 and reach as INT64.", None);
+    assert_eq!(first["saved"], true, "{}", first);
+    let id = first["queued"].as_str().unwrap().to_string();
+    let got = codes(&first["diagnostics"]);
+    assert!(got.contains(&"W175 Brand".to_string()) && got.contains(&"W176 Brand".to_string()), "{:?} {}", got, first);
+    assert!(first["diagnostics"].as_array().unwrap().iter().all(|d| d.get("fix").is_some()), "{}", first);
+    assert!(first["fix_first"].as_str().unwrap().contains(&format!("`replaces: \"{}\"`", id)), "{}", first);
+    let second = run("The business or brand whose spend and revenue are measured.", Some(&id));
+    assert_eq!(second["replaced"], json!(id), "{}", second);
+    assert!(second.get("diagnostics").is_none(), "{}", second);
+    let waiting: Vec<_> = proposals_now(&dir).into_iter().filter(|(_, s)| s == "pending").collect();
+    assert_eq!(waiting.len(), 1, "{:?}", waiting);
+}

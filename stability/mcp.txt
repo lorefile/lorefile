@@ -48,6 +48,7 @@ learn_file file_name                                             text
 learn_file include_private                                       true or false
 learn_file key                                                   text
 learn_file reason                                                text
+learn_file replaces                                              text
 learn_file row_count                                             whole number
 learn_file skip_because                                          text
 learn_run                                                        experimental, may change the space (a person accepts)
@@ -57,6 +58,7 @@ learn_run answers.confirmed                                      [experimental] 
 learn_run claims                                                 [experimental] list of map of any value, required
 learn_run include_private                                        true or false
 learn_run reason                                                 [experimental] text
+learn_run replaces                                               [experimental] text
 learn_run run_at                                                 [experimental] text, required
 learn_run run_name                                               [experimental] text, required
 learn_run steps                                                  [experimental] list of {n, action, result}, required

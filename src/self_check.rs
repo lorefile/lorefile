@@ -243,6 +243,11 @@ fn where_words(r: &Row) -> String {
     }
 }
 
+/// The first letter in capitals, for a clause said as a sentence of its own.
+pub fn cap_first(s: &str) -> String {
+    cap(s)
+}
+
 /// The first letter in capitals.
 fn cap(s: &str) -> String {
     let mut c = s.chars();
