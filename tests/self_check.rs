@@ -375,3 +375,57 @@ fn learn_run_hears_the_checks_and_its_correction_replaces_it() {
     let waiting: Vec<_> = proposals_now(&dir).into_iter().filter(|(_, s)| s == "pending").collect();
     assert_eq!(waiting.len(), 1, "{:?}", waiting);
 }
+
+/// `replaces` on learn_file and learn_run names the one to replace even when the corrected one is another file
+/// shape or another run name: set aside at once (the call holds the decision lock already, and never waits on
+/// it twice), and one suggestion waits.
+#[test]
+fn learn_replaces_names_the_one_to_replace_when_the_shape_or_run_changed() {
+    let dir = space("learn-replaces");
+    let first = answer(&talk(&dir, &[call(1, "learn_file", json!({
+        "file_name": "partner_delivery.csv", "entity": "PartnerDelivery",
+        "columns": [{ "name": "day", "examples": ["2026-12-01"] }, { "name": "dma", "examples": ["501"] }, { "name": "ad_cost", "examples": ["120.5"] }],
+        "description": "Delivery as the partner reports it: impressions as INT64 and reach as INT64.",
+        "answers": {}, "skip_because": "just keep the shape for now"
+    }))])[0]);
+    let id = first["queued"].as_str().unwrap().to_string();
+    let started = std::time::Instant::now();
+    let second = answer(&talk(&dir, &[call(2, "learn_file", json!({
+        "file_name": "partner_delivery.csv", "entity": "PartnerDelivery",
+        "columns": [{ "name": "day", "examples": ["2026-12-01"] }, { "name": "dma", "examples": ["501"] }, { "name": "ad_cost", "examples": ["120.5"] }, { "name": "impressions", "examples": ["1000"] }, { "name": "reach", "examples": ["800"] }],
+        "description": "One day of one DMA's paid delivery, as the partner reports it.",
+        "answers": {}, "skip_because": "just keep the shape for now", "replaces": id
+    }))])[0]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "it never waits on the lock it holds");
+    assert_eq!(second["replaced"], json!(id), "{}", second);
+    assert_eq!(proposals_now(&dir).into_iter().filter(|(_, s)| s == "pending").count(), 1);
+
+    let run = |name: &str, text: &str, replaces: Option<&str>| {
+        let mut a = json!({
+            "run_name": name, "run_at": "2026-12-14",
+            "steps": [{ "n": 1, "action": "read the brand list", "result": "Fennel Outdoor listed as a brand" }],
+            "claims": [{ "op": "set_type_description", "type": "Brand", "text": text, "evidence_step": 1 }],
+            "answers": { "by": "Robin Park", "confirmed": [] }
+        });
+        if let Some(r) = replaces {
+            a["replaces"] = json!(r);
+        }
+        answer(&talk(&dir, &[call(1, "learn_run", a)])[0])
+    };
+    let r1 = run("handoff check, 14 Dec", "TBD: who owns each brand.", None);
+    let rid = r1["queued"].as_str().unwrap().to_string();
+    let r2 = run("handoff check, corrected", "The business or brand whose spend and revenue are measured.", Some(&rid));
+    assert_eq!(r2["replaced"], json!(rid), "{}", r2);
+    assert_eq!(proposals_now(&dir).into_iter().filter(|(_, s)| s == "pending").count(), 2, "the file's and the run's");
+}
+
+/// Ordinary descriptions are not open questions: "Open questions asked in the survey", a field `open`
+/// described "Open: true while the ticket waits".
+#[test]
+fn ordinary_descriptions_are_not_open_questions() {
+    let dir = space("ordinary");
+    fs::write(dir.join("types/ticket.yaml"), "entity: Ticket\ndescription: Open questions asked in the survey, as free text.\nproperties:\n  ticket_id: { type: string, key: true }\n  open: { type: boolean, description: 'Open: true while the ticket waits for a reply.' }\n  note: { type: string, description: 'To confirm a booking, the customer replies YES.' }\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--no-examples", "--dir", dir.to_str().unwrap()]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(!out.contains("W175"), "{}", out);
+}

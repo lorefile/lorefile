@@ -1523,7 +1523,8 @@ pub fn reads_open(text: &str) -> bool {
     let t = text.trim().trim_start_matches(['\'', '"', '“', '‘']).trim_start().to_lowercase();
     OPEN_STARTS.iter().any(|m| {
         t.strip_prefix(m).is_some_and(|rest| {
-            if m.starts_with("to ") {
+            // "To confirm …", "Open questions …": a question only with a colon, a stop or "whether" after
+            if m.starts_with("to ") || m.starts_with("open question") {
                 let r = rest.trim_start();
                 rest.is_empty() || r.starts_with(':') || r.starts_with('.') || r.starts_with('-') || r.starts_with('–') || [" whether", " if ", " which", " who ", " what ", " when "].iter().any(|w| rest.starts_with(w))
             } else {
@@ -1587,19 +1588,37 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
         let more = if cols.len() > 6 { format!(" and {} more", cols.len() - 6) } else { String::new() };
         format!("{}{}", t.join(", "), more)
     };
-    let named_entities = |text: &str| -> Vec<String> { ont.types.keys().filter(|n| *n != &t.name && text.contains(n.as_str())).cloned().collect() };
+    // the entities a text names, never a private one (a hint to a caller who may not see it would give it away)
+    let hidden = std::cell::OnceCell::new();
+    let named_entities = |text: &str| -> Vec<String> {
+        let names: Vec<&String> = ont.types.keys().filter(|n| *n != &t.name && text.contains(n.as_str())).collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let set: &crate::private::PrivateSet = match private {
+            Some(set) => set,
+            None => hidden.get_or_init(|| crate::private::PrivateSet::of(ont)),
+        };
+        names.into_iter().filter(|n| !set.is_private(crate::private::Kind::Entity, n)).cloned().collect()
+    };
     let in_words = |names: &[String]| if names.is_empty() { String::new() } else { format!(" (this text names {})", names.join(" and ")) };
     // an open question kept in a description (0.4.18): the entity's own, and each of its own fields' (never a
     // private field's), said once for the entity. "Pending:" and "Unconfirmed:" are left to rows: a field named
     // for them describes itself that way
-    let open_desc = |text: &str| reads_open(text) && !text.trim().to_lowercase().starts_with("pending") && !text.trim().to_lowercase().starts_with("unconfirmed");
+    // a description that starts with its own name's word ("open": "Open: true while…") describes itself
+    let open_desc = |text: &str, name: &str| {
+        let t = text.trim().trim_start_matches(['\'', '"', '“', '‘']).trim_start().to_lowercase();
+        let first: String = t.chars().take_while(|c| c.is_alphanumeric()).collect();
+        let own = crate::ontology::snake(name).split('_').any(|w| !first.is_empty() && w == first);
+        reads_open(text) && !own && !t.starts_with("pending") && !t.starts_with("unconfirmed")
+    };
     let mut said_open: Vec<String> = Vec::new();
-    if open_desc(&t.description) {
+    if open_desc(&t.description, &t.name) {
         said_open.push(format!("its description (\"{}\")", shown(&t.description)));
     }
     for (k, spec) in t.own_properties() {
         let d = spec.normalize().description;
-        if open_desc(&d) && !private.is_some_and(|set| set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, k))) {
+        if open_desc(&d, k) && !private.is_some_and(|set| set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, k))) {
             said_open.push(format!("`{}`'s description (\"{}\")", k, shown(&d)));
         }
     }
@@ -1723,7 +1742,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W171" | "W103" => format!("Mark the field, or the fields together, that name one row `key: true`: in {}'s file, or propose_patch `set_key {{type: {}, key: [fields]}}`. Only fields you were told; if none names one row, leave it and tell the user.", name, name),
         "W172" => "If no row of one names a row of the other (one only follows the other's rules), drop the link: send the entity's file without it, and say what it follows in the description. If a field on either end holds the other end's key, name it: `via: <field>` (or propose_patch `set_relationship_via {type, relationship, via}`). Write `resolved: elsewhere` only when the pairs are kept somewhere a check can't read, and say where in the description. Never add a field to make a link fit.".to_string(),
         "W173" => "Name the system as a source (propose_patch `add_source`, `status: proposed` until someone confirms it). Bind an entity with `set_source` only where someone named the table; otherwise leave the binding out and ask with a `decided:` entry, `status: open`. Then send the entity's file without those fields; if nothing is left in it, tell the user it can go.".to_string(),
-        "W175" if d.message.starts_with("entity ") => format!("Say in the description only what is known (propose_patch `set_type_description` or `set_property_description`), and ask the question as an open decision: propose_patch `add_decision {{kind: entity, name: {}, field (when it is about one), decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it.", name),
+        "W175" if d.message.starts_with("entity ") => format!("Say in the description only what is known (propose_patch `set_type_description` or `set_property_description`), and ask the question as an open decision: propose_patch `add_decision {{kind: entity, name: {}, field (when it is about one), decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it. Only what you were told: if you don't know who asked it or where, leave it and tell the user.", name),
         "W175" => format!("Write each as an open question on the row: propose_patch `set_row {{type: {}, key, set: {{field: what is known, or empty}}, decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it; the decision that answers it says `supersedes` (the question's `id`, or the date it was asked).", name),
         "W176" => "Add each column the text types, those written together too (\"impressions and reach as INT64\" is two), to the entity whose rows have it: propose_patch `add_property {type, property, datatype, description}` (INT64 is integer, FLOAT64 and NUMERIC are number). A field that is not a key may be empty unless `required: true`, so a column only some tables have is still a field: say in its description when it is empty (\"only when the platform reports it; empty otherwise\") and anything a reader must not do with it. Then take the column list out of the text. Only columns you were told about; if no entity here has those rows, ask with an open decision.".to_string(),
         "W177" => "If your decision answers the open question, add `supersedes` to it (the question's `id`, or the date it was asked, as this warning says): the question then leaves To settle. If only part is answered, also add a new open question with what is left. If it answers nothing, leave the question as it is.".to_string(),

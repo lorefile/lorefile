@@ -915,16 +915,39 @@ impl<'a> Server<'a> {
     /// The earlier suggestion set aside as replaced by `new_id`, under the decision lock, so a person's
     /// Accept of it meanwhile is never overwritten: `replaced` or `replaced_not` on the answer.
     fn set_aside_replaced(&self, ont: &Ontology, id: &str, new_id: &str, j: &mut Json) {
-        let done = edit::SpaceLock::take(&ont.root, edit::DECIDE_LOCK).ok().and_then(|_lock| {
-            let old = proposals::get(&ont.root, id).filter(|p| self.own_waiting(p, id))?;
-            proposals::dismiss_replaced(&ont.root, &old.id, new_id).ok().filter(|p| p.status == "replaced").map(|_| old)
-        });
+        match edit::SpaceLock::take(&ont.root, edit::DECIDE_LOCK) {
+            Ok(_lock) => self.set_aside_replaced_held(ont, id, new_id, j),
+            Err(_) => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
+        }
+    }
+
+    /// `set_aside_replaced` for a caller that already holds the decision lock (`learn_file`, `learn_run`): the
+    /// lock is never taken twice in one call (0.4.18 review).
+    fn set_aside_replaced_held(&self, ont: &Ontology, id: &str, new_id: &str, j: &mut Json) {
+        let done = proposals::get(&ont.root, id).filter(|p| self.own_waiting(p, id)).and_then(|old| proposals::dismiss_replaced(&ont.root, &old.id, new_id).ok().filter(|p| p.status == "replaced").map(|_| old));
         match done {
             Some(old) => {
                 if let Some(root) = &self.history_root {
                     let _ = proposals::close_branch(&ont.root, root, &old);
                 }
                 proposals::log(&ont.root, &self.via, &format!("replaced {} with {} (a corrected suggestion from the same chat)", old.id, new_id), &old.file);
+                crate::events::emit(&ont.root, crate::events::dismissed(&old.id, &self.via));
+                j["replaced"] = json!(old.id);
+            }
+            None => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
+        }
+    }
+
+    /// The earlier suggestion set aside because its correction was written straight away (edit mode), saying
+    /// so, never "replaced by" a suggestion that isn't one; the decision lock is held by the caller.
+    fn set_aside_written_held(&self, ont: &Ontology, id: &str, out: &Outcome, j: &mut Json) {
+        let why = format!("replaced by a corrected change written directly{}", out.commit.as_deref().map(|c| format!(" (commit {})", c)).unwrap_or_default());
+        match proposals::get(&ont.root, id).filter(|p| self.own_waiting(p, id)).and_then(|old| proposals::set_aside(&ont.root, &old.id, &self.via, &why).ok()) {
+            Some(old) => {
+                if let Some(root) = &self.history_root {
+                    let _ = proposals::close_branch(&ont.root, root, &old);
+                }
+                proposals::log(&ont.root, &self.via, &format!("set aside {}: {}", old.id, why), &old.file);
                 crate::events::emit(&ont.root, crate::events::dismissed(&old.id, &self.via));
                 j["replaced"] = json!(old.id);
             }
@@ -942,24 +965,10 @@ impl<'a> Server<'a> {
             (Some(p), _) => self.set_aside_replaced(ont, &id, &p.id, &mut j),
             // written straight away (edit mode): the earlier one is set aside with why, never "replaced by" a
             // suggestion that isn't one (0.4.18 review)
-            (None, true) => {
-                let why = format!("replaced by a corrected change written directly{}", out.commit.as_deref().map(|c| format!(" (commit {})", c)).unwrap_or_default());
-                let done = edit::SpaceLock::take(&ont.root, edit::DECIDE_LOCK).ok().and_then(|_lock| {
-                    let old = proposals::get(&ont.root, &id).filter(|p| self.own_waiting(p, &id))?;
-                    proposals::set_aside(&ont.root, &old.id, &self.via, &why).ok()
-                });
-                match done {
-                    Some(old) => {
-                        if let Some(root) = &self.history_root {
-                            let _ = proposals::close_branch(&ont.root, root, &old);
-                        }
-                        proposals::log(&ont.root, &self.via, &format!("set aside {}: {}", old.id, why), &old.file);
-                        crate::events::emit(&ont.root, crate::events::dismissed(&old.id, &self.via));
-                        j["replaced"] = json!(old.id);
-                    }
-                    None => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
-                }
-            }
+            (None, true) => match edit::SpaceLock::take(&ont.root, edit::DECIDE_LOCK) {
+                Ok(_lock) => self.set_aside_written_held(ont, &id, out, &mut j),
+                Err(_) => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", id)),
+            },
             _ => return answer,
         }
         // a correction whose only warnings are questions about what it means (W177 to W180): asked once is
@@ -2876,8 +2885,12 @@ impl<'a> Server<'a> {
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
         let pending = self.pending_learned();
-        // the same file still waiting: an identical draft is not queued twice; a different one replaces it
-        let earlier = pending.iter().find(|p| p.learned.as_ref().map(|l| learn::same_headers(&l.headers, &planned.learned.headers)).unwrap_or(false));
+        // the same file still waiting, the caller's own: an identical draft is not queued twice; a different one
+        // replaces it. With `replaces`, only the one it names is replaced (0.4.18 review)
+        let earlier = pending
+            .iter()
+            .find(|p| p.learned.as_ref().map(|l| learn::same_headers(&l.headers, &planned.learned.headers)).unwrap_or(false) && self.own_waiting(p, &p.id))
+            .filter(|p| replaces.as_deref().is_none_or(|id| id == p.id));
         if let Some(old) = earlier {
             let old_files: Vec<(String, String)> = if old.files.is_empty() { vec![(old.file.clone(), old.content.clone())] } else { old.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect() };
             if old_files == plan.files {
@@ -2900,7 +2913,10 @@ impl<'a> Server<'a> {
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
-        // what it leaves out of date or says twice (0.4.18, W177 to W180), beside what validate says it adds
+        // what was already there in what it changed stays apart (`still_open`), and what it leaves out of date
+        // or says twice (0.4.18, W177 to W180) is added to what validate says it adds
+        let touched = edit::Touched::Defs(plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect());
+        out.split_still_open(&before, &touched);
         Self::self_checks(self.ont, &plan.files, &mut out);
         if out.written {
             self.reload_needed.set(true);
@@ -2927,11 +2943,16 @@ impl<'a> Server<'a> {
             note = format!("{}; {}", note.trim_end_matches('.'), words);
         }
         let mut j = out.to_json();
-        // the waiting one `replaces` named, set aside when it isn't the earlier version of this file already
-        if let (Some(id), Some(p)) = (replaces.as_ref().filter(|id| replaced.as_deref() != Some(id.as_str())), queued.as_ref()) {
-            self.set_aside_replaced(self.ont, id, &p.id, &mut j);
-            if let Some(r) = j.get("replaced").cloned() {
-                replaced = r.as_str().map(str::to_string);
+        // the waiting one `replaces` named, when it isn't the earlier version of this file: set aside under the
+        // decision lock this call already holds (written straight away: set aside, saying so)
+        if let Some(id) = replaces.as_ref().filter(|id| replaced.as_deref() != Some(id.as_str())) {
+            match (queued.as_ref(), out.written) {
+                (Some(p), _) => self.set_aside_replaced_held(self.ont, id, &p.id, &mut j),
+                (None, true) => self.set_aside_written_held(self.ont, id, &out, &mut j),
+                _ => {}
+            }
+            if let Some(r) = j.get("replaced").and_then(|r| r.as_str()) {
+                replaced = Some(r.to_string());
             }
         }
         j["saved"] = json!(out.written || queued.is_some());
@@ -3042,7 +3063,8 @@ impl<'a> Server<'a> {
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
         // the same run still waiting: an identical one is not queued twice; a changed one replaces it
-        let earlier = self.pending_runs().into_iter().find(|p| p.run.as_ref().map(|r| r.name == input.run_name).unwrap_or(false));
+        // the caller's own; with `replaces`, only the one it names is replaced (0.4.18 review)
+        let earlier = self.pending_runs().into_iter().find(|p| p.run.as_ref().map(|r| r.name == input.run_name).unwrap_or(false) && self.own_waiting(p, &p.id)).filter(|p| replaces.as_deref().is_none_or(|id| id == p.id));
         if let Some(old) = &earlier {
             let old_files: Vec<(String, String)> = if old.files.is_empty() { vec![(old.file.clone(), old.content.clone())] } else { old.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect() };
             if old_files == plan.files {
@@ -3085,7 +3107,10 @@ impl<'a> Server<'a> {
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
-        // what it leaves out of date or says twice (0.4.18, W177 to W180), beside what validate says it adds
+        // what was already there in what it changed stays apart (`still_open`), and what it leaves out of date
+        // or says twice (0.4.18, W177 to W180) is added to what validate says it adds
+        let touched = edit::Touched::Defs(plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect());
+        out.split_still_open(&before, &touched);
         Self::self_checks(self.ont, &plan.files, &mut out);
         self.branch_for(queued.as_mut());
         let mut replaced = None;
@@ -3117,15 +3142,20 @@ impl<'a> Server<'a> {
         if let Some(r) = &replaced {
             j["replaced"] = json!(r);
         }
-        // the waiting one `replaces` named, set aside when it isn't the earlier version of this run already
+        // the waiting one `replaces` named, when it isn't the earlier version of this run: set aside under the
+        // decision lock this call already holds
         if let Some(id) = replaces.as_ref().filter(|id| replaced.as_deref() != Some(id.as_str())) {
-            self.set_aside_replaced(self.ont, id, &p.id, &mut j);
+            self.set_aside_replaced_held(self.ont, id, &p.id, &mut j);
         }
-        // the warnings it adds, each with its fix, and how to send the corrected run in its place (0.4.18)
+        // the warnings it adds, each with its fix, what was already there in what it changed, and how to send the
+        // corrected run in its place (0.4.18)
         let warnings: Vec<Json> = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Warning).map(edit::with_fix).collect();
+        j["warnings"] = json!(warnings.len());
         if !warnings.is_empty() {
-            j["warnings"] = json!(warnings.len());
             j["diagnostics"] = json!(warnings);
+        }
+        if !out.still_open.is_empty() {
+            j["still_open"] = json!(out.still_open.iter().take(edit::SHOWN_STILL_OPEN).map(edit::with_fix).collect::<Vec<_>>());
         }
         if let Some(words) = Self::adds_words(&out, Some(p), earlier.is_some() || replaces.is_some()) {
             j["fix_first"] = json!(format!("{}.", crate::self_check::cap_first(&words)));
