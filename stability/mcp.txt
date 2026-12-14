@@ -117,6 +117,7 @@ propose_change content                                           text, required
 propose_change file                                              text, required
 propose_change include_private                                   true or false
 propose_change reason                                            text
+propose_change replaces                                          text
 propose_patch                                                    stable, may change the space (a person accepts)
 propose_patch decided                                            map | list of map
 propose_patch include_private                                    true or false
@@ -394,6 +395,7 @@ propose_patch op set_source.type                                 a value, requir
 propose_patch op set_source_info                                 an op
 propose_patch op set_source_info.authority                       a value
 propose_patch op set_source_info.connection                      a value, required
+propose_patch op set_source_info.description                     a value
 propose_patch op set_source_info.owner                           a value
 propose_patch op set_source_info.retention                       a value
 propose_patch op set_source_info.sensitivity                     a value
@@ -403,6 +405,7 @@ propose_patch op set_type_description.text                       a value, requir
 propose_patch op set_type_description.type                       a value, required
 propose_patch ops                                                list of map of any value
 propose_patch reason                                             text
+propose_patch replaces                                           text
 query                                                            experimental, reads only
 query limit                                                      whole number
 query offset                                                     whole number

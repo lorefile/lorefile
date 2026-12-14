@@ -1,0 +1,4 @@
+connection: harbor_bigquery
+kind: bigquery
+status: proposed
+description: BigQuery was suggested for Harbor & Pine onboarding, but the project, dataset and tables have not been confirmed. No entity is bound to it.

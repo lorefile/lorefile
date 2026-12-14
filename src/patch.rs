@@ -544,7 +544,7 @@ fn field<'a>(body: &'a Json, k: &str) -> &'a str {
 }
 
 /// Fields any op may carry: who sent it, why, and which space (an MCP call's own arguments).
-const ANY_OP: [&str; 6] = ["op", "reason", "space", "by", "decided", "include_private"];
+const ANY_OP: [&str; 7] = ["op", "reason", "space", "by", "decided", "include_private", "replaces"];
 
 /// What each op reads: the fields it needs, then the ones it may take. A needed field marked `?`
 /// must be there but may be empty (an empty owner removes it, an empty area text clears it).
@@ -562,7 +562,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "file", "does"]),
         "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
         "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "status", "pages", "notes", "holds", "save_to", "default"]),
-        "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention", "status"]),
+        "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention", "status", "description"]),
         "add_term" => (&["term", "means"], &["description", "file"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "sql", "owner", "caveats", "basis", "variants", "file"]),
         "set_metric" => (&["metric"], &["owner", "description", "caveats", "grain", "basis"]),
@@ -1263,10 +1263,12 @@ fn set_approvals_text(ws: &Workspace, a: &crate::schema::ActionDef, want: &[crat
 /// as `system_of_record`), a retention is a short phrase. An empty value is kept (it removes one).
 fn source_info(body: &Json) -> Result<Vec<(&'static str, String)>, String> {
     let mut out = Vec::new();
-    for k in ["owner", "authority", "sensitivity", "retention", "status"] {
+    for k in ["owner", "authority", "sensitivity", "retention", "status", "description"] {
         let Some(v) = body.get(k) else { continue };
         let v = v.as_str().ok_or_else(|| format!("`{}` is text", k))?.split_whitespace().collect::<Vec<_>>().join(" ");
-        let v = if v.is_empty() {
+        let v = if v.is_empty() && k == "description" {
+            return Err("a source's description says what it holds; send the new words (it can't be emptied)".into());
+        } else if v.is_empty() {
             v
         } else {
             match k {
@@ -1275,6 +1277,16 @@ fn source_info(body: &Json) -> Result<Vec<(&'static str, String)>, String> {
                 "sensitivity" => crate::sources::sensitivity_of(&v).map(|x| x.0.to_string()).ok_or_else(|| format!("sensitivity is one of public, internal, restricted, personal (not `{}`)", v))?,
                 // whether the system exists yet (0.3.4 item 12): an agent marks one nobody has confirmed `proposed` (0.4.14)
                 "status" => crate::sources::SOURCE_STATUS.iter().find(|s| s.eq_ignore_ascii_case(&v)).map(|s| s.to_string()).ok_or_else(|| format!("status is one of live, planned, proposed (not `{}`)", v))?,
+                // what it holds, said again when it is no longer true (0.4.18, W178): one paragraph, no secret
+                "description" => {
+                    if v.chars().count() > 2000 {
+                        return Err("a source's description is at most 2,000 characters".into());
+                    }
+                    if crate::sheets::secret_value(&v).is_some() || v.split_whitespace().any(|w| crate::sheets::secret_value(w).is_some()) {
+                        return Err("a source's description says what it holds; this looks like a secret, which never goes in Lorefile".into());
+                    }
+                    v
+                }
                 _ => {
                     if v.chars().count() > 80 {
                         return Err("retention is a short phrase, like `90 days` (80 characters at most)".into());
@@ -3795,7 +3807,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             })?;
             let set = source_info(body)?;
             if set.is_empty() {
-                return Err("set_source_info needs at least one of owner, authority, sensitivity, retention, status (an empty one removes it)".into());
+                return Err("set_source_info needs at least one of owner, authority, sensitivity, retention, status, description (an empty one removes it, except the description)".into());
             }
             let mut text = ws.read(&s.file)?;
             let mut said = Vec::new();

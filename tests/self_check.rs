@@ -1,0 +1,236 @@
+//! 0.4.18: an agent hears what its suggestion leaves out of date or says twice, and sends the corrected
+//! one in its place. Live, on 0.4.17, a chat agent asked to record an agency's new client sent one
+//! suggestion that Lorefile passed with no warning, and that a person had to correct by hand: open
+//! questions as text, optional columns as text in a contract, an open question it answered left open,
+//! a source still saying "suggested, not confirmed", one pull request cited as the proof for five facts
+//! (some from an email thread). The space is tests/fixtures/agency-handoff/before, every name made up.
+#![cfg(feature = "cli")]
+
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agency-handoff/before")
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let to = dst.join(e.file_name());
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &to);
+        } else {
+            fs::copy(e.path(), to).unwrap();
+        }
+    }
+}
+
+fn space(tag: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("lorefile-self-check-{}-{}-{}", tag, std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir(&fixture(), &dir);
+    dir
+}
+
+/// One MCP session: `initialize`, then each request; the replies after the first.
+fn talk(dir: &Path, requests: &[Value]) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["mcp", "--dir", dir.to_str().unwrap(), "--no-examples"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"chat"}}})).unwrap();
+        for r in requests {
+            writeln!(stdin, "{}", r).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().skip(1).map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+fn call(id: u64, name: &str, args: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } })
+}
+
+fn answer(reply: &Value) -> Value {
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+    serde_json::from_str(&text).unwrap_or_else(|_| panic!("not JSON: {}", reply))
+}
+
+/// The codes in a list of diagnostics, each with what it is about: "W177 Client".
+fn codes(list: &Value) -> Vec<String> {
+    let mut out: Vec<String> = list.as_array().into_iter().flatten().map(|d| format!("{} {}", d["code"].as_str().unwrap_or(""), d["subject"]["name"].as_str().unwrap_or(""))).collect();
+    out.sort();
+    out
+}
+
+fn said(list: &Value, code: &str) -> String {
+    list.as_array().into_iter().flatten().filter(|d| d["code"] == code).map(|d| d["message"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join(" | ")
+}
+
+const PR: &str = "https://github.com/example-agency/sales/pull/5";
+
+fn pr(statement: &str) -> Value {
+    json!({ "by": "Robin Park", "at": "2026-12-14", "source": { "kind": "document", "ref": "Fennel onboarding package, merged pull request #5", "link": PR }, "statement": statement, "status": "decided" })
+}
+
+fn email(by: &str, at: &str, statement: &str) -> Value {
+    json!({ "by": by, "at": at, "source": { "kind": "gmail", "ref": "Supplied email thread: Fennel Outdoor and the agency, Dec 8 to 12" }, "statement": statement, "status": "decided" })
+}
+
+/// The suggestion as the agent sent it live, in this space's shape.
+fn live_ops() -> Value {
+    json!([
+        { "op": "set_row", "type": "Brand", "key": "fennel-outdoor", "set": { "client_id": "fennel-outdoor", "name": "Fennel Outdoor" }, "decided": pr("Record Fennel Outdoor as the measured brand and its own contracting client.") },
+        { "op": "set_row", "type": "Client", "key": "harbor-pine", "set": { "organization_role_status": "Agency and data partner for Fennel Outdoor.", "lifecycle_stage": "partner" }, "decided": email("Sam Lee", "2026-12-08", "Confirmed Harbor & Pine is the agency and data partner for Fennel Outdoor, which signs directly.") },
+        { "op": "set_row", "type": "Client", "key": "fennel-outdoor", "set": { "name": "Fennel Outdoor", "lifecycle_stage": "onboarding", "warehouse_status": "Agreed route: the agency's BigQuery, not verified." }, "decided": pr("Use a dedicated input dataset and a separate output path.") },
+        { "op": "set_row", "type": "MeasurementDiscovery", "key": "fennel-onboarding", "set": { "client_id": "fennel-outdoor", "requested_service": "First model for 2027 planning.", "budget_decision_status": "Open: Robin and Sam to pick the first budget decision.", "pilot_channel_status": "Open: no test channel selected." }, "decided": pr("Capture the initial measurement plan.") },
+        { "op": "set_row", "type": "MarketingDataContract", "key": "marketing-data-v1", "set": { "requirements": "Marketing Data v1 defines MediaSpendDaily. Use one brand, one geography level and one platform per bound table. Optional paid delivery at the same grain: impressions and reach as INT64 and frequency as FLOAT64. Keep access secrets out of Lorefile." }, "decided": pr("Keep v1 and document optional delivery metrics, not new mandatory columns.") },
+        { "op": "add_decision", "kind": "source", "name": "harbor_bigquery", "decided": pr("The agency's BigQuery is the agreed route; no project, dataset or table verified.") }
+    ])
+}
+
+/// The same, corrected as each warning's fix says: the email cited for what came from it, the question of
+/// 12 Dec closed by its day, the open questions as open decisions, the delivery columns as fields of the
+/// daily spend entity, the source's words and status said again.
+fn corrected_ops() -> Value {
+    let open = |q: &str| json!({ "by": "Robin Park", "at": "2026-12-14", "source": { "kind": "gmail", "ref": "Supplied email thread: Fennel Outdoor and the agency, Dec 8 to 12" }, "statement": q, "status": "open" });
+    let mut closes = email("Sam Lee", "2026-12-08", "Confirmed Harbor & Pine is the agency and data partner for Fennel Outdoor, which signs directly.");
+    closes["supersedes"] = json!("2026-12-12");
+    json!([
+        { "op": "set_row", "type": "Brand", "key": "fennel-outdoor", "set": { "client_id": "fennel-outdoor", "name": "Fennel Outdoor" }, "decided": email("Sam Lee", "2026-12-08", "Record Fennel Outdoor as the measured brand and its own contracting client.") },
+        { "op": "set_row", "type": "Client", "key": "harbor-pine", "set": { "organization_role_status": "Agency and data partner for Fennel Outdoor." }, "decided": [closes, open("Which project, dataset and tables will Harbor & Pine use, and with what access?")] },
+        { "op": "set_row", "type": "Client", "key": "fennel-outdoor", "set": { "name": "Fennel Outdoor", "lifecycle_stage": "onboarding", "warehouse_status": "Agreed route: the agency's BigQuery, not verified." }, "decided": pr("Use a dedicated input dataset and a separate output path.") },
+        { "op": "set_row", "type": "MeasurementDiscovery", "key": "fennel-onboarding", "set": { "client_id": "fennel-outdoor", "requested_service": "First model for 2027 planning." }, "decided": [open("Which budget decision should the first model inform?"), open("Which channel does the first test hold out?")] },
+        { "op": "add_property", "type": "MediaSpendDaily", "property": "impressions", "datatype": "integer", "description": "Only when the platform reports it at this grain; empty otherwise." },
+        { "op": "add_property", "type": "MediaSpendDaily", "property": "reach", "datatype": "integer", "description": "Unique reach at this row's grain, only when reported; never add it across rows." },
+        { "op": "add_property", "type": "MediaSpendDaily", "property": "frequency", "datatype": "number", "description": "Impressions over reach for this same row, only when both are reported; never average it across rows." },
+        { "op": "set_row", "type": "MarketingDataContract", "key": "marketing-data-v1", "set": { "requirements": "Marketing Data v1 defines MediaSpendDaily. Use one brand, one geography level and one platform per bound table. Delivery columns are optional fields of MediaSpendDaily. Keep access secrets out of Lorefile." }, "decided": pr("Keep v1 and add optional delivery fields to the daily spend shape.") },
+        { "op": "set_source_info", "connection": "harbor_bigquery", "status": "planned", "description": "The agency's BigQuery is the agreed route for Fennel Outdoor. Project, dataset and tables are not confirmed yet." },
+        { "op": "add_decision", "kind": "source", "name": "harbor_bigquery", "decided": pr("The agency's BigQuery is the agreed route; no project, dataset or table verified.") }
+    ])
+}
+
+#[test]
+fn the_live_suggestion_hears_each_weak_spot_with_its_fix() {
+    let dir = space("live");
+    let replies = talk(&dir, &[call(1, "propose_patch", json!({ "ops": live_ops(), "reason": "Record the agency's new client" }))]);
+    let a = answer(&replies[0]);
+    assert!(a["queued"].as_str().is_some_and(|q| q.starts_with("p-")), "{}", a);
+    let got = codes(&a["diagnostics"]);
+    for want in ["W175 MeasurementDiscovery", "W176 MarketingDataContract", "W177 Client", "W178 harbor_bigquery"] {
+        assert!(got.iter().any(|g| g == want), "{} missing from {:?}", want, got);
+    }
+    assert!(got.iter().any(|g| g.starts_with("W179 ")), "{:?}", got);
+    // each says what it is about, in the agent's own words, and how to fix it
+    assert!(said(&a["diagnostics"], "W175").contains("budget_decision_status") && said(&a["diagnostics"], "W175").contains("pilot_channel_status"), "{}", a);
+    assert!(said(&a["diagnostics"], "W176").contains("`reach` (INT64)") && said(&a["diagnostics"], "W176").contains("MediaSpendDaily"), "{}", a);
+    assert!(said(&a["diagnostics"], "W177").contains("supersedes: 2026-12-12"), "{}", a);
+    assert!(said(&a["diagnostics"], "W178").contains("status proposed") && said(&a["diagnostics"], "W178").contains("BigQuery was suggested"), "{}", a);
+    assert!(said(&a["diagnostics"], "W179").contains("5 different facts") && said(&a["diagnostics"], "W179").contains(PR), "{}", a);
+    for d in a["diagnostics"].as_array().unwrap().iter().filter(|d| ["W175", "W176", "W177", "W178", "W179"].contains(&d["code"].as_str().unwrap_or(""))) {
+        assert!(d["fix"].as_str().is_some_and(|f| !f.is_empty()), "no fix: {}", d);
+    }
+    // and how to send the fix in its place
+    let note = a["note"].as_str().unwrap();
+    assert!(note.contains(&format!("`replaces: \"{}\"`", a["queued"].as_str().unwrap())), "{}", note);
+}
+
+#[test]
+fn the_corrected_suggestion_takes_the_first_ones_place_and_leaves_only_questions() {
+    let dir = space("corrected");
+    let first = answer(&talk(&dir, &[call(1, "propose_patch", json!({ "ops": live_ops(), "reason": "Record the agency's new client" }))])[0]);
+    let id = first["queued"].as_str().unwrap().to_string();
+    let second = answer(&talk(&dir, &[call(2, "propose_patch", json!({ "ops": corrected_ops(), "reason": "The same, corrected", "replaces": id }))])[0]);
+    assert_eq!(second["replaced"], json!(id), "{}", second);
+    let got = codes(&second["diagnostics"]);
+    for gone in ["W175", "W176", "W177", "W178", "W180"] {
+        assert!(!got.iter().any(|g| g.starts_with(gone)), "{} still there: {:?}", gone, got);
+    }
+    // one pull request still proves three facts: a question asked once, never a reason to send it again
+    if got.iter().any(|g| g.starts_with("W179")) {
+        let note = second["note"].as_str().unwrap();
+        assert!(note.contains("don't send it again") && !note.contains("replaces:"), "{}", note);
+    }
+    // the first waits no more: replaced by the second
+    let p: Value = serde_json::from_str(&walk_find(&dir, &format!("{}.json", id))).unwrap();
+    assert_eq!(p["status"], "replaced", "{}", p);
+}
+
+/// A file's text anywhere under `dir`, found by its name.
+fn walk_find(dir: &Path, name: &str) -> String {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            let t = walk_find(&p, name);
+            if !t.is_empty() {
+                return t;
+            }
+        } else if p.file_name().is_some_and(|n| n == name) {
+            return fs::read_to_string(p).unwrap();
+        }
+    }
+    String::new()
+}
+
+#[test]
+fn replaces_names_only_a_waiting_suggestion_of_the_same_connection() {
+    let dir = space("replaces");
+    let a = talk(&dir, &[call(1, "propose_patch", json!({ "op": "set_type_description", "type": "Brand", "text": "A measured brand.", "replaces": "p-20260101-000000-1" }))]);
+    let text = a[0]["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert_eq!(a[0]["result"]["isError"], json!(true), "{}", a[0]);
+    assert!(text.contains("`replaces` must name a suggestion of yours") && !text.contains("p-20260101-000000-1"), "{}", text);
+}
+
+#[test]
+fn a_decision_that_supersedes_by_the_day_closes_the_question_asked_then() {
+    let dir = space("settle");
+    let file = dir.join("types/client.yaml");
+    let text = fs::read_to_string(&file).unwrap();
+    let closed = text.replace(
+        "        status: open\n",
+        "        status: open\n      - by: Sam Lee\n        at: 2026-12-14\n        source:\n          kind: gmail\n          ref: Supplied email thread\n        statement: Harbor & Pine is the agency and data partner.\n        status: decided\n        supersedes: 2026-12-12\n",
+    );
+    assert_ne!(text, closed);
+    fs::write(&file, closed).unwrap();
+    let replies = talk(&dir, &[call(1, "list", json!({ "kind": "decision", "status": "open" }))]);
+    let open = replies[0]["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+    assert!(!open.contains("leaving the company's role"), "the question of 12 Dec is answered: {}", open);
+    // and `supersedes` written as a day is no warning
+    let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--no-examples", "--dir", dir.to_str().unwrap()]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(!out.contains("W139"), "{}", out);
+}
+
+#[test]
+fn a_new_entity_or_link_like_one_already_there_is_asked_about() {
+    let dir = space("twice");
+    let a = answer(&talk(&dir, &[call(1, "propose_patch", json!({ "ops": [
+        { "op": "add_type", "name": "MediaSpend", "domain": "Marketing Data Contracts", "description": "Spend by day.", "properties": { "date": "date", "location": "string", "campaign_id": { "type": "string", "key": true }, "spend": "number" } },
+        { "op": "add_relationship", "type": "Brand", "name": "owned_by", "to": "Client", "cardinality": "many-to-one", "via": "client_id", "description": "Who owns the brand." }
+    ], "reason": "Spend and ownership" }))])[0]);
+    let w = said(&a["diagnostics"], "W180");
+    assert!(w.contains("`MediaSpend` looks like `MediaSpendDaily`"), "{}", a);
+    assert!(w.contains("which `Brand.onboarded_for` already joins"), "{}", a);
+}
+
+#[test]
+fn a_space_with_open_questions_or_columns_as_text_says_so() {
+    let dir = space("static");
+    let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--no-examples", "--dir", dir.to_str().unwrap()]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(!out.contains("W175") && !out.contains("W176"), "the fixture has neither: {}", out);
+    let file = dir.join("types/marketing_data_contract.yaml");
+    let text = fs::read_to_string(&file).unwrap().replace("Keep access secrets out of Lorefile.", "Optional reach as INT64 and frequency as FLOAT64. Keep access secrets out of Lorefile.");
+    fs::write(&file, text).unwrap();
+    let file = dir.join("types/client.yaml");
+    let text = fs::read_to_string(&file).unwrap().replace("organization_role_status: Role not confirmed yet.", "organization_role_status: 'TBD: agency or brand?'");
+    fs::write(&file, text).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--no-examples", "--dir", dir.to_str().unwrap()]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(out.contains("W175") && out.contains("W176"), "{}", out);
+}

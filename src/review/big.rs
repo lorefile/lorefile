@@ -1270,7 +1270,7 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
     }
     // "adds 2 references" with each link and its place (0.4.17), as a small review says it
     if !b.references.is_empty() {
-        j["references"] = json!({ "count": b.references.len(), "words": crate::references::added_words(b.references.len()), "note": crate::references::KEPT, "items": b.references.iter().take(50).collect::<Vec<_>>() });
+        j["references"] = crate::references::added_json(&b.references);
     }
     j
 }

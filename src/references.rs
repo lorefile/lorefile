@@ -449,9 +449,8 @@ pub fn with_references(ont: &Ontology, j: &mut Json) {
 /// The references `after` has that `before` hasn't, for the review: "adds 2 references".
 pub fn added(before: &Ontology, after: &Ontology) -> Vec<Json> {
     // a file is the same file wherever it sits: a rename or a move adds none
-    let key = |r: &Json| (r["kind"].clone(), r["ref"].clone(), r["ref_hidden"].clone(), r["link"].clone(), r["link_hidden"].clone());
-    let was: std::collections::HashSet<_> = all(before).iter().map(key).collect();
-    all(after).into_iter().filter(|r| !was.contains(&key(r))).collect()
+    let was: std::collections::HashSet<_> = all(before).iter().map(same_key).collect();
+    all(after).into_iter().filter(|r| !was.contains(&same_key(r))).collect()
 }
 
 /// Whether `after` only adds decisions to `before`, each pointing at a file or a link: every decision
@@ -471,6 +470,49 @@ pub fn only_adds_references(before: &Ontology, after: &Ontology) -> bool {
 /// "adds 1 reference" / "adds 3 references", for the review's line.
 pub fn added_words(n: usize) -> String {
     format!("adds {}", crate::people::plural(n, "reference"))
+}
+
+/// What makes two references the same file or link, wherever they sit (`added` dedupes by it too).
+fn same_key(r: &Json) -> (Json, Json, Json, Json, Json) {
+    (r["kind"].clone(), r["ref"].clone(), r["ref_hidden"].clone(), r["link"].clone(), r["link_hidden"].clone())
+}
+
+/// How many different files and links these are: one link cited on five rows is one (0.4.18).
+pub fn distinct(refs: &[Json]) -> usize {
+    let mut seen: Vec<(Json, Json, Json, Json, Json)> = Vec::new();
+    for r in refs {
+        let k = same_key(r);
+        if !seen.contains(&k) {
+            seen.push(k);
+        }
+    }
+    seen.len()
+}
+
+/// The review's `references` (0.4.18): each file or link once, with the things it is cited on. `count` is
+/// how many different ones, `uses` how many places they are cited; `items` keeps every citation, each with
+/// `group` (its file's or link's place in that list), so the page draws one card per file or link.
+pub fn added_json(refs: &[Json]) -> Json {
+    let mut keys: Vec<(Json, Json, Json, Json, Json)> = Vec::new();
+    let mut items: Vec<Json> = Vec::new();
+    for r in refs {
+        let k = same_key(r);
+        let g = match keys.iter().position(|x| *x == k) {
+            Some(g) => g,
+            None => {
+                keys.push(k);
+                keys.len() - 1
+            }
+        };
+        if items.len() < 50 {
+            let mut one = r.clone();
+            one["group"] = json!(g);
+            items.push(one);
+        }
+    }
+    let n = keys.len();
+    let words = if refs.len() > n { format!("{}, cited on {} things", added_words(n), refs.len()) } else { added_words(n) };
+    json!({ "count": n, "uses": refs.len(), "words": words, "note": KEPT, "items": items })
 }
 
 /// A place for files as answers and the page give it.

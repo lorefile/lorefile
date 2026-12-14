@@ -1333,7 +1333,8 @@ fn refs_headline(p: &Proposal, changes: &[Json], refs: &[Json], only_adds: bool)
     }
     let who = from_whom(p);
     let wants = if who == "An agent" { "An agent wants".to_string() } else { format!("{} wants", who) };
-    let what = match (refs.iter().all(|r| r["kind"] == crate::references::FILE_KIND), refs.len()) {
+    // each file or link once, however many things it is cited on (0.4.18)
+    let what = match (refs.iter().all(|r| r["kind"] == crate::references::FILE_KIND), crate::references::distinct(refs)) {
         (true, 1) => "a file".to_string(),
         (true, n) => format!("{} files", n),
         (false, n) => plural(n, "reference"),
@@ -1392,7 +1393,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
         }
         // what the warning is about comes from its subject; a field's name is still in the message
         let n = match (&d.subject, d.code) {
-            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173") => s.name.clone(),
+            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173" | "W175" | "W176") => s.name.clone(),
             _ => first_name(&d.message),
         };
         let about = d.subject.as_ref().map(|s| s.kind).unwrap_or("");
@@ -1411,6 +1412,8 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
             "W171" => json!({ "code": d.code, "text": format!("{} has no key, so nothing says how one row is told apart from another.", label(&n)) }),
             "W172" => json!({ "code": d.code, "text": format!("The link {} says nothing about which rows go together.", n) }),
             "W173" => json!({ "code": d.code, "text": format!("{} keeps where data lives in its fields, where Lorefile can't find it.", label(&n)) }),
+            "W175" => json!({ "code": d.code, "text": format!("A row of {} keeps open questions as text (\"Open: …\"), so nobody is asked in To settle.", label(&n)) }),
+            "W176" => json!({ "code": d.code, "text": format!("A row of {} lists columns with their types as text. They belong on the entity whose rows have them, as fields.", label(&n)) }),
             // said twice: usually Not now (the agent should reuse what exists), or different on purpose with a why
             "W115" | "W116" | "W117" => match &d.pair {
                 Some([a, b]) => json!({ "code": d.code, "text": d.message, "ask": "Accept anyway: they are different on purpose", "fix": { "op": "distinct", "a": a, "b": b } }),
@@ -1999,7 +2002,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     j["lets_through"] = json!(through);
     j["counts"] = counts(&changes);
     if !refs_added.is_empty() {
-        j["references"] = json!({ "count": refs_added.len(), "words": crate::references::added_words(refs_added.len()), "note": crate::references::KEPT, "items": refs_added.iter().take(50).collect::<Vec<_>>() });
+        j["references"] = crate::references::added_json(&refs_added);
     }
     j["map"] = json!(changes.iter().any(|c| (c["kind"] == "entity" && c["structural"] == true) || c["kind"] == "link"));
 
@@ -2008,6 +2011,10 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         Some((a, r)) => questions(report, a, r, p),
         None => (vec![], vec![], report.diags.iter().filter(|d| d.level == Level::Warning).count()),
     };
+    // what it leaves out of date or says twice, against the space as it is (0.4.18, W177 to W180)
+    if let Some((a, _)) = &after_pair {
+        qs.extend(crate::self_check::for_review(ont, a));
+    }
     // "changed since it was accepted; a person has to accept it again": Accept is that, or it keeps the
     // grade it had (`trust::regrade`)
     qs.retain(|q| q["code"] != "W113");
@@ -2036,7 +2043,9 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     j["errors"] = json!(errors);
     j["other_warnings"] = json!(other);
 
-    // grades on the screen: a change to something a person stands behind
+    // grades on the screen: a change to something a person stands behind. The plain "accepted by X" ones
+    // are said once per person, with `by`, so the page leaves out the ones the person looking accepted (0.4.18)
+    let mut accepted_by: Vec<(String, Vec<String>)> = Vec::new();
     if let Some((a, _)) = &after_pair {
         for k in crate::trust::Kind::ALL {
             let now = crate::trust::things(a, k);
@@ -2054,12 +2063,26 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                         Some(Regrade::Keep(_, why)) => format!("{} is {} by {} and stays so: {}.", label(&name), g.word(), by, why),
                         Some(Regrade::NotChecked(_)) => format!("{} is checked by {}, against rows it will no longer read. {}", label(&name), by, again),
                         _ if g == Grade::Checked => format!("{} is checked by {}. {}", label(&name), by, again),
-                        _ => format!("{} is accepted by {}. After you accept, it is accepted by you instead.", label(&name), by),
+                        _ => {
+                            match accepted_by.iter_mut().find(|(who, _)| *who == by) {
+                                Some((_, list)) => list.push(label(&name)),
+                                None => accepted_by.push((by.clone(), vec![label(&name)])),
+                            }
+                            continue;
+                        }
                     };
                     notes.push(json!({ "kind": "grade", "text": text }));
                 }
             }
         }
+    }
+    for (by, names) in accepted_by {
+        let text = match names.as_slice() {
+            [one] => format!("{} is accepted by {}. After you accept, it is accepted by you instead.", one, by),
+            many if many.len() <= 4 => format!("{} and {} are accepted by {}. After you accept, they are accepted by you instead.", many[..many.len() - 1].join(", "), many[many.len() - 1], by),
+            many => format!("{}, {} and {} more are accepted by {}. After you accept, they are accepted by you instead.", many[0], many[1], many.len() - 2, by),
+        };
+        notes.push(json!({ "kind": "grade", "text": text, "by": by, "things": names.len() }));
     }
     // a name nobody here has used yet: a note, not a question
     if let Some((a, _)) = &after_pair {
@@ -2209,10 +2232,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 118] = [
+const CODES: [&str; 124] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180",
 ];
 
 /// Is this one of the codes the validator gives?

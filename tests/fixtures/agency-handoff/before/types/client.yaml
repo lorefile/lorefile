@@ -1,0 +1,28 @@
+entity: Client
+area: Client Onboarding
+description: A company being onboarded. Record who is coordinating onboarding without assuming they own the brands being measured.
+properties:
+  client_id:
+    type: string
+    key: true
+  name: string
+  lifecycle_stage:
+    type: string
+    description: Relationship stage, independent of data verification. A prospect is not onboarded.
+  organization_role_status: string
+  warehouse_status: string
+  onboarding_context: string
+instances:
+  - client_id: harbor-pine
+    name: Harbor & Pine
+    organization_role_status: Role not confirmed yet.
+    warehouse_status: BigQuery was suggested by Sam Lee; not confirmed.
+    onboarding_context: Sam Lee asked for a data and access checklist before the call.
+    decided:
+      - by: Priya Shah
+        at: 2026-12-12
+        source:
+          kind: slack
+          ref: Harbor & Pine onboarding thread
+        statement: Record the onboarding context while leaving the company's role, sources and access unconfirmed.
+        status: open

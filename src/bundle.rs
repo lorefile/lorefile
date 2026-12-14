@@ -212,7 +212,9 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     let why = if reason.trim().is_empty() { String::new() } else { format!(": {}", reason.trim()) };
     proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &rels[0]);
     crate::events::emit(root, crate::events::created(&p, &summary, ont));
-    let added = out.diagnostics.iter().filter(|d| d.level == Level::Warning).cloned().collect();
+    let mut added: Vec<validate::Diag> = out.diagnostics.iter().filter(|d| d.level == Level::Warning).cloned().collect();
+    // what it leaves out of date or says twice, against the space as it was (0.4.18, W177 to W180)
+    added.extend(crate::self_check::of_change(ont, &after_ont));
     // already there, in what it sends, and still there: kept apart from what it adds (0.4.15)
     let was = |d: &validate::Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message);
     let listed = |d: &validate::Diag| out.diagnostics.iter().any(|x| x.code == d.code && x.message == d.message);

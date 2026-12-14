@@ -1,0 +1,11 @@
+entity: MeasurementDiscovery
+area: Client Onboarding
+description: One measurement discovery intake for one client, kept apart from verified spend, revenue and results.
+properties:
+  discovery_id:
+    type: string
+    key: true
+  client_id: string
+  requested_service: string
+  budget_decision_status: string
+  pilot_channel_status: string

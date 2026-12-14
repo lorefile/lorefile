@@ -1,0 +1,17 @@
+entity: MediaSpendDaily
+area: Marketing Data Contracts
+description: Paid-media input defined by Marketing Data v1. A bound table has one brand, one geography level and one ad platform, with one row per date, location and campaign.
+properties:
+  date:
+    type: date
+    key: true
+  location:
+    type: string
+    key: true
+  campaign_id:
+    type: string
+    key: true
+  campaign_name: string
+  spend:
+    type: number
+    description: Media spend in the declared currency.

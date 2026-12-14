@@ -202,6 +202,7 @@ mod references;
 mod rules;
 mod run;
 mod schema;
+mod self_check;
 #[cfg(feature = "serve")]
 mod serve;
 #[cfg(feature = "serve")]

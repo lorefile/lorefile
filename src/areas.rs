@@ -347,8 +347,9 @@ pub fn board_json(ont: &Ontology, activity: &[Json]) -> Json {
         .iter()
         .filter(|(k, n)| crate::review::big::areas_of_thing(ont, trust::review_kind(*k), n).is_empty() && !matches!(trust::area_class(&ont.grade_of(*k, n)), AreaClass::Accepted | AreaClass::Checked))
         .count();
-    // decisions still to settle (format 4): asked and open, or two sources that disagree
-    let settle: Vec<crate::decisions::Row> = crate::decisions::all(ont).into_iter().filter(|d| d.status == "open" || d.status == "conflict").collect();
+    // decisions still to settle (format 4): asked and open, or two sources that disagree, and no later
+    // decision says it replaces it (`supersedes:`, 0.4.18)
+    let settle: Vec<crate::decisions::Row> = crate::decisions::to_settle(ont);
     json!({
         "areas": rows.iter().map(Row::to_json).collect::<Vec<_>>(),
         "counts": c,

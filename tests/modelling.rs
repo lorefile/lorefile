@@ -97,10 +97,11 @@ fn propose_bundle_answers_the_weak_suggestion_with_three_warnings_and_the_fix_re
     let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": bundle_files(&fixture("before")), "reason": "Onboarding notes from the client thread" }))]);
     let j = answer(&r[1]);
     assert_eq!(j["ok"], true, "{}", j);
-    assert_eq!(j["warnings"], 5, "{}", j);
+    // the open question kept as text ("Open: confirm …") is W175 from 0.4.18
+    assert_eq!(j["warnings"], 6, "{}", j);
     assert_eq!(
         codes(&j),
-        ["W171 BusinessRevenueDaily", "W171 MediaSpendDaily", "W172 BusinessRevenueDaily", "W172 MediaSpendDaily", "W173 MarketingTableMapping"],
+        ["W171 BusinessRevenueDaily", "W171 MediaSpendDaily", "W172 BusinessRevenueDaily", "W172 MediaSpendDaily", "W173 MarketingTableMapping", "W175 Client"],
         "{}",
         j
     );
@@ -110,7 +111,7 @@ fn propose_bundle_answers_the_weak_suggestion_with_three_warnings_and_the_fix_re
     assert!(said("W173", "MarketingTableMapping").starts_with("entity `MarketingTableMapping` keeps `schema_name`, `warehouse` and `table_name` as text. This looks like where data lives: use a source and a binding."), "{}", j);
     let first = j["queued"].as_str().unwrap().to_string();
     let fix = j["fix_first"].as_str().unwrap();
-    assert!(fix.starts_with("5 warnings above. Fix each one you can from what you were told, never by inventing a table or a name") && fix.contains(&format!("`replaces: \"{}\"`", first)), "{}", j);
+    assert!(fix.starts_with("6 warnings above. Fix each one you can from what you were told, never by inventing a table or a name") && fix.contains(&format!("`replaces: \"{}\"`", first)), "{}", j);
 
     // a corrected bundle that doesn't compile is refused, and the first one still waits
     let broken = vec![json!({ "path": "types/broken.yaml", "content": "entity: Broken\nextends: Nowhere\n" })];
@@ -162,7 +163,8 @@ fn the_corrected_shape_hears_none_of_them() {
     }
     let before = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--json", "--no-examples", "--dir", fixture("before").to_str().unwrap()]).output().unwrap();
     let v: Value = serde_json::from_slice(&before.stdout).unwrap();
-    assert_eq!(v["diagnostics"].as_array().map(|a| a.len()), Some(5), "{}", v);
+    assert_eq!(v["diagnostics"].as_array().map(|a| a.len()), Some(6), "{}", v);
+    assert!(v["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "W175"), "the open question kept as text: {}", v);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -177,7 +179,7 @@ fn replaces_names_only_the_callers_own_waiting_bundle() {
     for reply in r[1..].iter().chain(&r2[1..]) {
         assert_eq!(reply["result"]["isError"], true, "{}", reply);
         let said = answer(reply)["text"].as_str().unwrap().to_string();
-        assert!(said.starts_with("`replaces` must name a bundle of yours still waiting for review"), "{}", reply);
+        assert!(said.starts_with("`replaces` must name a suggestion of yours still waiting for review"), "{}", reply);
         assert!(!said.contains("p-nothing-here") && !said.contains("passwd") && !said.contains("host"), "the id is never said back: {}", said);
     }
     assert!(!dir.join(".lorefile/proposals").exists() || fs::read_dir(dir.join(".lorefile/proposals")).unwrap().count() == 0, "nothing queued");
@@ -234,7 +236,9 @@ fn the_instructions_say_how_to_model() {
         "A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description.",
         "Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them).",
         "An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person.",
-        "Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, and tell the user which you left and why.",
+        "Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why.",
+        "Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so change or extend what exists, and add a new one only when nothing fits, saying in its description how it differs.",
+        "A column a table may have is a field of its entity, even when only some tables have it: a field is optional unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record.",
         "When two or more clients', brands' or regions' tables share one set of columns, make the columns one entity (the template, with its key) and each table a kind of it with its own source.",
         "One table holding every brand, with a column saying which, is one entity with that column in its key.",
     ] {

@@ -441,6 +441,44 @@ pub fn all(ont: &Ontology) -> Vec<Row> {
     out
 }
 
+/// Whether `supersedes:` is written as a date (`2026-12-12`) rather than an id (0.4.18).
+pub fn is_day(s: &str) -> bool {
+    chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").is_ok()
+}
+
+/// The decision `rows[i]` replaces (its `supersedes:`), by its place in `rows` (0.4.18): the one with that
+/// `id` on the same definition, or, written as a date, the only decision with no id on the same item (the
+/// same row, field or definition) made that day: `supersedes: 2026-12-12` closes the question asked then.
+pub fn supersedes_which(rows: &[Row], i: usize) -> Option<usize> {
+    let r = &rows[i];
+    let sup = r.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some(j) = rows.iter().position(|x| x.open == r.open && x.id.as_deref().map(str::trim) == Some(sup)) {
+        return Some(j);
+    }
+    if !is_day(sup) {
+        return None;
+    }
+    let same_day: Vec<usize> = rows.iter().enumerate().filter(|(j, x)| *j != i && x.open == r.open && x.name == r.name && x.on == r.on && x.id.is_none() && x.at.trim() == sup).map(|(j, _)| j).collect();
+    match same_day.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+/// The places in `rows` of the decisions a later one replaces (`supersedes:`): an open question there is
+/// answered, so To settle and `status: open` leave it out (0.4.18).
+pub fn replaced(rows: &[Row]) -> std::collections::HashSet<usize> {
+    (0..rows.len()).filter_map(|i| supersedes_which(rows, i)).collect()
+}
+
+/// The questions still to settle: open, or two sources that disagree, and not replaced by a later
+/// decision that says `supersedes:` (0.4.18).
+pub fn to_settle(ont: &Ontology) -> Vec<Row> {
+    let rows = all(ont);
+    let gone = replaced(&rows);
+    rows.into_iter().enumerate().filter(|(i, d)| (d.status == "open" || d.status == "conflict") && !gone.contains(i)).map(|(_, d)| d).collect()
+}
+
 /// What `list(kind="decision")` narrows by.
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
@@ -455,10 +493,14 @@ pub struct Filter {
 /// The decisions that pass the filter.
 pub fn select(ont: &Ontology, f: &Filter) -> Vec<Row> {
     let has = |hay: &str, needle: &Option<String>| needle.as_ref().map(|n| hay.to_lowercase().contains(&n.trim().to_lowercase())).unwrap_or(true);
-    all(ont)
-        .into_iter()
-        // `open` is everything not settled: an open question, and two sources that disagree
-        .filter(|r| f.status.as_ref().map(|s| { let s = s.trim().to_ascii_lowercase(); r.status == s || (s == "open" && r.status == "conflict") }).unwrap_or(true))
+    let rows = all(ont);
+    let gone = replaced(&rows);
+    rows.into_iter()
+        .enumerate()
+        // `open` is everything not settled: an open question, and two sources that disagree, that no later
+        // decision replaces (`supersedes:`, 0.4.18)
+        .filter(|(i, r)| f.status.as_ref().map(|s| { let s = s.trim().to_ascii_lowercase(); (r.status == s || (s == "open" && r.status == "conflict")) && !(s == "open" && gone.contains(i)) }).unwrap_or(true))
+        .map(|(_, r)| r)
         .filter(|r| has(&r.by, &f.by))
         .filter(|r| f.source_kind.as_ref().map(|k| r.sources.iter().any(|s| s.kind.eq_ignore_ascii_case(k.trim()))).unwrap_or(true))
         .filter(|r| f.about.as_ref().map(|a| r.open.eq_ignore_ascii_case(a.trim()) || r.name.to_lowercase().contains(&a.trim().to_lowercase())).unwrap_or(true))
