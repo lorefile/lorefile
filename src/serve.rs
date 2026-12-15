@@ -5645,7 +5645,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                         let seen = back_seen(&text);
                         return yaml_seen(text, &seen);
                     }
-                    return json_response_private(404, &json!({ "error": format!("Your draft takes {} out, and it is no longer on main either, so there is nothing to open.", file), "removed": true }));
+                    return json_response_private(404, &json!({ "error": format!("Your branch takes {} out, and it is no longer on main either, so there is nothing to open.", file), "removed": true }));
                 }
                 None => {}
             }

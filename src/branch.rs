@@ -580,7 +580,7 @@ pub fn update(repo: &Repo, d: &Draft, by: &str) -> Result<String, String> {
 /// `update`, with lines added to the merge's message (`crate::mine`: which saves joined main).
 pub(crate) fn update_saying(repo: &Repo, d: &Draft, by: &str, trailers: &str) -> Result<String, String> {
     if !d.behind() {
-        return Ok("Your draft already has everything on main".into());
+        return Ok("Your branch already has everything on main".into());
     }
     let lock = edit::repo_lock(&repo.top);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -591,7 +591,7 @@ pub(crate) fn update_saying(repo: &Repo, d: &Draft, by: &str, trailers: &str) ->
     }
     let commit = repo.commit(&d.head, &[&d.tip, &d.head], &files, by, None, &message)?;
     repo.set(&d.refname, &commit, Some(&d.tip))?;
-    let mut words = vec![format!("Your draft now has everything on {} as well", repo.main)];
+    let mut words = vec![format!("Your branch now has everything on {} as well", repo.main)];
     words.extend(said);
     Ok(words.join(". "))
 }

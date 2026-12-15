@@ -38,7 +38,7 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
 
 /// What a person's own AI is told instead of `READS_MAIN` (My branch, Part 6).
-const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file) is saved to their branch at once, and you can build on it in your next call; every answer marks what comes from it \"in your branch, not yet published\", so say so to the user and never pass it off as agreed. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change.";
+const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file) is saved to their branch at once, and you can build on it in your next call; describe, search, list and summary mark what comes from it \"in your branch, not yet published\" (other answers include it unmarked), so say so to the user and never pass it off as agreed. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change.";
 /// What agents are told at connect time about format 5's two arguments (format 5 spec, step 14).
 const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio, the agent token and a named token made with --private may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
 /// 0.4.14: a template whose tables are its kinds, each with its own source (one client's, one brand's,
@@ -668,6 +668,8 @@ pub struct Server<'a> {
     /// My branch (specs/2026-12-15-my-branch.md): this caller is a person's own AI. It reads main with
     /// that person's branch laid over it (this server's `ont`), and what it saves goes to the branch.
     pub mine: Option<MineCtx<'a>>,
+    /// The check of the space this server reads, when it was loaded with it: what `needs_you` counts from.
+    report: Option<&'a Report>,
 }
 
 /// Who a caller is the AI of, and their branch (My branch): set by the server that knows the caller.
@@ -770,7 +772,13 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None, report: None }
+    }
+
+    /// The space's check as it was loaded (`Loaded::report`): `needs_you` counts from it.
+    pub fn with_report(mut self, report: &'a Report) -> Self {
+        self.report = Some(report);
+        self
     }
 
     /// My branch: read from the person's view and save to their branch.
@@ -803,7 +811,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None, report: None }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
@@ -1189,7 +1197,8 @@ impl<'a> Server<'a> {
         let texts: Vec<(String, String)> = out.files.iter().chain(std::iter::once(&out.file)).filter_map(|f| m.repo.read(&d.as_ref().map(|d| d.tip.clone()).unwrap_or_default(), std::slice::from_ref(f)).ok()?.remove(f).flatten().map(|t| (f.clone(), t))).collect();
         let judged = crate::policy::judge_files(&m.main.dir, &m.main.ont, &texts);
         if let Some(w) = crate::policy::held_words(&judged) {
-            note = format!("{}; {}: Publish can't land it while the policy says so, and a person can make it their own by editing it on the page", note, w);
+            let how = if judged.denied.is_empty() { "it lands when another person accepts it: ask for a review on the page" } else { "Publish can't land it while the policy says so, and a person can make it their own by editing it on the page" };
+            note = format!("{}; {}: {}", note, w, how);
             j["held"] = json!(w);
         }
         j["note"] = json!(note);
@@ -1235,9 +1244,10 @@ impl<'a> Server<'a> {
                 around.back = Some(json!({ "summary": format!("{} said not now", crate::trust::who_said(&nn.by)), "who": crate::trust::who_said(&nn.by), "why": nn.why, "at": nn.at }));
             }
         }
-        let diags = match &self.mine {
-            Some(m) => m.view.report.diags.clone(),
-            None => validate::validate(self.ont).diags,
+        let diags = match (&self.mine, self.report) {
+            (Some(m), _) => m.view.report.diags.clone(),
+            (None, Some(r)) => r.diags.clone(),
+            (None, None) => validate::validate(self.ont).diags,
         };
         let mut j = crate::needs::of(self.ont, &diags, &around, 5);
         if let Some(l) = &self.link {
@@ -1296,6 +1306,12 @@ impl<'a> Server<'a> {
         if files.iter().any(|(f, _)| edit::safe_rel_path(f).is_ok_and(|r| crate::private::under_private(&r))) {
             if replaces.is_some_and(crate::mine::is_id) {
                 return Some(Self::text("a file under private/ is never saved to a branch, and `replaces` names a save on one: send it without `replaces`, and it waits as a suggestion for a person (nothing was saved)", true));
+            }
+            // a suggestion is planned on main: one that holds a file as the branch has it would put saves
+            // nobody published on main with its Accept
+            let pending = m.draft.as_ref().map(|d| d.pending()).unwrap_or_default();
+            if files.iter().any(|(f, _)| pending.contains_key(f)) {
+                return Some(Self::text("this change holds a file under private/, which waits as a suggestion, and files your branch changed, which go to your branch: send the private/ part on its own, or after your branch is published (nothing was saved)", true));
             }
             return None;
         }
@@ -4289,7 +4305,7 @@ impl Hub<'_> {
         fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>, Option<crate::approvals::HostVerified>), link: Option<String>, asked: Option<String>, may: (bool, bool)) -> Server<'l> {
             let (connection, unnamed, verified) = who;
             let (may_private, embedded) = may;
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_verified(verified).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
+            Server::with_data(&l.ont, l.data()).with_report(&l.report).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_verified(verified).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
         }
         if write {
             let before = slot.kept();

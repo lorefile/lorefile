@@ -183,7 +183,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
                 }
             }
             if ask.no_fixes && !ops.is_empty() {
-                return answer(409, json!({ "error": "This server requires a review, so a fix of your own can't ride along with Accept: another person has to read it too. Accept this as it is, then make the fix on your draft and ask for a review.", "review_required": true }));
+                return answer(409, json!({ "error": "This server requires a review, so a fix of your own can't ride along with Accept: another person has to read it too. Accept this as it is, then make the fix on your branch and ask for a review.", "review_required": true }));
             }
             if ops.is_empty() {
                 files

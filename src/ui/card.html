@@ -295,7 +295,7 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
     diags.filter(function (x) { return x && x.level === 'warning'; }).slice(0, 3).forEach(function (x) { add(body, line('!', 'warn', [add(el('div', 'clamp'), el('span', 'code', x.code), el('span', null, x.message))])); });
     if (warnings > 0 && !d.written) add(body, el('div', 'sub', 'Your AI has the fix and is sending a corrected one.'));
     if (d.held && d.queued && !d.saved_to) add(body, line('·', '', [el('span', 'quote clamp', '“' + str(d.held) + '”')]));
-    if (d.held && d.saved_to) add(body, line('!', 'warn', [el('span', 'clamp', 'The space’s policy holds it: Publish can’t land it until a person makes it their own.')]));
+    if (d.held && d.saved_to) add(body, line('!', 'warn', [el('span', 'clamp', 'The space’s policy holds it: it needs a person’s own edit, or another person’s Accept.')]));
     if (body.childNodes.length) add(c, body);
     var rows = arr(d.new_rows);
     if (rows.length) {
