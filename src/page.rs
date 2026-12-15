@@ -44,6 +44,8 @@ pub fn type_row(ont: &Ontology, t: &TypeDef) -> Json {
         "name": t.name, "domain": ont.domain_of(&t.name), "description": t.description, "file": t.file, "key": t.key_property(),
         "fields": fields, "described": described, "has_source": has_source(ont, t),
         "source_kind": t.source.as_ref().and_then(|s| ont.sources.get(&s.connection)).map(|s| s.kind.clone()),
+        // whether its rows are read here, as this build reads them (0.4.21): the page never guesses from the kind
+        "source_reach": t.source.as_ref().and_then(|s| ont.sources.get(&s.connection)).map(crate::sources::reach),
         "source_connection": t.source.as_ref().map(|s| s.connection.clone()),
         "source_table": t.source.as_ref().map(|s| s.table.clone()),
         "owner": t.owner, "tags": t.tags, "iri": ont.iri_type(&t.name),
@@ -564,6 +566,11 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
 fn sort(ont: &Ontology, k: Listed, areas: &Areas, names: &mut Vec<String>, by: Option<&str>) {
     if by == Some("name") {
         names.sort_by_cached_key(|n| fold(n));
+        return;
+    }
+    // the Sources page's list, grouped by kind of place (0.4.21): each place in the chips' order, the file's order kept
+    if by == Some("place") && k == Listed::Source {
+        names.sort_by_cached_key(|n| ont.sources.get(n).map(crate::sources::place_of).and_then(|p| crate::sources::PLACES.iter().position(|(key, _)| *key == p)).unwrap_or(usize::MAX));
         return;
     }
     match k {

@@ -289,10 +289,11 @@ fn sams_ai_saves_to_sams_branch_builds_on_it_and_one_publish_takes_it_to_main() 
     assert!(t.sam.get("/api/summary")["types"].as_array().unwrap().iter().any(|t| t["name"] == "Station"));
     assert!(!t.priya.get("/api/summary")["types"].as_array().unwrap().iter().any(|t| t["name"] == "Station"));
 
-    // the Publish screen: three cards, by Claude
+    // the Publish screen: three cards, by Sam's Claude (0.4.21: whose AI it is, too)
     let screen = t.sam.get("/api/draft/saves");
     let cards = screen["saves"].as_array().unwrap();
-    assert_eq!(cards.iter().map(|c| (c["n"].as_u64().unwrap(), c["id"].as_str().unwrap().to_string(), c["who"].as_str().unwrap().to_string())).collect::<Vec<_>>(), vec![(1, one.clone(), "Claude".to_string()), (2, two.clone(), "Claude".into()), (3, three.clone(), "Claude".into())]);
+    assert_eq!(cards.iter().map(|c| (c["n"].as_u64().unwrap(), c["id"].as_str().unwrap().to_string(), c["who"].as_str().unwrap().to_string())).collect::<Vec<_>>(), vec![(1, one.clone(), "Claude for Sam".to_string()), (2, two.clone(), "Claude for Sam".into()), (3, three.clone(), "Claude for Sam".into())]);
+    assert_eq!(screen["branch_words"], "Your branch");
 
     // Take out: refused, naming both, when a later save needs it; a save nothing needs goes, and comes back
     let (s, r) = t.sam.post("/api/draft/take_out", json!({ "save": one }));

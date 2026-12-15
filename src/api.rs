@@ -3946,7 +3946,10 @@ impl ServeOptions {
     ///
     /// - `how_to_use`: "How to use it", in the side menu's Use group;
     /// - `agents`: "Agents", in the same group;
-    /// - `connect_agent`: "Connect an agent", in the footer and in the header's "⋯" menu.
+    /// - `connect_agent`: "Connect an agent", in the footer and in the header's "⋯" menu;
+    /// - `data`: "Data & SQL", in the Use group (a build without the `duckdb` feature never shows it);
+    /// - `team`: where sign-ins are managed (0.4.21), which People's last line and Settings link to: Lorefile's
+    ///   own Settings › Team without it, your app's members page with it.
     ///
     /// The link takes the item's place, with `label` for its words; `address` is taken as
     /// [`ServeOptions::menu`] takes one, `inside:/account/connect-ai` included. The search box and
@@ -3967,7 +3970,7 @@ impl ServeOptions {
     }
 
     /// \[experimental\] One of the page's own items is not shown (#137), as `lorefile serve
-    /// --hide-item`: `how_to_use`, `agents` or `connect_agent`, as [`ServeOptions::replace_item`]
+    /// --hide-item`: `how_to_use`, `agents`, `connect_agent`, `data` or `team`, as [`ServeOptions::replace_item`]
     /// says. [`Server::start`] refuses an item it doesn't know, and an item named twice.
     pub fn hide_item(mut self, item: &str) -> ServeOptions {
         self.items.push((item.to_string(), None));

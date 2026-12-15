@@ -208,6 +208,35 @@ pub fn annotations_for(name: &str) -> Json {
     }
 }
 
+/// Whether this build reads rows with SQL (the `duckdb` feature, 0.4.21). Without it `query` and `tables` are not
+/// offered, the instructions don't name them, and a call to either answers `NO_SQL`.
+pub const SQL_HERE: bool = cfg!(feature = "duckdb");
+
+/// What a call to `query` (or `tables`) answers in a build with no SQL: what to do instead, never how to rebuild.
+pub const NO_SQL: &str = "This server has no SQL. Call `where_is` for how to read these rows with your own login.";
+
+/// The tools that read with SQL: not offered in a build without it.
+const SQL_TOOLS: [&str; 2] = ["query", "tables"];
+
+/// A tool list as a build with no SQL offers it: no `query` or `tables`, and no tool promising them, or rows
+/// read from parquet or duckdb files.
+fn without_sql(tools: &mut Json) {
+    if let Some(a) = tools.as_array_mut() {
+        a.retain(|t| !SQL_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+        for t in a.iter_mut() {
+            if let Some(d) = t["description"].as_str() {
+                let d = d.replace(" Readable kinds can be read with `instances` or joined in SQL with `query`.", " Readable kinds can be read with `instances`.").replace("(inline instances, csv, parquet, duckdb, postgres, s3)", "(rows written in its file, or csv files)");
+                t["description"] = json!(d);
+            }
+        }
+    }
+}
+
+/// The instructions as a build with no SQL gives them: `instances` alone reads rows here.
+fn instructions_without_sql(text: String) -> String {
+    text.replace("`instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows", "`instances` answers from the real rows")
+}
+
 /// The tools that only read. A new tool is a write until it is added here.
 const READ_TOOLS: [&str; 16] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check", "needs_you"];
 
@@ -4125,6 +4154,10 @@ impl Hub<'_> {
                 }
             }
         }
+        // a build with no SQL never offers it (0.4.21): an AI that never sees `query` never wastes a turn on it
+        if !SQL_HERE {
+            without_sql(&mut tools);
+        }
         // chat cards (experimental, HTTP only): the six card tools say which page draws their answer
         if self.cards {
             for t in tools.as_array_mut().into_iter().flatten() {
@@ -4187,11 +4220,12 @@ impl Hub<'_> {
         };
         drop(r);
         // a small set (#40): `core` has its own short text; `stable` or a list says what it offers
-        match &self.tools {
+        let text = match &self.tools {
             ToolSet::All => self.full_instructions(scope),
             ToolSet::Core => core_instructions(&scope, self.can_propose),
             _ => format!("{} This server offers only these tools: {}.", self.full_instructions(scope), self.offered().join(", ")),
-        }
+        };
+        if SQL_HERE { text } else { instructions_without_sql(text) }
     }
 
     /// The text every agent gets at `initialize` with every tool on offer.
@@ -4411,6 +4445,10 @@ impl Hub<'_> {
                 }
                 if name == "spaces" {
                     return ok(Server::text(self.spaces_text(), false));
+                }
+                // not offered in a build with no SQL; called anyway, it says what to do instead (0.4.21)
+                if !SQL_HERE && matches!(name, "query" | "sql" | "tables") {
+                    return ok(Server::text(NO_SQL, true));
                 }
                 // a caller that may only read (a read-only OAuth connection, a `--level read` named
                 // token) is refused every propose tool, in the words its own kind of credential uses
@@ -4710,6 +4748,25 @@ mod tests {
         assert_eq!(ToolSet::default(), ToolSet::All);
         assert!(set.has("summary") && !set.has("search") && ToolSet::All.has("anything"));
         assert!(ToolSet::parse("spaces").unwrap().has("spaces"));
+    }
+
+    /// A build with no SQL (0.4.21): `query` and `tables` are not offered, no tool or instruction promises them,
+    /// and a call answers what to do instead, never how to rebuild. Worked out the same in every build.
+    #[test]
+    fn a_build_with_no_sql_offers_none_and_says_what_to_do_instead() {
+        let mut tools = tool_list();
+        super::without_sql(&mut tools);
+        let names: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(!names.contains(&"query") && !names.contains(&"tables") && names.contains(&"instances") && names.contains(&"where_is"), "{:?}", names);
+        let text = tools.to_string();
+        assert!(!text.contains("`query`"), "{}", text);
+        let instances = tools.as_array().unwrap().iter().find(|t| t["name"] == "instances").unwrap()["description"].as_str().unwrap().to_string();
+        assert!(!instances.contains("parquet") && instances.contains("csv files"), "{}", instances);
+        let said = super::instructions_without_sql("Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector.".to_string());
+        assert_eq!(said, "Use `where_is` to find where a type's rows live; if it is readable here, `instances` answers from the real rows, otherwise query it with your own connector.");
+        assert!(super::NO_SQL.contains("where_is") && !super::NO_SQL.contains("binary") && !super::NO_SQL.contains("rebuild"));
+        // both instruction texts really say it in those words: a change to them shows here
+        assert_eq!(include_str!("mcp.rs").matches("if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows").count(), 4, "the two instruction texts (and this test's two) no longer name `query` as the no-SQL build rewrites it");
     }
 
     #[test]

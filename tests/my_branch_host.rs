@@ -194,12 +194,35 @@ fn a_persons_page_and_their_chatgpt_meet_on_one_branch() {
     // History credits the AI app's own sign-in
     let authors = git(&dir, &["log", &branch, "--format=%an"]);
     assert!(authors.lines().any(|a| a.contains("host \"priya-via-chatgpt\"")), "{}", authors);
+    // the Publish screen says who in plain words, and which branch (0.4.21): never the app's label or the git name
+    let saves = priya.get("/api/draft/saves");
+    assert_eq!(saves["branch_words"], "Your branch", "{}", saves);
+    let ai = saves["saves"].as_array().unwrap().iter().find(|s| s["agent"] == true).unwrap_or_else(|| panic!("{}", saves));
+    assert_eq!(ai["who"], "ChatGPT for Priya Shah", "{}", ai);
+    for s in saves["saves"].as_array().unwrap() {
+        let w = s["who"].as_str().unwrap();
+        assert!(!w.contains("-via-") && !w.contains("host--"), "{}", w);
+    }
+    assert!(!saves["branch_words"].as_str().unwrap().contains("host--") && priya.get("/api/draft")["branch_words"] == "Your branch");
+    // History says the same words for the AI's commit
+    let log = priya.get("/api/git/log?limit=20&lanes=1");
+    assert!(log.to_string().contains("ChatGPT for Priya Shah"), "{}", log);
     // the workspace's shared token names no person: it waits as a suggestion, as before
     let shared = tool(addr, ("X-Acme-Shared", "1"), "propose_patch", json!({ "op": "add_term", "term": "cover", "means": "Shift", "reason": "x" }));
     assert!(shared["queued"].as_str().unwrap().starts_with("p-") && shared.get("saved_to").is_none(), "{}", shared);
     // another person's ChatGPT gets its own branch, and does not see Priya's
     let sam = tool(addr, ("X-Acme-Ai", "Sam Okafor"), "search", json!({ "query": "rota" }));
     assert!(!sam.to_string().contains("rota\""), "{}", sam);
+    // Publish: the commit on main names each save's maker in the page's words (0.4.21)
+    let tip = priya.get("/api/draft/saves")["tip"].as_str().unwrap().to_string();
+    let (_, done) = priya.post("/api/draft/publish", json!({ "tip": tip }));
+    assert_eq!(done["written"], true, "{}", done);
+    // the whole branch joins main as one merge (a partial Publish names each save's maker in its message)
+    let main = page["main"].as_str().unwrap_or("main").to_string();
+    let msg = git(&dir, &["log", "-1", "--format=%B", &main]);
+    assert!(!msg.contains("-via-"), "{}", msg);
+    let after = priya.get("/api/git/log?limit=20&lanes=1");
+    assert!(after.to_string().contains("ChatGPT for Priya Shah") && !after["commits"].to_string().contains("\"who\":\"an agent\""), "{}", after);
     let _ = server.stop();
 }
 
