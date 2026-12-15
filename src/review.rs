@@ -1381,9 +1381,51 @@ fn is_new(d: &Diag, before: &Report) -> bool {
     !before.diags.iter().any(|b| b.code == d.code && b.message == d.message)
 }
 
+/// What a suggestion does to the warnings the space already had (0.4.19): how many it fixes, how many of
+/// them are still there after it (it didn't cause them), and how many the space has after it in all.
+/// Before, the review counted the space's warnings before the change, so a suggestion that fixed both
+/// said "2 other warnings this proposal did not cause".
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OldWarnings {
+    pub fixes: usize,
+    pub left: usize,
+    pub after: usize,
+}
+
+impl OldWarnings {
+    /// Counted by code and the item each is about (`validate::warning_key`), so a warning partly fixed on the
+    /// same row or entity is still there, not fixed.
+    pub fn of(before: &Report, after: &Report) -> OldWarnings {
+        let (fixed, left) = crate::validate::warnings_fixed_and_left(before, after);
+        // "changed since it was accepted" (W113) that the change itself brings goes when a person accepts it
+        // (Accept stamps it again)
+        let had: std::collections::HashSet<String> = before.diags.iter().map(crate::validate::warning_key).collect();
+        let after_n = after.diags.iter().filter(|d| d.level == Level::Warning).filter(|d| d.code != "W113" || had.contains(&crate::validate::warning_key(d))).count();
+        OldWarnings { fixes: fixed.len(), left, after: after_n }
+    }
+
+    /// When the change can't be laid over the space: what the space has, nothing said of after.
+    pub fn unknown(before: &Report) -> OldWarnings {
+        let n = before.diags.iter().filter(|d| d.level == Level::Warning).count();
+        OldWarnings { fixes: 0, left: n, after: n }
+    }
+
+    /// The review's one line about them, or `None` when the space had none:
+    /// "Fixes your 2 warnings. After this: 0 warnings." · "Fixes 2 of your 3 warnings. After this: 1 warning."
+    /// · "Leaves 1 warning it didn't cause."
+    pub fn line(&self) -> Option<String> {
+        if self.fixes > 0 {
+            let had = self.fixes + self.left;
+            let which = if self.left == 0 { format!("your {}", plural(self.fixes, "warning")) } else { format!("{} of your {}", self.fixes, plural(had, "warning")) };
+            return Some(format!("Fixes {}. After this: {}.", which, plural(self.after, "warning")));
+        }
+        (self.left > 0).then(|| format!("Leaves {} it didn't cause.", plural(self.left, "warning")))
+    }
+}
+
 /// The diagnostics this proposal adds, as questions (with a fix where the screen offers one),
-/// plus the errors, and how many warnings the space already had.
-pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report, p: &Proposal) -> (Vec<Json>, Vec<Json>, usize) {
+/// plus the errors, and what it does to the warnings the space already had.
+pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report, p: &Proposal) -> (Vec<Json>, Vec<Json>, OldWarnings) {
     let mut qs = Vec::new();
     let mut errors = Vec::new();
     for d in after_report.diags.iter().filter(|d| is_new(d, before_report)) {
@@ -1393,7 +1435,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
         }
         // what the warning is about comes from its subject; a field's name is still in the message
         let n = match (&d.subject, d.code) {
-            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173" | "W175" | "W176") => s.name.clone(),
+            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173" | "W175" | "W176" | "W182" | "W183") => s.name.clone(),
             _ => first_name(&d.message),
         };
         let about = d.subject.as_ref().map(|s| s.kind).unwrap_or("");
@@ -1413,6 +1455,8 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
             "W172" => json!({ "code": d.code, "text": format!("The link {} says nothing about which rows go together.", n) }),
             "W173" => json!({ "code": d.code, "text": format!("{} keeps where data lives in its fields, where Lorefile can't find it.", label(&n)) }),
             "W175" => json!({ "code": d.code, "text": format!("A row of {} keeps open questions as text (\"Open: …\"), so nobody is asked in To settle.", label(&n)) }),
+            "W182" => json!({ "code": d.code, "text": format!("A row of {} fills fields with text saying they don't apply. A field that doesn't apply is left empty.", label(&n)) }),
+            "W183" => json!({ "code": d.code, "text": format!("{} keeps dates, or a few values that repeat, as plain text. Typed, a check and an agent read them as what they are.", label(&n)) }),
             "W176" => json!({ "code": d.code, "text": format!("{} lists columns with their types as text. They belong on the entity whose rows have them, as fields.", if d.message.starts_with("row ") { format!("A row of {}", label(&n)) } else { format!("{}'s description", label(&n)) }) }),
             // said twice: usually Not now (the agent should reuse what exists), or different on purpose with a why
             "W115" | "W116" | "W117" => match &d.pair {
@@ -1441,8 +1485,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
             }
         }
     }
-    let other = before_report.diags.iter().filter(|d| d.level == Level::Warning).count();
-    (qs, errors, other)
+    (qs, errors, OldWarnings::of(before_report, after_report))
 }
 
 /// A fix the person filled in on the screen, turned into the op it stands for, if the screen offered it.
@@ -2009,7 +2052,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     // warnings in words: only what this proposal adds
     let (mut qs, errors, other) = match &after_pair {
         Some((a, r)) => questions(report, a, r, p),
-        None => (vec![], vec![], report.diags.iter().filter(|d| d.level == Level::Warning).count()),
+        None => (vec![], vec![], OldWarnings::unknown(report)),
     };
     // what it leaves out of date or says twice, against the space as it is (0.4.18, W177 to W180), and the
     // open questions it answers, which leave To settle when it is accepted
@@ -2045,7 +2088,12 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     }
     j["questions"] = json!(qs);
     j["errors"] = json!(errors);
-    j["other_warnings"] = json!(other);
+    // what it does to the warnings the space had (0.4.19): fixed ones said, left ones not blamed on it
+    j["other_warnings"] = json!(other.left);
+    j["fixes_warnings"] = json!(other.fixes);
+    if let Some(line) = other.line() {
+        j["warnings_line"] = json!(line);
+    }
 
     // grades on the screen: a change to something a person stands behind. The plain "accepted by X" ones
     // are said once per person, with `by`, so the page leaves out the ones the person looking accepted (0.4.18)
@@ -2236,10 +2284,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 124] = [
+const CODES: [&str; 127] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183",
 ];
 
 /// Is this one of the codes the validator gives?
@@ -2707,12 +2755,66 @@ mod tests {
         assert_eq!(qs.len(), 1, "{:?}", qs);
         assert_eq!((qs[0]["code"].as_str(), qs[0]["ask"].as_str()), (Some("W109"), Some("Who decides what Paid orders means?")));
         assert_eq!(qs[0]["fix"], json!({ "op": "set_metric", "metric": "paid_orders", "field": "owner" }));
-        assert_eq!(other, 1, "the space's own warning is counted, not asked");
+        assert_eq!(other, OldWarnings { fixes: 0, left: 1, after: 2 }, "the space's own warning is counted, not asked");
+        assert_eq!(other.line().as_deref(), Some("Leaves 1 warning it didn't cause."));
         let ok = fix_op(&json!({ "op": "set_metric", "metric": "paid_orders", "owner": "growth" }), &qs, &after);
         assert!(ok.is_ok(), "{:?}", ok);
         assert!(fix_op(&json!({ "op": "set_metric", "metric": "paid_orders", "description": "x" }), &qs, &after).is_err(), "only what was asked");
         assert!(fix_op(&json!({ "op": "set_type_description", "type": "Order", "description": "x" }), &qs, &after).is_err(), "W101 on Order was the space's own");
         let _ = before;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_suggestion_that_fixes_the_space_s_warnings_says_so() {
+        // 0.4.19: a suggestion that fixed both of the space's warnings said "2 other warnings this proposal
+        // did not cause"; it now says what it fixes and what is left after it
+        let order = "entity: Order\nproperties:\n  order_id: { type: string, key: true }\n";
+        let dir = space("fixes", &[("types/order.yaml", order), ("types/shop.yaml", "entity: Shop\nproperties:\n  shop_id: { type: string, key: true }\n"), ("sources/shop.yaml", "connection: shop\nkind: bigquery\n")]);
+        let (_, rb) = load(&dir, &[]);
+        let had = rb.diags.iter().filter(|d| d.level == Level::Warning).count();
+        assert!(had >= 2, "{:?}", rb.diags);
+        let described = "entity: Order\ndescription: One order a customer placed.\nproperties:\n  order_id: { type: string, key: true }\n";
+        let (after, ra) = load(&dir, &[("types/order.yaml", Some(described))]);
+        let (_, _, w) = questions(&rb, &after, &ra, &Proposal::default());
+        assert_eq!((w.fixes, w.left, w.after), (1, had - 1, had - 1), "{:?}", ra.diags);
+        assert_eq!(w.line(), Some(format!("Fixes 1 of your {}. After this: {}.", plural(had, "warning"), plural(had - 1, "warning"))));
+        let _ = std::fs::remove_dir_all(&dir);
+        // the words, each way
+        assert_eq!(OldWarnings { fixes: 2, left: 0, after: 0 }.line().as_deref(), Some("Fixes your 2 warnings. After this: 0 warnings."));
+        assert_eq!(OldWarnings { fixes: 2, left: 1, after: 1 }.line().as_deref(), Some("Fixes 2 of your 3 warnings. After this: 1 warning."));
+        assert_eq!(OldWarnings { fixes: 0, left: 1, after: 1 }.line().as_deref(), Some("Leaves 1 warning it didn't cause."));
+        assert_eq!(OldWarnings { fixes: 0, left: 0, after: 3 }.line(), None, "what it adds is asked, not said here");
+    }
+
+    #[test]
+    fn a_picture_card_says_what_changes_in_words() {
+        // 0.4.19: a card said "~ changed" and nothing of what
+        let before = "entity: Client\nproperties:\n  client_id: { type: string, key: true }\n  budget: string\n  pilot: string\ninstances:\n  - client_id: harbor-pine\n    budget: \"Open: who approves the budget\"\n    pilot: \"Open. Which channel goes first.\"\n";
+        let after = "entity: Client\nproperties:\n  client_id: { type: string, key: true }\n  budget: string\n  pilot: string\n  impressions: { type: integer, description: Times an ad was shown. }\n  reach: { type: integer, description: People who saw it. }\ninstances:\n  - client_id: harbor-pine\n    decided:\n      - { by: Priya Shah, at: 2026-12-15, statement: Who approves the budget?, status: open }\n      - { by: Priya Shah, at: 2026-12-15, statement: Which channel goes first?, status: open }\n      - { by: Priya Shah, at: 2026-12-15, statement: Which market goes first?, status: open }\n";
+        let dir = space("card-words", &[("types/client.yaml", before)]);
+        let (m, _) = load(&dir, &[]);
+        let (a, _) = load(&dir, &[("types/client.yaml", Some(after))]);
+        let c = compare(&m, &a);
+        let client = c.iter().find(|x| x["kind"] == "entity" && x["name"] == "Client").unwrap();
+        let g = super::picture::gained(&m, &a);
+        let words = super::picture::card_words(&m, &a, client, g.get("Client").map(|v| v.as_slice()).unwrap_or(&[]));
+        assert_eq!(words, vec!["+ 2 fields: impressions, reach".to_string(), "2 notes became 3 questions".to_string()], "{:?}", client);
+        // notes dropped with no question asked are said (0.4.19 review), and questions on another row are not paired
+        let dropped = after.replace("    decided:\n      - { by: Priya Shah, at: 2026-12-15, statement: Who approves the budget?, status: open }\n      - { by: Priya Shah, at: 2026-12-15, statement: Which channel goes first?, status: open }\n      - { by: Priya Shah, at: 2026-12-15, statement: Which market goes first?, status: open }\n", "  - client_id: fennel\n    decided:\n      - { by: Priya Shah, at: 2026-12-15, statement: Which market goes first?, status: open }\n");
+        let (a2, _) = load(&dir, &[("types/client.yaml", Some(&dropped))]);
+        let c2 = compare(&m, &a2);
+        let client2 = c2.iter().find(|x| x["kind"] == "entity" && x["name"] == "Client").unwrap();
+        let g2 = super::picture::gained(&m, &a2);
+        let words = super::picture::card_words(&m, &a2, client2, g2.get("Client").map(|v| v.as_slice()).unwrap_or(&[]));
+        assert!(words.contains(&"2 notes removed, no question asked".to_string()) && words.contains(&"+ 1 open question".to_string()), "{:?}", words);
+        // a note reworded into what is known is gone; one still reading open is not
+        let reworded = before.replace("\"Open. Which channel goes first.\"", "\"Open: which channel, Meta or search?\"").replace("\"Open: who approves the budget\"", "\"Sam Lee approves the budget.\"");
+        let (a3, _) = load(&dir, &[("types/client.yaml", Some(&reworded))]);
+        let c3 = compare(&m, &a3);
+        let client3 = c3.iter().find(|x| x["kind"] == "entity" && x["name"] == "Client").unwrap();
+        let words = super::picture::card_words(&m, &a3, client3, &[]);
+        assert_eq!(words, vec!["1 note removed, no question asked".to_string()], "{:?}", client3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

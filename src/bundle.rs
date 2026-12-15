@@ -42,6 +42,8 @@ pub struct Queued {
     pub resent: bool,
     /// The same kind of warnings in definitions it doesn't touch (`elsewhere`, one line).
     pub elsewhere: Vec<validate::Diag>,
+    /// The codes of the warnings the space had that it fixes (0.4.19), one per warning.
+    pub fixes: Vec<&'static str>,
     pub stats: crate::ontology::Stats,
     /// The one-line summary: what the bundle adds.
     pub summary: String,
@@ -181,7 +183,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     } else {
         summary.to_string()
     };
-    let out = Outcome { file: rels[0].clone(), files: rels.clone(), kind: kind.to_string(), name: format!("{} files", rels.len()), ok: true, diagnostics, ..Default::default() };
+    let out = Outcome { file: rels[0].clone(), files: rels.clone(), kind: kind.to_string(), name: format!("{} files", rels.len()), ok: true, diagnostics, fixes: edit::fixed_codes(before, &after), ..Default::default() };
     let parts: Vec<ProposedFile> = files.iter().map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: crate::store::read(root, f).unwrap_or_default(), summary: String::new() }).collect();
     // what the space's policy asks of it, kept on the record as a single-file proposal keeps it, so
     // the answer can say it (re-check of 0.4.4 lane D, 2); Accept judges it again on today's files
@@ -227,7 +229,8 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     still_open.sort_by(|a, b| a.code.cmp(b.code));
     // the same kind in what it didn't touch, said in one line
     let elsewhere: Vec<validate::Diag> = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
-    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false })
+    let fixes = out.fixes.clone();
+    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -265,6 +268,10 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
     }
     if let Some(f) = &q.format {
         j["format"] = json!(f);
+    }
+    // what it fixes of the warnings the space had (0.4.19)
+    if let Some(w) = edit::fixes_words(&q.fixes) {
+        j["fixes"] = json!(w);
     }
     // the warnings it adds, in words (0.4.14): a count alone told an agent nothing to fix
     if !q.added.is_empty() {

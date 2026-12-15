@@ -5610,6 +5610,15 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         // the review board: every area's counts by grade, who accepted it and when, what is left,
         // its owner and reviewer (screen-gaps batch 4); the same rows MCP list(kind="area") says
         (Method::Get, "/api/areas") => json_response(200, &crate::areas::board_json(ont, &proposals::activity(&st.dir, 2000))),
+        // the questions still to settle (0.4.19): how many and the first few, for Needs you and its count; the same
+        // list the board's To settle shows and agents read with list(kind="decision", status="open")
+        (Method::Get, "/api/settle") => {
+            // `open=<entity>`: only the questions on it, its fields and its rows (the rows table, 0.4.19 review)
+            let on = params.get("open").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let all: Vec<crate::decisions::Row> = crate::decisions::to_settle(ont).into_iter().filter(|r| on.as_ref().is_none_or(|o| r.open == *o)).collect();
+            let limit = params.get("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(5).clamp(1, 5000);
+            json_response(200, &json!({ "total": all.len(), "rows": all.into_iter().take(limit).collect::<Vec<_>>() }))
+        }
         // one area's card: what it holds, its links in and out, its stewards and its review (MCP describe)
         (Method::Get, "/api/area") => {
             let area = params.get("area").map(|s| s.as_str()).unwrap_or("");
