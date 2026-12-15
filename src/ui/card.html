@@ -290,8 +290,8 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
     add(c, eyebrow(space, state.concat(extra), warnTone));
     if (d.summary) add(c, el('div', 'title', d.summary));
     var body = el('div', 'sec');
-    if (d.fixes) add(body, line('✓', 'ok', [el('span', null, str(d.fixes).replace(/\.$/, '') + (d.warnings_after !== undefined ? '. After this: ' + num(d.warnings_after) : '.'))]));
-    else if (d.warnings_after !== undefined && warnings === 0) add(body, line('✓', 'ok', [el('span', null, 'After this: ' + plural(num(d.warnings_after), 'warning'))]));
+    if (d.fixes) add(body, line('✓', 'ok', [el('span', null, str(d.fixes).replace(/\.$/, '') + (d.warnings_after !== undefined ? '. After this: ' + plural(num(d.warnings_after), 'warning') : '.'))]));
+    else if (d.warnings_after !== undefined && warnings === 0) add(body, line('✓', 'ok', [el('span', null, num(d.warnings_after) ? 'Adds no warnings. The space still has ' + plural(num(d.warnings_after), 'warning') + ' from before.' : 'No warnings after this.')]));
     diags.filter(function (x) { return x && x.level === 'warning'; }).slice(0, 3).forEach(function (x) { add(body, line('!', 'warn', [add(el('div', 'clamp'), el('span', 'code', x.code), el('span', null, x.message))])); });
     if (warnings > 0 && !d.written) add(body, el('div', 'sub', 'Your AI has the fix and is sending a corrected one.'));
     if (d.held && d.queued && !d.saved_to) add(body, line('·', '', [el('span', 'quote clamp', '“' + str(d.held) + '”')]));
@@ -425,7 +425,10 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
       var rows = arr(g.rows), t = num(g.total), kind = str(g.kind);
       if (kind === 'branch') {
         var s = section('Your branch' + (num(g.saves) ? ' · ' + plural(num(g.saves), 'save') + ' not published' : ''));
-        add(s, el('div', null, rows.length ? rows.map(function (r) { return str(r.summary) + (r.who ? ' · ' + str(r.who) : ''); }).slice(0, 3).join('  ·  ') : 'Saves not published'));
+        if (!rows.length) add(s, el('div', null, 'Saves not published'));
+        rows.slice(0, 3).forEach(function (r) { add(s, line('·', '', [el('div', 'clamp', str(r.summary)), el('div', 'sub', [str(r.who), day(r.at)].filter(Boolean).join(' · '))])); });
+        var n = Math.max(num(g.saves), rows.length);
+        if (n > Math.min(rows.length, 3)) add(s, el('div', 'sub', '+ ' + (n - Math.min(rows.length, 3)) + ' more'));
         add(c, s); return;
       }
       if (!rows.length) { also.push(t + ' ' + str(g.words)); return; }

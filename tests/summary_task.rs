@@ -47,6 +47,25 @@ fn without_history(text: &str) -> String {
     text.lines().filter(|l| !l.starts_with("History: ")).collect::<Vec<_>>().join("\n").trim_end().to_string()
 }
 
+/// 0.4.20's "At a glance: …" paragraph under the title (the counts a chat card draws), which 0.3.6 had not.
+fn without_glance(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut skip_blank = false;
+    for l in text.lines() {
+        if l.starts_with("At a glance: ") || l.starts_with("Open it in Lorefile: ") {
+            skip_blank = true;
+            continue;
+        }
+        if skip_blank && l.is_empty() {
+            skip_blank = false;
+            continue;
+        }
+        skip_blank = false;
+        out.push(l);
+    }
+    out.join("\n")
+}
+
 #[test]
 fn no_fixture_or_doc_holds_a_machine_path() {
     // a test fixture or a doc that names a folder on one machine fails everywhere else (0.3.6 re-check, C1)
@@ -86,7 +105,8 @@ fn with_no_new_argument_the_summary_is_what_it_was() {
         let plain = a.summary(json!({}));
         // the History line names this checkout's folder, which differs on every machine: compared without it
         let was = std::fs::read_to_string(root().join("tests/fixtures/summary-0.3.5").join(format!("{}.md", name))).unwrap();
-        assert_eq!(without_history(&plain), without_history(&was), "{}: the plain summary is not 0.3.6's", name);
+        assert_eq!(without_history(&without_glance(&plain)), without_history(&was), "{}: the plain summary is not 0.3.6's, but for its At a glance line", name);
+        assert!(plain.lines().nth(2).is_some_and(|l| l.starts_with("At a glance: ")), "{}: {}", name, plain);
         assert_eq!(plain, a.summary(json!({ "task": null, "max_words": null })), "{}", name);
         let r = a.rpc("resources/read", json!({ "uri": "ontology://summary" }));
         let res = r["result"]["contents"][0]["text"].as_str().unwrap_or("").to_string();

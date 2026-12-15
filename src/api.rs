@@ -2003,10 +2003,15 @@ pub struct Verified {
     person_of: Option<String>,
 }
 
-/// It prints the name and who verified it.
+/// It prints the name and who verified it, and the sign-in it names a person by when it does.
 impl std::fmt::Debug for Verified {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Verified").field("name", &self.name).field("verified_by", &self.verified_by).field("person_of", &self.person_of).finish()
+        let mut d = f.debug_struct("Verified");
+        d.field("name", &self.name).field("verified_by", &self.verified_by);
+        if let Some(p) = &self.person_of {
+            d.field("person_of", p);
+        }
+        d.finish()
     }
 }
 

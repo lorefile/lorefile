@@ -352,7 +352,11 @@ fn server_discover_is_method_not_found_and_every_tool_says_whether_it_only_reads
         assert_eq!(by_name("propose_change"), serde_json::json!({"readOnlyHint": false, "openWorldHint": false}), "keeps the default destructiveHint: it can replace a whole file");
         assert_eq!(by_name("match_file")["readOnlyHint"], true);
     }
-    assert_eq!(over_http["result"], over_stdio["result"], "the same list either way");
+    // the same list either way, but for the card HTTP declares on six tools (stdio has no host to draw it)
+    let (http_tools, mut carded) = without_cards(over_http["result"].clone());
+    carded.sort();
+    assert_eq!(carded, ["describe", "needs_you", "propose_bundle", "propose_change", "propose_patch", "summary"], "the six card tools, over HTTP only");
+    assert_eq!(http_tools, over_stdio["result"], "the same list either way");
 }
 
 /// A blank space like Branda's, and what an agent sends for one of the promo-sales fixtures.
