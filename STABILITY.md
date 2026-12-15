@@ -552,6 +552,16 @@ Chat cards   (0.4.20) the MCP Apps cards over HTTP: `_meta.ui` on six
              `new_rows`, `new_rows_more`, `open_questions`, `open_at` and
              the "At a glance" line of `summary`. The text answers keep
              every stable line; over stdio nothing of this is declared.
+Decisions   (0.4.21) the `propose_patch` op `set_decision_status`
+             (`decided_by` and `statement` included), and the
+             `not_questions` group of `needs_you` and the chat card, with
+             its `items` and `fix`; `/api/settle`'s `part=` is the page's.
+             W184 and W185 are warnings: a warning's words may change.
+Page items  (0.4.21) the item names `data` and `team` for
+             `ServeOptions::replace_item`, `ServeOptions::hide_item`,
+             `--replace-item` and `--hide-item`. A build without the
+             `duckdb` feature offers no `query` or `tables` tool: which
+             tools a build offers follows its features.
 
 ## Internal
 

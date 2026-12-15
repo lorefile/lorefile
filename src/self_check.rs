@@ -85,10 +85,13 @@ pub fn raised_by(before: &Ontology, after: &Ontology, person: &str) -> Vec<Diag>
     }
     #[cfg(feature = "serve")]
     known.extend(crate::team::list(&after.root).unwrap_or_default().into_iter().map(|m| fold(&m.name)));
+    // an app's caller is its sign-in ("priyashah at harborpine.example"): `by: Priya Shah` is that person, and the
+    // warning names the person People knows, never the sign-in label (0.4.21 review)
     let mut by_name: Vec<(String, Vec<&Row>)> = Vec::new();
     for r in &fresh {
         let by = r.by.trim();
-        if crate::policy::one_person(by, person) || crate::branch::draft_id(by) == crate::branch::draft_id(person) || known.contains(&fold(by)) {
+        let spells_me = crate::people::signin_person(&[by.to_string()], person).is_some();
+        if spells_me || crate::policy::one_person(by, person) || crate::branch::draft_id(by) == crate::branch::draft_id(person) || known.contains(&fold(by)) {
             continue;
         }
         match by_name.iter_mut().find(|(n, _)| fold(n) == fold(by)) {
@@ -96,6 +99,7 @@ pub fn raised_by(before: &Ontology, after: &Ontology, person: &str) -> Vec<Diag>
             None => by_name.push((by.to_string(), vec![r])),
         }
     }
+    let me = if by_name.is_empty() { person.to_string() } else { crate::people::signin_person(&crate::people::named(after), person).unwrap_or_else(|| person.to_string()) };
     by_name
         .into_iter()
         .map(|(by, rows)| {
@@ -105,7 +109,7 @@ pub fn raised_by(before: &Ontology, after: &Ontology, person: &str) -> Vec<Diag>
                 "W185",
                 &first.file,
                 subject(first),
-                format!("you raised a question `by: {}` on {} (\"{}\"){}. Nobody here goes by {}, and you work for {}. A question you raise is `by` the person you work for; if a person or team called {} asked it, leave it as it is", by, where_words(first), said(&first.statement), more, by, person, by),
+                format!("you raised a question `by: {}` on {} (\"{}\"){}. Nobody here goes by {}, and you work for {}. A question you raise is `by` the person you work for; if a person or team called {} asked it, leave it as it is", by, where_words(first), said(&first.statement), more, by, me, by),
                 String::new(),
             );
             d
@@ -176,7 +180,11 @@ fn found(before: &Ontology, after: &Ontology) -> Vec<(Diag, String)> {
     let now: Vec<Row> = crate::decisions::all(after).into_iter().filter(|r| !r.private).collect();
     let key = |r: &Row| format!("{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}", r.on, r.open, r.name, r.id, r.by, r.at, r.status, r.statement, r.sources);
     let old: std::collections::HashSet<String> = was.iter().map(key).collect();
-    let fresh: Vec<usize> = (0..now.len()).filter(|i| !old.contains(&key(&now[*i]))).collect();
+    // an entry whose status, `by` or `at` alone changed (`set_decision_status`) is no new decision: it asks nothing
+    // about the others on its item (0.4.21 review)
+    let same = |r: &Row| format!("{}|{}|{}|{:?}|{}|{:?}", r.on, r.open, r.name, r.id, r.statement, r.sources);
+    let kept: std::collections::HashSet<String> = was.iter().map(same).collect();
+    let fresh: Vec<usize> = (0..now.len()).filter(|i| !old.contains(&key(&now[*i])) && !kept.contains(&same(&now[*i]))).collect();
     if fresh.is_empty() {
         return out;
     }
@@ -499,6 +507,15 @@ mod tests {
         assert!(raised_by(&before, &after, "Priya Shah").is_empty());
         // a caller with no person is never asked
         assert!(raised_by(&before, &after, "").is_empty());
+        // an app's caller is its sign-in: `by` the name it spells is that person, and a warning names the person
+        // People knows, never the sign-in label (0.4.21 review)
+        let (d3, after) = after_of("Priya Shah", "open", "signin");
+        assert!(raised_by(&before, &after, "priyashah at harborpine.example").is_empty(), "the person a sign-in spells");
+        let _ = std::fs::remove_dir_all(&d3);
+        let (d4, after) = after_of("Acme", "open", "signin-acme");
+        let got = raised_by(&before, &after, "samlee at harborpine.example");
+        assert!(got.len() == 1 && got[0].message.contains("you work for Sam Lee"), "{:?}", got);
+        let _ = std::fs::remove_dir_all(&d4);
         for d in [d0, d1, d2] {
             let _ = std::fs::remove_dir_all(&d);
         }

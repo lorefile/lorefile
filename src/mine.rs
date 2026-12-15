@@ -372,8 +372,21 @@ pub fn publish_some(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: 
     let ids: Vec<String> = chosen.iter().map(|s| s.id.clone()).collect();
     let via = if chosen.iter().all(|s| s.via == chosen[0].via) { chosen[0].via.clone() } else { author.to_string() };
     // who made each save, in the words the page shows: a person People names, never an app's sign-in label (0.4.21)
-    let names = crate::people::named(loaded);
-    let body = chosen.iter().map(|s| format!("{} ({}): {}", s.id, crate::review::who_for(&s.via, &names), crate::edit::defang(&s.summary))).collect::<Vec<_>>().join("\n");
+    let mut names = crate::people::named(loaded);
+    // two sign-ins among these saves that spell one person are tied to neither (0.4.21 review)
+    for s in &chosen {
+        crate::review::add_signin(&crate::review::who_for(&s.via, &[]), &mut names);
+    }
+    // the lasting record keeps the sign-in beside the person it was tied to: "ChatGPT for Priya Shah, as priyashah at
+    // harborpine.example" (0.4.21 review); screens tie it, the commit never loses who signed in
+    let maker = |via: &str| {
+        let (tied, raw) = (crate::review::who_for(via, &names), crate::review::who_for(via, &[]));
+        match raw.rsplit_once(" for ").map(|(_, s)| s.trim()).filter(|s| tied != raw && crate::people::signin_local(s).is_some()) {
+            Some(signin) => format!("{}, as {}", tied, signin),
+            None => tied,
+        }
+    };
+    let body = chosen.iter().map(|s| format!("{} ({}): {}", s.id, maker(&s.via), crate::edit::defang(&s.summary))).collect::<Vec<_>>().join("\n");
     let note = crate::edit::Note { via: &via, summary: line, reason: &body, accepted_by: Some(by), loaded: Some(loaded), ..Default::default() };
     let n = chosen.len();
     let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });
@@ -443,7 +456,11 @@ pub fn held_from_publish(card: &Json) -> bool {
 /// The cards of a branch for the Publish screen: each save, what it needs, what the policy says.
 pub fn cards(repo: &Repo, d: &Draft, all: &[Save], main: &crate::ontology::Ontology) -> Vec<Json> {
     let root = repo.space_dir();
-    let names = crate::people::named(main);
+    let mut names = crate::people::named(main);
+    // two sign-ins on this branch that spell one person are tied to neither (0.4.21 review)
+    for s in all {
+        crate::review::add_signin(&crate::review::who_for(&s.via, &[]), &mut names);
+    }
     all.iter()
         .map(|s| {
             let mut j = json!(s);
@@ -451,7 +468,9 @@ pub fn cards(repo: &Repo, d: &Draft, all: &[Save], main: &crate::ontology::Ontol
             // "ChatGPT for Priya Shah", and a sign-in People can't tie to a person (0.4.21)
             let (who, unsure) = crate::review::who_for_unsure(&s.via, &names);
             j["who"] = json!(who);
-            if let Some(u) = unsure {
+            // asked only where People can act on that name: a sign-in it has never seen would open "Nobody here is
+            // called …" (0.4.21 review); the card then says the sign-in as it is
+            if let Some(u) = unsure.filter(|u| main.people_seen().find(u).is_some()) {
                 j["who_unsure"] = json!(u);
             }
             // the space's policy (#76): what it denies an agent can't be ticked; a second person's yes is asked

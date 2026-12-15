@@ -4909,7 +4909,7 @@ function drawPeople(v){
     if ((p.approves || []).length) rows.Approves = p.approves.map(n => `<button type="button" class="lnk" onclick="go('actions',${jq(n)})">${esc(human(n))}</button>`);
     body = `<dl class="notes-dl">${['Owns', 'Signs off', 'Reviews', 'Approves'].filter(k => rows[k]).map(k => `<dt>${k}</dt><dd><span>${rows[k].join(', ')}</span></dd>`).join('')}</dl>` + ((p.approves || []).length > 1 ? `<div class="row mt-1"><button type="button" class="lnk" onclick="openApprovals(${jq(p.name)})">The ${esc(plural(p.approves.length, 'action'))} ${esc(p.name)} approves, in Actions</button></div>` : '');
   } else {
-    const dl = [['Is', p.kind === 'team' ? 'a team' : 'a person' + (p.left ? `, who left on ${esc(p.left)}` : '')], (p.also || []).length ? ['Also written', esc(p.also.join(', '))] : null, (p.signs_in_as || []).length ? ['Signs in as', `<span>${esc(p.signs_in_as.join(', '))}${info('signs in as', 'The name a sign-in gives, which spells this person’s name. Shown here, never written to people.yaml; Rename or merge… keeps it apart.')}</span>`] : null, p.last_seen ? ['Last named', esc(shortDate(p.last_seen))] : null, p.shown && p.shown !== p.name ? ['Written', `<span class="mono">${esc(p.name)}</span>`] : null].filter(Boolean);
+    const dl = [['Is', p.kind === 'team' ? 'a team' : 'a person' + (p.left ? `, who left on ${esc(shortDate(p.left))}` : '')], (p.also || []).length ? ['Also written', esc(p.also.join(', '))] : null, (p.signs_in_as || []).length ? ['Signs in as', `<span>${esc(p.signs_in_as.join(', '))}${info('signs in as', 'The name a sign-in gives, which spells this person’s name. Shown here, never written to people.yaml; Rename or merge… keeps it apart.')}</span>`] : null, p.last_seen ? ['Last named', esc(shortDate(p.last_seen))] : null, p.shown && p.shown !== p.name ? ['Written', `<span class="mono">${esc(p.name)}</span>`] : null].filter(Boolean);
     body = (p.notes || []).map(n => `<div class="hint warnc">${esc(n)}</div>`).join('') + `<dl class="notes-dl">${dl.map(([t, d]) => `<dt>${t}</dt><dd>${d}</dd>`).join('')}</dl>`;
   }
   // Rename or merge…, where a person ties two names (and a sign-in to a person) together
@@ -5176,7 +5176,7 @@ async function renderSources(v){
   const looks = shownUb.map(t => [`${esc(labelOf(t.name))} has no data behind it`, ro() ? '' : `<button class="small" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">Bind a table</button>`]).concat(f.unbound.length > shownUb.length ? [[`and ${grouped(f.unbound.length - shownUb.length)} more`, '']] : []);
   if (editing) { v.innerHTML = frameOther(list, 'Sources', phoneBack('Sources', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (!name) {
-    const empty = SL.total ? '' : `<div class="empty-st"><p>No places yet. A place says where things live: rows in <span class="serif">a Shopify export, a Postgres database or an MCP server</span>, or your files in a GitHub repo or a Drive folder.</p>${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div>`;
+    const empty = SL.total || (O.sources || []).length ? '' : `<div class="empty-st"><p>No places yet. A place says where things live: rows in <span class="serif">a Shopify export, a Postgres database or an MCP server</span>, or your files in a GitHub repo or a Drive folder.</p>${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div>`;
     v.innerHTML = frameOther(list, 'Sources', roBanner() + stepHead(1, 'Sources', 'Where your data and files live. Lorefile keeps the addresses; your AI reads and saves with its own logins.') + empty + (SL.total ? '' : lead('places', `A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.`, 'Each place is a few lines of YAML.')), 'list');
     return;
   }
@@ -5212,8 +5212,9 @@ async function renderSources(v){
   }
   if (route.screen !== 'sources' || (route.arg && route.arg !== name)) return;
   // Notes: owner, how far its rows are the truth, who may see them, how long they are kept; then the step's look-at
-  const factRows = String(s.facts || '').split(' · ').filter(Boolean).map(x => { const m = /^(Owner): (.*)$/.exec(x); return m ? ['Owner', esc(m[2])] : ['', esc(x)]; });
-  const notes = frameAbout(`About ${esc(s.connection)}`, '', [['Kind', esc(words(s.place || 'data'))], ['Rows', esc(cap(where))]].concat(factRows.map(([t, d]) => [t || 'Says', d])).concat([s.retired ? ['Retired', retiredTag(s.retired)] : null, s.private ? ['Private', privateTag(s.private)] : null])) + stepLooks(looks, 'Every entity has data behind it.');
+  // each fact under its own word, as the server sends it (0.4.21 review): who owns it, how far its rows are the truth, who may see them, how long they are kept
+  const factRows = [s.owner ? ['Owner', esc(s.owner)] : null, s.authority_words ? ['Truth', esc(cap(s.authority_words))] : null, s.sensitivity_words ? ['Seen by', esc(cap(s.sensitivity_words))] : null, s.retention ? ['Kept', esc(s.retention)] : null].filter(Boolean);
+  const notes = frameAbout(`About ${esc(s.connection)}`, '', [['Kind', esc(words(s.place || 'data'))], ['Rows', esc(cap(where))]].concat(factRows).concat([s.retired ? ['Retired', retiredTag(s.retired)] : null, s.private ? ['Private', privateTag(s.private)] : null])) + stepLooks(looks, 'Every entity has data behind it.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Sources')} · <span class="mono">${esc(s.file || '')}</span>`, title: esc(s.connection), desc: esc(s.file_store ? s.file_store.kind_words : (SOURCE_WORDS[s.kind] || s.kind)), menu: ([ro() ? null : ['Edit the YAML file', `openEditor(${jq(s.file)},${jq(s.connection)},'source')`], ['Open the YAML file', "frameTab('yaml')"]]) });
   v.innerHTML = framePage({ list, listName: 'Sources', head, top: roBanner() + retiredHtml(s.retired) + privateHtml(s.private), tabs, tab, body, notes, about: 'About this source', sum: words(s.place || 'data') + ' · ' + where, back: 'Sources', label: s.connection });
   frameScroll();
@@ -5891,10 +5892,10 @@ async function renderLinks(v){
   if (!LL.rows.length && !LL.failed) list += `<div class="hint idx-foot">${LQ.links ? 'No links match.' : 'No links yet.'}</div>`;
   list += lstFoot(LL);
   if (f.rels.length) list += `<div class="hint idx-foot">! marks a link with no sentence yet.</div>`;
-  const looks = f.relsNoDesc.length ? [[`${esc(plural(f.relsNoDesc.length, 'link'))} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence yet`, '<span class="hint">the ! in the list</span>']] : [];
+  const looks = f.relsNoDesc.length ? [[`${esc(plural(f.relsNoDesc.length, 'link'))} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence yet`, '<span class="hint">marked ! in the list</span>']] : [];
   if (editing) { v.innerHTML = frameOther(list, 'Links', phoneBack('Links', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (adding) { v.innerHTML = frameOther(list, 'Links', phoneBack('Links', "go('links')") + roBanner() + await addLinkHtml()); return; }
-  if (!name) { v.innerHTML = frameOther(list, 'Links', roBanner() + stepHead(3, 'Links', 'How entities meet: an order is placed by one customer. Agents read the same with describe and neighbors.') + `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p>${can ? `<button class="small" onclick="go('links','new')">${icon('plus', 'sm')} Add a link</button>` : ''}</div>`, 'list'); return; }
+  if (!name) { v.innerHTML = frameOther(list, 'Links', roBanner() + stepHead(3, 'Links', 'How entities meet: an order is placed by one customer. Agents read the same with describe and neighbors.') + (facts().rels.length ? '' : `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p>${can ? `<button class="small" onclick="go('links','new')">${icon('plus', 'sm')} Add a link</button>` : ''}</div>`), 'list'); return; }
   const r = LL.rows.find(x => key(x) === name) || await rowOf('link', name);
   if (route.screen !== 'links' || route.arg && route.arg !== name) return;
   if (!r) { v.innerHTML = frameOther(list, 'Links', `<div class="card need"><b>No link ${esc(name)}</b><div class="row"><button class="small" onclick="go('links')">All links</button></div></div>`); return; }
@@ -6005,7 +6006,7 @@ async function renderLogic(v){
   list += lstFoot(FL);
   if (f.metrics.length) list += `<div class="hint idx-foot">! marks a metric nobody owns.</div>`;
   const noOwner = f.metricsNoOwner.length;
-  const looks = noOwner ? [[`${esc(plural(noOwner, 'metric'))} ${noOwner === 1 ? 'has' : 'have'} no owner`, '<span class="hint">the ! in the list</span>']] : [];
+  const looks = noOwner ? [[`${esc(plural(noOwner, 'metric'))} ${noOwner === 1 ? 'has' : 'have'} no owner`, '<span class="hint">marked ! in the list</span>']] : [];
   if (editing) { v.innerHTML = frameOther(list, 'Logic', phoneBack('Logic', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (!arg) {
     const intro = lead('metrics and functions', `<b>Metrics</b>: what counts for this business and where the number comes from, so every agent computes it the same way tomorrow. <b>Functions</b>: what an agent can run, with what goes in, what comes out and which tool does it. Neither runs here: the agent reads the recipe and calls the tool with its own login.`, 'Metrics say what counts; functions say what an agent can run.', 'lg-intro');
@@ -6095,7 +6096,7 @@ async function renderWords(v){
   const two = (O.diagnostics || []).filter(d => d.code === 'W117').length;
   const looks = two ? [[`${esc(plural(two, 'word'))} ${two === 1 ? 'has' : 'have'} two meanings`, '<span class="hint">agents pick one at random</span>']] : [];
   if (!term) {
-    v.innerHTML = frameOther(list, 'Words', roBanner() + stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means.`) + `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under People also say, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>`, 'list');
+    v.innerHTML = frameOther(list, 'Words', roBanner() + stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means.`) + (f.words ? '' : `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under Also called, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>`), 'list');
     return;
   }
   // a word with two meanings is one row per meaning: About shows both, side by side
@@ -6413,6 +6414,8 @@ const hereWords = (at) => at ? usedWords(at).replace(/^used/, 'last here') : 'no
 function teamCard(){
   // the app that runs Lorefile manages who signs in (the `team` item, 0.4.21): its link in place of Lorefile's own list
   const t = pageItem('team');
+  // hidden by the app (`hide_item("team")`): its sign-ins are managed where the page doesn't say (0.4.21 review)
+  if (t === null) return '';
   if (t) return `<div class="card"><b>Who can sign in</b><div class="hint">The app you signed in with keeps the list of people who can sign in here.</div><div><a href="${linkHref(t)}">${esc(t.label)}</a></div></div>`;
   if (!TEAM || TEAM.error && !TEAM.people) return '';
   const list = TEAM.people || [], own = TEAM.owner;
@@ -7026,7 +7029,7 @@ async function renderRules(v){
   }
   if (route.screen !== 'rules' || (route.arg && route.arg !== selId)) return;
   const f2 = facts(), unreached = (NEEDS && NEEDS.unreached) || 0;
-  const looks = [f2.noOwner.length ? [`${esc(plural(f2.noOwner.length, 'guardrail'))} with no sign-off`, '<span class="hint">the ! in the list</span>'] : null, unreached ? [`${esc(plural(unreached, 'guardrail'))} no action runs`, `<button class="small" onclick="ui.cov.tab='unreached';go('rules','coverage')">Coverage</button>`] : null];
+  const looks = [f2.noOwner.length ? [`${esc(plural(f2.noOwner.length, 'guardrail'))} with no sign-off`, '<span class="hint">marked ! in the list</span>'] : null, unreached ? [`${esc(plural(unreached, 'guardrail'))} no action runs`, `<button class="small" onclick="ui.cov.tab='unreached';go('rules','coverage')">Coverage</button>`] : null];
   const t = TR('guardrail', c.id);
   const notes = frameAbout(`About ${esc(c.id)}`, stamp(t, { big: true }), [['Signs off', `${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}`], ['Severity', tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')], ['Grade', stamp(t, { small: true, oneLine: true })]]) + stepLooks(looks, 'Every guardrail is signed off, and some action runs each.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Guardrails')} · <span class="mono">${esc(c.id)}</span>`, title: esc(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, menu: ([ro() ? null : ['Edit in ' + c.file, `openEditor(${jq(c.file)},${jq(c.id)},'constraint')`], ['Open the YAML file', "frameTab('yaml')"]]) });
@@ -7400,7 +7403,9 @@ const settleRow = (d) => `<div class="nt-look nd-q"><span><span>${esc(d.statemen
 let NDR = { rows: [], total: 0, open: null };
 function ruleRow(d, i){
   const t = d.target, can = !ro() && !shipped() && !!t, me = ME(), written = String(d.by || '').trim(), open = can && NDR.open === i;
-  const opts = [me ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(me)},true)">decided by: ${esc(me)} (you)</button>` : '', written && (!me || foldName(written) !== foldName(me)) ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(written)},false)">decided by: ${esc(written)} (as written)</button>` : ''].join('');
+  // the space's own name or a source's is nobody who decides (W181): never offered "as written" (0.4.21 review)
+  const sq = (x) => foldName(x).replace(/[^a-z0-9]/g, ''), system = [O.manifest.name].concat((O.sources || []).map(x => x.connection)).some(n => n && sq(n) === sq(written));
+  const opts = [me ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(me)},true)">decided by: ${esc(me)} (you)</button>` : '', written && !system && (!me || foldName(written) !== foldName(me)) ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(written)},false)">decided by: ${esc(written)} (as written)</button>` : ''].join('');
   const menu = open ? `<div class="menu nd-menu" role="menu" aria-label="Who decided it">${opts || `<div class="mi-note">Type your name first.</div>`}</div>` : '';
   return `<div class="nt-look nd-q"><span><span>${esc(d.statement)}</span><br><span class="hint">${esc(settleOn(d))} · by ${esc(d.by || 'someone')}${d.at ? ', ' + esc(shortDate(d.at)) : ''}</span></span><span class="nd-acts">${can ? `<button type="button" class="small" id="ndr-${i}" aria-haspopup="true" aria-expanded="${open}" onclick="NDR.open=NDR.open===${i}?null:${i};drawRules(${jq('ndr-' + i)})">It’s decided ▾</button>${menu}` : ''}<button type="button" class="small" onclick="openHit(${jq(settleGo(d))},${jq(String(d.open || '').split('.')[0])})">Show</button></span></div>`;
 }
@@ -7415,11 +7420,13 @@ async function rulesAll(){
   NDR.rows = r.rows || []; NDR.total = r.total || NDR.rows.length; NDR.open = null; drawRules();
 }
 // It's decided: the entry stays, made `status: decided`, by you (today) or by the name it was written with
+// the day as the person's own calendar has it, never UTC's (at 02:00 in India UTC is still yesterday; 0.4.21 review)
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 async function ruleDecided(i, by, mine){
   const d = NDR.rows[i]; if (!d || !d.target) return;
   if (!decideName()) return;
   NDR.open = null; drawRules();
-  const op = Object.assign({ op: 'set_decision_status' }, d.target, { status: 'decided', decided_by: by }, mine ? { at: new Date().toISOString().slice(0, 10) } : {});
+  const op = Object.assign({ op: 'set_decision_status' }, d.target, { status: 'decided', decided_by: by }, mine ? { at: localDay(new Date()) } : {});
   await patch(op);
 }
 async function settleAll(){
