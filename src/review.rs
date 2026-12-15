@@ -1137,6 +1137,34 @@ pub fn tie_who(words: &str, names: &[String]) -> String {
     }
 }
 
+/// Every app sign-in an answer's `who` words end with ("ChatGPT for priyashah at harborpine.example"), added to
+/// `names`: what `people::signin_person` reads to see two sign-ins that spell one person, which it ties to nobody
+/// (0.4.21 review). The sign-ins of the saves and commits being named are seldom in People's own list.
+pub fn add_signins(j: &Json, names: &mut Vec<String>) {
+    match j {
+        Json::Object(o) => {
+            for (k, v) in o {
+                match (k.as_str(), v.as_str()) {
+                    ("who", Some(w)) => add_signin(w, names),
+                    _ => add_signins(v, names),
+                }
+            }
+        }
+        Json::Array(a) => a.iter().for_each(|v| add_signins(v, names)),
+        _ => {}
+    }
+}
+
+/// The sign-in one `who` string ends with, added to `names` once.
+pub fn add_signin(words: &str, names: &mut Vec<String>) {
+    if let Some((_, signin)) = words.rsplit_once(" for ") {
+        let signin = signin.trim();
+        if crate::people::signin_local(signin).is_some() && !names.iter().any(|n| n == signin) {
+            names.push(signin.to_string());
+        }
+    }
+}
+
 /// `tie_who` on every `who` in an answer (History's commits and lanes).
 pub fn tie_all(j: &mut Json, names: &[String]) {
     match j {
@@ -2768,6 +2796,13 @@ mod tests {
         assert_eq!(lanes, json!([{ "who": "ChatGPT for Priya Shah", "steps": [{ "who": "ChatGPT for Priya Shah" }] }]));
         // the login token's bound caller (" as Assistant", #68) is not a person: said alone, as before
         assert_eq!(who_for("agent via MCP (Claude Code) as Assistant", &names), "Claude Code");
+        // a look-alike sign-in among those named: neither is tied to Priya Shah (0.4.21 review)
+        let evil = "agent via MCP (host \"priya-via-chatgpt\") as priya.shah at evil.example";
+        let mut both = json!([{ "who": who_for(host, &[]) }, { "who": who_for(evil, &[]) }]);
+        let mut seen = names.clone();
+        add_signins(&both, &mut seen);
+        tie_all(&mut both, &seen);
+        assert_eq!(both, json!([{ "who": "ChatGPT for priyashah at harborpine.example" }, { "who": "ChatGPT for priya.shah at evil.example" }]));
     }
 
     /// 0.4.16: a suggestion of several changes is headlined by one rule, who, how many and what about; the first

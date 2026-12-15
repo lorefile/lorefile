@@ -2309,6 +2309,8 @@ fn plan_decision_status(ws: &Workspace, body: &Json) -> Result<Patch, String> {
         if none_left {
             d.remove(key("extra"));
         }
+        // so is where the open entry came from (#76): "a person" would be wrong when an agent marks it decided
+        d.remove(key("origin"));
         if let Some(b) = &new_by {
             d.insert(key("by"), Yaml::String(b.clone()));
         }
@@ -5126,12 +5128,12 @@ mod tests {
         // no such id
         assert!(plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "nope", "status": "decided" })).err().unwrap().contains("has the id `nope`"));
         // a question is answered, never marked decided; Lorefile's facts of who reported it go (0.4.21 review)
-        let asked = "entity: Plan\nproperties:\n  plan_id: { type: string, key: true }\ndecided:\n  - { id: q1, by: Priya Shah, at: 2026-12-14, statement: Does Globex pay up front?, status: open }\n  - { id: r1, by: Acme, at: 2026-12-14, statement: Keep the fee in USD., status: open, extra: { reported_by: person, confirmed_in: page, team_code: x7 } }\n";
+        let asked = "entity: Plan\nproperties:\n  plan_id: { type: string, key: true }\ndecided:\n  - { id: q1, by: Priya Shah, at: 2026-12-14, statement: Does Globex pay up front?, status: open }\n  - { id: r1, by: Acme, at: 2026-12-14, statement: Keep the fee in USD., status: open, origin: person, extra: { reported_by: person, confirmed_in: page, team_code: x7 } }\n";
         let (dir2, ont2) = scratch("decision-status-asked", &[("ontology.yaml", "name: acme\n"), ("types/plan.yaml", asked)]);
         let e = plan(&ont2, &json!({ "op": "set_decision_status", "kind": "entity", "name": "Plan", "decision": "q1", "status": "decided" })).err().unwrap();
         assert!(e.starts_with("that entry is a question: answer it with add_decision"), "{}", e);
         let p = plan(&ont2, &json!({ "op": "set_decision_status", "kind": "entity", "name": "Plan", "decision": "r1", "status": "decided", "by": "Dana Reyes" })).unwrap();
-        assert!(!p.text.contains("reported_by") && !p.text.contains("confirmed_in") && p.text.contains("team_code"), "{}", p.text);
+        assert!(!p.text.contains("reported_by") && !p.text.contains("confirmed_in") && !p.text.contains("origin") && p.text.contains("team_code"), "{}", p.text);
         let _ = std::fs::remove_dir_all(&dir2);
         // and W184 is gone after it
         std::fs::write(dir.join("types/agreement_term.yaml"), plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "fee", "status": "decided", "decided_by": "Priya Shah", "at": "2026-12-16" })).unwrap().text).unwrap();

@@ -372,7 +372,11 @@ pub fn publish_some(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: 
     let ids: Vec<String> = chosen.iter().map(|s| s.id.clone()).collect();
     let via = if chosen.iter().all(|s| s.via == chosen[0].via) { chosen[0].via.clone() } else { author.to_string() };
     // who made each save, in the words the page shows: a person People names, never an app's sign-in label (0.4.21)
-    let names = crate::people::named(loaded);
+    let mut names = crate::people::named(loaded);
+    // two sign-ins among these saves that spell one person are tied to neither (0.4.21 review)
+    for s in &chosen {
+        crate::review::add_signin(&crate::review::who_for(&s.via, &[]), &mut names);
+    }
     let body = chosen.iter().map(|s| format!("{} ({}): {}", s.id, crate::review::who_for(&s.via, &names), crate::edit::defang(&s.summary))).collect::<Vec<_>>().join("\n");
     let note = crate::edit::Note { via: &via, summary: line, reason: &body, accepted_by: Some(by), loaded: Some(loaded), ..Default::default() };
     let n = chosen.len();
@@ -443,7 +447,11 @@ pub fn held_from_publish(card: &Json) -> bool {
 /// The cards of a branch for the Publish screen: each save, what it needs, what the policy says.
 pub fn cards(repo: &Repo, d: &Draft, all: &[Save], main: &crate::ontology::Ontology) -> Vec<Json> {
     let root = repo.space_dir();
-    let names = crate::people::named(main);
+    let mut names = crate::people::named(main);
+    // two sign-ins on this branch that spell one person are tied to neither (0.4.21 review)
+    for s in all {
+        crate::review::add_signin(&crate::review::who_for(&s.via, &[]), &mut names);
+    }
     all.iter()
         .map(|s| {
             let mut j = json!(s);

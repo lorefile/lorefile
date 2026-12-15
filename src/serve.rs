@@ -2265,8 +2265,12 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         Err(e) => return json_response(500, &json!({ "error": format!("{:#}", e) })),
     };
     let mut cards = crate::mine::cards(&repo, &d, &all, &main.ont);
-    // the person this page's caller says they are, too: a sign-in their full name spells is theirs (0.4.21)
-    let names = names_with(&main.ont, req);
+    // the person this page's caller says they are, too: a sign-in their full name spells is theirs (0.4.21), unless
+    // another sign-in on this branch spells it as well
+    let mut names = names_with(&main.ont, req);
+    for s in &all {
+        crate::review::add_signin(&crate::review::who_for(&s.via, &[]), &mut names);
+    }
     for c in cards.iter_mut() {
         if let Some(u) = c["who_unsure"].as_str().map(str::to_string) {
             if crate::people::signin_person(&names, &u).is_some() {
@@ -5743,7 +5747,13 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     Ok(mut j) => {
                         j["history"] = json!(home.word());
                         // each commit's maker in the words every screen uses (0.4.21): "ChatGPT for Priya Shah"
-                        let names = names_with(&st.ont, req);
+                        let mut names = names_with(&st.ont, req);
+                        // every sign-in History names: two that spell one person are tied to neither (0.4.21 review)
+                        for c in j["commits"].as_array().into_iter().flatten() {
+                            if let Some(a) = c["author"].as_str() {
+                                crate::review::add_signin(&crate::branch::who_words(a), &mut names);
+                            }
+                        }
                         for c in j["commits"].as_array_mut().into_iter().flatten() {
                             if let Some(a) = c["author"].as_str() {
                                 c["who"] = json!(crate::review::tie_who(&crate::branch::who_words(a), &names));
@@ -5763,6 +5773,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                                     Ok((l, more)) => {
                                         j["lanes"] = json!(l);
                                         // "ChatGPT for Priya Shah": an app's sign-in tied to the person People names (0.4.21)
+                                        crate::review::add_signins(&j["lanes"], &mut names);
                                         crate::review::tie_all(&mut j["lanes"], &names);
                                         if more > 0 {
                                             j["lanes_more"] = json!(more);

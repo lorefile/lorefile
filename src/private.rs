@@ -178,6 +178,9 @@ pub struct PrivateSet {
     items: IndexMap<Item, Entry>,
     /// The private words, lower-cased: a word is asked for in any case.
     words: HashSet<String>,
+    /// The entities whose binding or sample reads a private source, as `public_view` drops it: their decisions
+    /// (`binding`, `sample`) are as private as the binding (0.4.21 review).
+    hidden_bindings: HashSet<String>,
 }
 
 impl PrivateSet {
@@ -238,6 +241,11 @@ impl PrivateSet {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// Whether an entity's binding (or sample) reads a private source, so it is hidden with it (0.4.21 review).
+    pub fn binding_hidden(&self, entity: &str) -> bool {
+        self.hidden_bindings.contains(entity.trim())
     }
 
     fn has(&self, kind: Kind, name: &str) -> bool {
@@ -475,6 +483,13 @@ impl PrivateSet {
             }
             if let Some(field) = fields_read(ont, c).into_iter().map(|f| Item::new(Kind::Field, f)).find(|f| s.has_item(f)) {
                 s.add(g, Why::With(field), &c.file, None);
+            }
+        }
+
+        // a binding or a sample that reads a private source is hidden with it, its decisions too
+        for t in ont.types.values() {
+            if t.source.iter().chain(t.sample.iter()).any(|b| s.is_private(Kind::Source, b.connection.trim())) {
+                s.hidden_bindings.insert(t.name.clone());
             }
         }
 
@@ -1664,9 +1679,14 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
     // a warning about a decision on a field or a link (W139, W181, W184: "the open entry on field Client.fee …") has the
     // entity as its subject and quotes the entry: held back whole when that field or link is private (0.4.21 review)
     let part = d["message"].as_str().and_then(|m| m.strip_prefix("the open entry on ").or_else(|| m.strip_prefix("the decision on "))).and_then(|rest| {
-        [("field ", Kind::Field), ("link ", Kind::Link)].into_iter().find_map(|(w, k)| rest.strip_prefix(w).map(|r| (k, r.split(|c: char| c.is_whitespace() || c == ':').next().unwrap_or("").to_string())))
+        [("field ", Some(Kind::Field)), ("link ", Some(Kind::Link)), ("binding ", None), ("sample ", None)].into_iter().find_map(|(w, k)| rest.strip_prefix(w).map(|r| (k, r.split(|c: char| c.is_whitespace() || c == ':').next().unwrap_or("").to_string())))
     });
-    let private = kind.is_some_and(|k| set.is_private(k, &name)) || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || part.is_some_and(|(k, n)| set.is_private(k, &n)) || d["file"].as_str().is_some_and(under_private);
+    // `None` is a binding or a sample: hidden when it reads a private source
+    let part_private = |(k, n): (Option<Kind>, String)| match k {
+        Some(k) => set.is_private(k, &n),
+        None => set.binding_hidden(&n),
+    };
+    let private = kind.is_some_and(|k| set.is_private(k, &name)) || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || part.is_some_and(part_private) || d["file"].as_str().is_some_and(under_private);
     let Some(o) = d.as_object_mut() else { return };
     if private {
         let error = o.get("level").and_then(|l| l.as_str()) == Some("error");
@@ -1905,7 +1925,7 @@ pub fn touched_by_op(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -
     if set.is_empty() {
         return None;
     }
-    if let Some(n) = decision_op_private(ont, op) {
+    if let Some(n) = decision_op_private(ont, set, op) {
         return Some(n);
     }
     OpWalk { ont, set, scrub: Scrub::new(ont, set) }.walk(op, &Heads::default(), 0)
@@ -1916,16 +1936,26 @@ pub fn touched_by_op(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -
 /// Any entry on the definition the op names that its `decision` could mean counts (by id, or with no id by the day
 /// it was made and its words when given), so the answer never says how many private ones were made that day. A
 /// decision on a private definition is refused already, by the definition's name.
-fn decision_op_private(ont: &Ontology, op: &serde_json::Value) -> Option<String> {
+fn decision_op_private(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -> Option<String> {
     let s = |k: &str| op.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-    if !s("op").eq_ignore_ascii_case("set_decision_status") {
+    let op_name = s("op").to_ascii_lowercase();
+    if !matches!(op_name.as_str(), "set_decision_status" | "add_decision") {
         return None;
     }
-    let (which, name, words) = (s("decision"), s("name"), s("statement"));
+    let name = s("name");
+    let ent = ont.type_(name).map(|t| t.name.clone()).unwrap_or_else(|| name.to_string());
+    // a binding that reads a private source is hidden with it: its decisions are refused as the binding's
+    let binding = op.get("binding").is_some_and(|b| b.as_bool() == Some(true) || b.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("true")));
+    if binding && set.binding_hidden(&ent) {
+        return Some(format!("{}'s binding", name));
+    }
+    if op_name != "set_decision_status" {
+        return None;
+    }
+    let (which, words) = (s("decision"), s("statement"));
     if which.is_empty() || name.is_empty() {
         return None;
     }
-    let ent = ont.type_(name).map(|t| t.name.clone()).unwrap_or_else(|| name.to_string());
     let on_it = |open: &str| open.eq_ignore_ascii_case(name) || open.eq_ignore_ascii_case(&ent) || open.split_once('.').is_some_and(|(e, _)| e.eq_ignore_ascii_case(&ent));
     let by_day = crate::decisions::is_day(which);
     crate::decisions::all(ont)
@@ -3253,7 +3283,8 @@ mod tests {
     fn a_private_decision_a_private_fields_entry_and_a_cased_field_word_stay_private() {
         let d = space(&[
             ("ontology.yaml", MANIFEST),
-            ("types/client.yaml", "entity: Client\ndescription: c\nproperties:\n  client_id: { type: string, key: true, description: id }\n  fee: { type: number, description: f, private: true, decided: [{ statement: Keep the FEELEAK fee at forty percent., status: open, by: Sam, at: 2026-12-12 }] }\nrelationships:\n  partner: { to: Client, cardinality: many-to-one, description: p, private: true, decided: [{ statement: Record the LINKLEAK side deal., status: open, by: Sam, at: 2026-12-12 }] }\ndecided:\n  - { id: secret1, statement: SECRETDAY Northwind goes., status: open, by: Sam, at: 2026-12-12, private: true }\n  - { statement: SECRETDAY2 Initech goes., status: open, by: Sam, at: 2026-12-11, private: true }\n  - { id: shown1, statement: Does Globex pay up front?, status: open, by: Sam, at: 2026-12-13 }\n"),
+            ("types/client.yaml", "entity: Client\ndescription: c\nproperties:\n  client_id: { type: string, key: true, description: id }\n  fee: { type: number, description: f, private: true, decided: [{ statement: Keep the FEELEAK fee at forty percent., status: open, by: Sam, at: 2026-12-12 }] }\nrelationships:\n  partner: { to: Client, cardinality: many-to-one, description: p, private: true, decided: [{ statement: Record the LINKLEAK side deal., status: open, by: Sam, at: 2026-12-12 }] }\ndecided:\n  - { id: secret1, statement: SECRETDAY Northwind goes., status: open, by: Sam, at: 2026-12-12, private: true }\n  - { statement: SECRETDAY2 Initech goes., status: open, by: Sam, at: 2026-12-11, private: true }\n  - { id: shown1, statement: Does Globex pay up front?, status: open, by: Sam, at: 2026-12-13 }\nsource: { connection: hush_db, table: clients, key: client_id, decided: [{ statement: Record the BINDLEAK churn flag only for Globex accounts., status: open, by: Sam, at: 2026-12-10 }] }\n"),
+            ("sources/hush_db.yaml", "connection: hush_db\nkind: postgres\ndescription: h\nprivate: true\n"),
         ]);
         let ont = compile(&d);
         let s = PrivateSet::of(&ont);
@@ -3263,15 +3294,17 @@ mod tests {
         assert_eq!(op(serde_json::json!({ "op": "set_decision_status", "kind": "entity", "name": "client", "decision": "2026-12-11", "status": "decided" })).as_deref(), Some("decision 2026-12-11 on client"));
         assert_eq!(op(serde_json::json!({ "op": "set_decision_status", "kind": "entity", "name": "Client", "decision": "shown1", "status": "decided" })), None);
         assert_eq!(op(serde_json::json!({ "op": "set_decision_status", "kind": "entity", "name": "Client", "decision": "2026-12-13", "status": "decided" })), None);
+        // a binding that reads a private source is hidden with its decisions (the re-check of the review)
+        assert_eq!(op(serde_json::json!({ "op": "set_decision_status", "kind": "entity", "name": "Client", "binding": true, "decision": "2026-12-10", "status": "decided" })).as_deref(), Some("Client's binding"));
         // S2: a word for a private field, in any case, names the field
         assert!(op(serde_json::json!({ "op": "add_term", "term": "cut", "means": "client.FEE" })).is_some());
         assert_eq!(op(serde_json::json!({ "op": "add_term", "term": "id", "means": "client.CLIENT_ID" })), None);
         // B2: W184 on the private field and the private link is held back whole
         let mut j = serde_json::json!({ "still_open": crate::validate::validate(&ont).diags.iter().filter(|x| x.code == "W184").map(|x| serde_json::to_value(x).unwrap()).collect::<Vec<_>>() });
-        assert_eq!(j["still_open"].as_array().map(|a| a.len()), Some(2), "{}", j);
+        assert_eq!(j["still_open"].as_array().map(|a| a.len()), Some(3), "{}", j);
         hold_back_diags(&mut j, &s, &Scrub::new(&ont, &s));
         let text = j.to_string();
-        assert!(!text.contains("FEELEAK") && !text.contains("LINKLEAK"), "{}", text);
+        assert!(!text.contains("FEELEAK") && !text.contains("LINKLEAK") && !text.contains("BINDLEAK"), "{}", text);
         let _ = std::fs::remove_dir_all(&d);
     }
 
