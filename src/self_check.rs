@@ -507,6 +507,15 @@ mod tests {
         assert!(raised_by(&before, &after, "Priya Shah").is_empty());
         // a caller with no person is never asked
         assert!(raised_by(&before, &after, "").is_empty());
+        // an app's caller is its sign-in: `by` the name it spells is that person, and a warning names the person
+        // People knows, never the sign-in label (0.4.21 review)
+        let (d3, after) = after_of("Priya Shah", "open", "signin");
+        assert!(raised_by(&before, &after, "priyashah at harborpine.example").is_empty(), "the person a sign-in spells");
+        let _ = std::fs::remove_dir_all(&d3);
+        let (d4, after) = after_of("Acme", "open", "signin-acme");
+        let got = raised_by(&before, &after, "samlee at harborpine.example");
+        assert!(got.len() == 1 && got[0].message.contains("you work for Sam Lee"), "{:?}", got);
+        let _ = std::fs::remove_dir_all(&d4);
         for d in [d0, d1, d2] {
             let _ = std::fs::remove_dir_all(&d);
         }

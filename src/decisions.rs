@@ -554,8 +554,10 @@ pub fn reads_as_rule(statement: &str) -> bool {
         if ASKING.contains(&next) {
             return false;
         }
-        // "Store 14 is missing …" is about a store; "Store the fee in USD" is a rule
-        if ALSO_NOUNS.contains(start) && !TAKES.contains(&next) {
+        // "Store 14 is missing …" is about a store; "Store the fee in USD" is a rule, and so is a plural with no
+        // "the" before how to keep it ("Record counterproposals without inferring acceptance", "Model refunds as …")
+        let then = words.get(first.len() + 1).map(String::as_str).unwrap_or("");
+        if ALSO_NOUNS.contains(start) && !TAKES.contains(&next) && !matches!(then, "as" | "without" | "into") {
             return false;
         }
         // "Don't know who owns the feed yet": nobody knows yet, which is a question
@@ -762,7 +764,7 @@ mod tests {
             assert!(reads_as_rule(rule), "{:?} reads as a rule", rule);
         }
         // what an AI really writes, and the rules a review found (0.4.21 review)
-        for rule in ["Record each partner's reply as it comes.", "Store the fee in USD.", "Use only paid orders.", "Track every change to the rate card.", "Never infer the renewal from silence."] {
+        for rule in ["Record each partner's reply as it comes.", "Store the fee in USD.", "Use only paid orders.", "Track every change to the rate card.", "Never infer the renewal from silence.", "Record counterproposals without inferring acceptance.", "Model refunds as negative orders."] {
             assert!(reads_as_rule(rule), "{:?} reads as a rule", rule);
         }
         for question in ["Which tables hold each brand's spend?", "Record whether Globex accepted the fee", "Keep or drop the old status?", "Keep or drop the old status", "Owner of the feed not confirmed yet", "Records show the fee was paid in March", "Is the fee monthly? Record it either way", "Keep", "Useful to know which team owns it", "",
