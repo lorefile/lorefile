@@ -1,6 +1,6 @@
 # Spec: Cards inside Claude and ChatGPT chats
 
-Written 2026-12-15 for Vinay to decide on. **Status: proposed. Nothing built.**
+Written 2026-12-15 for Vinay to decide on. **Status: Decided 2026-12-15 by Vinay: all 12 as recommended. Not built; built after My branch, stacked on it, one release.**
 
 **Base:** `main` at `0994074` (0.4.19). **Builds on:** [My branch](2026-12-15-my-branch.md) (decided, not built yet, lorefile/lorefile#151) and [#116, AI connections that need no server memory](2026-12-11-issue-116-mcp-without-sessions.md).
 
@@ -433,24 +433,24 @@ Checked on lorefile-app `main` at `926f2c2` (0.4.18). AI apps connect at `/_app/
 
 ---
 
-## Part 8 · Decisions for Vinay
+## Part 8 · Decisions (decided 2026-12-15)
 
-The recommendation is first and in bold.
+Vinay decided all 12 on 2026-12-15, each as recommended ("Yes, as recommended"). The chosen option is in bold, and the last column says why.
 
-| # | Question | Options | Why |
+| # | Question | Options | Decided |
 |---|---|---|---|
-| 1 | Which tools get a card in the first release? | **A. The three saves, `describe`, `summary` and a new `needs_you`.** B. The saves only. | A covers the four moments you named. Every other tool stays text. |
-| 2 | How does the AI get Needs you? | **A. A new read tool, `needs_you`: open questions, waiting suggestions, asks and warnings in one answer.** B. A card on `list(kind="decision", status="open")` only. | The page's Needs you is more than questions. With B, "what's waiting for me?" misses the suggestions. |
-| 3 | Where does a card's data go? | **A. `structuredContent`, as a subset of the text, 8 KB at most.** B. The result's `_meta`, which only the card sees. | ChatGPT shows `structuredContent` to the model, so A means the card and the AI always see the same thing. B would let a card show what the AI was never told. |
-| 4 | What can a card's buttons do? | **A. Open a Lorefile page, nothing else.** B. Also an "Ask my AI to fix these" button that sends a chat message (`ui/message`). | A keeps rule 1 simple: a card can't make anything happen. B is handy, but it types into the chat for the person. Leave it for later. |
-| 5 | Whose look? | **A. The host's fonts and colours, Lorefile's words and oxblood button.** B. Lorefile's own paper look. | Both hosts ask for their own fonts and light/dark support. A sits in the chat like vidIQ's cards do. B would look pasted in, and has no dark mode today. |
-| 6 | A card on every `summary`? | **A. A full card when it's called plain; a one-line strip with `task`, `area` or `max_words`.** B. No card on `summary`; health only through `needs_you`. | The AI calls `summary` first in most chats, sometimes several times. A shows the health once, where you'd look. |
-| 7 | Cards over stdio (`lorefile mcp`)? | **A. No.** B. Yes, without a button. | Over stdio Lorefile has no page address, and Claude Code draws no card anyway. |
-| 8 | When does it ship? | **A. Built after My branch, stacked on its branch, out as one release with it.** B. On its own first, with today's "Review and accept" words, then changed for My branch. | The save card's words and button change with My branch ("Publish ↗"). A builds them once and tests once (one PR, one test run). B ships sooner but redoes the save card. |
-| 9 | Stable or experimental? | **A. Experimental in its first release.** `_meta.ui`, `structuredContent`'s shape (`v: 1`) and `needs_you` may change. The text answers keep every stable line. | Hosts are still adding to MCP Apps (side panel, app tools). STABILITY.md says it in one paragraph. |
-| 10 | One page for all cards, or one per card? | **A. One `card.html`.** B. Four files. | One place to escape, test and check for outside links, and one cached page per host. |
-| 11 | Rows on the save card? | **A. Up to 5 new inline rows, masked, also added to the text as `new_rows`.** B. Only "Adds 2 rows to Partner" and the link. | You asked for rows you can read (0.4.19 put them on the page). They are the rows the AI just wrote, so nothing new reaches the model. |
-| 12 | Full screen or side panel? | **A. Inline only in the first release.** B. A full-screen Picture of a review. | The side panel is still rolling out in Claude and not on mobile. The Picture is the page's job; the button opens it. |
+| 1 | Which tools get a card in the first release? | **A. The three saves, `describe`, `summary` and a new `needs_you`.** B. The saves only. | **Decided: A.** A covers the four moments you named. Every other tool stays text. |
+| 2 | How does the AI get Needs you? | **A. A new read tool, `needs_you`: open questions, waiting suggestions, asks and warnings in one answer.** B. A card on `list(kind="decision", status="open")` only. | **Decided: A.** The page's Needs you is more than questions. With B, "what's waiting for me?" misses the suggestions. |
+| 3 | Where does a card's data go? | **A. `structuredContent`, as a subset of the text, 8 KB at most.** B. The result's `_meta`, which only the card sees. | **Decided: A.** ChatGPT shows `structuredContent` to the model, so A means the card and the AI always see the same thing. B would let a card show what the AI was never told. |
+| 4 | What can a card's buttons do? | **A. Open a Lorefile page, nothing else.** B. Also an "Ask my AI to fix these" button that sends a chat message (`ui/message`). | **Decided: A.** A keeps rule 1 simple: a card can't make anything happen. B is handy, but it types into the chat for the person. Leave it for later. |
+| 5 | Whose look? | **A. The host's fonts and colours, Lorefile's words and oxblood button.** B. Lorefile's own paper look. | **Decided: A.** Both hosts ask for their own fonts and light/dark support. A sits in the chat like vidIQ's cards do. B would look pasted in, and has no dark mode today. |
+| 6 | A card on every `summary`? | **A. A full card when it's called plain; a one-line strip with `task`, `area` or `max_words`.** B. No card on `summary`; health only through `needs_you`. | **Decided: A.** The AI calls `summary` first in most chats, sometimes several times. A shows the health once, where you'd look. |
+| 7 | Cards over stdio (`lorefile mcp`)? | **A. No.** B. Yes, without a button. | **Decided: A.** Over stdio Lorefile has no page address, and Claude Code draws no card anyway. |
+| 8 | When does it ship? | **A. Built after My branch, stacked on its branch, out as one release with it.** B. On its own first, with today's "Review and accept" words, then changed for My branch. | **Decided: A.** The save card's words and button change with My branch ("Publish ↗"). A builds them once and tests once (one PR, one test run). B ships sooner but redoes the save card. |
+| 9 | Stable or experimental? | **A. Experimental in its first release.** `_meta.ui`, `structuredContent`'s shape (`v: 1`) and `needs_you` may change. The text answers keep every stable line. | **Decided: A.** Hosts are still adding to MCP Apps (side panel, app tools). STABILITY.md says it in one paragraph. |
+| 10 | One page for all cards, or one per card? | **A. One `card.html`.** B. Four files. | **Decided: A.** One place to escape, test and check for outside links, and one cached page per host. |
+| 11 | Rows on the save card? | **A. Up to 5 new inline rows, masked, also added to the text as `new_rows`.** B. Only "Adds 2 rows to Partner" and the link. | **Decided: A.** You asked for rows you can read (0.4.19 put them on the page). They are the rows the AI just wrote, so nothing new reaches the model. |
+| 12 | Full screen or side panel? | **A. Inline only in the first release.** B. A full-screen Picture of a review. | **Decided: A.** The side panel is still rolling out in Claude and not on mobile. The Picture is the page's job; the button opens it. |
 
 ---
 
