@@ -237,6 +237,9 @@ kbd{display:inline-block;font:var(--fw-mid) var(--fs-micro)/1.4 var(--mono);bord
 .main > .app-frame[hidden],.app-off[hidden]{display:none}
 footer a.ft-app{font-weight:var(--fw-strong)}
 .scroll-x{overflow-x:auto;max-width:100%}.scroll-x td,.scroll-x th{white-space:nowrap}
+.rt-wrap td,.rt-wrap th{white-space:normal}.rt td{min-width:120px;max-width:360px}.rt-sort{font-weight:var(--fw-strong);text-align:left;white-space:nowrap}
+.rt-cell{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;overflow-wrap:anywhere}.rt-cell.open{display:block;-webkit-line-clamp:unset}
+.rt-tools{margin:var(--sp-2) 0}.rv-rowchg{margin:var(--sp-1) 0;padding-left:var(--sp-3);border-left:var(--hair) solid var(--rule)}.rv-rows{margin:var(--sp-2) 0}.rv-rows caption{text-align:left;color:var(--ink-2);font-size:var(--fs-small);padding-bottom:var(--sp-1)}
 /* the page head (Part 5): eyebrow, serif title, one sans sentence, tools at the right */
 .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--sp-5);flex-wrap:wrap}
 .ph-text{display:flex;flex-direction:column;gap:var(--sp-1);min-width:0}
@@ -5389,13 +5392,14 @@ function entityNotes(d, ft, own, undesc){
   const srcWordsFor = (s) => ['csv', 'parquet', 'duckdb'].includes(String(s.kind).toLowerCase()) ? 'readable here' : srcWords(s.kind);
   dl += row('Source', src ? `<span>${esc(src.connection)} → table ${esc(src.table || '')} <span class="hint">(${esc(srcWordsFor(src))})</span></span>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div>`
     : rowsOf ? `<span>${esc(d.extends)}'s rows where ${esc(ft.where)}</span>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div>`
+    : d.inline_instances ? `<span>${esc(plural(d.inline_instances, 'row'))} written in its file <button type="button" class="lnk" onclick="switchTab('data')">See them</button></span>`
     : `<span class="warnc">No data behind it yet</span>${ro() ? '' : `<div><button class="small" onclick="switchTab('data')">Bind a table</button></div>`}`);
   if (d.iri) dl += row('IRI', `<span class="iri" title="The standard identity other tools (OWL, SKOS, SHACL, Apache Ossie) know this entity by. Set it with iri: in the YAML.">${esc(d.iri)}</span>`);
   h += `<dl class="notes-dl">${dl}</dl>`;
   const look = [];
   if (undesc.length) look.push([`${plural(undesc.length, 'field has', 'fields have')} no plain words`.replace(/^1 fields have/, '1 field has'), ro() ? '' : `<button class="small" onclick="ui.typeTab='fields';addWords(${jq('f-' + undesc[0].name)})">Add words</button>`]);
   if (!d.description) look.push(['No description yet', ro() ? '' : `<button class="small" onclick="addWords('desc')">Write it</button>`]);
-  if (!src && !rowsOf) look.push(['No data behind it', '']);
+  if (!src && !rowsOf && !d.inline_instances) look.push(['No data behind it', '']);
   if (!d.owner) look.push(['Nobody owns it yet', '']);
   h += `<div class="nt-sec"><div class="nt-sec-h">Look at</div>${look.length ? look.map(([t, b]) => `<div class="nt-look"><b>${esc(t)}</b>${b}</div>`).join('') : '<div class="hint">Nothing here: every field has words and it has data behind it.</div>'}</div>`;
   h += refsSection(d);
@@ -5509,6 +5513,43 @@ async function rowsTable(name, limit){
   const head = rows.from_sample ? `<h4 class="lg-h">Sample rows, not the truth ${first}</h4><div class="hint">${esc(rows.from_sample)}</div>` : `<h4 class="lg-h">Rows ${first}</h4>`;
   return head + `<div class="scroll-x"><table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${(rows.rows||[]).map(r => `<tr>${cols.map(c => `<td class="mono">${esc(typeof r[c]==='object'?JSON.stringify(r[c]):r[c])}</td>`).join('')}</tr>`).join('')}</table></div>`;
 }
+// ---------- an entity's rows as a table you can use (0.4.19, item 8): fields as columns in plain words, a filter,
+// sort by a column, open questions marked on their row, the first 25 rows then Show all, long text clamped to two
+// lines and opened on click, and Open in Data & SQL. Nothing is exported or downloaded ----------
+const RT = {};
+const RT_FIRST = 25;
+async function recordsHtml(d){
+  const name = d.name;
+  let rows = null; try { rows = await api(B + `/api/instances?name=${encodeURIComponent(name)}&limit=5000`); } catch (e) { rows = null; }
+  if (!rows || rows.error) return `<div class="failed">Couldn’t read the rows: ${esc((rows && rows.error) || 'the server did not answer')}</div>`;
+  // the open questions on each row, as To settle has them ("Client:acme")
+  let st = null; try { st = await api(B + '/api/settle?limit=500'); } catch (e) { st = null; }
+  const open = {}; ((st && st.rows) || []).filter(q => q.on === 'row' && q.open === name).forEach(q => { const k = String(q.name).split(':').slice(1).join(':'); (open[k] = open[k] || []).push(q.statement); });
+  const props = (d.properties || []).map(p => p.name), keys = (d.properties || []).filter(p => p.key).map(p => p.name);
+  const seen = new Set(); (rows.rows || []).forEach(r => Object.keys(r).forEach(k => seen.add(k)));
+  const cols = keys.concat(props.filter(p => !keys.includes(p))).filter(c => seen.has(c)).concat([...seen].filter(c => !props.includes(c)));
+  const prev = RT[name] || {};
+  RT[name] = { rows: rows.rows || [], total: rows.total || 0, cols, key: keys[0] || cols[0], open, q: prev.q || '', sort: prev.sort || '', dir: prev.dir || 1, all: !!prev.all };
+  const id = skey(name);
+  return `<section class="hub-sec">${secHead('Rows', rows.total, `<button type="button" class="lnk" onclick="openSql(${jq('select * from "' + name + '" limit 100')})">Open in Data &amp; SQL</button>`)}<div class="row rt-tools"><label class="sr" for="rt-q-${id}">Filter the rows</label><input id="rt-q-${id}" class="idx-q w-mid" placeholder="Filter the rows…" value="${esc(RT[name].q)}" oninput="RT[${jq(name)}].q=this.value;rtDraw(${jq(name)})"></div><div id="rt-${id}">${rtTable(name)}</div></section>`;
+}
+const rtCell = (v) => v === null || v === undefined || v === '' ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+function rtTable(name){
+  const T = RT[name]; if (!T) return '';
+  const q = foldName(T.q);
+  let list = T.rows.filter(r => !q || T.cols.some(c => foldName(rtCell(r[c])).includes(q)));
+  if (T.sort) list = list.slice().sort((a, b) => { const x = rtCell(a[T.sort]), y = rtCell(b[T.sort]); if (!x && y) return 1; if (x && !y) return -1; return T.dir * x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' }); });
+  const shown = T.all ? list : list.slice(0, RT_FIRST);
+  const head = T.cols.map(c => `<th scope="col"><button type="button" class="lnk rt-sort" aria-sort="${T.sort === c ? (T.dir > 0 ? 'ascending' : 'descending') : 'none'}" title="${esc(c)}" onclick="rtSort(${jq(name)},${jq(c)})">${esc(labelOf(c))}${T.sort === c ? (T.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('');
+  const qs = (r) => T.open[rtCell(r[T.key])] || [];
+  const body = shown.map(r => `<tr>${T.cols.map((c, i) => { const v = rtCell(r[c]); const mark = i === 0 && qs(r).length ? ` <span class="tag warn small" title="${esc(qs(r).join(' · '))}">${esc(plural(qs(r).length, 'open question'))}</span>` : ''; return `<td>${v ? `<span class="rt-cell" tabindex="0" role="button" aria-expanded="false" onclick="rtOpen(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();rtOpen(this)}">${esc(v)}</span>` : '<span class="hint">—</span>'}${mark}</td>`; }).join('')}</tr>`).join('');
+  const foot = list.length > shown.length ? `<button type="button" class="lnk" onclick="RT[${jq(name)}].all=true;rtDraw(${jq(name)})">Show all ${grouped(list.length)}</button>` : '';
+  const said = q ? `<div class="hint">${esc(grouped(list.length))} of ${esc(plural(T.total, 'row'))} match</div>` : (T.rows.length < T.total ? `<div class="hint">The first ${grouped(T.rows.length)} of ${grouped(T.total)}; Data &amp; SQL reads them all.</div>` : '');
+  return `${said}<div class="scroll-x rt-wrap"><table class="rt"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${T.cols.length || 1}" class="hint">No row matches.</td></tr>`}</tbody></table></div>${foot}`;
+}
+function rtDraw(name){ const el = $('rt-' + skey(name)); if (el) el.innerHTML = rtTable(name); }
+function rtSort(name, c){ const T = RT[name]; if (!T) return; if (T.sort === c) T.dir = -T.dir; else { T.sort = c; T.dir = 1; } rtDraw(name); const b = [...document.querySelectorAll('#rt-' + skey(name) + ' .rt-sort')].find(x => x.title === c); if (b) b.focus(); }
+function rtOpen(el){ const on = el.classList.toggle('open'); el.setAttribute('aria-expanded', String(on)); }
 async function dataTab(d){
   const w = await api(B + '/api/where?name=' + encodeURIComponent(d.name));
   // sample rows beside the real system (format 3): where_is answers with the real system and says the sample is readable
@@ -5527,7 +5568,10 @@ async function dataTab(d){
     // sample rows and no real source named yet
     h += `<div class="card need"><b>Sample rows only</b><div>${esc(w.hint || '')}</div>${sampleLine}</div>` + await readsHtml(w, d.name, { rows: 25 }) + colsBlock(d, w);
   } else {
-    h += `<div class="card need"><b>No data bound yet</b><div>Agents can read the rules for ${esc(d.name)} but cannot check a real row. ${w.row_count ? `${w.row_count} inline rows are defined in the file.` : ''}</div></div>`;
+    // rows written in the file (0.4.19): shown as a table, as agents and Data & SQL read them (was "No data bound yet
+    // … cannot check a real row. 12 inline rows are defined in the file.", which hid them)
+    if (w.row_count) h += `<div class="hint">${(x => x.lead + (x.rest ? info('rows in the file', x.rest) : ''))(splitLead(`No source is bound: these ${plural(w.row_count, 'row')} are written in its file. Agents read them as they are, a check runs on them, and Data &amp; SQL queries them.`))}</div>` + await recordsHtml(d);
+    else h += `<div class="card need"><b>No data bound yet</b><div>Agents can read the rules for ${esc(d.name)} but cannot check a real row.</div></div>`;
   }
   h += `<h4 class="lg-h">${w.connection ? 'Change the binding' : 'Bind a table'}</h4><div class="stack-form"><label class="label" for="bind-conn">Connection</label><select id="bind-conn" ${ro()?'disabled':''}>${(O.sources||[]).map(s => `<option value="${esc(s.connection)}" ${w.connection===s.connection?'selected':''}>${esc(s.connection)} (${esc(s.kind)})</option>`).join('')}</select><label class="label" for="bind-table">Table</label><input id="bind-table" class="mono" value="${esc(w.table||'')}" placeholder="e.g. ${esc(snake(d.name))}s" ${ro()?'disabled':''}><label class="label" for="bind-key">Identified by</label><select id="bind-key" ${ro()?'disabled':''}>${d.properties.map(p => `<option value="${esc(p.name)}" ${(d.key===p.name)?'selected':''}>${esc(p.name)}</option>`).join('')}</select><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="patch({op:'set_source',type:${jq(d.name)},connection:$('bind-conn').value,table:$('bind-table').value,key:$('bind-key').value})">Save binding</button></div></div>`;
   return h;
@@ -6744,7 +6788,7 @@ async function hubBody(d, own, inh){
   const tabLink = (tab, label) => `<button type="button" class="lnk" onclick="switchTab('${tab}')">${esc(label)}</button>`;
   // where it sits and where its rows are, in one line
   const src = d.source && d.source.connection ? d.source : null;
-  const meta = [`Area ${esc(d.domain || 'none')}`, d.owner ? `Owner ${esc(owner(d.owner))}` : 'No owner yet', d.extends ? `a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : '', src ? `Rows in ${esc(src.connection)}${src.table ? ' · ' + esc(src.table) : ''} <span class="hint">(${esc(srcWords(src.kind))})</span> · ${tabLink('data', 'How an agent reads it')}` : (d.extends ? `Rows: ${esc(d.extends)}'s` : 'No data behind it yet')].filter(Boolean);
+  const meta = [`Area ${esc(d.domain || 'none')}`, d.owner ? `Owner ${esc(owner(d.owner))}` : 'No owner yet', d.extends ? `a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : '', src ? `Rows in ${esc(src.connection)}${src.table ? ' · ' + esc(src.table) : ''} <span class="hint">(${esc(srcWords(src.kind))})</span> · ${tabLink('data', 'How an agent reads it')}` : (d.extends ? `Rows: ${esc(d.extends)}'s` : d.inline_instances ? `${esc(plural(d.inline_instances, 'row'))} in its file · ${tabLink('data', 'See them')}` : 'No data behind it yet')].filter(Boolean);
   let h = `<div class="hub-meta">${meta.map(m => `<span>${m}</span>`).join('')}</div>`;
   // fields and links: one line each; the tab has the rest
   const undesc = own.filter(p => !(p.description || '').trim()).length;
@@ -7051,10 +7095,34 @@ const throughHtml = (r) => {
   const l = r.lets_through || [], row = (t) => `<div>${esc(t)}</div>`; if (!l.length) return '';
   return `<div class="rv-note bad" id="rv-through"><span aria-hidden="true">!</span> <span><b>More may get through</b>${l.slice(0, 12).map(row).join('')}${l.length > 12 ? `<details><summary class="lnk">Show all ${fmtN(l.length)}</summary>${l.slice(12).map(row).join('')}</details>` : ''}</span></div>`;
 };
+// rows a suggestion adds or takes out, as a small table (0.4.19): the first five, then Show all
+const RV_ROWS = 5;
+function rowsMini(rows, word){
+  if (!rows.length) return '';
+  const cols = []; rows.forEach(r => Object.keys(r).forEach(k => { if (!cols.includes(k)) cols.push(k); }));
+  const tr = (r) => `<tr>${cols.map(c => { const v = rtCell(r[c]); return `<td>${v ? `<span class="rt-cell" tabindex="0" role="button" aria-expanded="false" onclick="rtOpen(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();rtOpen(this)}">${esc(v)}</span>` : '<span class="hint">—</span>'}</td>`; }).join('')}</tr>`;
+  const head = `<thead><tr>${cols.map(c => `<th scope="col" title="${esc(c)}">${esc(labelOf(c))}</th>`).join('')}</tr></thead>`;
+  const caption = word === 'new' ? (rows.length === 1 ? '1 new row' : `${fmtN(rows.length)} new rows`) : (rows.length === 1 ? '1 row taken out' : `${fmtN(rows.length)} rows taken out`);
+  const first = `<div class="scroll-x rt-wrap rv-rows"><table class="rt"><caption>${caption}</caption>${head}<tbody>${rows.slice(0, RV_ROWS).map(tr).join('')}</tbody></table></div>`;
+  return first + (rows.length > RV_ROWS ? `<details class="rv-diff"><summary class="lnk">Show all ${fmtN(rows.length)}</summary><div class="scroll-x rt-wrap"><table class="rt">${head}<tbody>${rows.slice(RV_ROWS).map(tr).join('')}</tbody></table></div></details>` : '');
+}
 function changeHtml(c){
   const sym = SYM[c.op] || '~', cls = c.op === 'remove' ? 'rv-op-remove' : c.op === 'add' ? 'rv-op-add' : 'rv-op-change';
   const head = (title, extra) => `<div class="rv-head"><span class="rv-sym" aria-hidden="true">${sym}</span><b>${title}</b><span class="hint">${esc(KIND_WORD[c.kind] || c.kind)}${c.op === 'remove' ? ' · removed' : c.op === 'rename' ? ' · renamed' : c.op === 'add' ? ' · new' : ' · changed'}</span>${extra || ''}</div>`;
-  const diffs = (list) => { const l = list || []; return l.slice(0, 20).map(diffLine).join('') + (l.length > 20 ? `<details class="rv-diff"><summary class="lnk">Show all ${fmtN(l.length)}</summary>${l.slice(20).map(diffLine).join('')}</details>` : ''); };
+  const diffs = (list) => {
+    const all = list || [];
+    // rows (0.4.19): new rows and rows taken out as small tables; a changed row's fields under the row, each
+    // field: old → new. Was one paragraph per row ("its rows: client id: …, name: …")
+    const added = all.filter(d => d.row && !d.before).map(d => d.row), gone = all.filter(d => d.row && !d.after).map(d => d.row);
+    const l = [], groups = new Map();
+    all.filter(d => !d.row).forEach(d => {
+      const m = /^(row [^›]+?) › (.+)$/.exec(d.what || '');
+      if (m && String(d.at || '').startsWith('instances.')) { if (!groups.has(m[1])) { groups.set(m[1], []); l.push({ group: m[1] }); } groups.get(m[1]).push(Object.assign({}, d, { what: m[2] })); }
+      else l.push(d);
+    });
+    const one = (d) => d.group ? `<div class="rv-rowchg"><div class="hint strong">${esc(cap(d.group))}</div>${groups.get(d.group).map(diffLine).join('')}</div>` : diffLine(d);
+    return l.slice(0, 20).map(one).join('') + (l.length > 20 ? `<details class="rv-diff"><summary class="lnk">Show all ${fmtN(l.length)}</summary>${l.slice(20).map(one).join('')}</details>` : '') + rowsMini(added, 'new') + rowsMini(gone, 'taken out');
+  };
   const uses = (list) => (list && list.length) ? `<div class="rv-uses"><b>Still uses it:</b> ${list.map(esc).join(', ')}</div>` : '';
   let body = '';
   const fieldRows = (list) => (list || c.fields || []).map(x => `<div class="rv-field${x.op === 'change' ? '' : ' rv-' + x.op}"><span class="rv-sym" aria-hidden="true">${SYM[x.op] || '~'}</span><span class="mono">${esc(x.name)}</span> <span>${esc(x.type || '')}</span> ${x.op === 'rename' ? `<span class="hint">${esc(x.sentence)}</span>` : x.op === 'change' ? '' : `<span class="hint">${esc(x.description || '')}</span>`}${diffs(x.diffs)}${x.op === 'remove' ? ` <span class="hint">(removed)</span>${uses(x.uses)}` : ''}</div>`).join('');

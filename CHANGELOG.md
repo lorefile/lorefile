@@ -2,11 +2,13 @@
 
 ## 0.4.19 (2026-12-15)
 
-Pages that read like the entity page, review fixes, and a People list that holds only people. On 15 Dec ChatGPT fixed a real space by itself from one sentence; checking it showed three glitches, and the space's owner found most pages and the People list hard to read. Every page now follows the entity page: a small crumb, the sidebar's word as its title, one plain line, small-caps sections with their counts, the plain sentence before the code name, and what to look at in the Notes beside it. The file format is still 5, and no check's answer changes.
+Pages that read like the entity page, records as a table, review fixes, and a People list that holds only people. On 15 Dec ChatGPT fixed a real space by itself from one sentence; checking it showed three glitches, and the space's owner found most pages and the People list hard to read. Every page now follows the entity page: a small crumb, the sidebar's word as its title, one plain line, small-caps sections with their counts, the plain sentence before the code name, and what to look at in the Notes beside it. The file format is still 5, and no check's answer changes.
 
 ### Upgrading from 0.4.18
 
 - Nothing to do. A row that keeps an open question as "Open. …" (a full stop) now gets W175, as "Open: …" did; a bare "Open." status word, a status table's row whose field is the bare word (`name: Open`), "open: true" and opening hours ("Open: 9am to 5pm", "Open: Mon–Fri") don't. "Open: 2027 budget owner?" does.
+- Two more warnings, with their `fix`, from the rows themselves: W182, a row field filled with words saying it doesn't apply ("Not in scope for this partnership record", "N/A", "No partner feed established") instead of left empty; W183, a field declared `string` whose rows hold dates (`version_date`), or a status, priority, stage or kind field whose rows repeat a few short values. Neither stops a save, and the format is unchanged.
+- A review answer's line for a row added or taken out carries the row's fields (`row`), for the review's table.
 - A new warning, W181: a decision's `by` is the same as its own source's `ref` (`by: Harbor intake form`, `ref: Harbor intake form`), or is a name marked Not a person on People. It never stops a save, and an agent that touches the decision hears it with its fix.
 - A review's warnings line counts after the change: `fixes_warnings` (how many of the space's warnings it fixes), `other_warnings` (how many of those it leaves, which it didn't cause; it counted the space's warnings before) and `warnings_line` in words. A warning counts as fixed only when its item has no such warning left (a row with two "Open:" notes, one fixed, still has its W175). A propose answer (`propose_patch`, `propose_change`, `propose_bundle`, `learn_file`, `learn_run`) says `fixes`: "Fixes 2 warnings the space had (W175, W176)."; a caller who may not see a space's private definitions doesn't get it.
 - `GET /api/settle` lists the open questions (To settle): `total` and the first `rows`. Needs you lists them and counts them in its badge.
@@ -60,6 +62,54 @@ ALREA [onboarded for] ACE                             ALREADY IN YOUR SPACE    (
 - The figure counts connections that change and those drawn for context apart, so dashed lines never sit over "0 connections".
 - A connection's label is never placed on a section's heading or its line of words.
 - The picture says "fields", as the entity page does, not "columns".
+
+### New: records as a table you can use
+
+An entity whose rows are written in its own file (`instances:`) said "No data bound yet. Agents can read the rules for Partner but cannot check a real row. 37 inline rows are defined in the file." and hid them; "cannot check a real row" was wrong too, since a check and Data & SQL read them. Its Data tab now shows them, with every name made up:
+
+```
+ROWS · 37                                                              Open in Data & SQL
+[Filter the rows…]
+Partner id ↑      Name             Status     Priority   Version date   Warehouse status
+acme              Acme             open       High       2026-12-01     Not in scope for this partnership
+                                                                         record; no client warehouse…
+acme-logistics    Acme Logistics   open       High       2026-12-14     Open. Which warehouse holds the
+  [1 open question]                                                      shipment rows?
+…                                                                                     Show all 37
+```
+
+- Fields are columns in plain words (the code name on hover); click a heading to sort, again to reverse.
+- The filter narrows on any column; the open questions To settle holds for a row are marked on it.
+- The first 25 rows, then Show all; long text in two lines, the rest on a click. Nothing is exported or downloaded.
+- The entity's Notes say "37 rows written in its file · See them", not "No data behind it".
+
+On a review, rows a suggestion adds or takes out are a small table ("2 new rows", five then Show all), and a changed row is said under its name, each field that changed old → new:
+
+```
+BEFORE (0.4.18)                                          AFTER (0.4.19)
+its rows: partner id: globex-freight, name: Globex       Row globex
+  Freight, status: open, priority: High, version date:     status: disputed → resolved
+  2026-12-15, warehouse status: Postgres replica, …        priority: Critical → Low
+row globex › status: disputed → resolved                 2 NEW ROWS
+row globex › priority: Critical → Low                    Partner id      Name           Status  Priority …
+                                                         globex-freight  Globex Freight open    High
+                                                         initech-retail  Initech Retail open    Low
+```
+
+### New: W182 and W183, from the rows themselves
+
+```
+W182 row `acme` of `Partner` fills a field with text saying it doesn't apply: `warehouse_status` ("Not in scope for this
+     partnership record; no client warehous…"). A field that doesn't apply is left empty (it is optional unless
+     `required: true`); if why matters, say it once in a decision on the row
+W183 entity `Partner` declares as plain text what its rows hold as typed values: `status` (disputed, open, resolved:
+     `type: enum`, `values: [disputed, open, resolved]`), `priority` (Critical, High, Low: …), `version_date` (dates:
+     `type: date`). A typed field lets a check and an agent read it as what it is
+```
+
+- W182 reads only text fields: a field typed as one of a few values keeps its own words ("Not started").
+- W183 needs every value of a date field to be a date, and a status, priority, stage or kind field to repeat a few short values (eight at most, four words each); a sentence-long status stays text.
+- Each has its `fix` in an agent's answer, and the agent hears it in what it touched (`still_open`).
 
 ### Changed: every page in the entity page's order
 

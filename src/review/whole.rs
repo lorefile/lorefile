@@ -211,15 +211,29 @@ fn rows_lines(kind: &str, key: &str, name: &str, gone: &[&Json], new: &[&Json]) 
                     d
                 }));
             }
-            None => out.push(line(key, name, item("instances", x), String::new())),
+            None => out.push(with_row(line(key, name, item("instances", x), String::new()), x)),
         }
     }
     for (j, y) in new.iter().enumerate() {
         if !paired.contains(&j) {
-            out.push(line(key, name, String::new(), item("instances", y)));
+            out.push(with_row(line(key, name, String::new(), item("instances", y)), y));
         }
     }
     out
+}
+
+/// A row added or taken out, as its fields (0.4.19), for the review to show the rows as a small table: who decided
+/// it is said apart, and a password in a value is shown as in the line's words.
+fn with_row(mut d: Json, row: &Json) -> Json {
+    let fields: Map = row
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| k.as_str() != "decided")
+        .map(|(k, v)| (k.clone(), match v { Json::String(s) => json!(crate::sources::mask_text(s)), Json::Null => Json::Null, other => json!(plain(other)) }))
+        .collect();
+    d["row"] = Json::Object(fields);
+    d
 }
 
 /// Every key two definitions differ in, the weighty ones first. `skip`: keys with a place of their own.

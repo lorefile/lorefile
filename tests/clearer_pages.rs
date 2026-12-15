@@ -256,3 +256,102 @@ fn people_hold_only_people_and_one_person_once() {
     assert!(tools.contains("a document, an archive, a form, a system or another company goes in `source`, never in `by`"), "propose_patch says it");
     let _ = fs::remove_dir_all(&dir);
 }
+
+const PARTNER: &str = "entity: Partner
+description: A company we exchange data with under an agreement.
+properties:
+  partner_id: { type: string, key: true }
+  name: string
+  status: string
+  warehouse_status: string
+instances:
+  - { partner_id: acme, name: Acme, status: open, warehouse_status: Snowflake share. }
+  - { partner_id: globex, name: Globex, status: disputed, warehouse_status: Nightly BigQuery export. }
+  - { partner_id: initech, name: Initech, status: open, warehouse_status: CSV drop each month. }
+";
+
+/// Items 8 to 10 (added to 0.4.19, every name made up): a review shows the rows it adds as a table and a changed row
+/// field by field; a row field filled with "doesn't apply" text is W182 and a few repeated values kept as text W183,
+/// each with its fix in the agent's answer.
+#[test]
+fn rows_show_as_a_table_on_the_review_and_filler_and_untyped_values_are_asked() {
+    let dir = space("rows");
+    fs::write(dir.join("types/partner.yaml"), PARTNER).unwrap();
+    let ops = json!([
+        { "op": "set_row", "type": "Partner", "key": "globex", "set": { "warehouse_status": "Nightly BigQuery export, kept 400 days." } },
+        { "op": "set_row", "type": "Partner", "key": "umbrella", "set": { "name": "Umbrella", "status": "open", "warehouse_status": "Not applicable for this partner." } }
+    ]);
+    let r = talk(&dir, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "ops": ops, "reason": "Umbrella joins." } } })]);
+    let a = answer(&r[0]);
+    let w182 = a["diagnostics"].as_array().unwrap().iter().find(|d| d["code"] == "W182").cloned().unwrap_or_else(|| panic!("W182 in what it adds: {}", a));
+    assert!(w182["message"].as_str().unwrap().contains("row `umbrella`") && w182["fix"].as_str().unwrap().contains("Leave those fields empty"), "{}", w182);
+    // W183 was there before (status repeats open), so it is still open in what the change touched, with its fix
+    let w183 = a["still_open"].as_array().into_iter().flatten().find(|d| d["code"] == "W183").cloned().unwrap_or_else(|| panic!("W183 still open: {}", a));
+    assert!(w183["message"].as_str().unwrap().contains("`status` (disputed, open: `type: enum`"), "{}", w183);
+    assert!(w183["fix"].as_str().unwrap().contains("`type: enum`"), "{}", w183);
+    // the review: the new row as a row of fields, the changed row field by field
+    let id = a["queued"].as_str().unwrap().to_string();
+    let srv = serve(&dir);
+    let rv = http(srv.port, "GET", &format!("/api/proposals/{}/review", id), None);
+    let partner = rv["changes"].as_array().unwrap().iter().find(|c| c["name"] == "Partner").cloned().unwrap();
+    let diffs = partner["diffs"].as_array().unwrap();
+    let added = diffs.iter().find(|d| d["row"]["partner_id"] == "umbrella").unwrap_or_else(|| panic!("the new row's fields: {}", partner));
+    assert_eq!((added["before"].as_str(), added["row"]["name"].as_str()), (Some(""), Some("Umbrella")));
+    assert!(added["row"].get("decided").is_none());
+    assert!(diffs.iter().any(|d| d["what"] == "row globex › warehouse status" && d["before"] == "Nightly BigQuery export." && d["after"] == "Nightly BigQuery export, kept 400 days." && d.get("row").is_none()), "{}", partner);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The page's rows table (item 8) and the review's rows table, run in node: the first 25 rows then Show all, a
+/// filter, sort by a column, an open question marked on its row, an empty cell, columns in plain words.
+#[test]
+fn the_rows_table_filters_sorts_and_marks_open_questions() {
+    let has_node = Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_node {
+        assert!(std::env::var_os("CI").is_none(), "node is needed for the rows table checks, and CI has it");
+        return;
+    }
+    let cut = |from: &str, to: &str| -> String {
+        let a = PAGE.find(from).unwrap_or_else(|| panic!("{}", from));
+        let b = a + PAGE[a..].find(to).unwrap_or_else(|| panic!("{}", to));
+        PAGE[a..b].to_string()
+    };
+    let table = cut("// ---------- an entity's rows as a table you can use", "async function dataTab(d){");
+    let mini = cut("// rows a suggestion adds or takes out, as a small table", "function changeHtml(c){");
+    let stubs = r#"
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const jq = (s) => esc(JSON.stringify(String(s ?? '')));
+const grouped = (n) => Number(n || 0).toLocaleString('en-US'), fmtN = grouped;
+const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
+const labelOf = (n) => { const s = String(n).replace(/_/g, ' '); return s.charAt(0).toUpperCase() + s.slice(1); };
+const foldName = (s) => String(s || '').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+const skey = (s) => String(s).replace(/[^\w-]/g, '_');
+const $ = () => null;
+"#;
+    let body = r#"
+const rows = []; for (let i = 1; i <= 30; i++) rows.push({ partner_id: 'p' + String(i).padStart(2, '0'), name: i === 7 ? 'Globex <b>Freight</b>' : 'Acme ' + i, status: ['open', 'disputed', 'resolved'][i % 3], note: i === 3 ? null : 'x'.repeat(i) });
+RT.Partner = { rows, total: 30, cols: ['partner_id', 'name', 'status', 'note'], key: 'partner_id', open: { p05: ['Which warehouse holds the rows?'] }, q: '', sort: '', dir: 1, all: false };
+const first = rtTable('Partner');
+RT.Partner.q = 'disputed'; const filtered = rtTable('Partner');
+RT.Partner.q = ''; RT.Partner.sort = 'status'; RT.Partner.dir = -1; const sorted = rtTable('Partner');
+RT.Partner.sort = ''; RT.Partner.all = true; const all = rtTable('Partner');
+const mini = rowsMini(rows.slice(0, 7).map(r => ({ partner_id: r.partner_id, name: r.name })), 'new');
+const count = (h, re) => (h.match(re) || []).length;
+console.log(JSON.stringify({ firstRows: count(first, /<tr>/g) - 1, showAll: /Show all 30/.test(first), filtered: count(filtered, /<tr>/g) - 1, filterSaid: /10 of 30 rows match/.test(filtered),
+  sortedFirst: (/<tbody><tr><td><span[^>]*>([^<]*)</.exec(sorted) || [])[1], allRows: count(all, /<tr>/g) - 1, marked: /p05<\/span> <span class="tag warn small" title="Which warehouse holds the rows\?">1 open question/.test(first),
+  empty: /<span class="hint">—<\/span>/.test(first), header: /Partner id/.test(first) && /title="partner_id"/.test(first), escaped: !/<b>Freight/.test(all) && /&lt;b&gt;Freight/.test(all),
+  mini: { caption: /<caption>7 new rows<\/caption>/.test(mini), more: /Show all 7/.test(mini), firstFive: count(mini.split('<details')[0], /<tr>/g) - 1 } }));
+"#;
+    let script = format!("{}\n{}\n{}\n{}", stubs, table, mini, body);
+    let out = Command::new("node").arg("-e").arg(&script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let got: Json = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(got["firstRows"], 25, "the first 25: {}", got);
+    assert_eq!(got["showAll"], true);
+    assert_eq!((got["filtered"].as_u64(), got["filterSaid"].as_bool()), (Some(10), Some(true)), "{}", got);
+    assert_eq!(got["sortedFirst"], "p02", "sorted by status, z to a (resolved first), ties in the rows' order: {}", got);
+    assert_eq!(got["allRows"], 30);
+    assert_eq!(got["marked"], true, "the open question on its row: {}", got);
+    assert_eq!((got["empty"].as_bool(), got["header"].as_bool(), got["escaped"].as_bool()), (Some(true), Some(true), Some(true)), "{}", got);
+    assert_eq!(got["mini"], json!({ "caption": true, "more": true, "firstFive": 5 }));
+}
