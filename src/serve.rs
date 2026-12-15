@@ -583,7 +583,9 @@ const INSIDE: &str = "inside:";
 /// The page's own items an app can replace with a link of its own or hide (#137), by the names they
 /// keep: "How to use it" and "Agents" in the side menu's Use group, and "Connect an agent" in the
 /// footer (and in the header's "⋯" menu, which opens the same thing).
-pub const PAGE_ITEMS: [&str; 3] = ["how_to_use", "agents", "connect_agent"];
+/// Since 0.4.21 also "Data & SQL" in the Use group (`data`, for an app that wants no SQL page), and the link to
+/// where sign-ins are managed (`team`: People's last line and Settings, Lorefile's own Settings › Team without it).
+pub const PAGE_ITEMS: [&str; 5] = ["how_to_use", "agents", "connect_agent", "data", "team"];
 
 /// One of the page's own items, replaced with a link of the app's or hidden (#137), checked
 /// (`page_item`). `link: None` hides it; a link's group is not used.
@@ -1137,6 +1139,12 @@ fn str_field<'a>(body: &'a Json, key: &str) -> &'a str {
     body.get(key).and_then(|v| v.as_str()).unwrap_or("")
 }
 
+/// What this build can do that another can't (0.4.21): `sql`, whether it reads rows with SQL (the `duckdb`
+/// feature). The page draws no Data & SQL, and no "Open in Data & SQL", where it can't.
+fn can_json() -> Json {
+    json!({ "sql": crate::mcp::SQL_HERE })
+}
+
 fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConfig) -> Json {
     let ont = &st.ont;
     // a large space: a small first answer, and every list in pages from /api/list (readiness WP 5)
@@ -1147,6 +1155,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
             ("version", json!(env!("CARGO_PKG_VERSION"))),
             ("namespace", json!(ont.iris.namespace)),
             ("rdf", json!(cfg!(feature = "rdf"))),
+            ("can", can_json()),
             ("ok", json!(st.report.ok())),
             ("dir", json!(st.dir.display().to_string())),
             ("root", json!(root)),
@@ -1226,6 +1235,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
         "version": env!("CARGO_PKG_VERSION"),
         "namespace": ont.iris.namespace,
         "rdf": cfg!(feature = "rdf"),
+        "can": can_json(),
         "diagnostics": st.report.diags,
         "advice": crate::validate::advise(ont),
         "ok": st.report.ok(),
@@ -2039,7 +2049,7 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             Err(e) => return json_response(200, &json!({ "on": true, "unknown": true, "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": null })),
         };
         return match crate::branch::draft(&repo, &draft_key(req, &by)) {
-            Ok(d) => json_response(200, &json!({ "on": true, "review_required": ctx.require_review, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", draft_key(req, &by)), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
+            Ok(d) => json_response(200, &json!({ "on": true, "review_required": ctx.require_review, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", draft_key(req, &by)), "branch_words": crate::mine::branch_words("drafts/", true, None), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
             Err(e) => json_response(200, &json!({ "on": true, "unknown": true, "error": e, "draft": null })),
         };
     }
@@ -2206,6 +2216,18 @@ fn branch_has_ai(repo: &crate::branch::Repo, d: &crate::branch::Draft) -> bool {
     crate::mine::saves(repo, d).map(|all| all.iter().any(|s| s.live() && s.by_agent())).unwrap_or(false)
 }
 
+/// Everyone People names, and the person the caller says they are: who a sign-in name can be tied to (0.4.21).
+fn names_with(ont: &crate::ontology::Ontology, req: &Asked) -> Vec<String> {
+    let mut names = crate::people::named(ont);
+    for me in [header_name(req), req.me.person().map(|p| p.name.clone())].into_iter().flatten() {
+        let me = crate::trust::who_said(&me);
+        if me != "a person" {
+            names.push(me);
+        }
+    }
+    names
+}
+
 /// `GET /api/draft/saves`: a branch as the Publish screen shows it (My branch, Part 4): each save as a card,
 /// what the branch lets agents do that main doesn't ("Changes what agents may do"), and the warnings after it.
 /// `draft=<id>`: a branch whose person asked for a review, for the reviewer.
@@ -2243,6 +2265,18 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         Err(e) => return json_response(500, &json!({ "error": format!("{:#}", e) })),
     };
     let mut cards = crate::mine::cards(&repo, &d, &all, &main.ont);
+    // the person this page's caller says they are, too: a sign-in their full name spells is theirs (0.4.21)
+    let names = names_with(&main.ont, req);
+    for c in cards.iter_mut() {
+        if let Some(u) = c["who_unsure"].as_str().map(str::to_string) {
+            if crate::people::signin_person(&names, &u).is_some() {
+                c["who"] = json!(crate::review::tie_who(c["who"].as_str().unwrap_or(""), &names));
+                if let Some(o) = c.as_object_mut() {
+                    o.remove("who_unsure");
+                }
+            }
+        }
+    }
     // what a reviewer said "Not now" on, on its card
     for l in ask.iter().flat_map(|a| a.left.iter()) {
         if let Some(c) = cards.iter_mut().find(|c| c["id"] == l.save.as_str()) {
@@ -2257,6 +2291,7 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
     json_response(200, &json!({
         "on": true,
         "branch": d.branch,
+        "branch_words": crate::mine::branch_words(&d.branch, asked.is_none(), ask.as_ref().map(|a| crate::trust::who_said(&a.by)).as_deref()),
         "main": repo.main,
         "person": ask.as_ref().map(|a| crate::trust::who_said(&a.by)),
         "unpublished": crate::mine::unpublished(&all),
@@ -5707,6 +5742,13 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 _ => match edit::git_log(&st.dir, limit, params.get("file").map(|f| f.as_str())) {
                     Ok(mut j) => {
                         j["history"] = json!(home.word());
+                        // each commit's maker in the words every screen uses (0.4.21): "ChatGPT for Priya Shah"
+                        let names = names_with(&st.ont, req);
+                        for c in j["commits"].as_array_mut().into_iter().flatten() {
+                            if let Some(a) = c["author"].as_str() {
+                                c["who"] = json!(crate::review::tie_who(&crate::branch::who_words(a), &names));
+                            }
+                        }
                         // History as lanes (0.4.14): each suggestion, import and draft beside main, where the
                         // space's history is its own; a lane that can't be read leaves the list as it was
                         if params.contains_key("lanes") && !params.contains_key("file") {
@@ -5720,6 +5762,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                                 match crate::branch::lanes(&repo, &commits, &proposals::list(&st.dir), mine.as_deref()) {
                                     Ok((l, more)) => {
                                         j["lanes"] = json!(l);
+                                        // "ChatGPT for Priya Shah": an app's sign-in tied to the person People names (0.4.21)
+                                        crate::review::tie_all(&mut j["lanes"], &names);
                                         if more > 0 {
                                             j["lanes_more"] = json!(more);
                                         }

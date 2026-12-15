@@ -257,12 +257,13 @@ enum Cmd {
         menu: Vec<serve::MenuLink>,
         /// [experimental] One of the page's own items is a link of your app's instead (repeatable):
         /// ITEM: LABEL=ADDRESS, e.g. "how_to_use: Connect AI=inside:/account/connect-ai". ITEM is
-        /// how_to_use or agents (the side menu's Use group) or connect_agent (the footer and the
-        /// "⋯" menu); the address is taken as --menu takes one.
+        /// how_to_use, agents or data (the side menu's Use group), connect_agent (the footer and the
+        /// "⋯" menu) or team (where sign-ins are managed, linked from People and Settings); the
+        /// address is taken as --menu takes one.
         #[arg(long = "replace-item", value_name = "ITEM: LINK", value_parser = replace_item_arg)]
         replace_item: Vec<serve::PageItem>,
-        /// [experimental] One of the page's own items is not shown (repeatable): how_to_use, agents or
-        /// connect_agent.
+        /// [experimental] One of the page's own items is not shown (repeatable): how_to_use, agents,
+        /// connect_agent, data or team.
         #[arg(long = "hide-item", value_name = "ITEM", value_parser = hide_item_arg)]
         hide_item: Vec<serve::PageItem>,
         /// [experimental] Append one JSON line per event to this file (#74): proposals queued,

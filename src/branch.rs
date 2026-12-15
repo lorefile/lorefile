@@ -110,7 +110,8 @@ fn safe_id(id: &str) -> Result<String, String> {
 /// Who made a branch, as History says it: "Vinay", "Claude Code", "an agent".
 pub(crate) fn who_words(author: &str) -> String {
     if author.to_ascii_lowercase().starts_with("agent") {
-        let a = crate::review::agent_label(author);
+        // the words every screen uses (0.4.21): "ChatGPT for Priya Shah" once the server ties the sign-in (`tie_who`)
+        let a = crate::review::who_for(author, &[]);
         if a == "An agent" { "an agent".into() } else { a }
     } else {
         crate::trust::who_said(author)
@@ -848,7 +849,7 @@ pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Propo
         }
     };
     let record = |id: &str| proposals.iter().find(|p| p.id == id);
-    let sender = |p: &crate::proposals::Proposal| if p.via.to_ascii_lowercase().starts_with("agent") { crate::review::agent_label(&p.via) } else { crate::trust::who_said(&p.via) };
+    let sender = |p: &crate::proposals::Proposal| crate::review::who_for(&p.via, &[]);
     let mut out = Vec::new();
     // --- the lanes that joined main ---
     for c in commits {

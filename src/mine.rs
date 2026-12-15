@@ -126,22 +126,24 @@ impl Save {
 
 /// Who made a commit, in words: the AI app's name for an AI, the person's name for a person.
 pub fn who(via: &str) -> String {
-    if via.to_ascii_lowercase().starts_with("agent") {
-        // `agent via MCP (connection "ChatGPT", approved 27 Nov, for Sam)` → ChatGPT
-        if let Some(i) = via.find('"') {
-            if let Some(j) = via[i + 1..].find('"') {
-                return via[i + 1..i + 1 + j].to_string();
-            }
-        }
-        if let Some(rest) = via.strip_prefix("agent via MCP (") {
-            let name = rest.split([')', ',']).next().unwrap_or("").trim();
-            if !name.is_empty() && !name.starts_with("host") {
-                return name.to_string();
-            }
-        }
-        return "An AI".to_string();
+    // the words every screen uses (0.4.21): "ChatGPT for priyashah at harborpine.example" here, where People
+    // isn't at hand; "ChatGPT for Priya Shah" where it is (`cards`, `publish_some`)
+    crate::review::who_for(via, &[])
+}
+
+/// Which branch, in words (0.4.21): "Your branch" for your own, "Priya Shah's branch" for another person's, "a
+/// suggestion" for an agent's proposal, "an import" for a bulk import. The git name stays in the answers' `branch`.
+pub fn branch_words(branch: &str, own: bool, whose: Option<&str>) -> String {
+    match branch.split('/').next() {
+        Some("proposals") => "a suggestion".into(),
+        Some("imports") => "an import".into(),
+        Some("drafts") if own => "Your branch".into(),
+        Some("drafts") => match whose.map(str::trim).filter(|w| !w.is_empty()) {
+            Some(w) => format!("{}'s branch", w),
+            None => "a person's branch".into(),
+        },
+        _ => branch.to_string(),
     }
-    crate::trust::who_said(via)
 }
 
 /// Every save on the branch, in the order they were made, with what came after each folded in.
@@ -369,7 +371,9 @@ pub fn publish_some(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: 
     };
     let ids: Vec<String> = chosen.iter().map(|s| s.id.clone()).collect();
     let via = if chosen.iter().all(|s| s.via == chosen[0].via) { chosen[0].via.clone() } else { author.to_string() };
-    let body = chosen.iter().map(|s| format!("{} ({}): {}", s.id, s.who, crate::edit::defang(&s.summary))).collect::<Vec<_>>().join("\n");
+    // who made each save, in the words the page shows: a person People names, never an app's sign-in label (0.4.21)
+    let names = crate::people::named(loaded);
+    let body = chosen.iter().map(|s| format!("{} ({}): {}", s.id, crate::review::who_for(&s.via, &names), crate::edit::defang(&s.summary))).collect::<Vec<_>>().join("\n");
     let note = crate::edit::Note { via: &via, summary: line, reason: &body, accepted_by: Some(by), loaded: Some(loaded), ..Default::default() };
     let n = chosen.len();
     let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });
@@ -439,10 +443,17 @@ pub fn held_from_publish(card: &Json) -> bool {
 /// The cards of a branch for the Publish screen: each save, what it needs, what the policy says.
 pub fn cards(repo: &Repo, d: &Draft, all: &[Save], main: &crate::ontology::Ontology) -> Vec<Json> {
     let root = repo.space_dir();
+    let names = crate::people::named(main);
     all.iter()
         .map(|s| {
             let mut j = json!(s);
             j["agent"] = json!(s.by_agent());
+            // "ChatGPT for Priya Shah", and a sign-in People can't tie to a person (0.4.21)
+            let (who, unsure) = crate::review::who_for_unsure(&s.via, &names);
+            j["who"] = json!(who);
+            if let Some(u) = unsure {
+                j["who_unsure"] = json!(u);
+            }
             // the space's policy (#76): what it denies an agent can't be ticked; a second person's yes is asked
             if s.live() && s.by_agent() {
                 // this save's own change, laid on main: another save in the same file is never judged for it
@@ -537,6 +548,19 @@ pub fn line_up_first(repo: &Repo, d: &Draft, by: &str) -> Result<Option<String>,
 mod tests {
     use super::*;
 
+    /// Which branch, in words, never its git name (0.4.21).
+    #[test]
+    fn a_branch_is_said_in_words() {
+        assert_eq!(branch_words("drafts/host--priyashah-at-harborpine-example-9a6dcbd866ef5653", true, None), "Your branch");
+        assert_eq!(branch_words("drafts/host--priyashah-at-harborpine-example-9a6dcbd866ef5653", false, Some("Priya Shah")), "Priya Shah's branch");
+        assert_eq!(branch_words("drafts/sam", false, None), "a person's branch");
+        assert_eq!(branch_words("proposals/p-20261216-1", false, None), "a suggestion");
+        assert_eq!(branch_words("imports/i-20261216-1", false, None), "an import");
+        // the save's who: an app's label read as the app and whose it is
+        assert_eq!(who("agent via MCP (host \"priyashah-via-chatgpt\") as priyashah at harborpine.example"), "ChatGPT for priyashah at harborpine.example");
+        assert_eq!(who("Priya Shah via page"), "Priya Shah");
+    }
+
     #[test]
     fn a_save_id_is_s_and_ten_hex_digits() {
         assert!(is_id("s-3f2a91c0d4"));
@@ -562,8 +586,9 @@ mod tests {
 
     #[test]
     fn who_names_the_ai_app_or_the_person() {
-        assert_eq!(who("agent via MCP (connection \"ChatGPT\", approved 27 Nov, for Priya Shah)"), "ChatGPT");
-        assert_eq!(who("agent via MCP (token \"Claude\", made 5 Dec, for Sam)"), "Claude");
+        // whose AI it is, too (0.4.21): "ChatGPT for Priya Shah"
+        assert_eq!(who("agent via MCP (connection \"ChatGPT\", approved 27 Nov, for Priya Shah)"), "ChatGPT for Priya Shah");
+        assert_eq!(who("agent via MCP (token \"Claude\", made 5 Dec, for Sam)"), "Claude for Sam");
         assert_eq!(who("agent via MCP (Claude Code)"), "Claude Code");
         assert_eq!(who("Priya Shah"), "Priya Shah");
     }

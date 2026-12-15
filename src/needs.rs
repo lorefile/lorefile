@@ -26,7 +26,18 @@ pub fn build(ont: &Ontology) -> Vec<Json> {
         step(5, "Words", words_bare, if words == 0 { "none yet".into() } else if words_bare > 0 { format!("{} without a description", plural(words_bare, "word", "words")) } else { "every one described".into() }),
         step(6, "Guardrails", unsigned, if rules == 0 { "none yet".into() } else if unsigned > 0 { format!("{} with no sign-off", plural(unsigned, "guardrail", "guardrails")) } else { "every one signed off".into() }),
         step(7, "Actions", 0, if actions == 0 { "none yet".into() } else { format!("{} agents may do", plural(actions, "thing", "things")) }),
+        people_step(ont),
     ]
+}
+
+/// Step 8, People (0.4.21): it fills itself from steps 1 to 7, so it reads last. Its count is what only a person can
+/// settle: "Same person?" pairs, things owned by someone marked as left, and owner spellings W119 flags.
+fn people_step(ont: &Ontology) -> Json {
+    let d = crate::people::derive(ont, &[]);
+    let left: usize = d.people.iter().filter(|p| p.left.is_some()).map(|p| p.owns_count()).sum();
+    let todo = d.same_person.len() + left + crate::people::other_spellings(ont).len();
+    let words = if d.people.is_empty() { "nobody named yet".to_string() } else if todo > 0 { format!("{} to look at", todo) } else { "everyone named once".to_string() };
+    json!({ "step": "People", "n": 8, "todo": todo, "words": words })
 }
 
 /// What the page adds that only it knows (a person's own branch, the reviews asked of them, a draft that
@@ -165,11 +176,30 @@ mod tests {
     }
 
     #[test]
-    fn the_build_counts_are_seven_steps_in_the_pages_order() {
+    fn the_build_counts_are_eight_steps_in_the_pages_order() {
         let b = build(&shop());
         let names: Vec<&str> = b.iter().map(|s| s["step"].as_str().unwrap()).collect();
-        assert_eq!(names, ["Sources", "Entities", "Links", "Logic", "Words", "Guardrails", "Actions"]);
+        assert_eq!(names, ["Sources", "Entities", "Links", "Logic", "Words", "Guardrails", "Actions", "People"]);
         assert!(b.iter().all(|s| s["words"].as_str().is_some_and(|w| !w.is_empty())));
+        assert_eq!(b.iter().map(|s| s["n"].as_u64().unwrap()).collect::<Vec<_>>(), (1..=8).collect::<Vec<_>>());
+    }
+
+    /// People's count (0.4.21): one "Same person?" pair and one owner who left, each one thing to look at.
+    #[test]
+    fn people_counts_what_only_a_person_can_settle() {
+        let dir = std::env::temp_dir().join(format!("lorefile-needs-people-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::create_dir_all(dir.join("logic")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: harbor\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/client.yaml"), "entity: Client\ndescription: A client.\nowner: Sam Lee\nproperties:\n  id: { type: string, key: true, description: Its id. }\n").unwrap();
+        std::fs::write(dir.join("types/brand.yaml"), "entity: Brand\ndescription: A brand.\nowner: Sam L.\nproperties:\n  id: { type: string, key: true, description: Its id. }\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: An order.\nowner: Dana Reyes\nproperties:\n  id: { type: string, key: true, description: Its id. }\n").unwrap();
+        std::fs::write(dir.join("people.yaml"), "people:\n  - name: Dana Reyes\n    left: 2026-11-27\n").unwrap();
+        let ont = crate::edit::compile_many(&dir, &Default::default()).unwrap();
+        let people = build(&ont).pop().unwrap();
+        assert_eq!((people["step"].as_str(), people["n"].as_u64(), people["todo"].as_u64(), people["words"].as_str()), (Some("People"), Some(8), Some(2), Some("2 to look at")), "{}", people);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

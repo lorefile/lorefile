@@ -99,6 +99,31 @@ pub fn signin_local(name: &str) -> Option<&str> {
     (domain_ok && local_ok).then_some(local)
 }
 
+/// The person a sign-in name is (0.4.21), as People folds one in (`fold_signins`): of `names`, the one full name
+/// (two words or more, not a sign-in itself) that spells its first part, "priyashah at harborpine.example" → "Priya
+/// Shah". `None` when no name, or more than one, spells it: Lorefile guesses nothing more.
+pub fn signin_person(names: &[String], signin: &str) -> Option<String> {
+    let local = squash(signin_local(signin)?);
+    let mut found: Vec<&String> = names.iter().filter(|n| signin_local(n).is_none() && fold(n).split_whitespace().count() >= 2 && squash(n) == local && !local.is_empty()).collect();
+    found.dedup_by(|a, b| fold(a) == fold(b));
+    match found.as_slice() {
+        [one] => Some(one.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// Everyone People names who is a person, not a team, by their main name (0.4.21): what `signin_person` looks in.
+pub fn named(ont: &Ontology) -> Vec<String> {
+    let file = ont.people.as_ref();
+    let mut out: Vec<String> = derive(ont, &[]).people.into_iter().filter(|p| !p.team).map(|p| p.name).collect();
+    if let Some(f) = file {
+        out.extend(f.people.iter().filter(|p| !holds_not_people(p) && !is_team(file, &p.name)).map(|p| p.name.trim().to_string()));
+    }
+    out.sort_by_key(|n| fold(n));
+    out.dedup_by(|a, b| fold(a) == fold(b));
+    out
+}
+
 /// "finance@northstar.example" → "Finance team", as the page has always shown addresses.
 pub fn shown(name: &str) -> String {
     match name.split_once('@') {
@@ -1116,6 +1141,20 @@ pub fn other_spellings(ont: &Ontology) -> Vec<(&'static str, String, String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign-in is the one full name that spells it, as People folds it in; never a guess (0.4.21).
+    #[test]
+    fn a_signin_is_the_one_full_name_that_spells_it() {
+        let names: Vec<String> = ["Priya Shah", "Sam Lee", "Sam L.", "priya"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(signin_person(&names, "priyashah at harborpine.example").as_deref(), Some("Priya Shah"));
+        assert_eq!(signin_person(&names, "samlee at harborpine.example").as_deref(), Some("Sam Lee"));
+        // nobody spells it, or it is not a sign-in name: nothing guessed
+        assert_eq!(signin_person(&names, "pshah at harborpine.example"), None);
+        assert_eq!(signin_person(&names, "Priya Shah"), None);
+        // two people spell it: nobody
+        let two: Vec<String> = ["Priya Shah", "Priyas Hah"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(signin_person(&two, "priyashah at harborpine.example"), None);
+    }
 
     fn space(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("lorefile-people-{}-{}", tag, std::process::id()));
