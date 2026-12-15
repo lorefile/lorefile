@@ -84,8 +84,19 @@ pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows
     }
     add("move", "Move to the current format", usize::from(ont.older_format.is_some()), vec![]);
     add("seen", "checks that answer differently since you last looked", diag("W156"), vec![]);
-    let q: Vec<Json> = settle.iter().take(rows).map(|d| json!({ "question": d.statement, "on": on_words(d), "by": d.by, "at": d.at })).collect();
-    add("open_questions", "Open questions", settle.len(), q);
+    // an AI's rules saved as questions (W184, 0.4.21) are grouped apart and counted once, never hidden: the check reads
+    // words, and a real question that starts "Keep" must stay where a person sees it
+    let (rules, questions): (Vec<&crate::decisions::Row>, Vec<&crate::decisions::Row>) = settle.iter().partition(|d| crate::decisions::is_rule_like(d));
+    let row = |d: &crate::decisions::Row| {
+        let mut j = json!({ "question": d.statement, "on": on_words(d), "by": d.by, "at": d.at });
+        if let Some(t) = crate::decisions::op_target(d) {
+            j["target"] = t;
+        }
+        j
+    };
+    let q: Vec<Json> = questions.iter().take(rows).map(|d| row(d)).collect();
+    add("open_questions", "Open questions", questions.len(), q);
+    add("not_questions", NOT_QUESTIONS, usize::from(!rules.is_empty()), rules.iter().take(rows).map(|d| row(d)).collect());
     add("asked_of_you", "Asked of you", around.asked.len(), around.asked.iter().take(rows).cloned().collect());
     add("suggestions", "Waiting for review", around.waiting, around.waiting_rows.iter().take(rows).cloned().collect());
     add("in_use", "in use, not reviewed", in_use, vec![]);
@@ -98,8 +109,23 @@ pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows
     if let (Some((saves, _)), Some(g)) = (&around.branch, groups.iter_mut().find(|g| g["kind"] == "branch")) {
         g["saves"] = json!(saves);
     }
+    // the rules saved as questions count once too, and say how many they are
+    if let Some(g) = groups.iter_mut().find(|g| g["kind"] == "not_questions") {
+        g["items"] = json!(rules.len());
+        g["fix"] = json!("Fix the W184 warnings in this space.");
+    }
     let total: usize = groups.iter().map(|g| g["total"].as_u64().unwrap_or(0) as usize).sum();
     json!({ "total": total, "groups": groups })
+}
+
+/// The words of the group that holds an AI's rules saved as questions (W184).
+pub const NOT_QUESTIONS: &str = "Saved as questions, but they read as rules";
+
+/// The sentence `summary` adds after its glance when an AI saved rules as questions (W184, 0.4.21): how many, and
+/// that they are fixed when the user asks. `None` when there are none.
+pub fn rules_line(needs: &Json) -> Option<String> {
+    let n = needs["groups"].as_array()?.iter().find(|g| g["kind"] == "not_questions")?["items"].as_u64()? as usize;
+    (n > 0).then(|| format!("{} read{} as rules, not questions (W184): fix them when the user asks; `validate` lists each with its fix.", plural(n, "open entry", "open entries"), if n == 1 { "s" } else { "" }))
 }
 
 /// What an open question is on, in words: "Partner globex", "the field status of Partner".
@@ -199,6 +225,39 @@ mod tests {
         let ont = crate::edit::compile_many(&dir, &Default::default()).unwrap();
         let people = build(&ont).pop().unwrap();
         assert_eq!((people["step"].as_str(), people["n"].as_u64(), people["todo"].as_u64(), people["words"].as_str()), (Some("People"), Some(8), Some(2), Some("2 to look at")), "{}", people);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rules_saved_as_questions_are_grouped_apart_and_counted_once() {
+        // 0.4.21: 14 questions and 36 rules give 15, not 50
+        let dir = std::env::temp_dir().join(format!("lorefile-needs-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
+        let mut text = String::from("entity: Brand\nproperties:\n  brand_id: { type: string, key: true }\ndecided:\n");
+        for i in 0..14 {
+            text.push_str(&format!("  - {{ by: Priya Shah, at: 2026-12-12, statement: Which table holds spend number {}?, status: open }}\n", i));
+        }
+        for i in 0..36 {
+            text.push_str(&format!("  - {{ by: Acme, at: 2026-12-14, statement: Record the counterproposal number {} without inferring acceptance., status: open }}\n", i));
+        }
+        std::fs::write(dir.join("types/brand.yaml"), text).unwrap();
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        let needs = of(&ont, &[], &Around::default(), 5);
+        assert_eq!(needs["total"], 15, "{}", needs);
+        let g = |k: &str| needs["groups"].as_array().unwrap().iter().find(|g| g["kind"] == k).cloned().unwrap();
+        assert_eq!(g("open_questions")["total"], 14);
+        assert_eq!(g("not_questions")["total"], 1);
+        assert_eq!(g("not_questions")["items"], 36);
+        assert_eq!(g("not_questions")["rows"].as_array().unwrap().len(), 5);
+        assert_eq!(g("not_questions")["rows"][0]["target"]["kind"], "entity", "{}", g("not_questions"));
+        assert_eq!(g("not_questions")["rows"][0]["target"]["statement"], "Record the counterproposal number 0 without inferring acceptance.");
+        assert_eq!(words(&needs), "14 open questions, 1 more");
+        let line = rules_line(&needs).unwrap();
+        assert!(line.starts_with("36 open entries read as rules, not questions (W184)"), "{}", line);
+        // nothing an agent could read is gone: all 50 are still open
+        assert_eq!(crate::decisions::select(&ont, &crate::decisions::Filter { status: Some("open".into()), ..Default::default() }).len(), 50);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

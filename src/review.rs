@@ -54,6 +54,15 @@ pub mod words {
         }
     }
 
+    /// What a word means, as a review says it (0.4.21): "Client", or for a word that means a field (`Client.onboarding_contact`)
+    /// "the field onboarding contact of Client".
+    pub fn means_words(ont: &Ontology, means: &str) -> String {
+        match ont.word_field(means) {
+            Some((e, f)) => format!("the field {} of {}", snake(&f).replace('_', " "), label(&e)),
+            None => label(means),
+        }
+    }
+
     /// A currency is three capital letters (USD, EUR) or a currency sign.
     pub fn is_currency(unit: &str) -> bool {
         let u = unit.trim();
@@ -662,7 +671,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
             None => {
                 let facts: Vec<String> = g.decided.iter().map(decided_line).collect();
                 let tail = if facts.is_empty() { String::new() } else { format!("; decided {}", facts.join("; ")) };
-                out.push(json!({ "kind": "word", "op": "add", "name": g.term, "label": g.term, "means": g.means, "sentence": format!("people say \"{}\" for {}{}", g.term, label(&g.means), tail), "description": g.description, "decided": facts }))
+                out.push(json!({ "kind": "word", "op": "add", "name": g.term, "label": g.term, "means": g.means, "sentence": format!("people say \"{}\" for {}{}", g.term, words::means_words(after, &g.means), tail), "description": g.description, "decided": facts }))
             }
             Some(b) if same(b, g) => {}
             Some(b) => {
@@ -1513,7 +1522,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
         }
         // what the warning is about comes from its subject; a field's name is still in the message
         let n = match (&d.subject, d.code) {
-            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173" | "W175" | "W176" | "W182" | "W183") => s.name.clone(),
+            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173" | "W175" | "W176" | "W182" | "W183" | "W184") => s.name.clone(),
             _ => first_name(&d.message),
         };
         let about = d.subject.as_ref().map(|s| s.kind).unwrap_or("");
@@ -1535,6 +1544,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
             "W175" => json!({ "code": d.code, "text": format!("A row of {} keeps open questions as text (\"Open: …\"), so nobody is asked in To settle.", label(&n)) }),
             "W182" => json!({ "code": d.code, "text": format!("A row of {} fills fields with text saying they don't apply. A field that doesn't apply is left empty.", label(&n)) }),
             "W183" => json!({ "code": d.code, "text": format!("{} keeps dates, or a few values that repeat, as plain text. Typed, a check and an agent read them as what they are.", label(&n)) }),
+            "W184" => json!({ "code": d.code, "text": format!("This saves a rule as an open question on {}, so it would wait in Needs you though nobody is asked anything. A rule belongs in the description; a choice someone made is a decision already made.", label(&n)) }),
             "W176" => json!({ "code": d.code, "text": format!("{} lists columns with their types as text. They belong on the entity whose rows have them, as fields.", if d.message.starts_with("row ") { format!("A row of {}", label(&n)) } else { format!("{}'s description", label(&n)) }) }),
             // said twice: usually Not now (the agent should reuse what exists), or different on purpose with a why
             "W115" | "W116" | "W117" => match &d.pair {
@@ -2362,10 +2372,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 127] = [
+const CODES: [&str; 129] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183", "W184", "W185",
 ];
 
 /// Is this one of the codes the validator gives?

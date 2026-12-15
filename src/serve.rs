@@ -5853,9 +5853,19 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         (Method::Get, "/api/settle") => {
             // `open=<entity>`: only the questions on it, its fields and its rows (the rows table, 0.4.19 review)
             let on = params.get("open").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            let all: Vec<crate::decisions::Row> = crate::decisions::to_settle(ont).into_iter().filter(|r| on.as_ref().is_none_or(|o| r.open == *o)).collect();
+            // `part=questions`: only the real questions; `part=rules`: only an AI's rules saved as questions (W184, 0.4.21)
+            let part = params.get("part").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+            let all: Vec<crate::decisions::Row> = crate::decisions::to_settle(ont)
+                .into_iter()
+                .filter(|r| on.as_ref().is_none_or(|o| r.open == *o))
+                .filter(|r| match part.as_str() {
+                    "questions" => !crate::decisions::is_rule_like(r),
+                    "rules" => crate::decisions::is_rule_like(r),
+                    _ => true,
+                })
+                .collect();
             let limit = params.get("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(5).clamp(1, 5000);
-            json_response(200, &json!({ "total": all.len(), "rows": all.into_iter().take(limit).collect::<Vec<_>>() }))
+            json_response(200, &json!({ "total": all.len(), "rows": all.iter().take(limit).map(crate::decisions::settle_json).collect::<Vec<_>>() }))
         }
         // one area's card: what it holds, its links in and out, its stewards and its review (MCP describe)
         (Method::Get, "/api/area") => {

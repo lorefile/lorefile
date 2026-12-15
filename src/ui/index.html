@@ -344,7 +344,12 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .info{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:var(--sp-1)}.info-btn{display:inline-flex;align-items:center;justify-content:center;min-height:0;padding:var(--sp-1);border:none;background:none;color:var(--ink-2);cursor:pointer;border-radius:var(--r-round);line-height:1}.info-btn:hover,.info-btn[aria-expanded="true"]{color:var(--accent);background:none}.info-btn:focus-visible{outline:var(--hair) solid var(--accent);outline-offset:1px}.info-pop{position:absolute;top:calc(100% + var(--sp-1));left:0;z-index:var(--z-pop);width:max-content;max-width:min(22rem,calc(100vw - 2 * var(--sp-4)));background:var(--card);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);font:var(--fw-normal) var(--fs-ui)/var(--lh-ui) var(--sans);color:var(--ink);text-transform:none;letter-spacing:0;white-space:normal;text-align:left;cursor:auto}.info-pop[hidden]{display:none}.info-pop p{margin:0 0 var(--sp-2)}.lead{margin:var(--sp-1) 0}
 .refs{display:flex;flex-direction:column}.ref{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.ref:first-child{border-top:var(--hair) solid var(--rule)}.ref-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.ref-name{font-weight:var(--fw-strong);overflow-wrap:anywhere;min-width:0}.ref-open{flex:0 0 auto;font-weight:var(--fw-strong)}.ref-says{font-size:var(--fs-ui)}.ref-uses{margin:0;padding-left:var(--sp-5);font-size:var(--fs-ui);display:flex;flex-direction:column;gap:var(--sp-1)}.ref-kept{font-size:var(--fs-small);color:var(--ink-2)}
 .pub-sum{margin-top:var(--sp-3)}.pub-card{gap:var(--sp-1)}.pub-card .row{gap:var(--sp-2);align-items:baseline;flex-wrap:wrap}.pub-card.left{opacity:.72}.pub-card.found{outline:2px solid var(--accent)}.pub-n{font-variant-numeric:tabular-nums}.pub-what{min-width:12em}.pub-lines{padding-left:2.4em}.pub-more{padding-left:2.4em;display:flex;flex-direction:column;gap:2px}.pub-lets.warned{border-left:3px solid var(--warn)}.pub-go{margin-top:var(--sp-5);gap:var(--sp-3)}
-.nd-q{padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}.nd-card{border-left:3px solid var(--warn);gap:var(--sp-2)}.nd-chips{gap:var(--sp-2)}.nd-chips .chip{margin:0}
+/* a field's other names (0.4.21): the line sits in the description's column, under it (grid-column: say follows
+   every layout of .lg); a field with none has a quiet "+ Also called" on its name line, shown on hover or focus */
+.fw-line{grid-column:say;display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2);min-width:0}.fw-line .chip{margin:0}.fw-line > .hint{margin-right:var(--sp-1)}.fw-line button.lnk.quiet{margin-left:0}.fw-form{display:inline-flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
+.f-row .fw-new{opacity:0;transition:opacity var(--ease)}.f-row:hover .fw-new,.f-row:focus-within .fw-new,.f-row .fw-new:focus-visible{opacity:1}
+@media (hover:none){.f-row .fw-new{opacity:1}}
+.nd-q{padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}.nd-acts{display:flex;gap:var(--sp-2);flex:none;position:relative;align-items:flex-start}.nd-menu{position:absolute;right:0;top:calc(100% + var(--sp-1));z-index:var(--z-modal);background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-2);min-width:240px}.nd-tell{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap;margin:var(--sp-2) 0}.nd-card{border-left:3px solid var(--warn);gap:var(--sp-2)}.nd-chips{gap:var(--sp-2)}.nd-chips .chip{margin:0}
 .nd-say{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);color:var(--ink-2)}
 .nt-sec .namebox{gap:var(--sp-2)}
 /* on a phone, Notes is a fold-out under the title with the same head, its glyph turned 90° */
@@ -4766,7 +4771,10 @@ function decidedHtml(list){
 // you lists them, under a small-caps heading (were orange boxes, "Open question row Client:harbor-pine" first)
 function settleHtml(list){
   if (!list.length) return '';
-  return `<section class="hub-sec">${secHead('To settle', list.length, `<button type="button" class="lnk" onclick="go('needs')">Needs you</button>`)}<div>${list.map(settleRow).join('')}</div></section>`;
+  // an AI's rules saved as questions (W184, 0.4.21) are counted apart, as Needs you groups them
+  const qs = list.filter(d => !d.reads_as_rule), rules = list.length - qs.length;
+  const more = rules ? `<div class="hint">${esc(plural(rules, 'more entry', 'more entries'))} ${rules === 1 ? 'reads' : 'read'} as a rule, not a question: <button type="button" class="lnk" onclick="go('needs')">see them on Needs you</button>.</div>` : '';
+  return `<section class="hub-sec">${secHead('To settle', qs.length, `<button type="button" class="lnk" onclick="go('needs')">Needs you</button>`)}<div>${qs.map(settleRow).join('')}</div>${more}</section>`;
 }
 function bdOpenAll(on){ ui.bd.open = {}; if (on) (BOARD.areas || []).filter(a => !a.sub).forEach(a => { ui.bd.open[a.area] = true; }); renderBoardAgain(); }
 // ---------- "In use, not reviewed", by area (screen-gaps batch 4, Agents #2) ----------
@@ -5571,7 +5579,33 @@ function extraHtml(d){
 }
 function fieldRow(p, d){
   const id = 'f-' + p.name;
-  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}${privateTag(p.private)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div></div>`;
+  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}${privateTag(p.private)}${fieldWordNew(p, d)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div>${fieldWords(p, d)}</div>`;
+}
+// a field's other names (0.4.21): words that mean `Entity.field`, as chips under the description, and + Add,
+// which saves one word (add_term) into your branch. The line shows only when the field has words or the form is
+// open; a field with none has a quiet "+ Also called" on its name line (fieldWordNew)
+const fwCan = () => !ro() && !shipped();
+function fieldWords(p, d){
+  const words = p.also_called || [], k = d.name + '.' + p.name, open = fwCan() && ui.fwOpen === k;
+  if (!words.length && !open) return '';
+  const chips = words.map(w => `<span class="chip">“${esc(w)}”</span>`).join('');
+  const form = open ? `<span class="fw-form"><label class="sr" for="fw-in">Another name for ${esc(p.name)}</label><input id="fw-in" class="w-short" placeholder="e.g. POC" onkeydown="if(event.key==='Enter'){event.preventDefault();addFieldWord(${jq(d.name)},${jq(p.name)})}if(event.key==='Escape'){fwClose(${jq(k)})}"><button type="button" class="small primary" onclick="addFieldWord(${jq(d.name)},${jq(p.name)})">Add</button><button type="button" class="small" onclick="fwClose(${jq(k)})">Cancel</button></span>` : fwCan() ? `<button type="button" class="lnk quiet" id="fwa-${skey(k)}" aria-label="Add another name for ${esc(p.name)}" onclick="fwOpen(${jq(k)})">+ Add</button>` : '';
+  return `<div class="fw-line"><span class="hint">Also called</span>${chips}${form}</div>`;
+}
+function fieldWordNew(p, d){
+  const k = d.name + '.' + p.name;
+  if (!fwCan() || (p.also_called || []).length || ui.fwOpen === k) return '';
+  return `<button type="button" class="lnk quiet fw-new" id="fwa-${skey(k)}" aria-label="Add another name for ${esc(p.name)}" onclick="fwOpen(${jq(k)})">+ Also called</button>`;
+}
+function fwOpen(k){ ui.fwOpen = k; render(); setTimeout(() => { const i = $('fw-in'); if (i) i.focus(); }, 150); }
+// closing the form puts the keyboard back on the row's button
+function fwClose(k){ ui.fwOpen = null; render(); setTimeout(() => { const b = $('fwa-' + skey(k)); if (b) b.focus(); }, 150); }
+async function addFieldWord(entity, field){
+  const el = $('fw-in'), term = el ? el.value.trim() : '';
+  if (!term) { if (el) el.focus(); return; }
+  if (!decideName()) return;
+  ui.fwOpen = null;
+  await patch({ op: 'add_term', term, means: entity + '.' + field, reason: `People call the field ${field} of ${entity} "${term}".` });
 }
 function inheritedRow(p){
   return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}<button type="button" class="lnk quiet" onclick="go('entities',${jq(p.from)})">Change on ${esc(p.from)} ›</button></div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described on ${esc(p.from)} yet.</p>`}</div></div>`;
@@ -6033,6 +6067,9 @@ async function logicFunction(v, name, FL, list, looks){
 const WF_GRADES = { accepted: 'accepted', checked: 'checked', proposed: 'proposed (not reviewed)', ungraded: 'ungraded' };
 function wfSet(k, v, focus){ ui.wf[k] = v; delete LISTS.words; render().then(() => { const el = $(focus); if (el) { el.focus(); if (el.setSelectionRange && typeof el.value === 'string') el.setSelectionRange(el.value.length, el.value.length); } }); }
 // --- words (step 5): A to Z, a row reads “POC” → Contact; About and YAML. #words/<word> ---
+// a word for a field (0.4.21) reads "Client · onboarding contact (a field)" and opens the entity's Fields tab at that row
+const wordMeansText = (x) => x.entity && x.field ? `${x.entity} · ${String(x.field).replace(/_/g, ' ')} (a field)` : (x.entity || x.means);
+const wordMeansHtml = (x) => x.entity && x.field ? `<button type="button" class="lnk" onclick="ui.typeTab='fields';ui.focusField=${jq(x.field)};go('entities',${jq(x.entity)})">${esc(x.entity)} · ${esc(String(x.field).replace(/_/g, ' '))}</button> <span class="hint">(a field)</span>` : x.entity ? `<button type="button" class="lnk" onclick="go('entities',${jq(x.entity)})">${esc(x.entity)}</button>` : `<span class="warnc">${esc(x.means)}: no entity is called that</span>`;
 async function renderWords(v){
   ui.wf = ui.wf || { area: '', grade: '', about: '', sort: 'name' };
   const w = ui.wf, f = facts(), narrowed = !!(w.area || w.grade || w.about);
@@ -6046,7 +6083,7 @@ async function renderWords(v){
   const sortSel = `<label class="flt-f"><span class="label">Order</span><select id="wf-sort" onchange="wfSet('sort',this.value,'wf-sort')"><option value="name" ${w.sort === 'name' ? 'selected' : ''}>A to Z</option><option value="" ${w.sort ? '' : 'selected'}>as the files have them</option></select></label>`;
   const filters = f.words || narrowed ? `<details class="lf-narrow" ${narrowed || ui.wfOpen ? 'open' : ''} ontoggle="ui.wfOpen=this.open"><summary class="hint">Narrow the words${narrowed ? ' · ' + esc(grouped(L.total)) : ''}</summary><div class="flt col" role="group" aria-label="Narrow the words">${filterSel('wf-area', 'Area', 'area', C.area, w.area, 'wfSet', 'every area', areaChoice)}${filterSel('wf-grade', 'Grade', 'grade', C.grade, w.grade, 'wfSet', 'any grade', (g) => WF_GRADES[g] || g)}${entityBox}${sortSel}${narrowed ? `<button type="button" class="lnk" onclick="ui.wf={area:'',grade:'',about:'',sort:ui.wf.sort};delete LISTS.words;render()">Show every word</button><div class="hint">agents ask <span class="mono">${esc(mcpList('word', { area: w.area, grade: w.grade, about: w.about }))}</span></div>` : ''}</div></details>` : '';
   let list = filters + lstBox('words', 'Find a word', L) + lstHead(L);
-  list += L.rows.map((g, i) => frameItem(term === g.term && (!route.arg || !g.two_meanings || L.rows.findIndex(x => x.term === g.term) === i), L, i, `go('words',${jq(g.term)})`, `“${esc(g.term)}”`, `→ ${esc(g.entity || g.means)}`, g.retired ? retiredTag(g.retired) : g.two_meanings ? `<span class="gap" title="two meanings">2</span>` : '', g.description || '')).join('');
+  list += L.rows.map((g, i) => frameItem(term === g.term && (!route.arg || !g.two_meanings || L.rows.findIndex(x => x.term === g.term) === i), L, i, `go('words',${jq(g.term)})`, `“${esc(g.term)}”`, `→ ${esc(wordMeansText(g))}`, g.retired ? retiredTag(g.retired) : g.two_meanings ? `<span class="gap" title="two meanings">2</span>` : '', g.description || '')).join('');
   if (!L.rows.length && !L.failed) list += `<div class="hint idx-foot">${f.words ? 'No words match.' : 'No words yet.'}</div>`;
   list += lstFoot(L);
   const two = (O.diagnostics || []).filter(d => d.code === 'W117').length;
@@ -6063,7 +6100,7 @@ async function renderWords(v){
   const g = mine[0];
   const tabs = [['about', 'About'], ['yaml', 'YAML']];
   const tab = frameTabOf(tabs);
-  const means = (x) => x.entity ? `<button type="button" class="lnk" onclick="go('entities',${jq(x.entity)})">${esc(x.entity)}</button>` : `<span class="warnc">${esc(x.means)}: no entity is called that</span>`;
+  const means = wordMeansHtml;
   let body = '';
   if (tab === 'about') {
     const one = (x) => `<div class="card w-mean"><div class="row"><span class="hint">means</span> ${means(x)}${x.area ? ` <span class="hint">· ${esc(x.area)}</span>` : ''}</div>${x.description ? `<p class="say-ro">${esc(x.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}${gradeActs('term', x.term) ? `<div class="gr-act">${gradeActs('term', x.term)}</div>` : ''}</div>`;
@@ -6075,8 +6112,8 @@ async function renderWords(v){
   if (route.screen !== 'words' || (route.arg && route.arg !== term)) return;
   const t = TR('term', g.term);
   const notes = frameAbout(`About “${esc(g.term)}”`, stamp(t, { big: true }), [['Area', esc(g.area || 'none')], ['Grade', `${stamp(t, { small: true, oneLine: true })}`], g.comes_from ? ['Came from', fromTag(g) + fromActs('term', g.term, g)] : null, g.retired ? ['Retired', retiredTag(g.retired)] : null, g.private ? ['Private', privateTag(g.private)] : null]) + stepLooks(looks, 'No word has two meanings.');
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Words')}${g.file ? ` · <span class="mono">${esc(g.file)}</span>` : ''}`, title: `“${esc(g.term)}”`, desc: `means ${esc(mine.map(x => x.entity || x.means).join(' or '))}`, menu: ([['Open the YAML file', "frameTab('yaml')"]]) });
-  v.innerHTML = framePage({ list, listName: 'Words', head, top: roBanner() + nameBar(), tabs, tab, body, notes, about: 'About this word', sum: `means ${g.entity || g.means}`, back: 'Words', label: g.term });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Words')}${g.file ? ` · <span class="mono">${esc(g.file)}</span>` : ''}`, title: `“${esc(g.term)}”`, desc: `means ${esc(mine.map(wordMeansText).join(' or '))}`, menu: ([['Open the YAML file', "frameTab('yaml')"]]) });
+  v.innerHTML = framePage({ list, listName: 'Words', head, top: roBanner() + nameBar(), tabs, tab, body, notes, about: 'About this word', sum: `means ${wordMeansText(g)}`, back: 'Words', label: g.term });
   frameScroll();
 }
 // --- one field set (screen-gaps batch 5, Find #5): a search hit for it opens its fields and who includes it.
@@ -7178,17 +7215,20 @@ async function loadNeeds(){
     !PAGED() && items ? Promise.resolve({ total: items.filter(x => x.grade === 'proposed' || x.changed_since).length }) : api(listUrl('graded', { review: 1, limit: 1 })).catch(() => ({})),
     f.rules.length ? api(listUrl('guardrail', { coverage: 'unreached', limit: 1 })).catch(() => ({})) : Promise.resolve({}),
     PAGED() ? api(listUrl('diagnostic', { code: 'W156', limit: 1 })).catch(() => ({})) : Promise.resolve({ total: diag('W156') }),
-    // open questions (0.4.19): the board's To settle, the first few and how many
-    api(B + '/api/settle?limit=' + SETTLE_FIRST).catch(() => ({})),
+    // open questions (0.4.19): the board's To settle, the first few and how many; an AI's rules saved as questions
+    // (W184, 0.4.21) are grouped apart below
+    api(B + '/api/settle?part=questions&limit=' + SETTLE_FIRST).catch(() => ({})),
   ]);
+  const ru = await api(B + '/api/settle?part=rules&limit=' + SETTLE_FIRST).catch(() => ({}));
   g.inUse = (iu && iu.total) || 0; g.unreached = (un && un.total) || 0; g.seen = (sn && sn.total) || 0;
   g.settle = (st && st.total) || 0; g.settleRows = (st && st.rows) || [];
+  g.notq = (ru && ru.total) || 0; g.notqRows = (ru && ru.rows) || []; g.notqOne = g.notq ? 1 : 0;
   // My branch: your own branch counts once, however many saves it holds
   g.branch = DRAFT && DRAFT.draft && DRAFT.draft.saves ? 1 : 0;
   // the server's sum (0.4.20), kind by kind: the same numbers MCP's needs_you and its card give
-  const SK = { branch: 'branch', back: 'back', move: 'move', seen: 'seen', open_questions: 'settle', suggestions: 'proposals', in_use: 'inUse', metrics_no_owner: 'metrics', guardrails_no_sign_off: 'rules', rules_unreached: 'unreached', two_meanings: 'two', no_column: 'nocol' };
+  const SK = { branch: 'branch', back: 'back', move: 'move', seen: 'seen', open_questions: 'settle', not_questions: 'notqOne', suggestions: 'proposals', in_use: 'inUse', metrics_no_owner: 'metrics', guardrails_no_sign_off: 'rules', rules_unreached: 'unreached', two_meanings: 'two', no_column: 'nocol' };
   if (O.needs && Array.isArray(O.needs.groups)) { for (const k of Object.values(SK)) if (k !== 'back') g[k] = 0; for (const x of O.needs.groups) if (SK[x.kind] && SK[x.kind] !== 'back') g[SK[x.kind]] = x.total; }
-  g.total = g.branch + g.move + g.back + g.seen + g.proposals + g.settle + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
+  g.total = g.branch + g.move + g.back + g.seen + g.proposals + g.settle + g.notqOne + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
   NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
@@ -7225,6 +7265,33 @@ function settleOn(d){
   return `on the ${d.on} ${n}`;
 }
 const settleRow = (d) => `<div class="nt-look nd-q"><span><span>${esc(d.statement)}</span><br><span class="hint">${d.status === 'conflict' ? 'Two sources disagree, ' : ''}${esc(settleOn(d))} · asked by ${esc(d.by || 'someone')}${d.at ? ', ' + esc(shortDate(d.at)) : ''}${(d.sources || []).length ? ' · ' + d.sources.map(srcLink).join(' · ') : ''}${d.facts ? ' · ' + esc(d.facts) : ''}</span></span><button type="button" class="small" onclick="openHit(${jq(settleGo(d))},${jq(String(d.open || '').split('.')[0])})">Show</button></div>`;
+// an AI's rules saved as open questions (W184, 0.4.21): grouped apart and counted once, never hidden; each says It's
+// decided (one set_decision_status into your branch, decided by you or by the name written) and Show
+let NDR = { rows: [], total: 0, open: null };
+function ruleRow(d, i){
+  const t = d.target, can = !ro() && !shipped() && !!t, me = ME(), written = String(d.by || '').trim(), open = can && NDR.open === i;
+  const opts = [me ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(me)},true)">decided by: ${esc(me)} (you)</button>` : '', written && (!me || foldName(written) !== foldName(me)) ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(written)},false)">decided by: ${esc(written)} (as written)</button>` : ''].join('');
+  const menu = open ? `<div class="menu nd-menu" role="menu" aria-label="Who decided it">${opts || `<div class="mi-note">Type your name first.</div>`}</div>` : '';
+  return `<div class="nt-look nd-q"><span><span>${esc(d.statement)}</span><br><span class="hint">${esc(settleOn(d))} · by ${esc(d.by || 'someone')}${d.at ? ', ' + esc(shortDate(d.at)) : ''}</span></span><span class="nd-acts">${can ? `<button type="button" class="small" id="ndr-${i}" aria-haspopup="true" aria-expanded="${open}" onclick="NDR.open=NDR.open===${i}?null:${i};drawRules(${jq('ndr-' + i)})">It’s decided ▾</button>${menu}` : ''}<button type="button" class="small" onclick="openHit(${jq(settleGo(d))},${jq(String(d.open || '').split('.')[0])})">Show</button></span></div>`;
+}
+function rulesHtml(){
+  const rest = NDR.total - NDR.rows.length;
+  return NDR.rows.map(ruleRow).join('') + (rest > 0 ? `<div class="hint">${grouped(rest)} more: Show all, or ask your AI to fix them.</div>` : '');
+}
+function drawRules(focus){ const el = $('nd-rules'); if (!el) return; el.innerHTML = rulesHtml(); const f = focus && $(focus); if (f) f.focus(); }
+async function rulesAll(){
+  let r = null; try { r = await api(B + '/api/settle?part=rules&limit=500'); } catch (e) { r = null; }
+  if (!r || r.error) { const el = $('nd-rules'); if (el) el.insertAdjacentHTML('beforeend', `<div class="failed">Couldn’t read the rest: ${esc((r && r.error) || 'the server did not answer')} <button class="small" onclick="render()">Try again</button></div>`); return; }
+  NDR.rows = r.rows || []; NDR.total = r.total || NDR.rows.length; NDR.open = null; drawRules();
+}
+// It's decided: the entry stays, made `status: decided`, by you (today) or by the name it was written with
+async function ruleDecided(i, by, mine){
+  const d = NDR.rows[i]; if (!d || !d.target) return;
+  if (!decideName()) return;
+  NDR.open = null; drawRules();
+  const op = Object.assign({ op: 'set_decision_status' }, d.target, { status: 'decided', decided_by: by }, mine ? { at: new Date().toISOString().slice(0, 10) } : {});
+  await patch(op);
+}
 async function settleAll(){
   let r = null; try { r = await api(B + '/api/settle?limit=500'); } catch (e) { r = null; }
   const el = $('nd-settle'); if (!el) return;
@@ -7244,6 +7311,10 @@ async function renderNeeds(v){
   let h = (mine ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch</span></h3><div class="card need"><div class="row"><span class="grow"><b>${esc(plural(mine.saves, 'save'))} not published</b>${mine.by_ai ? ', from your AIs' : ''} · since ${esc(shortDate(mine.since))}</span><button class="primary small" onclick="go('publish')">Review and publish</button></div>${(mine.saves_said || []).length ? `<div class="hint">${esc(mine.saves_said.slice(0, 3).join(' · '))}${mine.saves_said.length > 3 ? ' · …' : ''}</div>` : ''}</div></section>` : '') + (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your branch is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('publish')">See your branch</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
   // open questions a person answers (0.4.19): they wait on the Review board's To settle too
   h += sec('Open questions', g.settle, `<div id="nd-settle">${(g.settleRows || []).map(settleRow).join('')}</div>`, g.settle > (g.settleRows || []).length ? `<button type="button" class="lnk" onclick="this.remove();settleAll()">Show all ${grouped(g.settle)}</button>` : link('areas', '', 'Review board'));
+  // an AI's rules saved as questions (W184, 0.4.21): counted once in the total, listed here with how to fix them
+  NDR = { rows: g.notqRows || [], total: g.notq || 0, open: null };
+  const ask = 'Fix the W184 warnings in this space.';
+  h += sec('Saved as questions, but they read as rules', g.notq, `<div class="hint">An AI saved these as open questions. Nobody is being asked anything.</div><div class="nd-tell"><span>Tell your AI: <span class="serif">“${esc(ask)}”</span></span><button type="button" class="small" onclick="copyText(${jq(ask)})">Copy</button></div><div id="nd-rules">${rulesHtml()}</div>`, g.notq > (g.notqRows || []).length ? `<button type="button" class="lnk" onclick="this.remove();rulesAll()">Show all ${grouped(g.notq)}</button>` : '');
   h += sec('Suggestions waiting', g.proposals, pending.slice(0, 10).map(needCard).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
   if (g.inUse) {
     let iu = await inUseHtml();

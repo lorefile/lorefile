@@ -13,6 +13,9 @@
 //!   people's agents write to one space: a second copy splits what everyone knows, so an agent extends
 //!   what exists first. Two metrics with one recipe, two entities sharing most fields and one word
 //!   meaning two things are W115 to W117 already.
+//! - W185 (0.4.21): a person's own AI raises a question `by` a name nobody here goes by (not that person, not an
+//!   owner, nobody in `people.yaml`, no team member). Lorefile knows which person the AI works for (My branch),
+//!   so a question it raises for them is `by` them, never their company.
 
 use crate::decisions::Row;
 use crate::ontology::Ontology;
@@ -21,7 +24,7 @@ use crate::validate::{Diag, Level, Subject};
 /// Whether a warning is one of these: a question about what the suggestion means, which an agent may
 /// answer by leaving it as it is (a decision that answers nothing, a description still true).
 pub fn asks(d: &Diag) -> bool {
-    matches!(d.code, "W177" | "W178" | "W179" | "W180")
+    matches!(d.code, "W177" | "W178" | "W179" | "W180" | "W185")
 }
 
 /// What an answer says when every warning a suggestion adds is a question about what it means (`asks`):
@@ -43,6 +46,71 @@ pub const MANY_FACTS: usize = 3;
 /// and with it. Empty when nothing it changes is left out of date.
 pub fn of_change(before: &Ontology, after: &Ontology) -> Vec<Diag> {
     found(before, after).into_iter().map(|(d, _)| d).collect()
+}
+
+/// W185 (0.4.21): what one save of a person's own AI adds, read for questions it raises `by` a name nobody here goes
+/// by. `person` is who the AI works for. One warning a name, however many questions name it. Never a decision
+/// already made (a new person's name is normal there), never a private one, and only for a caller that is a
+/// person's AI (the caller passes `person`).
+pub fn raised_by(before: &Ontology, after: &Ontology, person: &str) -> Vec<Diag> {
+    let person = person.trim();
+    if person.is_empty() {
+        return Vec::new();
+    }
+    let pb;
+    let pa;
+    let (before, after) = match public(before, after) {
+        Some((b, a)) => {
+            pb = b;
+            pa = a;
+            (&pb, &pa)
+        }
+        None => (before, after),
+    };
+    let key = |r: &Row| format!("{}|{}|{}|{:?}|{}|{}|{}|{}", r.on, r.open, r.name, r.id, r.by, r.at, r.status, r.statement);
+    let old: std::collections::HashSet<String> = crate::decisions::all(before).iter().map(key).collect();
+    let fresh: Vec<Row> = crate::decisions::all(after).into_iter().filter(|r| !r.private && r.status == "open" && !r.by.trim().is_empty() && !old.contains(&key(r))).collect();
+    if fresh.is_empty() {
+        return Vec::new();
+    }
+    // the names People has: an owner or a reviewer, an entry of people.yaml (never the one for names that are not
+    // people) and its other spellings, and the people who sign in here
+    let fold = crate::people::fold;
+    let mut known: std::collections::HashSet<String> = crate::people::owners(after).into_iter().map(|(_, _, o, _)| fold(&o)).collect();
+    if let Some(f) = after.people.as_ref() {
+        for p in f.people.iter().filter(|p| !crate::people::holds_not_people(p)) {
+            known.insert(fold(&p.name));
+            known.extend(p.also.iter().map(|a| fold(a)));
+        }
+    }
+    #[cfg(feature = "serve")]
+    known.extend(crate::team::list(&after.root).unwrap_or_default().into_iter().map(|m| fold(&m.name)));
+    let mut by_name: Vec<(String, Vec<&Row>)> = Vec::new();
+    for r in &fresh {
+        let by = r.by.trim();
+        if crate::policy::one_person(by, person) || crate::branch::draft_id(by) == crate::branch::draft_id(person) || known.contains(&fold(by)) {
+            continue;
+        }
+        match by_name.iter_mut().find(|(n, _)| fold(n) == fold(by)) {
+            Some((_, list)) => list.push(r),
+            None => by_name.push((by.to_string(), vec![r])),
+        }
+    }
+    by_name
+        .into_iter()
+        .map(|(by, rows)| {
+            let first = rows[0];
+            let more = if rows.len() > 1 { format!(" and {} more", rows.len() - 1) } else { String::new() };
+            let (d, _) = warn(
+                "W185",
+                &first.file,
+                subject(first),
+                format!("you raised a question `by: {}` on {} (\"{}\"){}. Nobody here goes by {}, and you work for {}. A question you raise is `by` the person you work for; if a person or team called {} asked it, leave it as it is", by, where_words(first), said(&first.statement), more, by, person, by),
+                String::new(),
+            );
+            d
+        })
+        .collect()
 }
 
 /// The same warnings as the review page asks a person: `{code, text}`, in plain words.
@@ -386,5 +454,53 @@ fn one_link_many_facts(now: &[Row], fresh: &[usize], out: &mut Vec<(Diag, String
             ),
             format!("One link is the proof for {} different facts: {}. Is each one in it?", list.len(), if name == what { what.clone() } else { format!("\"{}\"", name) }),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(files: &[(&str, &str)], tag: &str) -> (std::path::PathBuf, Ontology) {
+        let dir = std::env::temp_dir().join(format!("lorefile-w185-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        (dir, ont)
+    }
+
+    #[test]
+    fn a_question_a_persons_ai_raises_by_a_name_nobody_has_is_w185() {
+        // 0.4.21: Priya's ChatGPT raised its questions `by: Acme`
+        let base = "entity: Client\ndescription: A client.\nowner: Sam Lee\nproperties:\n  client_id: { type: string, key: true }\n";
+        let people = "people:\n  - name: Ana Ruiz\n    also: [Ana R]\n  - name: Not a person\n    also: [Acme]\n";
+        let (d0, before) = load(&[("ontology.yaml", "name: acme\n"), ("types/client.yaml", base), ("people.yaml", people)], "before");
+        let with = |by: &str, status: &str| format!("{}decided:\n  - {{ by: {}, at: 2026-12-16, statement: Which team signs for Globex?, status: {} }}\n  - {{ by: {}, at: 2026-12-16, statement: Who owns the fee thread?, status: {} }}\n", base, by, status, by, status);
+        let after_of = |by: &str, status: &str, tag: &str| load(&[("ontology.yaml", "name: acme\n"), ("types/client.yaml", &with(by, status)), ("people.yaml", people)], tag);
+        let (d1, after) = after_of("Acme", "open", "acme");
+        let got = raised_by(&before, &after, "Priya Shah");
+        assert_eq!(got.len(), 1, "one warning a name: {:?}", got);
+        assert_eq!(got[0].code, "W185");
+        assert!(got[0].message.contains("`by: Acme`") && got[0].message.contains("you work for Priya Shah") && got[0].message.contains("and 1 more"), "{}", got[0].message);
+        assert!(asks(&got[0]), "the AI looks, and may leave it");
+        assert!(crate::validate::fix_for(&got[0]).is_some_and(|f| f.contains("the person you work for")));
+        // the person, an owner, a people.yaml entry by its other spelling: never asked
+        for (by, tag) in [("Priya Shah", "me"), ("priya shah", "me2"), ("Sam Lee", "owner"), ("Ana R", "also")] {
+            let (d, after) = after_of(by, "open", tag);
+            assert!(raised_by(&before, &after, "Priya Shah").is_empty(), "{}", by);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        // a decision already made names whoever made it
+        let (d2, after) = after_of("Globex", "decided", "decided");
+        assert!(raised_by(&before, &after, "Priya Shah").is_empty());
+        // a caller with no person is never asked
+        assert!(raised_by(&before, &after, "").is_empty());
+        for d in [d0, d1, d2] {
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 }

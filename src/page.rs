@@ -739,6 +739,12 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
             let e = ont.type_(&g.means);
             j["entity"] = json!(e.map(|t| t.name.clone()));
             j["area"] = json!(e.and_then(|t| ont.domain_of(&t.name)));
+            // a word for a field (0.4.21): its entity, and the field
+            if let Some((ent, f)) = e.is_none().then(|| ont.word_field(&g.means)).flatten() {
+                j["area"] = json!(ont.domain_of(&ent));
+                j["entity"] = json!(ent);
+                j["field"] = json!(f);
+            }
             j
         }
         Listed::Area => {
