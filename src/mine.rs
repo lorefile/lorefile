@@ -298,7 +298,7 @@ pub fn take_out(repo: &Repo, d: &Draft, id: &str, by: &str) -> Result<String, St
             many => format!("Saves {} need save {} ({}): take them out first, or leave it.", many.iter().map(|x| x.n.to_string()).collect::<Vec<_>>().join(" and "), s.n, why),
         });
     }
-    let message = format!("Take out: {}\n\n{}", s.summary, trailer(TAKES_OUT, &[s.id.clone()]));
+    let message = format!("Take out: {}\n\n{}", s.summary, trailer(TAKES_OUT, std::slice::from_ref(&s.id)));
     commit_on(repo, d, &files, by, &message)
 }
 
@@ -316,7 +316,7 @@ pub fn bring_back(repo: &Repo, d: &Draft, id: &str, by: &str) -> Result<String, 
     if let Some(e) = now.iter().find(|e| !had.contains(*e)) {
         return Err(format!("Bringing back save {} would leave your branch with an error ({}), so it stays out.", s.n, e.1.trim_end_matches('.')));
     }
-    let message = format!("Bring back: {}\n\n{}", s.summary, trailer(BRINGS_BACK, &[s.id.clone()]));
+    let message = format!("Bring back: {}\n\n{}", s.summary, trailer(BRINGS_BACK, std::slice::from_ref(&s.id)));
     commit_on(repo, d, &files, by, &message)
 }
 
