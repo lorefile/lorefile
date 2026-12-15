@@ -90,8 +90,8 @@ pub fn holds_not_people(p: &Person) -> bool {
     fold(&p.name) == fold(NOT_PEOPLE)
 }
 
-/// "vinaykarode at stellaheystella.com", the name a sign-in gives (an address, its `@` said " at "): its first
-/// part, "vinaykarode". `None` for any other name.
+/// "priyashah at harborpine.example", the name a sign-in gives (an address, its `@` said " at "): its first
+/// part, "priyashah". `None` for any other name.
 pub fn signin_local(name: &str) -> Option<&str> {
     let (local, domain) = name.trim().split_once(" at ")?;
     let domain_ok = domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.') && domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
@@ -524,8 +524,8 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
     (people, unowned)
 }
 
-/// One person, not two (0.4.19): a name seen only as a sign-in ("vinaykarode at stellaheystella.com") joins the one
-/// person whose name is its first part once spaces and punctuation go ("Vinay Karode"). Nothing is guessed: only an
+/// One person, not two (0.4.19): a name seen only as a sign-in ("priyashah at harborpine.example") joins the one
+/// person whose name is its first part once spaces and punctuation go ("Priya Shah"). Nothing is guessed: only an
 /// exact match, a person's full name (two words or more, never a team), one person who has it, and one sign-in
 /// that spells it (two accounts spelling one name stay apart, for a person to say). The sign-in is kept apart
 /// (`signins`): shown, and never written to `people.yaml` by a rename, a merge or "Not a person".

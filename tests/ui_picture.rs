@@ -193,7 +193,7 @@ console.log(JSON.stringify({ oneWay, both, lone, why, words: pcNeedWords(ui.pc.M
     assert!(!PAGE.contains("The files call it a field") && !PAGE.contains("The files call it a link"));
 }
 
-/// 0.4.19 (Vinay's screenshot): a suggestion that changed four entities and a source said "Changes 4 kinds of
+/// 0.4.19 (a user's screenshot): a suggestion that changed four entities and a source said "Changes 4 kinds of
 /// things and 1 source"; cards said "~ changed" and nothing of what; the figure said "0 connections" under two
 /// dashed lines; and a link's label sat on the "Already in your space" heading.
 #[test]
