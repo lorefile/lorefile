@@ -1400,7 +1400,7 @@ impl OldWarnings {
         // "changed since it was accepted" (W113) that the change itself brings goes when a person accepts it
         // (Accept stamps it again)
         let had: std::collections::HashSet<String> = before.diags.iter().map(crate::validate::warning_key).collect();
-        let after_n = after.diags.iter().filter(|d| d.level == Level::Warning).filter(|d| !(d.code == "W113" && !had.contains(&crate::validate::warning_key(d)))).count();
+        let after_n = after.diags.iter().filter(|d| d.level == Level::Warning).filter(|d| d.code != "W113" || had.contains(&crate::validate::warning_key(d))).count();
         OldWarnings { fixes: fixed.len(), left, after: after_n }
     }
 
