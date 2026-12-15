@@ -76,7 +76,7 @@ def main():
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
 
-    srv = subprocess.Popen([a.binary, "--dir", a.space, "serve", "--port", a.port, "--host", "127.0.0.1", "--no-auth"] + ([] if a.path.startswith("/s/@") else ["--no-examples"]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    srv = subprocess.Popen([a.binary, "serve", "--dir", a.space, "--port", a.port, "--host", "127.0.0.1", "--no-auth"] + ([] if a.path.startswith("/s/@") else ["--no-examples"]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     base = "http://127.0.0.1:" + a.port
     out = {"label": a.label}
     missed = []

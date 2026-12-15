@@ -517,7 +517,7 @@ fn the_team_item_links_people_to_the_apps_members_and_data_can_be_hidden() {
     assert!(PAGE.contains("Who can sign in: ${teamLink('Settings › Team')}") && PAGE.contains("const t = pageItem('team');"));
     assert!(PAGE.contains("const SQL_ON = () => SQL_BUILD() && pageItem('data') === undefined;"));
     let team = page_line("const teamLink = ");
-    let script = |block: Option<&Json>| format!("{}\n{}", menu_script(block, ("people", ""), "null").replace("console.log(JSON.stringify(null));", ""), format!("{}\nconsole.log(JSON.stringify([teamLink('Settings › Team')]));", team));
+    let script = |block: Option<&Json>| format!("{}\n{}\nconsole.log(JSON.stringify([teamLink('Settings › Team')]));", menu_script(block, ("people", ""), "null").replace("console.log(JSON.stringify(null));", ""), team);
     let Some(apps) = node(&script(Some(&json!({ "groups": [], "items": { "team": { "label": "Members", "href": "/_app/members?inside=1", "inside": "members" } } })))) else {
         return;
     };

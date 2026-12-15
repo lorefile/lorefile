@@ -5945,8 +5945,7 @@ async function renderLogic(v){
   const editing = !!ui.editor;
   const isFn = (route.arg || '').startsWith(FN), want = editing ? '' : isFn ? route.arg.slice(FN.length) : route.arg;
   // both lists a page at a time; a row is a few elements, so 300 of each stay well under the page's budget
-  const ML = await lstOpenNear('metrics', listUrl('metric', { q: LQ.metrics, area: mf.area, basis: mf.basis, grain: mf.grain, owner: mf.owner, grade: mf.grade, choices: 1 }), 300, isFn ? '' : want);
-  const FL = await lstOpenNear('fns', listUrl('function', { q: LQ.fns }), 300, isFn ? want : '');
+  const [ML, FL] = await Promise.all([lstOpenNear('metrics', listUrl('metric', { q: LQ.metrics, area: mf.area, basis: mf.basis, grain: mf.grain, owner: mf.owner, grade: mf.grade, choices: 1 }), 300, isFn ? '' : want), lstOpenNear('fns', listUrl('function', { q: LQ.fns }), 300, isFn ? want : '')]);
   if (route.screen !== 'logic') return;
   const MC = (ML.extra && ML.extra.choices) || {};
   const first = ML.start === 0 && ML.rows[0] ? ML.rows[0].name : FL.start === 0 && FL.rows[0] ? FN + FL.rows[0].name : '';
@@ -7535,7 +7534,8 @@ const pluralN = (n, word, many) => `${fmtN(n)} ${n === 1 ? word : (many || word 
 function bigHtml(r){
   const c = r.context || {}, can = r.can || {}, d = r.decided || {}, b = ui.bg, id = r.id;
   const pending = r.status === 'pending';
-  const meta = [c.agent ? 'from ' + c.agent : '', localWhen(c.at), pluralN(c.files || 0, 'file'), r.branch && pending ? 'on its own branch ' + r.branch : ''].filter(Boolean).map(esc).join(' · ');
+  // the branch in words, its git name behind ⓘ (0.4.21)
+  const meta = [c.agent ? 'from ' + c.agent : '', localWhen(c.at), pluralN(c.files || 0, 'file'), r.branch && pending ? 'on its own branch' : ''].filter(Boolean).map(esc).join(' · ') + (r.branch && pending ? info('its branch', `In git: <span class="mono">${esc(r.branch)}</span>`) : '');
   const says = (c.says || '').trim();
   const quote = says && !(r.headline || r.title || '').includes(says.replace(/\.$/, '')) ? `<div class="rv-says"><span class="hint">${esc(c.agent)} says:</span> “${esc(says.length > 400 && !ui.rv.more ? says.slice(0, 400) + '…' : says)}”${says.length > 400 ? ` <button type="button" class="lnk" onclick="ui.rv.more=!ui.rv.more;renderReviewAgain()">${ui.rv.more ? 'less' : 'more'}</button>` : ''}</div>` : '';
   let state = '';
