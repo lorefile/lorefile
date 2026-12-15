@@ -1,6 +1,6 @@
 # Spec: Named releases, and telling owners by email
 
-Written 2026-12-16 for Vinay to decide on. **Status: Not built; for Vinay to decide.**
+Written 2026-12-16 for Vinay to decide on. **Status: Decided 2026-12-16 by Vinay: every recommended answer accepted ("accept all"). Not built; ships in 0.4.23.**
 
 **Base:** `main` at `8a27a08` (0.4.20). Items 14 and 15 of the next-release list.
 

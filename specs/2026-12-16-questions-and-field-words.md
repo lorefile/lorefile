@@ -1,6 +1,6 @@
 # Spec: Real questions, decided notes, and other names for fields
 
-Written 2026-12-16 for Vinay to decide on. **Status: Not built; for Vinay to decide.**
+Written 2026-12-16 for Vinay to decide on. **Status: Decided 2026-12-16 by Vinay: every recommended answer accepted ("accept all"). Not built; ships in 0.4.21.**
 
 **Base:** `main` at `8a27a08` (0.4.20). One of six specs for the next release. It covers items 2, 7 and 12 of the list Vinay saw.
 

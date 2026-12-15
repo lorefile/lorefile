@@ -1,6 +1,6 @@
 # Spec: What AIs read, and "This answer is wrong"
 
-Written 2026-12-16 for Vinay to decide on. **Status: Not built; for Vinay to decide.**
+Written 2026-12-16 for Vinay to decide on. **Status: Decided 2026-12-16 by Vinay: every recommended answer accepted ("accept all"). Not built; ships in 0.4.22 (the flags) and 0.4.23 (the usage counts).**
 
 **Base:** `main` at `8a27a08` (0.4.20: My branch and chat cards).
 
