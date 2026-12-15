@@ -2355,6 +2355,7 @@ fn plan_decision_status(ws: &Workspace, body: &Json) -> Result<Patch, String> {
         Target::Action(n) => format!("the action {}", part(n)),
         Target::Function(n) => format!("the function {}", part(n)),
         Target::Source(n) => format!("the source {}", n),
+        Target::Question(n) => format!("the known question {}", n),
     };
     Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: format!("marked as decided{}: \"{}\" (on {})", who, quoted, on) })
 }
