@@ -79,7 +79,8 @@ acme-logistics    Acme Logistics   open       High       2026-12-14     Open. Wh
 ```
 
 - Fields are columns in plain words (the code name on hover); click a heading to sort, again to reverse.
-- The filter narrows on any column; the open questions To settle holds for a row are marked on it.
+- The filter narrows on any column; the open questions To settle holds for a row are marked on it (for an entity with a composite key, which To settle doesn't name apart, they are counted above the table). `GET /api/settle` takes `open=<entity>`.
+- Numbers sort as numbers. Only a long cell is a button that opens it; more than 500 rows show 500 at a time.
 - The first 25 rows, then Show all; long text in two lines, the rest on a click. Nothing is exported or downloaded.
 - The entity's Notes say "37 rows written in its file · See them", not "No data behind it".
 
@@ -107,8 +108,10 @@ W183 entity `Partner` declares as plain text what its rows hold as typed values:
      `type: date`). A typed field lets a check and an agent read it as what it is
 ```
 
-- W182 reads only text fields: a field typed as one of a few values keeps its own words ("Not started").
-- W183 needs every value of a date field to be a date, and a status, priority, stage or kind field to repeat a few short values (eight at most, four words each); a sentence-long status stays text.
+- W182 is quiet where the words are the value: a field typed as one of a few values, or a text column whose rows repeat a few short values (a category, "Done, Out of scope, Out of scope"); a row's name, label or title; a note, comment, description, reason or rationale ("Out of scope for the 2026 audit; Finance covers it"); a row keyed or named "n/a" (a table of reasons); a field that is `required: true`. "No outages since the feed was established" is no filler.
+- W183 needs every value of a date field to be a date, and a status, priority, stage or kind field to have four values or more, each four words at most, eight distinct at most, each twice on average ("open, open, closed" is not yet a list). Filler ("N/A") and open questions ("TBD") are never offered as values. A field with a decision on it is left alone. Its fix says an enum closes the list: declare it only when told the list is complete, else ask, or keep `string` and say why in a decision on the field; values are written as the rows write them, quoted where YAML needs it.
+- W182's fix asks rather than empties when the text means "not known", and keeps a decided absence as a decision, with the `by` and `source` the agent was told.
+- Neither quotes a personal or restricted field, or names a row by one (it reads "row `#2`").
 - Each has its `fix` in an agent's answer, and the agent hears it in what it touched (`still_open`).
 
 ### Changed: every page in the entity page's order

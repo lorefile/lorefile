@@ -237,8 +237,8 @@ kbd{display:inline-block;font:var(--fw-mid) var(--fs-micro)/1.4 var(--mono);bord
 .main > .app-frame[hidden],.app-off[hidden]{display:none}
 footer a.ft-app{font-weight:var(--fw-strong)}
 .scroll-x{overflow-x:auto;max-width:100%}.scroll-x td,.scroll-x th{white-space:nowrap}
-.rt-wrap td,.rt-wrap th{white-space:normal}.rt td{min-width:120px;max-width:360px}.rt-sort{font-weight:var(--fw-strong);text-align:left;white-space:nowrap}
-.rt-cell{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;overflow-wrap:anywhere}.rt-cell.open{display:block;-webkit-line-clamp:unset}
+.rt-wrap td,.rt-wrap th{white-space:normal}.rt td{min-width:80px;max-width:360px}.rt-sort{font-weight:var(--fw-strong);text-align:left;white-space:nowrap}
+.rt-cell{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.rt-cell[role=button]{cursor:pointer}.rt-cell.open{display:block;-webkit-line-clamp:unset}
 .rt-tools{margin:var(--sp-2) 0}.rv-rowchg{margin:var(--sp-1) 0;padding-left:var(--sp-3);border-left:var(--hair) solid var(--rule)}.rv-rows{margin:var(--sp-2) 0}.rv-rows caption{text-align:left;color:var(--ink-2);font-size:var(--fs-small);padding-bottom:var(--sp-1)}
 /* the page head (Part 5): eyebrow, serif title, one sans sentence, tools at the right */
 .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--sp-5);flex-wrap:wrap}
@@ -5523,30 +5523,46 @@ async function recordsHtml(d){
   let rows = null; try { rows = await api(B + `/api/instances?name=${encodeURIComponent(name)}&limit=5000`); } catch (e) { rows = null; }
   if (!rows || rows.error) return `<div class="failed">Couldn’t read the rows: ${esc((rows && rows.error) || 'the server did not answer')}</div>`;
   // the open questions on each row, as To settle has them ("Client:acme")
-  let st = null; try { st = await api(B + '/api/settle?limit=500'); } catch (e) { st = null; }
+  let st = null; try { st = await api(B + '/api/settle?limit=5000&open=' + encodeURIComponent(name)); } catch (e) { st = null; }
   const open = {}; ((st && st.rows) || []).filter(q => q.on === 'row' && q.open === name).forEach(q => { const k = String(q.name).split(':').slice(1).join(':'); (open[k] = open[k] || []).push(q.statement); });
   const props = (d.properties || []).map(p => p.name), keys = (d.properties || []).filter(p => p.key).map(p => p.name);
   const seen = new Set(); (rows.rows || []).forEach(r => Object.keys(r).forEach(k => seen.add(k)));
   const cols = keys.concat(props.filter(p => !keys.includes(p))).filter(c => seen.has(c)).concat([...seen].filter(c => !props.includes(c)));
   const prev = RT[name] || {};
-  RT[name] = { rows: rows.rows || [], total: rows.total || 0, cols, key: keys[0] || cols[0], open, q: prev.q || '', sort: prev.sort || '', dir: prev.dir || 1, all: !!prev.all };
+  // To settle names a row by its one key field, else its `id` or `name`: a row of a composite key isn't named
+  // apart, so its questions are counted above the table instead of marked on a row (0.4.19 review)
+  const key = keys.length === 1 ? keys[0] : !keys.length ? (seen.has('id') ? 'id' : seen.has('name') ? 'name' : null) : null;
+  RT[name] = { rows: rows.rows || [], total: rows.total || 0, cols, key, open: key ? open : {}, q: prev.q || '', sort: prev.sort || '', dir: prev.dir || 1, shown: prev.shown || RT_FIRST };
+  const nOpen = Object.values(open).reduce((t, l) => t + l.length, 0);
+  const unmarked = !key && nOpen ? `<div class="hint">${esc(plural(nOpen, 'open question'))} on these rows: <button type="button" class="lnk" onclick="go('needs')">Needs you</button> lists them.</div>` : '';
   const id = skey(name);
-  return `<section class="hub-sec">${secHead('Rows', rows.total, `<button type="button" class="lnk" onclick="openSql(${jq('select * from "' + name + '" limit 100')})">Open in Data &amp; SQL</button>`)}<div class="row rt-tools"><label class="sr" for="rt-q-${id}">Filter the rows</label><input id="rt-q-${id}" class="idx-q w-mid" placeholder="Filter the rows…" value="${esc(RT[name].q)}" oninput="RT[${jq(name)}].q=this.value;rtDraw(${jq(name)})"></div><div id="rt-${id}">${rtTable(name)}</div></section>`;
+  return `<section class="hub-sec">${secHead('Rows', rows.total, `<button type="button" class="lnk" onclick="openSql(${jq('select * from "' + name + '" limit 100')})">Open in Data &amp; SQL</button>`)}${unmarked}<div class="row rt-tools"><label class="sr" for="rt-q-${id}">Filter the rows</label><input id="rt-q-${id}" class="idx-q w-mid" placeholder="Filter the rows…" value="${esc(RT[name].q)}" oninput="rtFilter(${jq(name)},this.value)"></div><div id="rt-${id}">${rtTable(name)}</div></section>`;
 }
 const rtCell = (v) => v === null || v === undefined || v === '' ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+// a cell long enough to be clamped opens on a click or Enter; a short one is plain text, not a tab stop
+const RT_LONG = 80;
+const rtValue = (v) => !v ? '<span class="hint">—</span>' : v.length > RT_LONG ? `<span class="rt-cell" tabindex="0" role="button" aria-expanded="false" onclick="rtOpen(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();rtOpen(this)}">${esc(v)}</span>` : `<span class="rt-cell">${esc(v)}</span>`;
+// numbers as numbers ("0.25" before "0.5"), the rest as words with their digits read as numbers
+const rtCmp = (x, y) => { const a = Number(x), b = Number(y); return x !== '' && y !== '' && !isNaN(a) && !isNaN(b) ? a - b : x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' }); };
 function rtTable(name){
   const T = RT[name]; if (!T) return '';
   const q = foldName(T.q);
   let list = T.rows.filter(r => !q || T.cols.some(c => foldName(rtCell(r[c])).includes(q)));
-  if (T.sort) list = list.slice().sort((a, b) => { const x = rtCell(a[T.sort]), y = rtCell(b[T.sort]); if (!x && y) return 1; if (x && !y) return -1; return T.dir * x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' }); });
-  const shown = T.all ? list : list.slice(0, RT_FIRST);
-  const head = T.cols.map(c => `<th scope="col"><button type="button" class="lnk rt-sort" aria-sort="${T.sort === c ? (T.dir > 0 ? 'ascending' : 'descending') : 'none'}" title="${esc(c)}" onclick="rtSort(${jq(name)},${jq(c)})">${esc(labelOf(c))}${T.sort === c ? (T.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('');
-  const qs = (r) => T.open[rtCell(r[T.key])] || [];
-  const body = shown.map(r => `<tr>${T.cols.map((c, i) => { const v = rtCell(r[c]); const mark = i === 0 && qs(r).length ? ` <span class="tag warn small" title="${esc(qs(r).join(' · '))}">${esc(plural(qs(r).length, 'open question'))}</span>` : ''; return `<td>${v ? `<span class="rt-cell" tabindex="0" role="button" aria-expanded="false" onclick="rtOpen(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();rtOpen(this)}">${esc(v)}</span>` : '<span class="hint">—</span>'}${mark}</td>`; }).join('')}</tr>`).join('');
-  const foot = list.length > shown.length ? `<button type="button" class="lnk" onclick="RT[${jq(name)}].all=true;rtDraw(${jq(name)})">Show all ${grouped(list.length)}</button>` : '';
-  const said = q ? `<div class="hint">${esc(grouped(list.length))} of ${esc(plural(T.total, 'row'))} match</div>` : (T.rows.length < T.total ? `<div class="hint">The first ${grouped(T.rows.length)} of ${grouped(T.total)}; Data &amp; SQL reads them all.</div>` : '');
+  if (T.sort) list = list.slice().sort((a, b) => { const x = rtCell(a[T.sort]), y = rtCell(b[T.sort]); if (!x && y) return 1; if (x && !y) return -1; return T.dir * rtCmp(x, y); });
+  const shown = list.slice(0, T.shown || RT_FIRST);
+  const head = T.cols.map(c => `<th scope="col" aria-sort="${T.sort === c ? (T.dir > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" class="lnk rt-sort" title="${esc(c)}" onclick="rtSort(${jq(name)},${jq(c)})">${esc(labelOf(c))}${T.sort === c ? (T.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('');
+  const qs = (r) => (T.key && T.open[rtCell(r[T.key])]) || [];
+  const body = shown.map(r => `<tr>${T.cols.map((c, i) => { const mark = i === 0 && qs(r).length ? ` <span class="tag warn small" title="${esc(qs(r).join(' · '))}">${esc(plural(qs(r).length, 'open question'))}<span class="sr">: ${esc(qs(r).join(' · '))}</span></span>` : ''; return `<td>${rtValue(rtCell(r[c]))}${mark}</td>`; }).join('')}</tr>`).join('');
+  // all of them when it is a few hundred more, else 500 at a time
+  const left = list.length - shown.length;
+  const foot = left > 0 ? `<button type="button" class="lnk" onclick="RT[${jq(name)}].shown=${left <= 500 ? list.length : (T.shown || RT_FIRST) + 500};rtDraw(${jq(name)})">${left <= 500 ? `Show all ${grouped(list.length)}` : `Show 500 more of ${grouped(left)}`}</button>` : '';
+  const part = T.rows.length < T.total ? ` of the first ${grouped(T.rows.length)}` : '';
+  const said = q ? `<div class="hint">${esc(grouped(list.length))}${part || ' of ' + esc(plural(T.total, 'row'))} match</div>` : (part ? `<div class="hint">The first ${grouped(T.rows.length)} of ${grouped(T.total)}; Data &amp; SQL reads them all.</div>` : '');
   return `${said}<div class="scroll-x rt-wrap"><table class="rt"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${T.cols.length || 1}" class="hint">No row matches.</td></tr>`}</tbody></table></div>${foot}`;
 }
+// the filter waits for a pause in typing, so a long table isn't drawn again on every key
+let RT_TIMER = null;
+function rtFilter(name, v){ const T = RT[name]; if (!T) return; T.q = v; T.shown = RT_FIRST; clearTimeout(RT_TIMER); RT_TIMER = setTimeout(() => rtDraw(name), 150); }
 function rtDraw(name){ const el = $('rt-' + skey(name)); if (el) el.innerHTML = rtTable(name); }
 function rtSort(name, c){ const T = RT[name]; if (!T) return; if (T.sort === c) T.dir = -T.dir; else { T.sort = c; T.dir = 1; } rtDraw(name); const b = [...document.querySelectorAll('#rt-' + skey(name) + ' .rt-sort')].find(x => x.title === c); if (b) b.focus(); }
 function rtOpen(el){ const on = el.classList.toggle('open'); el.setAttribute('aria-expanded', String(on)); }
@@ -7100,7 +7116,7 @@ const RV_ROWS = 5;
 function rowsMini(rows, word){
   if (!rows.length) return '';
   const cols = []; rows.forEach(r => Object.keys(r).forEach(k => { if (!cols.includes(k)) cols.push(k); }));
-  const tr = (r) => `<tr>${cols.map(c => { const v = rtCell(r[c]); return `<td>${v ? `<span class="rt-cell" tabindex="0" role="button" aria-expanded="false" onclick="rtOpen(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();rtOpen(this)}">${esc(v)}</span>` : '<span class="hint">—</span>'}</td>`; }).join('')}</tr>`;
+  const tr = (r) => `<tr>${cols.map(c => `<td>${rtValue(rtCell(r[c]))}</td>`).join('')}</tr>`;
   const head = `<thead><tr>${cols.map(c => `<th scope="col" title="${esc(c)}">${esc(labelOf(c))}</th>`).join('')}</tr></thead>`;
   const caption = word === 'new' ? (rows.length === 1 ? '1 new row' : `${fmtN(rows.length)} new rows`) : (rows.length === 1 ? '1 row taken out' : `${fmtN(rows.length)} rows taken out`);
   const first = `<div class="scroll-x rt-wrap rv-rows"><table class="rt"><caption>${caption}</caption>${head}<tbody>${rows.slice(0, RV_ROWS).map(tr).join('')}</tbody></table></div>`;

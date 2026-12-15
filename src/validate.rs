@@ -1585,7 +1585,18 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
         return;
     }
     let kp = t.key_property();
-    let row_name = |inst: &indexmap::IndexMap<String, serde_yaml::Value>| kp.as_ref().and_then(|k| inst.get(k)).or_else(|| inst.get("id")).or_else(|| inst.get("name")).map(crate::ontology::yaml_words).unwrap_or_else(|| "?".into());
+    // a personal or restricted field's value is masked where rows are listed, so no warning quotes it (0.4.19 review),
+    // nor names a row by it
+    let masked: Vec<String> = t.masked_fields().iter().map(|f| f.to_lowercase()).collect();
+    let is_masked = |f: &str| masked.contains(&f.to_lowercase());
+    let row_name = |inst: &indexmap::IndexMap<String, serde_yaml::Value>| {
+        let named = kp.as_ref().and_then(|k| inst.get(k).map(|v| (k.as_str(), v))).or_else(|| inst.get("id").map(|v| ("id", v))).or_else(|| inst.get("name").map(|v| ("name", v)));
+        match named {
+            Some((f, _)) if is_masked(f) => format!("#{}", t.instances.iter().position(|x| std::ptr::eq(x, inst)).map(|i| i + 1).unwrap_or(0)),
+            Some((_, v)) => crate::ontology::yaml_words(v),
+            None => "?".into(),
+        }
+    };
     let is_field = |name: &str| ont.types.values().any(|x| x.properties.keys().any(|k| k.eq_ignore_ascii_case(name)));
     let mut said_columns: Vec<String> = Vec::new();
     let columns = |text: &str, said: &mut Vec<String>| -> Vec<(String, String)> {
@@ -1649,6 +1660,11 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
     if !desc_cols.is_empty() {
         r.warn_on("W176", &t.file, ("entity", &t.name), format!("entity `{}`'s description lists columns with their types as text: {}. A column a table may have is a field of the entity whose rows have it{}, even when only some tables have it: a field is optional unless `required: true`", t.name, typed(&desc_cols), in_words(&named_entities(&t.description))));
     }
+    // worked out once for the rows (0.4.19 review): the fields typed as one of a few values, and the text fields
+    // whose rows repeat a few short values, a category whatever its name ("Done", "Out of scope", "Out of scope"):
+    // W182 asks about neither, whose words are their own
+    let enum_fields: Vec<&String> = t.properties.iter().filter(|(_, p)| p.normalize().kind == "enum").map(|(k, _)| k).collect();
+    let categorical: Vec<String> = t.properties.keys().filter(|k| few_repeated(t.instances.iter().filter_map(|i| match i.get(*k) { Some(serde_yaml::Value::String(v)) if !v.trim().is_empty() => Some(v.trim()), _ => None }).collect())).cloned().collect();
     for inst in &t.instances {
         let mut filler: Vec<(String, String)> = Vec::new();
         let mut open: Vec<(String, String)> = Vec::new();
@@ -1660,6 +1676,8 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
         let is_word = |w: &str| OPEN_STARTS.iter().any(|m| m.trim_end_matches([':', '.']) == w.trim().trim_end_matches('.').to_lowercase());
         let row_is_a_word = kp.as_ref().and_then(|k| inst.get(k)).map(crate::ontology::yaml_words).is_some_and(|w| reads_open(&w.replace(['_', '-'], " ")) || is_word(&w))
             || ["name", "label", "id", "title"].iter().any(|k| matches!(inst.get(*k), Some(serde_yaml::Value::String(t)) if is_word(t)));
+        // a row of a table of reasons, keyed or named "n/a", "out of scope": its fields say what it is (W182)
+        let row_is_filler = kp.as_ref().and_then(|k| inst.get(k)).into_iter().chain(["name", "label", "title"].iter().filter_map(|k| inst.get(*k))).any(|v| matches!(v, serde_yaml::Value::String(t) if says_not_applicable(t) || matches!(t.trim().to_lowercase().as_str(), "na" | "n/a" | "oos")));
         for (k, v) in inst {
             if k == "decided" || kp.as_deref() == Some(k.as_str()) {
                 continue;
@@ -1673,9 +1691,13 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
                 open.push((k.clone(), shown(s)));
             }
             // W182 (0.4.19): a text field filled with "this doesn't apply" instead of left empty; never a field typed
-            // as one of a few values, whose words are its own ("Not started")
-            let typed_as_words = t.properties.get(k).is_some_and(|p| p.normalize().kind == "enum");
-            if !typed_as_words && says_not_applicable(s) {
+            // as one of a few values, whose words are its own ("Not started"), and never a masked one (0.4.19 review)
+            // nor a row's own name (a reference table of reasons: `label: Not applicable`), a note whose words are the
+            // fact itself ("Out of scope for the 2026 audit; Finance covers it"), or a field that must be filled
+            let typed_as_words = enum_fields.contains(&k) || categorical.contains(k);
+            let own_words = matches!(k.to_lowercase().as_str(), "name" | "label" | "title" | "notes" | "note" | "comment" | "comments" | "remarks" | "description" | "reason" | "rationale" | "explanation");
+            let required = t.properties.get(k).is_some_and(|p| p.normalize().required);
+            if !typed_as_words && !own_words && !required && !row_is_filler && !is_masked(k) && says_not_applicable(s) {
                 filler.push((k.clone(), shown(s)));
             }
             let found = columns(s, &mut said_columns);
@@ -1711,7 +1733,15 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
         if p.kind != "string" || p.key || private.is_some_and(|set| set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, k))) {
             continue;
         }
-        let values: Vec<&str> = t.instances.iter().filter_map(|i| match i.get(k) { Some(serde_yaml::Value::String(v)) if !v.trim().is_empty() => Some(v.trim()), _ => None }).collect();
+        // a masked field's values are never listed (0.4.19 review): a fix would copy them into its definition
+        let hidden = is_masked(k);
+        // a field someone said is text on purpose (a decision on it) is left alone
+        if !p.decided.is_empty() {
+            continue;
+        }
+        // filler ("N/A") and open questions ("TBD") are no values: W182 and W175 ask about them, and an enum would
+        // make them for good (0.4.19 review)
+        let values: Vec<&str> = t.instances.iter().filter_map(|i| match i.get(k) { Some(serde_yaml::Value::String(v)) if !v.trim().is_empty() && !says_not_applicable(v) && !reads_open(v) => Some(v.trim()), _ => None }).collect();
         if values.is_empty() {
             continue;
         }
@@ -1722,30 +1752,56 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
             continue;
         }
         let few = ["status", "priority", "stage", "kind"].iter().any(|w| low == *w || low.ends_with(&format!("_{}", w)));
+        if !few || hidden || !few_repeated(values.clone()) {
+            continue;
+        }
+        // each value as the rows write it ("High" and "high" are two), in a fixed order, so a new row with a value
+        // already there doesn't make it read as a new warning
         let mut distinct: Vec<&str> = Vec::new();
         for v in &values {
-            if !distinct.iter().any(|d| d.eq_ignore_ascii_case(v)) {
+            if !distinct.contains(v) {
                 distinct.push(v);
             }
         }
-        // in a fixed order, so a new row with a value already there doesn't make it read as a new warning
-        distinct.sort_by_key(|v| v.to_lowercase());
-        let short = values.iter().all(|v| v.chars().count() <= 30 && v.split_whitespace().count() <= 4);
-        if few && short && values.len() >= 3 && distinct.len() <= 8 && distinct.len() < values.len() {
-            typed_as_text.push(format!("`{}` ({}: `type: enum`, `values: [{}]`)", k, distinct.join(", "), distinct.join(", ")));
-        }
+        distinct.sort_by_key(|v| (v.to_lowercase(), v.to_string()));
+        let yaml: Vec<String> = distinct.iter().map(|v| crate::people::yaml_scalar(v)).collect();
+        typed_as_text.push(format!("`{}` ({}: `type: enum`, `values: [{}]`)", k, distinct.join(", "), yaml.join(", ")));
     }
     if !typed_as_text.is_empty() {
         r.warn_on("W183", &t.file, ("entity", &t.name), format!("entity `{}` declares as plain text what its rows hold as typed values: {}. A typed field lets a check and an agent read it as what it is", t.name, typed_as_text.join(", ")));
     }
 }
 
+/// Whether a column's values are a few short ones that repeat (W182, W183): four values or more, each four words and
+/// thirty characters at most, eight distinct at most, and each twice on average ("open, open, closed" is not yet a
+/// list). Stops counting past eight distinct, so a long column costs one pass.
+fn few_repeated(values: Vec<&str>) -> bool {
+    if values.len() < 4 || !values.iter().all(|v| v.chars().count() <= 30 && v.split_whitespace().count() <= 4) {
+        return false;
+    }
+    let mut distinct: Vec<&str> = Vec::new();
+    for v in &values {
+        if !distinct.contains(v) {
+            distinct.push(v);
+            if distinct.len() > 8 {
+                return false;
+            }
+        }
+    }
+    distinct.len() * 2 <= values.len()
+}
+
 /// Whether a text says the field doesn't apply (W182): "Not in scope for this record", "Not applicable", "N/A",
 /// "Does not apply", "No partner feed established". A text that says what something is never does.
 pub fn says_not_applicable(text: &str) -> bool {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"(?i)^(not in scope|out of scope|not applicable|not relevant|does not apply|doesn'?t apply|n/a\b|no\b[^.;:]{0,80}\bestablished\b)").unwrap());
-    re.is_match(text.trim().trim_start_matches(['\'', '"', '“', '‘']).trim_start())
+    let re = RE.get_or_init(|| regex::Regex::new(r"(?i)^(not in scope|out of scope|not applicable|not relevant|does not apply|doesn['’]?t apply|n/a\b|no\s+\w[^.;:,]{0,80}\bestablished\b)").unwrap());
+    let t = text.trim().trim_start_matches(['\'', '"', '“', '‘']).trim_start();
+    // "No outages since the feed was established": a fact about time, not a field left unanswered
+    if t.to_lowercase().starts_with("no ") && [" since ", " after ", " when ", " before "].iter().any(|w| t.to_lowercase().contains(w)) {
+        return false;
+    }
+    re.is_match(t)
 }
 
 /// W172 on one link.
@@ -1845,8 +1901,8 @@ pub fn agent_fixes(d: &Diag) -> bool {
 pub fn fix_for(d: &Diag) -> Option<String> {
     let name = d.subject.as_ref().map(|s| s.name.as_str()).unwrap_or("the entity");
     Some(match d.code {
-        "W182" => format!("Leave those fields empty: send {}'s file without them in that row, or propose_patch `set_row {{type: {}, key, set: {{field: null}}}}`. A field that is not a key may be empty unless `required: true`. If why it doesn't apply matters, say it once as a decision on the row.", name, name),
-        "W183" => format!("In {}'s file give each field the type its rows hold (`type: date`, or `type: enum` with `values:` the values its rows hold, as the warning lists them) and send the file with propose_change. Only the values the rows hold; if a value is new to you, ask.", name),
+        "W182" => format!("Leave those fields empty: send {}'s file without them in that row, or propose_patch `set_row {{type: {}, key, set: {{field: null}}}}`; a field that is not a key may be empty unless `required: true`. If the text means not known rather than doesn't apply, ask it as an open question on the row (a `decided:` entry, `status: open`) instead. If someone decided it doesn't apply, keep that as a decision on the row, with the `by` and `source` you were told; if nobody said it, just leave the field empty.", name, name),
+        "W183" => format!("For a date: give the field `type: date` in {}'s file. For a few values: `type: enum` says these are all its values, so declare it only if you were told the list is complete, with `values:` written exactly as the warning lists them (each row's value as it is); otherwise ask the user, or keep `string` and say why in a decision on the field. Send the file with propose_change.", name),
         "W181" => "In that decision, set `by` to the person or team who said or decided it, or to the user you work for when nobody is named, and keep the document, form or company in `source` (send the file again with propose_change). Only who you were told: if you don't know, leave it and tell the user.".to_string(),
         "W171" | "W103" => format!("Mark the field, or the fields together, that name one row `key: true`: in {}'s file, or propose_patch `set_key {{type: {}, key: [fields]}}`. Only fields you were told; if none names one row, leave it and tell the user.", name, name),
         "W172" => "If no row of one names a row of the other (one only follows the other's rules), drop the link: send the entity's file without it, and say what it follows in the description. If a field on either end holds the other end's key, name it: `via: <field>` (or propose_patch `set_relationship_via {type, relationship, via}`). Write `resolved: elsewhere` only when the pairs are kept somewhere a check can't read, and say where in the description. Never add a field to make a link fit.".to_string(),
@@ -2999,7 +3055,7 @@ properties:
   name: string
   warehouse_status: string
   media_sources_status: string
-  onboarding_stage: { type: enum, values: [Not started, Started, Done] }
+  onboarding_stage: { type: enum, values: [Not started, Started, Done, Not applicable] }
   status: string
   priority: string
   version_date: string
@@ -3007,9 +3063,13 @@ properties:
 instances:
   - { partner_id: acme, name: Acme, warehouse_status: \"Not in scope for this partnership record; no warehouse handoff verified.\", media_sources_status: \"No measured-brand feed inventory established.\", onboarding_stage: Not started, status: open, priority: High, version_date: \"2026-12-01\", notes: Signed in November. }
   - { partner_id: globex, name: Globex, warehouse_status: BigQuery export each night., media_sources_status: N/A, onboarding_stage: Started, status: disputed, priority: Critical, version_date: \"2026-12-14\", notes: Applies to the pilot budget only. }
-  - { partner_id: initech, name: Initech, warehouse_status: Snowflake share., media_sources_status: Meta and search feeds., onboarding_stage: Done, status: open, priority: High, version_date: \"2026-12-15\", notes: Kick-off on 3 Dec. }
+  - { partner_id: initech, name: Initech, warehouse_status: Snowflake share., media_sources_status: Meta and search feeds., onboarding_stage: Not applicable, status: open, priority: High, version_date: \"2026-12-15\", notes: Kick-off on 3 Dec. }
+  - { partner_id: hooli, name: Hooli, warehouse_status: CSV drop., media_sources_status: Meta feeds., onboarding_stage: Done, status: disputed, priority: Critical, version_date: \"2026-12-16\", notes: \"Out of scope for the 2026 audit; Finance covers it.\" }
+  - { partner_id: n/a, name: Not applicable, warehouse_status: Not applicable, media_sources_status: Not applicable, onboarding_stage: Done, status: open, priority: High, version_date: \"2026-12-16\", notes: A row for partners that have none. }
 ";
-        let d = space(&[("ontology.yaml", "name: partners\n"), ("types/partner.yaml", partner)]);
+        // a category column whatever its name: "Not applicable" is one of its values, never filler
+        let control = "entity: Control\nproperties:\n  control_id: { type: string, key: true }\n  applicability: string\ninstances:\n  - { control_id: c1, applicability: Applies }\n  - { control_id: c2, applicability: Not applicable }\n  - { control_id: c3, applicability: Applies }\n  - { control_id: c4, applicability: Not applicable }\n";
+        let d = space(&[("ontology.yaml", "name: partners\n"), ("types/partner.yaml", partner), ("types/control.yaml", control)]);
         let ont = crate::load_ontology(&d).unwrap().0;
         let diags = super::validate(&ont).diags;
         let w182: Vec<&String> = diags.iter().filter(|x| x.code == "W182").map(|x| &x.message).collect();
@@ -3019,11 +3079,27 @@ instances:
         let w183: Vec<&String> = diags.iter().filter(|x| x.code == "W183").map(|x| &x.message).collect();
         assert_eq!(w183.len(), 1, "{:?}", w183);
         assert!(w183[0].contains("`version_date` (dates: `type: date`)") && w183[0].contains("`status` (disputed, open: `type: enum`, `values: [disputed, open]`)") && w183[0].contains("`priority` (Critical, High"), "{}", w183[0]);
+        assert!(!diags.iter().any(|x| x.code == "W182" && (x.message.contains("row `n/a`") || x.message.contains("row `hooli`") || x.message.contains("Control"))), "a row of a table of reasons, a note whose words are the fact, a category column: {:?}", diags);
+        // three rows "open, open, closed" are not yet a list; filler is never a value; a field decided as text is left alone
+        let few = partner.replace("  - { partner_id: hooli", "  - { partner_id: hooliX").lines().filter(|l| !l.contains("hooliX") && !l.contains("partner_id: n/a")).collect::<Vec<_>>().join("\n");
+        std::fs::write(d.join("types/partner.yaml"), &few).unwrap();
+        let w = super::validate(&crate::load_ontology(&d).unwrap().0).diags.into_iter().filter(|x| x.code == "W183").map(|x| x.message).collect::<Vec<_>>();
+        assert!(w.iter().all(|m| !m.contains("`status`") && !m.contains("`priority`")), "{:?}", w);
+        std::fs::write(d.join("types/partner.yaml"), partner.replace("  status: string\n", "  status: { type: string, decided: [{ by: Priya Shah, at: 2026-12-15, statement: Status stays free text while the list settles. }] }\n")).unwrap();
+        let w = super::validate(&crate::load_ontology(&d).unwrap().0).diags.into_iter().filter(|x| x.code == "W183").map(|x| x.message).collect::<Vec<_>>();
+        assert!(w.iter().all(|m| !m.contains("`status`")) && w.iter().any(|m| m.contains("`priority`")), "{:?}", w);
         assert!(!w183[0].contains("warehouse_status") && !w183[0].contains("`name`"), "sentences and names are text: {}", w183[0]);
-        for t in ["Not in scope for this record", "N/A", "n/a: no feed", "Does not apply", "Doesn't apply here", "No client feed established yet", "Not applicable"] {
+        // a personal field is never quoted by W182 or listed by W183, nor a row named by it
+        let masked = partner.replace("  status: string\n", "  status: { type: string, sensitivity: personal }\n").replace("  warehouse_status: string\n", "  warehouse_status: { type: string, sensitivity: personal }\n").replace("  partner_id: { type: string, key: true }\n", "  partner_id: { type: string, key: true, sensitivity: personal }\n");
+        std::fs::write(d.join("types/partner.yaml"), &masked).unwrap();
+        let diags = super::validate(&crate::load_ontology(&d).unwrap().0).diags;
+        let said: Vec<&String> = diags.iter().filter(|x| x.code == "W182" || x.code == "W183").map(|x| &x.message).collect();
+        assert!(said.iter().all(|m| !m.contains("warehouse_status") && !m.contains("`status`") && !m.contains("disputed") && !m.contains("`acme`") && !m.contains("`globex`")), "{:?}", said);
+        assert!(said.iter().any(|m| m.contains("row `#2`") && m.contains("media_sources_status")), "named by its place: {:?}", said);
+        for t in ["Not in scope for this record", "N/A", "n/a: no feed", "Does not apply", "Doesn't apply here", "Doesn’t apply", "No client feed established yet", "Not applicable"] {
             assert!(super::says_not_applicable(t), "{:?}", t);
         }
-        for t in ["Not started", "None of the above were signed", "No; the client said no", "Nightly export", "Notably large", "No owner yet"] {
+        for t in ["Not started", "None of the above were signed", "No; the client said no", "Nightly export", "Notably large", "No owner yet", "No, established in 2019", "No outages since the feed was established"] {
             assert!(!super::says_not_applicable(t), "{:?}", t);
         }
         let _ = std::fs::remove_dir_all(&d);

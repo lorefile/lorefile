@@ -268,6 +268,7 @@ instances:
   - { partner_id: acme, name: Acme, status: open, warehouse_status: Snowflake share. }
   - { partner_id: globex, name: Globex, status: disputed, warehouse_status: Nightly BigQuery export. }
   - { partner_id: initech, name: Initech, status: open, warehouse_status: CSV drop each month. }
+  - { partner_id: hooli, name: Hooli, status: disputed, warehouse_status: Postgres replica. }
 ";
 
 /// Items 8 to 10 (added to 0.4.19, every name made up): a review shows the rows it adds as a table and a changed row
@@ -279,7 +280,9 @@ fn rows_show_as_a_table_on_the_review_and_filler_and_untyped_values_are_asked() 
     fs::write(dir.join("types/partner.yaml"), PARTNER).unwrap();
     let ops = json!([
         { "op": "set_row", "type": "Partner", "key": "globex", "set": { "warehouse_status": "Nightly BigQuery export, kept 400 days." } },
-        { "op": "set_row", "type": "Partner", "key": "umbrella", "set": { "name": "Umbrella", "status": "open", "warehouse_status": "Not applicable for this partner." } }
+        { "op": "set_row", "type": "Partner", "key": "umbrella", "set": { "name": "Umbrella", "status": "open", "warehouse_status": "Not applicable for this partner." },
+          "decided": { "by": "Priya Shah", "at": "2026-12-15", "source": { "kind": "call", "ref": "Kick-off call" }, "statement": "Umbrella joins as a partner.", "status": "decided" } },
+        { "op": "set_row", "type": "Partner", "key": "hooli-2", "set": { "name": "Hooli Two", "status": "open", "warehouse_status": "Replica at postgres://svc:s3cret@db.example.com/hooli" } }
     ]);
     let r = talk(&dir, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "ops": ops, "reason": "Umbrella joins." } } })]);
     let a = answer(&r[0]);
@@ -297,7 +300,9 @@ fn rows_show_as_a_table_on_the_review_and_filler_and_untyped_values_are_asked() 
     let diffs = partner["diffs"].as_array().unwrap();
     let added = diffs.iter().find(|d| d["row"]["partner_id"] == "umbrella").unwrap_or_else(|| panic!("the new row's fields: {}", partner));
     assert_eq!((added["before"].as_str(), added["row"]["name"].as_str()), (Some(""), Some("Umbrella")));
-    assert!(added["row"].get("decided").is_none());
+    assert!(added["row"].get("decided").is_none(), "who decided it is said apart: {}", added);
+    let secret = diffs.iter().find(|d| d["row"]["partner_id"] == "hooli-2").unwrap();
+    assert!(!secret["row"].to_string().contains("s3cret") && !secret["after"].as_str().unwrap().contains("s3cret"), "a password in a row is masked as in the line's words: {}", secret);
     assert!(diffs.iter().any(|d| d["what"] == "row globex › warehouse status" && d["before"] == "Nightly BigQuery export." && d["after"] == "Nightly BigQuery export, kept 400 days." && d.get("row").is_none()), "{}", partner);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -330,17 +335,20 @@ const $ = () => null;
 "#;
     let body = r#"
 const rows = []; for (let i = 1; i <= 30; i++) rows.push({ partner_id: 'p' + String(i).padStart(2, '0'), name: i === 7 ? 'Globex <b>Freight</b>' : 'Acme ' + i, status: ['open', 'disputed', 'resolved'][i % 3], note: i === 3 ? null : 'x'.repeat(i) });
-RT.Partner = { rows, total: 30, cols: ['partner_id', 'name', 'status', 'note'], key: 'partner_id', open: { p05: ['Which warehouse holds the rows?'] }, q: '', sort: '', dir: 1, all: false };
+RT.Partner = { rows, total: 30, cols: ['partner_id', 'name', 'status', 'note'], key: 'partner_id', open: { p05: ['Which warehouse holds the rows?'] }, q: '', sort: '', dir: 1, shown: 25 };
 const first = rtTable('Partner');
 RT.Partner.q = 'disputed'; const filtered = rtTable('Partner');
 RT.Partner.q = ''; RT.Partner.sort = 'status'; RT.Partner.dir = -1; const sorted = rtTable('Partner');
-RT.Partner.sort = ''; RT.Partner.all = true; const all = rtTable('Partner');
+RT.Partner.sort = ''; RT.Partner.shown = 30; const all = rtTable('Partner');
+const nums = ['0.5', '0.25', '10', '2'].sort(rtCmp);
+const longCell = rtValue('x'.repeat(81)), shortCell = rtValue('short');
 const mini = rowsMini(rows.slice(0, 7).map(r => ({ partner_id: r.partner_id, name: r.name })), 'new');
 const count = (h, re) => (h.match(re) || []).length;
 console.log(JSON.stringify({ firstRows: count(first, /<tr>/g) - 1, showAll: /Show all 30/.test(first), filtered: count(filtered, /<tr>/g) - 1, filterSaid: /10 of 30 rows match/.test(filtered),
   sortedFirst: (/<tbody><tr><td><span[^>]*>([^<]*)</.exec(sorted) || [])[1], allRows: count(all, /<tr>/g) - 1, marked: /p05<\/span> <span class="tag warn small" title="Which warehouse holds the rows\?">1 open question/.test(first),
   empty: /<span class="hint">—<\/span>/.test(first), header: /Partner id/.test(first) && /title="partner_id"/.test(first), escaped: !/<b>Freight/.test(all) && /&lt;b&gt;Freight/.test(all),
-  mini: { caption: /<caption>7 new rows<\/caption>/.test(mini), more: /Show all 7/.test(mini), firstFive: count(mini.split('<details')[0], /<tr>/g) - 1 } }));
+  mini: { caption: /<caption>7 new rows<\/caption>/.test(mini), more: /Show all 7/.test(mini), firstFive: count(mini.split('<details')[0], /<tr>/g) - 1 },
+  nums, longOpens: /role="button"/.test(longCell), shortPlain: !/role="button"|tabindex/.test(shortCell), sortOnTh: /<th scope="col" aria-sort="none"><button/.test(all) }));
 "#;
     let script = format!("{}\n{}\n{}\n{}", stubs, table, mini, body);
     let out = Command::new("node").arg("-e").arg(&script).output().unwrap();
@@ -354,4 +362,6 @@ console.log(JSON.stringify({ firstRows: count(first, /<tr>/g) - 1, showAll: /Sho
     assert_eq!(got["marked"], true, "the open question on its row: {}", got);
     assert_eq!((got["empty"].as_bool(), got["header"].as_bool(), got["escaped"].as_bool()), (Some(true), Some(true), Some(true)), "{}", got);
     assert_eq!(got["mini"], json!({ "caption": true, "more": true, "firstFive": 5 }));
+    assert_eq!(got["nums"], json!(["0.25", "0.5", "2", "10"]), "numbers sort as numbers");
+    assert_eq!((got["longOpens"].as_bool(), got["shortPlain"].as_bool(), got["sortOnTh"].as_bool()), (Some(true), Some(true), Some(true)), "only a long cell is a button; aria-sort on the heading: {}", got);
 }

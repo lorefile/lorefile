@@ -230,7 +230,7 @@ fn with_row(mut d: Json, row: &Json) -> Json {
         .into_iter()
         .flatten()
         .filter(|(k, _)| k.as_str() != "decided")
-        .map(|(k, v)| (k.clone(), match v { Json::String(s) => json!(crate::sources::mask_text(s)), Json::Null => Json::Null, other => json!(plain(other)) }))
+        .map(|(k, v)| (k.clone(), match v { Json::String(s) => json!(crate::sources::mask_text(s)), Json::Null => Json::Null, other => json!(crate::sources::mask_text(&plain(other))) }))
         .collect();
     d["row"] = Json::Object(fields);
     d
