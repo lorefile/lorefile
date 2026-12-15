@@ -439,6 +439,15 @@ impl PrivateSet {
             }
         }
 
+        // 5b. a word for a private field (0.4.21: `means: Client.onboarding_contact`), its entity's private fields too
+        for g in ont.glossary.iter().filter(|g| g.means.contains('.')) {
+            let Some((e, f)) = ont.word_field(&g.means) else { continue };
+            let field = Item::new(Kind::Field, format!("{}.{}", e, f));
+            if s.has_item(&field) {
+                s.add(Item::new(Kind::Word, g.term.clone()), Why::With(field), g.file_or_default(), None);
+            }
+        }
+
         // 6. a private link: its fields, and the guardrails that apply to it
         for r in &ont.relationships {
             let link = Item::new(Kind::Link, r.qualified());
@@ -2857,6 +2866,20 @@ mod tests {
         assert!(!s.is_private(Kind::Area, "Work"));
         assert!(!s.is_private(Kind::Entity, "Task"));
         assert!(s.is_private(Kind::Area, "Clients/Billing"), "a path is read however it is spaced");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_word_for_a_private_field_is_private_with_it() {
+        // 0.4.21: `means: Engagement.fee`
+        let d = space(&[
+            ("ontology.yaml", MANIFEST),
+            ("types/engagement.yaml", "entity: Engagement\ndescription: One piece of paid work.\nproperties:\n  engagement_id: { type: string, key: true, description: id }\n  fee: { type: number, description: f, private: true }\n  hours: { type: number, description: h }\n"),
+            ("glossary.yaml", "terms:\n  - { term: rate, means: Engagement.fee }\n  - { term: time, means: Engagement.hours }\n"),
+        ]);
+        let s = PrivateSet::of(&compile(&d));
+        assert_eq!(why(&s, Kind::Word, "rate"), Some(with(Kind::Field, "Engagement.fee")));
+        assert!(s.visible(Kind::Word, "time", false));
         let _ = std::fs::remove_dir_all(&d);
     }
 

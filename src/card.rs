@@ -178,6 +178,10 @@ fn needs(j: &Json) -> Json {
             if let Some(n) = g.get("saves").filter(|n| n.is_u64()) {
                 x["saves"] = n.clone();
             }
+            // rules saved as questions count once, and say how many they are (W184, 0.4.21)
+            if let Some(n) = g.get("items").filter(|n| n.is_u64()) {
+                x["items"] = n.clone();
+            }
             x
         }).collect()));
     }

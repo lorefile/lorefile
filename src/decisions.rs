@@ -510,6 +510,88 @@ pub fn to_settle(ont: &Ontology) -> Vec<Row> {
     rows.into_iter().enumerate().filter(|(i, d)| (d.status == "open" || d.status == "conflict") && !gone.contains(i)).map(|(_, d)| d).collect()
 }
 
+/// How an AI's own working rule starts when it was saved as an open question (W184, 0.4.21): an instruction
+/// ("Record the counterproposal without inferring acceptance", "Keep status as open text because …"), never a
+/// question. Read with `reads_as_rule`, which the check and Needs you both call, so they never disagree.
+pub const RULE_STARTS: [&str; 20] = ["record", "keep", "treat", "use", "store", "model", "track", "capture", "preserve", "leave", "never", "always", "do not", "don't", "avoid", "ensure", "represent", "maintain", "retain", "note that"];
+
+/// The words that, right after an instruction word, make it a job for a person rather than a rule ("Record
+/// whether Globex accepted the fee", "Keep or drop the old status").
+const ASKING: [&str; 13] = ["whether", "or", "if", "which", "what", "who", "whom", "whose", "when", "where", "why", "how", "either"];
+
+/// Whether an open entry's statement reads as a rule for how to record or read something, not a question a
+/// person answers (W184): no `?` anywhere, and its first words an instruction (`RULE_STARTS`) not followed by an
+/// asking word (`ASKING`). When in doubt it says no: a question in another language, or a rule that starts
+/// another way, stays a question.
+pub fn reads_as_rule(statement: &str) -> bool {
+    let t = statement.trim().trim_start_matches(['\'', '"', '“', '‘', '*', '-', '•']).trim_start();
+    if t.is_empty() || t.contains('?') || t.contains('？') {
+        return false;
+    }
+    let words: Vec<String> = t.split_whitespace().map(|w| w.replace('’', "'").trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()).collect();
+    RULE_STARTS.iter().any(|start| {
+        let first: Vec<&str> = start.split(' ').collect();
+        if words.len() < first.len() || words.iter().zip(&first).any(|(w, f)| w != f) {
+            return false;
+        }
+        // "Record whether …", "Keep or drop …": a job for a person; an instruction alone ("Never.") is no rule
+        match words.get(first.len()) {
+            Some(next) => !ASKING.contains(&next.as_str()),
+            None => false,
+        }
+    })
+}
+
+/// Whether an entry still to settle is an AI's rule saved as a question (W184, 0.4.21): open (never a conflict), not
+/// private, and its statement reads as a rule. What W184 warns about and what Needs you groups apart, one test.
+pub fn is_rule_like(r: &Row) -> bool {
+    r.status == "open" && !r.private && !matches!(r.on, "skip" | "waiver") && reads_as_rule(&r.statement)
+}
+
+/// Where `set_decision_status` (and `add_decision`) find one decision: `{kind, name, field | link | row | binding |
+/// when, decision}`, its `decision` its id or, with none, the day it was made and its `statement`. `None` for what no op names (a
+/// sample's, a skip's, a waiver's) and for one with neither an id nor a day.
+pub fn op_target(r: &Row) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let id = r.id.clone().map(|i| i.trim().to_string()).filter(|i| !i.is_empty());
+    let decision = id.clone().or_else(|| is_day(&r.at).then(|| r.at.trim().to_string()))?;
+    let after = |sep: char| r.name.split_once(sep).map(|(_, b)| b.to_string()).unwrap_or_default();
+    let mut j = match r.on {
+        "metric" | "guardrail" | "word" | "entity" | "action" | "function" | "source" => json!({ "kind": r.on, "name": r.open }),
+        "variant" => {
+            let when = r.name.split_once(" [").map(|(_, w)| w.trim_end_matches(']').to_string()).unwrap_or_default();
+            json!({ "kind": "metric", "name": r.open, "when": when })
+        }
+        "field" => json!({ "kind": "entity", "name": r.open, "field": after('.') }),
+        "row" => json!({ "kind": "entity", "name": r.open, "row": after(':') }),
+        "binding" => json!({ "kind": "entity", "name": r.open, "binding": true }),
+        "link" => {
+            let (from, link) = r.open.split_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
+            json!({ "kind": "entity", "name": from, "link": link })
+        }
+        _ => return None,
+    };
+    j["decision"] = json!(decision);
+    // by its day, its words pick it among others made that day on the same item
+    if id.is_none() {
+        j["statement"] = json!(r.statement);
+    }
+    Some(j)
+}
+
+/// One entry still to settle as Needs you and `/api/settle` give it: the row, whether it reads as a rule (W184), and
+/// where `set_decision_status` finds it (`target`), so "It's decided" is one op.
+pub fn settle_json(r: &Row) -> serde_json::Value {
+    let mut j = serde_json::to_value(r).unwrap_or_default();
+    if is_rule_like(r) {
+        j["reads_as_rule"] = serde_json::json!(true);
+    }
+    if let Some(t) = op_target(r) {
+        j["target"] = t;
+    }
+    j
+}
+
 /// What `list(kind="decision")` narrows by.
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
@@ -650,6 +732,27 @@ mod tests {
         assert!(statement_ok("On Tue, Sam wrote: leave staff orders out").is_err());
         assert!(statement_ok("Ask sam@shop.example about it").is_err());
         assert!(statement_ok("They said \"we never count staff orders as marketing revenue at all, ever\"").is_err());
+    }
+
+    #[test]
+    fn an_open_entry_that_is_an_instruction_reads_as_a_rule() {
+        for rule in ["Record the counterproposal on implementation fee without inferring acceptance.", "Keep status as open text because new agreements can add states.", "Don't infer acceptance from silence.", "Do not merge the two partner lists", "never count staff orders", "Note that the fee is quarterly.", "“Treat Globex as the paying party.”"] {
+            assert!(reads_as_rule(rule), "{:?} reads as a rule", rule);
+        }
+        for question in ["Which tables hold each brand's spend?", "Record whether Globex accepted the fee", "Keep or drop the old status?", "Keep or drop the old status", "Owner of the feed not confirmed yet", "Records show the fee was paid in March", "Is the fee monthly? Record it either way", "Keep", "Useful to know which team owns it", ""] {
+            assert!(!reads_as_rule(question), "{:?} is not a rule", question);
+        }
+    }
+
+    #[test]
+    fn an_entry_says_where_set_decision_status_finds_it() {
+        let row = |on: &'static str, name: &str, open: &str, id: Option<&str>, at: &str| Row { on, name: name.into(), id: id.map(String::from), by: "Acme".into(), at: at.into(), status: "open".into(), statement: "Keep it.".into(), sources: vec![], supersedes: None, file: "f.yaml".into(), open: open.into(), facts: None, private: false };
+        assert_eq!(op_target(&row("field", "Term.status", "Term", None, "2026-12-14")), Some(serde_json::json!({ "kind": "entity", "name": "Term", "field": "status", "decision": "2026-12-14", "statement": "Keep it." })));
+        assert_eq!(op_target(&row("row", "Client:acme", "Client", Some("q1"), "")), Some(serde_json::json!({ "kind": "entity", "name": "Client", "row": "acme", "decision": "q1" })));
+        assert_eq!(op_target(&row("link", "Spend.billed_under", "Spend.billed_under", Some("q2"), "")), Some(serde_json::json!({ "kind": "entity", "name": "Spend", "link": "billed_under", "decision": "q2" })));
+        assert_eq!(op_target(&row("variant", "revenue [channel == \"web\"]", "revenue", Some("q3"), "")), Some(serde_json::json!({ "kind": "metric", "name": "revenue", "when": "channel == \"web\"", "decision": "q3" })));
+        assert_eq!(op_target(&row("entity", "Term", "Term", None, "last week")), None, "neither an id nor a day");
+        assert!(is_rule_like(&row("entity", "Term", "Term", None, "2026-12-14")));
     }
 
     #[test]

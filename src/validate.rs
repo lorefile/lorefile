@@ -1157,8 +1157,10 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
 
     // glossary
     for g in &ont.glossary {
-        if ont.kind_of(&g.means).is_none() {
-            r.warn_on("W108", g.file_or_default(), ("term", &g.term), format!("glossary term `{}` means `{}`, which does not exist", g.term, g.means));
+        // a word may mean a field, written `Entity.field` (0.4.21); a link of that name wins, as before
+        if ont.word_target(&g.means).is_none() {
+            let field_form = g.means.contains('.') && !g.means.trim().contains(' ');
+            r.warn_on("W108", g.file_or_default(), ("term", &g.term), format!("glossary term `{}` means `{}`, which does not exist{}", g.term, g.means, if field_form { ": a word means an entity, a link, a metric, an action, a function, or a field written `Entity.field` (a link of that name wins over a field)" } else { "" }));
         }
     }
 
@@ -1735,8 +1737,10 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
         }
         // a masked field's values are never listed (0.4.19 review): a fix would copy them into its definition
         let hidden = is_masked(k);
-        // a field someone said is text on purpose (a decision on it) is left alone
-        if !p.decided.is_empty() {
+        // a field someone said is text on purpose (a decision on it), or that waits on a real question, is left alone;
+        // an AI's own rule saved as an open entry ("Keep status as open text because …", W184) says nobody chose
+        // anything, so it quiets nothing (0.4.21)
+        if p.decided.iter().any(|d| !(d.status_word() == "open" && !d.private && crate::decisions::reads_as_rule(&d.statement))) {
             continue;
         }
         // filler ("N/A") and open questions ("TBD") are no values: W182 and W175 ask about them, and an enum would
@@ -1893,7 +1897,7 @@ pub fn warnings_fixed_and_left(before: &Report, after: &Report) -> (Vec<&'static
 }
 
 pub fn agent_fixes(d: &Diag) -> bool {
-    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176" | "W181" | "W182" | "W183") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
+    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176" | "W181" | "W182" | "W183" | "W184") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
 }
 
 /// How to fix a warning, in plain words for an agent (0.4.15): the change in the file first, then the
@@ -1901,8 +1905,9 @@ pub fn agent_fixes(d: &Diag) -> bool {
 pub fn fix_for(d: &Diag) -> Option<String> {
     let name = d.subject.as_ref().map(|s| s.name.as_str()).unwrap_or("the entity");
     Some(match d.code {
-        "W182" => format!("Leave those fields empty: send {}'s file without them in that row, or propose_patch `set_row {{type: {}, key, set: {{field: null}}}}`; a field that is not a key may be empty unless `required: true`. If the text means not known rather than doesn't apply, ask it as an open question on the row (a `decided:` entry, `status: open`) instead. If someone decided it doesn't apply, keep that as a decision on the row, with the `by` and `source` you were told; if nobody said it, just leave the field empty.", name, name),
-        "W183" => format!("For a date: give the field `type: date` in {}'s file. For a few values: `type: enum` says these are all its values, so declare it only if you were told the list is complete, with `values:` written exactly as the warning lists them (each row's value as it is); otherwise ask the user, or keep `string` and say why in a decision on the field. Send the file with propose_change.", name),
+        "W182" => format!("Leave those fields empty: send {}'s file without them in that row, or propose_patch `set_row {{type: {}, key, set: {{field: null}}}}`; a field that is not a key may be empty unless `required: true`. If the text means not known rather than doesn't apply, ask it as an open question on the row (a `decided:` entry, `status: open`) instead. If someone decided it doesn't apply, keep that as a decision on the row, already made (`status: decided`), with the `by` and `source` you were told; if nobody said it, just leave the field empty.", name, name),
+        "W183" => format!("For a date: give the field `type: date` in {}'s file. For a few values: `type: enum` says these are all its values, so declare it only if you were told the list is complete, with `values:` written exactly as the warning lists them (each row's value as it is). If you were not told, ask the user now. If they say it stays text, keep `string`, say why in the field's description, and record their choice as a decision on the field that is already made: no `status` (or `status: decided`), `by` the person who said it, `at` today. Never `status: open` for a reason or a choice: open is only for a question a person still has to answer. If you can't ask now, leave the field as it is and ask one real question on it (\"Are these all the values it can have?\", `status: open`). Send the file with propose_change.", name),
+        "W184" => "If it is a rule for how to record or read something, add it to the description of the entity or field it is about (propose_patch `set_type_description` or `set_property_description`) and take the entry out of `decided:` (send the file without it). If a person chose it, keep it and make it `status: decided`, with `by` the person and `at` the day: propose_patch `set_decision_status {kind, name, field | link | row, decision (its `id`, or the day it was made), status: decided, by, at}`. If you do need an answer, write it as the question, ending in \"?\". Never name a person who didn't choose it. Send the fix with `replaces` when it is your own suggestion.".to_string(),
         "W181" => "In that decision, set `by` to the person or team who said or decided it, or to the user you work for when nobody is named, and keep the document, form or company in `source` (send the file again with propose_change). Only who you were told: if you don't know, leave it and tell the user.".to_string(),
         "W171" | "W103" => format!("Mark the field, or the fields together, that name one row `key: true`: in {}'s file, or propose_patch `set_key {{type: {}, key: [fields]}}`. Only fields you were told; if none names one row, leave it and tell the user.", name, name),
         "W172" => "If no row of one names a row of the other (one only follows the other's rules), drop the link: send the entity's file without it, and say what it follows in the description. If a field on either end holds the other end's key, name it: `via: <field>` (or propose_patch `set_relationship_via {type, relationship, via}`). Write `resolved: elsewhere` only when the pairs are kept somewhere a check can't read, and say where in the description. Never add a field to make a link fit.".to_string(),
@@ -1910,6 +1915,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W175" if d.message.starts_with("entity ") => format!("Say in the description only what is known (propose_patch `set_type_description` or `set_property_description`), and ask the question as an open decision: propose_patch `add_decision {{kind: entity, name: {}, field (when it is about one), decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it. Only what you were told: if you don't know who asked it or where, leave it and tell the user.", name),
         "W175" => format!("Write each as an open question on the row: propose_patch `set_row {{type: {}, key, set: {{field: what is known, or empty}}, decided: {{by, at, source, statement: the question, status: open}}}}`. It waits in To settle until someone answers it; the decision that answers it says `supersedes` (the question's `id`, or the date it was asked).", name),
         "W176" => "Add each column the text types, those written together too (\"impressions and reach as INT64\" is two), to the entity whose rows have it: propose_patch `add_property {type, property, datatype, description}` (INT64 is integer, FLOAT64 and NUMERIC are number). A field that is not a key may be empty unless `required: true`, so a column only some tables have is still a field: say in its description when it is empty (\"only when the platform reports it; empty otherwise\") and anything a reader must not do with it. Then take the column list out of the text. Only columns you were told about; if no entity here has those rows, ask with an open decision.".to_string(),
+        "W185" => "A question you raise is `by` the person you work for: send it again with that `by` (and `replaces`). If a person or team by that name asked it, leave it as it is and tell the user why.".to_string(),
         "W177" => "If your decision answers the open question, add `supersedes` to it (the question's `id`, or the date it was asked, as this warning says): the question then leaves To settle. If only part is answered, also add a new open question with what is left. If it answers nothing, leave the question as it is.".to_string(),
         "W178" => "If what the source says is no longer true, change it in the same suggestion: propose_patch `set_source_info {connection, status, description}` (status `planned`: agreed but not set up yet; `live`: in use). If it is still true, leave it.".to_string(),
         "W180" if d.message.starts_with("link ") => "Use the link already there, or change it (`set_relationship_via`, `set_relationship_description`). Add a second one only when its rows meet through another field (its own `via:`), and say each one's role in its description.".to_string(),
@@ -2280,6 +2286,15 @@ fn metric_shape_checks(ont: &Ontology, r: &mut Report) {
     }
 }
 
+/// A text cut to at most `n` characters, with "…" when it was longer (a warning that quotes a statement).
+fn cut(text: &str, n: usize) -> String {
+    let t = text.trim();
+    if t.chars().count() <= n {
+        return t.to_string();
+    }
+    format!("{}…", t.chars().take(n).collect::<String>().trim_end())
+}
+
 /// W139: every decision checked (`decisions::problems`), an id named twice on one definition or a
 /// `supersedes` naming none, and each waiver's rule and row.
 fn decision_checks(ont: &Ontology, r: &mut Report) {
@@ -2304,6 +2319,12 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
         }
     };
     let named = crate::decisions::Named::of(&rows);
+    // the open entries a later decision answers (`supersedes:`): W184 leaves them be
+    let gone = crate::decisions::replaced(&rows);
+    // the space's own name and its sources' names, to tell a `by` that names a system (W181, 0.4.21)
+    let squash = |s: &str| -> String { crate::people::fold(s).chars().filter(|c| c.is_alphanumeric()).collect() };
+    let space_name = squash(&ont.manifest.name);
+    let source_names: std::collections::HashSet<String> = ont.sources.keys().map(|k| squash(k)).filter(|k| !k.is_empty()).collect();
     for (i, row) in rows.iter().enumerate() {
         let on = subject(row);
         let what = format!("{} {}", row.on, row.name);
@@ -2352,10 +2373,27 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
                 || ont.people.as_ref().is_some_and(|f| f.people.iter().any(|p| !crate::people::holds_not_people(p) && (crate::people::fold(&p.name) == by || p.also.iter().any(|a| crate::people::fold(a) == by))));
             let as_source = !known && row.sources.iter().filter(|s| thing(&s.kind)).filter_map(|s| s.reference.as_deref()).any(|r| !r.trim().is_empty() && crate::people::fold(r) == by);
             let not_person = ont.people.as_ref().is_some_and(|f| f.people.iter().any(|p| crate::people::holds_not_people(p) && p.also.iter().any(|a| crate::people::fold(a) == by)));
-            if as_source || not_person {
-                let why = if as_source { "which is where it was said (its source), not who said it" } else { "which a person marked Not a person on People" };
+            // a space and a source are never people (0.4.21): `by: Acme` in the space `acme`, `by: globex_weekly`
+            let squashed = squash(&row.by);
+            let as_space = !known && !squashed.is_empty() && squashed == space_name;
+            let as_system = !known && !as_space && source_names.contains(&squashed);
+            if as_source || not_person || as_space || as_system {
+                let why = if as_source {
+                    "which is where it was said (its source), not who said it"
+                } else if not_person {
+                    "which a person marked Not a person on People"
+                } else if as_space {
+                    "which is this space's name"
+                } else {
+                    "which is a source here"
+                };
                 r.warn_on("W181", &row.file, (on.0, &on.1), format!("the decision on {} says `by: {}`, {}: `by` is the person who said or decided it, or the person who recorded it when nobody is named; keep the document, form or company in `source`", what, row.by.trim(), why));
             }
+        }
+        // W184 (0.4.21): an open entry that reads as a rule for how to record things, not a question a person answers.
+        // Never a conflict, a skip or a waiver, one a later decision answers, or a private one
+        if row.status == "open" && !row.private && !matches!(row.on, "skip" | "waiver") && !gone.contains(&i) && crate::decisions::reads_as_rule(&row.statement) {
+            r.warn_on("W184", &row.file, (on.0, &on.1), format!("the open entry on {} is not a question: \"{}\". It reads as a rule for how to record things. Needs you is for questions a person answers", what, cut(&row.statement, 120)));
         }
     }
     // a waiver names a rule that exists, and on an action an input it has
@@ -3122,6 +3160,69 @@ instances:
         let got = w181(&d);
         assert_eq!(got.len(), 2, "{:?}", got);
         assert!(got.iter().any(|m| m.contains("`by: Coastline Partners`") && m.contains("marked Not a person")), "{:?}", got);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_open_entry_that_reads_as_a_rule_is_w184_and_a_question_is_not() {
+        // 0.4.21: ChatGPT filed its own working rules as open questions, `by` the company
+        let term = "entity: AgreementTerm\ndescription: One term of an agreement.\nproperties:\n  term_id: { type: string, key: true }\n  status:\n    type: string\n    decided:\n      - { by: Acme, at: 2026-12-14, statement: Keep status as open text because new agreements can add states., status: open }\ninstances:\n  - { term_id: t1, status: draft }\n  - { term_id: t2, status: sent }\n  - { term_id: t3, status: signed }\n  - { term_id: t4, status: sent }\n  - { term_id: t5, status: draft }\n  - { term_id: t6, status: signed }\ndecided:\n  - { by: Acme, at: 2026-12-14, source: { kind: gmail, ref: globex-fee-thread }, statement: Record the counterproposal on implementation fee without inferring acceptance., status: open }\n  - { by: Priya Shah, at: 2026-12-12, statement: Which tables hold each brand's spend?, status: open }\n  - { by: Priya Shah, at: 2026-12-12, statement: Record whether Globex accepted the fee, status: open }\n  - { by: Priya Shah, at: 2026-12-13, statement: Keep or drop the old status?, status: open }\n  - { by: Priya Shah, at: 2026-12-13, statement: Track the fee in USD., status: conflict, source: [{ kind: gmail, ref: a }, { kind: call, ref: b }] }\n  - { id: q9, by: Priya Shah, at: 2026-12-10, statement: Treat Globex as the payer., status: open }\n  - { by: Priya Shah, at: 2026-12-15, statement: Globex pays., supersedes: q9 }\n  - { by: Priya Shah, at: 2026-12-11, statement: Use the old rate card for 2026., status: open, private: true }\n";
+        let d = space(&[("ontology.yaml", "name: acme\n"), ("types/agreement_term.yaml", term)]);
+        let diags = super::validate(&crate::load_ontology(&d).unwrap().0).diags;
+        let w184: Vec<&String> = diags.iter().filter(|x| x.code == "W184").map(|x| &x.message).collect();
+        assert_eq!(w184.len(), 2, "the two rules, not a question, not a conflict, not one answered, not a private one: {:?}", w184);
+        assert!(w184.iter().any(|m| m.contains("entity AgreementTerm is not a question: \"Record the counterproposal on implementation fee without inferring acceptance.\"")), "{:?}", w184);
+        assert!(w184.iter().any(|m| m.contains("field AgreementTerm.status") && m.contains("Keep status as open text")), "{:?}", w184);
+        assert!(!w184.iter().any(|m| m.contains("rate card")), "a private decision is never quoted: {:?}", w184);
+        // W184 has its fix, and is one an agent fixes
+        let one = diags.iter().find(|x| x.code == "W184").unwrap();
+        let fix = super::fix_for(one).unwrap();
+        assert!(fix.contains("description") && fix.contains("set_decision_status") && fix.contains("ending in \"?\""), "{}", fix);
+        assert!(super::agent_fixes(one));
+        // the space's own name as `by` is W181 (0.4.21), and an AI's rule on the field quiets nothing: W183 still asks
+        let w181: Vec<&String> = diags.iter().filter(|x| x.code == "W181").map(|x| &x.message).collect();
+        assert_eq!(w181.len(), 2, "{:?}", w181);
+        assert!(w181.iter().all(|m| m.contains("`by: Acme`") && m.contains("this space's name")), "{:?}", w181);
+        assert!(diags.iter().any(|x| x.code == "W183" && x.message.contains("`status`")), "{:?}", diags);
+        // a real question on the field quiets W183 while it waits; a choice someone made does too
+        for (decided, quiet) in [("{ by: Priya Shah, at: 2026-12-16, statement: Are draft, sent and signed all the values status can have?, status: open }", true), ("{ by: Priya Shah, at: 2026-12-16, statement: Status stays free text; new agreements can add states. }", true)] {
+            std::fs::write(d.join("types/agreement_term.yaml"), term.replace("{ by: Acme, at: 2026-12-14, statement: Keep status as open text because new agreements can add states., status: open }", decided)).unwrap();
+            let diags = super::validate(&crate::load_ontology(&d).unwrap().0).diags;
+            assert_eq!(!diags.iter().any(|x| x.code == "W183"), quiet, "{} {:?}", decided, diags);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_by_that_names_a_source_here_is_w181_and_a_person_of_that_name_is_not() {
+        let client = "entity: Client\nproperties:\n  client_id: { type: string, key: true }\ndecided:\n  - { by: Globex weekly, at: 2026-12-14, statement: Spend arrives every Monday. }\n  - { by: Sam Lee, at: 2026-12-14, statement: Sam keeps the rate card. }\n";
+        let src = "sources:\n  - connection: globex_weekly\n    kind: csv\n    path: data/x.csv\n";
+        let d = space(&[("ontology.yaml", "name: Sam Lee\n"), ("types/client.yaml", client), ("sources/globex.yaml", src)]);
+        let w181 = |d: &PathBuf| -> Vec<String> { super::validate(&crate::load_ontology(d).unwrap().0).diags.into_iter().filter(|x| x.code == "W181").map(|x| x.message).collect() };
+        let got = w181(&d);
+        assert!(got.iter().any(|m| m.contains("`by: Globex weekly`") && m.contains("a source here")), "{:?}", got);
+        assert!(got.iter().any(|m| m.contains("`by: Sam Lee`") && m.contains("this space's name")), "{:?}", got);
+        // a name People has (an owner) is a person, whatever the space is called
+        std::fs::write(d.join("types/client.yaml"), client.replace("entity: Client\n", "entity: Client\nowner: Sam Lee\n")).unwrap();
+        let got = w181(&d);
+        assert!(!got.iter().any(|m| m.contains("Sam Lee")), "{:?}", got);
+        assert_eq!(got.len(), 1, "{:?}", got);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_word_may_mean_a_field_and_a_link_of_that_name_wins() {
+        // 0.4.21: `means: Client.onboarding_contact`, no new key
+        let client = "entity: Client\nproperties:\n  client_id: { type: string, key: true }\n  onboarding_contact: { type: string, description: The person at the client who runs onboarding. }\n  partner: string\nrelationships:\n  partner: { to: Client, cardinality: many-to-one, via: partner }\n";
+        let glossary = "terms:\n  - { term: POC, means: Client.onboarding_contact }\n  - { term: point of contact, means: Client.onboarding_contact }\n  - { term: nope, means: Client.no_such_field }\n  - { term: ally, means: Client.partner }\n";
+        let d = space(&[("ontology.yaml", "name: acme\n"), ("types/client.yaml", client), ("glossary.yaml", glossary)]);
+        let ont = crate::load_ontology(&d).unwrap().0;
+        let w108: Vec<String> = super::validate(&ont).diags.into_iter().filter(|x| x.code == "W108").map(|x| x.message).collect();
+        assert_eq!(w108.len(), 1, "{:?}", w108);
+        assert!(w108[0].contains("Client.no_such_field") && w108[0].contains("`Entity.field`"), "{:?}", w108);
+        assert_eq!(ont.word_field("Client.onboarding_contact"), Some(("Client".into(), "onboarding_contact".into())));
+        assert_eq!(ont.word_field("Client.partner"), None, "the link wins");
+        assert_eq!(ont.word_target("Client.partner"), Some(crate::ontology::WordTarget::Thing(crate::ontology::Kind::Relationship)));
         let _ = std::fs::remove_dir_all(&d);
     }
 

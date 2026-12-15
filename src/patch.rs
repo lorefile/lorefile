@@ -596,6 +596,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_site_note" => (&["connection", "note"], &[]),
         // format 4: decisions, and the ops a decision needs (0.3.4 item 1)
         "add_decision" => (&["kind", "name", "decided"], &["when", "field", "link", "row", "binding"]),
+        // 0.4.21: one entry that is there made `status: decided` (a rule saved as a question someone chose, W184)
+        "set_decision_status" => (&["kind", "name", "decision", "status"], &["when", "field", "link", "row", "binding", "decided_by", "at", "statement"]),
         "add_variant" => (&["metric", "when"], &["description", "connection", "table", "tool", "params", "filter", "measure", "basis"]),
         "set_filter" => (&["metric", "?filter"], &["when"]),
         "set_row" => (&["type", "key", "set"], &[]),
@@ -617,8 +619,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 47] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by",
+pub const OPS: [&str; 48] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -626,7 +628,7 @@ pub const OPS: [&str; 47] = [
 /// starts here until the promise lists it: `promote` (0.4.4, #75) and `set_review_by` (preview
 /// review-by@1, #77).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 2] = ["promote", "set_review_by"];
+pub const EXPERIMENTAL_OPS: [&str; 3] = ["promote", "set_review_by", "set_decision_status"];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
@@ -2145,31 +2147,61 @@ fn key_of(s: &str) -> Yaml {
     key(s)
 }
 
+/// What an op that names one decision's place is about (`add_decision`, `set_decision_status`): `kind` and `name`,
+/// and for part of one `when` (a metric's variant), `field`, `link`, `row` (an inline row's key) or `binding`.
+fn decision_target(body: &Json, op: &str) -> Result<Target, String> {
+    let name = field(body, "name").to_string();
+    let kind = field(body, "kind").to_ascii_lowercase();
+    let sub = |k: &str| {
+        let v = field(body, k);
+        if v.is_empty() { None } else { Some(v.to_string()) }
+    };
+    Ok(match kind.as_str() {
+        "metric" | "variant" => Target::Metric(name.clone(), sub("when")),
+        "guardrail" | "rule" | "constraint" => Target::Guardrail(name.clone()),
+        "word" | "term" => Target::Word(name.clone()),
+        "action" => Target::Action(name.clone()),
+        "function" => Target::Function(name.clone()),
+        "source" => Target::Source(name.clone()),
+        "entity" | "type" | "field" | "link" | "binding" | "row" => match (sub("field"), sub("link"), sub("row"), body.get("binding").and_then(|b| b.as_bool()).unwrap_or(kind == "binding")) {
+            (Some(f), _, _, _) => Target::Field(name.clone(), f),
+            (_, Some(l), _, _) => Target::Link(name.clone(), l),
+            (_, _, Some(r), _) => Target::Row(name.clone(), r),
+            (_, _, _, true) => Target::Binding(name.clone()),
+            _ => Target::Entity(name.clone()),
+        },
+        other => return Err(format!("{} is about a decision on a metric (or a variant with `when`), guardrail, word, entity (or its `field`, `link`, `row` or `binding`), action, function or source; not `{}`", op, other)),
+    })
+}
+
 /// A file's text with decisions recorded on one target in it; only that item's lines are
 /// written again.
 fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> Result<String, String> {
-    let entity_item = |name: &str, f: &mut dyn FnMut(&mut Mapping) -> Result<(), String>| -> Result<String, String> { edit_item(text, file, "entities", "entity", name, |m| f(m)) };
     match target {
-        Target::Metric(name, when) => edit_item(text, file, "metrics", "metric", name, |m| match when {
-            None => push_decisions(m, ds),
-            Some(w) => {
-                let vs = m.get_mut(key("variants")).and_then(|v| v.as_sequence_mut()).ok_or_else(|| format!("metric `{}` has no variants", name))?;
-                let v = vs.iter_mut().filter_map(|v| v.as_mapping_mut()).find(|v| v.get(key("when")).and_then(|x| x.as_str()).map(|x| x.trim() == w.trim()).unwrap_or(false)).ok_or_else(|| format!("metric `{}` has no variant `when: {}`", name, w))?;
-                push_decisions(v, ds)
-            }
-        }),
         Target::Guardrail(id) => record_lines(text, file, "constraints", "id", id, ds),
         Target::Word(term) => record_lines(text, file, "terms", "term", term, ds),
         Target::Action(name) => record_lines(text, file, "actions", "action", name, ds),
         Target::Function(name) => record_lines(text, file, "functions", "function", name, ds),
         Target::Source(conn) => record_lines(text, file, "sources", "connection", conn, ds),
         Target::Entity(name) => record_lines(text, file, "entities", "entity", name, ds),
-        Target::Field(..) | Target::Link(..) => edit_target(text, file, target, &mut |m| push_decisions(m, ds)),
-        Target::Binding(name) => entity_item(name, &mut |m| {
-            let src = m.get_mut(key("source")).and_then(|s| s.as_mapping_mut()).ok_or_else(|| format!("{} has no binding (`source:`) to record a decision on", name))?;
-            push_decisions(src, ds)
+        _ => edit_holder(text, file, target, &mut |m| push_decisions(m, ds)),
+    }
+}
+
+/// `text` with the mapping that holds a target's `decided:` changed by `f`: what `edit_target` reaches, and a
+/// metric's variant (by its `when`), an entity's binding and one of its inline rows (by its key).
+fn edit_holder(text: &str, file: &str, target: &Target, f: &mut dyn FnMut(&mut Mapping) -> Result<(), String>) -> Result<String, String> {
+    match target {
+        Target::Metric(name, Some(w)) => edit_item(text, file, "metrics", "metric", name, |m| {
+            let vs = m.get_mut(key("variants")).and_then(|v| v.as_sequence_mut()).ok_or_else(|| format!("metric `{}` has no variants", name))?;
+            let v = vs.iter_mut().filter_map(|v| v.as_mapping_mut()).find(|v| v.get(key("when")).and_then(|x| x.as_str()).map(|x| x.trim() == w.trim()).unwrap_or(false)).ok_or_else(|| format!("metric `{}` has no variant `when: {}`", name, w))?;
+            f(v)
         }),
-        Target::Row(name, row) => entity_item(name, &mut |m| {
+        Target::Binding(name) => edit_item(text, file, "entities", "entity", name, |m| {
+            let src = m.get_mut(key("source")).and_then(|s| s.as_mapping_mut()).ok_or_else(|| format!("{} has no binding (`source:`) to record a decision on", name))?;
+            f(src)
+        }),
+        Target::Row(name, row) => edit_item(text, file, "entities", "entity", name, |m| {
             if m.get(key("properties")).and_then(|p| p.as_mapping()).map(|p| p.contains_key(key("decided"))).unwrap_or(false) {
                 return Err(format!("{} has a field called `decided`, so a decision can't be written on its rows; record it on {} instead", name, name));
             }
@@ -2181,9 +2213,107 @@ fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> R
                 .filter_map(|r| r.as_mapping_mut())
                 .find(|r| !parts.is_empty() && parts.iter().all(|p| r.values().any(|v| crate::ontology::yaml_words(v) == *p)))
                 .ok_or_else(|| format!("{} has no inline row {}", name, row))?;
-            push_decisions(r, ds)
+            f(r)
         }),
+        _ => edit_target(text, file, target, f),
     }
+}
+
+/// `set_decision_status {kind, name, field | link | row | binding | when, decision, status: decided, decided_by, at}`
+/// (0.4.21): one decision that is there made `status: decided`, and its `by` or `at` changed when given. `decision`
+/// names it by its `id`, or, when it has none, by the day it was made (the only one with no id on that item that
+/// day, as `supersedes:` names one); `statement`, when given, picks the one with those words among several made that
+/// day (what the page sends). Only ever `decided`: asking again is a new open entry. Who decided it is
+/// `decided_by`, else the op's `by` when an agent sends it; the page always sends `decided_by`, since its `by`
+/// is the person writing.
+fn plan_decision_status(ws: &Workspace, body: &Json) -> Result<Patch, String> {
+    let status = field(body, "status").to_ascii_lowercase();
+    if status != "decided" {
+        return Err(format!("set_decision_status only makes a decision `status: decided` (someone chose it, or a question was answered), not `{}`. To ask again, add a new open entry with add_decision (`status: open`)", if status.is_empty() { "(none)" } else { status.as_str() }));
+    }
+    let which = field(body, "decision").to_string();
+    if which.is_empty() {
+        return Err("set_decision_status needs `decision`: the decision's `id`, or the day it was made (2026-12-14) when it has none".into());
+    }
+    let new_by = [field(body, "decided_by"), field(body, "by")].into_iter().find(|b| !b.is_empty()).map(str::to_string);
+    if let Some(b) = &new_by {
+        crate::people::owner_ok(b).map_err(|why| format!("`decided_by: {}`: {}", b, why))?;
+    }
+    let new_at = Some(field(body, "at").to_string()).filter(|a| !a.is_empty());
+    if let Some(a) = &new_at {
+        if chrono::NaiveDate::parse_from_str(a, "%Y-%m-%d").is_err() {
+            return Err(format!("set_decision_status's `at` is a date like 2026-12-16, not `{}`", a));
+        }
+    }
+    let target = target_canon(ws, decision_target(body, "set_decision_status")?);
+    let file = target_file(ws, &target)?;
+    let text = ws.read(&file)?;
+    let of = match &target {
+        Target::Metric(n, None) => format!("metric {}", n),
+        Target::Metric(n, Some(w)) => format!("metric {} [{}]", n, w),
+        Target::Guardrail(n) => format!("guardrail {}", n),
+        Target::Word(n) => format!("word {}", n),
+        Target::Action(n) => format!("action {}", n),
+        Target::Function(n) => format!("function {}", n),
+        Target::Source(n) => format!("source {}", n),
+        Target::Entity(n) => format!("entity {}", n),
+        Target::Field(n, f) => format!("field {}.{}", n, f),
+        Target::Link(n, l) => format!("link {}.{}", n, l),
+        Target::Binding(n) => format!("{}'s binding", n),
+        Target::Row(n, r) => format!("row {} of {}", r, n),
+    };
+    let by_day = crate::decisions::is_day(&which);
+    let words = field(body, "statement").to_string();
+    let mut said = String::new();
+    let out = edit_holder(&text, &file, &target, &mut |m| {
+        let entries: Vec<&mut Mapping> = match m.get_mut(key("decided")) {
+            Some(Yaml::Sequence(list)) => list.iter_mut().filter_map(|d| d.as_mapping_mut()).collect(),
+            Some(Yaml::Mapping(d)) => vec![d],
+            _ => Vec::new(),
+        };
+        let id_of = |d: &Mapping| d.get(key("id")).map(crate::ontology::yaml_words).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let at_of = |d: &Mapping| d.get(key("at")).map(crate::ontology::yaml_words).map(|s| s.trim().to_string()).unwrap_or_default();
+        let mut found: Vec<&mut Mapping> = Vec::new();
+        let mut on_day: Vec<&mut Mapping> = Vec::new();
+        let says = |d: &Mapping| words.is_empty() || d.get(key("statement")).map(crate::ontology::yaml_words).is_some_and(|t| t.trim() == words);
+        for d in entries {
+            if id_of(d).as_deref() == Some(which.as_str()) {
+                found.push(d);
+            } else if by_day && id_of(d).is_none() && at_of(d) == which && says(d) {
+                on_day.push(d);
+            }
+        }
+        let d = match (found.len(), on_day.len()) {
+            (1, _) => found.pop(),
+            (0, 1) => on_day.pop(),
+            (0, 0) if by_day => return Err(format!("no decision on {} without an `id` was made on {}: name it by its `id`", of, which)),
+            (0, 0) => return Err(format!("no decision on {} has the id `{}`", of, which)),
+            (0, _) => return Err(format!("{} decisions on {} without an `id` were made on {}, so the day names none: give the one you mean an `id` (send the file with propose_change) and name that", on_day.len(), of, which)),
+            _ => return Err(format!("two decisions on {} have the id `{}`: give them different ids first", of, which)),
+        }
+        .ok_or_else(|| "no decision found".to_string())?;
+        d.insert(key("status"), Yaml::String("decided".into()));
+        if let Some(b) = &new_by {
+            d.insert(key("by"), Yaml::String(b.clone()));
+        }
+        // a decision already made says the day it was made (W139): the day given, else the one it has, else today
+        match &new_at {
+            Some(a) => {
+                d.insert(key("at"), Yaml::String(a.clone()));
+            }
+            None if at_of(d).is_empty() => {
+                d.insert(key("at"), Yaml::String(chrono::Local::now().date_naive().format("%Y-%m-%d").to_string()));
+            }
+            None => {}
+        }
+        said = d.get(key("statement")).map(crate::ontology::yaml_words).unwrap_or_default().trim().to_string();
+        Ok(())
+    })?;
+    let (pk, item) = target_kind_name(&target);
+    let short: String = said.chars().take(80).collect();
+    let quoted = if said.chars().count() > 80 { format!("{}…", short.trim_end()) } else { short };
+    let who = new_by.as_deref().map(|b| format!(", decided by {}", b)).unwrap_or_default();
+    Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: format!("made the decision on {} decided{}: \"{}\"", of, who, quoted) })
 }
 
 /// `text` with one definition's mapping changed by `f`: a metric, guardrail, word, action,
@@ -3288,16 +3418,20 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
         }
         "add_term" => {
             let term = field(body, "term").to_string();
-            let means = field(body, "means").to_string();
+            let mut means = field(body, "means").to_string();
             if term.is_empty() || means.is_empty() {
-                return Err("a glossary term needs `term` (the word people use) and `means` (the entity it refers to)".into());
+                return Err("a glossary term needs `term` (the word people use) and `means` (the entity it refers to, or a field written `Entity.field`)".into());
             }
             plain_name(&term, "a glossary word")?;
             if ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(&term)) {
                 return Err(format!("the glossary already has `{}`", term));
             }
             if ont.type_(&means).is_none() {
-                return Err(format!("`{}` is not an entity here; add it first or name the entity the word refers to", means));
+                // a word for a field (0.4.21): `Client.onboarding_contact`, written as the space writes the two names
+                match ont.word_field(&means) {
+                    Some((e, f)) => means = format!("{}.{}", e, f),
+                    None => return Err(format!("`{}` is not an entity here, nor a field written `Entity.field`; name an entity, or a field as `Entity.field` (add it first if it is new)", means)),
+                }
             }
             let mut m = Mapping::new();
             m.insert(key("term"), Yaml::String(term.clone()));
@@ -3308,7 +3442,11 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             }
             let file = { let f = field(body, "file"); if f.is_empty() { ws.made("glossary.yaml") } else { f.to_string() } };
             let (rel, text) = append_list_item(ws, &file, "terms", Yaml::Mapping(m))?;
-            Ok(Patch { file: rel, text, kind: "term".into(), name: term.clone(), summary: format!("added the word \"{}\" for {}", term, means) })
+            let what = match means.split_once('.') {
+                Some((e, f)) => format!("the field {} of {}", f, e),
+                None => means.clone(),
+            };
+            Ok(Patch { file: rel, text, kind: "term".into(), name: term.clone(), summary: format!("added the word \"{}\" for {}", term, what) })
         }
         "add_metric" => {
             let name = field(body, "metric").to_string();
@@ -3880,25 +4018,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
         }
         "add_decision" => {
             // who decided a definition, when and where, recorded on it without changing it (format 4)
-            let name = field(body, "name").to_string();
-            let kind = field(body, "kind").to_ascii_lowercase();
-            let sub = |k: &str| { let v = field(body, k); if v.is_empty() { None } else { Some(v.to_string()) } };
-            let target = match kind.as_str() {
-                "metric" | "variant" => Target::Metric(name.clone(), sub("when")),
-                "guardrail" | "rule" | "constraint" => Target::Guardrail(name.clone()),
-                "word" | "term" => Target::Word(name.clone()),
-                "action" => Target::Action(name.clone()),
-                "function" => Target::Function(name.clone()),
-                "source" => Target::Source(name.clone()),
-                "entity" | "type" | "field" | "link" | "binding" | "row" => match (sub("field"), sub("link"), sub("row"), body.get("binding").and_then(|b| b.as_bool()).unwrap_or(kind == "binding")) {
-                    (Some(f), _, _, _) => Target::Field(name.clone(), f),
-                    (_, Some(l), _, _) => Target::Link(name.clone(), l),
-                    (_, _, Some(r), _) => Target::Row(name.clone(), r),
-                    (_, _, _, true) => Target::Binding(name.clone()),
-                    _ => Target::Entity(name.clone()),
-                },
-                other => return Err(format!("add_decision records on a metric (or a variant with `when`), guardrail, word, entity (or its `field`, `link`, `row` or `binding`), action, function or source; not `{}`", other)),
-            };
+            let target = decision_target(body, "add_decision")?;
             if decided.is_empty() {
                 return Err("add_decision needs `decided`: who decided, when, where and what".into());
             }
@@ -3923,6 +4043,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let item = match &target { Target::Metric(m, _) => m.clone(), Target::Field(e, _) | Target::Link(e, _) | Target::Binding(e) | Target::Row(e, _) => e.clone(), _ => n.clone() };
             Ok(Patch { file, text: out, kind: k.into(), name: item, summary: format!("recorded a decision on {} ({})", n, decided_words(decided)) })
         }
+        "set_decision_status" => plan_decision_status(ws, body),
         "set_extra" => plan_extra(ws, body),
         "set_private" => plan_private(ws, body),
         "set_review_by" => plan_review_by(ws, body),
@@ -4932,6 +5053,63 @@ mod tests {
             let t = write_yaml(before, &v).unwrap();
             assert_eq!(parse(&t), v, "{:?}:\n{}", before, t);
         }
+    }
+
+    #[test]
+    fn set_decision_status_makes_one_entry_decided_by_its_id_or_its_day() {
+        // 0.4.21: a rule an AI saved as a question, made a decision someone made, in one op
+        let term = "entity: AgreementTerm\nproperties:\n  term_id: { type: string, key: true }\n  status:\n    type: string\n    decided:\n      - { by: Acme, at: 2026-12-14, statement: Keep status as open text because new agreements can add states., status: open }\ndecided:\n  - { id: fee, by: Acme, at: 2026-12-14, statement: Record the counterproposal without inferring acceptance., status: open }\n  - { by: Acme, at: 2026-12-13, statement: Track the fee in USD., status: open }\n  - { by: Acme, at: 2026-12-13, statement: Keep the old rate card., status: open }\n";
+        let (dir, ont) = scratch("decision-status", &[("ontology.yaml", "name: acme\n"), ("types/agreement_term.yaml", term)]);
+        // by its id, and who decided it
+        let p = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "fee", "status": "decided", "decided_by": "Priya Shah", "at": "2026-12-16" })).unwrap();
+        let v: Yaml = serde_yaml::from_str(&p.text).unwrap();
+        assert_eq!(v["decided"][0]["status"], Yaml::String("decided".into()), "{}", p.text);
+        assert_eq!(v["decided"][0]["by"], Yaml::String("Priya Shah".into()));
+        assert_eq!(v["decided"][0]["at"], Yaml::String("2026-12-16".into()));
+        assert_eq!(v["decided"][1]["status"], Yaml::String("open".into()), "the others stay: {}", p.text);
+        assert!(p.summary.contains("decided by Priya Shah"), "{}", p.summary);
+        // a field's, by the day it was made, `by` kept as written when none is given
+        let p = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "field": "status", "decision": "2026-12-14", "status": "decided" })).unwrap();
+        let v: Yaml = serde_yaml::from_str(&p.text).unwrap();
+        assert_eq!(v["properties"]["status"]["decided"][0]["status"], Yaml::String("decided".into()), "{}", p.text);
+        assert_eq!(v["properties"]["status"]["decided"][0]["by"], Yaml::String("Acme".into()));
+        // an agent's `by` says who decided it too
+        let p = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "field": "status", "decision": "2026-12-14", "status": "decided", "by": "Priya Shah" })).unwrap();
+        assert!(p.text.contains("by: Priya Shah"), "{}", p.text);
+        // two made that day with no id: the day names none
+        let e = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "2026-12-13", "status": "decided" })).err().unwrap();
+        assert!(e.contains("give the one you mean an `id`"), "{}", e);
+        // its words pick one of them (what the page sends)
+        let p = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "2026-12-13", "statement": "Keep the old rate card.", "status": "decided" })).unwrap();
+        let v: Yaml = serde_yaml::from_str(&p.text).unwrap();
+        assert_eq!((v["decided"][1]["status"].as_str(), v["decided"][2]["status"].as_str()), (Some("open"), Some("decided")), "{}", p.text);
+        // only ever decided
+        for st in ["open", "conflict", ""] {
+            let e = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "fee", "status": st })).err().unwrap();
+            assert!(e.contains("only makes a decision `status: decided`") || e.contains("needs"), "{:?}: {}", st, e);
+        }
+        // an address is never who decided
+        assert!(plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "fee", "status": "decided", "decided_by": "priya@acme.example" })).is_err());
+        // no such id
+        assert!(plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "nope", "status": "decided" })).err().unwrap().contains("has the id `nope`"));
+        // and W184 is gone after it
+        std::fs::write(dir.join("types/agreement_term.yaml"), plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "fee", "status": "decided", "decided_by": "Priya Shah", "at": "2026-12-16" })).unwrap().text).unwrap();
+        let after = load_ontology(&dir).unwrap().0;
+        let w184: Vec<String> = crate::validate::validate(&after).diags.into_iter().filter(|d| d.code == "W184").map(|d| d.message).collect();
+        assert!(!w184.iter().any(|m| m.contains("counterproposal")), "{:?}", w184);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_term_takes_a_field_written_entity_dot_field() {
+        let client = "entity: Client\nproperties:\n  client_id: { type: string, key: true }\n  onboarding_contact: string\n";
+        let (dir, ont) = scratch("field-word", &[("ontology.yaml", "name: acme\n"), ("types/client.yaml", client)]);
+        let p = plan(&ont, &json!({ "op": "add_term", "term": "POC", "means": "client.Onboarding_Contact", "description": "Short for point of contact." })).unwrap();
+        assert!(p.text.contains("means: Client.onboarding_contact"), "written as the space writes the names: {}", p.text);
+        assert!(p.summary.contains("the field onboarding_contact of Client"), "{}", p.summary);
+        let e = plan(&ont, &json!({ "op": "add_term", "term": "x", "means": "Client.no_such_field" })).err().unwrap();
+        assert!(e.contains("`Entity.field`"), "{}", e);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

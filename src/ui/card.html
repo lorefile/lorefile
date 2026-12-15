@@ -431,6 +431,8 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
         if (n > Math.min(rows.length, 3)) add(s, el('div', 'sub', '+ ' + (n - Math.min(rows.length, 3)) + ' more'));
         add(c, s); return;
       }
+      // rules saved as questions (W184) count once, and the card says how many they are
+      if (kind === 'not_questions') t = num(g.items) || t;
       if (!rows.length) { also.push(t + ' ' + str(g.words)); return; }
       var sec = section(str(g.words) + ' · ' + t);
       rows.slice(0, 3).forEach(function (r) {

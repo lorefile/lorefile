@@ -841,7 +841,8 @@ pub fn export(ont: &Ontology) -> Graph {
     // ---- glossary: each word a SKOS concept, and an alternative label on what it means
     let mut alt: HashMap<String, Vec<String>> = HashMap::new();
     for (i, g) in ont.glossary.iter().enumerate() {
-        let target = ont.iri_of_name(&g.means);
+        // a word for a field (`Client.onboarding_contact`, 0.4.21): an alternative label on the field's IRI
+        let target = ont.iri_of_name(&g.means).or_else(|| ont.word_field(&g.means).map(|(e, f)| ont.iri_field(&e, &f)));
         let mut b = Block::new(Some(ont.iri_term(i)));
         b.add(rdf_type.clone(), iri_o(&v(SKOS, "Concept")));
         b.add(v(SKOS, "prefLabel"), lit(&g.term));

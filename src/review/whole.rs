@@ -916,7 +916,7 @@ fn words_by_scope(before: &Ontology, after: &Ontology, had: &mut Vec<Json>) {
         for n in new {
             let facts: Vec<String> = n.decided.iter().map(decided_line).collect();
             let tail = if facts.is_empty() { String::new() } else { format!("; decided {}", facts.join("; ")) };
-            let mut c = json!({ "kind": "word", "op": "add", "name": n.term, "label": of(n), "means": n.means, "sentence": format!("people say \"{}\" for {}{}", n.term, label(&n.means), tail), "description": n.description, "decided": facts });
+            let mut c = json!({ "kind": "word", "op": "add", "name": n.term, "label": of(n), "means": n.means, "sentence": format!("people say \"{}\" for {}{}", n.term, crate::review::words::means_words(after, &n.means), tail), "description": n.description, "decided": facts });
             let diffs = one_side("word", &json_of(n), shown_when_new("word"), false);
             if !diffs.is_empty() {
                 c["diffs"] = json!(diffs);
