@@ -337,7 +337,11 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .info{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:var(--sp-1)}.info-btn{display:inline-flex;align-items:center;justify-content:center;min-height:0;padding:var(--sp-1);border:none;background:none;color:var(--ink-2);cursor:pointer;border-radius:var(--r-round);line-height:1}.info-btn:hover,.info-btn[aria-expanded="true"]{color:var(--accent);background:none}.info-btn:focus-visible{outline:var(--hair) solid var(--accent);outline-offset:1px}.info-pop{position:absolute;top:calc(100% + var(--sp-1));left:0;z-index:var(--z-pop);width:max-content;max-width:min(22rem,calc(100vw - 2 * var(--sp-4)));background:var(--card);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);font:var(--fw-normal) var(--fs-ui)/var(--lh-ui) var(--sans);color:var(--ink);text-transform:none;letter-spacing:0;white-space:normal;text-align:left;cursor:auto}.info-pop[hidden]{display:none}.info-pop p{margin:0 0 var(--sp-2)}.lead{margin:var(--sp-1) 0}
 .refs{display:flex;flex-direction:column}.ref{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.ref:first-child{border-top:var(--hair) solid var(--rule)}.ref-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.ref-name{font-weight:var(--fw-strong);overflow-wrap:anywhere;min-width:0}.ref-open{flex:0 0 auto;font-weight:var(--fw-strong)}.ref-says{font-size:var(--fs-ui)}.ref-uses{margin:0;padding-left:var(--sp-5);font-size:var(--fs-ui);display:flex;flex-direction:column;gap:var(--sp-1)}.ref-kept{font-size:var(--fs-small);color:var(--ink-2)}
 .pub-sum{margin-top:var(--sp-3)}.pub-card{gap:var(--sp-1)}.pub-card .row{gap:var(--sp-2);align-items:baseline;flex-wrap:wrap}.pub-card.left{opacity:.72}.pub-card.found{outline:2px solid var(--accent)}.pub-n{font-variant-numeric:tabular-nums}.pub-what{min-width:12em}.pub-lines{padding-left:2.4em}.pub-more{padding-left:2.4em;display:flex;flex-direction:column;gap:2px}.pub-lets.warned{border-left:3px solid var(--warn)}.pub-go{margin-top:var(--sp-5);gap:var(--sp-3)}
-.fw-line{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2);margin-top:var(--sp-1)}.fw-line .chip{margin:0}.fw-form{display:inline-flex;align-items:center;gap:var(--sp-2)}
+/* a field's other names (0.4.21): the line sits in the description's column, under it (grid-column: say follows
+   every layout of .lg); a field with none has a quiet "+ Also called" on its name line, shown on hover or focus */
+.fw-line{grid-column:say;display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2);min-width:0}.fw-line .chip{margin:0}.fw-line > .hint{margin-right:var(--sp-1)}.fw-line button.lnk.quiet{margin-left:0}.fw-form{display:inline-flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
+.f-row .fw-new{opacity:0;transition:opacity var(--ease)}.f-row:hover .fw-new,.f-row:focus-within .fw-new,.f-row .fw-new:focus-visible{opacity:1}
+@media (hover:none){.f-row .fw-new{opacity:1}}
 .nd-q{padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}.nd-acts{display:flex;gap:var(--sp-2);flex:none;position:relative;align-items:flex-start}.nd-menu{position:absolute;right:0;top:calc(100% + var(--sp-1));z-index:var(--z-modal);background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-2);min-width:240px}.nd-tell{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap;margin:var(--sp-2) 0}.nd-card{border-left:3px solid var(--warn);gap:var(--sp-2)}.nd-chips{gap:var(--sp-2)}.nd-chips .chip{margin:0}
 .nd-say{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);color:var(--ink-2)}
 .nt-sec .namebox{gap:var(--sp-2)}
@@ -5463,17 +5467,27 @@ function extraHtml(d){
 }
 function fieldRow(p, d){
   const id = 'f-' + p.name;
-  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}${privateTag(p.private)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div>${fieldWords(p, d)}</div>`;
+  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}${privateTag(p.private)}${fieldWordNew(p, d)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div>${fieldWords(p, d)}</div>`;
 }
-// a field's other names (0.4.21): words that mean `Entity.field`, as chips, and + Add, which saves one word
-// (add_term) into your branch
+// a field's other names (0.4.21): words that mean `Entity.field`, as chips under the description, and + Add,
+// which saves one word (add_term) into your branch. The line shows only when the field has words or the form is
+// open; a field with none has a quiet "+ Also called" on its name line (fieldWordNew)
+const fwCan = () => !ro() && !shipped();
 function fieldWords(p, d){
-  const words = p.also_called || [], can = !ro() && !shipped(), k = d.name + '.' + p.name, open = can && ui.fwOpen === k;
-  if (!words.length && !open && !can) return '';
+  const words = p.also_called || [], k = d.name + '.' + p.name, open = fwCan() && ui.fwOpen === k;
+  if (!words.length && !open) return '';
   const chips = words.map(w => `<span class="chip">“${esc(w)}”</span>`).join('');
-  const form = open ? `<span class="fw-form"><label class="sr" for="fw-in">Another name for ${esc(p.name)}</label><input id="fw-in" class="w-short" placeholder="e.g. POC" onkeydown="if(event.key==='Enter'){event.preventDefault();addFieldWord(${jq(d.name)},${jq(p.name)})}if(event.key==='Escape'){ui.fwOpen=null;render()}"><button type="button" class="small primary" onclick="addFieldWord(${jq(d.name)},${jq(p.name)})">Add</button><button type="button" class="small" onclick="ui.fwOpen=null;render()">Cancel</button></span>` : can ? `<button type="button" class="lnk quiet fw-add" aria-label="Add another name for ${esc(p.name)}" onclick="ui.fwOpen=${jq(k)};render();setTimeout(()=>{const i=$('fw-in');if(i)i.focus()},150)">+ Add</button>` : '';
+  const form = open ? `<span class="fw-form"><label class="sr" for="fw-in">Another name for ${esc(p.name)}</label><input id="fw-in" class="w-short" placeholder="e.g. POC" onkeydown="if(event.key==='Enter'){event.preventDefault();addFieldWord(${jq(d.name)},${jq(p.name)})}if(event.key==='Escape'){fwClose(${jq(k)})}"><button type="button" class="small primary" onclick="addFieldWord(${jq(d.name)},${jq(p.name)})">Add</button><button type="button" class="small" onclick="fwClose(${jq(k)})">Cancel</button></span>` : fwCan() ? `<button type="button" class="lnk quiet" id="fwa-${skey(k)}" aria-label="Add another name for ${esc(p.name)}" onclick="fwOpen(${jq(k)})">+ Add</button>` : '';
   return `<div class="fw-line"><span class="hint">Also called</span>${chips}${form}</div>`;
 }
+function fieldWordNew(p, d){
+  const k = d.name + '.' + p.name;
+  if (!fwCan() || (p.also_called || []).length || ui.fwOpen === k) return '';
+  return `<button type="button" class="lnk quiet fw-new" id="fwa-${skey(k)}" aria-label="Add another name for ${esc(p.name)}" onclick="fwOpen(${jq(k)})">+ Also called</button>`;
+}
+function fwOpen(k){ ui.fwOpen = k; render(); setTimeout(() => { const i = $('fw-in'); if (i) i.focus(); }, 150); }
+// closing the form puts the keyboard back on the row's button
+function fwClose(k){ ui.fwOpen = null; render(); setTimeout(() => { const b = $('fwa-' + skey(k)); if (b) b.focus(); }, 150); }
 async function addFieldWord(entity, field){
   const el = $('fw-in'), term = el ? el.value.trim() : '';
   if (!term) { if (el) el.focus(); return; }
