@@ -1,5 +1,107 @@
 # Changelog
 
+## 0.4.19 (2026-12-15)
+
+Pages that read like the entity page, review fixes, and a People list that holds only people. On 15 Dec ChatGPT fixed a real space by itself from one sentence; checking it showed three glitches, and the space's owner found most pages and the People list hard to read. Every page now follows the entity page: a small crumb, the sidebar's word as its title, one plain line, small-caps sections with their counts, the plain sentence before the code name, and what to look at in the Notes beside it. The file format is still 5, and no check's answer changes.
+
+### Upgrading from 0.4.18
+
+- Nothing to do. A row that keeps an open question as "Open. …" (a full stop) now gets W175, as "Open: …" did; a bare "Open." status word, a status table's row whose field is the bare word (`name: Open`), "open: true" and opening hours ("Open: 9am to 5pm", "Open: Mon–Fri") don't. "Open: 2027 budget owner?" does.
+- A new warning, W181: a decision's `by` is the same as its own source's `ref` (`by: Harbor intake form`, `ref: Harbor intake form`), or is a name marked Not a person on People. It never stops a save, and an agent that touches the decision hears it with its fix.
+- A review's warnings line counts after the change: `fixes_warnings` (how many of the space's warnings it fixes), `other_warnings` (how many of those it leaves, which it didn't cause; it counted the space's warnings before) and `warnings_line` in words. A warning counts as fixed only when its item has no such warning left (a row with two "Open:" notes, one fixed, still has its W175). A propose answer (`propose_patch`, `propose_change`, `propose_bundle`, `learn_file`, `learn_run`) says `fixes`: "Fixes 2 warnings the space had (W175, W176)."; a caller who may not see a space's private definitions doesn't get it.
+- `GET /api/settle` lists the open questions (To settle): `total` and the first `rows`. Needs you lists them and counts them in its badge.
+- People: a name a sign-in gives ("priyashah at harborpine.example") joins the one person whose full name it spells ("Priya Shah"), as `signs_in_as`, never written to `people.yaml`. `POST /api/people` takes `not_person` and `is_person`: a name marked "Not a person" is kept in `people.yaml`, as the other spellings of one entry named "Not a person", and left out of the list. An older 0.4 copy shows that entry as one row, "Not a person", with those names as its other spellings.
+- What every agent is told, and the propose tools' descriptions, add: a decision's `by` is the person or team who said or decided it; a document, an archive, a form, a system or another company goes in `source`; when no person is named, or the agent raises a question, `by` is the person it works for.
+
+### Fixed: a review says what a suggestion fixes
+
+ChatGPT's suggestion fixed both of a space's warnings, and its review said "The space has 2 other warnings this proposal did not cause": it counted the warnings before the change.
+
+```
+BEFORE (0.4.18)                                       AFTER (0.4.19)
+The space has 2 other warnings this proposal did      Fixes your 2 warnings. After this: 0 warnings.
+not cause (see Problems).                             (or: Leaves 1 warning it didn't cause.)
+```
+
+A "changed since it was accepted" warning the change itself brings is left out of "After this": Accept clears it. The agent's answer says it too: `"fixes": "Fixes 2 warnings the space had (W175, W176)."`, by code only.
+
+### Fixed: "Open." with a full stop
+
+`Open. Meta is a candidate, not a selection.` kept an open question as text and W175 never said so; it does now. Not flagged: a bare `Open.` or `open` (a status word), `Open.ai is the vendor`, `open: true`, `Open: 9am to 5pm`, "Opening hours", "Open-ended survey", "Open data portal".
+
+### Fixed: Needs you lists the open questions
+
+Needs you ("Everything that waits for a person, in one list") said "Nothing waits for you" while the Review board showed "To settle · 15". It now lists them first, five at a time with Show all, each as what is asked, then whose it is and who asked:
+
+```
+OPEN QUESTIONS · 3                                                        Review board
+Which markets does the first pilot cover?                                         [Show]
+on the row harbor-pine of Client · asked by Harbor intake form, 14 Dec · document Harbor intake form
+```
+
+The Needs you count in the sidebar and the header counts them. The Review board's To settle is the same list, in the same words (it was orange boxes headed "Open question  row Client:harbor-pine").
+
+### Changed: the review's Picture says what changes
+
+```
+BEFORE (0.4.18)                                       AFTER (0.4.19)
+Changes 4 kinds of things and 1 source.               Changes Client, Measurement discovery, Marketing data
+                                                      contract and Media spend daily, and the source shop_bq.
+┌ Client ────────────┐                                ┌ Client ──────────────────┐
+│ key client_id      │                                │ 4 notes became 5 questions│
+│ 14 colu…  ~CHANGED │                                │ 14 fields       ~ CHANGED │
+└────────────────────┘                                └──────────────────────────┘
+2 sections · 4 kinds of things · 0 connections        2 sections · 4 things changed · 2 connections already there
+ALREA [onboarded for] ACE                             ALREADY IN YOUR SPACE    (the label sits in the gap)
+```
+
+- Each changed card says what changes in words: "+ 3 fields: impressions, reach, frequency", "renamed coupon → promo", "4 notes became 5 questions" (a row's notes with that row's questions), "2 notes removed, no question asked", "+ 1 open question", "+ 1 decision", "new description", "moves to Sales" (`picture.cards[].what`). A decision is the same one by its `id`, else by who, when and what, so a rename doesn't make old ones look new. The card is wider, so "14 fields" is never cut.
+- The sentence names the things it touches (four at most, then "and 3 other things"), and the rest by kind ("the source shop_bq", "2 metrics"), not "4 kinds of things".
+- The figure counts connections that change and those drawn for context apart, so dashed lines never sit over "0 connections".
+- A connection's label is never placed on a section's heading or its line of words.
+- The picture says "fields", as the entity page does, not "columns".
+
+### Changed: every page in the entity page's order
+
+The entity page (a crumb, its title, one line, small-caps sections with counts and Show all, the Notes beside it) is the model for every page:
+
+- **Crumb**: "Build · step 1 of 7", "Use", "Build · Guardrails · INV-001", in small type (was "CHAPTER 5 OF 6 · BUILD", with the wrong count on Guardrails and Actions).
+- **Title is the sidebar's word**: Sources (was "Where things live"), Links (was "How entities connect").
+- **One plain line**, the rest behind ⓘ; Review board and History no longer say their first line twice.
+- **Small-caps sections with counts**: Places · 1, Metrics · 2, Words · 10, Named here · 6, To settle · 3; Links lists each entity's links under its name in words with "Open Brand" (a heading in capitals said "MARKETINGTABLEMAPPING"; Guardrails' groups spell names out too).
+- **The plain sentence first, the code name second**: a link's sentence, then `Brand belongs_to Client · many-to-one`; a source's description, then `harbor_bigquery · bigquery · lives in its own system · your AI reads`.
+- **Problems in the Notes beside the page**, never an orange box on top: Sources' entities with no data behind them (each with Bind a table), links with no sentence, metrics with no owner, words with two meanings. On a phone they open the page, folded under one line.
+- **At most one status chip a row**: a source shows its status ("not confirmed") and says its kind in words; a metric's basis is words; People's rows show "team" only for a team; a Review board row says "nothing graded" once.
+
+### Changed: People holds only people
+
+```
+BEFORE (0.4.18)                                       AFTER (0.4.19)
+People                                                People
+Who owns and decides things in harbor-onboarding.     Named in decisions and as owners: not members, no seat,
+                                                      no access.
+Priya Shah                      person  owns 1 entity NAMED HERE · 2
+Coastline Partners              person  owns nothing  Priya Shah (you)           owns 1 entity
+Fennel public ad archive        person  owns nothing    also written: priyashah at harborpine.example
+Harbor & Pine                   person  owns nothing  Sam Lee                    owns nothing
+Harbor intake form              person  owns nothing
+priyashah at harborpine.example person  owns nothing  Not people, kept apart: Fennel public ad archive ·
+Sam Lee                         person  owns nothing  Harbor intake form · Coastline Partners · Harbor & Pine
+```
+
+- **One person, not two**: a sign-in's name joins the person it spells, as above.
+- **Not a person**, in a row's … menu: kept in `people.yaml` and hidden; "a person after all" brings it back. One that owns or approves something is refused until that has a person or a team.
+- **One that owns something** can't be marked until that has a person or a team; one marked before an owner was written is listed again, with a note.
+- **W181**, with no guessing about which names are companies: a decision's `by` that is its own source's `ref`, or a marked name.
+- **Agents are told** what `by` is (the person or team; a document, an archive, a form, a system or another company goes in `source`; when nobody is named, or for a question it raises, the person it works for), in what every agent hears when it connects and in the propose tools' descriptions. Names never become entities.
+
+### Known
+
+- An older 0.4 copy shows the `Not a person` entry as one row with those names as its other spellings, may name a decision's `by` as "Not a person", and offers "Not a person" in its owner picker.
+- "Not a person" takes away the name's own `people.yaml` entry (a team flag, a left date); "a person after all" brings the name back without them. History keeps the old file.
+- A sign-in that spells a person's full name joins them on People whatever its domain; two accounts that spell one name stay apart.
+- The Connect AI inner tabs inside an app (pages shown in the Lorefile page) are the app's own, fixed there.
+
 ## 0.4.18 (2026-12-15)
 
 An AI now hears what its suggestion leaves out of date or says twice, and sends the corrected one in its place, before a person reads it. A chat agent recorded an agency's new client in one suggestion that Lorefile 0.4.17 passed with no warning, and a person had to find five weak spots by hand. Each is now a warning with its fix in the agent's answer, and the corrected suggestion replaces the first, so the person reviews one. Every AI is also told to look at what a space already has and extend it before adding anything, since many people's AIs write to one space. The review page lost five glitches. The file format is still 5, and no check's answer changes.
