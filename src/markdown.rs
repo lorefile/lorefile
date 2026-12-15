@@ -611,9 +611,6 @@ fn word_body(view: &Ontology, id: &Id, names: &Names) -> String {
         names.link(&Id::new(Kind::Entity, e), e)
     } else if view.actions.contains_key(g.means.trim()) {
         names.link(&Id::new(Kind::Action, g.means.trim()), g.means.trim())
-    } else if let Some((e, f)) = view.word_field(&g.means) {
-        // a word for a field (0.4.21): "Means the field onboarding_contact of [[Client]]."
-        format!("the field {} of {}", f, names.link(&Id::new(Kind::Entity, &e), &e))
     } else {
         g.means.trim().to_string()
     };

@@ -157,6 +157,7 @@ pub fn touched(before: &Ontology, after: &Ontology) -> Vec<Touched> {
                 Kind::Action => out.push(Touched { kind: "action", name: n.clone(), entity: None, field: None }),
                 Kind::Function => out.push(Touched { kind: "function", name: n.clone(), entity: None, field: None }),
                 Kind::Source => out.push(Touched { kind: "source", name: n.clone(), entity: None, field: None }),
+                Kind::Question => out.push(Touched { kind: "question", name: n.clone(), entity: None, field: None }),
             }
         }
     }
@@ -288,6 +289,7 @@ fn named(ont: &Ontology) -> Vec<(&'static str, String)> {
             Kind::Action => "action",
             Kind::Function => "function",
             Kind::Source => "source",
+            Kind::Question => "question",
         };
         out.extend(trust::things(ont, k).into_keys().map(|n| (word, n)));
     }

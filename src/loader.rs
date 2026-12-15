@@ -23,6 +23,8 @@ pub struct Raw {
     pub glossary: Vec<GlossaryTerm>,
     pub metrics: Vec<MetricDef>,
     pub functions: Vec<FunctionDef>,
+    /// Known questions (preview `known-questions@1`, 0.4.22): files whose top key is `questions:`.
+    pub questions: Vec<crate::questions::QuestionDef>,
     /// `fields/*.yaml`: named groups of fields entities include (format 3).
     pub field_sets: Vec<FieldSet>,
     /// Files that hold both `metrics:` and `functions:` (format 3).
@@ -541,6 +543,13 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
         for mut x in f.functions {
             x.file = rel.to_string();
             raw.functions.push(x);
+        }
+    } else if has(&value, "questions") {
+        // known questions (preview `known-questions@1`): the gate before the parse said E037 when it is off
+        let f: crate::questions::QuestionsFile = serde_yaml::from_value(value).context("parsing known questions")?;
+        for mut q in f.questions {
+            q.file = rel.to_string();
+            raw.questions.push(q);
         }
     } else if has(&value, "trust") {
         // the grades of private definitions live in private/trust.yaml, never in trust.yaml (format 5 spec, B2)

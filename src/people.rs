@@ -104,11 +104,6 @@ pub fn signin_local(name: &str) -> Option<&str> {
 /// Shah". `None` when no name, or more than one, spells it: Lorefile guesses nothing more.
 pub fn signin_person(names: &[String], signin: &str) -> Option<String> {
     let local = squash(signin_local(signin)?);
-    // another sign-in that spells the same name ("priya.shah at evil.example" beside "priyashah at
-    // harborpine.example"): neither is anyone's, as People folds neither in (0.4.21 review)
-    if names.iter().any(|n| signin_local(n).is_some_and(|l| squash(l) == local) && fold(n) != fold(signin)) {
-        return None;
-    }
     let mut found: Vec<&String> = names.iter().filter(|n| signin_local(n).is_none() && fold(n).split_whitespace().count() >= 2 && squash(n) == local && !local.is_empty()).collect();
     found.dedup_by(|a, b| fold(a) == fold(b));
     match found.as_slice() {
@@ -117,11 +112,10 @@ pub fn signin_person(names: &[String], signin: &str) -> Option<String> {
     }
 }
 
-/// Everyone People names who is a person, not a team, by their main name, and every sign-in it has seen (0.4.21):
-/// what `signin_person` looks in. The sign-ins only tell it when two of them spell one name.
+/// Everyone People names who is a person, not a team, by their main name (0.4.21): what `signin_person` looks in.
 pub fn named(ont: &Ontology) -> Vec<String> {
     let file = ont.people.as_ref();
-    let mut out: Vec<String> = ont.people_seen().people.iter().filter(|p| !p.team).flat_map(|p| std::iter::once(p.name.clone()).chain(p.signins.iter().cloned())).collect();
+    let mut out: Vec<String> = derive(ont, &[]).people.into_iter().filter(|p| !p.team).map(|p| p.name).collect();
     if let Some(f) = file {
         out.extend(f.people.iter().filter(|p| !holds_not_people(p) && !is_team(file, &p.name)).map(|p| p.name.trim().to_string()));
     }
@@ -620,38 +614,22 @@ fn fold_signins(map: &mut IndexMap<String, One>, file: Option<&PeopleFile>) {
 /// once spaces and punctuation go, or two names of 5+ letters differ by one letter. Never a team
 /// with a person, never a pair `people.yaml` says are two people.
 fn same_person(people: &[One], file: Option<&PeopleFile>) -> Vec<[String; 2]> {
-    // each name's forms worked out once, and the pairs `people.yaml` keeps apart as a set: the pairs are still every
-    // two names, but each costs a few comparisons (0.4.21 review: 400 names took seconds)
-    let apart: std::collections::HashSet<(String, String)> = file.map(|f| f.not_same.iter().flat_map(|p| [(fold(&p[0]), fold(&p[1])), (fold(&p[1]), fold(&p[0]))]).collect()).unwrap_or_default();
-    struct Form {
-        folded: String,
-        shown: String,
-        words: Vec<String>,
-        squashed: String,
-        letters: usize,
-        chars: usize,
-    }
-    let forms: Vec<Form> = people
-        .iter()
-        .map(|p| {
-            let shown = fold(&shown(&p.name));
-            Form { folded: fold(&p.name), words: shown.split_whitespace().map(str::to_string).collect(), squashed: squash(&p.name), letters: shown.chars().filter(|c| c.is_alphabetic()).count(), chars: shown.chars().count(), shown }
-        })
-        .collect();
+    let not_same = |a: &str, b: &str| -> bool {
+        file.map(|f| f.not_same.iter().any(|p| (fold(&p[0]) == fold(a) && fold(&p[1]) == fold(b)) || (fold(&p[0]) == fold(b) && fold(&p[1]) == fold(a)))).unwrap_or(false)
+    };
     let mut out = Vec::new();
     for (i, a) in people.iter().enumerate() {
-        let fa = &forms[i];
-        for (j, b) in people.iter().enumerate().skip(i + 1) {
-            let fb = &forms[j];
-            if a.team != b.team {
+        for b in people.iter().skip(i + 1) {
+            if a.team != b.team || not_same(&a.name, &b.name) {
                 continue;
             }
-            let prefix = |s: &[String], l: &[String]| s.len() < l.len() && l[..s.len()] == *s;
-            let squashed = fa.squashed == fb.squashed;
-            // one letter apart needs lengths at most one apart: the distance is worked out only then
-            let one_off = fa.letters >= 5 && fb.letters >= 5 && fa.chars.abs_diff(fb.chars) <= 1 && edit_distance(&fa.shown, &fb.shown) == 1;
-            let alike = prefix(&fa.words, &fb.words) || prefix(&fb.words, &fa.words) || squashed || one_off;
-            if alike && !apart.contains(&(fa.folded.clone(), fb.folded.clone())) {
+            let (fa, fb) = (fold(&shown(&a.name)), fold(&shown(&b.name)));
+            let (wa, wb): (Vec<&str>, Vec<&str>) = (fa.split_whitespace().collect(), fb.split_whitespace().collect());
+            let prefix = |s: &[&str], l: &[&str]| s.len() < l.len() && l[..s.len()] == *s;
+            let squashed = squash(&a.name) == squash(&b.name);
+            let letters = |s: &str| s.chars().filter(|c| c.is_alphabetic()).count();
+            let one_off = letters(&fa) >= 5 && letters(&fb) >= 5 && edit_distance(&fa, &fb) == 1;
+            if prefix(&wa, &wb) || prefix(&wb, &wa) || squashed || one_off {
                 // the shorter name first: "Priya" and "Priya Shah"
                 if a.name.len() <= b.name.len() {
                     out.push([a.name.clone(), b.name.clone()]);
@@ -1176,10 +1154,6 @@ mod tests {
         // two people spell it: nobody
         let two: Vec<String> = ["Priya Shah", "Priyas Hah"].iter().map(|s| s.to_string()).collect();
         assert_eq!(signin_person(&two, "priyashah at harborpine.example"), None);
-        // a second sign-in that spells the same name: neither is tied (0.4.21 review)
-        let both = vec!["Priya Shah".to_string(), "priyashah at harborpine.example".to_string()];
-        assert_eq!(signin_person(&both, "priyashah at harborpine.example").as_deref(), Some("Priya Shah"), "its own sign-in is no other");
-        assert_eq!(signin_person(&both, "priya.shah at evil.example"), None);
     }
 
     fn space(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {

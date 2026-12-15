@@ -142,6 +142,7 @@
 // built without the program (`cli` off), much of the inside serves only the program
 #![cfg_attr(not(feature = "cli"), allow(dead_code, unused_imports))]
 
+mod answer;
 mod api;
 pub use api::*;
 
@@ -198,6 +199,7 @@ mod plane;
 mod policy;
 mod promote;
 mod proposals;
+mod questions;
 #[cfg(feature = "rdf")]
 mod rdf;
 mod reach;

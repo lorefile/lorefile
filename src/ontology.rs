@@ -75,6 +75,8 @@ pub enum Kind {
     FieldSet,
     /// A person or a team named as an owner, a reviewer or an approver: a search hit only.
     Owner,
+    /// A known question (preview `known-questions@1`): a search hit only; `list` takes it by its word.
+    Question,
 }
 
 /// What a word's `means:` names (0.4.21): a definition `kind_of` finds, or one field of an entity (`Entity.field`).
@@ -93,6 +95,7 @@ impl Kind {
         match w.as_str() {
             "field_set" | "field_sets" | "fieldset" | "fieldsets" | "set" | "sets" => return Some(Kind::FieldSet),
             "owner" | "owners" | "person" | "people" | "team" | "teams" | "reviewer" | "approver" => return Some(Kind::Owner),
+            "question" | "questions" | "known_question" | "known_questions" => return Some(Kind::Question),
             _ => {}
         }
         Listed::parse(&w).map(Kind::of_listed)
@@ -117,6 +120,7 @@ impl Kind {
         match self {
             Kind::FieldSet => "field_set",
             Kind::Owner => "owner",
+            Kind::Question => "question",
             k => Listed::of(k).map(|l| l.word()).unwrap_or(""),
         }
     }
@@ -218,6 +222,9 @@ pub struct Ontology {
     pub glossary: Vec<GlossaryTerm>,
     pub metrics: IndexMap<String, MetricDef>,
     pub functions: IndexMap<String, FunctionDef>,
+    /// Known questions by name (preview `known-questions@1`, 0.4.22): the questions a business asks,
+    /// each with its recipe. Empty in a space that doesn't turn the preview on.
+    pub questions: IndexMap<String, crate::questions::QuestionDef>,
     /// Field sets by name (format 3): groups of fields entities include.
     pub field_sets: IndexMap<String, FieldSet>,
     /// Files that hold both metrics and functions (format 3).
@@ -299,9 +306,6 @@ pub struct Ontology {
     /// Everyone who owns, reviews or approves something (`people::answering`), worked out the
     /// first time a search names one: what owner hits come from (screen-gaps batch 5).
     answering: std::sync::OnceLock<Vec<crate::people::One>>,
-    /// People as `people::derive` names them from the space alone (no history), worked out the first time the
-    /// sidebar's step 8, a plain name for who made a save, or History asks (0.4.21 review: every summary did it).
-    people_seen: std::sync::OnceLock<crate::people::Derived>,
 }
 
 /// What `from_raw` indexes (readiness spec, work package 2). Positions are into
@@ -735,6 +739,24 @@ impl Ontology {
             }
             ont.functions.insert(f.name.clone(), f);
         }
+        // known questions: a name written twice, or the name of another definition, is E002 as a
+        // metric's is (`describe` opens a question by its name)
+        for q in raw.questions {
+            let clash = ont.metrics.contains_key(&q.name) || ont.functions.contains_key(&q.name) || ont.types.contains_key(&q.name) || ont.actions.contains_key(&q.name);
+            if let Some(prev) = ont.questions.get(&q.name) {
+                ont.duplicates.push((Kind::Question, q.name.clone(), format!("{} and {}", prev.file, q.file)));
+                continue;
+            }
+            if clash {
+                ont.duplicates.push((Kind::Question, q.name.clone(), format!("in {}: another definition has this name; a known question needs a name of its own", q.file)));
+                continue;
+            }
+            ont.questions.insert(q.name.clone(), q);
+        }
+        // the `questions:` section of trust.yaml is part of the preview too (E037 while it is off)
+        if !ont.previews_on.iter().any(|n| n.name == crate::questions::PREVIEW) && ont.trust.as_ref().is_some_and(|t| !t.questions.is_empty()) {
+            ont.preview_diags.push(crate::validate::Diag { level: crate::validate::Level::Error, code: "E037", message: format!("The `questions:` section of trust.yaml is part of preview `{}`. Turn it on with `lorefile preview on {}`, or take the section out.", crate::questions::PREVIEW, crate::questions::PREVIEW), file: crate::trust::FILE.to_string(), subject: None, pair: None });
+        }
         let mut set_problems = ont.resolve_sets();
         ont.set_problems.append(&mut set_problems);
         ont.kind_problems = ont.resolve_kinds();
@@ -785,6 +807,7 @@ impl Ontology {
             glossary: self.glossary.clone(),
             metrics: self.metrics.clone(),
             functions: self.functions.clone(),
+            questions: self.questions.clone(),
             field_sets: self.field_sets.clone(),
             logic_files: self.logic_files.clone(),
             files: self.files.clone(),
@@ -820,7 +843,6 @@ impl Ontology {
             masked: self.masked.clone(),
             idx: Index::default(),
             answering: std::sync::OnceLock::new(),
-            people_seen: std::sync::OnceLock::new(),
         };
         edit(&mut o);
         o.reindex();
@@ -1524,7 +1546,6 @@ impl Ontology {
         self.graded = trust::resolve(self);
         // who decided what is part of how People names someone: worked out again when asked
         self.answering = std::sync::OnceLock::new();
-        self.people_seen = std::sync::OnceLock::new();
     }
 
     /// The grade of one thing right now.
@@ -1834,9 +1855,7 @@ impl Ontology {
         }
         self.glossary
             .iter()
-            // the field's own name first: `word_field` reads every action and guardrail, so it runs only for words
-            // about a field of this name (0.4.21 review: describe took seconds with many field words)
-            .filter(|g| g.retired.is_none() && g.means.split_once('.').is_some_and(|(_, f)| f.trim().eq_ignore_ascii_case(field)))
+            .filter(|g| g.retired.is_none() && g.means.contains('.'))
             .filter(|g| self.word_field(&g.means).is_some_and(|(e, f)| f == field && self.is_a(entity, &e)))
             .collect()
     }
@@ -2229,6 +2248,16 @@ impl Ontology {
                 hits.push(Hit { kind: Kind::Source, name: s.connection.clone(), snippet: format!("{} source", s.kind), score: sc, file: s.file.clone(), next: None });
             }
         }
+        // known questions (preview `known-questions@1`): by their name and the ways people ask them
+        for q in self.questions.values() {
+            let mut s = score_text(&q.name, 90).max(score_text(&q.name.replace('_', " "), 85)).max(score_text(&q.asks, 80)).max(score_text(&q.answer, 30));
+            for a in &q.also_asked {
+                s = s.max(score_text(a, 70));
+            }
+            if s > 0 {
+                hits.push(Hit { kind: Kind::Question, name: q.name.clone(), snippet: truncate(&q.asks, 140), score: s, file: q.file.clone(), next: Some(format!("describe({})", json!(q.name))) });
+            }
+        }
         self.more_hits(&score_text, &mut hits);
         hits
     }
@@ -2236,11 +2265,6 @@ impl Ontology {
     /// Everyone who owns, reviews or approves something, as People names them (worked out once).
     pub fn answering(&self) -> &[crate::people::One] {
         self.answering.get_or_init(|| crate::people::answering(self))
-    }
-
-    /// `people::derive(self, &[])`, worked out once for this loaded space (0.4.21).
-    pub fn people_seen(&self) -> &crate::people::Derived {
-        self.people_seen.get_or_init(|| crate::people::derive(self, &[]))
     }
 
     /// Areas and sub-areas, field sets and owners as hits (screen-gaps batch 5, Find #5): "reclaim"
@@ -2417,6 +2441,18 @@ impl Ontology {
     }
 
     pub fn describe(&self, name: &str) -> Option<Json> {
+        let mut j = self.describe_inner(name)?;
+        // the known questions that use an entity (preview `known-questions@1`), said only when there are some
+        if j["kind"] == "type" {
+            let qs = crate::questions::entity_rows(self, j["name"].as_str().unwrap_or(name));
+            if !qs.is_empty() {
+                j["questions"] = json!(qs);
+            }
+        }
+        Some(j)
+    }
+
+    fn describe_inner(&self, name: &str) -> Option<Json> {
         let mut j = self.describe_as_written(name)?;
         self.with_extra(&mut j);
         // each decision's facts in words: who reported it, where it was confirmed, when accepted (#67)
@@ -4724,7 +4760,7 @@ impl Listed {
             Kind::Metric => Listed::Metric,
             Kind::Function => Listed::Function,
             Kind::Area => Listed::Area,
-            Kind::FieldSet | Kind::Owner => return None,
+            Kind::FieldSet | Kind::Owner | Kind::Question => return None,
         })
     }
 

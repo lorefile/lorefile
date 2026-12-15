@@ -391,6 +391,8 @@ pub fn file_kinds() -> Vec<String> {
     let src = include_str!("loader.rs");
     let re = regex::Regex::new(r#"has\(&value, "([a-z_]+)"\)"#).unwrap();
     let mut out: BTreeSet<String> = re.captures_iter(src).map(|c| c[1].to_string()).collect();
+    // a kind of file a preview adds is listed by the preview table, not by the frozen format
+    out.retain(|k| !crate::preview::FILE_KINDS.iter().any(|(top, _)| top == k));
     out.insert("ontology.yaml".into());
     out.into_iter().collect()
 }

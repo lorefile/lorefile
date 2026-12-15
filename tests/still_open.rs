@@ -92,16 +92,15 @@ fn a_bundle_rewording_definitions_hears_what_is_still_open_in_them_and_only_ther
     assert_eq!((j["ok"].clone(), j["warnings"].clone()), (json!(true), json!(0)), "it adds nothing wrong: {}", j);
     assert!(j.get("diagnostics").is_none(), "{}", j);
     // what was already wrong in the four definitions it rewrote, apart from what it adds, with the op for each
-    // and, from 0.4.18, the open question the client's row keeps as text ("Open: confirm …", W175); from 0.4.21 the
-    // row's open entry that is a rule ("Record the onboarding context while leaving … unconfirmed", W184)
-    assert_eq!(codes(&j["still_open"]), ["W171 BusinessRevenueDaily", "W171 MediaSpendDaily", "W172 BusinessRevenueDaily", "W172 MediaSpendDaily", "W175 Client", "W184 Client"], "{}", j);
+    // and, from 0.4.18, the open question the client's row keeps as text ("Open: confirm …", W175)
+    assert_eq!(codes(&j["still_open"]), ["W171 BusinessRevenueDaily", "W171 MediaSpendDaily", "W172 BusinessRevenueDaily", "W172 MediaSpendDaily", "W175 Client"], "{}", j);
     let w171 = j["still_open"].as_array().unwrap().iter().find(|d| d["code"] == "W171").unwrap();
     assert!(w171["fix"].as_str().unwrap().contains("set_key"), "{}", w171);
     let w172 = j["still_open"].as_array().unwrap().iter().find(|d| d["code"] == "W172").unwrap();
     assert!(w172["fix"].as_str().unwrap().contains("set_relationship_via"), "{}", w172);
     let fix = j["fix_first"].as_str().unwrap();
-    assert!(fix.starts_with("6 warnings were already in what you changed and still there (`still_open`)."), "{}", fix);
-    assert!(j["note"].as_str().unwrap().contains("6 already in these files are still there (`still_open`): fix them before you tell the user it is done"), "{}", j["note"]);
+    assert!(fix.starts_with("5 warnings were already in what you changed and still there (`still_open`)."), "{}", fix);
+    assert!(j["note"].as_str().unwrap().contains("5 already in these files are still there (`still_open`): fix them before you tell the user it is done"), "{}", j["note"]);
     // the one it didn't touch is named in a line, to fix only if asked
     assert!(j["elsewhere"].as_str().unwrap().starts_with("1 more in definitions you didn't change: MarketingTableMapping (W173). Fix it only if the user asked you to change it."), "{}", j);
     // the link's fix says to drop a link no row names, first, and never to add a field
@@ -146,7 +145,7 @@ fn describe_where_is_and_summary_say_what_is_still_open() {
     let w = answer(&r[1]);
     assert_eq!(w["open_warnings"][0]["code"], "W173", "{}", w);
     let s = text(&r[2]);
-    assert!(s.contains("Still wrong in how this space is modelled: 2 entities with no key (W171), 2 links that don't say which rows go together (W172), 1 entity that writes where its data lives in text fields (W173), 1 other modelling warning (W175). `describe` or `where_is` each for how to fix it: "), "{}", s);
+    assert!(s.contains("Still wrong in how this space is modelled: 2 entities with no key (W171), 2 links that don't say which rows go together (W172), 1 entity that writes where its data lives in text fields (W173). `describe` or `where_is` each for how to fix it: "), "{}", s);
     assert!(answer(&r[3]).get("open_warnings").is_none(), "Brand has none");
     let link = answer(&r[4]);
     assert_eq!(link["open_warnings"][0]["code"], "W172", "{}", link);

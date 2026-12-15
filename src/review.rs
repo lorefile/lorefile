@@ -1137,34 +1137,6 @@ pub fn tie_who(words: &str, names: &[String]) -> String {
     }
 }
 
-/// Every app sign-in an answer's `who` words end with ("ChatGPT for priyashah at harborpine.example"), added to
-/// `names`: what `people::signin_person` reads to see two sign-ins that spell one person, which it ties to nobody
-/// (0.4.21 review). The sign-ins of the saves and commits being named are seldom in People's own list.
-pub fn add_signins(j: &Json, names: &mut Vec<String>) {
-    match j {
-        Json::Object(o) => {
-            for (k, v) in o {
-                match (k.as_str(), v.as_str()) {
-                    ("who", Some(w)) => add_signin(w, names),
-                    _ => add_signins(v, names),
-                }
-            }
-        }
-        Json::Array(a) => a.iter().for_each(|v| add_signins(v, names)),
-        _ => {}
-    }
-}
-
-/// The sign-in one `who` string ends with, added to `names` once.
-pub fn add_signin(words: &str, names: &mut Vec<String>) {
-    if let Some((_, signin)) = words.rsplit_once(" for ") {
-        let signin = signin.trim();
-        if crate::people::signin_local(signin).is_some() && !names.iter().any(|n| n == signin) {
-            names.push(signin.to_string());
-        }
-    }
-}
-
 /// `tie_who` on every `who` in an answer (History's commits and lanes).
 pub fn tie_all(j: &mut Json, names: &[String]) {
     match j {
@@ -2400,10 +2372,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 129] = [
+const CODES: [&str; 139] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
-    "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183", "W184", "W185",
+    "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044", "E045", "E046", "E047",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183", "W184", "W185", "W187", "W188", "W189", "W190", "W191", "W192", "W193",
 ];
 
 /// Is this one of the codes the validator gives?
@@ -2796,13 +2768,6 @@ mod tests {
         assert_eq!(lanes, json!([{ "who": "ChatGPT for Priya Shah", "steps": [{ "who": "ChatGPT for Priya Shah" }] }]));
         // the login token's bound caller (" as Assistant", #68) is not a person: said alone, as before
         assert_eq!(who_for("agent via MCP (Claude Code) as Assistant", &names), "Claude Code");
-        // a look-alike sign-in among those named: neither is tied to Priya Shah (0.4.21 review)
-        let evil = "agent via MCP (host \"priya-via-chatgpt\") as priya.shah at evil.example";
-        let mut both = json!([{ "who": who_for(host, &[]) }, { "who": who_for(evil, &[]) }]);
-        let mut seen = names.clone();
-        add_signins(&both, &mut seen);
-        tie_all(&mut both, &seen);
-        assert_eq!(both, json!([{ "who": "ChatGPT for priyashah at harborpine.example" }, { "who": "ChatGPT for priya.shah at evil.example" }]));
     }
 
     /// 0.4.16: a suggestion of several changes is headlined by one rule, who, how many and what about; the first

@@ -1266,19 +1266,22 @@ const gradeMeaning = () => `<details class="meaning"><summary>What do the stamps
 function gradeButtons(kind, name){ return gradeActs(kind, name); }
 async function looksRight(kind, name){ if (!decideName()) return; const r = await post(B + '/api/trust', { op: 'accept', kind, name }); await afterWrite({ ...r, summary: r.written ? `Accepted ${kindName(kind, name)}` : undefined }); }
 async function signGrade(kind, name){ if (!decideName()) return; const r = await post(B + '/api/trust', { op: 'sign', kind, name }); await afterWrite(r); }
-function openCheck(kind, name){ const sources = (O.sources || []).map(s => s.connection); ui.check = { kind, name, against: (ui.check && ui.check.against) || sources[0] || '', note: '' }; renderSheet(); }
+function openCheck(kind, name){ const sources = (O.sources || []).map(s => s.connection); const three = new Date(); three.setMonth(three.getMonth() + 3); ui.check = { kind, name, against: (ui.check && ui.check.against) || sources[0] || '', note: '', recheck: kind === 'question' ? three.toISOString().slice(0, 10) : '' }; renderSheet(); }
 function renderSheet(){
   let el = $('sheet'); if (!ui.check) { if (el) el.remove(); return; }
   if (!el) { el = document.createElement('div'); el.id = 'sheet'; el.className = 'sheet'; document.body.appendChild(el); }
-  const c = ui.check; const what = c.kind === 'binding' ? `${labelOf(c.name)}’s source` : c.kind === 'metric' ? labelOf(c.name) : `${c.kind} ${c.name}`;
-  el.innerHTML = `<div class="card"><b class="title-s">You compared ${esc(what)} with real numbers</b><div>Optional: accepted is all agents need. This records that you ran it against real rows and the result was right. Lorefile records your word; it does not run anything.</div><div class="form"><label>Against which source</label><select id="ck-against">${(O.sources || []).map(s => `<option ${s.connection===c.against?'selected':''}>${esc(s.connection)}</option>`).join('')}</select><label>What did you compare</label><textarea id="ck-note" class="autogrow" rows="2" placeholder="e.g. 412 paid orders for 16–22 Nov, the same as Shopify's own report">${esc(c.note)}</textarea></div>${nameBoxHtml('ck-name')}<div id="ck-err"></div><div class="row end"><button onclick="ui.check=null;renderSheet()">Cancel</button>${nameBtn('Mark as checked', 'Type your name to mark it', 'saveCheck()', 'primary')}</div></div>`;
+  const c = ui.check; const what = c.kind === 'binding' ? `${labelOf(c.name)}’s source` : c.kind === 'metric' ? labelOf(c.name) : c.kind === 'question' ? 'this recipe' : `${c.kind} ${c.name}`;
+  el.innerHTML = `<div class="card"><b class="title-s">You compared ${esc(what)} with real numbers</b><div>Optional: accepted is all agents need. This records that you ran it against real rows and the result was right. Lorefile records your word; it does not run anything.</div><div class="form"><label>Against which source</label><select id="ck-against">${(O.sources || []).map(s => `<option ${s.connection===c.against?'selected':''}>${esc(s.connection)}</option>`).join('')}</select><label>What did you compare</label><textarea id="ck-note" class="autogrow" rows="2" placeholder="e.g. 412 paid orders for 16–22 Nov, the same as Shopify's own report">${esc(c.note)}</textarea>${c.kind === 'question' ? `<label for="ck-recheck">Re-check by <span class="hint">(clear it for no date)</span></label><input id="ck-recheck" type="date" value="${esc(c.recheck || '')}">` : ''}</div>${nameBoxHtml('ck-name')}<div id="ck-err"></div><div class="row end"><button onclick="ui.check=null;renderSheet()">Cancel</button>${nameBtn('Mark as checked', 'Type your name to mark it', 'saveCheck()', 'primary')}</div></div>`;
 }
 async function saveCheck(){
   const c = ui.check; const name = decideName(); if (!name) return;
   const r = await post(B + '/api/trust', { op: 'check', kind: c.kind, name: c.name, against: $('ck-against').value, note: $('ck-note').value, by: name });
   if (!r.written) { const why = r.error || r.refused || (r.diagnostics || []).filter(d => d.level === 'error').map(d => d.message).join('; ') || 'Not saved'; $('ck-err').innerHTML = `<div class="d error">✗ ${esc(why)}</div>`; return; }
   const against = $('ck-against').value;
+  // a known question's re-check date (decision 6): saved after the check, in the person's name
+  const recheck = c.kind === 'question' && $('ck-recheck') ? $('ck-recheck').value : '';
   ui.check = null; renderSheet(); await afterWrite({ ...r, summary: `Checked ${kindName(c.kind, c.name)} against ${against}` });
+  if (c.kind === 'question' && recheck) await patch({ op: 'set_review_by', kind: 'question', name: c.name, review_by: recheck });
 }
 async function vouchAll(){
   const tc = (O.trust && O.trust.counts) || {}; const n = (tc.ungraded || 0) - (tc.changed || 0);
@@ -1799,7 +1802,7 @@ function marked(text, q){
 function jumpCommands(q){
   const can = O && !ro(), f = fold(q.trim());
   const out = [];
-  const screens = [['home', 'Home', 'home'], ['graph', 'Graph', 'link'], ['list', 'List', 'sheet'], ['sources', 'Sources', 'cylinder'], ['entities', 'Entities', 'cube'], ['links', 'Links', 'link'], ['logic', 'Logic', 'chart'], ['words', 'Words', 'tag'], ['rules', 'Guardrails', 'shield'], ['actions', 'Actions', 'bolt'], ['usage', 'How to use it', 'chat'], ['agents', 'Agents', 'plug'], ['areas', 'Review board', 'ok'], ['people', 'People', 'people'], ['history', 'History', 'clock'], ['data', 'Data & SQL', 'sheet'], ['files', 'YAML files', 'document'], ['settings', 'Settings', 'gear']];
+  const screens = [['home', 'Home', 'home'], ['graph', 'Graph', 'link'], ['list', 'List', 'sheet'], ['sources', 'Sources', 'cylinder'], ['entities', 'Entities', 'cube'], ['links', 'Links', 'link'], ['logic', 'Logic', 'chart'], ['words', 'Words', 'tag'], ['rules', 'Guardrails', 'shield'], ['actions', 'Actions', 'bolt'], ['questions', 'Known questions', 'chat'], ['agents', 'Agents', 'plug'], ['areas', 'Review board', 'ok'], ['people', 'People', 'people'], ['history', 'History', 'clock'], ['data', 'Data & SQL', 'sheet'], ['files', 'YAML files', 'document'], ['settings', 'Settings', 'gear']];
   if (O) screens.forEach(([k, t, g]) => { const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); if (k === 'data' && !SQL_BUILD()) return; if (it !== null) out.push(it ? { label: 'Go to ' + it.label, glyph: g, run: () => openLink(it) } : { label: 'Go to ' + t, glyph: g, run: () => go(k) }); });
   if (can) {
     const focusIn = (sel) => setTimeout(() => { const i = document.querySelector(sel); if (i) i.focus(); }, 350);
@@ -2047,12 +2050,14 @@ function renderNav(){
   ];
   // the counts are the server's (0.4.20): the same numbers a chat card draws
   (O.build || []).forEach((b, i) => { if (build[i] && b && typeof b.todo === 'number') { build[i][4] = b.todo; if (b.step === 'People' && b.words) build[i][3] = b.words; } });
-  const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['usage', 'How to use it', 'chat', 'what agents can answer now', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'YAML files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
+  // Known questions (0.4.22) took the place of How to use it; an app that put its own link there keeps it, after it
+  const qn = O.questions ? (O.questions.recheck || 0) + (O.questions.past || 0) : 0;
+  const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['questions', 'Known questions', 'chat', 'what people ask, and who checked the answer', qn], ['usage', 'How to use it', 'chat', 'the app’s own link', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'YAML files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
   const row = (k, t, g, s, count, lead, active, done) => `<button type="button" class="step${active ? ' active' : ''}" ${active ? 'aria-current="page"' : ''} title="${esc(t + ': ' + s)}" aria-label="${esc(t + ': ' + s + (count ? ` (${count} to look at)` : ''))}" onclick="go('${k}')"><span class="lead">${lead ? `<span class="num">${lead}</span>` : ''}${icon(g, 'ng' + (lead ? ' folded-only' : ''))}</span><span class="t">${esc(t)}</span><span class="st">${count ? tag(String(count), 'warn') : (done ? `<span class="done">${icon('check', 'sm')}</span>` : '')}</span></button>`;
   let h = panelHead('nav', 'Contents') + '<div class="nav-scroll">';
   h += row('home', 'Home', 'home', 'how things are', 0, '', HOME_SCREENS.includes(route.screen), false);
   h += '<h4>Build</h4>' + build.map(([k, t, g, s, c], i) => row(k, t, g, s, c, String(i + 1), route.screen === k, true)).join('');
-  h += '<h4>Use</h4>' + use.map(([k, t, g, s, b]) => { const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); return it === null || (k === 'data' && !SQL_BUILD()) ? '' : it ? menuRow(it, g) : row(k, t, g, s, b, '', route.screen === k || (k === 'agents' && route.screen === 'review'), false); }).join('');
+  h += '<h4>Use</h4>' + use.map(([k, t, g, s, b]) => { const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); return it === null || (k === 'data' && !SQL_BUILD()) || (k === 'usage' && !it) ? '' : it ? menuRow(it, g) : row(k, t, g, s, b, '', route.screen === k || (k === 'agents' && route.screen === 'review'), false); }).join('');
   h += menuHtml();
   h += `<div class="navhint hint">Plain YAML files${info('the files', 'Everything here is YAML files. Agents read the same files over MCP.')}</div></div>` + resizer('nav');
   n.setAttribute('aria-label', 'Contents');
@@ -2073,6 +2078,7 @@ function openHit(kind, name, hit){
   else if (kind === 'area') openAreaCard(name);
   else if (kind === 'field_set') go('fieldset', name);
   else if (kind === 'owner') go('people', name);
+  else if (kind === 'question') go('questions', name);
   // every item has an address (0.4.21): a function, a link, a source and a word open themselves, never a scrolled list
   else if (kind === 'function') go('logic', FN + name);
   else if (kind === 'relationship') go('links', name);
@@ -2124,7 +2130,7 @@ async function render(){
   const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
   await fn(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
@@ -4780,9 +4786,9 @@ function bdOpenAll(on){ ui.bd.open = {}; if (on) (BOARD.areas || []).filter(a =>
 // ---------- "In use, not reviewed", by area (screen-gaps batch 4, Agents #2) ----------
 // One row per graded thing that waits for a person; grouped by area as Accept this area counts them, with an area
 // filter and Accept this area per group (GET /api/list?kind=graded&review=1&groups=1, then &area=… a page at a time).
-const iuGoTo = (x) => x.kind === 'metric' ? `openHit('metric',${jq(x.name)})` : x.kind === 'guardrail' ? `go('rules',${jq(x.name)})` : x.kind === 'binding' ? `ui.typeTab='data';go('entities',${jq(x.name)})` : `openHit('term',${jq(x.name)})`;
+const iuGoTo = (x) => x.kind === 'question' ? `go('questions',${jq(x.name)})` : x.kind === 'metric' ? `openHit('metric',${jq(x.name)})` : x.kind === 'guardrail' ? `go('rules',${jq(x.name)})` : x.kind === 'binding' ? `ui.typeTab='data';go('entities',${jq(x.name)})` : `openHit('term',${jq(x.name)})`;
 // the same words as the sidebar: Metric, an entity's source, Also called, Guardrail
-const iuTitle = (x) => x.kind === 'metric' ? `Metric: ${esc(labelOf(x.name))}` : x.kind === 'binding' ? `${esc(labelOf(x.name))}’s source` : x.kind === 'term' ? `Also called: “${esc(x.name)}”` : `Guardrail: <span class="mono">${esc(x.name)}</span>`;
+const iuTitle = (x) => x.kind === 'question' ? `Known question: <span class="mono">${esc(x.name)}</span>` : x.kind === 'metric' ? `Metric: ${esc(labelOf(x.name))}` : x.kind === 'binding' ? `${esc(labelOf(x.name))}’s source` : x.kind === 'term' ? `Also called: “${esc(x.name)}”` : `Guardrail: <span class="mono">${esc(x.name)}</span>`;
 const iuRow = (x) => `<div class="card need rv-card"><div class="row"><b>${iuTitle(x)}</b>${gradeChip(x.kind, x.name)}<span class="push"></span><button class="small" onclick="${iuGoTo(x)}">Show</button></div>${gradeLine(x.kind, x.name)}${x.changed_since ? '<div class="hint">Edited outside Lorefile, so the grade stopped counting.</div>' : ''}</div>`;
 let IU = null;
 ui.iu = { area: '', open: {} };
@@ -4903,7 +4909,7 @@ function drawPeople(v){
     if ((p.approves || []).length) rows.Approves = p.approves.map(n => `<button type="button" class="lnk" onclick="go('actions',${jq(n)})">${esc(human(n))}</button>`);
     body = `<dl class="notes-dl">${['Owns', 'Signs off', 'Reviews', 'Approves'].filter(k => rows[k]).map(k => `<dt>${k}</dt><dd><span>${rows[k].join(', ')}</span></dd>`).join('')}</dl>` + ((p.approves || []).length > 1 ? `<div class="row mt-1"><button type="button" class="lnk" onclick="openApprovals(${jq(p.name)})">The ${esc(plural(p.approves.length, 'action'))} ${esc(p.name)} approves, in Actions</button></div>` : '');
   } else {
-    const dl = [['Is', p.kind === 'team' ? 'a team' : 'a person' + (p.left ? `, who left on ${esc(shortDate(p.left))}` : '')], (p.also || []).length ? ['Also written', esc(p.also.join(', '))] : null, (p.signs_in_as || []).length ? ['Signs in as', `<span>${esc(p.signs_in_as.join(', '))}${info('signs in as', 'The name a sign-in gives, which spells this person’s name. Shown here, never written to people.yaml; Rename or merge… keeps it apart.')}</span>`] : null, p.last_seen ? ['Last named', esc(shortDate(p.last_seen))] : null, p.shown && p.shown !== p.name ? ['Written', `<span class="mono">${esc(p.name)}</span>`] : null].filter(Boolean);
+    const dl = [['Is', p.kind === 'team' ? 'a team' : 'a person' + (p.left ? `, who left on ${esc(p.left)}` : '')], (p.also || []).length ? ['Also written', esc(p.also.join(', '))] : null, (p.signs_in_as || []).length ? ['Signs in as', `<span>${esc(p.signs_in_as.join(', '))}${info('signs in as', 'The name a sign-in gives, which spells this person’s name. Shown here, never written to people.yaml; Rename or merge… keeps it apart.')}</span>`] : null, p.last_seen ? ['Last named', esc(shortDate(p.last_seen))] : null, p.shown && p.shown !== p.name ? ['Written', `<span class="mono">${esc(p.name)}</span>`] : null].filter(Boolean);
     body = (p.notes || []).map(n => `<div class="hint warnc">${esc(n)}</div>`).join('') + `<dl class="notes-dl">${dl.map(([t, d]) => `<dt>${t}</dt><dd>${d}</dd>`).join('')}</dl>`;
   }
   // Rename or merge…, where a person ties two names (and a sign-in to a person) together
@@ -5170,7 +5176,7 @@ async function renderSources(v){
   const looks = shownUb.map(t => [`${esc(labelOf(t.name))} has no data behind it`, ro() ? '' : `<button class="small" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">Bind a table</button>`]).concat(f.unbound.length > shownUb.length ? [[`and ${grouped(f.unbound.length - shownUb.length)} more`, '']] : []);
   if (editing) { v.innerHTML = frameOther(list, 'Sources', phoneBack('Sources', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (!name) {
-    const empty = SL.total || (O.sources || []).length ? '' : `<div class="empty-st"><p>No places yet. A place says where things live: rows in <span class="serif">a Shopify export, a Postgres database or an MCP server</span>, or your files in a GitHub repo or a Drive folder.</p>${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div>`;
+    const empty = SL.total ? '' : `<div class="empty-st"><p>No places yet. A place says where things live: rows in <span class="serif">a Shopify export, a Postgres database or an MCP server</span>, or your files in a GitHub repo or a Drive folder.</p>${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div>`;
     v.innerHTML = frameOther(list, 'Sources', roBanner() + stepHead(1, 'Sources', 'Where your data and files live. Lorefile keeps the addresses; your AI reads and saves with its own logins.') + empty + (SL.total ? '' : lead('places', `A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.`, 'Each place is a few lines of YAML.')), 'list');
     return;
   }
@@ -5206,9 +5212,8 @@ async function renderSources(v){
   }
   if (route.screen !== 'sources' || (route.arg && route.arg !== name)) return;
   // Notes: owner, how far its rows are the truth, who may see them, how long they are kept; then the step's look-at
-  // each fact under its own word, as the server sends it (0.4.21 review): who owns it, how far its rows are the truth, who may see them, how long they are kept
-  const factRows = [s.owner ? ['Owner', esc(s.owner)] : null, s.authority_words ? ['Truth', esc(cap(s.authority_words))] : null, s.sensitivity_words ? ['Seen by', esc(cap(s.sensitivity_words))] : null, s.retention ? ['Kept', esc(s.retention)] : null].filter(Boolean);
-  const notes = frameAbout(`About ${esc(s.connection)}`, '', [['Kind', esc(words(s.place || 'data'))], ['Rows', esc(cap(where))]].concat(factRows).concat([s.retired ? ['Retired', retiredTag(s.retired)] : null, s.private ? ['Private', privateTag(s.private)] : null])) + stepLooks(looks, 'Every entity has data behind it.');
+  const factRows = String(s.facts || '').split(' · ').filter(Boolean).map(x => { const m = /^(Owner): (.*)$/.exec(x); return m ? ['Owner', esc(m[2])] : ['', esc(x)]; });
+  const notes = frameAbout(`About ${esc(s.connection)}`, '', [['Kind', esc(words(s.place || 'data'))], ['Rows', esc(cap(where))]].concat(factRows.map(([t, d]) => [t || 'Says', d])).concat([s.retired ? ['Retired', retiredTag(s.retired)] : null, s.private ? ['Private', privateTag(s.private)] : null])) + stepLooks(looks, 'Every entity has data behind it.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Sources')} · <span class="mono">${esc(s.file || '')}</span>`, title: esc(s.connection), desc: esc(s.file_store ? s.file_store.kind_words : (SOURCE_WORDS[s.kind] || s.kind)), menu: ([ro() ? null : ['Edit the YAML file', `openEditor(${jq(s.file)},${jq(s.connection)},'source')`], ['Open the YAML file', "frameTab('yaml')"]]) });
   v.innerHTML = framePage({ list, listName: 'Sources', head, top: roBanner() + retiredHtml(s.retired) + privateHtml(s.private), tabs, tab, body, notes, about: 'About this source', sum: words(s.place || 'data') + ' · ' + where, back: 'Sources', label: s.connection });
   frameScroll();
@@ -5886,10 +5891,10 @@ async function renderLinks(v){
   if (!LL.rows.length && !LL.failed) list += `<div class="hint idx-foot">${LQ.links ? 'No links match.' : 'No links yet.'}</div>`;
   list += lstFoot(LL);
   if (f.rels.length) list += `<div class="hint idx-foot">! marks a link with no sentence yet.</div>`;
-  const looks = f.relsNoDesc.length ? [[`${esc(plural(f.relsNoDesc.length, 'link'))} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence yet`, '<span class="hint">marked ! in the list</span>']] : [];
+  const looks = f.relsNoDesc.length ? [[`${esc(plural(f.relsNoDesc.length, 'link'))} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence yet`, '<span class="hint">the ! in the list</span>']] : [];
   if (editing) { v.innerHTML = frameOther(list, 'Links', phoneBack('Links', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (adding) { v.innerHTML = frameOther(list, 'Links', phoneBack('Links', "go('links')") + roBanner() + await addLinkHtml()); return; }
-  if (!name) { v.innerHTML = frameOther(list, 'Links', roBanner() + stepHead(3, 'Links', 'How entities meet: an order is placed by one customer. Agents read the same with describe and neighbors.') + (facts().rels.length ? '' : `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p>${can ? `<button class="small" onclick="go('links','new')">${icon('plus', 'sm')} Add a link</button>` : ''}</div>`), 'list'); return; }
+  if (!name) { v.innerHTML = frameOther(list, 'Links', roBanner() + stepHead(3, 'Links', 'How entities meet: an order is placed by one customer. Agents read the same with describe and neighbors.') + `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p>${can ? `<button class="small" onclick="go('links','new')">${icon('plus', 'sm')} Add a link</button>` : ''}</div>`, 'list'); return; }
   const r = LL.rows.find(x => key(x) === name) || await rowOf('link', name);
   if (route.screen !== 'links' || route.arg && route.arg !== name) return;
   if (!r) { v.innerHTML = frameOther(list, 'Links', `<div class="card need"><b>No link ${esc(name)}</b><div class="row"><button class="small" onclick="go('links')">All links</button></div></div>`); return; }
@@ -6000,7 +6005,7 @@ async function renderLogic(v){
   list += lstFoot(FL);
   if (f.metrics.length) list += `<div class="hint idx-foot">! marks a metric nobody owns.</div>`;
   const noOwner = f.metricsNoOwner.length;
-  const looks = noOwner ? [[`${esc(plural(noOwner, 'metric'))} ${noOwner === 1 ? 'has' : 'have'} no owner`, '<span class="hint">marked ! in the list</span>']] : [];
+  const looks = noOwner ? [[`${esc(plural(noOwner, 'metric'))} ${noOwner === 1 ? 'has' : 'have'} no owner`, '<span class="hint">the ! in the list</span>']] : [];
   if (editing) { v.innerHTML = frameOther(list, 'Logic', phoneBack('Logic', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (!arg) {
     const intro = lead('metrics and functions', `<b>Metrics</b>: what counts for this business and where the number comes from, so every agent computes it the same way tomorrow. <b>Functions</b>: what an agent can run, with what goes in, what comes out and which tool does it. Neither runs here: the agent reads the recipe and calls the tool with its own login.`, 'Metrics say what counts; functions say what an agent can run.', 'lg-intro');
@@ -6090,7 +6095,7 @@ async function renderWords(v){
   const two = (O.diagnostics || []).filter(d => d.code === 'W117').length;
   const looks = two ? [[`${esc(plural(two, 'word'))} ${two === 1 ? 'has' : 'have'} two meanings`, '<span class="hint">agents pick one at random</span>']] : [];
   if (!term) {
-    v.innerHTML = frameOther(list, 'Words', roBanner() + stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means.`) + (f.words ? '' : `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under Also called, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>`), 'list');
+    v.innerHTML = frameOther(list, 'Words', roBanner() + stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means.`) + `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under People also say, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>`, 'list');
     return;
   }
   // a word with two meanings is one row per meaning: About shows both, side by side
@@ -6131,9 +6136,13 @@ async function renderFieldSet(v){
   v.innerHTML = main(head + `<div class="hint">${esc(d.how || '')} Agents read it with <span class="mono">describe("${esc(d.name)}")</span>.</div><h4 class="lg-h">Its fields · ${(d.properties || []).length}</h4><div class="lg-rows">${fields}</div><h4 class="lg-h">Included by ${esc(plural(users.length, 'entity', 'entities'))}</h4><div class="chiplist">${users.slice(0, 300).map(u => `<button type="button" class="lnk" onclick="go('entities',${jq(u)})">${esc(u)}</button>`).join('')}${users.length > 300 ? `<span class="hint">+${users.length - 300} more</span>` : ''}</div>` + extraHtml(d), '', 'reading');
 }
 
-// --- how to use it ---
-let USAGE_Q = [];
-function renderUsage(v){
+// --- known questions (0.4.22, preview known-questions@1): what people ask about the space, the recipe that answers it
+// and who checked it. It took the place of "How to use it": its made-up sample questions stay, named for what they are
+// ("Could also answer"), and the steps to connect an AI moved to the top of Agents. Its MCP twins: list(kind="question"),
+// describe(name) and can_answer(question), which "Try a question" calls through /api/tool, as an agent would.
+let USAGE_Q = [], QTRY = { q: '', out: null, busy: false };
+// the questions this space could answer from its definitions, made up from them on the spot: nobody checked them
+function alsoAnswer(){
   const f = facts(); const T = f.types; const terms = SAMPLE('terms') || O.glossary || []; const acts = SAMPLE('actions') || O.actions || []; const rels = f.rels;
   const t0 = T[0] && T[0].name; const bound = PAGED() ? SAMPLE('bound') : T.find(t => t.has_source);
   const q = [];
@@ -6141,18 +6150,135 @@ function renderUsage(v){
   if (terms[0]) q.push(['Understand', `What do people mean by "${terms[0].term}"?`, `describe("${terms[0].term}") → it is the entity ${terms[0].means}`, { name: 'describe', arguments: { name: terms[0].term } }]);
   if (rels[0]) q.push(['Understand', `What is connected to ${rels[0].from}, two steps out?`, `neighbors("${rels[0].from}", depth 2)`, { name: 'neighbors', arguments: { name: rels[0].from, depth: 2 } }]);
   if (f.metrics.length) f.metrics.forEach(m => q.push(['Numbers', `What was ${human(m.name).toLowerCase()} yesterday${m.grain ? ', per ' + m.grain : ''}?`, `describe("${m.name}") gives the recipe; the agent fetches the rows from ${srcOf(m)} with its own login and computes it`, { name: 'describe', arguments: { name: m.name } }]));
-  else q.push(['Numbers', 'What counts as success here?', 'Nothing saved yet. The first time an agent reports performance it offers to save the definition with propose_patch; after that this question has one answer.', null]);
   if (bound) q.push(['Numbers', `Where does ${bound.name} data live, and can you read it here?`, `where_is("${bound.name}")`, { name: 'where_is', arguments: { type: bound.name } }]);
   acts.slice(0, 3).forEach(a => { const n = a.action || a.name; const ins = Object.keys(a.inputs || {}); q.push(['Act', `Can I ${human(n).toLowerCase()}${ins.length ? ' this ' + ins[0] : ''}?`, `constraints_for("${n}") lists what must hold; validate("${n}", {${ins.join(', ')}}) checks the real rows and answers pass, warn or blocked, with reasons and who must approve`, { name: 'constraints_for', arguments: { name: n } }]); });
   f.fns.forEach(fn => q.push(['Run', `Run ${human(fn.name).toLowerCase()} for ${Object.keys(fn.inputs || {}).join(' and ') || 'me'}.`, `describe("${fn.name}") → the contract; then the agent ${runsText(fn.runs)}`, { name: 'describe', arguments: { name: fn.name } }]));
-  q.push(['Teach', `Remember that "${terms[0] ? terms[0].term : 'cart'}" means ${terms[0] ? terms[0].means : (t0 || 'Order')} here.`, 'propose_patch(op: add_term, …) → written, or queued for a person under Agents', null]);
-  q.push(['Teach', 'Save that: our success metric is paid orders from the warehouse.', 'propose_patch(op: add_metric, …) → the Logic step gets a metric everyone shares', null]);
-  USAGE_Q = q;
-  const setup = `<div class="card"><b>Three steps</b><div>1. Connect: <code>claude mcp add lorefile -- lorefile mcp --dir ${esc(O.root)}</code>${O.single ? '' : `, then say <code>space: "${esc(O.space.id)}"</code>`}.<br>2. Ask, in Claude, ChatGPT or Cursor. The agent calls <span class="mono">summary</span> once, then the tools shown below.<br>3. Teach. When you settle a definition in the conversation, the agent offers to save it; you accept it under Agents.</div></div>`;
-  const story = `<div class="card"><b>The demo, in two days${info('the demo', `<b>Monday.</b> "Give me last week's performance." The agent reads <span class="mono">summary</span>, ${f.metrics[0] ? `sees the metric <span class="mono">${esc(f.metrics[0].name)}</span> and where it comes from` : 'finds no metric, works it out from the sources, and offers to save what it settled'}, fetches the rows through the ${bound && bound.source_kind ? esc(bound.source_kind) : 'data'} MCP with your login, and reports.<br><b>Tuesday.</b> A colleague asks the same thing. Same files, same definition, same number.`)}</b><div>Ask on Monday; on Tuesday a colleague gets the same number.</div></div>`;
-  const groups = ['Understand', 'Numbers', 'Act', 'Run', 'Teach'];
-  const cards = groups.map(g => { const items = q.map((x, i) => [x, i]).filter(([x]) => x[0] === g); if (!items.length) return ''; return `<h4>${g}</h4>` + items.map(([x, i]) => `<div class="card"><b>“${esc(x[1])}”</b><div class="hint">What the agent does: ${esc(x[2])}</div>${x[3] ? `<div class="row"><button class="small" onclick="tryQ(${i})">Try it from here</button></div><pre id="q-out-${i}" class="is-hidden"></pre>` : ''}</div>`).join(''); }).join('');
-  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'How to use it', desc: `The chat happens in your AI tool. This page shows what that tool can now answer about ${esc(O.manifest.name)}, and which ontology call answers it. Every “Try it” runs the real tool.` })}` + setup + story + cards);
+  return q;
+}
+// the three steps to connect an AI (moved here from "How to use it" to the top of Agents, where connections are)
+const connectSteps = () => `<div class="card"><b>Three steps</b><div>1. Connect: <code>claude mcp add lorefile -- lorefile mcp --dir ${esc(O.root)}</code>${O.single ? '' : `, then say <code>space: "${esc(O.space.id)}"</code>`}.<br>2. Ask, in Claude, ChatGPT or Cursor. The agent calls <span class="mono">summary</span> once, and <span class="mono">can_answer</span> before it answers a question about your numbers or rows.<br>3. Teach. When you settle a definition in the conversation, the agent offers to save it; you accept it under Agents.</div></div>`;
+// a tool's answer read as JSON (its text, when it is no JSON), through the page's own door, as an agent calls it
+async function toolJson(name, args){
+  const r = await post(B + '/api/tool', { name, arguments: args || {} });
+  const t = r && r.content && r.content[0] ? r.content[0].text : '';
+  if (!r || r.isError) throw new Error(t || (r && r.error) || 'the server did not answer');
+  try { return JSON.parse(t); } catch (e) { return { text: t }; }
+}
+const QON = () => !!(O && O.questions);
+const Q_GROUPS = [['checked', 'Checked'], ['recheck', 'Needs a re-check'], ['not', 'Not checked']];
+const qGroup = (x) => x.state === 'checked' ? 'checked' : x.state === 'lapsed' || x.state === 'past' ? 'recheck' : 'not';
+const qMark = (x) => x.state === 'checked' ? `<span class="q-mk ok" title="checked">${icon('check', 'sm')}</span>` : qGroup(x) === 'recheck' ? `<span class="gap" title="${esc(x.state === 'past' ? 'past its re-check date' : 'needs a re-check')}">!</span>` : `<span class="q-mk" title="not checked">○</span>`;
+const longDay = (d) => { const t = new Date(String(d || '') + 'T12:00:00Z'); return isNaN(t) ? String(d || '') : t.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
+// one line under a question in the list: who stands behind it, or what changed
+function qWho(x){
+  if (x.state === 'lapsed') return x.changed ? `Was checked by ${x.by || 'someone'}${x.at ? ' on ' + longDay(x.at) : ''}. ${x.changed.words}.` : 'Something it uses changed since its check.';
+  if (x.state === 'past') return `${x.by || 'someone'} · ${longDay(x.at)} · past its re-check date (${longDay(x.review_by)})`;
+  if (x.state === 'checked') return [x.by, x.at && longDay(x.at), x.review_by && 're-check by ' + longDay(x.review_by)].filter(Boolean).join(' · ');
+  if (x.state === 'accepted') return `accepted by ${x.by || 'someone'} · nobody checked the result`;
+  return x.by && !/agent/i.test(x.by) ? `saved by ${x.by} · not reviewed` : 'saved by an AI · not reviewed';
+}
+function qTryHtml(){
+  const t = QTRY, a = t.out;
+  let res = '';
+  if (t.busy) res = loadingHtml('Asking…');
+  else if (a && a.error) res = `<div class="failed">${esc(a.error)}</div>`;
+  else if (a) {
+    const head = { checked: 'Checked answer', known: 'Known question', covered: 'Not known · built from the definitions', partly: "Can't be answered yet", not_covered: "Can't be answered yet" }[a.verdict] || a.verdict;
+    const tone = a.verdict === 'checked' ? 'ok' : a.verdict === 'covered' || a.verdict === 'known' ? 'warn' : 'stop';
+    const miss = (a.missing || []).map(m => {
+      const on = m.on || m.name || (m.words || []).join(', ');
+      const btn = m.what === 'nothing_named' && !ro() ? `<button type="button" class="small" onclick="go('words')">Add a word</button>` : m.what === 'no_data' && m.on ? `<button type="button" class="small" onclick="go('entities',${jq(m.on)})">Open ${esc(m.on)}</button>` : '';
+      const words = m.what === 'nothing_named' ? `Nothing here is called “${esc((m.words || []).join('”, “'))}”` : m.what === 'no_data' ? `${esc(on)} has no data source` : m.what === 'open_question' ? `Open question on ${esc(on)}${m.asked_of ? ', asked of ' + esc(m.asked_of) : ''}: “${esc(m.question || '')}”` : m.what === 'not_reviewed' ? `${esc(on)} is not reviewed` : m.what === 'not_here' ? `Nothing is called ${esc(on)}${(m.near || []).length ? ' · nearest: ' + esc(m.near.slice(0, 3).join(', ')) : ''}` : esc(m.add || on);
+      return `<div class="nt-look"><span>· ${words}</span>${btn}</div>`;
+    }).join('');
+    const known = (a.known || []).slice(0, 1).map(k => `<div class="nt-look"><span>${esc(k.asks)} <span class="hint">${esc(k.match === 'same' ? 'the same question' : k.match)}</span></span><button type="button" class="small" onclick="go('questions',${jq(k.name)})">Open</button></div>`).join('');
+    const covers = (a.covers || []).map(c => `<span class="chip" title="${esc(c.words)}">${esc(c.by)}${c.grade ? ` · ${esc(c.grade)}` : ''}</span>`).join('');
+    const save = a.verdict === 'covered' && QON() && !ro() ? `<button type="button" class="small" onclick="qNew(${jq(t.q)})">Save as known</button>` : '';
+    res = `<div class="q-ans" role="status"><div class="row">${tag(head, tone, 'caps small')}<span class="hint">${esc(a.say || '')}</span></div>${known}${covers ? `<div class="chiplist">${covers}</div>` : ''}${miss}${save ? `<div class="row">${save}</div>` : ''}<div class="hint">Your AI sees the same answer: <span class="mono">can_answer(${esc(JSON.stringify(t.q))})</span>. Lorefile matched words, not meaning.</div></div>`;
+  }
+  return `<div class="card q-try"><b>Try a question</b><div class="row"><input id="q-try" class="grow-input" aria-label="A question people ask" placeholder="what is our churn by partner?" value="${esc(t.q)}" onkeydown="if(event.key==='Enter'){event.preventDefault();qAsk()}"><button class="small primary" onclick="qAsk()">Ask</button></div><div id="q-try-out">${res}</div></div>`;
+}
+async function qAsk(){
+  const q = (($('q-try') || {}).value || '').trim(); if (!q) return;
+  QTRY = { q, out: null, busy: true }; const el = $('q-try-out'); if (el) el.innerHTML = loadingHtml('Asking…');
+  try { QTRY.out = await toolJson('can_answer', { question: q }); } catch (e) { QTRY.out = { error: String(e.message || e) }; }
+  QTRY.busy = false; const box = document.querySelector('.q-try'); if (box) box.outerHTML = qTryHtml();
+}
+// "Save as known": what a person saves on the page is accepted in their name; the recipe is theirs to write
+function qNew(words){ ui.qNew = { asks: words || '', answer: '', uses: '' }; render(); }
+async function qSaveNew(){
+  const n = ui.qNew; if (!n) return;
+  const asks = ($('qn-asks').value || '').trim(), answer = ($('qn-answer').value || '').trim(), uses = ($('qn-uses').value || '').split(',').map(x => x.trim()).filter(Boolean);
+  const name = asks.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'question';
+  const r = await patch({ op: 'add_question', question: /^[a-z]/.test(name) ? name : 'q_' + name, asks, answer, uses });
+  if (r && r.written) { ui.qNew = null; go('questions', /^[a-z]/.test(name) ? name : 'q_' + name); }
+}
+const qNewHtml = () => `<div class="card"><b>Save a known question</b><div class="hint">What people ask, and the recipe in plain words. Your AI saves the query itself when it runs one; you may add it on the YAML tab.</div><div class="form"><label for="qn-asks">The question, as people ask it</label><input id="qn-asks" value="${esc(ui.qNew.asks)}"><label for="qn-answer">The recipe, in plain words: which rows, which filter, what to show</label><textarea id="qn-answer" class="autogrow" rows="3">${esc(ui.qNew.answer)}</textarea><label for="qn-uses">What it uses: entities, fields (Entity.field) or metrics, with commas</label><input id="qn-uses" value="${esc(ui.qNew.uses)}"></div><div class="row end"><button onclick="ui.qNew=null;render()">Cancel</button>${nameBtn('Save', 'Type your name to save it', 'qSaveNew()', 'primary')}</div></div>`;
+function alsoHtml(){
+  const q = alsoAnswer(); USAGE_Q = q;
+  if (!q.length) return '';
+  const rows = q.map((x, i) => `<div class="card"><b>“${esc(x[1])}”</b><div class="hint">What the agent does: ${esc(x[2])}</div>${x[3] ? `<div class="row"><button class="small" onclick="tryQ(${i})">Try it from here</button>${QON() && !ro() && x[0] !== 'Act' ? `<button class="small" onclick="qNew(${jq(x[1])})">Save as known</button>` : ''}</div><pre id="q-out-${i}" class="is-hidden"></pre>` : ''}</div>`).join('');
+  return `<h4 class="lg-h">Could also answer${info('could also answer', 'Worked out from the definitions on the spot. Nobody checked these, and an AI never sees this list: it asks can_answer.')}</h4><div class="hint">Worked out from the definitions, nobody checked them.</div>${rows}`;
+}
+async function renderQuestions(v){
+  const name = route.screen === 'questions' ? route.arg : '';
+  if (!ui.qf) ui.qf = { q: '', about: '' };
+  let L = { questions: [], total: 0 };
+  if (QON()) { try { L = await toolJson('list', { kind: 'question', limit: 200 }); } catch (e) { L = { questions: [], total: 0, error: String(e.message || e) }; } }
+  if (!['questions', 'usage'].includes(route.screen)) return;
+  const rows = () => (L.questions || []).filter(x => (!ui.qf.q || (x.asks + ' ' + x.name).toLowerCase().includes(ui.qf.q.toLowerCase())) && (!ui.qf.about || (x.uses || []).some(u => u === ui.qf.about || u.startsWith(ui.qf.about + '.'))));
+  let list = `<div class="lf-find"><input id="qf-q" aria-label="Find a question" placeholder="Find a question…" value="${esc(ui.qf.q)}" oninput="ui.qf.q=this.value;qListRedraw()"></div>${ui.qf.about ? `<div class="hint">Using ${esc(ui.qf.about)} · <button type="button" class="lnk" onclick="ui.qf.about='';render()">every question</button></div>` : ''}<div id="q-list">`;
+  const listInner = () => Q_GROUPS.map(([g, t]) => { const xs = rows().filter(x => qGroup(x) === g); return xs.length ? `<h4 class="lg-h">${esc(t)} · ${grouped(xs.length)}</h4>` + xs.map((x, i) => frameItem(name === x.name, null, i, `go('questions',${jq(x.name)})`, esc(x.asks), '', qMark(x), qWho(x))).join('') : ''; }).join('') || `<div class="hint idx-foot">${QON() ? (L.total ? 'No question matches.' : 'No known questions yet.') : 'Known questions are a preview this space doesn’t turn on.'}</div>`;
+  list += listInner() + `<button class="item ${name === '' ? 'active' : ''}" onclick="go('questions')"><span>Try a question, and what it could also answer</span></button></div>`;
+  window.qListRedraw = () => { const el = $('q-list'); if (el) el.innerHTML = listInner() + `<button class="item" onclick="go('questions')"><span>Try a question, and what it could also answer</span></button>`; };
+  const intro = `What people ask about ${esc(O.manifest.name)}, the recipe that answers it, and who checked it. Your AI asks here first.`;
+  if (!name) {
+    const off = QON() ? '' : `<div class="card need"><b>Keep the questions people ask</b><div>Known questions are a preview. Turn on <span class="mono">known-questions</span> in <button type="button" class="lnk" onclick="go('settings')">Settings › Previews</button> (or <span class="mono">lorefile preview on known-questions</span>) to keep each question with the recipe that answers it and who checked it. Until then your AI still asks <span class="mono">can_answer</span>: it says what the definitions cover and what is missing.</div></div>`;
+    const counts = QON() && L.total ? `<div class="hint">${esc(plural(L.total, 'known question'))}: ${Q_GROUPS.map(([g, t]) => `${grouped((L.questions || []).filter(x => qGroup(x) === g).length)} ${t.toLowerCase()}`).join(' · ')}.</div>` : '';
+    const body = (ui.qNew ? qNewHtml() : '') + off + qTryHtml() + counts + alsoHtml();
+    v.innerHTML = frameOther(list, 'Known questions', roBanner() + pageHead({ eyebrow: crumb('Use'), title: 'Known questions', desc: intro }) + body, 'list');
+    return;
+  }
+  let d = null; try { d = await toolJson('describe', { name }); } catch (e) { d = null; }
+  if (route.screen !== 'questions' || route.arg !== name) return;
+  if (!d || d.kind !== 'question') { v.innerHTML = frameOther(list, 'Known questions', `<div class="card need"><b>No known question called ${esc(name)}</b><div class="row"><button class="small" onclick="go('questions')">All known questions</button></div></div>`); return; }
+  const t = d.trust || {}, st = t.state || 'ungraded';
+  const stateTag = { checked: tag('Checked', 'ok', 'caps small'), past: tag('Past its re-check date', 'warn', 'caps small'), lapsed: tag('Needs a re-check', 'warn', 'caps small'), accepted: tag('Accepted', '', 'caps small'), proposed: tag('Not reviewed', 'warn', 'caps small'), ungraded: tag('Not reviewed', 'warn', 'caps small') }[st];
+  const who = t.by ? [esc(String(t.by).split(' via ')[0]), t.at && esc(longDay(t.at)), t.against && 'against <span class="mono">' + esc(t.against) + '</span>'].filter(Boolean).join(' · ') : '';
+  const banner = `<div class="card q-state ${st === 'checked' ? 'ok' : st === 'accepted' ? '' : 'need'}"><div class="row">${stateTag}${who && (st === 'checked' || st === 'past') ? `<span>${who}</span>` : ''}</div><div>${esc(t.say || '')}</div>${t.note && (st === 'checked' || st === 'past') ? `<div class="rv-diff">“${esc(t.note)}”</div>` : ''}</div>`;
+  const used = d.used || [];
+  const tabs = [['recipe', 'Recipe'], ['uses', `Uses · ${used.length}`], ['checks', 'Checks'], ['yaml', 'YAML']];
+  const tab = frameTabOf(tabs);
+  let body = '';
+  const canCheck = !ro() && !shipped() && ['accepted', 'checked', 'past', 'lapsed'].includes(st);
+  const acts = ro() || shipped() ? '' : (['proposed', 'ungraded'].includes(st) ? nameBtn('Looks right', 'Add your name to accept it', `looksRight('question',${jq(d.name)})`) : '') + (canCheck ? `<button type="button" class="small" onclick="openCheck('question',${jq(d.name)})">I checked it…</button>` : '') + (d.file ? yamlBtn(d.file, d.name, 'question', 'Edit', 'View YAML') : '');
+  if (tab === 'recipe') {
+    const params = Object.entries(d.params || {});
+    const run = d.run || null;
+    const runText = run ? (run.sql || `${run.tool}(${JSON.stringify(run.params || {})})`) : '';
+    body = `<h4 class="lg-h">In words</h4><p class="say-ro">${esc(d.answer)}</p>`
+      + `<h4 class="lg-h">You may change</h4>` + (params.length ? `<dl class="notes-dl">${params.map(([k, w]) => `<dt class="mono">${esc(k)}</dt><dd>${esc(w)}</dd>`).join('')}</dl>` : `<div class="hint">Nothing: the recipe runs as written.</div>`)
+      + `<h4 class="lg-h">What your AI runs${run ? ` · on <span class="mono">${esc(run.connection)}</span>, with its own login` : ''}</h4>` + (run ? `<div class="row end"><button type="button" class="small" onclick="copyText(${jq(runText)})">Copy</button></div><pre class="q-run">${esc(runText)}</pre>` : `<div class="hint">No query is kept. ${esc(d.how || '')}</div>`)
+      + (d.caveats ? `<h4 class="lg-h">Caveats</h4><p class="say-ro">${esc(d.caveats)}</p>` : '')
+      + `<div class="hint">${esc(d.note || 'Lorefile keeps this recipe. It never runs it.')}</div>` + (acts ? `<div class="row">${acts}</div>` : '');
+  } else if (tab === 'uses') {
+    const open = (u) => u.kind === 'metric' ? `go('logic',${jq(u.name)})` : u.kind === 'function' ? `go('logic',${jq(u.name)})` : `go('entities',${jq(String(u.name).split('.')[0])})`;
+    body = `${lead('this tab', 'The definitions its recipe reads. A change to any of them ends a check: a person runs it again and confirms.', '', 'lg-intro')}` + used.map(u => `<div class="nt-look"><span><span class="hint">${esc(u.kind)}</span> <button type="button" class="lnk" onclick="${open(u)}">${esc(u.name)}</button> ${stamp({ grade: u.grade === 'not here' ? 'undescribed' : u.grade }, { small: true, oneLine: true })}${u.changed ? ` ${tag('changed since the check', 'warn', 'small')}` : ''}</span></div>`).join('');
+  } else if (tab === 'checks') {
+    const rows = [];
+    if (t.grade === 'checked' || st === 'lapsed') rows.push(`<div class="nt-look"><span>${st === 'lapsed' ? 'Was checked' : 'Checked'} by <b>${esc(String(t.by || t.was_by || 'someone').split(' via ')[0])}</b>${t.at ? ' on ' + esc(longDay(t.at)) : ''}${t.against ? ' against <span class="mono">' + esc(t.against) + '</span>' : ''}${t.note ? `<br><span class="hint">“${esc(t.note)}”</span>` : ''}</span></div>`);
+    if (t.accepted_by) rows.push(`<div class="nt-look"><span>Accepted by ${esc(String(t.accepted_by).split(' via ')[0])}${t.accepted_at ? ' on ' + esc(longDay(t.accepted_at)) : ''}</span></div>`);
+    body = rows.join('') || `<div class="empty-st"><p>Not checked yet. A person runs the recipe (or watches their AI run it), compares the result with something they trust, then presses I checked it…</p></div>`;
+    body += `<div class="hint">Every grade a person gives is in <button type="button" class="lnk" onclick="go('history')">History</button>.</div>` + (canCheck ? `<div class="row"><button type="button" class="small" onclick="openCheck('question',${jq(d.name)})">I checked it…</button></div>` : '');
+  } else {
+    body = await yamlTab(d.file, d.name, 'question');
+    if (route.screen !== 'questions' || route.arg !== name) return;
+  }
+  const also = (d.also_asked || []).length ? `<ul class="q-also">${d.also_asked.map(a => `<li>${esc(a)}</li>`).join('')}</ul>` : 'none';
+  const notes = frameAbout('About this question', '', [['Re-check by', d.review_by ? esc(longDay(d.review_by)) : 'no date'], ['People also ask', also], ['Owner', esc(d.owner || 'nobody named')], d.area ? ['Area', esc(d.area)] : null]) + `<div class="hint mt-1">Agents read it with <span class="mono">describe("${esc(d.name)}")</span>, and find it with <span class="mono">can_answer</span>.</div>`;
+  const head = pageHead({ eyebrow: `${crumb('Use', 'Known questions')}${d.file ? ` · <span class="mono">${esc(d.file)}</span>` : ''}`, title: esc(d.asks), desc: '', menu: [d.file ? ['Open the YAML file', "frameTab('yaml')"] : null, ['Copy the call agents make', `copyText(${jq('describe("' + d.name + '")')})`]] });
+  v.innerHTML = framePage({ list, listName: 'Known questions', head, top: roBanner() + nameBar(), lead: banner, tabs, tab, body, notes, about: 'About this question', sum: st, back: 'Known questions', label: d.asks });
+  frameScroll();
 }
 async function tryQ(i){ const x = USAGE_Q[i]; const el = $('q-out-' + i); el.style.display = 'block'; el.textContent = '…'; const r = await post(B + '/api/tool', x[3]); el.textContent = (r.isError ? '[error] ' : '') + (r.content && r.content[0] ? r.content[0].text : JSON.stringify(r, null, 2)); }
 
@@ -6287,8 +6413,6 @@ const hereWords = (at) => at ? usedWords(at).replace(/^used/, 'last here') : 'no
 function teamCard(){
   // the app that runs Lorefile manages who signs in (the `team` item, 0.4.21): its link in place of Lorefile's own list
   const t = pageItem('team');
-  // hidden by the app (`hide_item("team")`): its sign-ins are managed where the page doesn't say (0.4.21 review)
-  if (t === null) return '';
   if (t) return `<div class="card"><b>Who can sign in</b><div class="hint">The app you signed in with keeps the list of people who can sign in here.</div><div><a href="${linkHref(t)}">${esc(t.label)}</a></div></div>`;
   if (!TEAM || TEAM.error && !TEAM.people) return '';
   const list = TEAM.people || [], own = TEAM.owner;
@@ -6902,7 +7026,7 @@ async function renderRules(v){
   }
   if (route.screen !== 'rules' || (route.arg && route.arg !== selId)) return;
   const f2 = facts(), unreached = (NEEDS && NEEDS.unreached) || 0;
-  const looks = [f2.noOwner.length ? [`${esc(plural(f2.noOwner.length, 'guardrail'))} with no sign-off`, '<span class="hint">marked ! in the list</span>'] : null, unreached ? [`${esc(plural(unreached, 'guardrail'))} no action runs`, `<button class="small" onclick="ui.cov.tab='unreached';go('rules','coverage')">Coverage</button>`] : null];
+  const looks = [f2.noOwner.length ? [`${esc(plural(f2.noOwner.length, 'guardrail'))} with no sign-off`, '<span class="hint">the ! in the list</span>'] : null, unreached ? [`${esc(plural(unreached, 'guardrail'))} no action runs`, `<button class="small" onclick="ui.cov.tab='unreached';go('rules','coverage')">Coverage</button>`] : null];
   const t = TR('guardrail', c.id);
   const notes = frameAbout(`About ${esc(c.id)}`, stamp(t, { big: true }), [['Signs off', `${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}`], ['Severity', tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')], ['Grade', stamp(t, { small: true, oneLine: true })]]) + stepLooks(looks, 'Every guardrail is signed off, and some action runs each.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Guardrails')} · <span class="mono">${esc(c.id)}</span>`, title: esc(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, menu: ([ro() ? null : ['Edit in ' + c.file, `openEditor(${jq(c.file)},${jq(c.id)},'constraint')`], ['Open the YAML file', "frameTab('yaml')"]]) });
@@ -7196,6 +7320,8 @@ async function hubBody(d, own, inh){
   // the words people use for it
   const wrows = (WL.rows || []).map(g => { const t = TR('term', g.term), acts = gradeActs('term', g.term); return `<div class="lg"><span class="lg-stamp">${stamp(t, { small: true, oneLine: true })}</span><div class="lg-line hub-row"><span class="serif">“${esc(g.term)}”</span>${g.two_meanings ? `<span class="warnc">${icon('warn', 'sm')} also means ${(g.also_means || []).map(m => esc(m)).join(', ')}</span>` : ''}${g.description ? `<span class="hint">${esc(cutTo(g.description, 90))}</span>` : ''}${acts ? `<span class="gr-act">${acts}</span>` : ''}</div></div>`; });
   h += sec('Words people use', WL.total || 0, wrows.length ? stampedRows((WL.rows || []).map(g => TR('term', g.term)), wrows.join(''), 'word') : none(`No other word for ${aAn(name)} yet. When people say one thing and mean this, write it down.`), `<button type="button" class="lnk" onclick="ui.wf={area:'',grade:'',about:${jq(name)},sort:''};delete LISTS.words;go('words')">Words</button>`);
+  // the known questions that use it (0.4.22): one line, to the list narrowed to it
+  if ((d.questions || []).length) h += `<div class="nt-look"><span>Known questions · ${grouped(d.questions.length)} <span class="hint">${esc(d.questions.slice(0, 2).map(q => q.asks).join(' · '))}${d.questions.length > 2 ? ' · …' : ''}</span></span><button type="button" class="small" onclick="ui.qf={q:'',about:${jq(name)}};go('questions')">Show</button></div>`;
   // the proposals waiting that touch it (describe's `waiting`, as MCP gives it)
   if ((d.waiting || []).length) h += sec('Waiting for review', d.waiting.length, d.waiting.map(x => `<div class="nt-look"><span>${esc(x.words)}${Array.isArray(x.what) && x.what.length ? `: <span class="mono">${esc(x.what.slice(0, 4).join(', '))}${x.what.length > 4 ? ', …' : ''}</span>` : ''}</span><button class="small" onclick="go('review',${jq(x.id)})">Review</button></div>`).join(''));
   h += extraHtml(d);
@@ -7215,7 +7341,7 @@ async function loadNeeds(){
   const g = { move: older() ? 1 : 0, back: cameBack() ? 1 : 0, seen: 0, proposals: f.pending || 0, metrics: f.metricsNoOwner.length, rules: f.noOwner.length, two: diag('W117'), nocol: diag('W133'), inUse: 0, unreached: 0, settle: 0, settleRows: [] };
   const items = (O.trust && O.trust.items) || null;
   const [iu, un, sn, st] = await Promise.all([
-    !PAGED() && items ? Promise.resolve({ total: items.filter(x => x.grade === 'proposed' || x.changed_since).length }) : api(listUrl('graded', { review: 1, limit: 1 })).catch(() => ({})),
+    !PAGED() && items ? Promise.resolve({ total: items.filter(x => (x.grade === 'proposed' || x.changed_since) && x.kind !== 'question').length }) : api(listUrl('graded', { review: 1, limit: 1 })).catch(() => ({})),
     f.rules.length ? api(listUrl('guardrail', { coverage: 'unreached', limit: 1 })).catch(() => ({})) : Promise.resolve({}),
     PAGED() ? api(listUrl('diagnostic', { code: 'W156', limit: 1 })).catch(() => ({})) : Promise.resolve({ total: diag('W156') }),
     // open questions (0.4.19): the board's To settle, the first few and how many; an AI's rules saved as questions
@@ -7229,9 +7355,10 @@ async function loadNeeds(){
   // My branch: your own branch counts once, however many saves it holds
   g.branch = DRAFT && DRAFT.draft && DRAFT.draft.saves ? 1 : 0;
   // the server's sum (0.4.20), kind by kind: the same numbers MCP's needs_you and its card give
-  const SK = { branch: 'branch', back: 'back', move: 'move', seen: 'seen', open_questions: 'settle', not_questions: 'notqOne', suggestions: 'proposals', in_use: 'inUse', metrics_no_owner: 'metrics', guardrails_no_sign_off: 'rules', rules_unreached: 'unreached', two_meanings: 'two', no_column: 'nocol' };
+  const SK = { branch: 'branch', back: 'back', move: 'move', seen: 'seen', open_questions: 'settle', not_questions: 'notqOne', suggestions: 'proposals', in_use: 'inUse', metrics_no_owner: 'metrics', guardrails_no_sign_off: 'rules', rules_unreached: 'unreached', two_meanings: 'two', no_column: 'nocol', question_recheck: 'qre', question_past: 'qpast' };
+  g.qre = 0; g.qpast = 0; g.qreRows = []; g.qpastRows = [];
   if (O.needs && Array.isArray(O.needs.groups)) { for (const k of Object.values(SK)) if (k !== 'back') g[k] = 0; for (const x of O.needs.groups) if (SK[x.kind] && SK[x.kind] !== 'back') g[SK[x.kind]] = x.total; }
-  g.total = g.branch + g.move + g.back + g.seen + g.proposals + g.settle + g.notqOne + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
+  g.total = g.branch + g.move + g.back + g.seen + g.proposals + g.settle + g.notqOne + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol + g.qre + g.qpast;
   NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
@@ -7273,9 +7400,7 @@ const settleRow = (d) => `<div class="nt-look nd-q"><span><span>${esc(d.statemen
 let NDR = { rows: [], total: 0, open: null };
 function ruleRow(d, i){
   const t = d.target, can = !ro() && !shipped() && !!t, me = ME(), written = String(d.by || '').trim(), open = can && NDR.open === i;
-  // the space's own name or a source's is nobody who decides (W181): never offered "as written" (0.4.21 review)
-  const sq = (x) => foldName(x).replace(/[^a-z0-9]/g, ''), system = [O.manifest.name].concat((O.sources || []).map(x => x.connection)).some(n => n && sq(n) === sq(written));
-  const opts = [me ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(me)},true)">decided by: ${esc(me)} (you)</button>` : '', written && !system && (!me || foldName(written) !== foldName(me)) ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(written)},false)">decided by: ${esc(written)} (as written)</button>` : ''].join('');
+  const opts = [me ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(me)},true)">decided by: ${esc(me)} (you)</button>` : '', written && (!me || foldName(written) !== foldName(me)) ? `<button type="button" class="mi" role="menuitem" onclick="ruleDecided(${i},${jq(written)},false)">decided by: ${esc(written)} (as written)</button>` : ''].join('');
   const menu = open ? `<div class="menu nd-menu" role="menu" aria-label="Who decided it">${opts || `<div class="mi-note">Type your name first.</div>`}</div>` : '';
   return `<div class="nt-look nd-q"><span><span>${esc(d.statement)}</span><br><span class="hint">${esc(settleOn(d))} · by ${esc(d.by || 'someone')}${d.at ? ', ' + esc(shortDate(d.at)) : ''}</span></span><span class="nd-acts">${can ? `<button type="button" class="small" id="ndr-${i}" aria-haspopup="true" aria-expanded="${open}" onclick="NDR.open=NDR.open===${i}?null:${i};drawRules(${jq('ndr-' + i)})">It’s decided ▾</button>${menu}` : ''}<button type="button" class="small" onclick="openHit(${jq(settleGo(d))},${jq(String(d.open || '').split('.')[0])})">Show</button></span></div>`;
 }
@@ -7290,13 +7415,11 @@ async function rulesAll(){
   NDR.rows = r.rows || []; NDR.total = r.total || NDR.rows.length; NDR.open = null; drawRules();
 }
 // It's decided: the entry stays, made `status: decided`, by you (today) or by the name it was written with
-// the day as the person's own calendar has it, never UTC's (at 02:00 in India UTC is still yesterday; 0.4.21 review)
-const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 async function ruleDecided(i, by, mine){
   const d = NDR.rows[i]; if (!d || !d.target) return;
   if (!decideName()) return;
   NDR.open = null; drawRules();
-  const op = Object.assign({ op: 'set_decision_status' }, d.target, { status: 'decided', decided_by: by }, mine ? { at: localDay(new Date()) } : {});
+  const op = Object.assign({ op: 'set_decision_status' }, d.target, { status: 'decided', decided_by: by }, mine ? { at: new Date().toISOString().slice(0, 10) } : {});
   await patch(op);
 }
 async function settleAll(){
@@ -7325,7 +7448,7 @@ async function renderNeeds(v){
   h += sec('Suggestions waiting', g.proposals, pending.slice(0, 10).map(needCard).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
   if (g.inUse) {
     let iu = await inUseHtml();
-    if (iu === null) { let rows = []; if (PAGED()) { try { rows = ((await api(listUrl('graded', { review: 1, limit: 10 }))).rows) || []; } catch (e) { rows = []; } } else rows = ((O.trust && O.trust.items) || []).filter(x => x.grade === 'proposed' || x.changed_since).slice(0, 10); iu = rows.map(iuRow).join('') + (g.inUse > rows.length ? `<div class="hint">${grouped(g.inUse - rows.length)} more on Agents.</div>` : ''); }
+    if (iu === null) { let rows = []; if (PAGED()) { try { rows = ((await api(listUrl('graded', { review: 1, limit: 10 }))).rows) || []; } catch (e) { rows = []; } } else rows = ((O.trust && O.trust.items) || []).filter(x => (x.grade === 'proposed' || x.changed_since) && x.kind !== 'question').slice(0, 10); iu = rows.map(iuRow).join('') + (g.inUse > rows.length ? `<div class="hint">${grouped(g.inUse - rows.length)} more on Agents.</div>` : ''); }
     h += sec('In use, not reviewed', g.inUse, iu || '', link('agents', '', 'Agents'));
   }
   h += sec('Numbers nobody owns', g.metrics, f.metricsNoOwner.filter(Boolean).slice(0, 20).map(m => `<div class="nt-look"><span>${link('logic', m.name, m.label || labelOf(m.name))} <span class="hint mono">${esc(m.name)}</span></span><span class="hint">name who decides what it means</span></div>`).join(''), `<button type="button" class="lnk" onclick="ui.focusOwner=true;go('logic')">Logic</button>`);
@@ -7334,6 +7457,17 @@ async function renderNeeds(v){
   // a warning's row opens what it is about: the word (W117, which starts with the word in quotes) or the entity's Data tab (W133, which starts with "type `Name`:")
   const wordRow = (d) => { const m = /^[“"]([^”"]+)[”"]/.exec(d.message || ''); return `<div class="nt-look"><span>${m ? `<button type="button" class="lnk" onclick="LQ.words=${jq(m[1])};delete LISTS.words;go('words')">“${esc(m[1])}”</button>${esc(d.message.slice(m[0].length))}` : esc(d.message)}</span></div>`; };
   const typeRow = (d) => { const m = /^type `([^`]+)`: ?/.exec(d.message || ''); return `<div class="nt-look"><span>${m ? `<button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(m[1])})">${esc(m[1])}</button>: ${esc(d.message.slice(m[0].length))}` : esc(d.message)}</span></div>`; };
+  // known questions (0.4.22): a check that lapsed, one row per cause; one past its re-check date. The page's summary
+  // counts them; the rows come from the questions' own list, as an agent reads it
+  if ((g.qre || g.qpast) && QON()) {
+    let L = { questions: [] }; try { L = await toolJson('list', { kind: 'question', limit: 200 }); } catch (e) {}
+    const by = {};
+    (L.questions || []).filter(x => x.state === 'lapsed').forEach(x => { const c = x.changed ? x.changed.on + ' changed' : 'Its recipe or something it uses changed'; (by[c] = by[c] || []).push(x); });
+    g.qreRows = Object.entries(by).map(([cause, qs]) => ({ cause, count: qs.length, questions: qs }));
+    g.qpastRows = (L.questions || []).filter(x => x.state === 'past').map(x => ({ name: x.name, asks: x.asks, say: `Past its re-check date (${longDay(x.review_by)}).` }));
+  }
+  h += sec('Known questions that need a re-check', g.qre, (g.qreRows || []).map(r => `<div class="nt-look"><span><b>${esc(r.cause)}</b>: ${esc(plural(r.count, 'known question'))} ${r.count === 1 ? 'needs' : 'need'} a re-check<br><span class="hint">${(r.questions || []).slice(0, 3).map(q => esc(q.asks)).join(' · ')}</span></span><button type="button" class="small" onclick="go('questions',${jq(((r.questions || [])[0] || {}).name || '')})">Show</button></div>`).join(''), link('questions', '', 'Known questions'));
+  h += sec('Known questions past their re-check date', g.qpast, (g.qpastRows || []).map(q => `<div class="nt-look"><span>${esc(q.asks)}<br><span class="hint">${esc(q.say || '')}</span></span><button type="button" class="small" onclick="go('questions',${jq(q.name)})">Show</button></div>`).join(''), link('questions', '', 'Known questions'));
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
   h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
   const body = h || `<div class="card"><b>Nothing waits for you${info('what shows here', `A move to a newer format, checks that answer differently since you last looked, open questions, agents’ suggestions, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.`)}</b></div>`;
@@ -7460,7 +7594,7 @@ async function renderAgents(v){
   const connect = PERSON() ? (BY_APP() ? appConnectCard() : myAiCard()) : `<div class="card"><b>Connect</b>${O.storage ? '' : `<div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(agentWrites() ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div>`}<div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">ChatGPT and Claude need a public HTTPS address.${info('connecting', esc(DESKTOP_HTTPS))}</div>${connectorRecipes()}</div>`;
   const activity = (PR.activity||[]).length ? PR.activity.slice(0, 30).map(a => `<div class="kv"><i class="act-dot ${/agent/.test(a.who) ? 'agent' : 'person'}"></i><span>${esc(a.text)} <span class="muted">· ${esc(whoSaid(a.who) === 'a person' || /agent/.test(a.who) ? a.who : whoSaid(a.who))} · ${esc(localWhen(a.at))}</span></span></div>`).join('') : '<div class="muted">No activity recorded yet.</div>';
   const roNote = ro() ? `<div class="banner">This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. You can still read each review.</div>` : '';
-  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pending.length || items.length || (IU && IU.total) || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);
+  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pageItem('how_to_use') ? '' : connectSteps()}${pending.length || items.length || (IU && IU.total) || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);
   toolTemplate();
 }
 async function reopenP(id){ if (!decideName()) return; const r = await post(B + '/api/proposals/reopen', { id }); if (r.error) { note(r.error, true); return; } note('Waiting for review again'); if (route.screen === 'review') renderReview($('view')); else render(); }
