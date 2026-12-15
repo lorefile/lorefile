@@ -936,7 +936,9 @@ fn without_tools_nothing_changes() {
     let all = run(&dir, &["--no-examples", "--tools", "all"], &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
     assert_eq!(plain, all, "--tools all is the default, byte for byte");
     let tools = plain[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(names_of(tools), ALL_ON_ONE_SPACE);
+    // a build without DuckDB offers no `query` or `tables` (0.4.21)
+    let want: Vec<&str> = ALL_ON_ONE_SPACE.iter().copied().filter(|t| cfg!(feature = "duckdb") || !matches!(*t, "query" | "tables")).collect();
+    assert_eq!(names_of(tools), want);
     let _ = fs::remove_dir_all(&dir);
 }
 
