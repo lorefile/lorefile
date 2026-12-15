@@ -388,7 +388,7 @@ fn an_item_the_page_does_not_have_or_named_twice_is_refused_at_start() {
 /// bring the page's own back. Run in node when there is one.
 #[test]
 fn the_page_draws_inside_links_and_the_apps_items() {
-    for line in ["const ca = pageItem('connect_agent');", "${ca === undefined ? `<button type=\"button\" class=\"lnk\" id=\"ft-connect\"", "const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); return it === null ? '' : it ? menuRow(it, g) : row(", "if (O && pageItem('connect_agent') === undefined) out.push({ label: 'Copy the MCP command'", "app: renderApp }[route.screen]"] {
+    for line in ["const ca = pageItem('connect_agent');", "${ca === undefined ? `<button type=\"button\" class=\"lnk\" id=\"ft-connect\"", "const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); return it === null || (k === 'data' && !SQL_BUILD()) ? '' : it ? menuRow(it, g) : row(", "if (O && pageItem('connect_agent') === undefined) out.push({ label: 'Copy the MCP command'", "app: renderApp }[route.screen]"] {
         assert!(PAGE.contains(line), "the page has `{}`", line);
     }
     let app = page_snippet("function renderApp(v){", "\n}");
@@ -501,4 +501,29 @@ fn the_program_takes_the_same_links_as_a_flag() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(said), "{:?}: {}", args, err);
     }
+}
+
+/// Where sign-ins are managed (0.4.21, the `team` item): an app's members page, which People's last line and
+/// Settings link to, else Lorefile's own Settings › Team; and Data & SQL hidden by an app that wants no SQL page
+/// (`data`). Run in node when there is one.
+#[test]
+fn the_team_item_links_people_to_the_apps_members_and_data_can_be_hidden() {
+    let s = shop();
+    let server = Server::start(&s.0, &options().replace_item("team", "Members", "inside:/_app/members?inside=1").hide_item("data")).unwrap();
+    let menu: Json = serde_json::from_str(&block_of(&page_of(&server)).0).unwrap();
+    assert_eq!(menu["items"], json!({ "team": { "label": "Members", "href": "/_app/members?inside=1", "inside": "members" }, "data": null }));
+    server.stop().unwrap();
+    // People's last line and Settings' card use it; Data & SQL follows the build and the app (SQL_ON)
+    assert!(PAGE.contains("Who can sign in: ${teamLink('Settings › Team')}") && PAGE.contains("const t = pageItem('team');"));
+    assert!(PAGE.contains("const SQL_ON = () => SQL_BUILD() && pageItem('data') === undefined;"));
+    let team = page_line("const teamLink = ");
+    let script = |block: Option<&Json>| format!("{}\n{}", menu_script(block, ("people", ""), "null").replace("console.log(JSON.stringify(null));", ""), format!("{}\nconsole.log(JSON.stringify([teamLink('Settings › Team')]));", team));
+    let Some(apps) = node(&script(Some(&json!({ "groups": [], "items": { "team": { "label": "Members", "href": "/_app/members?inside=1", "inside": "members" } } })))) else {
+        return;
+    };
+    assert_eq!(apps[0], "<a href=\"#app/members\">Members ›</a>");
+    let own = node(&script(None)).unwrap();
+    assert!(own[0].as_str().unwrap().contains("go('settings')") && own[0].as_str().unwrap().contains("Settings › Team"), "{}", own);
+    let hidden = node(&script(Some(&json!({ "groups": [], "items": { "team": null } })))).unwrap();
+    assert_eq!(hidden[0], "");
 }

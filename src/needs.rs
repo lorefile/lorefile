@@ -193,7 +193,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("logic")).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: harbor\nformat: 5\n").unwrap();
         std::fs::write(dir.join("types/client.yaml"), "entity: Client\ndescription: A client.\nowner: Sam Lee\nproperties:\n  id: { type: string, key: true, description: Its id. }\n").unwrap();
-        std::fs::write(dir.join("types/brand.yaml"), "entity: Brand\ndescription: A brand.\nowner: Sam L.\nproperties:\n  id: { type: string, key: true, description: Its id. }\n").unwrap();
+        std::fs::write(dir.join("types/brand.yaml"), "entity: Brand\ndescription: A brand.\nowner: Sam\nproperties:\n  id: { type: string, key: true, description: Its id. }\n").unwrap();
         std::fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: An order.\nowner: Dana Reyes\nproperties:\n  id: { type: string, key: true, description: Its id. }\n").unwrap();
         std::fs::write(dir.join("people.yaml"), "people:\n  - name: Dana Reyes\n    left: 2026-11-27\n").unwrap();
         let ont = crate::edit::compile_many(&dir, &Default::default()).unwrap();

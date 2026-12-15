@@ -4882,7 +4882,7 @@ function drawPeople(v){
   if (ui.pp.give) { v.innerHTML = frameOther(list, 'People', phoneBack('People', 'ui.pp.give=false;renderPeopleAgain()') + pageHead({ eyebrow: crumb('Build', 'People'), title: 'Give them owners', desc: 'Who decides what each of these means.' }) + giveHtml(P.unowned || {}) + `<div class="row mt-1"><button class="small" onclick="ui.pp.give=false;renderPeopleAgain()">Done</button></div>`); return; }
   if (!p) {
     const empty = route.arg ? `<div class="card need"><b>Nobody here is called ${esc(route.arg)}</b><div class="row"><button class="small" onclick="go('people')">Everyone</button></div></div>` : `<div class="empty-st"><p>Nobody owns or has decided anything here yet. Name an owner on a metric, a guardrail or an entity, like <span class="serif">Payments team</span>, and they show here.</p></div>`;
-    v.innerHTML = frameOther(list, 'People', roBanner() + stepHead(8, 'People', 'Who is named in your data: owners, who signs off, who decided. Names only, never emails or logins.') + empty + lastLine, P.people.length ? 'item' : 'list');
+    v.innerHTML = frameOther(list, 'People', roBanner() + stepHead(8, 'People', 'Who is named in your data: owners, who signs off, who decided. Names only, never emails or logins.') + empty + lastLine, route.arg ? 'item' : 'list');
     return;
   }
   const me = isMe(p), tabsAll = [['about', 'About'], p.owns_count || (p.approves || []).length || (p.owns || {}).reviews ? ['answers', `Answers for ${(p.owns_count || 0) + (p.approves || []).length + ((p.owns || {}).reviews || []).length}`] : null].filter(Boolean);
@@ -5163,7 +5163,7 @@ async function renderSources(v){
   if (editing) { v.innerHTML = frameOther(list, 'Sources', phoneBack('Sources', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (!name) {
     const empty = SL.total ? '' : `<div class="empty-st"><p>No places yet. A place says where things live: rows in <span class="serif">a Shopify export, a Postgres database or an MCP server</span>, or your files in a GitHub repo or a Drive folder.</p>${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div>`;
-    v.innerHTML = frameOther(list, 'Sources', roBanner() + stepHead(1, 'Sources', 'Where your data and files live. Lorefile keeps the addresses; your AI reads and saves with its own logins.') + empty + (SL.total ? '' : lead('places', `A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.`, 'Each place is a few lines of YAML.')), SL.total ? 'item' : 'list');
+    v.innerHTML = frameOther(list, 'Sources', roBanner() + stepHead(1, 'Sources', 'Where your data and files live. Lorefile keeps the addresses; your AI reads and saves with its own logins.') + empty + (SL.total ? '' : lead('places', `A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.`, 'Each place is a few lines of YAML.')), 'list');
     return;
   }
   const s = SL.rows.find(x => x.connection === name) || await rowOf('source', name, true);
@@ -5184,6 +5184,7 @@ async function renderSources(v){
       + (s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : '')
       + (s.site ? siteBlock(s.site) : '')
       + (s.recipe && s.recipe.how !== 'read_here' ? readsBlock(s.recipe, { title: 'How an agent reads it' }) : '');
+    body = `<div class="col">${body}</div>`;
   } else if (tab === 'feeds') {
     const firstOf = (names, count) => (names || []).concat((count || 0) > (names || []).length ? [`${grouped(count - names.length)} more`] : []);
     const used = firstOf(s.used_by, s.used_count), samples = firstOf(s.sample_for, s.sample_count);
@@ -5691,7 +5692,7 @@ async function thingsBody(d, own, inh){
 async function renderThings(v){
   const f = facts();
   // the Index: one page of entities at a time from the server, by area and under their parents
-  const EL = await lstOpen('ents', listUrl('entity', { q: LQ.ents }), 400);
+  const EL = await lstOpen('ents', listUrl('entity', { q: LQ.ents }), 300);
   let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', EL) + lstHead(EL);
   const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span>${depth ? '↳ ' : ''}${esc(t.name)}</span>${retiredTag(t.retired)}${privateTag(t.private)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap}</span>` : ''}</button>`; };
   const by = {}; EL.rows.forEach((t, i) => (by[t.group] = by[t.group] || []).push([t, i]));
@@ -5853,7 +5854,7 @@ async function renderLinks(v){
   const looks = f.relsNoDesc.length ? [[`${esc(plural(f.relsNoDesc.length, 'link'))} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence yet`, '<span class="hint">the ! in the list</span>']] : [];
   if (editing) { v.innerHTML = frameOther(list, 'Links', phoneBack('Links', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (adding) { v.innerHTML = frameOther(list, 'Links', phoneBack('Links', "go('links')") + roBanner() + await addLinkHtml()); return; }
-  if (!name) { v.innerHTML = frameOther(list, 'Links', roBanner() + stepHead(3, 'Links', 'How entities meet: an order is placed by one customer. Agents read the same with describe and neighbors.') + `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p>${can ? `<button class="small" onclick="go('links','new')">${icon('plus', 'sm')} Add a link</button>` : ''}</div>`, LL.total ? 'item' : 'list'); return; }
+  if (!name) { v.innerHTML = frameOther(list, 'Links', roBanner() + stepHead(3, 'Links', 'How entities meet: an order is placed by one customer. Agents read the same with describe and neighbors.') + `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p>${can ? `<button class="small" onclick="go('links','new')">${icon('plus', 'sm')} Add a link</button>` : ''}</div>`, 'list'); return; }
   const r = LL.rows.find(x => key(x) === name) || await rowOf('link', name);
   if (route.screen !== 'links' || route.arg && route.arg !== name) return;
   if (!r) { v.innerHTML = frameOther(list, 'Links', `<div class="card need"><b>No link ${esc(name)}</b><div class="row"><button class="small" onclick="go('links')">All links</button></div></div>`); return; }
@@ -5954,7 +5955,7 @@ async function renderLogic(v){
   // the metric filters (screen-gaps batch 5, Logic #5), folded under the list's top: the same words as MCP's list
   const gradeList = (MC.grade || []).map(([g, c]) => [g, c]);
   const filters = f.metrics.length ? `<details class="lf-narrow" ${narrowed || ui.mfOpen ? 'open' : ''} ontoggle="ui.mfOpen=this.open"><summary class="hint">Narrow the metrics${narrowed ? ' · ' + esc(pluralN(ML.total, 'metric')) : ''}</summary><div class="flt col" role="group" aria-label="Narrow the metrics">${filterSel('mf-area', 'Area', 'area', MC.area, mf.area, 'mfSet', 'every area', areaChoice)}${filterSel('mf-basis', 'Basis', 'basis', MC.basis, mf.basis, 'mfSet', 'any basis', (b) => b === 'none' ? 'not said' : b)}${filterSel('mf-grain', 'Per', 'grain', MC.grain, mf.grain, 'mfSet', 'any grain')}${filterSel('mf-owner', 'Owner', 'owner', MC.owner, mf.owner, 'mfSet', 'anyone')}${gradeList.length ? filterSel('mf-grade', 'Grade', 'grade', gradeList, mf.grade, 'mfSet', 'any grade', (g) => MF_GRADES[g] || g) : ''}${narrowed ? `<button type="button" class="lnk" onclick="ui.mf={area:'',basis:'',grain:'',owner:'',grade:''};delete LISTS.metrics;render()">Show every metric</button><div class="hint">agents ask <span class="mono">${esc(mcpList('metric', { area: mf.area, basis: mf.basis, grain: mf.grain, owner: mf.owner, grade: mf.grade }))}</span></div>` : ''}</div></details>` : '';
-  let list = `<div class="row"><button class="small add-btn" ${can ? '' : 'disabled'} onclick="startNew('metric')">${icon('plus', 'sm')} New metric</button><button class="small" ${can ? '' : 'disabled'} onclick="startNew('function')">${icon('plus', 'sm')} New function</button></div>`;
+  let list = `<div class="row nowrap-row"><button class="small" ${can ? '' : 'disabled'} onclick="startNew('metric')">${icon('plus', 'sm')} New metric</button><button class="small" ${can ? '' : 'disabled'} onclick="startNew('function')">${icon('plus', 'sm')} New function</button></div>`;
   list += `<h4>Metrics${f.metrics.length ? ' · ' + grouped(narrowed ? ML.total : f.metrics.length) : ''}</h4>` + filters + lstBox('metrics', 'Filter metrics', ML) + lstHead(ML);
   list += ML.rows.map((m, i) => frameItem(!isFn && arg === m.name, ML, i, `go('logic',${jq(m.name)})`, esc(m.label || labelOf(m.name)), '', m.retired ? retiredTag(m.retired) : m.owner ? '' : `<span class="gap" title="nobody owns it yet">!</span>`, m.sentence || m.description || m.name)).join('');
   if (!ML.rows.length && !ML.failed) list += `<div class="hint idx-foot">${LQ.metrics || narrowed ? 'No metrics match.' : 'No metrics yet.'}</div>`;
@@ -5969,7 +5970,7 @@ async function renderLogic(v){
   if (editing) { v.innerHTML = frameOther(list, 'Logic', phoneBack('Logic', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (!arg) {
     const intro = lead('metrics and functions', `<b>Metrics</b>: what counts for this business and where the number comes from, so every agent computes it the same way tomorrow. <b>Functions</b>: what an agent can run, with what goes in, what comes out and which tool does it. Neither runs here: the agent reads the recipe and calls the tool with its own login.`, 'Metrics say what counts; functions say what an agent can run.', 'lg-intro');
-    v.innerHTML = frameOther(list, 'Logic', roBanner() + stepHead(4, 'Logic', 'The numbers and tools agents share. The metrics and the functions of this business, written down once so every agent uses the same ones.') + intro + (f.metrics.length + f.fns.length ? '' : `<div class="empty-st"><p>No metrics or functions yet. Start with <span class="mono">success</span>: the one number this business is run on, and where it comes from.</p>${can ? `<button class="small" onclick="startNew('metric')">${icon('plus', 'sm')} New metric</button>` : ''}</div>`), f.metrics.length + f.fns.length ? 'item' : 'list');
+    v.innerHTML = frameOther(list, 'Logic', roBanner() + stepHead(4, 'Logic', 'The numbers and tools agents share. The metrics and the functions of this business, written down once so every agent uses the same ones.') + intro + (f.metrics.length + f.fns.length ? '' : `<div class="empty-st"><p>No metrics or functions yet. Start with <span class="mono">success</span>: the one number this business is run on, and where it comes from.</p>${can ? `<button class="small" onclick="startNew('metric')">${icon('plus', 'sm')} New metric</button>` : ''}</div>`), 'list');
     return;
   }
   if (arg.startsWith(FN)) await logicFunction(v, arg.slice(FN.length), FL, list, looks); else await logicMetric(v, arg, ML, list, looks);
@@ -6052,7 +6053,7 @@ async function renderWords(v){
   const two = (O.diagnostics || []).filter(d => d.code === 'W117').length;
   const looks = two ? [[`${esc(plural(two, 'word'))} ${two === 1 ? 'has' : 'have'} two meanings`, '<span class="hint">agents pick one at random</span>']] : [];
   if (!term) {
-    v.innerHTML = frameOther(list, 'Words', roBanner() + stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means.`) + `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under People also say, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>`, L.total ? 'item' : 'list');
+    v.innerHTML = frameOther(list, 'Words', roBanner() + stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means.`) + `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under People also say, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>`, 'list');
     return;
   }
   // a word with two meanings is one row per meaning: About shows both, side by side
@@ -6937,7 +6938,7 @@ async function addRule(){
 // --- actions ---
 async function renderActions(v){
   // one page of actions at a time from the server
-  const AL = await lstOpen('acts', listUrl('action', { q: LQ.acts, approver: ui.actApprover || '' }), 400);
+  const AL = await lstOpen('acts', listUrl('action', { q: LQ.acts, approver: ui.actApprover || '' }), 300);
   const acts = AL.rows, first = (AL.start === 0 && acts[0]) || (SAMPLE('actions') || O.actions || [])[0]; const name = route.arg || (first && first.action);
   // narrowed to what one person or team approves (People #3), as MCP list(kind="action", approver=…)
   const appr = ui.actApprover ? `<div class="row"><span class="chip">Approved by ${esc(ui.actApprover)} · ${esc(plural(AL.total, 'action'))}</span><button type="button" class="lnk quiet small" onclick="ui.actApprover='';render()" aria-label="Show every action">Show all</button></div>` : '';

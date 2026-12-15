@@ -35,22 +35,24 @@ this repository's checks use.
 """
 import argparse, json, subprocess, sys, time, urllib.request
 
-SCREENS = ["home", "graph", "list", "entities", "links", "rules", "actions", "logic", "sources", "files", "people", "diagnostics"]
-LISTS = {"list", "entities", "links", "rules", "actions", "logic", "sources", "files", "people", "diagnostics"}
+SCREENS = ["home", "graph", "list", "sources", "entities", "links", "logic", "words", "rules", "actions", "people", "files", "diagnostics"]
+LISTS = {"list", "entities", "links", "rules", "actions", "logic", "words", "sources", "files", "people", "diagnostics"}
 # what shows when a screen has drawn its content (not just its frame)
 READY = {
     "home": "#pl-svg .pl-item",
     # Graph opens on Everything (0.4.14): every entity a circle
     "graph": "#wg-svg .wg-n, #gr-rows .gr-rows-in",
     "list": "#pl-list table",
-    "entities": "#view .list .item, #view .empty-st",
-    "links": "#view .l-row, #view .empty-st",
-    "rules": "#view .list .item, #view .empty-st",
-    "actions": "#view .list .item, #view .empty-st",
-    "logic": "#view .m-row, #view .card.need",
-    "sources": "#view .src-row, #view .empty-st",
+    # every Build page is a list and one item since 0.4.21: drawn when the item's tab panel is in
+    "entities": "#view #tab-panel, #view .empty-st",
+    "links": "#view #tab-panel, #view .empty-st",
+    "rules": "#view #tab-panel, #view .empty-st",
+    "actions": "#view #tab-panel, #view .empty-st",
+    "logic": "#view #tab-panel, #view .empty-st",
+    "words": "#view #tab-panel, #view .empty-st",
+    "sources": "#view #tab-panel, #view .empty-st",
     "files": "#view .list .item",
-    "people": "#view .pp-row, #view .empty-st",
+    "people": "#view #tab-panel, #view .empty-st",
     "diagnostics": "#view .d, #view .empty-st",
 }
 
