@@ -377,7 +377,16 @@ pub fn publish_some(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: 
     for s in &chosen {
         crate::review::add_signin(&crate::review::who_for(&s.via, &[]), &mut names);
     }
-    let body = chosen.iter().map(|s| format!("{} ({}): {}", s.id, crate::review::who_for(&s.via, &names), crate::edit::defang(&s.summary))).collect::<Vec<_>>().join("\n");
+    // the lasting record keeps the sign-in beside the person it was tied to: "ChatGPT for Priya Shah, as priyashah at
+    // harborpine.example" (0.4.21 review); screens tie it, the commit never loses who signed in
+    let maker = |via: &str| {
+        let (tied, raw) = (crate::review::who_for(via, &names), crate::review::who_for(via, &[]));
+        match raw.rsplit_once(" for ").map(|(_, s)| s.trim()).filter(|s| tied != raw && crate::people::signin_local(s).is_some()) {
+            Some(signin) => format!("{}, as {}", tied, signin),
+            None => tied,
+        }
+    };
+    let body = chosen.iter().map(|s| format!("{} ({}): {}", s.id, maker(&s.via), crate::edit::defang(&s.summary))).collect::<Vec<_>>().join("\n");
     let note = crate::edit::Note { via: &via, summary: line, reason: &body, accepted_by: Some(by), loaded: Some(loaded), ..Default::default() };
     let n = chosen.len();
     let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });

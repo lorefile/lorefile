@@ -1945,7 +1945,11 @@ fn decision_op_private(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value)
     let name = s("name");
     let ent = ont.type_(name).map(|t| t.name.clone()).unwrap_or_else(|| name.to_string());
     // a binding that reads a private source is hidden with it: its decisions are refused as the binding's
-    let binding = op.get("binding").is_some_and(|b| b.as_bool() == Some(true) || b.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("true")));
+    // as `decision_target` reads it: `binding: true`, or `kind: binding` when it says no `binding`
+    let binding = match op.get("binding") {
+        Some(b) => b.as_bool() == Some(true) || b.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("true")),
+        None => s("kind").eq_ignore_ascii_case("binding"),
+    };
     if binding && set.binding_hidden(&ent) {
         return Some(format!("{}'s binding", name));
     }
@@ -3296,6 +3300,8 @@ mod tests {
         assert_eq!(op(serde_json::json!({ "op": "set_decision_status", "kind": "entity", "name": "Client", "decision": "2026-12-13", "status": "decided" })), None);
         // a binding that reads a private source is hidden with its decisions (the re-check of the review)
         assert_eq!(op(serde_json::json!({ "op": "set_decision_status", "kind": "entity", "name": "Client", "binding": true, "decision": "2026-12-10", "status": "decided" })).as_deref(), Some("Client's binding"));
+        assert_eq!(op(serde_json::json!({ "op": "set_decision_status", "kind": "BINDING", "name": "client", "decision": "2026-12-10", "status": "decided" })).as_deref(), Some("client's binding"));
+        assert!(op(serde_json::json!({ "op": "add_decision", "kind": "binding", "name": "Client", "decided": { "statement": "x", "by": "Sam", "at": "2026-12-16" } })).is_some());
         // S2: a word for a private field, in any case, names the field
         assert!(op(serde_json::json!({ "op": "add_term", "term": "cut", "means": "client.FEE" })).is_some());
         assert_eq!(op(serde_json::json!({ "op": "add_term", "term": "id", "means": "client.CLIENT_ID" })), None);
