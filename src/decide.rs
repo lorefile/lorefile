@@ -406,6 +406,59 @@ pub fn accept_draft(now: &Loaded, edit: EditConfig, repo: &crate::branch::Repo, 
     Decided { status: out.status(), body: j, written: out.written, notes }
 }
 
+/// Accept part of a person's branch (My branch, decision 3): the reviewer said "Not now" on some saves, each with
+/// why. The rest joins main, written for the branch's person and accepted by the reviewer; what the reviewer left,
+/// and what the space's policy holds, stays on the branch, lined up on the new main, with the reason on its card.
+#[allow(clippy::too_many_arguments)] // the space, the branch, what was seen and who decides
+pub fn accept_some(now: &Loaded, edit: EditConfig, repo: &crate::branch::Repo, s: &crate::asks::Shown, seen: &str, by: &str, name: &str, left: &[(String, String)]) -> Decided {
+    let p = &s.proposal;
+    if p.status != "pending" {
+        return answer(409, json!({ "error": format!("{}'s branch is {}. They can ask again.", p.name, p.state_words()), "state": p.status }));
+    }
+    if let Some(why) = &s.clash {
+        return answer(409, json!({ "error": why, "stale": true }));
+    }
+    if seen != s.seen {
+        return answer(409, json!({ "error": format!("{}'s branch, or the space, changed while you were looking. Review it again.", p.name), "stale": true }));
+    }
+    if edit.git_silent {
+        return answer(409, json!({ "error": edit::git_silent_save() }));
+    }
+    let all = match crate::mine::saves(repo, &s.draft) {
+        Ok(a) => a,
+        Err(e) => return answer(409, json!({ "error": e })),
+    };
+    let cards = crate::mine::cards(repo, &s.draft, &all, &now.ont);
+    let denied: Vec<String> = cards.iter().filter(|c| crate::mine::held_from_review(c)).filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
+    let keep: Vec<String> = all.iter().filter(|x| x.live() && !left.iter().any(|(l, _)| l == &x.id) && !denied.contains(&x.id)).map(|x| x.id.clone()).collect();
+    if keep.is_empty() {
+        return answer(409, json!({ "error": "Nothing is left to accept: say Not now on the whole branch instead." }));
+    }
+    let n = keep.len();
+    let line = format!("Publish {} save{} from {}'s branch", n, if n == 1 { "" } else { "s" }, p.name);
+    let out = crate::mine::publish_some(&now.dir, edit, repo, &s.draft, &all, &keep, &now.report, by, &s.ask.by, &now.ont, &line);
+    let mut j = out.to_json();
+    j["proposal_id"] = json!(p.id);
+    let mut notes = Vec::new();
+    if out.written {
+        let at = proposals::now();
+        let kept: Vec<crate::asks::Left> = left.iter().map(|(save, why)| crate::asks::Left { save: save.clone(), by: by.to_string(), at: at.clone(), why: why.trim().chars().take(300).collect() }).collect();
+        let why = left.iter().filter(|(_, w)| !w.trim().is_empty()).map(|(_, w)| w.trim()).collect::<Vec<_>>().join("; ");
+        let ask = crate::asks::Ask { not_now: Some(crate::asks::NotNow { by: by.to_string(), at, why: if why.is_empty() { format!("accepted {} of {}", n, n + left.len()) } else { why } }), left: kept, ..s.ask.clone() };
+        if let Err(e) = crate::asks::set(&now.dir, &s.ask.draft, Some(ask)) {
+            notes.push(format!("{} saves of {}'s branch were published, but what was left could not be noted: {}", n, p.name, e));
+        }
+        // event: space_changed, from the save (edit::apply_files)
+        proposals::log(&now.dir, by, &format!("{} accepted {} of {}'s branch, and left {}", name, line.trim_start_matches("Publish ").split(" from ").next().unwrap_or(""), p.name, left.len()), &out.file);
+        j["summary"] = json!(format!("Accepted {} save{}: agents read them now. {} stay{} on {}'s branch", n, if n == 1 { "" } else { "s" }, left.len(), if left.len() == 1 { "s" } else { "" }, p.name));
+        j["git"] = Json::Null;
+        j["stats"] = Json::Null;
+        j["trust"] = Json::Null;
+        j["by"] = json!(by);
+    }
+    Decided { status: out.status(), body: j, written: out.written, notes }
+}
+
 /// "Not now" on a person's draft (#108): it goes back to its author with the reason; the draft stays.
 /// Its author's own "Not now" takes the question back.
 pub fn give_back(now: &Loaded, s: &crate::asks::Shown, by: &str, name: &str, why: &str) -> Decided {

@@ -1,0 +1,188 @@
+//! Needs you and the seven Build counts, worked out in one place (specs/2026-12-15-chat-cards.md, Part 3):
+//! the page's sidebar, its Needs you pill and screen, and MCP's `needs_you` and `summary` read the same
+//! numbers, so a card and the page never disagree.
+
+use crate::ontology::Ontology;
+use serde_json::{json, Value as Json};
+
+/// "1 entity", "3 entities".
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", n, if n == 1 { one } else { many })
+}
+
+/// The Build steps of the page's contents, in its order: each with its number, how many things it has to
+/// fix (`todo`) and its words, as the sidebar says them.
+pub fn build(ont: &Ontology) -> Vec<Json> {
+    let f = crate::page::facts(ont);
+    let n = |k: &str| f[k].as_u64().unwrap_or(0) as usize;
+    let (types, sources, links, metrics, functions, words, rules, actions) = (ont.types.len(), ont.sources.len(), ont.relationships.len(), ont.metrics.len(), ont.functions.len(), ont.glossary.len(), ont.constraints.len(), ont.actions.len());
+    let (unbound, gap, no_sentence, no_owner, words_bare, unsigned) = (n("unbound"), n("gap_types"), n("links_without_sentence"), n("metrics_without_owner"), n("words_without_description"), n("guardrails_without_owner"));
+    let step = |i: usize, step: &str, todo: usize, words: String| json!({ "step": step, "n": i, "todo": todo, "words": words });
+    vec![
+        step(1, "Sources", unbound, if sources == 0 { "none yet".into() } else if unbound > 0 { format!("{} without data", plural(unbound, "entity", "entities")) } else if types > 0 { "every entity has data".into() } else { "no entities yet".into() }),
+        step(2, "Entities", if types == 0 { 1 } else { gap }, if types == 0 { "none yet: start here".into() } else if gap > 0 { format!("{} need plain words", plural(gap, "entity", "entities")) } else { "every field described".into() }),
+        step(3, "Links", no_sentence, if links == 0 { "none yet".into() } else if no_sentence > 0 { format!("{} without a sentence", plural(no_sentence, "link", "links")) } else { "every link explained".into() }),
+        step(4, "Logic", no_owner, if no_owner > 0 { format!("{} with no owner", plural(no_owner, "metric", "metrics")) } else { format!("{} · {}", plural(metrics, "metric", "metrics"), plural(functions, "function", "functions")) }),
+        step(5, "Words", words_bare, if words == 0 { "none yet".into() } else if words_bare > 0 { format!("{} without a description", plural(words_bare, "word", "words")) } else { "every one described".into() }),
+        step(6, "Guardrails", unsigned, if rules == 0 { "none yet".into() } else if unsigned > 0 { format!("{} with no sign-off", plural(unsigned, "guardrail", "guardrails")) } else { "every one signed off".into() }),
+        step(7, "Actions", 0, if actions == 0 { "none yet".into() } else { format!("{} agents may do", plural(actions, "thing", "things")) }),
+    ]
+}
+
+/// What the page adds that only it knows (a person's own branch, the reviews asked of them, a draft that
+/// came back), worked out by its caller.
+#[derive(Default)]
+pub struct Around {
+    /// Suggestions waiting, as this caller counts them (the page leaves out a person's own under a
+    /// required review), with a few to name: (summary, who, at).
+    pub waiting: usize,
+    pub waiting_rows: Vec<Json>,
+    /// Other people's branches that asked this person for a review: (whose, how many saves, at).
+    pub asked: Vec<Json>,
+    /// This person's branch: its saves not published, and a few to name.
+    pub branch: Option<(usize, Vec<Json>)>,
+    /// Their branch came back with a "Not now": who said it and why.
+    pub back: Option<Json>,
+}
+
+/// Needs you, as the page's pill and screen count it (`loadNeeds`, 11 kinds, plus My branch): `total`, then
+/// each group in the page's order, `{kind, words, total, rows}`. Open questions and waiting suggestions carry
+/// up to `rows` rows; the other kinds are counts, in the page's words.
+pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows: usize) -> Json {
+    let diag = |c: &str| diags.iter().filter(|d| d.code == c).count();
+    let f = crate::page::facts(ont);
+    let n = |k: &str| f[k].as_u64().unwrap_or(0) as usize;
+    let settle = crate::decisions::to_settle(ont);
+    let in_use = ont.graded.list().into_iter().filter(|j| j["grade"] == "proposed" || j.get("changed_since").is_some()).count();
+    // a large space's page counts these a page at a time (`/api/list`): not worked out on every summary here
+    let unreached = if ont.is_large() { 0 } else { ont.coverage(crate::reach::Coverage::Unreached).len() };
+    let mut groups: Vec<Json> = Vec::new();
+    let mut add = |kind: &str, words: &str, total: usize, rows: Vec<Json>| {
+        if total > 0 {
+            groups.push(json!({ "kind": kind, "words": words, "total": total, "rows": rows }));
+        }
+    };
+    // My branch first: the person's own branch counts once, however many saves it holds
+    if let Some((saves, r)) = &around.branch {
+        if *saves > 0 {
+            add("branch", "Your branch", 1, r.iter().take(rows).cloned().collect());
+        }
+    }
+    if let Some(b) = &around.back {
+        add("back", "Your branch came back", 1, vec![b.clone()]);
+    }
+    add("move", "Move to the current format", usize::from(ont.older_format.is_some()), vec![]);
+    add("seen", "checks that answer differently since you last looked", diag("W156"), vec![]);
+    let q: Vec<Json> = settle.iter().take(rows).map(|d| json!({ "question": d.statement, "on": on_words(d), "by": d.by, "at": d.at })).collect();
+    add("open_questions", "Open questions", settle.len(), q);
+    add("asked_of_you", "Asked of you", around.asked.len(), around.asked.iter().take(rows).cloned().collect());
+    add("suggestions", "Waiting for review", around.waiting, around.waiting_rows.iter().take(rows).cloned().collect());
+    add("in_use", "in use, not reviewed", in_use, vec![]);
+    add("metrics_no_owner", "metric with no owner", n("metrics_without_owner"), vec![]);
+    add("guardrails_no_sign_off", "guardrail with no sign-off", n("guardrails_without_owner"), vec![]);
+    add("rules_unreached", "rule no action checks", unreached, vec![]);
+    add("two_meanings", "word with two meanings", diag("W117"), vec![]);
+    add("no_column", "field no column feeds", diag("W133"), vec![]);
+    // the person's branch is counted once, and said with how many saves it holds
+    if let (Some((saves, _)), Some(g)) = (&around.branch, groups.iter_mut().find(|g| g["kind"] == "branch")) {
+        g["saves"] = json!(saves);
+    }
+    let total: usize = groups.iter().map(|g| g["total"].as_u64().unwrap_or(0) as usize).sum();
+    json!({ "total": total, "groups": groups })
+}
+
+/// What an open question is on, in words: "Partner globex", "the field status of Partner".
+fn on_words(d: &crate::decisions::Row) -> String {
+    let n = d.name.as_str();
+    match d.on {
+        "row" => {
+            let (e, k) = n.split_once(':').unwrap_or((n, ""));
+            format!("{} {}", e, k)
+        }
+        "field" => n.replacen('.', " · ", 1),
+        _ => n.to_string(),
+    }
+}
+
+/// The groups' words for a line: "5 open questions, 2 suggestions waiting, 2 more".
+pub fn words(j: &Json) -> String {
+    let groups = j["groups"].as_array().cloned().unwrap_or_default();
+    let mut parts: Vec<String> = Vec::new();
+    let mut more = 0;
+    for g in &groups {
+        let t = g["total"].as_u64().unwrap_or(0) as usize;
+        match g["kind"].as_str().unwrap_or("") {
+            "open_questions" => parts.push(plural(t, "open question", "open questions")),
+            "suggestions" => parts.push(format!("{} waiting", plural(t, "suggestion", "suggestions"))),
+            "branch" => parts.push("your branch".into()),
+            _ => more += t,
+        }
+    }
+    if more > 0 {
+        parts.push(format!("{} more", more));
+    }
+    parts.join(", ")
+}
+
+/// The one line `summary` gains near its top (chat cards, Part 3), so the AI has the numbers the health card
+/// draws: "At a glance: 24 entities, 31 links, 12 guardrails, 6 actions, 3 sources. Build: 3 entities without
+/// data (Sources), 5 entities need plain words (Entities); Links, Logic, Words, Guardrails and Actions done.
+/// Needs you: 9 (5 open questions, 2 suggestions waiting, 2 more)."
+pub fn glance(ont: &Ontology, needs: &Json) -> String {
+    let counts = format!(
+        "{}, {}, {}, {}, {}",
+        plural(ont.types.len(), "entity", "entities"),
+        plural(ont.relationships.len(), "link", "links"),
+        plural(ont.constraints.len(), "guardrail", "guardrails"),
+        plural(ont.actions.len(), "action", "actions"),
+        plural(ont.sources.len(), "source", "sources")
+    );
+    let steps = build(ont);
+    let todo: Vec<String> = steps.iter().filter(|s| s["todo"].as_u64().unwrap_or(0) > 0).map(|s| format!("{} ({})", s["words"].as_str().unwrap_or(""), s["step"].as_str().unwrap_or(""))).collect();
+    let done: Vec<&str> = steps.iter().filter(|s| s["todo"].as_u64().unwrap_or(0) == 0).filter_map(|s| s["step"].as_str()).collect();
+    let done_words = match done.len() {
+        0 => String::new(),
+        1 => format!("{} done", done[0]),
+        k => format!("{} and {} done", done[..k - 1].join(", "), done[k - 1]),
+    };
+    let build_words = match (todo.is_empty(), done_words.is_empty()) {
+        (true, _) => "every step done".to_string(),
+        (false, true) => todo.join(", "),
+        (false, false) => format!("{}; {}", todo.join(", "), done_words),
+    };
+    let total = needs["total"].as_u64().unwrap_or(0);
+    let needs_words = if total == 0 { "nothing".to_string() } else { format!("{} ({})", total, words(needs)) };
+    format!("At a glance: {}. Build: {}. Needs you: {}.", counts, build_words, needs_words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shop() -> Ontology {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ecommerce");
+        crate::edit::compile_many(&dir, &Default::default()).unwrap()
+    }
+
+    #[test]
+    fn the_build_counts_are_seven_steps_in_the_pages_order() {
+        let b = build(&shop());
+        let names: Vec<&str> = b.iter().map(|s| s["step"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Sources", "Entities", "Links", "Logic", "Words", "Guardrails", "Actions"]);
+        assert!(b.iter().all(|s| s["words"].as_str().is_some_and(|w| !w.is_empty())));
+    }
+
+    #[test]
+    fn the_glance_line_says_every_number_the_card_draws() {
+        let ont = shop();
+        let diags = crate::validate::validate(&ont).diags;
+        let needs = of(&ont, &diags, &Around { waiting: 2, ..Default::default() }, 5);
+        let line = glance(&ont, &needs);
+        assert!(line.starts_with("At a glance: "), "{}", line);
+        assert!(line.contains(&format!("{} entities", ont.types.len())), "{}", line);
+        assert!(line.contains(&format!("Needs you: {}", needs["total"])), "{}", line);
+        assert!(line.contains("2 suggestions waiting"), "{}", line);
+        let total: u64 = needs["groups"].as_array().unwrap().iter().map(|g| g["total"].as_u64().unwrap()).sum();
+        assert_eq!(needs["total"].as_u64().unwrap(), total);
+    }
+}

@@ -216,7 +216,7 @@ fn needs_you_lists_the_open_questions_and_counts_them() {
     let row = all["rows"].as_array().unwrap().iter().find(|r| r["statement"] == "Which markets does the pilot cover?").cloned().unwrap();
     assert_eq!((row["on"].as_str(), row["name"].as_str(), row["open"].as_str()), (Some("row"), Some("Client:harbor-pine"), Some("Client")));
     // the page: the first few, "Show all N", and the badge counts them
-    assert!(PAGE.contains("api(B + '/api/settle?limit=' + SETTLE_FIRST)") && PAGE.contains("g.total = g.move + g.back + g.seen + g.proposals + g.settle"));
+    assert!(PAGE.contains("api(B + '/api/settle?limit=' + SETTLE_FIRST)") && PAGE.contains("g.total = g.branch + g.move + g.back + g.seen + g.proposals + g.settle"));
     assert!(PAGE.contains("sec('Open questions', g.settle") && PAGE.contains("Show all ${grouped(g.settle)}"));
     let _ = fs::remove_dir_all(&dir);
 }

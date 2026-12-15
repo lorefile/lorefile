@@ -95,6 +95,7 @@ match_file columns[].name                                        text, required
 match_file file_name                                             text
 match_file include_private                                       true or false
 match_file row_count                                             whole number
+needs_you                                                        experimental, reads only
 neighbors                                                        experimental, reads only
 neighbors area                                                   text
 neighbors depth                                                  whole number

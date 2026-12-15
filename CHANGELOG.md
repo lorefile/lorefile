@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.4.20 (2026-12-15)
+
+Two things, decided as one release. **My branch**: what a person's own AI saves becomes commits on that person's branch, which they and their AIs use at once, and one Publish takes it to `main`, where everyone else reads. **Chat cards** (experimental): after a save, a `describe`, a `summary` or a "what's waiting for me?", Claude and ChatGPT draw a small Lorefile card in the chat. Also: wide record tables read well. The file format is still 5, and no check's verdict changes.
+
+### Upgrading from 0.4.19
+
+- **On by default, for a person's own AI.** A team person's AI app (`lft_…`) or OAuth connection, the owner's OAuth connection once it says whose it is, and a caller an app marks with `Verified::person_of` save to that person's branch, `drafts/<id>`, instead of queuing a suggestion. The agent token, the login token, a token made with `lorefile token add`, an app's workspace token and `lorefile mcp` over stdio keep the old flow, and so does a connection set to "Write directly". `serve --suggestions-wait` (`ServeOptions::person_branches(false)`) keeps 0.4.19's flow for everyone. It needs the space's history to be its own and `--allow-edit`.
+- **The propose answer** (`propose_patch`, `propose_change`, `propose_bundle`, `learn_file`) of a person's own AI: `queued` is the save's id, `s-` and ten hex digits, still what `replaces` takes; new `saved_to: "your branch"`, `branch`, `unpublished` and, with `--require-review`, `review_required`; `review_at` and `accept_at` open the Publish screen on it (`?publish=s-…`). Its `note` says "saved to Priya Shah's branch as s-…" where it said "queued for review as p-…".
+- **Private definitions:** in a space that keeps private definitions (on main or on the branch), a person's AI that may not read them, as no person's AI does, keeps the old flow: it reads main's public view and every change it sends waits for a person, so nothing it writes can read a private value back. A file under `private/` is never saved to a branch.
+- **Read answers** of a person's own AI mark what comes from the branch: `describe`'s `unpublished` (`{save, words, by, at}`), a hit's or row's `unpublished` in `search` and `list`, and a first line in `summary`, "Your branch: 3 saves not published (…)". `validate`, `check` and `constraints_for` answer from `main` and say beside it what the branch would change (`unpublished.words`, `unpublished.verdict`).
+- **Events:** a save on a person's branch emits `branch_saved` (`save`, `actor`, `person`, `files`, `summary`), not `proposal_created`. Publish emits `space_changed`, as before.
+- **The page:** "Draft · 3 changes not published" is now "Your branch · 3 saves not published · Publish", and Publish opens the Publish screen (below). Update my draft is **Update my branch**. The merge it makes is "Update the branch with main" (it was "Update the draft with main").
+- **OAuth:** the owner's new connection keeps the name typed in that browser when Allow was pressed (`whose`); Settings › Connections asks "Whose AI is this?" for older ones (`POST /api/oauth/connections/<id>/whose`). Until then they keep the old flow.
+- **Cards (experimental, over HTTP only):** six tools carry `_meta.ui.resourceUri` (`ui://lorefile/card-0.4.20.html`), `resources/read` serves it (`text/html;profile=mcp-app`, no CSP of its own), and their answers carry `structuredContent`. Over stdio nothing changes.
+- **New answer keys**, for every caller: a save's `warnings_after`, `new_rows` (5 at most, masked), `new_rows_more` and `open_questions`; `describe`'s `open_at` (HTTP only); near the top of `summary`, the "At a glance" line. A new read tool, `needs_you` (experimental).
+- **`/api/summary`** adds `build` (the sidebar's seven Build counts) and `needs` (the Needs you sum, group by group); the page reads its counts from them.
+- **Library:** `Verified::person_of`, `Verified::person_of_sign_in`, `ServeOptions::person_branches`, `Event::BranchSaved` (each experimental).
+
+### New: My branch
+
+Priya, alone in her space, told ChatGPT three things about a client and its data partner. Before, the second save was refused because the first waited in a suggestion, and every save was a review of its own.
+
+```
+BEFORE (0.4.19)                                    AFTER (0.4.20)
+ChatGPT  propose_patch add_type Partner            ChatGPT  propose_patch add_type Partner
+Lorefile queued for review as p-20261215-1         Lorefile saved to Priya's branch as s-3f2a91c0d4,
+ChatGPT  link Client to Partner                             1 save not published: you can build on it now
+Lorefile refused: "Partner" is not an entity       ChatGPT  link Client to Partner
+         (it waits in p-20261215-1)                Lorefile saved … as s-8b10e27a55 (2 not published)
+ChatGPT  "I can't until you accept p-20261215-1."  ChatGPT  "Done; it's in your branch. Publish: <link>"
+```
+
+- **The Publish screen** (from the header's Publish, Needs you, and the AI's link): each save is a card, who made it and when, what it changes, Show and **Take out** (a revert inside the branch; **Bring back** undoes it). Taking out a save a later one needs is refused, naming both: "Save 2 needs save 1 (…): take both out, or neither." At the top, **Changes what agents may do** lists every guardrail skipped, softened, waived or taken out. **Accept all and publish** makes one merge commit on `main`, "Publish 3 saves", by you; each save's commit stays in History by the AI that made it, and what it adds is graded accepted by you. A save the space's policy denies an agent is left on the branch, unticked.
+- **Ask for review** sends the whole branch. The reviewer accepts all of it (one merge, "Accept …", written by you and accepted by them), or says **Not now** on one save and accepts the rest: those join `main` as one commit, "Publish 2 saves from Priya's branch", written by the AI that made them (when one AI made them all) and accepted by the reviewer, naming each save; the third stays on your branch, lined up on the new `main`, with the reason on its card. A save the space's policy asks two people for is left out of your own Publish and lands on a reviewer's Accept: you asked, they accept.
+- **A correction** (`replaces: "s-…"`) is one more commit, "Corrects: s-…": one card, "corrected once", and the AI reads the corrected text at once. The branch is never rewritten.
+- **When `main` moves**, a save lines your branch up with it by itself when that is clean; when both changed the same thing, the save still goes in and the answer says to press Update my branch before Publish.
+- **Needs you** counts your branch once ("Your branch · 3 saves not published · Review and publish"), and each branch someone asked you to review. Suggestions that waited before the upgrade stay where they are and are reviewed as before.
+
+### New: cards in Claude and ChatGPT (experimental)
+
+```
+BEFORE (0.4.19)                                    AFTER (0.4.20)
+AI: I've queued the change for review as           ┌ ACME · SAVED TO YOUR BRANCH ─────────────┐
+p-20261215-0931-1. It adds two rows to Partner     │ Adds 2 rows to Partner                   │
+and fixes 2 warnings (W175, W176). A person can    │ ✓ Fixes 2 warnings. After this: 0        │
+accept it in the web page (Agents › To review).    │ NEW ROWS · PARTNER · 2                   │
+                                                   │  key      name          status           │
+                                                   │  globex   Globex Media  active           │
+                                                   │ 2 saves not published     [ Publish ↗ ]  │
+                                                   └──────────────────────────────────────────┘
+```
+
+Four cards, one page (`src/ui/card.html`): a save, an entity (`describe`), the space's health (`summary`; a one-line strip when it is called with `task`, `area` or `max_words`), and Needs you. The card is built from the final text only, after every private guard, and holds nothing the AI wasn't told (`structuredContent` is a subset of the text, 8 KB at most). It fetches nothing, declares no CSP of its own (so the host's strictest applies), draws every value as text, and its one button only asks the host to open Lorefile's page: no card calls a tool, and nothing in a chat accepts or publishes. The host's fonts and colours, light and dark; Lorefile's words and its oxblood on the one button.
+
+### Fixed: wide record tables
+
+An entity with 11 to 14 fields squeezed its Data tab and the review's rows table: headers broke mid-word ("Onboardin g contact") and cells were cut. The table is now as wide as its fields need and scrolls sideways inside its box, headers whole, each field at least a readable width, the key column kept in view, and a line says "14 fields: scroll sideways for the rest →".
+
 ## 0.4.19 (2026-12-15)
 
 Pages that read like the entity page, records as a table, review fixes, and a People list that holds only people. On 15 Dec ChatGPT fixed a real space by itself from one sentence; checking it showed three glitches, and the space's owner found most pages and the People list hard to read. Every page now follows the entity page: a small crumb, the sidebar's word as its title, one plain line, small-caps sections with their counts, the plain sentence before the code name, and what to look at in the Notes beside it. The file format is still 5, and no check's answer changes.

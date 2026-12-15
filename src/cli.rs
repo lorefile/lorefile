@@ -180,6 +180,10 @@ enum Cmd {
         /// are the exceptions. People are told apart by their own sign-in (`lorefile team add`).
         #[arg(long, requires = "allow_edit", conflicts_with = "no_auth")]
         require_review: bool,
+        /// [experimental] Keep 0.4.19's flow: what a person's own AI saves waits as its own suggestion,
+        /// instead of going to that person's branch (My branch, on by default).
+        #[arg(long)]
+        suggestions_wait: bool,
         /// Commit each accepted change even when the space sits inside some other repository.
         /// (Spaces with a history of their own commit every change by default.)
         #[arg(long, requires = "allow_edit", conflicts_with = "no_commit_edits")]
@@ -1220,6 +1224,7 @@ pub fn main() -> Result<()> {
             host,
             allow_edit,
             require_review,
+            suggestions_wait,
             commit_edits,
             no_commit_edits,
             no_history,
@@ -1256,6 +1261,7 @@ pub fn main() -> Result<()> {
                 public_url: public_url.as_deref().map(oauth::pin).transpose().map_err(|e| anyhow::anyhow!(e))?,
                 redirects: oauth_redirect.iter().map(|u| oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?,
                 require_review,
+                suggestions_wait,
             };
             let mut login = serve::resolve_login(&reg.root, token, agent_token, no_auth)?;
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;

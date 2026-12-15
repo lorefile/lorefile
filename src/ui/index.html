@@ -238,6 +238,15 @@ kbd{display:inline-block;font:var(--fw-mid) var(--fs-micro)/1.4 var(--mono);bord
 footer a.ft-app{font-weight:var(--fw-strong)}
 .scroll-x{overflow-x:auto;max-width:100%}.scroll-x td,.scroll-x th{white-space:nowrap}
 .rt-wrap td,.rt-wrap th{white-space:normal}.rt td{min-width:80px;max-width:360px}.rt-sort{font-weight:var(--fw-strong);text-align:left;white-space:nowrap}
+/* a wide record table (0.4.20): as wide as its fields need, sideways scrolling inside its box, the headers whole
+   (never "Onboardin g contact"), each field at least a readable width, the key column kept in view */
+.rt-wrap{overflow-x:auto;max-width:100%;overscroll-behavior-x:contain}.rt-wrap .rt{width:max-content;min-width:100%}
+.rt-wrap .rt th{white-space:nowrap;overflow-wrap:normal;word-break:normal;hyphens:none}
+.rt-wrap .rt td{min-width:7.5em;max-width:22em;overflow-wrap:break-word;word-break:normal}
+.rt-wrap .rt td .rt-cell{overflow-wrap:break-word}
+.rt-wrap .rt tr > :first-child{position:sticky;left:0;z-index:1;background:var(--card);box-shadow:inset -1px 0 0 var(--rule)}
+.rt-wrap .rt thead th:first-child{z-index:2}
+.rt-side{font-size:var(--fs-small);color:var(--ink-2);margin:var(--sp-1) 0}
 .rt-cell{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.rt-cell[role=button]{cursor:pointer}.rt-cell.open{display:block;-webkit-line-clamp:unset}
 .rt-tools{margin:var(--sp-2) 0}.rv-rowchg{margin:var(--sp-1) 0;padding-left:var(--sp-3);border-left:var(--hair) solid var(--rule)}.rv-rows{margin:var(--sp-2) 0}.rv-rows caption{text-align:left;color:var(--ink-2);font-size:var(--fs-small);padding-bottom:var(--sp-1)}
 /* the page head (Part 5): eyebrow, serif title, one sans sentence, tools at the right */
@@ -326,6 +335,7 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .nt-top{border-top:none;padding-top:0}.nt-look > button{flex:none;white-space:nowrap}.pn-fold{margin-top:var(--sp-3)}.pn-fold > summary{cursor:pointer;color:var(--warn);font-weight:var(--fw-strong)}
 .info{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:var(--sp-1)}.info-btn{display:inline-flex;align-items:center;justify-content:center;min-height:0;padding:var(--sp-1);border:none;background:none;color:var(--ink-2);cursor:pointer;border-radius:var(--r-round);line-height:1}.info-btn:hover,.info-btn[aria-expanded="true"]{color:var(--accent);background:none}.info-btn:focus-visible{outline:var(--hair) solid var(--accent);outline-offset:1px}.info-pop{position:absolute;top:calc(100% + var(--sp-1));left:0;z-index:var(--z-pop);width:max-content;max-width:min(22rem,calc(100vw - 2 * var(--sp-4)));background:var(--card);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);font:var(--fw-normal) var(--fs-ui)/var(--lh-ui) var(--sans);color:var(--ink);text-transform:none;letter-spacing:0;white-space:normal;text-align:left;cursor:auto}.info-pop[hidden]{display:none}.info-pop p{margin:0 0 var(--sp-2)}.lead{margin:var(--sp-1) 0}
 .refs{display:flex;flex-direction:column}.ref{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.ref:first-child{border-top:var(--hair) solid var(--rule)}.ref-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.ref-name{font-weight:var(--fw-strong);overflow-wrap:anywhere;min-width:0}.ref-open{flex:0 0 auto;font-weight:var(--fw-strong)}.ref-says{font-size:var(--fs-ui)}.ref-uses{margin:0;padding-left:var(--sp-5);font-size:var(--fs-ui);display:flex;flex-direction:column;gap:var(--sp-1)}.ref-kept{font-size:var(--fs-small);color:var(--ink-2)}
+.pub-sum{margin-top:var(--sp-3)}.pub-card{gap:var(--sp-1)}.pub-card .row{gap:var(--sp-2);align-items:baseline;flex-wrap:wrap}.pub-card.left{opacity:.72}.pub-card.found{outline:2px solid var(--accent)}.pub-n{font-variant-numeric:tabular-nums}.pub-what{min-width:12em}.pub-lines{padding-left:2.4em}.pub-more{padding-left:2.4em;display:flex;flex-direction:column;gap:2px}.pub-lets.warned{border-left:3px solid var(--warn)}.pub-go{margin-top:var(--sp-5);gap:var(--sp-3)}
 .nd-q{padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}.nd-card{border-left:3px solid var(--warn);gap:var(--sp-2)}.nd-chips{gap:var(--sp-2)}.nd-chips .chip{margin:0}
 .nd-say{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);color:var(--ink-2)}
 .nt-sec .namebox{gap:var(--sp-2)}
@@ -1086,27 +1096,122 @@ function renderDraft(){
   const d = DRAFT && DRAFT.draft;
   if (!d) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
-  const n = plural(d.changes || 0, 'change');
+  // My branch (0.4.20): the page calls it "Your branch", and counts saves, each a card on the Publish screen
+  const k = d.saves !== undefined ? d.saves : (d.changes || 0), n = plural(k, 'save'), c = String(k);
+  const named = (d.saves_said || []).join(', ');
+  const count = (words) => `<span title="${esc(named || words)}">${esc(words)}</span>`;
+  const pub = (label) => `<button type="button" class="lnk" onclick="go('publish')" title="${esc('Open the Publish screen: each save as a card, Accept all, Take out, Ask for review')}">${label}</button>`;
   if ((d.conflicts || []).length) {
-    el.innerHTML = `<span class="long">Draft · ${esc(d.main || 'main')} moved ·</span><span class="short">Draft ·</span><button type="button" class="lnk" onclick="draftDo('update')" title="${esc('Changed on ' + (d.main || 'main') + ' too: ' + d.conflicts.join(', '))}">Update my draft</button><span class="long">·</span><button type="button" class="lnk long" onclick="draftDo('discard')" title="Throw your draft away">Discard</button>`;
-  } else if (TEAM_ON()) {
-    // a team's drafts (issue 108): ask another person to read it, and Publish where the server doesn't require that
-    const rv = d.review || null, c = String(d.changes || 0);
-    const btn = (what, label, title, long) => `<button type="button" class="lnk${long ? ' long' : ''}" onclick="draftDo('${what}')" title="${esc(title)}">${label}</button>`;
-    const publish = DRAFT.review_required ? '' : `<span class="long">·</span>${btn('publish', 'Publish', `Merge your draft into ${d.main || 'main'} yourself, without a review`, true)}`;
-    const discard = `<span class="long">·</span>${btn('discard', 'Discard', 'Throw your draft away', true)}`;
-    if (rv && rv.waiting) el.innerHTML = `<span class="long">Draft · ${esc(n)} waiting for another person</span><span class="short">Waiting · ${esc(c)} ·</span><span class="long">·</span>${btn('unask', 'Stop asking', 'Take it out of everybody’s Needs you; your draft stays')}${publish}`;
-    else el.innerHTML = `<span class="long">${rv ? `<button type="button" class="lnk" onclick="go('needs')" title="What ${esc(rv.by)} said, in Needs you">${esc(rv.by)} said not now</button> ·` : `Draft · ${esc(n)} ·`}</span><span class="short">${rv ? `<button type="button" class="lnk" onclick="go('needs')">Not now</button>` : 'Draft'} · ${esc(c)} ·</span>${btn('ask', rv ? 'Ask again' : 'Ask for review', 'Put it in everybody else’s Needs you: when one of them accepts, it is on ' + (d.main || 'main'))}${publish}${discard}`;
+    el.innerHTML = `<span class="long">Your branch · ${esc(d.main || 'main')} moved ·</span><span class="short">Branch ·</span><button type="button" class="lnk" onclick="draftDo('update')" title="${esc('Changed on ' + (d.main || 'main') + ' too: ' + d.conflicts.join(', '))}">Update my branch</button><span class="long">·</span><button type="button" class="lnk long" onclick="draftDo('discard')" title="Throw your branch away">Discard</button>`;
   } else {
-    el.innerHTML = `<span class="long">Draft · ${esc(n)} not published ·</span><span class="short">Draft · ${esc(String(d.changes || 0))} ·</span><button type="button" class="lnk" onclick="draftDo('publish')" title="Merge your draft into ${esc(d.main || 'main')}, which agents read">Publish</button><span class="long">·</span><button type="button" class="lnk long" onclick="draftDo('discard')">Discard</button>`;
+    const rv = d.review || null;
+    const btn = (what, label, title, long) => `<button type="button" class="lnk${long ? ' long' : ''}" onclick="draftDo('${what}')" title="${esc(title)}">${label}</button>`;
+    if (rv && rv.waiting) el.innerHTML = `<span class="long">Your branch · ${count(n)} · waiting for another person</span><span class="short">Waiting · ${esc(c)} ·</span><span class="long">·</span>${btn('unask', 'Stop asking', 'Take it out of everybody’s Needs you; your branch stays')}`;
+    else if (rv) el.innerHTML = `<span class="long">Your branch · <button type="button" class="lnk" onclick="go('needs')" title="What ${esc(rv.by)} said, in Needs you">${esc(rv.by)} said not now</button> ·</span><span class="short">Not now · ${esc(c)} ·</span>${pub(DRAFT.review_required ? 'Ask again' : 'Publish')}`;
+    else el.innerHTML = `<span class="long">Your branch · ${count(n + ' not published')} ·</span><span class="short">Branch · ${esc(c)} ·</span>${pub(DRAFT.review_required ? 'Ask for review' : 'Publish')}`;
   }
-  el.title = d.review && d.review.waiting ? `Your edits wait on ${d.branch} for another person to accept. Agents read ${d.main || 'main'}.` : `Your edits wait on ${d.branch}: only you see them until you ${TEAM_ON() ? 'ask for a review or publish' : 'publish'}. Agents read ${d.main || 'main'}.`;
+  el.title = d.review && d.review.waiting ? `Your saves wait on ${d.branch} for another person to accept. Everyone else's agents read ${d.main || 'main'}.` : `Your saves, and your AIs', are on ${d.branch}: you and your AIs use them now; everyone else's agents read ${d.main || 'main'} until you ${DRAFT.review_required ? 'ask for a review' : 'publish'}.`;
+}
+// --- My branch (0.4.20): the Publish screen. Each save on a person's branch is a card: who made it and when, what it
+// changes, Show, Take out or Bring back. Accept all and publish is one merge on main; Ask for review sends the whole
+// branch; a reviewer says Not now on one save and accepts the rest. Nothing here is a token's: a person's click ---
+let PUB = null;
+async function renderPublish(v){
+  const arg = route.arg || '', of = arg.startsWith('of:') ? arg.slice(3) : '';
+  v.innerHTML = main(loadingHtml('Reading the branch…'), '', 'reading');
+  let r = null; try { r = await api(B + '/api/draft/saves' + (of ? '?draft=' + encodeURIComponent(of) : '')); } catch (e) { r = { error: String(e) }; }
+  if (route.screen !== 'publish') return;
+  if (!r || r.error) { v.innerHTML = main(pageHead({ eyebrow: crumb('Use'), title: of ? 'A branch to review' : 'Publish your branch' }) + `<div class="failed">${esc((r && r.error) || 'the server did not answer')} <button class="small" onclick="render()">Try again</button></div>`, '', 'reading'); return; }
+  PUB = { r, of, focus: of ? '' : arg, left: (PUB && PUB.of === of && PUB.left) || {}, open: (PUB && PUB.of === of && PUB.open) || {} };
+  drawPublish(v);
+}
+const pubWhen = (at) => { const t = Date.parse(at || ''); return isNaN(t) ? '' : new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+function drawPublish(v){
+  const P = PUB, r = P.r, of = P.of, saves = r.saves || [];
+  const live = saves.filter(x => !x.out && !x.published), out = saves.filter(x => x.out && !x.published), joined = saves.filter(x => x.published);
+  // the server's rule (mine::held_from_publish / held_from_review): a reviewer's Accept is a second person's
+  const held = (x) => !!(x.denied || (x.approvers && x.approvers > (of ? 2 : 1)));
+  const title = of ? `${esc(r.person || 'Their')}’s branch` : 'Publish your branch';
+  const tools = `<span class="hint mono">${esc(r.branch || '')} → ${esc(r.main || 'main')}</span>`;
+  let h = pageHead({ eyebrow: crumb('Use', of ? 'Asked of you' : 'Your branch'), title, desc: of ? 'Accept what you agree with: say Not now on a save to leave it on their branch, with why.' : 'What you and your AIs saved, not yet on main, where everyone else’s agents read. Accept all and publish, take a save out first, or ask another person to review it.', tools });
+  if (!live.length && !out.length) {
+    h += `<div class="card"><b>${of ? 'Nothing waits on this branch.' : 'Your branch has no saves to publish.'}</b>${joined.length ? `<div class="hint">${esc(plural(joined.length, 'save'))} joined ${esc(r.main || 'main')} already.</div>` : ''}</div>`;
+    v.innerHTML = main(h, '', 'reading'); return;
+  }
+  // who made them: "3 saves, from Claude (2) and you (1), since 15 Dec 10:12. After this: 0 warnings."
+  const by = {}; live.forEach(x => { const w = x.agent ? x.who : (of ? x.who : 'you'); by[w] = (by[w] || 0) + 1; });
+  const from = Object.entries(by).map(([w, n]) => `${w} (${n})`);
+  const first = live[0] || out[0];
+  h += `<div class="pub-sum">${esc(plural(live.length, 'save'))}, from ${esc(from.length > 1 ? from.slice(0, -1).join(', ') + ' and ' + from[from.length - 1] : from[0] || 'nobody')}${first ? `, since ${esc(shortDate(first.at))} ${esc(pubWhen(first.at))}` : ''}.${r.warnings_after !== null && r.warnings_after !== undefined ? ` After this: ${esc(plural(r.warnings_after, 'warning'))}.` : ''}</div>`;
+  // what changes what agents may do, at the top, as the review screen has it
+  const lets = r.lets_through || [];
+  h += `<section class="hub-sec">${secHead('Changes what agents may do')}<div class="card pub-lets${lets.length ? ' warned' : ''}">${lets.length ? lets.map(l => `<div>${esc(l)}</div>`).join('') : 'None of these saves changes a guardrail, a skip, an approval, who may call, or the policy.'}</div></section>`;
+  const card = (x) => {
+    const no = of && P.left[x.id] !== undefined, open = !!P.open[x.id], hold = held(x);
+    const mark = hold || no ? '☐' : '☑';
+    const acts = [`<button class="small" aria-expanded="${open}" onclick="pubShow(${jq(x.id)})">${open ? 'Hide' : 'Show'}</button>`];
+    if (!of) acts.push(`<button class="small" onclick="pubDo('take_out',${jq(x.id)})">Take out</button>`);
+    else if (!hold) acts.push(no ? `<button class="small" onclick="pubLeave(${jq(x.id)},false)">Undo</button>` : `<button class="small" onclick="pubLeave(${jq(x.id)},true)">Not now on this</button>`);
+    const lines = [];
+    if (x.reason) lines.push(`<span class="hint">“${esc(x.reason.length > 240 ? x.reason.slice(0, 239) + '…' : x.reason)}”</span>`);
+    if ((x.corrected || []).length) lines.push(`<span class="hint">corrected ${x.corrected.length === 1 ? 'once' : x.corrected.length + ' times'}: ${esc(x.corrected[x.corrected.length - 1])}</span>`);
+    if (x.denied) lines.push(`<span class="hint">The space’s policy says an agent may not change this (${esc(x.denied.join('; '))}): make it your own by editing it on the page.</span>`);
+    else if (x.approvers) lines.push(`<span class="hint">The space’s policy asks for ${esc(String(x.approvers))} people: ${of ? (x.approvers > 2 ? 'more than you and the person who asked, so it stays on their branch.' : 'the person who asked, and you.') : 'ask for a review, and another person’s Accept is the second.'}</span>`);
+    if (x.not_now) lines.push(`<span class="hint">${esc(x.not_now.by)} said not now${x.not_now.why ? ': “' + esc(x.not_now.why) + '”' : ''}</span>`);
+    if (no) lines.push(`<label class="row hint">Why not now <input type="text" maxlength="300" value="${esc(P.left[x.id] || '')}" oninput="PUB.left[${jq(x.id)}]=this.value" placeholder="optional"></label>`);
+    const more = open ? `<div class="pub-more"><div class="hint">Files: ${esc((x.files || []).join(', ') || 'none')}</div><div class="hint">Save ${esc(x.id)} · ${esc(localWhen(x.at))} · <button type="button" class="lnk" onclick="go('history')">History</button></div></div>` : '';
+    return `<div class="card pub-card${hold || no ? ' left' : ''}${P.focus === x.id ? ' found' : ''}" id="pub-${esc(x.id)}"><div class="row"><span class="pub-tick" aria-hidden="true">${mark}</span><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)} · ${esc(pubWhen(x.at))}</span><span class="grow pub-what">${esc(x.summary)}</span>${acts.join('')}</div>${lines.length ? `<div class="pub-lines">${lines.join('<br>')}</div>` : ''}${more}</div>`;
+  };
+  h += `<section class="hub-sec">${secHead(of ? 'Saves' : 'Saves to publish', live.length)}${live.map(card).join('')}</section>`;
+  if (out.length) h += `<section class="hub-sec">${secHead('Taken out', out.length)}${out.map(x => `<div class="card pub-card left"><div class="row"><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)}</span><span class="grow pub-what">${esc(x.summary)}</span>${of ? '' : `<button class="small" onclick="pubDo('bring_back',${jq(x.id)})">Bring back</button>`}</div></div>`).join('')}</section>`;
+  else if (!of) h += `<section class="hub-sec">${secHead('Taken out', 0)}</section>`;
+  if (joined.length) h += `<div class="hint">${esc(plural(joined.length, 'save'))} of this branch joined ${esc(r.main || 'main')} already.</div>`;
+  const canPub = live.filter(x => !held(x)).length;
+  if (of) {
+    const take = live.filter(x => !held(x) && P.left[x.id] === undefined).length;
+    h += `<div class="row pub-go"><button class="primary" ${take ? '' : 'disabled'} onclick="pubAccept()">${take === live.length ? 'Accept all' : `Accept ${take} of ${live.length}`}</button><button class="small" onclick="pubNotNow()">Not now (all), with a reason</button></div>`;
+  } else {
+    const ask = `<button class="${r.review_required ? 'primary' : 'small'}" onclick="pubDo('ask')">Ask for review</button>`;
+    const pub = r.review_required ? '' : `<button class="primary" ${canPub ? '' : 'disabled'} onclick="pubDo('publish')">${canPub === live.length ? 'Accept all and publish' : `Publish ${canPub} of ${live.length}`}</button>`;
+    h += `<div class="row pub-go">${pub}${ask}<span class="push"></span><button type="button" class="lnk" onclick="pubDo('discard')">Discard the branch…</button></div>`;
+  }
+  v.innerHTML = main(h, '', 'reading');
+  if (P.focus) { const el = document.getElementById('pub-' + P.focus); if (el) el.scrollIntoView({ block: 'center' }); }
+}
+function pubShow(id){ PUB.open[id] = !PUB.open[id]; drawPublish($('view')); }
+function pubLeave(id, on){ if (on) PUB.left[id] = ''; else delete PUB.left[id]; drawPublish($('view')); }
+async function pubDo(what, save){
+  const r0 = PUB && PUB.r; if (!r0) return;
+  const live = (r0.saves || []).filter(x => !x.out && !x.published);
+  if (what === 'discard' && !confirm(`Throw away ${plural(live.length, 'save')}${live.some(x => x.agent) ? ` (${live.filter(x => x.agent).length} from your AIs)` : ''}? Your AIs stop seeing them. This can't be undone.`)) return;
+  if (!decideName()) return;
+  const r = await post(B + '/api/draft/' + what, save ? { save } : what === 'publish' ? { tip: r0.tip } : {});
+  toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit });
+  await loadSummary();
+  if (!r.error && (what === 'publish' || what === 'discard')) { go('home'); return; }
+  // the branch moved under the screen (an AI saved again): the screen is read again, nothing was published
+  render();
+}
+async function pubAccept(){
+  if (!PUB || !PUB.of || !decideName()) return;
+  const left = Object.entries(PUB.left).map(([save, why]) => ({ save, why }));
+  const r = await post(B + '/api/proposals/accept', { id: 'draft-' + PUB.of, seen: PUB.r.seen, left });
+  toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit });
+  if (!r.error) { PUB.left = {}; await loadSummary(); go('needs'); } else if (r.stale) render();
+}
+async function pubNotNow(){
+  if (!PUB || !PUB.of || !decideName()) return;
+  const why = prompt('Why not now? They see this beside their branch.', '');
+  if (why === null) return;
+  const r = await post(B + '/api/proposals/dismiss', { id: 'draft-' + PUB.of, why });
+  toast(r.error ? { error: r.error } : { written: true, summary: r.summary });
+  if (!r.error) { await loadSummary(); go('needs'); }
 }
 async function draftDo(what){
   const d = DRAFT && DRAFT.draft; if (!d) return;
-  if (what === 'discard' && !confirm(`Throw away your draft?\n\n${plural(d.changes || 0, 'change')} on ${d.branch} that nobody else has seen. This can't be undone.`)) return;
+  if (what === 'discard' && !confirm(`Throw away your branch?\n\n${plural(d.saves !== undefined ? d.saves : (d.changes || 0), 'save')} on ${d.branch} that nobody else has seen. Your AIs stop seeing them. This can't be undone.`)) return;
   const r = what === 'unask' ? await post(B + '/api/proposals/dismiss', { id: 'draft-' + d.branch.split('/').pop(), why: '' }) : await post(B + '/api/draft/' + what, {});
-  if (what === 'unask' && !r.error) r.summary = 'Nobody is asked any more; your draft stays';
+  if (what === 'unask' && !r.error) r.summary = 'Nobody is asked any more; your branch stays';
   toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit });
   await loadSummary(); render();
   // a file this draft takes out and main changed: its text is opened, so Save can put it back
@@ -1379,6 +1484,8 @@ async function boot(){
   { const k = $('jump-key'); if (k) k.textContent = IS_MAC ? '⌘K' : 'Ctrl K'; }
   // a review link from a chat: /s/<space>/?review=<id> opens that review, and the address is tidied so a reload does not repeat it
   try { const rv = new URLSearchParams(location.search).get('review'); if (rv) history.replaceState(null, '', location.pathname + '#review/' + encodeURIComponent(rv)); } catch (e) {}
+  // a save's link from a chat (My branch): /s/<space>/?publish=<save> opens the Publish screen on that save's card
+  try { const ps = new URLSearchParams(location.search); if (ps.has('publish')) history.replaceState(null, '', location.pathname + '#publish' + (ps.get('publish') ? '/' + encodeURIComponent(ps.get('publish')) : '')); } catch (e) {}
   try { AUTH = await api(B + '/api/auth'); } catch (e) { AUTH = null; }
   try { SPACES = asApp(await api(B + '/api/spaces')); } catch (e) { SPACES = null; }
   // who is using the page: asked once, before it opens, wherever a change can be made (spec decision 5)
@@ -1469,7 +1576,7 @@ async function afterWrite(r){
 }
 function toast(r){
   const el = document.createElement('div'); el.className = 'toast' + (r.written ? '' : ' bad');
-  const git = r.draft && r.written ? (AUTH && AUTH.review_required ? ' · in your draft, until another person accepts it' : TEAM_ON() ? ' · in your draft, until you ask for a review or publish' : ' · in your draft: only you see it until you publish') : (r.commit ? ` · saved to history (${r.commit})` : (r.git_error ? ` · git: ${r.git_error}` : (r.written && nested() ? ' · uncommitted, review with git diff' : '')));
+  const git = r.draft && r.written ? (AUTH && AUTH.review_required ? ' · in your branch, until another person accepts it' : TEAM_ON() ? ' · in your branch, until you ask for a review or publish' : ' · in your branch: you and your AIs see it until you publish') : (r.commit ? ` · saved to history (${r.commit})` : (r.git_error ? ` · git: ${r.git_error}` : (r.written && nested() ? ' · uncommitted, review with git diff' : '')));
   let h = r.written ? `✓ ${esc(r.summary || ('Saved ' + r.file))}${esc(git)}` : (r.error ? `✗ ${esc(r.error)}` : (r.refused ? `✗ ${esc(r.refused)}` : `✗ Not saved: ${r.errors || 0} error(s). Nothing was written.`));
   for (const d of (r.diagnostics || []).slice(0, 4)) h += `<div class="d ${d.level}">${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)}</div>`;
   el.innerHTML = h; document.body.appendChild(el); setTimeout(() => el.remove(), r.written ? 4500 : 9000);
@@ -1916,6 +2023,8 @@ function renderNav(){
     ['rules', 'Guardrails', 'shield', f.rules.length ? `${f.rules.length} · ${f.noOwner.length ? f.noOwner.length + ' with no sign-off' : 'every one signed off'}` : 'none yet', f.noOwner.length],
     ['actions', 'Actions', 'bolt', (PAGED() ? PCOUNT('actions') : (O.actions||[]).length) ? `${plural(PAGED() ? PCOUNT('actions') : (O.actions||[]).length, 'thing')} agents may do` : 'none yet', 0]
   ];
+  // the counts are the server's (0.4.20): the same numbers a chat card draws
+  (O.build || []).forEach((b, i) => { if (build[i] && b && typeof b.todo === 'number') build[i][4] = b.todo; });
   const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['usage', 'How to use it', 'chat', 'what agents can answer now', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['people', 'People', 'people', 'who is named in decisions', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'YAML files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
   const row = (k, t, g, s, count, lead, active, done) => `<button type="button" class="step${active ? ' active' : ''}" ${active ? 'aria-current="page"' : ''} title="${esc(t + ': ' + s)}" aria-label="${esc(t + ': ' + s + (count ? ` (${count} to look at)` : ''))}" onclick="go('${k}')"><span class="lead">${lead ? `<span class="num">${lead}</span>` : ''}${icon(g, 'ng' + (lead ? ' folded-only' : ''))}</span><span class="t">${esc(t)}</span><span class="st">${count ? tag(String(count), 'warn') : (done ? `<span class="done">${icon('check', 'sm')}</span>` : '')}</span></button>`;
   let h = panelHead('nav', 'Contents') + '<div class="nav-scroll">';
@@ -2016,7 +2125,7 @@ async function render(){
   const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, needs: renderNeeds, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
   await fn(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
@@ -5558,7 +5667,8 @@ function rtTable(name){
   const foot = left > 0 ? `<button type="button" class="lnk" onclick="RT[${jq(name)}].shown=${left <= 500 ? list.length : (T.shown || RT_FIRST) + 500};rtDraw(${jq(name)})">${left <= 500 ? `Show all ${grouped(list.length)}` : `Show 500 more of ${grouped(left)}`}</button>` : '';
   const part = T.rows.length < T.total ? ` of the first ${grouped(T.rows.length)}` : '';
   const said = q ? `<div class="hint">${esc(grouped(list.length))}${part || ' of ' + esc(plural(T.total, 'row'))} match</div>` : (part ? `<div class="hint">The first ${grouped(T.rows.length)} of ${grouped(T.total)}; Data &amp; SQL reads them all.</div>` : '');
-  return `${said}<div class="scroll-x rt-wrap"><table class="rt"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${T.cols.length || 1}" class="hint">No row matches.</td></tr>`}</tbody></table></div>${foot}`;
+  const side = T.cols.length > 6 ? `<div class="rt-side">${esc(plural(T.cols.length, 'field'))}: scroll sideways for the rest →</div>` : '';
+  return `${said}${side}<div class="scroll-x rt-wrap" tabindex="0" role="region" aria-label="${esc('Rows of ' + name)}"><table class="rt"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${T.cols.length || 1}" class="hint">No row matches.</td></tr>`}</tbody></table></div>${foot}`;
 }
 // the filter waits for a pause in typing, so a long table isn't drawn again on every key
 let RT_TIMER = null;
@@ -5899,6 +6009,15 @@ async function setPrivateRead(id, on){
   if (r.error) { toast({ error: r.error }); } else { OAUTH = r; toast({ written: true, summary: on ? 'It may read private definitions when it asks.' : 'It reads no private definition now.' }); }
   render();
 }
+// My branch (decision 4): whose AI an owner's connection is. Its saves go to that name's branch; with none (one
+// allowed before 0.4.20), they wait as suggestions until somebody answers. "Write directly" stays as it was
+const whoseCtl = (c) => c.writes === 'direct' ? '<span class="hint">Saves go in straight away (Write directly)</span>' : `<label class="hint">${c.whose ? 'Saves go to the branch of' : 'Whose AI is this?'} <input maxlength="60" autocomplete="off" placeholder="${esc(ME() || 'your name')}" value="${esc(c.whose || '')}" onchange="setWhose(${jq(c.id)}, this.value)"></label>${c.whose ? '' : '<span class="hint">Until then, its saves wait as suggestions (no person)</span>'}`;
+async function setWhose(id, v){
+  const r = await post('/api/oauth/connections/' + encodeURIComponent(id) + '/whose', { whose: v });
+  if (r.error) { toast({ error: r.error }); return; }
+  OAUTH = r; const c = (r.connections || []).find(x => x.id === id);
+  note(c && c.whose ? `Its saves go to ${c.whose}'s branch now.` : 'Its saves wait as suggestions now.'); render();
+}
 // "Acts as" (#42): the caller name a person sets for a connection; its checks carry it, never the app's own name
 let CALLERS = [];
 let NAMED_TOKENS = null;
@@ -6005,7 +6124,7 @@ function spacesWords(list, gone){ return !list ? 'all spaces' : !list.length ? '
 function oauthCard(){
   if (!oauthOn()) return `<div class="card"><b>Connections</b><div class="hint">${esc(oauthOffWords())}</div></div>`;
   const list = OAUTH.connections || [];
-  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : spacesWords(c.spaces)}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${c.person ? `<span class="hint">${PERSON() ? 'yours' : 'for ' + esc(c.person)}: what it suggests waits for a person</span>` : writesCtl(c) + privateCtl(c)}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
+  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : spacesWords(c.spaces)}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${c.person ? `<span class="hint">${PERSON() ? 'yours' : 'for ' + esc(c.person)}: ${OAUTH && OAUTH.branches ? `its saves go to ${PERSON() ? 'your' : esc(c.person) + '’s'} branch` : 'what it suggests waits for a person'}</span>` : writesCtl(c) + privateCtl(c) + (OAUTH && OAUTH.branches ? whoseCtl(c) : '')}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
   const none = '<div class="hint">None yet. When ChatGPT or Claude connects and someone presses Allow, it shows up here.</div>';
   const all = list.length ? `<div class="row center"><button class="small danger" onclick="disconnect('all')">Disconnect all</button><span class="hint">Changing the login token also disconnects every one.</span></div>` : '<div class="hint">Changing the login token disconnects every connection.</div>';
   const callers = `<datalist id="oauth-callers">${CALLERS.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
@@ -6084,7 +6203,7 @@ async function renderSettings(v){
   const row = (k, val) => `<tr><th class="w-short">${k}</th><td>${val}</td></tr>`;
   const editRow = O.editable ? 'on' + (historyUnknown(O.history) ? ', history unknown right now' : O.commit_edits ? ', each change is saved to history' : (nested() ? ', changes stay uncommitted until you commit above' : ', history is off')) : 'off · start with <code>--allow-edit</code>';
   const server = `<div class="card"><b>This server</b><table>${row('Version', esc(O.version || ''))}${row('Folder of spaces', `<code>${esc(O.root)}</code>${O.single ? ' (one ontology folder)' : ''}`)}${row('This space', `<code>${esc(O.dir)}</code>`)}${row('Edit mode', editRow)}${row('Shipped examples', (SPACES && SPACES.spaces.some(s => s.builtin)) ? 'shown in the picker, read-only · hide with <code>--no-examples</code>' : 'hidden')}${row('MCP for agents', PERSON() ? (BY_APP() ? 'Your AI apps connect through the app you signed in with.' : 'Your AI apps connect with tokens of their own: see Connect my AI above.') : `<div class="col">${O.storage ? '' : `<div class="hint">On this machine (stdio: Claude Desktop, Cursor, or a <code>.mcp.json</code> next to the code for Claude Code)</div>${cmdRow(stdioCmd(), 'stdio')}`}<div class="hint">From a container or another machine (HTTP: Claude Code)</div>${httpRow()}${connectorRow()}<div class="hint">${loginOn() ? 'The copy button copies the real token. ' : ''}${info('connecting', esc(DESKTOP_HTTPS))}${O.single ? '' : ` Tool calls say <code>space: "${esc(O.space.id)}"</code>.`}</div></div>`)}${row('Sign in', BY_APP() ? `as ${esc(PERSON())}, through the app you signed in with: sign out there` : loginOn() ? PERSON() ? `as ${esc(PERSON())}, with your own link · <a onclick="signOut()">Sign out</a> <span class="hint">(every browser of yours; your link signs you in again)</span>` : `with the token the server printed · <a onclick="signOut()">Sign out</a> <span class="hint">(signs out every browser on this server: they share the login token)</span>` : 'off (<code>--no-auth</code>): anyone who can reach this address can open it')}${row('Export for other tools', `<div class="col"><div><b>Apache Ossie</b> · <a href="${B}/api/export?format=ossie" download>Download</a> (one JSON file)</div><div class="hint">For Snowflake, dbt, Cube and other semantic tools.${info('Ossie', `The semantic model, ontology and mapping that Snowflake, dbt, Cube, Atlan, DataHub and NVIDIA's Auto Ontology read, in Apache Ossie's draft format. Guardrails, actions and sources ride along in a part those tools keep but do not use, so importing it back loses nothing. As YAML files: <code>lorefile export --ossie --dir ${esc(O.dir)} --out ossie</code>`)}</div>${O.rdf ? `<div><b>OWL, SKOS and SHACL</b> · <a href="${B}/api/export?format=turtle" download>Turtle</a> · <a href="${B}/api/export?format=jsonld" download>JSON-LD</a></div><div class="hint">For Protégé, GraphDB, Stardog or TopBraid.${info('RDF', `One graph for Protégé, GraphDB, Stardog or TopBraid: entities as OWL classes, words as SKOS labels, guardrails as SHACL shapes. Actions, metrics and sources ride along as lorefile: statements, so importing it back loses nothing. Every IRI starts with <code>${esc(O.namespace || '')}</code> unless an entity sets its own. <code>lorefile export --rdf --dir ${esc(O.dir)} --out space.ttl</code>`)}</div>` : `<div class="hint">OWL, SKOS and SHACL export is not in this build (built without the <code>rdf</code> feature).</div>`}</div>`)}</table></div>`;
-  const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">${(x => x.lead + (x.rest ? info('and every change you', x.rest) : ''))(splitLead(`${BY_APP() ? 'The app you signed in with says so' : 'Your sign-in link says so'}, and every change you make here does too. Your edits wait on your own draft until another person accepts them${(TEAM && TEAM.review_required) || (AUTH && AUTH.review_required) ? '' : ' or you publish them'}.`))}</div></div>` + (BY_APP() ? '' : myAiCard()) : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Kept in this browser', x.rest) : ''))(splitLead(`Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}`))}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
+  const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">${(x => x.lead + (x.rest ? info('and every change you', x.rest) : ''))(splitLead(`${BY_APP() ? 'The app you signed in with says so' : 'Your sign-in link says so'}, and every change you make here does too. Your edits, and your AIs' saves, wait on your own branch until another person accepts them${(TEAM && TEAM.review_required) || (AUTH && AUTH.review_required) ? '' : ' or you publish them'}.`))}</div></div>` + (BY_APP() ? '' : myAiCard()) : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Kept in this browser', x.rest) : ''))(splitLead(`Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}`))}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
   const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people.${info('who writes the YAML', 'An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and YAML files lets you read what the agent reads.')}</div></div>`;
   v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Settings', desc: `This space, its history and how agents connect. Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + words + server + fromLegend() + previews + connectionsCard() + who);
@@ -6227,7 +6346,7 @@ async function turnPrivateOff(kind, name, words){
   if (r && r.written) {
     if (PUSH_REFUSED) PUSH_REFUSED.p.travel = (PUSH_REFUSED.p.travel || []).filter(t => !(t.kind === kind && t.name === name && t.space === undefined));
     render();
-    if (r.draft) note('Saved in your draft: publish it, then push.');
+    if (r.draft) note('Saved in your branch: publish it, then push.');
   }
 }
 async function pushAnyway(){
@@ -6283,7 +6402,7 @@ function branchesHtml(BR){
       act = `<button class="small" onclick="go('review',${jq(b.id)})">Review</button>`;
     } else if (b.kind === 'draft') {
       what = `${tag('draft', 'plain', 'small')}<span>${esc(b.mine ? 'yours' : b.who || '')}</span><span class="hint">${esc(plural(b.changes || 0, 'change'))}${b.since ? ' · since ' + esc(when(b.since)) : ''}${b.behind ? ' · ' + esc(BR.main.name) + ' moved since' : ''}</span>`;
-      act = show(b) + (!b.mine ? '' : !(AUTH && AUTH.review_required) ? `<button class="small" onclick="draftDo('publish')">Publish</button>` : DRAFT && DRAFT.draft && DRAFT.draft.review && DRAFT.draft.review.waiting ? '<span class="hint">waiting for another person</span>' : `<button class="small" onclick="draftDo('ask')">Ask for review</button>`);
+      act = show(b) + (!b.mine ? '' : !(AUTH && AUTH.review_required) ? `<button class="small" onclick="go('publish')">Publish</button>` : DRAFT && DRAFT.draft && DRAFT.draft.review && DRAFT.draft.review.waiting ? '<span class="hint">waiting for another person</span>' : `<button class="small" onclick="draftDo('ask')">Ask for review</button>`);
     } else {
       what = `${tag('import', 'warn', 'small')}<span class="hint">${esc(pluralN(b.files || 0, 'file'))} · by ${esc(b.who || 'an agent')}</span>${tag(b.state || 'open', 'warn', 'small')}`;
       act = show(b);
@@ -6293,7 +6412,7 @@ function branchesHtml(BR){
   };
   const main = `<div class="br-row"><b>${esc(BR.main.name)}</b>${tag('what agents read', 'plain', 'small')}<span class="hint">${esc(BR.main.message || '')}${BR.main.at ? ' · ' + esc(when(BR.main.at)) : ''}</span></div>`;
   const none = rows.length ? '' : `<div class="hint">Nothing waiting: every change is on ${esc(BR.main.name)}.</div>`;
-  return `<div class="card"><b>Waiting beside ${esc(BR.main.name)}</b><div class="hint">${(x => x.lead + (x.rest ? info('is what agents read', x.rest) : ''))(splitLead(`${esc(BR.main.name)} is what agents read. Your edits from this page wait on your draft until ${AUTH && AUTH.review_required ? 'another person accepts them' : TEAM_ON() ? 'another person accepts them or you publish them' : 'you publish them'}; each agent's suggestion waits beside it until someone accepts it. The folder always stays on ${esc(BR.main.name)}.`))}</div><div class="br-list">${main}${rows.map(line).join('')}${none}</div></div>`;
+  return `<div class="card"><b>Waiting beside ${esc(BR.main.name)}</b><div class="hint">${(x => x.lead + (x.rest ? info('is what agents read', x.rest) : ''))(splitLead(`${esc(BR.main.name)} is what agents read. Your edits from this page, and what your own AIs save, wait on your branch until ${AUTH && AUTH.review_required ? 'another person accepts them' : TEAM_ON() ? 'another person accepts them or you publish them' : 'you publish them'}; each agent's suggestion waits beside it until someone accepts it. The folder always stays on ${esc(BR.main.name)}.`))}</div><div class="br-list">${main}${rows.map(line).join('')}${none}</div></div>`;
 }
 async function branchShow(name){
   ui.brShow = ui.brShow === name ? null : name; ui.brDiff = ui.brDiff || {}; render();
@@ -6455,10 +6574,10 @@ async function renderHistory(v){
   // what a waiting lane offers on its newest step: the review, or one's own draft's next step
   const laneActs = (l) => {
     if (l.state !== 'waiting') return '';
-    if (l.kind === 'draft') return !l.mine ? '' : !(AUTH && AUTH.review_required) ? `<button class="small" onclick="draftDo('publish')">Publish</button>` : DRAFT && DRAFT.draft && DRAFT.draft.review && DRAFT.draft.review.waiting ? '<span class="hint">waiting for another person</span>' : `<button class="small" onclick="draftDo('ask')">Ask for review</button>`;
+    if (l.kind === 'draft') return !l.mine ? '' : !(AUTH && AUTH.review_required) ? `<button class="small" onclick="go('publish')">Publish</button>` : DRAFT && DRAFT.draft && DRAFT.draft.review && DRAFT.draft.review.waiting ? '<span class="hint">waiting for another person</span>' : `<button class="small" onclick="draftDo('ask')">Ask for review</button>`;
     return l.proposal ? `<button class="small primary" onclick="go('review',${jq(l.proposal)})">Review</button>` : '';
   };
-  const waitWords = (l) => l.kind === 'draft' ? `Waiting · ${l.mine ? 'your draft: ' : ''}not published yet` : l.partly ? `Waiting · the rest of it is not on main yet, so agents don’t read it` : `Waiting · not on main yet, so agents don’t read it`;
+  const waitWords = (l) => l.kind === 'draft' ? `Waiting · ${l.mine ? 'your branch: ' : ''}not published yet` : l.partly ? `Waiting · the rest of it is not on main yet, so agents don’t read it` : `Waiting · not on main yet, so agents don’t read it`;
   const row = (r) => {
     if (r.kind === 'main') {
       const c = r.c, l = joinedAt[c.hash];
@@ -6858,7 +6977,12 @@ async function loadNeeds(){
   ]);
   g.inUse = (iu && iu.total) || 0; g.unreached = (un && un.total) || 0; g.seen = (sn && sn.total) || 0;
   g.settle = (st && st.total) || 0; g.settleRows = (st && st.rows) || [];
-  g.total = g.move + g.back + g.seen + g.proposals + g.settle + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
+  // My branch: your own branch counts once, however many saves it holds
+  g.branch = DRAFT && DRAFT.draft && DRAFT.draft.saves ? 1 : 0;
+  // the server's sum (0.4.20), kind by kind: the same numbers MCP's needs_you and its card give
+  const SK = { branch: 'branch', back: 'back', move: 'move', seen: 'seen', open_questions: 'settle', suggestions: 'proposals', in_use: 'inUse', metrics_no_owner: 'metrics', guardrails_no_sign_off: 'rules', rules_unreached: 'unreached', two_meanings: 'two', no_column: 'nocol' };
+  if (O.needs && Array.isArray(O.needs.groups)) { for (const k of Object.values(SK)) if (k !== 'back') g[k] = 0; for (const x of O.needs.groups) if (SK[x.kind] && SK[x.kind] !== 'back') g[SK[x.kind]] = x.total; }
+  g.total = g.branch + g.move + g.back + g.seen + g.proposals + g.settle + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
   NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
@@ -6881,7 +7005,7 @@ function needCard(p){
   const flags = (c.chips || []).filter(x => x !== 'bundle' && x !== 'import').map(x => tag(x, x === "can't accept" || x === 'removes' ? 'stop' : 'warn', 'small')).join('');
   const asks = c.questions ? `<span class="hint">${esc(plural(c.questions, 'question'))} for you</span>` : '';
   const said = (p.reason || '').trim();
-  return `<div class="card nd-card"><div class="row"><b class="title-s grow">${esc(title)}</b>${flags}</div><div class="hint">${from}</div>${chips || asks ? `<div class="row nd-chips">${chips}${asks}</div>` : ''}${said ? `<div class="nd-say">“${esc(said.length > 280 ? said.slice(0, 279) + '…' : said)}”</div>` : ''}<div class="row"><span class="push"></span><button class="primary small" onclick="go('review',${jq(p.id)})">Review</button></div></div>`;
+  return `<div class="card nd-card"><div class="row"><b class="title-s grow">${esc(title)}</b>${flags}</div><div class="hint">${from}</div>${chips || asks ? `<div class="row nd-chips">${chips}${asks}</div>` : ''}${said ? `<div class="nd-say">“${esc(said.length > 280 ? said.slice(0, 279) + '…' : said)}”</div>` : ''}<div class="row"><span class="push"></span><button class="primary small" onclick="${p.kind === 'draft' ? `go('publish',${jq('of:' + String(p.id).replace(/^draft-/, ''))})` : `go('review',${jq(p.id)})`}">Review</button></div></div>`;
 }
 // an open question on Needs you (0.4.19): what is asked, then whose it is ("on the row harbor-pine of Client"), who
 // asked and when, and Show, which opens the definition it is on
@@ -6910,7 +7034,8 @@ async function renderNeeds(v){
   const link = (screen, arg, label) => `<button type="button" class="lnk" onclick="go(${jq(screen)}${arg ? ',' + jq(arg) : ''})">${esc(label)}</button>`;
   const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && !p.mine), said = (p) => ((PR.cards || {})[p.id] || {}).headline;
   const back = cameBack();
-  let h = (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your draft came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your draft is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('history')">See your draft</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
+  const mine = DRAFT && DRAFT.draft && DRAFT.draft.saves ? DRAFT.draft : null;
+  let h = (mine ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch</span></h3><div class="card need"><div class="row"><span class="grow"><b>${esc(plural(mine.saves, 'save'))} not published</b>${mine.by_ai ? ', from your AIs' : ''} · since ${esc(shortDate(mine.since))}</span><button class="primary small" onclick="go('publish')">Review and publish</button></div>${(mine.saves_said || []).length ? `<div class="hint">${esc(mine.saves_said.slice(0, 3).join(' · '))}${mine.saves_said.length > 3 ? ' · …' : ''}</div>` : ''}</div></section>` : '') + (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your branch is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('publish')">See your branch</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
   // open questions a person answers (0.4.19): they wait on the Review board's To settle too
   h += sec('Open questions', g.settle, `<div id="nd-settle">${(g.settleRows || []).map(settleRow).join('')}</div>`, g.settle > (g.settleRows || []).length ? `<button type="button" class="lnk" onclick="this.remove();settleAll()">Show all ${grouped(g.settle)}</button>` : link('areas', '', 'Review board'));
   h += sec('Suggestions waiting', g.proposals, pending.slice(0, 10).map(needCard).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
@@ -7118,7 +7243,7 @@ function rowsMini(rows, word){
   const cols = []; rows.forEach(r => Object.keys(r).forEach(k => { if (!cols.includes(k)) cols.push(k); }));
   const tr = (r) => `<tr>${cols.map(c => `<td>${rtValue(rtCell(r[c]))}</td>`).join('')}</tr>`;
   const head = `<thead><tr>${cols.map(c => `<th scope="col" title="${esc(c)}">${esc(labelOf(c))}</th>`).join('')}</tr></thead>`;
-  const caption = word === 'new' ? (rows.length === 1 ? '1 new row' : `${fmtN(rows.length)} new rows`) : (rows.length === 1 ? '1 row taken out' : `${fmtN(rows.length)} rows taken out`);
+  const caption = (word === 'new' ? (rows.length === 1 ? '1 new row' : `${fmtN(rows.length)} new rows`) : (rows.length === 1 ? '1 row taken out' : `${fmtN(rows.length)} rows taken out`)) + (cols.length > 6 ? ` · ${cols.length} fields: scroll sideways for the rest →` : '');
   const first = `<div class="scroll-x rt-wrap rv-rows"><table class="rt"><caption>${caption}</caption>${head}<tbody>${rows.slice(0, RV_ROWS).map(tr).join('')}</tbody></table></div>`;
   return first + (rows.length > RV_ROWS ? `<details class="rv-diff"><summary class="lnk">Show all ${fmtN(rows.length)}</summary><div class="scroll-x rt-wrap"><table class="rt">${head}<tbody>${rows.slice(RV_ROWS).map(tr).join('')}</tbody></table></div></details>` : '');
 }
@@ -8165,7 +8290,7 @@ function editorHtml(){
   if (e.readOnly) return viewerHtml(e);
   const head = e.isNew ? `<h1>New ${e.kind === 'constraint' ? 'guardrail' : e.kind}</h1><div class="desc">Fill in the template and save. ${e.kind === 'constraint' ? 'The rule is appended to the chosen file; the rest of that file stays exactly as it is.' : `The file goes to <code id="new-path">${esc(kindFolder[e.kind])}/${esc(snake(e.name||'<name>'))}.yaml</code>.`}</div><div class="form"><label>Name</label><input id="new-name" value="${esc(e.name)}" oninput="newNameChanged(this.value)">${e.kind==='constraint'?`<label>File</label><select onchange="ui.editor.constraintFile=this.value">${(O.constraint_files||[]).map(f => `<option ${e.constraintFile===f?'selected':''}>${esc(f)}</option>`).join('')}<option value="">new file: constraints/&lt;id&gt;.yaml</option></select>`:''}</div>` : `<div class="row"><h1>${esc(e.name)}<small>editing ${esc(e.file)}</small></h1></div>`;
   const back = String(e.seen || '').startsWith('back-');
-  return head + (back ? `<div class="banner" id="ed-back">Your draft takes this file out, and ${esc((DRAFT && DRAFT.draft && DRAFT.draft.main) || 'main')} still has it, as below. Save puts it back. To take it out after all: Save, Update my draft, then delete it again.</div>` : '') + `<div id="ed-diags"></div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" ${e.isNew?'oninput="ui.editor.touched=true"':''}>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="${e.isNew?'saveNew()':'saveEdit()'}">Save</button><button onclick="cancelEdit()">Cancel</button><span class="hint">⌘/Ctrl+S saves · the whole ontology is compiled with your text in place before anything is written</span><span class="grow"></span>${e.isNew || back ?'':'<button class="danger" onclick="deleteFile()">Delete file</button>'}</div>`;
+  return head + (back ? `<div class="banner" id="ed-back">Your branch takes this file out, and ${esc((DRAFT && DRAFT.draft && DRAFT.draft.main) || 'main')} still has it, as below. Save puts it back. To take it out after all: Save, Update my branch, then delete it again.</div>` : '') + `<div id="ed-diags"></div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" ${e.isNew?'oninput="ui.editor.touched=true"':''}>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="${e.isNew?'saveNew()':'saveEdit()'}">Save</button><button onclick="cancelEdit()">Cancel</button><span class="hint">⌘/Ctrl+S saves · the whole ontology is compiled with your text in place before anything is written</span><span class="grow"></span>${e.isNew || back ?'':'<button class="danger" onclick="deleteFile()">Delete file</button>'}</div>`;
 }
 // read-only: the same file, readonly, with no Save or Delete; Copy YAML, Open in YAML files and (for a shipped space) copy it into a space of your own
 function viewerHtml(e){

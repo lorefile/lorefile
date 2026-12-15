@@ -323,7 +323,10 @@ fn a_shipped_example_answers_as_it_always_did() {
     let cli = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["summary", "--no-examples", "--dir"]).arg(&dir).output().unwrap();
     let whole = String::from_utf8_lossy(&cli.stdout).to_string();
     let mut a = Agent::start(&dir);
+    // over MCP the summary has one more line near its top, the numbers a chat card draws (0.4.20)
     let summary = a.tool("summary", json!({}));
+    assert!(summary.lines().nth(2).is_some_and(|l| l.starts_with("At a glance: ")), "{}", summary);
+    let summary: String = summary.split_inclusive('\n').enumerate().filter(|(i, _)| !(2..=3).contains(i)).map(|(_, l)| l).collect();
     assert!(summary.starts_with(&whole) && !summary.contains("ontology map"), "the full summary, as `lorefile summary` prints it:\n{}", summary);
     // search answers with the bare list, describe and neighbors with no paging fields
     assert!(json(&a.tool("search", json!({ "query": "order" }))).is_array());
