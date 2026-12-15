@@ -2435,8 +2435,9 @@ pub struct DecisionSource {
 /// The kinds of place a decision is pointed at, known by name. Not part of the file format (amendment
 /// M5): `stability/decision-source-kinds.txt` lists them, the list may grow in a 0.4.x release, and
 /// another word is kept as written with W139. `file` (0.4.17): a plain file kept in the user's own
-/// storage (a screenshot, a PDF, a saved email), its path in `ref` and its https address in `link`.
-pub const DECISION_SOURCES: [&str; 9] = ["gmail", "slack", "call", "document", "contract", "meeting", "url", "run", "file"];
+/// storage (a screenshot, a PDF, a saved email), its path in `ref` and its https address in `link`. `schema` (0.4.22): a
+/// warehouse's table list an AI read with its own login (`learn_schema`), its place in `ref` (`acme-data.acme_ads`).
+pub const DECISION_SOURCES: [&str; 10] = ["gmail", "slack", "call", "document", "contract", "meeting", "url", "run", "file", "schema"];
 
 /// An approved exception to one rule, for one row (format 4): on an entity, for that row in every
 /// action; on an action, for that row in this action only (`input` names which input's row).

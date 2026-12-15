@@ -219,7 +219,7 @@ fn an_agent_over_http_reads_the_summary_and_its_saves_are_queued_in_words() {
     let (http_tools, carded) = without_cards(tools_reply["result"].clone());
     let mut carded = carded;
     carded.sort();
-    assert_eq!(carded, ["describe", "needs_you", "propose_bundle", "propose_change", "propose_patch", "summary"], "the six card tools, over HTTP only");
+    assert_eq!(carded, ["describe", "learn_schema", "needs_you", "propose_bundle", "propose_change", "propose_patch", "summary"], "the seven card tools, over HTTP only");
     assert!(!from_stdio[1]["result"].to_string().contains("resourceUri"), "no card over stdio");
     assert_eq!(from_stdio[1]["result"], http_tools, "tools/list: same tools");
 
@@ -355,7 +355,7 @@ fn server_discover_is_method_not_found_and_every_tool_says_whether_it_only_reads
     // the same list either way, but for the card HTTP declares on six tools (stdio has no host to draw it)
     let (http_tools, mut carded) = without_cards(over_http["result"].clone());
     carded.sort();
-    assert_eq!(carded, ["describe", "needs_you", "propose_bundle", "propose_change", "propose_patch", "summary"], "the six card tools, over HTTP only");
+    assert_eq!(carded, ["describe", "learn_schema", "needs_you", "propose_bundle", "propose_change", "propose_patch", "summary"], "the seven card tools, over HTTP only");
     assert_eq!(http_tools, over_stdio["result"], "the same list either way");
 }
 

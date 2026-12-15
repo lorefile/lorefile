@@ -268,6 +268,8 @@ footer a.ft-app{font-weight:var(--fw-strong)}
 .lg.no-line{grid-template-areas:"stamp say"}
 .lg-stamp{grid-area:stamp;display:flex;padding-top:var(--sp-1);min-width:0}
 .lg-line{grid-area:line;min-width:0}.lg-say{grid-area:say;min-width:0}.lg.say-first{grid-template-areas:"stamp say" "stamp line"}.lg-code{font-size:var(--fs-small);color:var(--ink-2)}
+/* a join a draft from a warehouse made and nobody checked (0.4.22): its chip, and one line under the link, dashed like a guess */
+.lg.say-first.has-unv{grid-template-areas:"stamp say" "stamp line" "stamp unv"}.lg-unv{grid-area:unv;min-width:0;font-size:var(--fs-small);color:var(--ink-2);border-left:2px dashed var(--warn);padding-left:var(--sp-2)}.unv-chip{margin-left:var(--sp-2)}
 .lg-rows{display:flex;flex-direction:column}
 .lg-rows > .lg{padding:var(--sp-3) 0;border-top:var(--hair) solid var(--rule)}
 .lg-rows > .lg:last-child{border-bottom:var(--hair) solid var(--rule)}
@@ -361,6 +363,7 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 @media (width < 720px){
   .lg{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"line stamp" "say say";column-gap:var(--sp-3)}
   .lg.say-first{grid-template-areas:"say stamp" "line line"}
+  .lg.say-first.has-unv{grid-template-areas:"say stamp" "line line" "unv unv"}
   .lg.no-line{grid-template-columns:minmax(0,1fr);grid-template-areas:"stamp" "say"}
   .lg-head .lg-stamp{display:none}
   .lg-stamp{padding-top:0}
@@ -5627,11 +5630,18 @@ async function setSections(d){
   }
   return h;
 }
-function linkLine(here, from, name, to, card, desc, editable, attr, retired, priv){
+function linkLine(here, from, name, to, card, desc, editable, attr, retired, priv, unv){
   const id = 'l-' + from + '.' + name, ent = (n) => n === here ? `<b>${esc(n)}</b>` : `<button type="button" class="lnk" onclick="go('entities',${jq(n)})">${esc(n)}</button>`;
-  // the sentence first, then the code names (0.4.19)
-  return `<div class="lg l-row say-first${retired ? ' is-retired' : ''}"${attr ? ' ' + attr : ''}><span class="lg-stamp">${stamp(desc ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line lg-code">${ent(from)} <span class="f-name">${esc(name)}</span> ${ent(to)}<span class="f-kind">${esc(card)}</span>${retired ? retiredTag(retired) : privateTag(priv)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, desc, { op: editable ? { op: 'set_relationship_description', type: from, relationship: name } : null, label: `the sentence for ${from} ${name} ${to}`, empty: 'No sentence yet. What does this link mean?' })}</div></div>`;
+  // the sentence first, then the code names (0.4.19); a join nobody checked says so under it (0.4.22)
+  return `<div class="lg l-row say-first${retired ? ' is-retired' : ''}${unv ? ' has-unv' : ''}"${attr ? ' ' + attr : ''}><span class="lg-stamp">${stamp(desc ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line lg-code">${ent(from)} <span class="f-name">${esc(name)}</span> ${ent(to)}<span class="f-kind">${esc(card)}</span>${retired ? retiredTag(retired) : privateTag(priv)}${unv ? notChecked(unv) : ''}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, desc, { op: editable ? { op: 'set_relationship_description', type: from, relationship: name } : null, label: `the sentence for ${from} ${name} ${to}`, empty: 'No sentence yet. What does this link mean?' })}</div>${unv ? unvLine(unv) : ''}</div>`;
 }
+// a join a draft from a warehouse made and nobody checked yet (0.4.22): the chip, and the line under the link
+const notChecked = (unv) => `<span class="tag warn caps small unv-chip" title="${esc('Not checked: ' + unv)}">Not checked</span>`;
+const unvLine = (unv) => `<div class="lg-unv"><b>Not checked</b> · ${esc(unv)}. Agents that read this link hear so. Its open question waits in <button type="button" class="lnk" onclick="go('needs')">Needs you</button>: answer it, or count the rows with your own login.</div>`;
+// the list's mark for it, beside "!" for a link with no sentence: a chip is too wide for the list
+const unvMark = (unv) => `<span class="gap" title="${esc('Not checked: ' + unv)}" aria-label="not checked">?</span>`;
+// the links of a described entity that nobody checked, by `Entity.link`
+const unvOf = (d) => Object.fromEntries(((d && Array.isArray(d.unverified)) ? d.unverified : []).map(u => [u.link, u.unverified]));
 // Notes about one entity (the right panel; on a phone, the fold-out under the title)
 function entityNotes(d, ft, own, undesc){
   const terms = ft.terms || (O.glossary || []).filter(g => g.means === d.name);
@@ -5707,8 +5717,8 @@ async function thingsBody(d, own, inh){
       + await setSections(d)
       + (inh.length ? `<h4 class="lg-h">From ${esc(d.extends)} <span class="hint">· the parent's fields, read-only here</span></h4><div class="lg-rows">${inh.map(inheritedRow).join('')}</div>` : '');
   } else if (ui.typeTab === 'links') {
-    const can = !ro();
-    const out = d.relationships.filter(r => !r.from).map(r => linkLine(d.name, d.name, r.name, r.to, r.cardinality, r.description, can, '', r.retired, r.private)), inc = d.incoming.filter(r => !r.ends_at).map(r => linkLine(d.name, r.from, r.name, d.name, r.cardinality, r.description, can, '', null, r.private));
+    const can = !ro(), unv = unvOf(d);
+    const out = d.relationships.filter(r => !r.from).map(r => linkLine(d.name, d.name, r.name, r.to, r.cardinality, r.description, can, '', r.retired, r.private, unv[d.name + '.' + r.name])), inc = d.incoming.filter(r => !r.ends_at).map(r => linkLine(d.name, r.from, r.name, d.name, r.cardinality, r.description, can, '', null, r.private, unv[r.from + '.' + r.name]));
     const fromL = d.relationships.filter(r => r.from).map(r => linkLine(d.name, r.from, r.name, r.to, r.cardinality, r.description, can, '', r.retired)).concat(d.incoming.filter(r => r.ends_at).map(r => linkLine(d.name, r.from, r.name, r.ends_at, r.cardinality, r.description, can)));
     body = `${lead('this tab', `How ${esc(d.name)} connects to other entities. Each link's sentence is what an agent reads when it follows it.`, '', 'lg-intro')}` + (out.concat(inc).length ? `<div class="lg-rows">${out.concat(inc).join('')}</div>` : (fromL.length ? '' : `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p></div>`))
       + (fromL.length ? `<h4 class="lg-h">From ${esc(d.extends)}</h4><div class="lg-rows">${fromL.join('')}</div>` : '')
@@ -5879,12 +5889,12 @@ async function renderLinks(v){
   let list = `<button class="small add-btn" ${can ? '' : 'disabled'} onclick="go('links','new')">${icon('plus', 'sm')} Add a link</button>` + lstBox('links', 'Filter links', LL) + lstHead(LL), g = null;
   LL.rows.forEach((r, i) => {
     if (r.from !== g) { g = r.from; list += `<h4>${esc(labelOf(g))}</h4>`; }
-    const mark = r.retired ? retiredTag(r.retired) : (r.description || '').trim() ? '' : `<span class="gap" title="no sentence yet">!</span>`;
+    const mark = r.retired ? retiredTag(r.retired) : (r.description || '').trim() ? (r.unverified ? unvMark(r.unverified) : '') : `<span class="gap" title="no sentence yet">!</span>`;
     list += frameItem(name === key(r), LL, i, `go('links',${jq(key(r))})`, `${esc(r.from)} → ${esc(linkWords(r.name))} → ${esc(r.to)}`, '', mark, r.description || '');
   });
   if (!LL.rows.length && !LL.failed) list += `<div class="hint idx-foot">${LQ.links ? 'No links match.' : 'No links yet.'}</div>`;
   list += lstFoot(LL);
-  if (f.rels.length) list += `<div class="hint idx-foot">! marks a link with no sentence yet.</div>`;
+  if (f.rels.length) list += `<div class="hint idx-foot">! marks a link with no sentence yet.${LL.rows.some(r => r.unverified) ? ' ? marks a join nobody has checked yet.' : ''}</div>`;
   const looks = f.relsNoDesc.length ? [[`${esc(plural(f.relsNoDesc.length, 'link'))} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence yet`, '<span class="hint">the ! in the list</span>']] : [];
   if (editing) { v.innerHTML = frameOther(list, 'Links', phoneBack('Links', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (adding) { v.innerHTML = frameOther(list, 'Links', phoneBack('Links', "go('links')") + roBanner() + await addLinkHtml()); return; }
@@ -5904,7 +5914,7 @@ async function renderLinks(v){
   let body = '';
   if (tab === 'about') {
     const joins = d && d.source ? `<div class="drow"><span class="hint">Joined by</span><span class="mono">${esc([d.source.table, d.source.from_key || d.source.keys || d.source.key].flat().filter(Boolean).join(' · ') || JSON.stringify(d.source))}</span></div>` : '';
-    body = `<div class="lg-rows">${linkLine('', r.from, r.name, r.to, r.cardinality, r.description, can, '', r.retired, r.private)}</div><div class="details">${`<div class="drow"><span class="hint">From</span><span>${ent(r.from)}</span></div><div class="drow"><span class="hint">To</span><span>${ent(r.to)}</span></div><div class="drow"><span class="hint">How many</span><span>${esc(r.cardinality || 'not said')}</span></div>`}${joins}</div>`;
+    body = `<div class="lg-rows">${linkLine('', r.from, r.name, r.to, r.cardinality, r.description, can, '', r.retired, r.private, r.unverified || (d && typeof d.unverified === 'string' ? d.unverified : null))}</div><div class="details">${`<div class="drow"><span class="hint">From</span><span>${ent(r.from)}</span></div><div class="drow"><span class="hint">To</span><span>${ent(r.to)}</span></div><div class="drow"><span class="hint">How many</span><span>${esc(r.cardinality || 'not said')}</span></div>`}${joins}</div>`;
   } else if (tab === 'used') {
     const tone = (s) => s === 'block' ? 'stop' : s === 'warn' ? 'warn' : 'plain';
     body = (cons.length ? `<h4 class="lg-h">Guardrails on it · ${cons.length}</h4><div class="lg-rows">${cons.map(c => `<div class="lg g-row no-line"><span class="lg-stamp">${stamp(TR('guardrail', c.id))}</span><div class="lg-say">${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')} <button type="button" class="lnk g-name" onclick="go('rules',${jq(c.id)})">${esc(c.name || c.id)}</button> <span class="f-kind mono">${esc(c.id)}</span></div></div>`).join('')}</div>` : '')
@@ -5913,7 +5923,8 @@ async function renderLinks(v){
     body = await yamlTab(r.file || (d && d.file) || (await describe(r.from).catch(() => ({}))).file, r.from, 'type');
   }
   if (route.screen !== 'links' || route.arg && route.arg !== name) return;
-  const notes = frameAbout(`About this link`, stamp(r.description ? { grade: 'ungraded' } : { grade: 'undescribed' }, { big: true }), [['From', ent(r.from)], ['To', ent(r.to)], ['How many', esc(r.cardinality || 'not said')], r.retired ? ['Retired', retiredTag(r.retired)] : null, r.private ? ['Private', privateTag(r.private)] : null]) + stepLooks(looks, 'Every link has a sentence.');
+  const unvR = r.unverified || (d && typeof d.unverified === 'string' ? d.unverified : null);
+  const notes = frameAbout(`About this link`, stamp(r.description ? { grade: 'ungraded' } : { grade: 'undescribed' }, { big: true }), [['From', ent(r.from)], ['To', ent(r.to)], ['How many', esc(r.cardinality || 'not said')], unvR ? ['Checked', `${notChecked(unvR)} <span class="hint">${esc(unvR)}</span>`] : null, r.retired ? ['Retired', retiredTag(r.retired)] : null, r.private ? ['Private', privateTag(r.private)] : null]) + stepLooks(looks, 'Every link has a sentence.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Links')}${d && d.file ? ` · <span class="mono">${esc(d.file)}</span>` : ''}`, title: `${esc(r.from)} → ${esc(linkWords(r.name))} → ${esc(r.to)}`, menu: ([can ? [`Add a link from ${r.from}`, `ui.lf.from=${jq(r.from)};go('links','new')`] : null, ['Open the YAML file', "frameTab('yaml')"]]) });
   v.innerHTML = framePage({ list, listName: 'Links', head, top: roBanner(), tabs, tab, body, notes, about: 'About this link', sum: `${r.from} → ${r.to}`, back: 'Links', label: key(r) });
   frameScroll();

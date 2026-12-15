@@ -38,7 +38,7 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
 
 /// What a person's own AI is told instead of `READS_MAIN` (My branch, Part 6).
-const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file) is saved to their branch at once, and you can build on it in your next call; describe, search, list and summary mark what comes from it \"in your branch, not yet published\" (other answers include it unmarked), so say so to the user and never pass it off as agreed. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change.";
+const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file, learn_schema) is saved to their branch at once, and you can build on it in your next call; describe, search, list and summary mark what comes from it \"in your branch, not yet published\" (other answers include it unmarked), so say so to the user and never pass it off as agreed. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change.";
 /// What agents are told at connect time about format 5's two arguments (format 5 spec, step 14).
 const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio, the agent token and a named token made with --private may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
 /// 0.4.14: a template whose tables are its kinds, each with its own source (one client's, one brand's,
@@ -58,7 +58,7 @@ const REFERENCES_READ: &str = "Definitions may list `references` (in `describe`)
 /// What agents are told about saving what a run taught (0.3.6, #11).
 const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
 
-const FILE_RECIPE: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). If they ask you to save the file, they mean its shape and meaning, not its rows: ask the questions `match_file` returns, then call `learn_file` with the answers. Save a file without saying which number counts only when the user says so, and pass their words as `skip_because`. Lorefile never stores rows or example values. A saved file waits for a person to accept it in Lorefile; give the user the `review_at` link when there is one. A screenshot, an email or a PDF kept as proof is not this: see `where_is` with `file`.";
+const FILE_RECIPE: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). If they ask you to save the file, they mean its shape and meaning, not its rows: ask the questions `match_file` returns, then call `learn_file` with the answers. Save a file without saying which number counts only when the user says so, and pass their words as `skip_because`. Lorefile never stores rows or example values. A saved file waits for a person to accept it in Lorefile; give the user the `review_at` link when there is one. A screenshot, an email or a PDF kept as proof is not this: see `where_is` with `file`. To draft from a database or a warehouse, read its table list with your own login and call `learn_schema`. Never send rows or query text.";
 const FILE_RECIPE_READ: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). Lorefile never stores rows or example values.";
 
 /// Who an agent's change is by over MCP: stdio, Claude Code's header. A connection that signed
@@ -76,7 +76,7 @@ fn plural_warnings(n: usize) -> String {
 }
 
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
-const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"];
+const PROPOSE_TOOLS: [&str; 6] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle", "learn_schema"];
 
 /// The messages of a request's body: one, or a batch.
 #[cfg(feature = "serve")]
@@ -201,7 +201,7 @@ fn file_schema(learn: bool) -> Json {
 pub fn annotations_for(name: &str) -> Json {
     match name {
         // propose_bundle never writes: it always waits for a person, who accepts it as one
-        "propose_patch" | "learn_file" | "learn_run" | "propose_bundle" => json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }),
+        "propose_patch" | "learn_file" | "learn_run" | "propose_bundle" | "learn_schema" => json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }),
         n if READ_TOOLS.contains(&n) => json!({ "readOnlyHint": true, "openWorldHint": false }),
         // propose_change, and any tool added later that nobody has marked: not read-only
         _ => json!({ "readOnlyHint": false, "openWorldHint": false }),
@@ -585,6 +585,11 @@ fn tool_list() -> Json {
             "name": "learn_file",
             "description": "Save what a file means, so the next file of the same shape is read the same way by any agent: one entity with every column as a field (the file's own names, types, the key), where its rows come from (a file the user gives the agent), and from the user's answers the number that counts and the rows that do not. Saved as one change a person accepts. Send the same columns as to match_file, one short description per column (what it is and its unit; never quote values from the file), and `answers`. Without `answers` nothing is saved and you get the questions to ask. `answers: {}` saves the shape alone, and only together with `skip_because`, the user's own words for leaving the number out; without them the questions come back marked 'ask the user now'. Lorefile never stores rows or example values.",
             "inputSchema": file_schema(true)
+        },
+        {
+            "name": "learn_schema",
+            "description": crate::warehouse::TOOL_WORDS,
+            "inputSchema": crate::warehouse::input_schema()
         },
         {
             "name": "learn_run",
@@ -2361,7 +2366,7 @@ impl<'a> Server<'a> {
         // a space in an older format is read and checked, never saved to, until a person migrates it
         // (W157): every tool that would save answers with that sentence (`learn_run` without
         // `answers` only lists what it would save)
-        let saves = matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file") || (name == "learn_run" && args.get("answers").is_some_and(|a| !a.is_null()));
+        let saves = matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file") || (matches!(name, "learn_run" | "learn_schema") && args.get("answers").is_some_and(|a| !a.is_null()));
         if saves {
             if let Some(sentence) = self.ont.older_refusal() {
                 return Self::text(sentence, true);
@@ -2384,7 +2389,7 @@ impl<'a> Server<'a> {
         self.sees.set(sees);
         let mut args = args.clone();
         if let Some(o) = args.as_object_mut() {
-            if !sees || !PRIVATE_TOOLS.contains(&name) || matches!(name, "propose_patch" | "propose_change" | "learn_file" | "learn_run") {
+            if !sees || !PRIVATE_TOOLS.contains(&name) || matches!(name, "propose_patch" | "propose_change" | "learn_file" | "learn_run" | "learn_schema") {
                 o.remove("include_private");
             }
         }
@@ -2424,7 +2429,7 @@ impl<'a> Server<'a> {
             }
         }
         let queued = || out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).is_some_and(|j| j["queued"].as_str().is_some_and(|q| !q.is_empty()));
-        if self.private_held && matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file" | "learn_run") && queued() {
+        if self.private_held && matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file" | "learn_run" | "learn_schema") && queued() {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
                 c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_HELD } else { PRIVATE_HELD } }));
             }
@@ -2506,6 +2511,20 @@ impl<'a> Server<'a> {
                 // (`patron.csv` drafts `Patron`)
                 if let Some(d) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).and_then(|j| j["draft"]["entity"].as_str().map(str::to_string)) {
                     k.push(d);
+                }
+                k
+            }
+            // a table list the caller sends (0.4.22): its table and column names are its own words, and so are the
+            // names drafted from them; it is matched against what is shown only
+            "learn_schema" => {
+                let mut k: Vec<String> = Vec::new();
+                for t in args.get("tables").and_then(|t| t.as_array()).into_iter().flatten() {
+                    k.extend(t["name"].as_str().map(str::to_string));
+                    k.extend(t["columns"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str().map(str::to_string)));
+                }
+                // the names drafted from them, as the answer says them (it was planned on what is shown)
+                if let Some(j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                    k.extend(crate::warehouse::names_in(&j));
                 }
                 k
             }
@@ -2694,6 +2713,7 @@ impl<'a> Server<'a> {
                 }
                 Self::diags_held_back(self.learn_file_hidden(p, args), p)
             }
+            "learn_schema" => Self::diags_held_back(self.learn_schema_hidden(p, args), p),
             // an entity's open warnings worked out on the public view are said only where the whole space
             // has them too: a private key field is no missing key (0.4.15 review)
             "describe" | "where_is" if args.get("url").is_none_or(|u| u.is_null()) => Self::open_confirmed(view().call_tool_inner(name, args), &p.public.ont, self.ont, name == "where_is"),
@@ -2832,6 +2852,8 @@ impl<'a> Server<'a> {
                         // before it writes, even where its client never showed it the connect-time text
                         let open = Self::open_of(ont, &j, false);
                         Self::put_open(&mut j, &open);
+                        // a join a draft from a warehouse made and nobody checked (0.4.22): every AI that reads it hears so
+                        crate::warehouse::put_unverified(ont, &mut j, false);
                         // the page's address for it (chat cards): over HTTP only
                         if let Some(l) = self.open_link(j["kind"].as_str().unwrap_or(""), j["name"].as_str().unwrap_or(&n)) {
                             j["open_at"] = json!(l);
@@ -2986,6 +3008,7 @@ impl<'a> Server<'a> {
                     Ok(mut j) => {
                         let open = Self::open_of(ont, &j, true);
                         Self::put_open(&mut j, &open);
+                        crate::warehouse::put_unverified(ont, &mut j, true);
                         Self::text(Self::pretty(&j), false)
                     }
                     Err(e) => self.data_error(e),
@@ -3137,6 +3160,7 @@ impl<'a> Server<'a> {
             "match_file" => self.match_file(args),
             "needs_you" => Self::text(Self::pretty(&self.needs_you()), false),
             "learn_file" => self.learn_file(args),
+            "learn_schema" => self.learn_schema(args),
             "learn_run" => self.learn_run(args),
             "propose_change" => {
                 let file = Self::arg_str(args, &["file", "path"]).unwrap_or_default();
@@ -3586,6 +3610,113 @@ impl<'a> Server<'a> {
         Self::text(Self::pretty(&j), false)
     }
 
+    /// `learn_schema` (0.4.22, specs/2026-12-16-draft-from-warehouse.md): a first draft from a warehouse's table
+    /// list, which the person's AI read with its own login. Without `answers` nothing is saved: what it would make,
+    /// the questions and the joins to count come back. With them, one save on the person's branch (My branch), or
+    /// one suggestion on its own `imports/<id>` branch for any other caller.
+    fn learn_schema(&self, args: &Json) -> Json {
+        self.learn_schema_on(self, None, args)
+    }
+
+    /// `learn_schema` for a caller who may not see private definitions (M9): the tables are matched against what
+    /// is shown only, and a plan that would touch a private definition is refused in `describe`'s words.
+    fn learn_schema_hidden(&self, p: &Private<'_>, args: &Json) -> Json {
+        let view = self.on(p.public);
+        self.learn_schema_on(&view, Some(p), args)
+    }
+
+    /// `learn_schema`, matching the tables against `view`'s space and saving to this one.
+    fn learn_schema_on(&self, view: &Server<'_>, hidden: Option<&Private<'_>>, args: &Json) -> Json {
+        let replaces = match self.replaces_arg(self.ont, args) {
+            Ok(r) => r,
+            Err(refused) => return refused,
+        };
+        let args = &Self::without_replaces(args);
+        // one rule for every large save: the server's bundle limit
+        let size = serde_json::to_string(args).map(|t| t.len()).unwrap_or(0);
+        if size > self.max_bundle {
+            return Self::text(format!("this call is {:.1} MB, and this server takes at most {:.1} MB in one save: send one dataset, or one name prefix, at a time (nothing was saved)", size as f64 / 1_048_576.0, self.max_bundle as f64 / 1_048_576.0), true);
+        }
+        let input = match crate::warehouse::parse(args) {
+            Ok(i) => i,
+            Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
+        };
+        // the AI app's name, as History and the Publish screen say it ("ChatGPT" of "ChatGPT for Priya Shah")
+        let who = crate::review::who_for(&self.via, &[]);
+        let agent = who.split(" for ").next().unwrap_or(&who).trim().to_string();
+        let ctx = crate::warehouse::Ctx { person: self.mine.as_ref().map(|m| m.person.clone()), agent: Some(agent).filter(|a| !a.is_empty() && !matches!(a.as_str(), "An agent" | "An AI app" | "an agent")), today: crate::trust::today() };
+        let d = match crate::warehouse::plan(view.ont, &input, &ctx) {
+            Ok(d) => d,
+            Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
+        };
+        if let Some(p) = hidden {
+            if let Some(n) = d.ops.iter().find_map(|op| crate::private::touched_by_op(self.ont, p.set, op)) {
+                return Self::text(crate::private::not_shown(&n), true);
+            }
+        }
+        let mut j = crate::warehouse::answer(&d);
+        if input.answers.is_none() {
+            j["saved"] = json!(false);
+            j["next"] = json!(crate::warehouse::NEXT_WORDS);
+            return Self::text(Self::pretty(&j), false);
+        }
+        if d.ops.is_empty() {
+            j["saved"] = json!(false);
+            j["say"] = json!(format!("Nothing to save: {} the space already has {} left alone.", crate::warehouse::things(d.left_alone), if d.left_alone == 1 { "was" } else { "were" }));
+            return Self::text(Self::pretty(&j), false);
+        }
+        let mine_pending = self.pending();
+        let start: Vec<(String, String)> = mine_pending.iter().map(|(f, t)| (f.clone(), t.clone())).collect();
+        let plan = match patch::plan_many_unbounded(self.ont, &start, &d.ops) {
+            Ok(mut p) => {
+                p.files.retain(|(f, t)| mine_pending.get(f) != Some(t));
+                p
+            }
+            Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
+        };
+        let reason = input.reason.clone().unwrap_or_else(|| format!("{} read the table list of {} {} with its own login", ctx.agent.clone().unwrap_or_else(|| "An agent".into()), crate::warehouse::kind_words(&input.source.kind), crate::warehouse::where_words(&input.source)));
+        let line = edit::sentence(&d.line);
+        let before = validate::validate(self.ont);
+        // My branch: one save, one commit, on the person's branch
+        if let Some(m) = &self.mine {
+            let earlier = m.saves.iter().rev().find(|x| x.live() && x.via == self.via && (x.summary == line || x.corrected.last() == Some(&line))).map(|x| x.id.clone());
+            let corrects = replaces.clone().or(earlier);
+            let touched = edit::Touched::Defs(plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect());
+            if let Some(a) = self.save_mine(&plan.files, &d.line, &reason, None, corrects.as_deref(), &before, Some(touched)) {
+                let Some(mut out) = a["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) else { return a };
+                let saved = out["queued"].is_string();
+                crate::warehouse::merge_answer(&mut out, &j);
+                out["saved"] = json!(saved);
+                out["say"] = json!(if saved { crate::warehouse::saved_words(&d, &format!("{}'s branch", m.person), &m.person) } else { format!("Not saved cleanly: the change has {} error(s); see diagnostics.", out["errors"]) });
+                return Self::text(Self::pretty(&out), false);
+            }
+        }
+        // the same draft still waiting: not queued twice
+        if let Some(old) = proposals::list(&self.ont.root).into_iter().find(|p| p.status == "pending" && p.files.len() == plan.files.len() && p.files.iter().all(|f| plan.files.iter().any(|(n, t)| *n == f.file && *t == f.content))) {
+            j["saved"] = json!(false);
+            j["queued"] = json!(old.id);
+            j["say"] = json!(format!("Already waiting as {}, exactly as drafted: nothing new to save. A person accepts it in Lorefile (Agents › To review){}.", old.id, self.review_link(&old.id).map(|l| format!(": {}", l)).unwrap_or_default()));
+            return Self::text(Self::pretty(&j), false);
+        }
+        // any other caller: one suggestion on its own imports/<id> branch, which opens on the big-import summary
+        let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
+        let spaces_root = self.history_root.clone().unwrap_or_else(|| self.ont.root.clone());
+        match crate::bundle::queue_within(self.ont, &before, &spaces_root, &plan.files, &reason, &self.via, &line, crate::bundle::BUNDLE, branch, self.max_bundle) {
+            Ok(mut q) => {
+                q.resent = replaces.is_some();
+                let mut out = crate::bundle::answer(&q, self.review_link(&q.proposal.id), self.edit);
+                if let Some(id) = replaces {
+                    self.set_aside_replaced(self.ont, &id, &q.proposal.id, &mut out);
+                }
+                crate::warehouse::merge_answer(&mut out, &j);
+                out["saved"] = json!(true);
+                out["say"] = json!(crate::warehouse::saved_words(&d, &format!("a suggestion, {}", q.proposal.id), ctx.person.as_deref().or(input.answers.as_ref().and_then(|a| a.by.as_deref())).unwrap_or("a person")));
+                Self::text(Self::pretty(&out), false)
+            }
+            Err(e) => Self::text(format!("{} (nothing was saved)", e), true),
+        }
+    }
+
     /// The `learn_run` proposals still waiting for a person.
     fn pending_runs(&self) -> Vec<Proposal> {
         proposals::list(&self.ont.root).into_iter().filter(|p| p.status == "pending" && p.run.is_some()).collect()
@@ -3898,7 +4029,7 @@ pub struct Hub<'r> {
     /// My branch: the person whose own AI this caller is (HTTP only, set by the server that knows
     /// the caller); `None` for every other caller, who reads main and whose saves wait as suggestions.
     pub mine: Option<Mine>,
-    /// Chat cards (specs/2026-12-15-chat-cards.md, experimental): over HTTP the six card tools declare
+    /// Chat cards (specs/2026-12-15-chat-cards.md, experimental): over HTTP the seven card tools declare
     /// `_meta.ui`, `ui://lorefile/card-*.html` is served, and their answers carry `structuredContent`.
     /// Never over stdio (decision 7).
     pub cards: bool,
@@ -4160,7 +4291,7 @@ impl Hub<'_> {
         // a person's own AI is told where its saves go (My branch, Part 6)
         if let Some(m) = &self.mine {
             for t in tools.as_array_mut().into_iter().flatten() {
-                if matches!(t["name"].as_str(), Some("propose_patch" | "propose_change" | "propose_bundle" | "learn_file")) {
+                if matches!(t["name"].as_str(), Some("propose_patch" | "propose_change" | "propose_bundle" | "learn_file" | "learn_schema")) {
                     if let Some(d) = t["description"].as_str() {
                         t["description"] = json!(format!("{} For you, as {}'s own AI: it is saved to {}'s branch, which you read at once (marked \"in your branch, not yet published\"); {} publishes it on the page.", d, m.person, m.person, m.person));
                     }
@@ -4171,7 +4302,7 @@ impl Hub<'_> {
         if !SQL_HERE {
             without_sql(&mut tools);
         }
-        // chat cards (experimental, HTTP only): the six card tools say which page draws their answer
+        // chat cards (experimental, HTTP only): the seven card tools say which page draws their answer
         if self.cards {
             for t in tools.as_array_mut().into_iter().flatten() {
                 if crate::card::TOOLS.contains(&t["name"].as_str().unwrap_or("")) {

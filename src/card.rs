@@ -1,5 +1,5 @@
 //! Chat cards (specs/2026-12-15-chat-cards.md, experimental): the page Claude and ChatGPT draw a tool's
-//! answer with, through MCP Apps (SEP-1865, `io.modelcontextprotocol/ui`). Over HTTP the six card tools
+//! answer with, through MCP Apps (SEP-1865, `io.modelcontextprotocol/ui`). Over HTTP the seven card tools
 //! say `_meta.ui.resourceUri`, the host reads `ui://lorefile/card-<version>.html` once, and each answer
 //! carries `structuredContent`, which the card draws.
 //!
@@ -10,7 +10,7 @@
 use serde_json::{json, Map, Value as Json};
 
 /// The tools that carry a card (decision 1).
-pub const TOOLS: [&str; 6] = ["propose_patch", "propose_change", "propose_bundle", "describe", "summary", "needs_you"];
+pub const TOOLS: [&str; 7] = ["propose_patch", "propose_change", "propose_bundle", "describe", "summary", "needs_you", "learn_schema"];
 
 /// The card's type, as MCP Apps names it.
 pub const MIME: &str = "text/html;profile=mcp-app";
@@ -83,6 +83,8 @@ pub fn of(tool: &str, args: &Json, answer: &Json, page: Option<&str>) -> Option<
     let text = answer["content"][0]["text"].as_str()?;
     let card = match tool {
         "propose_patch" | "propose_change" | "propose_bundle" => save(&serde_json::from_str::<Json>(text).ok()?),
+        // a draft from a warehouse (0.4.22): the save card once it is saved; its first, dry answer has none
+        "learn_schema" => Some(serde_json::from_str::<Json>(text).ok()?).filter(|j| j["saved"] == true).map(|j| save(&j))?,
         "describe" => entity(&serde_json::from_str::<Json>(text).ok()?),
         "needs_you" => needs(&serde_json::from_str::<Json>(text).ok()?),
         "summary" => {

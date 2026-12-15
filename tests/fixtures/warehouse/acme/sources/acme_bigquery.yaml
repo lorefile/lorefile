@@ -1,0 +1,6 @@
+connection: acme_bigquery
+kind: bigquery
+description: Acme's ads warehouse. Agents query it with their own BigQuery login.
+project: acme-data
+dataset: acme_ads
+status: proposed
