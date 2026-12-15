@@ -329,7 +329,11 @@ fn retired_counts(sc: &Scope) -> Vec<String> {
             || match r.what {
                 What::Entity => ont.domain_of(&r.name).is_some_and(|a| sc.area.as_deref().is_some_and(|w| in_area(&a, w))),
                 What::Action => ont.action(&r.name).is_some_and(|a| a.input_entities().iter().any(|(_, t)| sc.types.iter().any(|x| x.name == *t))),
-                What::Word => ont.glossary.iter().find(|g| g.term == r.name).is_some_and(|g| sc.types.iter().any(|t| ont.type_(&g.means).is_some_and(|m| m.name == t.name) || ont.word_field(&g.means).is_some_and(|(e, _)| e == t.name))),
+                // the word's entity worked out once, not once per entity in the scope (0.4.21 review)
+                What::Word => ont.glossary.iter().find(|g| g.term == r.name).is_some_and(|g| {
+                    let e = ont.type_(&g.means).map(|m| m.name.clone()).or_else(|| ont.word_field(&g.means).map(|(e, _)| e));
+                    e.is_some_and(|e| sc.types.iter().any(|t| t.name == e))
+                }),
                 _ => true,
             }
     };

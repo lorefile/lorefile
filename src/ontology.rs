@@ -299,6 +299,9 @@ pub struct Ontology {
     /// Everyone who owns, reviews or approves something (`people::answering`), worked out the
     /// first time a search names one: what owner hits come from (screen-gaps batch 5).
     answering: std::sync::OnceLock<Vec<crate::people::One>>,
+    /// People as `people::derive` names them from the space alone (no history), worked out the first time the
+    /// sidebar's step 8, a plain name for who made a save, or History asks (0.4.21 review: every summary did it).
+    people_seen: std::sync::OnceLock<crate::people::Derived>,
 }
 
 /// What `from_raw` indexes (readiness spec, work package 2). Positions are into
@@ -817,6 +820,7 @@ impl Ontology {
             masked: self.masked.clone(),
             idx: Index::default(),
             answering: std::sync::OnceLock::new(),
+            people_seen: std::sync::OnceLock::new(),
         };
         edit(&mut o);
         o.reindex();
@@ -1520,6 +1524,7 @@ impl Ontology {
         self.graded = trust::resolve(self);
         // who decided what is part of how People names someone: worked out again when asked
         self.answering = std::sync::OnceLock::new();
+        self.people_seen = std::sync::OnceLock::new();
     }
 
     /// The grade of one thing right now.
@@ -1829,7 +1834,9 @@ impl Ontology {
         }
         self.glossary
             .iter()
-            .filter(|g| g.retired.is_none() && g.means.contains('.'))
+            // the field's own name first: `word_field` reads every action and guardrail, so it runs only for words
+            // about a field of this name (0.4.21 review: describe took seconds with many field words)
+            .filter(|g| g.retired.is_none() && g.means.split_once('.').is_some_and(|(_, f)| f.trim().eq_ignore_ascii_case(field)))
             .filter(|g| self.word_field(&g.means).is_some_and(|(e, f)| f == field && self.is_a(entity, &e)))
             .collect()
     }
@@ -2229,6 +2236,11 @@ impl Ontology {
     /// Everyone who owns, reviews or approves something, as People names them (worked out once).
     pub fn answering(&self) -> &[crate::people::One] {
         self.answering.get_or_init(|| crate::people::answering(self))
+    }
+
+    /// `people::derive(self, &[])`, worked out once for this loaded space (0.4.21).
+    pub fn people_seen(&self) -> &crate::people::Derived {
+        self.people_seen.get_or_init(|| crate::people::derive(self, &[]))
     }
 
     /// Areas and sub-areas, field sets and owners as hits (screen-gaps batch 5, Find #5): "reclaim"

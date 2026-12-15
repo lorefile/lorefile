@@ -451,7 +451,9 @@ pub fn cards(repo: &Repo, d: &Draft, all: &[Save], main: &crate::ontology::Ontol
             // "ChatGPT for Priya Shah", and a sign-in People can't tie to a person (0.4.21)
             let (who, unsure) = crate::review::who_for_unsure(&s.via, &names);
             j["who"] = json!(who);
-            if let Some(u) = unsure {
+            // asked only where People can act on that name: a sign-in it has never seen would open "Nobody here is
+            // called …" (0.4.21 review); the card then says the sign-in as it is
+            if let Some(u) = unsure.filter(|u| main.people_seen().find(u).is_some()) {
                 j["who_unsure"] = json!(u);
             }
             // the space's policy (#76): what it denies an agent can't be ticked; a second person's yes is asked

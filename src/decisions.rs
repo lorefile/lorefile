@@ -519,6 +519,17 @@ pub const RULE_STARTS: [&str; 20] = ["record", "keep", "treat", "use", "store", 
 /// whether Globex accepted the fee", "Keep or drop the old status").
 const ASKING: [&str; 13] = ["whether", "or", "if", "which", "what", "who", "whom", "whose", "when", "where", "why", "how", "either"];
 
+/// The instruction words that are nouns too ("Store 14 is missing", "Record count for March", "Use case for the
+/// export"): one reads as an instruction only when what follows is a word an instruction takes (`TAKES`, 0.4.21 review).
+const ALSO_NOUNS: [&str; 7] = ["record", "store", "model", "track", "use", "capture", "leave"];
+
+/// What follows an instruction in a rule: "Record the …", "Store each …", "Use only …".
+const TAKES: [&str; 21] = ["the", "a", "an", "each", "every", "all", "any", "it", "them", "its", "their", "this", "that", "these", "those", "one", "both", "only", "as", "no", "our"];
+
+/// After "do not", "don't" or "never": a person saying what they don't know yet, not a rule ("Don't know who owns
+/// the feed yet", "Never heard back from Globex").
+const NOT_YET: [&str; 8] = ["know", "have", "heard", "seen", "got", "yet", "sure", "remember"];
+
 /// Whether an open entry's statement reads as a rule for how to record or read something, not a question a
 /// person answers (W184): no `?` anywhere, and its first words an instruction (`RULE_STARTS`) not followed by an
 /// asking word (`ASKING`). When in doubt it says no: a question in another language, or a rule that starts
@@ -529,16 +540,26 @@ pub fn reads_as_rule(statement: &str) -> bool {
         return false;
     }
     let words: Vec<String> = t.split_whitespace().map(|w| w.replace('’', "'").trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()).collect();
+    // a choice anywhere in it ("Use net or gross revenue for the bonus") is for a person to make
+    if words.iter().any(|w| w == "or") {
+        return false;
+    }
     RULE_STARTS.iter().any(|start| {
         let first: Vec<&str> = start.split(' ').collect();
         if words.len() < first.len() || words.iter().zip(&first).any(|(w, f)| w != f) {
             return false;
         }
         // "Record whether …", "Keep or drop …": a job for a person; an instruction alone ("Never.") is no rule
-        match words.get(first.len()) {
-            Some(next) => !ASKING.contains(&next.as_str()),
-            None => false,
+        let Some(next) = words.get(first.len()).map(String::as_str) else { return false };
+        if ASKING.contains(&next) {
+            return false;
         }
+        // "Store 14 is missing …" is about a store; "Store the fee in USD" is a rule
+        if ALSO_NOUNS.contains(start) && !TAKES.contains(&next) {
+            return false;
+        }
+        // "Don't know who owns the feed yet": nobody knows yet, which is a question
+        !(matches!(*start, "do not" | "don't" | "never") && NOT_YET.contains(&next))
     })
 }
 
@@ -559,7 +580,8 @@ pub fn op_target(r: &Row) -> Option<serde_json::Value> {
     let mut j = match r.on {
         "metric" | "guardrail" | "word" | "entity" | "action" | "function" | "source" => json!({ "kind": r.on, "name": r.open }),
         "variant" => {
-            let when = r.name.split_once(" [").map(|(_, w)| w.trim_end_matches(']').to_string()).unwrap_or_default();
+            // only the one bracket the name closes with: `channel in ["web", "app"]` keeps its own (0.4.21 review)
+            let when = r.name.split_once(" [").map(|(_, w)| w.strip_suffix(']').unwrap_or(w).to_string()).unwrap_or_default();
             json!({ "kind": "metric", "name": r.open, "when": when })
         }
         "field" => json!({ "kind": "entity", "name": r.open, "field": after('.') }),
@@ -739,7 +761,15 @@ mod tests {
         for rule in ["Record the counterproposal on implementation fee without inferring acceptance.", "Keep status as open text because new agreements can add states.", "Don't infer acceptance from silence.", "Do not merge the two partner lists", "never count staff orders", "Note that the fee is quarterly.", "“Treat Globex as the paying party.”"] {
             assert!(reads_as_rule(rule), "{:?} reads as a rule", rule);
         }
-        for question in ["Which tables hold each brand's spend?", "Record whether Globex accepted the fee", "Keep or drop the old status?", "Keep or drop the old status", "Owner of the feed not confirmed yet", "Records show the fee was paid in March", "Is the fee monthly? Record it either way", "Keep", "Useful to know which team owns it", ""] {
+        // what an AI really writes, and the rules a review found (0.4.21 review)
+        for rule in ["Record each partner's reply as it comes.", "Store the fee in USD.", "Use only paid orders.", "Track every change to the rate card.", "Never infer the renewal from silence."] {
+            assert!(reads_as_rule(rule), "{:?} reads as a rule", rule);
+        }
+        for question in ["Which tables hold each brand's spend?", "Record whether Globex accepted the fee", "Keep or drop the old status?", "Keep or drop the old status", "Owner of the feed not confirmed yet", "Records show the fee was paid in March", "Is the fee monthly? Record it either way", "Keep", "Useful to know which team owns it", "",
+            // a noun first, not knowing yet, a choice later on (the 0.4.21 review's real questions)
+            "Store 14 is missing from the feed, confirm with ops", "Store hours for the Leeds branch not confirmed", "Record count for March looks low against the warehouse", "Model year missing for older vehicles", "Use of the legacy rate card after March still to be agreed", "Use case for the Globex export still unclear", "Leave policy for contractors unclear", "Track record of Globex payments: ask finance", "Capture rate differs between Meta and Google",
+            "Don't know who owns the feed yet", "Do not have the fee schedule from Globex yet", "Never heard back from Globex on the fee",
+            "Keep the old rate card for 2027 or move to the new one", "Treat refunds as negative revenue, or leave them out", "Use net or gross revenue for the bonus"] {
             assert!(!reads_as_rule(question), "{:?} is not a rule", question);
         }
     }
@@ -751,6 +781,7 @@ mod tests {
         assert_eq!(op_target(&row("row", "Client:acme", "Client", Some("q1"), "")), Some(serde_json::json!({ "kind": "entity", "name": "Client", "row": "acme", "decision": "q1" })));
         assert_eq!(op_target(&row("link", "Spend.billed_under", "Spend.billed_under", Some("q2"), "")), Some(serde_json::json!({ "kind": "entity", "name": "Spend", "link": "billed_under", "decision": "q2" })));
         assert_eq!(op_target(&row("variant", "revenue [channel == \"web\"]", "revenue", Some("q3"), "")), Some(serde_json::json!({ "kind": "metric", "name": "revenue", "when": "channel == \"web\"", "decision": "q3" })));
+        assert_eq!(op_target(&row("variant", "revenue [channel in [\"web\", \"app\"]]", "revenue", Some("q4"), "")).unwrap()["when"], serde_json::json!("channel in [\"web\", \"app\"]"), "its own bracket kept");
         assert_eq!(op_target(&row("entity", "Term", "Term", None, "last week")), None, "neither an id nor a day");
         assert!(is_rule_like(&row("entity", "Term", "Term", None, "2026-12-14")));
     }

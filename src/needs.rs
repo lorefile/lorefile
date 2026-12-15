@@ -33,7 +33,7 @@ pub fn build(ont: &Ontology) -> Vec<Json> {
 /// Step 8, People (0.4.21): it fills itself from steps 1 to 7, so it reads last. Its count is what only a person can
 /// settle: "Same person?" pairs, things owned by someone marked as left, and owner spellings W119 flags.
 fn people_step(ont: &Ontology) -> Json {
-    let d = crate::people::derive(ont, &[]);
+    let d = ont.people_seen();
     let left: usize = d.people.iter().filter(|p| p.left.is_some()).map(|p| p.owns_count()).sum();
     let todo = d.same_person.len() + left + crate::people::other_spellings(ont).len();
     let words = if d.people.is_empty() { "nobody named yet".to_string() } else if todo > 0 { format!("{} to look at", todo) } else { "everyone named once".to_string() };
@@ -125,7 +125,7 @@ pub const NOT_QUESTIONS: &str = "Saved as questions, but they read as rules";
 /// that they are fixed when the user asks. `None` when there are none.
 pub fn rules_line(needs: &Json) -> Option<String> {
     let n = needs["groups"].as_array()?.iter().find(|g| g["kind"] == "not_questions")?["items"].as_u64()? as usize;
-    (n > 0).then(|| format!("{} read{} as rules, not questions (W184): fix them when the user asks; `validate` lists each with its fix.", plural(n, "open entry", "open entries"), if n == 1 { "s" } else { "" }))
+    (n > 0).then(|| format!("{} read{} as rules, not questions (W184): fix them when the user asks. `list(kind=\"decision\", status=\"open\")` marks each \"(reads as a rule, W184)\": put a rule in the description of what it is about and take the entry out; only if a person chose it, `set_decision_status` with their name.", plural(n, "open entry", "open entries"), if n == 1 { "s" } else { "" }))
 }
 
 /// What an open question is on, in words: "Partner globex", "the field status of Partner".

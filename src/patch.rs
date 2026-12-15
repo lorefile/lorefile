@@ -2288,11 +2288,27 @@ fn plan_decision_status(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             (0, 1) => on_day.pop(),
             (0, 0) if by_day => return Err(format!("no decision on {} without an `id` was made on {}: name it by its `id`", of, which)),
             (0, 0) => return Err(format!("no decision on {} has the id `{}`", of, which)),
-            (0, _) => return Err(format!("{} decisions on {} without an `id` were made on {}, so the day names none: give the one you mean an `id` (send the file with propose_change) and name that", on_day.len(), of, which)),
+            (0, _) => return Err(format!("{} decisions on {} without an `id` were made on {}: add `statement` with the words of the one you mean, or give it an `id`", on_day.len(), of, which)),
             _ => return Err(format!("two decisions on {} have the id `{}`: give them different ids first", of, which)),
         }
         .ok_or_else(|| "no decision found".to_string())?;
+        // a question is answered, not marked decided: its answer is a new entry that supersedes it (0.4.21 review)
+        if d.get(key("statement")).map(crate::ontology::yaml_words).is_some_and(|t| t.contains('?') || t.contains('？')) {
+            return Err("that entry is a question: answer it with add_decision (the answer as its `statement`, `supersedes` its `id` or the day it was made). set_decision_status is for a choice a person made that was saved as an open entry".into());
+        }
         d.insert(key("status"), Yaml::String("decided".into()));
+        // who reported the open entry and where (#67) said nothing about who decided it: Lorefile's own facts go
+        // with the old status, so a decision made now never reads "reported by a person, on the page" (0.4.21 review)
+        let mut none_left = false;
+        if let Some(Yaml::Mapping(x)) = d.get_mut(key("extra")) {
+            for k in crate::decisions::OWNED_EXTRA {
+                x.remove(key(k));
+            }
+            none_left = x.is_empty();
+        }
+        if none_left {
+            d.remove(key("extra"));
+        }
         if let Some(b) = &new_by {
             d.insert(key("by"), Yaml::String(b.clone()));
         }
@@ -2312,8 +2328,25 @@ fn plan_decision_status(ws: &Workspace, body: &Json) -> Result<Patch, String> {
     let (pk, item) = target_kind_name(&target);
     let short: String = said.chars().take(80).collect();
     let quoted = if said.chars().count() > 80 { format!("{}…", short.trim_end()) } else { short };
-    let who = new_by.as_deref().map(|b| format!(", decided by {}", b)).unwrap_or_default();
-    Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: format!("made the decision on {} decided{}: \"{}\"", of, who, quoted) })
+    let who = new_by.as_deref().map(|b| format!(" by {}", b)).unwrap_or_default();
+    // said as Needs you says it: "marked as decided by Priya Shah: "…" (on Agreement term)"
+    let label = crate::review::words::label;
+    let part = |p: &str| p.replace('_', " ");
+    let on = match &target {
+        Target::Entity(n) => label(n),
+        Target::Field(n, f) => format!("the field {} of {}", part(f), label(n)),
+        Target::Link(n, l) => format!("the link {} of {}", part(l), label(n)),
+        Target::Row(n, r) => format!("the row {} of {}", r, label(n)),
+        Target::Binding(n) => format!("where {}'s rows live", label(n)),
+        Target::Metric(n, None) => format!("the metric {}", label(n)),
+        Target::Metric(n, Some(w)) => format!("the metric {} [{}]", label(n), w),
+        Target::Guardrail(n) => format!("the guardrail {}", n),
+        Target::Word(n) => format!("the word \"{}\"", n),
+        Target::Action(n) => format!("the action {}", part(n)),
+        Target::Function(n) => format!("the function {}", part(n)),
+        Target::Source(n) => format!("the source {}", n),
+    };
+    Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: format!("marked as decided{}: \"{}\" (on {})", who, quoted, on) })
 }
 
 /// `text` with one definition's mapping changed by `f`: a metric, guardrail, word, action,
@@ -5067,7 +5100,7 @@ mod tests {
         assert_eq!(v["decided"][0]["by"], Yaml::String("Priya Shah".into()));
         assert_eq!(v["decided"][0]["at"], Yaml::String("2026-12-16".into()));
         assert_eq!(v["decided"][1]["status"], Yaml::String("open".into()), "the others stay: {}", p.text);
-        assert!(p.summary.contains("decided by Priya Shah"), "{}", p.summary);
+        assert_eq!(p.summary, "marked as decided by Priya Shah: \"Record the counterproposal without inferring acceptance.\" (on Agreement term)");
         // a field's, by the day it was made, `by` kept as written when none is given
         let p = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "field": "status", "decision": "2026-12-14", "status": "decided" })).unwrap();
         let v: Yaml = serde_yaml::from_str(&p.text).unwrap();
@@ -5078,7 +5111,7 @@ mod tests {
         assert!(p.text.contains("by: Priya Shah"), "{}", p.text);
         // two made that day with no id: the day names none
         let e = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "2026-12-13", "status": "decided" })).err().unwrap();
-        assert!(e.contains("give the one you mean an `id`"), "{}", e);
+        assert!(e.contains("add `statement` with the words of the one you mean"), "{}", e);
         // its words pick one of them (what the page sends)
         let p = plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "2026-12-13", "statement": "Keep the old rate card.", "status": "decided" })).unwrap();
         let v: Yaml = serde_yaml::from_str(&p.text).unwrap();
@@ -5092,6 +5125,14 @@ mod tests {
         assert!(plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "fee", "status": "decided", "decided_by": "priya@acme.example" })).is_err());
         // no such id
         assert!(plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "nope", "status": "decided" })).err().unwrap().contains("has the id `nope`"));
+        // a question is answered, never marked decided; Lorefile's facts of who reported it go (0.4.21 review)
+        let asked = "entity: Plan\nproperties:\n  plan_id: { type: string, key: true }\ndecided:\n  - { id: q1, by: Priya Shah, at: 2026-12-14, statement: Does Globex pay up front?, status: open }\n  - { id: r1, by: Acme, at: 2026-12-14, statement: Keep the fee in USD., status: open, extra: { reported_by: person, confirmed_in: page, team_code: x7 } }\n";
+        let (dir2, ont2) = scratch("decision-status-asked", &[("ontology.yaml", "name: acme\n"), ("types/plan.yaml", asked)]);
+        let e = plan(&ont2, &json!({ "op": "set_decision_status", "kind": "entity", "name": "Plan", "decision": "q1", "status": "decided" })).err().unwrap();
+        assert!(e.starts_with("that entry is a question: answer it with add_decision"), "{}", e);
+        let p = plan(&ont2, &json!({ "op": "set_decision_status", "kind": "entity", "name": "Plan", "decision": "r1", "status": "decided", "by": "Dana Reyes" })).unwrap();
+        assert!(!p.text.contains("reported_by") && !p.text.contains("confirmed_in") && p.text.contains("team_code"), "{}", p.text);
+        let _ = std::fs::remove_dir_all(&dir2);
         // and W184 is gone after it
         std::fs::write(dir.join("types/agreement_term.yaml"), plan(&ont, &json!({ "op": "set_decision_status", "kind": "entity", "name": "AgreementTerm", "decision": "fee", "status": "decided", "decided_by": "Priya Shah", "at": "2026-12-16" })).unwrap().text).unwrap();
         let after = load_ontology(&dir).unwrap().0;

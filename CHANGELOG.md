@@ -8,7 +8,7 @@ Clearer Build pages, Needs you asks only real questions, and other names for a f
 
 - **Two new warnings, and two that reach further.** None stops a save. W184: an open `decided:` entry that reads as a rule ("Record …", "Keep …", "Never …", no "?") is not a question. W185, said only to a person's own AI: a question it raises is `by` a name nobody here goes by. W181 also warns when `by` is the space's own name or a source's name (unless People has that name). W183 no longer goes quiet because an AI saved its own rule as an open entry on the field.
 - **Needs you** puts the W184 entries in their own group, "Saved as questions, but they read as rules", counted as 1 however many it holds. `GET /api/settle` takes `part=questions` or `part=rules`, and each row says `reads_as_rule` and its `target`. MCP `needs_you` has the group (`kind: not_questions`, with `items` and `fix`), `summary` adds one line after its glance, the chat card shows `items`, and `list(kind="decision", status="open")` ends those lines "(reads as a rule, W184)".
-- **New op** (experimental): `propose_patch` `set_decision_status` makes one decision that is there `status: decided`, named by its `id` or the day it was made (with `statement` when several share a day). Needs you's **It's decided ▾** sends it into your branch.
+- **New op** (experimental): `propose_patch` `set_decision_status` makes one decision that is there `status: decided`, named by its `id` or the day it was made (with `statement` when several share a day). It refuses an entry that is a question (answer it with `add_decision` and `supersedes`), and takes off Lorefile's own facts of who reported the open entry (`extra.reported_by`, `confirmed_in` and the rest). A caller who may not see private definitions can't name a private one. Needs you's **It's decided ▾** sends it into your branch.
 - **A word may mean a field**: `means: Client.onboarding_contact`. No new key. An older 0.4 copy reads the space and warns W108 on that word. `add_term` takes `Entity.field`; `describe` adds `properties[].also_called` and `word.field`; `/api/list?kind=word` rows add `entity` and `field`.
 - **People is Build step 8.** Every crumb reads "step N of 8", `/api/summary`'s `build` has eight counts, and MCP `summary`'s glance line and the chat card list eight steps.
 - **Plain names.** The Publish commit on `main` names who made each save in words ("ChatGPT for Priya Shah", was "priyashah-via-chatgpt"); History, reviews and Needs you say it the same way. History already written keeps its old message text. `/api/draft` and `/api/draft/saves` add `branch_words` beside `branch`.
@@ -72,7 +72,7 @@ Open questions · 8                      Open questions · 3
                                           Record the counterproposal…  by Acme  [It's decided ▾] [Show]
 ```
 
-- **W184** catches an open entry that reads as a rule. "Record **whether** …" and "Keep **or** drop …" stay questions. Its fix tells the AI to put a rule in the description of what it is about, to make a choice a person made `status: decided` with that person and the day, or to write the real question ending in "?", and never to name a person who didn't choose.
+- **W184** catches an open entry that reads as a rule. When in doubt it says nothing: "Record **whether** …", a choice anywhere in it ("Use net **or** gross revenue …"), a noun first ("Store 14 is missing from the feed") and not knowing yet ("Don't know who owns the feed yet") stay questions. Its fix tells the AI to put a rule in the description of what it is about, to make a choice a person made `status: decided` with that person and the day, or to write the real question ending in "?", and never to name a person who didn't choose.
 - **It's decided ▾** offers "decided by: Priya Shah (you)" with today's date, or "decided by: Acme (as written)".
 - **A reason or a choice is saved as decided.** W183's and W182's fixes, the guidance every AI gets, and the propose tools now say: `status: open` is only for a question a person must answer, written as a question; why something was chosen is a decision already made, `by` the person who chose it.
 - **W185** tells a person's own AI when a question it raised is `by` a name nobody here goes by ("Nobody here goes by Acme, and you work for Priya Shah"). The AI may leave it.
@@ -108,6 +108,8 @@ Whether a source's rows are readable here now comes from the server, never from 
 ### Fixed
 
 - The metric page drew the review screen's markup: two page functions shared a name.
+- `summary`'s "Still wrong in how this space is modelled" line could end in an empty list (": .") when only W175, W176, W182 or W183 were open; it now counts them with their codes.
+- A word for a field's Markdown note says "Means the field onboarding_contact of [[Client]]." The entity note doesn't list field words yet.
 - A suggestion's review says "on its own branch", with the git name behind ⓘ.
 - W108 knows the field form, and says so when `Entity.field` names no field.
 
