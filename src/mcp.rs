@@ -36,6 +36,9 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 /// The rule of three, as agents are told it (sub-kinds spec, decision 22).
 /// What every agent reads (specs/2026-11-28-history-branches-identity.md, decision 4).
 const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
+
+/// What a person's own AI is told instead of `READS_MAIN` (My branch, Part 6).
+const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file) is saved to their branch at once, and you can build on it in your next call; describe, search, list and summary mark what comes from it \"in your branch, not yet published\" (other answers include it unmarked), so say so to the user and never pass it off as agreed. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change.";
 /// What agents are told at connect time about format 5's two arguments (format 5 spec, step 14).
 const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio, the agent token and a named token made with --private may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
 /// 0.4.14: a template whose tables are its kinds, each with its own source (one client's, one brand's,
@@ -206,7 +209,7 @@ pub fn annotations_for(name: &str) -> Json {
 }
 
 /// The tools that only read. A new tool is a write until it is added here.
-const READ_TOOLS: [&str; 15] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check"];
+const READ_TOOLS: [&str; 16] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check", "needs_you"];
 
 /// The tools that are stable for every 0.4.x release (STABILITY.md; format freeze spec 1d, decision 2):
 /// not removed or renamed, their arguments and answer fields only added to. Every other tool is
@@ -540,6 +543,11 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
+            "name": "needs_you",
+            "description": "Read-only, experimental. What waits for a person in this space, as the web page's Needs you counts it: open questions, suggestions waiting for review, reviews asked of the person, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds, and (for a person's own AI) their branch not yet published. `total`, then `groups` in the page's order, each `{kind, words, total, rows}`; open questions and waiting suggestions carry up to five rows. Call it when the user asks what is waiting for them, or what needs a decision.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
             "name": "match_file",
             "description": "Read-only. Tell Lorefile about a file the user gave you (CSV, spreadsheet sheet, export) without sending its rows: its name, its column names in order, up to five example values per column (used only to guess types, never stored), and if you can, the row count and each column's distinct and empty counts. Answers whether this kind of file is already known (same), known with columns added or missing (changed), saved and waiting for a person (waiting), or new; for a known file, how to read it: the number that counts and the rows that do not, with who stands behind each definition; for a new or changed file, what Lorefile would save and the questions to ask the user first. Call it whenever the user gives you a file, before answering questions about it.",
             "inputSchema": file_schema(false)
@@ -657,6 +665,64 @@ pub struct Server<'a> {
     /// Said after an unknown-name answer: `MAYBE_PRIVATE` on the public view a caller who may not
     /// see private definitions is answered from, else nothing (#36).
     hint: &'static str,
+    /// My branch (specs/2026-12-15-my-branch.md): this caller is a person's own AI. It reads main with
+    /// that person's branch laid over it (this server's `ont`), and what it saves goes to the branch.
+    pub mine: Option<MineCtx<'a>>,
+    /// The check of the space this server reads, when it was loaded with it: what `needs_you` counts from.
+    report: Option<&'a Report>,
+}
+
+/// Who a caller is the AI of, and their branch (My branch): set by the server that knows the caller.
+#[derive(Debug, Clone)]
+pub struct Mine {
+    /// The id of `drafts/<id>`: the branch their page edits use.
+    pub id: String,
+    /// The person, by name.
+    pub person: String,
+    /// `--require-review`: another person's Accept publishes it.
+    pub review_required: bool,
+}
+
+/// A person's branch, as one call reads it.
+pub struct MineCtx<'a> {
+    pub repo: crate::branch::Repo,
+    pub id: String,
+    pub person: String,
+    pub review_required: bool,
+    /// The branch, `None` before its first save.
+    pub draft: Option<crate::branch::Draft>,
+    pub saves: Vec<crate::mine::Save>,
+    /// main as everyone else reads it: what checks answer from (decision 8).
+    pub main: &'a crate::spaces::Loaded,
+    /// main with the branch laid over it: what this server reads.
+    pub view: &'a crate::spaces::Loaded,
+    /// What in the view comes from the branch, by name.
+    pub marks: Arc<HashMap<String, Json>>,
+    /// Main moved under the branch and the two overlap: what the answer says (decision 9).
+    pub overlap: Option<String>,
+}
+
+/// What `Hub::mine_state` read of a person's branch, before a call's server is built on it.
+struct MineState {
+    mine: Mine,
+    repo: crate::branch::Repo,
+    draft: Option<crate::branch::Draft>,
+    saves: Vec<crate::mine::Save>,
+    view: Option<Arc<crate::spaces::Loaded>>,
+    marks: Arc<HashMap<String, Json>>,
+    overlap: Option<String>,
+}
+
+impl MineState {
+    fn ctx<'a>(self, main: &'a crate::spaces::Loaded, view: &'a crate::spaces::Loaded) -> MineCtx<'a> {
+        MineCtx { repo: self.repo, id: self.mine.id, person: self.mine.person, review_required: self.mine.review_required, draft: self.draft, saves: self.saves, main, view, marks: self.marks, overlap: self.overlap }
+    }
+}
+
+impl MineCtx<'_> {
+    fn live(&self) -> usize {
+        crate::mine::unpublished(&self.saves)
+    }
 }
 
 /// What a space keeps private, for answering a caller who may not see it (format 5 spec, B5):
@@ -706,7 +772,19 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "" }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None, report: None }
+    }
+
+    /// The space's check as it was loaded (`Loaded::report`): `needs_you` counts from it.
+    pub fn with_report(mut self, report: &'a Report) -> Self {
+        self.report = Some(report);
+        self
+    }
+
+    /// My branch: read from the person's view and save to their branch.
+    pub fn with_mine(mut self, mine: Option<MineCtx<'a>>) -> Self {
+        self.mine = mine;
+        self
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -733,7 +811,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "" }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None, report: None }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
@@ -852,13 +930,25 @@ impl<'a> Server<'a> {
     /// What a suggestion leaves out of date or says twice, laid over the space (0.4.18, W177 to W180): added
     /// to the warnings it adds, each with its `fix`, so the agent corrects it before a person reads it.
     fn self_checks(ont: &Ontology, files: &[(String, String)], out: &mut Outcome) {
+        Self::self_checks_over(ont, &crate::loader::Overrides::new(), files, out)
+    }
+
+    /// `self_checks` on top of other files not on main (a person's branch): `base`, then this change's files.
+    fn self_checks_over(ont: &Ontology, base: &crate::loader::Overrides, files: &[(String, String)], out: &mut Outcome) {
         if out.refused.is_some() || !out.ok || files.is_empty() {
             return;
         }
-        // compiled only: the check of the whole space is the answer's own already (0.4.18 review)
-        let ov: crate::loader::Overrides = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        // compiled once: the check of the whole space is the answer's own already (0.4.18 review)
+        let mut ov: crate::loader::Overrides = base.clone();
+        ov.extend(files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))));
         if let Ok(after) = edit::compile_many(&ont.root, &ov) {
             out.diagnostics.extend(crate::self_check::of_change(ont, &after));
+            // what a chat card draws (0.4.20): the warnings after it, the rows it writes, the questions it asks
+            out.warnings_after = Some(validate::validate(&after).diags.iter().filter(|d| d.level == crate::validate::Level::Warning).count());
+            let (rows, more, asks) = crate::card::save_extras(ont, &after);
+            out.new_rows = rows;
+            out.new_rows_more = more;
+            out.open_questions = asks;
         }
     }
 
@@ -866,6 +956,11 @@ impl<'a> Server<'a> {
     /// questions (W177 to W180), look and never silence one; otherwise fix each one you can and send the corrected
     /// suggestion with `replaces`. `resent`: it was sent as the corrected one, so questions are never sent round again.
     fn adds_words(out: &Outcome, queued: Option<&Proposal>, resent: bool) -> Option<String> {
+        Self::adds_words_for(out, queued.map(|p| p.id.as_str()), resent)
+    }
+
+    /// `adds_words` for a suggestion or a save by its id (`queued`).
+    fn adds_words_for(out: &Outcome, queued: Option<&str>, resent: bool) -> Option<String> {
         let warning = |d: &&validate::Diag| d.level == crate::validate::Level::Warning;
         let adds = out.diagnostics.iter().filter(warning).count();
         let asks = out.diagnostics.iter().filter(warning).filter(|d| crate::self_check::asks(d)).count();
@@ -873,10 +968,10 @@ impl<'a> Server<'a> {
             return None;
         }
         Some(if adds == asks {
-            crate::self_check::asks_words(asks, if resent { None } else { queued.map(|p| p.id.as_str()) })
+            crate::self_check::asks_words(asks, if resent { None } else { queued })
         } else {
             match queued {
-                Some(p) => format!("it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told and send the corrected suggestion with `replaces: \"{}\"`, so the person reviews only that one", plural_warnings(adds), p.id),
+                Some(id) => format!("it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told and send the corrected suggestion with `replaces: \"{}\"`, so the person reviews only that one", plural_warnings(adds), id),
                 None => format!("it adds {} (`diagnostics`, each with its `fix`): fix each one you can from what you were told", plural_warnings(adds)),
             }
         })
@@ -896,6 +991,15 @@ impl<'a> Server<'a> {
     fn replaces_arg(&self, ont: &Ontology, args: &Json) -> Result<Option<String>, Json> {
         let Some(v) = args.get("replaces").filter(|v| !v.is_null()) else { return Ok(None) };
         let id = v.as_str().map(str::trim).unwrap_or("");
+        // My branch (decision 7): a save of this caller's still on the branch is corrected by a new commit
+        if let Some(m) = &self.mine {
+            if crate::mine::is_id(id) {
+                return match m.saves.iter().find(|s| s.id == id) {
+                    Some(s) if s.live() && s.via == self.via => Ok(Some(id.to_string())),
+                    _ => Err(Self::text("`replaces` must name a save of yours still in your person's branch (not published, not taken out), by the id an earlier answer gave you (its `queued`), or a suggestion of yours still waiting. Nothing was saved: send it again with that id, or without `replaces`.", true)),
+                };
+            }
+        }
         match proposals::plain_id(id).then(|| proposals::get(&ont.root, id)).flatten() {
             Some(old) if self.own_waiting(&old, id) => Ok(Some(id.to_string())),
             _ => Err(Self::text("`replaces` must name a suggestion of yours still waiting for review, by the id an earlier propose answer gave you (its `queued`). Nothing was proposed: send it again with that id, or without `replaces` to queue it beside the other.", true)),
@@ -992,6 +1096,242 @@ impl<'a> Server<'a> {
                 proposals::open_branch(&self.ont.root, root, p);
             }
         }
+    }
+
+    /// My branch (Part 2): one commit on the person's branch, checked against main with the branch laid over
+    /// it, plus this save, as any save. Errors commit nothing. `corrects`: the save of theirs this one corrects.
+    /// Two saves at once: the second is checked again on the first and saved after it; if the branch moved
+    /// twice under it, nothing is made and the answer says to send it again. Returns the outcome and the save's id.
+    #[allow(clippy::too_many_arguments)] // one call per kind of save; a struct would only rename them
+    fn to_branch(&self, m: &MineCtx<'_>, files: &[(String, String)], summary: &str, reason: &str, label: Option<(&str, &str)>, corrects: Option<&str>, trailers: &str) -> (Outcome, Option<String>) {
+        let cfg = EditConfig { allow: true, commit: true, ..self.edit };
+        let mut fs: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        let mut lines: Vec<String> = corrects.map(|c| vec![crate::mine::trailer(crate::mine::CORRECTS, &[c.to_string()])]).unwrap_or_default();
+        if !trailers.is_empty() {
+            lines.push(trailers.to_string());
+        }
+        let lines = lines.join("\n");
+        let summary = edit::sentence(summary);
+        let mut draft = m.draft.clone();
+        let mut again: Option<(Ontology, Report)> = None;
+        for attempt in 0..2 {
+            let (view, report): (&Ontology, &Report) = match &again {
+                Some((o, r)) => (o, r),
+                None => (&m.view.ont, &m.view.report),
+            };
+            let note = Note { via: &self.via, summary: &summary, reason, loaded: Some(view), trailers: &lines, ..Default::default() };
+            let out = edit::apply_draft(&m.main.dir, cfg, &m.repo, &m.id, draft.as_ref(), report, &fs, &note, label);
+            if out.written {
+                // the save's id is its own commit's, never read back from a tip another save may have moved
+                let id = corrects.map(str::to_string).or_else(|| out.branch_commit.as_deref().map(crate::mine::id_of)).unwrap_or_default();
+                let texts: Vec<(String, String)> = fs.iter().filter_map(|(f, t)| t.clone().map(|t| (f.clone(), t))).collect();
+                crate::events::emit(&m.main.dir, crate::events::branch_saved(&id, &self.via, &m.person, &texts, &summary, view)); // event: no activity line here; the caller logs it
+                proposals::log(&m.main.dir, &self.via, &format!("{} (in {}'s branch, not published yet)", summary, m.person), &out.file);
+                return (out, Some(id));
+            }
+            let moved = out.refused.as_deref().is_some_and(|r| r.contains("changed while this was saved"));
+            if attempt == 0 && moved {
+                // another save is in the branch now: this one's change is laid on top of it, file by file (a
+                // three-way merge), and checked again there; never its whole texts over the other's
+                if let Ok(Some(d)) = crate::branch::draft(&m.repo, &m.id) {
+                    let was = m.draft.as_ref().map(|d| d.pending()).unwrap_or_default();
+                    let now = d.pending();
+                    let laid: Result<Vec<(String, Option<String>)>, String> = files
+                        .iter()
+                        .map(|(f, t)| {
+                            let from = was.get(f).cloned().or_else(|| crate::store::read(&m.main.dir, f).ok());
+                            let at = now.get(f).cloned().or_else(|| crate::store::read(&m.main.dir, f).ok());
+                            crate::mine::lay(at.as_deref(), from.as_deref(), Some(t.as_str()), f).map(|x| (f.clone(), x))
+                        })
+                        .collect();
+                    if let (Ok(laid), Ok(x)) = (laid, edit::check_many(&m.main.dir, &d.overrides())) {
+                        fs = laid;
+                        draft = Some(d);
+                        again = Some(x);
+                        continue;
+                    }
+                }
+            }
+            if moved {
+                return (Outcome::refuse(&out.file, "your branch moved while saving (another chat saved at the same moment); send it again"), None);
+            }
+            return (out, None);
+        }
+        (Outcome::refuse("", "your branch moved while saving; send it again"), None)
+    }
+
+    /// The answer to a save on a person's branch (Part 6): `queued` is the save's id (still what `replaces`
+    /// takes), with `saved_to`, `branch`, `unpublished`, and `review_at` opening the Publish screen on it.
+    fn branch_result(&self, m: &MineCtx<'_>, out: &Outcome, save: Option<&str>, summary: &str, corrected: bool) -> Json {
+        if let Some(why) = &out.refused {
+            return Self::text(format!("{}: {}", out.file, why), true);
+        }
+        let mut j = out.to_json();
+        if !summary.is_empty() {
+            j["summary"] = json!(summary);
+        }
+        let Some(id) = save else {
+            j["note"] = json!(Self::outcome_note(out, EditConfig { allow: true, ..self.edit }, None));
+            return Self::text(Self::pretty(&j), false);
+        };
+        let d = crate::branch::draft(&m.repo, &m.id).ok().flatten();
+        let n = d.as_ref().and_then(|d| crate::mine::saves(&m.repo, d).ok()).map(|s| crate::mine::unpublished(&s)).unwrap_or(0);
+        let branch = d.as_ref().map(|d| d.branch.clone()).unwrap_or_else(|| format!("drafts/{}", m.id));
+        let saves = format!("{} save{} not published", n, if n == 1 { "" } else { "s" });
+        let who_publishes = if m.review_required { format!("this server requires a review, so another person accepts it on the page once {} asks for one", m.person) } else { format!("{} publishes it on the page", m.person) };
+        let mut note = if corrected {
+            format!("saved: it corrects {} in {}'s branch, and you read the corrected one now. Still {}; {}", id, m.person, saves, who_publishes)
+        } else {
+            format!("saved to {}'s branch as {}, {}: you can build on it now, and describe, search, list and summary mark it \"{}\"; main, which everyone else reads, has not changed; {}", m.person, id, saves, crate::mine::WORDS, who_publishes)
+        };
+        if let Some(words) = Self::adds_words_for(out, Some(id), corrected) {
+            note = format!("{}; {}", note, words);
+        }
+        if !out.still_open.is_empty() {
+            note = format!("{}; {} already in what you changed {} still there (`still_open`): fix {} before you tell the user it is done", note, plural_warnings(out.still_open.len()), if out.still_open.len() == 1 { "is" } else { "are" }, if out.still_open.len() == 1 { "it" } else { "them" });
+        }
+        if let Some(o) = &m.overlap {
+            note = format!("{}; {}", note, o);
+        }
+        // the space's policy (#76): the save is in the branch; Publish can't land what it denies
+        let texts: Vec<(String, String)> = out.files.iter().chain(std::iter::once(&out.file)).filter_map(|f| m.repo.read(&d.as_ref().map(|d| d.tip.clone()).unwrap_or_default(), std::slice::from_ref(f)).ok()?.remove(f).flatten().map(|t| (f.clone(), t))).collect();
+        let judged = crate::policy::judge_files(&m.main.dir, &m.main.ont, &texts);
+        if let Some(w) = crate::policy::held_words(&judged) {
+            let how = if judged.denied.is_empty() { "it lands when another person accepts it: ask for a review on the page" } else { "Publish can't land it while the policy says so, and a person can make it their own by editing it on the page" };
+            note = format!("{}; {}: {}", note, w, how);
+            j["held"] = json!(w);
+        }
+        j["note"] = json!(note);
+        j["queued"] = json!(id);
+        if corrected {
+            j["corrects"] = json!(id);
+        }
+        j["saved_to"] = json!("your branch");
+        j["branch"] = json!(branch);
+        j["unpublished"] = json!(n);
+        if m.review_required {
+            j["review_required"] = json!(true);
+        }
+        if let Some(l) = self.publish_link(id) {
+            j["review_at"] = json!(l);
+            j["accept_at"] = json!(l);
+        }
+        Self::text(Self::pretty(&j), false)
+    }
+
+    /// The files a person's branch writes, for planning the next save on top of it; empty for every other caller.
+    fn pending(&self) -> HashMap<String, String> {
+        self.mine.as_ref().and_then(|m| m.draft.as_ref()).map(|d| d.pending()).unwrap_or_default()
+    }
+
+    /// Needs you (chat cards, Part 3): the page's count and groups, worked out in Rust (`crate::needs`), the waiting
+    /// suggestions as this caller may see them (`waiting`), and for a person's own AI their branch first.
+    fn needs_you(&self) -> Json {
+        let waiting: Vec<Proposal> = self.waiting().into_iter().filter(|p| p.status == "pending").collect();
+        let waiting_rows: Vec<Json> = waiting.iter().map(|p| json!({ "summary": if p.summary.trim().is_empty() { format!("a change to {}", p.file) } else { p.summary.clone() }, "who": crate::mine::who(&p.via), "at": p.created_at })).collect();
+        let mut around = crate::needs::Around { waiting: waiting.len(), waiting_rows, ..Default::default() };
+        if let Some(m) = &self.mine {
+            let live: Vec<&crate::mine::Save> = m.saves.iter().filter(|s| s.live()).collect();
+            around.branch = Some((live.len(), live.iter().map(|s| json!({ "summary": s.summary, "who": s.who, "at": s.at })).collect()));
+            // other people's branches that asked for a review: this person may be the one to accept them
+            for a in crate::asks::all(&self.ont.root).into_iter().filter(|a| a.draft != m.id && a.not_now.is_none()) {
+                if let Ok(Some(d)) = crate::branch::draft(&m.repo, &a.draft) {
+                    let n = crate::mine::saves(&m.repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1));
+                    around.asked.push(json!({ "summary": format!("{}'s branch · {} save{}", crate::trust::who_said(&a.by), n, if n == 1 { "" } else { "s" }), "who": crate::trust::who_said(&a.by), "at": a.at }));
+                }
+            }
+            if let Some(nn) = crate::asks::get(&self.ont.root, &m.id).and_then(|a| a.not_now) {
+                around.back = Some(json!({ "summary": format!("{} said not now", crate::trust::who_said(&nn.by)), "who": crate::trust::who_said(&nn.by), "why": nn.why, "at": nn.at }));
+            }
+        }
+        let diags = match (&self.mine, self.report) {
+            (Some(m), _) => m.view.report.diags.clone(),
+            (None, Some(r)) => r.diags.clone(),
+            (None, None) => validate::validate(self.ont).diags,
+        };
+        let mut j = crate::needs::of(self.ont, &diags, &around, 5);
+        if let Some(l) = &self.link {
+            j["needs_at"] = json!(format!("{}#needs", l));
+        }
+        j
+    }
+
+    /// The page's address for one definition (chat cards: `open_at`), when the server knows its address.
+    fn open_link(&self, kind: &str, name: &str) -> Option<String> {
+        let screen = match kind {
+            "type" | "entity" => "entities",
+            "constraint" | "rule" => "rules",
+            "action" => "actions",
+            "metric" => "logic",
+            "field_set" => "fieldset",
+            "source" => "sources",
+            _ => "entities",
+        };
+        let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+        self.link.as_ref().map(|l| format!("{}#{}/{}", l, screen, enc))
+    }
+
+    /// Where a person publishes their branch: the page's Publish screen, opened on one save (HTTP only).
+    pub fn publish_link(&self, save: &str) -> Option<String> {
+        self.link.as_ref().map(|l| format!("{}?publish={}", l, save))
+    }
+
+    /// A correction of a suggestion from before My branch (Part 6): the correction went to the branch, and
+    /// the earlier suggestion is set aside, "replaced by a save in <person>'s branch".
+    fn set_aside_for_branch(&self, m: &MineCtx<'_>, old: &str, save: &str, j: &mut Json) {
+        let why = format!("replaced by a save in {}'s branch ({})", m.person, save);
+        match edit::SpaceLock::take(&self.ont.root, edit::DECIDE_LOCK) {
+            Ok(_lock) => match proposals::get(&self.ont.root, old).filter(|p| self.own_waiting(p, old)).and_then(|p| proposals::set_aside(&self.ont.root, &p.id, &self.via, &why).ok()) {
+                Some(p) => {
+                    if let Some(root) = &self.history_root {
+                        let _ = proposals::close_branch(&self.ont.root, root, &p);
+                    }
+                    proposals::log(&self.ont.root, &self.via, &format!("set aside {}: {}", p.id, why), &p.file);
+                    crate::events::emit(&self.ont.root, crate::events::dismissed(&p.id, &self.via));
+                    j["replaced"] = json!(p.id);
+                }
+                None => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", old)),
+            },
+            Err(_) => j["replaced_not"] = json!(format!("The earlier suggestion, {}, was not set aside (a person decided it meanwhile, or it could not be written), so tell the user both may be waiting.", old)),
+        }
+    }
+
+    /// A save routed to the person's branch: the save, then its answer, with an earlier suggestion `replaces`
+    /// named set aside. `None` when this caller has no branch.
+    #[allow(clippy::too_many_arguments)] // one call per kind of save; a struct would only rename them
+    fn save_mine(&self, files: &[(String, String)], summary: &str, reason: &str, label: Option<(&str, &str)>, replaces: Option<&str>, before: &Report, touched: Option<edit::Touched>) -> Option<Json> {
+        let m = self.mine.as_ref()?;
+        // a file under private/ has no history: on a branch it would be written to the folder at once, unreviewed.
+        // It waits as a suggestion, as before
+        if files.iter().any(|(f, _)| edit::safe_rel_path(f).is_ok_and(|r| crate::private::under_private(&r))) {
+            if replaces.is_some_and(crate::mine::is_id) {
+                return Some(Self::text("a file under private/ is never saved to a branch, and `replaces` names a save on one: send it without `replaces`, and it waits as a suggestion for a person (nothing was saved)", true));
+            }
+            // a suggestion is planned on main: one that holds a file as the branch has it would put saves
+            // nobody published on main with its Accept
+            let pending = m.draft.as_ref().map(|d| d.pending()).unwrap_or_default();
+            if files.iter().any(|(f, _)| pending.contains_key(f)) {
+                return Some(Self::text("this change holds a file under private/, which waits as a suggestion, and files your branch changed, which go to your branch: send the private/ part on its own, or after your branch is published (nothing was saved)", true));
+            }
+            return None;
+        }
+        let corrects = replaces.filter(|r| crate::mine::is_id(r));
+        let (mut out, save) = self.to_branch(m, files, summary, reason, label, corrects, "");
+        if let Some(t) = &touched {
+            out.split_still_open(before, t);
+            out.elsewhere = validate::open_in_model(self.ont).into_iter().filter(|d| !t.has(d)).collect();
+        }
+        // what it adds, after it, on the branch as it was before this save (not main alone)
+        let base: crate::loader::Overrides = m.draft.as_ref().map(|d| d.overrides()).unwrap_or_default();
+        Self::self_checks_over(self.ont, &base, files, &mut out);
+        let mut answer = self.branch_result(m, &out, save.as_deref(), summary, corrects.is_some());
+        if let (Some(old), Some(id)) = (replaces.filter(|r| !crate::mine::is_id(r)), save.as_deref()) {
+            if let Some(mut j) = answer["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                self.set_aside_for_branch(m, old, id, &mut j);
+                answer = Self::text(Self::pretty(&j), false);
+            }
+        }
+        Some(answer)
     }
 
     /// Where a person reviews one proposal: the page, opened on it, through sign-in (HTTP only).
@@ -1245,6 +1585,16 @@ impl<'a> Server<'a> {
             Err(refused) => return refused,
         };
         let before = validate::validate(ont);
+        if self.mine.is_some() {
+            let summary = match files.len() {
+                1 => { let (k, n) = edit::describe_content(&files[0].0, &files[0].1); if k.is_empty() || k == "file" { format!("changed {}", files[0].0) } else { format!("changed the {} {}", k, n) } }
+                n => format!("{} files: {}", n, files.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", ")),
+            };
+            let touched = edit::Touched::Files(files.iter().filter_map(|(f, _)| edit::safe_rel_path(f).ok()).collect());
+            if let Some(a) = self.save_mine(&files, &summary, &reason, None, replaces.as_deref(), &before, Some(touched)) {
+                return a;
+            }
+        }
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
         let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
         match crate::bundle::queue_within(ont, &before, &spaces_root, &files, &reason, &self.via, "", crate::bundle::BUNDLE, branch, self.max_bundle) {
@@ -1861,6 +2211,111 @@ impl<'a> Server<'a> {
     /// machine: a path under the space comes back relative to it, one under the home folder as
     /// `~/…`, and `query` refuses DuckDB's settings and catalogue functions, which would list them.
     pub fn call_tool(&self, name: &str, args: &Json) -> Json {
+        // My branch (decision 8): a guardrail, a skip, an approval, a caller or the policy in a person's branch
+        // decides nothing until it is published. The verdict comes from main; what the branch would say is beside it
+        if let Some(m) = self.mine.as_ref().filter(|m| m.live() > 0 && matches!(name, "validate" | "check" | "constraints_for")) {
+            let main = self.on(m.main).with_private(m.main).with_may_private(self.may_private);
+            let ours = main.call_tool_plain(name, args);
+            let theirs = self.call_tool_plain(name, args);
+            return Self::branch_says(name, ours, theirs);
+        }
+        self.call_tool_plain(name, args)
+    }
+
+    /// A check's answer from main, with what the person's branch would change said beside it, never in its place.
+    fn branch_says(name: &str, ours: Json, theirs: Json) -> Json {
+        let read = |o: &Json| o["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok());
+        // main doesn't know it, the branch does: main's answer, and one more line that says so
+        if ours["isError"].as_bool() == Some(true) && theirs["isError"].as_bool() != Some(true) {
+            let mut out = ours;
+            if let Some(c) = out["content"].as_array_mut() {
+                c.push(json!({ "type": "text", "text": format!("It is {}: it decides nothing until it is published, so main's answer above stands.", crate::mine::WORDS) }));
+            }
+            return out;
+        }
+        let (Some(mut a), Some(b)) = (read(&ours), read(&theirs)) else { return ours };
+        if a == b || ours["isError"].as_bool() == Some(true) {
+            return ours;
+        }
+        let ids = |j: &Json| -> std::collections::BTreeSet<String> {
+            ["results", "skipped", "constraints", "guardrails"].iter().flat_map(|k| j[*k].as_array().cloned().unwrap_or_default()).filter_map(|r| r["id"].as_str().or(r["rule"].as_str()).map(|x| format!("{}{}", x, r["passed"].as_bool().map(|p| if p { "" } else { "!" }).unwrap_or(""))))
+                .collect()
+        };
+        let (x, y) = (ids(&a), ids(&b));
+        let mut changed: Vec<String> = x.symmetric_difference(&y).map(|i| i.trim_end_matches('!').to_string()).collect();
+        changed.dedup();
+        let what = if changed.is_empty() { String::new() } else { format!(" (it changes {})", changed.join(", ")) };
+        let words = match (name, a["verdict"].as_str(), b["verdict"].as_str()) {
+            (_, Some(v), Some(w)) if v != w => format!("Your branch, not yet published, would make this {}{}. It decides nothing until it is published: the verdict is main's.", w, what),
+            _ => format!("Your branch, not yet published, changes what applies here{}. It decides nothing until it is published.", what),
+        };
+        let mut u = json!({ "words": words });
+        if let Some(w) = b["verdict"].as_str() {
+            u["verdict"] = json!(w);
+        }
+        a["unpublished"] = u;
+        let mut out = ours;
+        out["content"][0]["text"] = json!(Self::pretty(&a));
+        out
+    }
+
+    /// My branch (Part 3): whatever an answer holds from the person's branch says so, so the AI tells the user
+    /// and never passes it off as agreed. Before the last private guard, which reads every name it adds.
+    fn marked(&self, name: &str, mut out: Json) -> Json {
+        let Some(m) = &self.mine else { return out };
+        if m.marks.is_empty() || out["isError"].as_bool() == Some(true) {
+            return out;
+        }
+        let Some(text) = out["content"][0]["text"].as_str().map(str::to_string) else { return out };
+        match name {
+            "describe" => {
+                if let Ok(mut j) = serde_json::from_str::<Json>(&text) {
+                    if let Some(mk) = j["name"].as_str().and_then(|n| m.marks.get(n)) {
+                        j["unpublished"] = mk.clone();
+                        out["content"][0]["text"] = json!(Self::pretty(&j));
+                    }
+                }
+            }
+            "search" | "list" => {
+                if let Ok(mut j) = serde_json::from_str::<Json>(&text) {
+                    let mut any = false;
+                    let mut tag = |rows: &mut Vec<Json>| {
+                        for r in rows.iter_mut() {
+                            if let Some(n) = r["name"].as_str().filter(|n| m.marks.contains_key(*n)) {
+                                let _ = n;
+                                r["unpublished"] = json!(crate::mine::WORDS);
+                                any = true;
+                            }
+                        }
+                    };
+                    if let Some(a) = j.as_array_mut() {
+                        tag(a);
+                    }
+                    for k in ["hits", "rows", "items"] {
+                        if let Some(a) = j.get_mut(k).and_then(|v| v.as_array_mut()) {
+                            tag(a);
+                        }
+                    }
+                    if any {
+                        out["content"][0]["text"] = json!(Self::pretty(&j));
+                    }
+                }
+            }
+            "summary" => {
+                let mut names: Vec<&String> = m.marks.iter().filter(|(k, _)| !k.is_empty()).map(|(k, _)| k).collect();
+                names.sort();
+                let n = m.live();
+                let shown: Vec<&str> = names.iter().take(10).map(|s| s.as_str()).collect();
+                let more = if names.len() > shown.len() { format!(" and {} more", names.len() - shown.len()) } else { String::new() };
+                let head = format!("Your branch: {} save{} not published ({}{}). What follows includes them, each {}: say so, and never pass it off as agreed.\n\n", n, if n == 1 { "" } else { "s" }, shown.join(", "), more, crate::mine::WORDS);
+                out["content"][0]["text"] = json!(format!("{}{}", head, text));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn call_tool_plain(&self, name: &str, args: &Json) -> Json {
         // a space (or a base it uses) in a newer format: one sentence, never an answer read from it
         if let Some(sentence) = self.ont.newer_refusal() {
             return Self::text(sentence, true);
@@ -1907,6 +2362,7 @@ impl<'a> Server<'a> {
             }
             None => self.call_tool_inner(name, args),
         };
+        let out = self.marked(name, out);
         let out = if self.guest { hide_machine_paths(out, &self.machine_folders()) } else { out };
         // the last guard: no private name in any answer to a caller who may not see it (but the
         // refusal of a name the caller asked for, which says that name back)
@@ -2262,6 +2718,11 @@ impl<'a> Server<'a> {
         if !p.set.is_empty() {
             if let Some(o) = j.as_object_mut() {
                 o.remove("fixes");
+                // and so could the count after it (chat cards): left out for this caller, as `fixes` is
+                o.remove("warnings_after");
+                // and the rows it writes: a row's other fields may hold what this caller may not see
+                o.remove("new_rows");
+                o.remove("new_rows_more");
             }
         }
         out["content"][0]["text"] = json!(Self::pretty(&j));
@@ -2333,6 +2794,10 @@ impl<'a> Server<'a> {
                         // before it writes, even where its client never showed it the connect-time text
                         let open = Self::open_of(ont, &j, false);
                         Self::put_open(&mut j, &open);
+                        // the page's address for it (chat cards): over HTTP only
+                        if let Some(l) = self.open_link(j["kind"].as_str().unwrap_or(""), j["name"].as_str().unwrap_or(&n)) {
+                            j["open_at"] = json!(l);
+                        }
                         if j["kind"] == "source" {
                             return Self::text(self.source_page(&j, args), false);
                         }
@@ -2587,6 +3052,19 @@ impl<'a> Server<'a> {
                     },
                     None => Self::summary_text(ont, budget),
                 };
+                // the numbers a person asks first, near the top (chat cards, Part 3): the health card draws them
+                if area.is_none() {
+                    let needs = self.needs_you();
+                    let mut glance = crate::needs::glance(ont, &needs);
+                    if let Some(l) = &self.link {
+                        let publish = self.mine.as_ref().filter(|m| m.live() > 0).map(|_| format!(" · Publish: {}?publish", l)).unwrap_or_default();
+                        glance = format!("{}\nOpen it in Lorefile: {}#home · Needs you: {}#needs{}", glance, l, l, publish);
+                    }
+                    md = match md.find("\n\n") {
+                        Some(i) => format!("{}\n\n{}{}", &md[..i], glance, &md[i..]),
+                        None => format!("{}\n\n{}\n", md.trim_end(), glance),
+                    };
+                }
                 md.push_str(&open);
                 md.push_str(&history);
                 Self::text(md, false)
@@ -2615,6 +3093,7 @@ impl<'a> Server<'a> {
                 Err(e) => Self::text(e.to_string(), true),
             },
             "match_file" => self.match_file(args),
+            "needs_you" => Self::text(Self::pretty(&self.needs_you()), false),
             "learn_file" => self.learn_file(args),
             "learn_run" => self.learn_run(args),
             "propose_change" => {
@@ -2622,7 +3101,9 @@ impl<'a> Server<'a> {
                 let content = Self::arg_str(args, &["content", "text"]).unwrap_or_default();
                 let mut reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
                 // decisions are kept through every rewrite: what the new text left out is put back
-                let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| crate::store::read(&ont.root, &rel).ok());
+                // (a person's own AI reads its file as their branch has it)
+                let pending = self.pending();
+                let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| pending.get(&rel).cloned().or_else(|| crate::store::read(&ont.root, &rel).ok()));
                 let was = old.clone().unwrap_or_default();
                 let content = match old.map(|o| crate::decisions::keep(&o, &content, &file)) {
                     Some((kept, n)) if n > 0 => {
@@ -2640,6 +3121,14 @@ impl<'a> Server<'a> {
                     Err(refused) => return refused,
                 };
                 let before = validate::validate(ont);
+                if self.mine.is_some() {
+                    let rel = edit::safe_rel_path(&file).unwrap_or_else(|_| file.clone());
+                    let (kind, name) = edit::describe_content(&rel, &content);
+                    let summary = if kind.is_empty() || kind == "file" { String::new() } else { format!("changed the {} {}", kind, name) };
+                    if let Some(a) = self.save_mine(&[(file.clone(), content.clone())], &summary, &reason, None, replaces.as_deref(), &before, Some(edit::Touched::Files(vec![rel]))) {
+                        return a;
+                    }
+                }
                 let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
                 // what was already wrong in the file it sent, apart from what it adds (0.4.15)
                 let touched = edit::Touched::Files(vec![out.file.clone()]);
@@ -2704,9 +3193,21 @@ impl<'a> Server<'a> {
                     Err(refused) => return refused,
                 };
                 if let Some(ops) = ops {
-                    return match patch::plan_many(ont, ops) {
-                        Ok(plan) => {
+                    let pending = self.pending();
+                    let start: Vec<(String, String)> = pending.iter().map(|(f, t)| (f.clone(), t.clone())).collect();
+                    return match patch::plan_many_over(ont, &start, ops) {
+                        Ok(mut plan) => {
+                            // only what these ops change: the branch's other files ride along unchanged
+                            plan.files.retain(|(f, t)| pending.get(f) != Some(t));
                             let before = validate::validate(ont);
+                            if self.mine.is_some() {
+                                let summary = if plan.sentences().len() == 1 { plan.sentences()[0].clone() } else { format!("{} changes: {}", plan.sentences().len(), plan.sentences().join("; ")) };
+                                let label = if plan.kinds.len() == 1 { Some((plan.kinds[0].0.as_str(), plan.kinds[0].1.as_str())) } else { None };
+                                let defs = plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect();
+                                if let Some(a) = self.save_mine(&plan.files, &summary, &reason, label, replaces.as_deref(), &before, Some(edit::Touched::Defs(defs))) {
+                                    return a;
+                                }
+                            }
                             let replay = proposals::Replay::Ops { ops: ops.clone() };
                             let (mut out, mut queued) = Self::propose_many(ont, edit, &before, &plan, &reason, &self.via, Some(replay));
                             // what was already wrong in the definitions its ops changed (0.4.15)
@@ -2729,9 +3230,16 @@ impl<'a> Server<'a> {
                         Err(e) => Self::text(self.refusal(&e), true),
                     };
                 }
-                match patch::plan(ont, args) {
+                let pending = self.pending();
+                match patch::plan_in(&patch::Workspace { ont, pending: &pending }, args) {
                     Ok(p) => {
                         let before = validate::validate(ont);
+                        if self.mine.is_some() {
+                            let touched = edit::Touched::Defs(vec![(p.kind.clone(), p.name.clone(), p.file.clone())]);
+                            if let Some(a) = self.save_mine(&[(p.file.clone(), p.text.clone())], &p.summary, &reason, Some((&p.kind, &p.name)), replaces.as_deref(), &before, Some(touched)) {
+                                return a;
+                            }
+                        }
                         let mut op = args.clone();
                         if let Some(o) = op.as_object_mut() {
                             o.remove("reason");
@@ -2881,10 +3389,43 @@ impl<'a> Server<'a> {
             j["next"] = json!("Ask the user these questions now. Save without a number only if they say so, and pass their words as skip_because.");
             return Self::text(Self::pretty(&j), false);
         }
-        let plan = match patch::plan_many(self.ont, &planned.ops) {
-            Ok(p) => p,
+        let mine_pending = self.pending();
+        let start: Vec<(String, String)> = mine_pending.iter().map(|(f, t)| (f.clone(), t.clone())).collect();
+        let plan = match patch::plan_many_over(self.ont, &start, &planned.ops) {
+            Ok(mut p) => {
+                p.files.retain(|(f, t)| mine_pending.get(f) != Some(t));
+                p
+            }
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
+        // My branch: a person's own AI saves what it learned to their branch; a newer learn of the same file
+        // corrects the earlier save by itself, as it replaces the waiting suggestion today
+        if let Some(m) = &self.mine {
+            let mut reason = input.reason.clone().unwrap_or_else(|| format!("learned {}", if input.file_name.is_empty() { "a file" } else { input.file_name.as_str() }));
+            if let (Some(words), false) = (&skip, saves_number) {
+                reason = format!("{} (saved without a number; the user said: \"{}\")", reason, words);
+            }
+            let line = edit::sentence(&planned.line);
+            let earlier = m.saves.iter().rev().find(|x| x.live() && x.via == self.via && (x.summary == line || x.corrected.last() == Some(&line))).map(|x| x.id.clone());
+            let corrects = replaces.clone().or(earlier);
+            let before = validate::validate(self.ont);
+            let touched = edit::Touched::Defs(plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect());
+            if let Some(a) = self.save_mine(&plan.files, &planned.line, &reason, None, corrects.as_deref(), &before, Some(touched)) {
+                let Some(mut j) = a["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) else { return a };
+                let saved = j["queued"].is_string();
+                j["saved"] = json!(saved);
+                j["learned"] = json!(planned.line);
+                j["entity"] = json!(planned.entity);
+                if !planned.left_out.is_empty() {
+                    j["left_out"] = json!(planned.left_out);
+                }
+                if !planned.notes.is_empty() {
+                    j["notes"] = json!(planned.notes);
+                }
+                j["say"] = json!(if saved { format!("Saved to {}'s branch: {}. You can use it now; it is in their branch, not yet published, so say so, and {} publishes it on the page.", m.person, planned.entity, m.person) } else { format!("Not saved cleanly: the change has {} error(s); see diagnostics.", j["errors"]) });
+                return Self::text(Self::pretty(&j), false);
+            }
+        }
         // one decision at a time per space: a person accepting the waiting version, and this replacing it, never interleave
         let _lock = match edit::SpaceLock::take(&self.ont.root, edit::DECIDE_LOCK) {
             Ok(l) => l,
@@ -3312,6 +3853,13 @@ pub struct Hub<'r> {
     /// on stdio and in `lorefile::McpSession`, whose registry is their own, and over HTTP without
     /// a session. `Some` also says the transport sends `notifications/resources/list_changed`.
     pub seen: Option<HashMap<String, crate::spaces::Fingerprint>>,
+    /// My branch: the person whose own AI this caller is (HTTP only, set by the server that knows
+    /// the caller); `None` for every other caller, who reads main and whose saves wait as suggestions.
+    pub mine: Option<Mine>,
+    /// Chat cards (specs/2026-12-15-chat-cards.md, experimental): over HTTP the six card tools declare
+    /// `_meta.ui`, `ui://lorefile/card-*.html` is served, and their answers carry `structuredContent`.
+    /// Never over stdio (decision 7).
+    pub cards: bool,
 }
 
 /// What a caller with a list of spaces (#78) is told when none of them is on the server now: at
@@ -3567,7 +4115,34 @@ impl Hub<'_> {
                 a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
             }
         }
+        // a person's own AI is told where its saves go (My branch, Part 6)
+        if let Some(m) = &self.mine {
+            for t in tools.as_array_mut().into_iter().flatten() {
+                if matches!(t["name"].as_str(), Some("propose_patch" | "propose_change" | "propose_bundle" | "learn_file")) {
+                    if let Some(d) = t["description"].as_str() {
+                        t["description"] = json!(format!("{} For you, as {}'s own AI: it is saved to {}'s branch, which you read at once (marked \"in your branch, not yet published\"); {} publishes it on the page.", d, m.person, m.person, m.person));
+                    }
+                }
+            }
+        }
+        // chat cards (experimental, HTTP only): the six card tools say which page draws their answer
+        if self.cards {
+            for t in tools.as_array_mut().into_iter().flatten() {
+                if crate::card::TOOLS.contains(&t["name"].as_str().unwrap_or("")) {
+                    // beside what `_meta` says already (`lorefile/level`), never in its place
+                    if !t["_meta"].is_object() {
+                        t["_meta"] = json!({});
+                    }
+                    t["_meta"]["ui"] = json!({ "resourceUri": crate::card::uri() });
+                }
+            }
+        }
         tools
+    }
+
+    /// Who reads what, for this caller (Part 6): a person's own AI reads their branch.
+    fn reads_words(&self) -> &'static str {
+        if self.mine.is_some() { READS_BRANCH } else { READS_MAIN }
     }
 
     /// Whether the built-in examples are left out of what a caller is offered (#57): for `core`,
@@ -3624,15 +4199,15 @@ impl Hub<'_> {
         if !self.can_propose {
             return format!(
                 "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {} {}",
-                scope, LARGE_SPACE, READS_MAIN, FILE_RECIPE_READ, REFERENCES_READ, KINDS_READ, CALLER_AND_PRIVATE
+                scope, LARGE_SPACE, self.reads_words(), FILE_RECIPE_READ, REFERENCES_READ, KINDS_READ, CALLER_AND_PRIVATE
             );
         }
         format!(
             "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. For a large draft (a new area, many files at once) use `propose_bundle`: up to 500 files checked as one and queued as one proposal on its own branch for a person to accept. {} {} {} {} {} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {}",
             scope,
             LARGE_SPACE,
-            READS_MAIN,
-            if self.edit.allow { ", then written" } else { ", and queued for a person to accept in the web page" },
+            self.reads_words(),
+            if self.mine.is_some() { ", then saved to your person's branch, which you read at once; the person publishes it" } else if self.edit.allow { ", then written" } else { ", and queued for a person to accept in the web page" },
             MODEL_RULES,
             KINDS_RULE,
             FILE_RECIPE,
@@ -3668,7 +4243,52 @@ impl Hub<'_> {
     /// Run `f` on a `Server` built on one space. A tool that may write (`write`) takes the space
     /// for writing, one writer per space at a time, and leaves the saved state for the requests
     /// after; any other reads the space as it is with no lock held.
+    /// My branch: the person's branch in this space, read for one call (Part 3): `Ok(None)` when this caller
+    /// has no person, or the space keeps no history of its own (Part 1's two conditions). A save first lines
+    /// the branch up with main when that is clean (decision 9).
+    fn mine_state(&self, main: &Arc<crate::spaces::Loaded>, root: Option<&PathBuf>, write: bool) -> Result<Option<MineState>, String> {
+        let (Some(m), Some(root)) = (&self.mine, root) else { return Ok(None) };
+        // a space that keeps private definitions, for a caller who may not read them: every change it sends
+        // waits for a person (review of #27, R1), and it reads main's public view, as before My branch
+        if !self.may_private && main.public().is_some() {
+            return Ok(None);
+        }
+        let Some(repo) = crate::branch::Repo::of(&main.dir, root)? else { return Ok(None) };
+        let mut draft = crate::branch::draft(&repo, &m.id)?;
+        let mut overlap = None;
+        if write {
+            if let Some(d) = draft.as_ref().filter(|d| d.behind()) {
+                overlap = crate::mine::line_up_first(&repo, d, &self.author())?;
+                if overlap.is_none() {
+                    draft = crate::branch::draft(&repo, &m.id)?;
+                }
+            }
+        }
+        let saves = match &draft {
+            Some(d) => crate::mine::saves(&repo, d)?,
+            None => vec![],
+        };
+        let (view, marks) = match &draft {
+            Some(d) => {
+                let (v, mk) = crate::mine::view(main, d, &saves)?;
+                // the branch keeps private definitions (main none yet): this caller keeps today's flow too
+                if !self.may_private && v.public().is_some() {
+                    return Ok(None);
+                }
+                (Some(v), mk)
+            }
+            None => (None, Arc::new(HashMap::new())),
+        };
+        Ok(Some(MineState { mine: m.clone(), repo, draft, saves, view, marks, overlap }))
+    }
+
     fn with_space<T>(&mut self, id: &str, write: bool, asked: Option<String>, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
+        self.with_space_for(id, write, asked, "", f)
+    }
+
+    /// `with_space` for one tool: a person's own AI reads their branch, but `record_check` and `learn_run`,
+    /// which still wait as suggestions on main (Part 2).
+    fn with_space_for<T>(&mut self, id: &str, write: bool, asked: Option<String>, tool: &str, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
         let edit = self.edit_for(id);
         let author = self.author();
         let (history, slot) = {
@@ -3685,7 +4305,7 @@ impl Hub<'_> {
         fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>, Option<crate::approvals::HostVerified>), link: Option<String>, asked: Option<String>, may: (bool, bool)) -> Server<'l> {
             let (connection, unnamed, verified) = who;
             let (may_private, embedded) = may;
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_verified(verified).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
+            Server::with_data(&l.ont, l.data()).with_report(&l.report).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_verified(verified).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
         }
         if write {
             let before = slot.kept();
@@ -3701,8 +4321,12 @@ impl Hub<'_> {
             if let Some(sentence) = w.ont.newer_refusal() {
                 return Err(sentence);
             }
+            let main = w.shared();
+            let state = if tool == "learn_run" { None } else { self.mine_state(&main, history.as_ref(), true)? };
+            let on = state.as_ref().and_then(|st| st.view.clone()).unwrap_or_else(|| main.clone());
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
+                let srv = build(&on, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
+                let srv = srv.with_mine(state.map(|st| st.ctx(&main, &on)));
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -3731,7 +4355,10 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
+        let state = if tool == "learn_run" { None } else { self.mine_state(&l, history.as_ref(), false)? };
+        let on = state.as_ref().and_then(|st| st.view.clone()).unwrap_or_else(|| l.clone());
+        let srv = build(&on, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
+        let srv = srv.with_mine(state.map(|st| st.ctx(&l, &on)));
         Ok(f(&srv))
     }
 
@@ -3812,7 +4439,8 @@ impl Hub<'_> {
                 if name == "propose_patch" && args.get("op").and_then(|o| o.as_str()) == Some("promote") {
                     return ok(self.promote(&space, &args));
                 }
-                let answer = self.with_space(&space, PROPOSE_TOOLS.contains(&name), want.clone(), |srv| srv.call_tool(name, &args));
+                let checks = if name == "propose_patch" && args.get("op").and_then(|o| o.as_str()) == Some("record_check") { "learn_run" } else { name };
+                let answer = self.with_space_for(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, |srv| srv.call_tool(name, &args));
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer
                 let note = |hub: &mut Self, mut r: Json| {
                     if hub.changed == Some(true) {
@@ -3823,6 +4451,16 @@ impl Hub<'_> {
                     }
                     r
                 };
+                // chat cards (experimental, HTTP only): built from the final text only, after every private guard
+                let answer = answer.map(|mut r| {
+                    if self.cards && crate::card::TOOLS.contains(&name) {
+                        let page = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), space));
+                        if let Some(c) = crate::card::of(name, &args, &r, page.as_deref()) {
+                            r["structuredContent"] = c;
+                        }
+                    }
+                    r
+                });
                 match answer {
                     Ok(r) => {
                         let mut r = note(self, r);
@@ -3903,6 +4541,10 @@ impl Hub<'_> {
             ] })),
             "resources/read" => {
                 let uri = params.get("uri").and_then(|u| u.as_str()).unwrap_or("");
+                // the card (chat cards, experimental): any `ui://lorefile/card-*.html` gets today's, over HTTP only
+                if crate::card::is_uri(uri) {
+                    return if self.cards { ok(crate::card::resource(uri)) } else { err(-32002, format!("resource not found: {}", uri)) };
+                }
                 let Some((space, inner)) = self.split_uri(uri) else { return err(-32002, format!("resource not found: {}", uri)) };
                 match self.with_space(&space, false, None, |srv| srv.read_resource(&inner)) {
                     Ok(Some((mime, text))) => ok(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
@@ -3941,7 +4583,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces: None };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces: None, mine: None, cards: false };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -4126,7 +4768,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -4151,7 +4793,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: false, read_only: "", tools: ToolSet::All, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: false, read_only: "", tools: ToolSet::All, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false };
         let words = |hub: &mut super::Hub<'_>| hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
         let read = words(&mut hub);
         assert!(read.contains(super::KINDS_READ) && read.contains("This connection may only read"), "{}", read);
@@ -4200,7 +4842,7 @@ mod tests {
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
         let shipped = reg.lock().unwrap().spaces.len() - 1;
         assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
-        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None };
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false };
         let ask = |h: &mut super::Hub<'_>| {
             let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
             let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();

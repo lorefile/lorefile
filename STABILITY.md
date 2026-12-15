@@ -479,7 +479,7 @@ Events       the events for a host (0.4.5): their `kind` words
              `proposal_approved`, `proposal_dismissed`,
              `proposal_reopened`, `proposal_taken_back`, `check_blocked`,
              `check_passed`, `space_changed`, `token_used`,
-             `events_dropped`), their fields and the actor's `via` words,
+             `events_dropped`, and `branch_saved` since 0.4.20), their fields and the actor's `via` words,
              when each is sent, what stays out without private detail, the
              `events.jsonl` line, the webhook's POST and its
              `X-Lorefile-Delivery`, `X-Lorefile-Timestamp` and
@@ -526,6 +526,32 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `#app/<name>` addresses, `ServeOptions::replace_item` and
              `ServeOptions::hide_item`, and the item names `how_to_use`,
              `agents` and `connect_agent` (0.4.12)
+
+My branch   (0.4.20) since 0.4.20 a suggestion from a person's own AI (a team
+             person's token or connection, the owner's connection with its
+             person's name, a caller an app marks with `Verified::person_of`)
+             goes to that person's branch, which they and their AIs read at
+             once. "Saved to your branch" replaces "queued for review" in
+             the answer's `note`; `queued` is the save's id (`s-…`), still
+             what `replaces` takes; `saved_to`, `branch`, `unpublished` and
+             `review_required` are added; nothing is on `main` until a
+             person publishes or accepts it. A read answer marks what comes
+             from the branch (`unpublished`), and a check answers from
+             main's guardrails with what the branch would change beside it.
+             `serve --suggestions-wait`, `ServeOptions::person_branches`,
+             `Verified::person_of`, the `branch_saved` event, the
+             `/api/draft/saves`, `take_out` and `bring_back` routes and the
+             save trailers (`Corrects:`, `Takes out:`, `Brings back:`,
+             `Published:`) are experimental. A person's AI that may not
+             read private definitions keeps the old flow in a space that
+             keeps any.
+Chat cards   (0.4.20) the MCP Apps cards over HTTP: `_meta.ui` on six
+             tools, the `ui://lorefile/card-*.html` resource, every answer's
+             `structuredContent` and its shape (`card`, `v: 1`), the
+             `needs_you` tool, and the new answer keys `warnings_after`,
+             `new_rows`, `new_rows_more`, `open_questions`, `open_at` and
+             the "At a glance" line of `summary`. The text answers keep
+             every stable line; over stdio nothing of this is declared.
 
 ## Internal
 

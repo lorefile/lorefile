@@ -154,6 +154,17 @@ impl Repo {
         Ok(Some(Repo { top, prefix, scope, main }))
     }
 
+    /// A path relative to the repository's top as the space has it (`types/order.yaml`); `None` for a
+    /// file outside the space.
+    pub(crate) fn rel(&self, path: &str) -> Option<String> {
+        path.strip_prefix(self.prefix.as_str()).map(str::to_string)
+    }
+
+    /// The space's folder: where its files are, the repository's top when it is the space.
+    pub(crate) fn space_dir(&self) -> PathBuf {
+        self.top.join(&self.prefix)
+    }
+
     /// The full ref of a branch: `refs/heads/proposals/p-20261128-1`.
     pub fn refname(&self, kind: Kind, id: &str) -> Result<String, String> {
         Ok(format!("refs/heads/{}/{}{}", kind.folder(), self.scope, safe_id(id)?))
@@ -461,20 +472,20 @@ pub fn lined_up(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
                         }
                         Some(edit::keep_line_ends(Some(n), &t))
                     }
-                    Err(c) if c.0.is_empty() => return Err(format!("{} was changed on {} in the same lines as your draft, so the two can't be lined up by themselves. Put back what {} has there, press Update my draft, then make your change again; or discard your draft.", f, repo.main, repo.main)),
+                    Err(c) if c.0.is_empty() => return Err(format!("{} was changed on {} in the same lines as your branch, so the two can't be lined up by themselves. Put back what {} has there, press Update my branch, then make your change again; or discard your branch.", f, repo.main, repo.main)),
                     Err(c) => {
                         use crate::lineup::Has;
                         // both sides alike there is no clash: what works, with the value to type
                         let how = match &c.1 {
-                            Has::Value(v) => format!("Set it to what {} has ({}), press Update my draft, then change it.", repo.main, v),
-                            Has::Nothing => format!("{} took it out: take it out of your draft too, press Update my draft, then add it again if it should stay.", repo.main),
-                            Has::Much => format!("Make it what {} has, press Update my draft, then change it.", repo.main),
+                            Has::Value(v) => format!("Set it to what {} has ({}), press Update my branch, then change it.", repo.main, v),
+                            Has::Nothing => format!("{} took it out: take it out of your branch too, press Update my branch, then add it again if it should stay.", repo.main),
+                            Has::Much => format!("Make it what {} has, press Update my branch, then change it.", repo.main),
                         };
-                        return Err(format!("In {}, {} was changed on {} and in your draft, each in its own way. {} Or discard your draft.", f, c.0, repo.main, how));
+                        return Err(format!("In {}, {} was changed on {} and in your branch, each in its own way. {} Or discard your branch.", f, c.0, repo.main, how));
                     }
                 },
-                (None, _, _) => return Err(format!("{} took {} out since your draft began, and your draft changes it. Delete it on your draft too and press Update my draft, then make it again if it should stay; or discard your draft.", repo.main, f)),
-                _ => return Err(format!("{} changed {} since your draft began, and your draft takes it out. Open {} and press Save, which puts it back as {} has it, press Update my draft, then delete it again if it should still go; or discard your draft.", repo.main, f, f, repo.main)),
+                (None, _, _) => return Err(format!("{} took {} out since your branch began, and your branch changes it. Delete it on your branch too and press Update my branch, then make it again if it should stay; or discard your branch.", repo.main, f)),
+                _ => return Err(format!("{} changed {} since your branch began, and your branch takes it out. Open {} and press Save, which puts it back as {} has it, press Update my branch, then delete it again if it should still go; or discard your branch.", repo.main, f, f, repo.main)),
             }
         };
         files.push((f.clone(), merged));
@@ -530,7 +541,7 @@ fn renumbered(repo: &Repo, d: &Draft) -> Result<LinedUp, String> {
         // the same could mean either now, and nobody but its author knows which
         let names = |t: Option<&str>| t.is_some_and(|t| swap_word(t, &id, &new) != t);
         if let Some((f, _)) = files.iter().find(|(f, t)| !edit::is_trust_file(f) && names(t.as_deref()) && names(text_at(f))) {
-            return Err(format!("Your draft and {} each have a new guardrail {}, and {} named {} before either was there, so Lorefile can't tell which one it means. Give yours another id on your draft, then try again.", repo.main, id, f, id));
+            return Err(format!("Your branch and {} each have a new guardrail {}, and {} named {} before either was there, so Lorefile can't tell which one it means. Give yours another id on your branch, then try again.", repo.main, id, f, id));
         }
         for (_, t) in files.iter_mut().filter(|(f, _)| !edit::is_trust_file(f)) {
             if let Some(text) = t.as_mut() {
@@ -563,16 +574,24 @@ fn swap_word(text: &str, old: &str, new: &str) -> String {
 /// draft branch (the draft's own saves keep their count). When the two really overlap, nothing
 /// changes and the answer names what both changed.
 pub fn update(repo: &Repo, d: &Draft, by: &str) -> Result<String, String> {
+    update_saying(repo, d, by, "")
+}
+
+/// `update`, with lines added to the merge's message (`crate::mine`: which saves joined main).
+pub(crate) fn update_saying(repo: &Repo, d: &Draft, by: &str, trailers: &str) -> Result<String, String> {
     if !d.behind() {
-        return Ok("Your draft already has everything on main".into());
+        return Ok("Your branch already has everything on main".into());
     }
     let lock = edit::repo_lock(&repo.top);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let LinedUp { files, said } = lined_up(repo, d)?;
-    let message = format!("Update the draft with {}", repo.main);
+    let mut message = format!("Update the branch with {}", repo.main);
+    if !trailers.is_empty() {
+        message = format!("{}\n\n{}", message, trailers);
+    }
     let commit = repo.commit(&d.head, &[&d.tip, &d.head], &files, by, None, &message)?;
     repo.set(&d.refname, &commit, Some(&d.tip))?;
-    let mut words = vec![format!("Your draft now has everything on {} as well", repo.main)];
+    let mut words = vec![format!("Your branch now has everything on {} as well", repo.main)];
     words.extend(said);
     Ok(words.join(". "))
 }
@@ -592,7 +611,13 @@ pub fn draft_json(repo: &Repo, d: &Draft) -> Json {
         None => json!({ "waiting": true, "at": a.at }),
         Some(n) => json!({ "waiting": false, "at": n.at, "by": crate::trust::who_said(&n.by), "why": n.why }),
     });
+    // My branch: its saves, as the header counts and names them ("Your branch · 3 saves not published")
+    let saves = crate::mine::saves(repo, d).unwrap_or_default();
+    let live: Vec<&crate::mine::Save> = saves.iter().filter(|s| s.live()).collect();
     json!({
+        "saves": live.len(),
+        "saves_said": live.iter().map(|s| format!("{} ({})", s.summary, s.who)).collect::<Vec<_>>(),
+        "by_ai": live.iter().any(|s| s.by_agent()),
         "review": review,
         "branch": d.branch,
         "who": crate::trust::who_said(&d.author),
@@ -1070,7 +1095,7 @@ mod tests {
         reword("Sam", "Who eats.");
         assert!(publish("Dana").written);
         let e = update(&repo, &draft(&repo, "sam").unwrap().unwrap(), "Sam via page").unwrap_err();
-        assert!(e.starts_with("In glossary.yaml, the word \"client\" (its description) was changed on main and in your draft"), "{}", e);
+        assert!(e.starts_with("In glossary.yaml, the word \"client\" (its description) was changed on main and in your branch"), "{}", e);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -137,6 +137,7 @@ lorefile serve --port                        a value
 lorefile serve --public-url                  a value
 lorefile serve --replace-item                a value, repeatable
 lorefile serve --require-review              flag
+lorefile serve --suggestions-wait            flag
 lorefile serve --token                       a value
 lorefile serve --tools                       a value
 lorefile summary                             command

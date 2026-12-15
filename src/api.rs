@@ -1667,6 +1667,27 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] A person's own AI saved to that person's branch (My branch, specs/2026-12-15-my-branch.md):
+    /// they and their AIs read it at once; `main`, which everyone else reads, has not changed. A
+    /// Publish of the branch sends [`Event::SpaceChanged`]. Before 0.4.20 such a save sent
+    /// [`Event::ProposalCreated`].
+    #[non_exhaustive]
+    BranchSaved {
+        /// The space's id.
+        space: String,
+        /// The save's id (`s-3f2a91c0d4`).
+        save: String,
+        /// The AI that saved it.
+        actor: Actor,
+        /// The person whose branch it is, by name.
+        person: String,
+        /// The files it changed.
+        files: Vec<String>,
+        /// What it changes, in one sentence.
+        summary: String,
+        /// When.
+        at: String,
+    },
     /// A person made a proposal they had set aside wait again ("Look again"). Nothing was written.
     #[non_exhaustive]
     ProposalReopened {
@@ -1806,6 +1827,7 @@ impl Event {
             Event::ProposalApproved { .. } => "proposal_approved",
             Event::ProposalDismissed { .. } => "proposal_dismissed",
             Event::ProposalReopened { .. } => "proposal_reopened",
+            Event::BranchSaved { .. } => "branch_saved",
             Event::ProposalTakenBack { .. } => "proposal_taken_back",
             Event::CheckBlocked { .. } => "check_blocked",
             Event::CheckPassed { .. } => "check_passed",
@@ -1824,6 +1846,7 @@ impl Event {
             | Event::ProposalApproved { space, .. }
             | Event::ProposalDismissed { space, .. }
             | Event::ProposalReopened { space, .. }
+            | Event::BranchSaved { space, .. }
             | Event::ProposalTakenBack { space, .. }
             | Event::CheckBlocked { space, .. }
             | Event::CheckPassed { space, .. }
@@ -1840,6 +1863,7 @@ impl Event {
             | Event::ProposalApproved { at, .. }
             | Event::ProposalDismissed { at, .. }
             | Event::ProposalReopened { at, .. }
+            | Event::BranchSaved { at, .. }
             | Event::ProposalTakenBack { at, .. }
             | Event::CheckBlocked { at, .. }
             | Event::CheckPassed { at, .. }
@@ -1857,6 +1881,7 @@ impl Event {
             | Event::ProposalApproved { space, .. }
             | Event::ProposalDismissed { space, .. }
             | Event::ProposalReopened { space, .. }
+            | Event::BranchSaved { space, .. }
             | Event::ProposalTakenBack { space, .. }
             | Event::CheckBlocked { space, .. }
             | Event::CheckPassed { space, .. }
@@ -1868,7 +1893,7 @@ impl Event {
     /// The files it names, for `events::settle` to read a file under `private/` as `(private)`.
     pub(crate) fn files_mut(&mut self) -> Option<&mut Vec<String>> {
         match self {
-            Event::ProposalCreated { files, .. } | Event::ProposalAccepted { files, .. } | Event::ProposalTakenBack { files, .. } | Event::SpaceChanged { files, .. } => Some(files),
+            Event::ProposalCreated { files, .. } | Event::ProposalAccepted { files, .. } | Event::ProposalTakenBack { files, .. } | Event::SpaceChanged { files, .. } | Event::BranchSaved { files, .. } => Some(files),
             _ => None,
         }
     }
@@ -1974,12 +1999,19 @@ pub struct Verified {
     name: String,
     verified_by: String,
     at: String,
+    /// The sign-in that names this caller as a person ([`Verified::person_of`]).
+    person_of: Option<String>,
 }
 
-/// It prints the name and who verified it.
+/// It prints the name and who verified it, and the sign-in it names a person by when it does.
 impl std::fmt::Debug for Verified {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Verified").field("name", &self.name).field("verified_by", &self.verified_by).finish()
+        let mut d = f.debug_struct("Verified");
+        d.field("name", &self.name).field("verified_by", &self.verified_by);
+        if let Some(p) = &self.person_of {
+            d.field("person_of", p);
+        }
+        d.finish()
     }
 }
 
@@ -2009,7 +2041,40 @@ impl Verified {
         if !issuer_ok {
             return Err(Error::Refused { message: "verified_by is 1 to 60 of a-z, 0-9, - _ . (`acme-sign-in`): a plain label for who verified the caller, never a token".into() });
         }
-        Ok(Verified { name, verified_by: verified_by.to_string(), at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string() })
+        Ok(Verified { name, verified_by: verified_by.to_string(), at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(), person_of: None })
+    }
+
+    /// \[experimental\] This caller is the person [`Verified::name`], as the sign-in `sign_in` names them
+    /// on your app's page (specs/2026-12-15-my-branch.md, decision 5). Set it on the AI apps a person
+    /// connected, never on a shared workspace token: what such a caller saves then goes to that person's
+    /// own branch, the one their page edits use (`Verified::new(name, sign_in)` on the page), which they
+    /// and their AIs read at once until they publish it. History still credits this caller's own
+    /// `verified_by`. Without it, what the caller saves waits as a suggestion, as before.
+    ///
+    /// ```
+    /// use lorefile::Verified;
+    /// let page = Verified::new("Priya Shah", "acme-app")?;
+    /// let chatgpt = Verified::new("Priya Shah", "priya-via-chatgpt")?.person_of("acme-app")?;
+    /// assert_eq!((page.person_of_sign_in(), chatgpt.person_of_sign_in()), (None, Some("acme-app")));
+    /// assert!(Verified::new("Priya Shah", "priya-via-chatgpt")?.person_of("Acme App").is_err());
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a `sign_in` that isn't 1 to 60 of `a-z`, `0-9`, `-`, `_` and `.`, as `verified_by`.
+    pub fn person_of(mut self, sign_in: &str) -> Result<Verified, Error> {
+        let ok = (1..=60).contains(&sign_in.len()) && sign_in.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'));
+        if !ok {
+            return Err(Error::Refused { message: "person_of names a sign-in, 1 to 60 of a-z, 0-9, - _ . (`acme-app`), as verified_by: the label your page's sign-in gives".into() });
+        }
+        self.person_of = Some(sign_in.to_string());
+        Ok(self)
+    }
+
+    /// \[experimental\] The sign-in that names this caller as a person, if your app said so ([`Verified::person_of`]).
+    pub fn person_of_sign_in(&self) -> Option<&str> {
+        self.person_of.as_deref()
     }
 
     /// \[experimental\] The caller's name.
@@ -3504,6 +3569,8 @@ pub struct ServeOptions {
     events_private: bool,
     bucket: Option<String>,
     require_review: bool,
+    /// My branch off ([`ServeOptions::person_branches`] `false`).
+    suggestions_wait: bool,
     // lane A: page
     /// The page's menu links (#112), as given: (group, label, address), checked by [`Server::start`].
     menu: Vec<(String, String, String)>,
@@ -3580,6 +3647,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("events_private", &self.events_private)
             .field("bucket", &self.bucket)
             .field("require_review", &self.require_review)
+            .field("person_branches", &!self.suggestions_wait)
             // lane A: page
             .field("menu", &self.menu)
             .field("items", &self.items)
@@ -3655,6 +3723,16 @@ impl ServeOptions {
     /// by their own sign-in ([`Team`]). It binds the server's page and `/mcp`, not your app's own calls.
     pub fn require_review(mut self, yes: bool) -> ServeOptions {
         self.require_review = yes;
+        self
+    }
+
+    /// \[experimental\] My branch (specs/2026-12-15-my-branch.md, default on): what a person's own AI
+    /// saves (a team person's token or connection, the owner's connection with its person's name, or a
+    /// caller your sign-in marks with [`Verified::person_of`]) goes to that person's branch, which they
+    /// and their AIs read at once, and one Publish on the page takes it to `main`. `false` keeps the
+    /// flow of 0.4.19 and before: each suggestion waits as its own proposal (`serve --suggestions-wait`).
+    pub fn person_branches(mut self, on: bool) -> ServeOptions {
+        self.suggestions_wait = !on;
         self
     }
 
@@ -4022,7 +4100,7 @@ impl HostCaller {
             Some(t) => Some(t.internal().map_err(|e| format!("the app's sign-in answered with tools Lorefile can't take: {}", e))?),
             None => None,
         };
-        Ok(crate::serve::HostGrant { name: self.who.name, verified_by: self.who.verified_by, at: self.who.at, level: token_level(self.level), private: self.private, tools, spaces: self.spaces })
+        Ok(crate::serve::HostGrant { name: self.who.name, verified_by: self.who.verified_by, at: self.who.at, person_of: self.who.person_of, level: token_level(self.level), private: self.private, tools, spaces: self.spaces })
     }
 }
 
@@ -4711,7 +4789,7 @@ pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_
         }
     }
     let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false };
-    let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review };
+    let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects, require_review: options.require_review, suggestions_wait: options.suggestions_wait };
     // your app's sign-in, asked first about each request to /mcp (#73)
     let identify = options.identify.clone().map(|hook| -> crate::serve::Identify {
         Arc::new(move |ask: &crate::serve::HostAsk| {
@@ -4896,6 +4974,9 @@ impl McpSession {
             max_bundle: crate::bundle::MAX_BYTES,
             changed: self.changed,
             seen: None,
+            // inside an app: no branch of a person, no card (no page address)
+            mine: None,
+            cards: false,
         }
     }
 

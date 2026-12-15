@@ -150,6 +150,7 @@ mod asks;
 mod branch;
 mod bucket;
 mod bundle;
+mod card;
 mod compose;
 mod data;
 mod decide;
@@ -176,6 +177,8 @@ mod lineup;
 mod loader;
 mod markdown;
 mod migrate;
+mod mine;
+mod needs;
 #[cfg(feature = "cli")]
 mod onefile;
 mod onename;

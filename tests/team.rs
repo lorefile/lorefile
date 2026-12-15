@@ -229,7 +229,9 @@ fn from_a_fresh_server_to_a_reviewed_word_with_the_page_alone() {
         return;
     }
     let (root, dir) = restaurant("story");
-    let srv = serve(&root, &["--allow-edit"]);
+    // 0.4.19's flow, where a person's AI suggestion waits as its own proposal (My branch off): the same
+    // properties under My branch are in tests/my_branch.rs
+    let srv = serve(&root, &["--allow-edit", "--suggestions-wait"]);
     let port = srv.port;
     let t = team(port);
     // the name is the link's: the page is told it, and asks nobody to type one
@@ -312,7 +314,9 @@ fn a_person_is_who_their_link_says_whatever_the_browser_sends() {
         return;
     }
     let (root, dir) = restaurant("who");
-    let srv = serve(&root, &["--allow-edit"]);
+    // 0.4.19's flow, where a person's AI suggestion waits as its own proposal (My branch off): the same
+    // properties under My branch are in tests/my_branch.rs
+    let srv = serve(&root, &["--allow-edit", "--suggestions-wait"]);
     let port = srv.port;
     let t = team(port);
     t.priya.word("hers");
@@ -466,7 +470,9 @@ fn with_a_required_review_nothing_reaches_main_without_another_persons_accept() 
     fs::create_dir_all(dir.join("private")).unwrap();
     fs::write(dir.join("private/pay.yaml"), "entity: Pay\ndescription: What somebody earns.\nproperties:\n  pay_id: { type: string, key: true, description: Its number. }\n").unwrap();
     let direct = lorefile(&root, &["token", "add", "nightly", "--level", "direct", "--private"]).1.split_whitespace().find(|w| w.starts_with("lft_") && w.len() > 10).unwrap().to_string();
-    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    // 0.4.19's flow, where a person's AI suggestion waits as its own proposal (My branch off): the same
+    // properties under My branch are in tests/my_branch.rs
+    let srv = serve(&root, &["--allow-edit", "--require-review", "--suggestions-wait"]);
     let port = srv.port;
     let t = team(port);
     assert_eq!(t.sam.get("/api/auth")["review_required"], true);
@@ -612,7 +618,7 @@ fn two_words_in_one_file_both_go_in_and_a_review_is_of_what_was_seen() {
     t.priya.ok("/api/draft/ask", json!({}));
     t.sam.ok("/api/draft/publish", json!({}));
     let (s, r) = t.priya.post("/api/draft/update", json!({}));
-    assert!(s == 409 && r["error"].as_str().unwrap().contains("the word \"rota\" (its description) was changed on main and in your draft"), "{}", r);
+    assert!(s == 409 && r["error"].as_str().unwrap().contains("the word \"rota\" (its description) was changed on main and in your branch"), "{}", r);
     let rv = t.sam.get("/api/proposals/draft-priya/review");
     assert!(rv["can"]["accept"] == false && rv["can"]["why_not"].as_str().unwrap().contains("the word \"rota\""), "{}", rv["can"]);
     assert_eq!(t.sam.accept("draft-priya").0, 409);
@@ -729,7 +735,9 @@ fn sixty_quick_publishes_by_three_people_all_reach_main() {
 #[test]
 fn a_connection_a_person_allows_is_theirs_and_only_suggests() {
     let (root, _) = restaurant("oauth");
-    let srv = serve(&root, &["--allow-edit"]);
+    // 0.4.19's flow, where a person's AI suggestion waits as its own proposal (My branch off): the same
+    // properties under My branch are in tests/my_branch.rs
+    let srv = serve(&root, &["--allow-edit", "--suggestions-wait"]);
     let port = srv.port;
     let t = team(port);
     let (host, origin) = ("hr.example", "https://hr.example");
@@ -1362,7 +1370,9 @@ fn a_persons_own_ai_is_theirs_whatever_the_name() {
         return;
     }
     let (root, _) = restaurant("names-for");
-    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    // 0.4.19's flow, where a person's AI suggestion waits as its own proposal (My branch off): the same
+    // properties under My branch are in tests/my_branch.rs
+    let srv = serve(&root, &["--allow-edit", "--require-review", "--suggestions-wait"]);
     let dana = Browser::open(srv.port, LOGIN, "Dana");
     let add = |n: &str| Browser::open(srv.port, dana.ok("/api/team", json!({ "name": n }))["added"]["token"].as_str().unwrap(), "");
     let priya = add("Priya");
@@ -1739,7 +1749,7 @@ fn a_clash_says_what_to_do_and_it_works() {
     t.sam.word("rota");
     t.dana.ok("/api/draft/publish", json!({}));
     let (s, r) = t.sam.post("/api/draft/update", json!({}));
-    assert!(s == 409 && r["error"].as_str().unwrap().ends_with("Set it to what main has (hours <= 10), press Update my draft, then change it. Or discard your draft."), "{}", r);
+    assert!(s == 409 && r["error"].as_str().unwrap().ends_with("Set it to what main has (hours <= 10), press Update my branch, then change it. Or discard your branch."), "{}", r);
     save(&t.sam, "constraints/rules.yaml", RULES.replace("<= 12", "<= 10"));
     t.sam.ok("/api/draft/update", json!({}));
     save(&t.sam, "constraints/rules.yaml", RULES.replace("<= 12", "<= 14"));

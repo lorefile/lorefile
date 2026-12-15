@@ -574,6 +574,11 @@ struct Connection {
     /// `resource` ends with `PERSON_MARK`, for the same reason a list of spaces has its mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     person: Option<Person>,
+    /// Whose AI it is, for one the owner allowed (My branch, decision 4): the name typed in that browser
+    /// when Allow was pressed, or answered later to "Whose AI is this?". Its saves go to that name's
+    /// branch. `None` (every connection allowed before 0.4.20 until answered): they wait as suggestions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    whose: Option<String>,
 }
 
 /// `oauth.json`'s version, and its version once a connection is a person's (#108).
@@ -715,6 +720,8 @@ pub struct Grant {
     pub spaces: Option<Vec<String>>,
     /// The person who allowed it (#108); `None`: the owner.
     pub person: Option<Person>,
+    /// Whose AI an owner's connection is (My branch, decision 4): its saves go to that name's branch.
+    pub whose: Option<String>,
 }
 
 impl Grant {
@@ -766,6 +773,8 @@ struct Code {
     spaces: Option<Vec<String>>,
     /// The person who pressed Allow (#108); `None`: the owner.
     person: Option<Person>,
+    /// The name typed in the browser that pressed Allow, for the owner's connection (My branch).
+    whose: Option<String>,
 }
 
 #[derive(Default)]
@@ -1150,7 +1159,7 @@ impl Server {
         }
         let stale = c.last_used.map(|t| now - t >= USE_SAVE_EVERY).unwrap_or(true);
         c.last_used = Some(now);
-        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone(), spaces: c.spaces.clone(), person: c.person.clone() };
+        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone(), spaces: c.spaces.clone(), person: c.person.clone(), whose: c.whose.clone() };
         if stale && !self.cfg.shared {
             let _ = self.save(&mut st);
         }
@@ -1188,6 +1197,7 @@ impl Server {
                     "scopes": c.scopes, "approved": stamp(c.approved), "approved_with": c.approved_with,
                     "last_used": c.last_used.map(stamp), "writes": c.writes, "private": c.private,
                     "acts_as": c.acts_as,
+                    "whose": c.whose,
                 });
                 if let Some(p) = &c.person {
                     j["person"] = json!(p.name);
@@ -1232,6 +1242,19 @@ impl Server {
         let mut st = self.lock();
         let c = st.store.connections.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no connection {}", id))?;
         c.acts_as = name;
+        self.save(&mut st)
+    }
+
+    /// Settings › Connections: "Whose AI is this?" for one the owner allowed (My branch, decision 4). Empty is
+    /// nobody's: its saves wait as suggestions again. A person's own connection is theirs already.
+    pub fn set_whose(&self, id: &str, text: &str) -> Result<(), String> {
+        let name = crate::approvals::acts_as(text)?;
+        let mut st = self.lock();
+        let c = st.store.connections.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no connection {}", id))?;
+        if let Some(p) = &c.person {
+            return Err(format!("this is {}'s AI app: its saves go to {}'s branch", p.name, p.name));
+        }
+        c.whose = name;
         self.save(&mut st)
     }
 
@@ -1574,6 +1597,8 @@ impl Server {
         }
         // straight away only when it may suggest at all, and the server takes writes
         let writes = if scopes.iter().any(|s| s == PROPOSE) && self.cfg.edit_allowed && r.person.is_none() && f("writes") == DIRECT { DIRECT } else { WAIT };
+        // whose AI the owner's connection is (My branch, decision 4): the name typed in this browser; a person's is theirs already
+        let whose = if r.person.is_none() { crate::approvals::acts_as(f("whose")).ok().flatten() } else { None };
         let Some(code) = random(32) else { return error_page(500, "The operating system gave no random bytes. Try again.") };
         st.codes.retain(|_, c| now - c.created < CODE_MEMORY);
         if st.codes.len() >= MAX_CODES {
@@ -1581,7 +1606,7 @@ impl Server {
                 st.codes.remove(&oldest);
             }
         }
-        st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string(), acts_as, spaces, person: r.person.cloned() });
+        st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string(), acts_as, spaces, person: r.person.cloned(), whose });
         let reply = Reply::redirect(back(&p, &mut vec![("code", code)]));
         drop(st);
         self.approved_on(r.origin);
@@ -1693,6 +1718,7 @@ impl Server {
                     acts_as: code.acts_as.clone(),
                     spaces: code.spaces.clone(),
                     person: code.person.clone(),
+                    whose: code.whose.clone(),
                 };
                 if let Some(c) = st.codes.get_mut(&h) {
                     c.used_by = Some(conn.id.clone());
@@ -1813,6 +1839,8 @@ const APPROVE_HTML: &str = r##"<!doctype html>
 <div class="ask">Connect “{{client}}” to Lorefile?</div>
 <form method="post" action="/oauth/authorize" class="stack">
 <input type="hidden" name="request" value="{{request}}">
+<input type="hidden" name="whose" value="">
+<p id="whose-said" hidden></p>
 <div><b>It asks to:</b>
 <ul>
 <li><span class="tick">✓</span><span>{{what}}</span></li>
@@ -1844,6 +1872,8 @@ const APPROVE_HTML: &str = r##"<!doctype html>
   box.addEventListener('input', said); said();
   if (box.value.trim()) document.getElementById('acts').open = true;
 })();
+// whose AI this is (My branch): the name this browser typed on Lorefile's page; its saves go to that name's branch
+(function () { try { var n = localStorage.getItem('lorefile-name'); if (n) { document.querySelector('input[name=whose]').value = n; var p = document.getElementById('whose-said'); p.textContent = 'What it saves goes to the branch of ' + n + ', the name this browser uses on Lorefile’s page.'; p.hidden = false; } } catch (e) {} })();
 // the popup arrives from another site without the SameSite=Strict cookie; ask from this page, where it is sent
 (async function () { try {
   var r = await fetch('/api/auth', { credentials: 'same-origin' }); var j = await r.json();

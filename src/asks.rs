@@ -38,6 +38,20 @@ pub struct Ask {
     /// "Not now": who, when and why. None while it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_now: Option<NotNow>,
+    /// My branch (decision 3): the saves a reviewer said "Not now" on while accepting the rest, each with
+    /// why. They stay on the branch, with the reason on their card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<Left>,
+}
+
+/// One save a reviewer left on the branch.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Left {
+    pub save: String,
+    pub by: String,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -418,8 +418,9 @@ fn it_answers_as_lorefile_serve() {
     let same = |label: &str, f: &dyn Fn(SocketAddr) -> Resp| {
         let (x, y) = (f(inside.addr()), f(outside));
         assert_eq!(x.status, y.status, "{}", label);
-        let norm = |r: &Resp, dir: &Path| r.body.replace(dir.to_str().unwrap(), "<dir>").replace(&fs::canonicalize(dir).unwrap().display().to_string(), "<dir>");
-        assert_eq!(norm(&x, &a.0), norm(&y, &b.0), "{}", label);
+        // each server's own folder and address (a card's open_at link names it) read alike
+        let norm = |r: &Resp, dir: &Path, addr: SocketAddr| r.body.replace(dir.to_str().unwrap(), "<dir>").replace(&fs::canonicalize(dir).unwrap().display().to_string(), "<dir>").replace(&addr.to_string(), "<addr>");
+        assert_eq!(norm(&x, &a.0, inside.addr()), norm(&y, &b.0, outside), "{}", label);
     };
     same("/api/summary", &|addr| http(addr, "GET", "/api/summary", &[("Authorization", &bearer)], ""));
     same("/api/proposals", &|addr| http(addr, "GET", "/api/proposals", &[("Authorization", &bearer)], ""));

@@ -370,7 +370,7 @@ fn two_people_each_see_their_own_draft_and_agents_see_neither_until_publish() {
     // the same file changed on main since her draft began: Publish is refused, naming it; Update lines them up
     let (status, r) = page(port, "POST", "/api/draft/publish", "Priya", json!({}));
     assert_eq!(status, 400, "{}", r);
-    assert!(r["error"].as_str().unwrap().contains("types/customer.yaml changed on main since your draft began") && r["error"].as_str().unwrap().contains("Update my draft"), "{}", r);
+    assert!(r["error"].as_str().unwrap().contains("types/customer.yaml changed on main since your branch began") && r["error"].as_str().unwrap().contains("Update my branch"), "{}", r);
     assert_eq!(page_get(port, "/api/draft", "Priya")["draft"]["conflicts"], json!(["types/customer.yaml"]));
     let (status, r) = page(port, "POST", "/api/draft/update", "Priya", json!({}));
     assert_eq!(status, 200, "{}", r);

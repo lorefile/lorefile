@@ -118,6 +118,9 @@ pub struct Note<'a> {
     /// The commit's author as another commit recorded it (name, email, and its date as seconds and
     /// an offset in minutes) instead of `via`: what a change sync replays keeps (#66). `None`: `via`, now.
     pub author: Option<Author<'a>>,
+    /// Lines the commit's message ends with (`Corrects: s-…`, `crate::mine`): what the branch's list of
+    /// saves reads. Empty: none.
+    pub trailers: &'a str,
 }
 
 /// A commit's author as another commit recorded it: name, email, and its date as seconds and an
@@ -216,6 +219,15 @@ pub struct Outcome {
     /// The codes of the warnings the space had that are gone after this change (0.4.19), one per warning:
     /// said in the answer (`fixes`), so an agent knows what its change fixed.
     pub fixes: Vec<&'static str>,
+    /// The space's warnings once this change is in (chat cards, `warnings_after`): the review's "After this: N".
+    pub warnings_after: Option<usize>,
+    /// The inline rows this change writes, masked, five at most (chat cards, `new_rows`), and how many more.
+    pub new_rows: Vec<Json>,
+    pub new_rows_more: usize,
+    /// The open questions this change asks (`decided:` with `status: open`), three at most (`open_questions`).
+    pub open_questions: Vec<Json>,
+    /// The commit a save on a branch made (`apply_draft`), never said in the answer: what a save's id comes from.
+    pub branch_commit: Option<String>,
 }
 
 /// The warnings `before` has that `after` doesn't, by code (0.4.19), one per warning, matched by code and the
@@ -348,7 +360,7 @@ fn trust_is_there(root: &Path) -> bool {
 }
 
 impl Outcome {
-    fn refuse(file: &str, why: impl Into<String>) -> Outcome {
+    pub(crate) fn refuse(file: &str, why: impl Into<String>) -> Outcome {
         Outcome { file: file.to_string(), refused: Some(why.into()), ..Default::default() }
     }
 
@@ -394,6 +406,19 @@ impl Outcome {
         // what it fixes of the warnings the space had (0.4.19)
         if let Some(w) = fixes_words(&self.fixes) {
             j["fixes"] = json!(w);
+        }
+        // what a chat card draws (0.4.20): every value of it is here, in the text
+        if let (Some(n), true) = (self.warnings_after, self.ok) {
+            j["warnings_after"] = json!(n);
+        }
+        if !self.new_rows.is_empty() {
+            j["new_rows"] = json!(self.new_rows);
+            if self.new_rows_more > 0 {
+                j["new_rows_more"] = json!(self.new_rows_more);
+            }
+        }
+        if !self.open_questions.is_empty() {
+            j["open_questions"] = json!(self.open_questions);
         }
         if !self.files.is_empty() {
             j["files"] = json!(self.files);
@@ -1180,14 +1205,16 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         format!("Changed {} (and {} under private/, kept on this computer)", shared.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(", "), count_of(kept_here.len(), "file"))
     };
     let made = parent.and_then(|p| repo.commit(&p, &[&p], &commit_files, note.via, None, &said).map(|c| (p, c)));
+    let made_commit = made.as_ref().ok().map(|(_, c)| c.clone());
     let saved = made.and_then(|(_, c)| repo.set(&refname, &c, draft.map(|d| d.tip.as_str())));
     if let Err(e) = saved {
         out.ok = false;
-        out.refused = Some(if is_silent(&e) { git_silent_save() } else if history::is_filtered(&e) { e } else if draft.is_some() || e.contains("reference already exists") || e.contains("but expected") { "your draft changed while this was saved (another tab?); look again and save once more".to_string() } else { format!("could not save to your draft: {}", e) });
+        out.refused = Some(if is_silent(&e) { git_silent_save() } else if history::is_filtered(&e) { e } else if draft.is_some() || e.contains("reference already exists") || e.contains("but expected") { "your branch changed while this was saved (another tab?); look again and save once more".to_string() } else { format!("could not save to your branch: {}", e) });
         return out;
     }
     out.written = true;
     out.draft = Some(crate::branch::Repo::short(&refname));
+    out.branch_commit = made_commit;
     out.state = Some(Kept(Box::new((after_ont, after))));
     out
 }
@@ -1206,7 +1233,7 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
     match crate::branch::conflicts(repo, d) {
         Ok(c) if !c.is_empty() => {
             let list = c.join(" and ");
-            return Outcome::refuse(&c[0], format!("{} changed on {} since your draft began, so publishing would overwrite that change. Press Update my draft to line the two up, then Publish.", list, repo.main));
+            return Outcome::refuse(&c[0], format!("{} changed on {} since your branch began, so publishing would overwrite that change. Press Update my branch to line the two up, then Publish.", list, repo.main));
         }
         Err(e) if is_silent(&e) => return Outcome::refuse("", git_silent_save()),
         Err(e) => return Outcome::refuse("", e),
@@ -1220,7 +1247,7 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
     if files.is_empty() {
         // everything in it is on main already: the draft only needs to go
         let _ = crate::branch::discard(repo, d);
-        return Outcome::refuse("", "nothing to publish: main already has everything in your draft, so the draft was closed");
+        return Outcome::refuse("", "nothing to publish: main already has everything in your branch, so the draft was closed");
     }
     let n = d.changes.max(1);
     let summary = format!("Publish {} change{}", n, if n == 1 { "" } else { "s" });
@@ -1237,18 +1264,67 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
     out
 }
 
+/// Publish of a branch that holds an AI's saves (My branch, Part 4): one merge commit on `main`, "Publish 3
+/// saves", by the person, with the branch's tip as its second parent so each save's commit stays in History;
+/// what it adds is graded accepted by them, as an Accept grades a proposal (the branch's own grades are
+/// not carried: they are given anew). The branch goes after.
+#[allow(clippy::too_many_arguments)] // the space, the branch, who and how many; a struct would only rename them
+pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology, saves: usize) -> Outcome {
+    if cfg.git_silent {
+        return Outcome::refuse("", git_silent_save());
+    }
+    if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
+        return Outcome::refuse("", sentence);
+    }
+    match crate::branch::conflicts(repo, d) {
+        Ok(c) if !c.is_empty() => return Outcome::refuse(&c[0], format!("{} changed on {} since your branch began, so publishing would overwrite that change. Press Update my branch to line the two up, then Publish.", c.join(" and "), repo.main)),
+        Err(e) if is_silent(&e) => return Outcome::refuse("", git_silent_save()),
+        Err(e) => return Outcome::refuse("", e),
+        Ok(_) => {}
+    }
+    let files: Vec<(String, Option<String>)> = d.files.iter().filter(|(f, _)| !is_trust_file(f)).cloned().collect();
+    if files.is_empty() {
+        let _ = crate::branch::discard(repo, d);
+        return Outcome::refuse("", "nothing to publish: main already has everything in your branch, so the branch was closed");
+    }
+    let n = saves.max(1);
+    let summary = format!("Publish {} save{}", n, if n == 1 { "" } else { "s" });
+    let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });
+    let note = Note { via: by, summary: &summary, accepted_by: Some(by), merge: Some((&d.branch, &d.tip)), loaded: Some(loaded), ..Default::default() };
+    let mut out = apply_files(root, cfg, before, &files, &note, Some(("publish", &words)));
+    if out.written {
+        let lock = repo_lock(&repo.top);
+        let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = repo.delete(&d.refname, &d.tip) {
+            out.git_error = Some(format!("published, but the branch {} stays: {}", d.branch, e));
+        }
+    }
+    out
+}
+
 /// The commit message: the summary (or what changed, said plainly) and the reason as its body.
 /// A save's commit subject: what it changed in one sentence (an event's summary, #74).
 fn subject(note: &Note, fallback: &str) -> String {
     if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) }
 }
 
+/// A line of somebody's words that reads like one of the lines Lorefile alone writes at the end of a commit
+/// (`Takes out: s-…`, `crate::mine`), written another way: nobody marks a save taken out, or folds one into
+/// another, by what they say.
+pub fn defang(text: &str) -> String {
+    text.lines().map(|l| if crate::mine::is_marker(l) { format!("· {}", l.trim_start()) } else { l.to_string() }).collect::<Vec<_>>().join("\n")
+}
+
 fn message(note: &Note, fallback: &str) -> String {
-    let mut m = if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) };
+    let mut m = defang(&if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) });
     let reason = note.reason.trim();
     if !reason.is_empty() && reason != note.summary.trim() {
         m.push_str("\n\n");
-        m.push_str(reason);
+        m.push_str(&defang(reason));
+    }
+    if !note.trailers.trim().is_empty() {
+        m.push_str("\n\n");
+        m.push_str(note.trailers.trim());
     }
     m
 }

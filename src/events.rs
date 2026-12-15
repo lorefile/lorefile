@@ -239,7 +239,7 @@ impl Masker {
             }
         }
         match ev {
-            Event::ProposalCreated { summary, .. } => {
+            Event::ProposalCreated { summary, .. } | Event::BranchSaved { summary, .. } => {
                 if hid || self.names(summary) {
                     *summary = PRIVATE_CHANGE.to_string();
                 }
@@ -316,6 +316,11 @@ pub fn created(p: &crate::proposals::Proposal, fallback: &str, ont: &Ontology) -
     let files = if files.is_empty() && !p.file.is_empty() { vec![p.file.clone()] } else { files };
     let summary = if p.summary.trim().is_empty() { fallback.to_string() } else { p.summary.clone() };
     masked(Event::ProposalCreated { space: String::new(), id: p.id.clone(), actor: actor(&p.via), files, summary, at: now() }, &[ont], &parts)
+}
+
+/// A save on a person's branch (My branch): `files` as the save wrote them, on `ont` (the person's view).
+pub fn branch_saved(save: &str, via: &str, person: &str, files: &[(String, String)], summary: &str, ont: &Ontology) -> Event {
+    masked(Event::BranchSaved { space: String::new(), save: save.to_string(), actor: actor(via), person: person.to_string(), files: files.iter().map(|(f, _)| f.clone()).collect(), summary: summary.to_string(), at: now() }, &[ont], files)
 }
 
 /// A proposal accepted and written: `files` as written, on `ont` (the space before the accept).

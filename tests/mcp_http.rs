@@ -160,6 +160,21 @@ fn stdio(dir: &Path, requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
     String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
+/// tools/list over HTTP with the chat cards' `_meta.ui` set aside (0.4.20: declared over HTTP only, on the six
+/// card tools), and the names that carried it.
+fn without_cards(mut list: serde_json::Value) -> (serde_json::Value, Vec<String>) {
+    let mut named = Vec::new();
+    for t in list["tools"].as_array_mut().into_iter().flatten() {
+        if t["_meta"]["ui"]["resourceUri"].as_str().is_some_and(|u| u.starts_with("ui://lorefile/card-")) {
+            named.push(t["name"].as_str().unwrap_or("").to_string());
+            if let Some(m) = t["_meta"].as_object_mut() {
+                m.remove("ui");
+            }
+        }
+    }
+    (list, named)
+}
+
 #[test]
 fn an_agent_over_http_reads_the_summary_and_its_saves_are_queued_in_words() {
     let srv = start(scratch_copy("ecommerce", 7110), 7110, &["--no-examples"]);
@@ -201,7 +216,12 @@ fn an_agent_over_http_reads_the_summary_and_its_saves_are_queued_in_words() {
     assert_eq!(over_http["capabilities"]["resources"]["listChanged"], true, "{}", init);
     over_http["capabilities"]["resources"]["listChanged"] = serde_json::json!(false);
     assert_eq!(from_stdio[0]["result"], over_http, "initialize: same capabilities and instructions");
-    assert_eq!(from_stdio[1]["result"], tools_reply["result"], "tools/list: same tools");
+    let (http_tools, carded) = without_cards(tools_reply["result"].clone());
+    let mut carded = carded;
+    carded.sort();
+    assert_eq!(carded, ["describe", "needs_you", "propose_bundle", "propose_change", "propose_patch", "summary"], "the six card tools, over HTTP only");
+    assert!(!from_stdio[1]["result"].to_string().contains("resourceUri"), "no card over stdio");
+    assert_eq!(from_stdio[1]["result"], http_tools, "tools/list: same tools");
 
     // a batch comes back as an array, one reply per request, none for the notification
     let (status, batch) = rpc_at(srv.port, "/mcp", &serde_json::json!([
@@ -314,7 +334,7 @@ fn server_discover_is_method_not_found_and_every_tool_says_whether_it_only_reads
     let over_stdio = stdio(&srv.dir, &[list]).remove(0);
     for reply in [&over_http, &over_stdio] {
         let tools = reply["result"]["tools"].as_array().unwrap();
-        let reads = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file"];
+        let reads = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "needs_you"];
         for t in tools {
             let name = t["name"].as_str().unwrap();
             let a = &t["annotations"];
@@ -332,7 +352,11 @@ fn server_discover_is_method_not_found_and_every_tool_says_whether_it_only_reads
         assert_eq!(by_name("propose_change"), serde_json::json!({"readOnlyHint": false, "openWorldHint": false}), "keeps the default destructiveHint: it can replace a whole file");
         assert_eq!(by_name("match_file")["readOnlyHint"], true);
     }
-    assert_eq!(over_http["result"], over_stdio["result"], "the same list either way");
+    // the same list either way, but for the card HTTP declares on six tools (stdio has no host to draw it)
+    let (http_tools, mut carded) = without_cards(over_http["result"].clone());
+    carded.sort();
+    assert_eq!(carded, ["describe", "needs_you", "propose_bundle", "propose_change", "propose_patch", "summary"], "the six card tools, over HTTP only");
+    assert_eq!(http_tools, over_stdio["result"], "the same list either way");
 }
 
 /// A blank space like Branda's, and what an agent sends for one of the promo-sales fixtures.
@@ -418,7 +442,8 @@ fn serve_tools_core_is_what_every_caller_gets() {
     assert_eq!(over_http.0["capabilities"]["resources"]["listChanged"], true);
     over_http.0["capabilities"]["resources"]["listChanged"] = serde_json::json!(false);
     assert_eq!(over_http.0, over_stdio[0]["result"], "initialize: the same over HTTP and stdio");
-    assert_eq!(over_http.1, over_stdio[1]["result"], "tools/list: the same over HTTP and stdio");
+    let (http_tools, _) = without_cards(over_http.1.clone());
+    assert_eq!(http_tools, over_stdio[1]["result"], "tools/list: the same over HTTP and stdio, but for the cards");
     let names: Vec<&str> = over_http.1["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
     // refused over HTTP too, before it runs

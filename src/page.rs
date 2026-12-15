@@ -162,7 +162,7 @@ fn fold(s: &str) -> (Vec<(u8, u32)>, String) {
 
 /// What "What to do next", the contents and the plate's caption count: the page's `facts()`,
 /// worked out here for a large space, with a few of each to name.
-fn facts(ont: &Ontology) -> Json {
+pub(crate) fn facts(ont: &Ontology) -> Json {
     let (mut gap, mut gap_sample, mut unbound, mut unbound_sample) = (0usize, Vec::new(), 0usize, Vec::new());
     let (mut total_fields, mut total_described) = (0usize, 0usize);
     for t in ont.types.values() {

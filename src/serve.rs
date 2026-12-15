@@ -486,7 +486,7 @@ fn ask_host(req: &mut Asked, ctx: &Ctx) {
 /// What a person the app lets read only is told when they try to change something (#113).
 const HOST_PAGE_READ_ONLY: &str = "The app you signed in with lets you read here, not change anything. Ask whoever runs it if you need to.";
 /// What a person the app lets suggest only is told when they try more (#113).
-const HOST_PAGE_SUGGEST: &str = "The app you signed in with lets you suggest changes, not make or accept them: edit on your draft and press Ask for review, and somebody who may accept takes it in.";
+const HOST_PAGE_SUGGEST: &str = "The app you signed in with lets you suggest changes, not make or accept them: edit on your branch and press Ask for review, and somebody who may accept takes it in.";
 /// An edit by such a person in a space with no drafts (#113).
 const HOST_NO_DRAFT: &str = "The app you signed in with lets you suggest changes, and this space has no history of its own, so there is no draft to keep them on for somebody to accept. Ask whoever runs it to start history (Settings › History).";
 /// A file under `private/` never goes into a draft (#113).
@@ -516,7 +516,7 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
     match h.level {
         tokens::Level::Read => refuse(HOST_PAGE_READ_ONLY),
         tokens::Level::Propose => {
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard")
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
                 || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
             if open { None } else { refuse(HOST_PAGE_SUGGEST) }
@@ -1468,7 +1468,7 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
         "/api/reload" | "/api/query" | "/api/check" | "/api/tool" | "/api/promote" | "/api/trust" => true,
         "/api/examples/add" => true,
         "/api/proposals/accept" | "/api/proposals/accept_group" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/sign" | "/api/proposals/take_back" => true,
-        "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" => true,
+        "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" => true,
         "/api/git/undo" | "/api/git/init" | "/api/git/commit" | "/api/git/remote" | "/api/git/push" => true,
         "/api/git/sync" => body.get("status").and_then(|v| v.as_bool()).unwrap_or(false),
         // an edit on the page goes to the person's draft; `answer` refuses one that has none to go to
@@ -1478,7 +1478,7 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
 }
 
 /// What such a write is told.
-const REVIEW_FIRST: &str = "This server requires a review, so nothing goes straight to main: make the change on your draft, press Ask for review, and another person accepts it.";
+const REVIEW_FIRST: &str = "This server requires a review, so nothing goes straight to main: make the change on your branch, press Ask for review, and another person accepts it.";
 /// A new space under a required review: its name alone is words nobody else read, and agents read them.
 const REVIEW_NEW_SPACE: &str = "This server requires a review, and AI apps read a new space at once, so none is made on the page: make it on the server's computer, in the folder of spaces (lorefile init <name>).";
 /// An edit under a required review in a space that keeps no drafts.
@@ -2043,6 +2043,10 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             Err(e) => json_response(200, &json!({ "on": true, "unknown": true, "error": e, "draft": null })),
         };
     }
+    // My branch (Part 4): the Publish screen's cards, the caller's own branch or (`draft=<id>`) one asked of them
+    if *method == Method::Get && path == "/api/draft/saves" {
+        return branch_saves(req, ctx, slot, space, spaces_root, name.as_deref(), on);
+    }
     if *method != Method::Post {
         return json_response(405, &json!({ "error": "method not allowed" }));
     }
@@ -2082,9 +2086,9 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
         // Ask for review (#108): the draft waits in everybody else's Needs you, on its own branch
         "/api/draft/ask" => {
             let says: String = str_field(body, "says").trim().chars().take(500).collect();
-            let ask = crate::asks::Ask { draft: id.clone(), by: by.clone(), person: req.me.id().map(str::to_string), tip: d.tip.clone(), at: proposals::now(), says, not_now: None };
+            let ask = crate::asks::Ask { draft: id.clone(), by: by.clone(), person: req.me.id().map(str::to_string), tip: d.tip.clone(), at: proposals::now(), says, not_now: None, left: vec![] };
             let asked = crate::asks::shown(&w.dir, &repo, &ask).and_then(|s| match s {
-                Some(s) if s.files.is_empty() => Err("your draft changes no definition, so there is nothing to review".to_string()),
+                Some(s) if s.files.is_empty() => Err("your branch changes no definition, so there is nothing to review".to_string()),
                 Some(crate::asks::Shown { clash: Some(_), .. }) => Err(crate::branch::lined_up(&repo, &d).err().unwrap_or_default()),
                 Some(_) => crate::asks::set(&w.dir, &id, Some(ask)),
                 None => Err("you have no draft here: there is nothing to review".to_string()),
@@ -2097,6 +2101,60 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
                 }
                 Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
             }
+        }
+        "/api/draft/take_out" | "/api/draft/bring_back" => {
+            let save = str_field(body, "save").trim().to_string();
+            let done = if path == "/api/draft/take_out" { crate::mine::take_out(&repo, &d, &save, &by) } else { crate::mine::bring_back(&repo, &d, &save, &by) };
+            match done {
+                Ok(_) => {
+                    let n = crate::mine::saves(&repo, &d).ok().and_then(|all| all.iter().find(|x| x.id == save).map(|x| x.n)).unwrap_or(0);
+                    let what = if path == "/api/draft/take_out" { "took out" } else { "brought back" };
+                    // event: none (a branch is its person's own until it is published)
+                    proposals::log(&w.dir, &by, &format!("{} {} save {} of their branch", who, what, n), "");
+                    let after = crate::branch::draft(&repo, &id).ok().flatten().map(|d| crate::branch::draft_json(&repo, &d)).unwrap_or(Json::Null);
+                    json_response_private(200, &json!({ "ok": true, "written": true, "summary": format!("{} save {}: your AIs {} read it", edit::sentence(what), n, if path == "/api/draft/take_out" { "no longer" } else { "again" }), "draft": after }))
+                }
+                Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
+            }
+        }
+        "/api/draft/publish" if branch_has_ai(&repo, &d) && str_field(body, "tip") != d.tip => json_response_private(409, &json!({
+            "error": "Your branch changed since you looked (your AI saved again): look at the Publish screen again, then publish what it shows",
+            "stale": true,
+            "draft": crate::branch::draft_json(&repo, &d),
+        })),
+        "/api/draft/publish" if branch_has_ai(&repo, &d) => {
+            // My branch (Part 4): Accept all and publish; what the space's policy holds stays on the branch
+            let all = crate::mine::saves(&repo, &d).unwrap_or_default();
+            let cards = crate::mine::cards(&repo, &d, &all, &w.ont);
+            let held: Vec<String> = cards.iter().filter(|c| crate::mine::held_from_publish(c)).filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
+            let keep: Vec<String> = all.iter().filter(|x| x.live() && !held.contains(&x.id)).map(|x| x.id.clone()).collect();
+            let n = keep.len();
+            let mut out = if held.is_empty() {
+                edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, &by, &w.ont, n)
+            } else if keep.is_empty() {
+                edit::Outcome::refuse("", "every save left on your branch is held by the space's policy: an agent may not change what it guards, or a second person must accept it. Make it your own by editing it on the page, Ask for review, or take it out.")
+            } else {
+                let line = format!("Publish {} save{}", n, if n == 1 { "" } else { "s" });
+                crate::mine::publish_some(&w.dir, cfg, &repo, &d, &all, &keep, &w.report, &by, &by, &w.ont, &line)
+            };
+            let mut j = out.to_json();
+            if out.written {
+                // event: space_changed, from the save (edit::apply_files)
+                proposals::log(&w.dir, &by, &format!("{} published {} save{} from their branch", who, n, if n == 1 { "" } else { "s" }), &out.file);
+                if held.is_empty() {
+                    let _ = crate::asks::set(&w.dir, &id, None);
+                }
+                w.take_saved(out.state.take());
+                j["summary"] = json!(if held.is_empty() { format!("Published {} save{}: every agent reads them now", n, if n == 1 { "" } else { "s" }) } else { format!("Published {} save{}; {} held by the space's policy stay{} on your branch", n, if n == 1 { "" } else { "s" }, held.len(), if held.len() == 1 { "s" } else { "" }) });
+                j["git"] = edit::git_status(&w.dir).unwrap_or(Json::Null);
+                j["stats"] = json!(w.ont.stats());
+                j["trust"] = trust_json(&w.ont);
+                j["by"] = json!(by);
+                j["draft"] = crate::branch::draft(&repo, &id).ok().flatten().map(|d| crate::branch::draft_json(&repo, &d)).unwrap_or(Json::Null);
+            } else {
+                j["draft"] = crate::branch::draft_json(&repo, &d);
+            }
+            json_response_private(out.status(), &j)
         }
         "/api/draft/publish" => {
             let mut out = edit::publish_draft(&w.dir, cfg, &repo, &d, &w.report, &by, &w.ont);
@@ -2124,7 +2182,7 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
                 // event: none (a draft is the person's own; main is unchanged)
                 proposals::log(&w.dir, &by, &format!("{} discarded their draft ({} change{})", who, d.changes, if d.changes == 1 { "" } else { "s" }), "");
                 let _ = crate::asks::set(&w.dir, &id, None);
-                json_response_private(200, &json!({ "ok": true, "written": true, "summary": format!("Discarded your draft: {} change{} thrown away", d.changes, if d.changes == 1 { "" } else { "s" }), "draft": null }))
+                json_response_private(200, &json!({ "ok": true, "written": true, "summary": format!("Discarded your branch: {} change{} thrown away", d.changes, if d.changes == 1 { "" } else { "s" }), "draft": null }))
             }
             Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
         },
@@ -2140,6 +2198,76 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
     drop(w);
     forget_drafts(ctx, &space.id);
     resp
+}
+
+/// Whether a person's branch holds a save of an AI's (My branch): then Publish grades what it adds anew,
+/// accepted by the person, as an Accept does.
+fn branch_has_ai(repo: &crate::branch::Repo, d: &crate::branch::Draft) -> bool {
+    crate::mine::saves(repo, d).map(|all| all.iter().any(|s| s.live() && s.by_agent())).unwrap_or(false)
+}
+
+/// `GET /api/draft/saves`: a branch as the Publish screen shows it (My branch, Part 4): each save as a card,
+/// what the branch lets agents do that main doesn't ("Changes what agents may do"), and the warnings after it.
+/// `draft=<id>`: a branch whose person asked for a review, for the reviewer.
+fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &Path, name: Option<&str>, on: bool) -> Resp {
+    if !on {
+        return json_response(200, &json!({ "on": false, "saves": [] }));
+    }
+    let repo = match crate::branch::Repo::of(&space.dir, spaces_root) {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_response(200, &json!({ "on": false, "saves": [] })),
+        Err(e) => return json_response(200, &json!({ "on": true, "unknown": true, "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "saves": [] })),
+    };
+    let asked = req.params.get("draft").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let (id, ask) = match &asked {
+        Some(d) => match crate::asks::get(&space.dir, d) {
+            Some(a) => (d.clone(), Some(a)),
+            None => return json_response(404, &json!({ "error": "That branch is not waiting for a review here.", "saves": [] })),
+        },
+        None => match name {
+            Some(by) => (draft_key(req, by), crate::asks::get(&space.dir, &draft_key(req, by))),
+            None => return json_response(200, &json!({ "on": true, "saves": [], "name_needed": true })),
+        },
+    };
+    let d = match crate::branch::draft(&repo, &id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return json_response(200, &json!({ "on": true, "draft": null, "saves": [] })),
+        Err(e) => return json_response(200, &json!({ "on": true, "unknown": true, "error": e, "saves": [] })),
+    };
+    let all = match crate::mine::saves(&repo, &d) {
+        Ok(a) => a,
+        Err(e) => return json_response(200, &json!({ "on": true, "unknown": true, "error": e, "saves": [] })),
+    };
+    let main = match slot.read() {
+        Ok((l, _)) => l,
+        Err(e) => return json_response(500, &json!({ "error": format!("{:#}", e) })),
+    };
+    let mut cards = crate::mine::cards(&repo, &d, &all, &main.ont);
+    // what a reviewer said "Not now" on, on its card
+    for l in ask.iter().flat_map(|a| a.left.iter()) {
+        if let Some(c) = cards.iter_mut().find(|c| c["id"] == l.save.as_str()) {
+            c["not_now"] = json!({ "by": crate::trust::who_said(&l.by), "at": l.at, "why": l.why });
+        }
+    }
+    let (lets, after) = match crate::mine::view(&main, &d, &all) {
+        Ok((v, _)) => (crate::review::lets_through(&main.ont, &v.ont, &crate::review::compare_whole(&main.ont, &v.ont)), Some(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count())),
+        Err(_) => (vec![], None),
+    };
+    let seen = asked.as_ref().and(ask.as_ref()).and_then(|a| crate::asks::shown(&space.dir, &repo, a).ok().flatten()).map(|s| s.seen);
+    json_response(200, &json!({
+        "on": true,
+        "branch": d.branch,
+        "main": repo.main,
+        "person": ask.as_ref().map(|a| crate::trust::who_said(&a.by)),
+        "unpublished": crate::mine::unpublished(&all),
+        "saves": cards,
+        "lets_through": lets,
+        "warnings_after": after,
+        "review_required": ctx.require_review || req.me.suggests_only(),
+        "seen": seen,
+        "tip": d.tip,
+        "draft": crate::branch::draft_json(&repo, &d),
+    }))
 }
 
 const REVIEW_READ_ONLY: &str = "This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. Restart it with --allow-edit.";
@@ -2223,7 +2351,14 @@ fn decide_draft(req: &Asked, ctx: &Ctx, st: &mut State<'_>, edit: EditConfig, sp
             if let Some(why) = own_draft(req, ctx, &s, by) {
                 return json_response_private(403, &json!({ "error": why, "own": true }));
             }
-            crate::decide::accept_draft(st, edit, &repo, &s, str_field(body, "seen"), by, name)
+            // My branch (decision 3): "Not now" on some saves, the rest accepted
+            let left: Vec<(String, String)> = body.get("left").and_then(|l| l.as_array()).into_iter().flatten().filter_map(|x| Some((x.get("save")?.as_str()?.to_string(), x.get("why").and_then(|w| w.as_str()).unwrap_or("").to_string()))).filter(|(id, _)| crate::mine::is_id(id)).collect();
+            let held = crate::mine::saves(&repo, &s.draft).map(|all| crate::mine::cards(&repo, &s.draft, &all, &st.ont).iter().any(crate::mine::held_from_review)).unwrap_or(true);
+            if left.is_empty() && !held {
+                crate::decide::accept_draft(st, edit, &repo, &s, str_field(body, "seen"), by, name)
+            } else {
+                crate::decide::accept_some(st, edit, &repo, &s, str_field(body, "seen"), by, name, &left)
+            }
         }
         "/api/proposals/dismiss" => crate::decide::give_back(st, &s, by, name, str_field(body, "why")),
         "/api/proposals/reopen" => {
@@ -2683,6 +2818,8 @@ pub struct OAuthFlags {
     pub redirects: Vec<String>,
     /// `--require-review` (#108): no definition reaches main without another person's Accept.
     pub require_review: bool,
+    /// `--suggestions-wait`: My branch off, so what a person's own AI saves waits as its own suggestion.
+    pub suggestions_wait: bool,
 }
 
 /// What `/mcp` keeps in this server's memory between an AI app's requests (#116): the session
@@ -3183,6 +3320,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         tokens: named,
         team,
         require_review: flags.require_review,
+        person_branches: !flags.suggestions_wait,
         tools,
         examples,
         identify,
@@ -3381,6 +3519,9 @@ struct Ctx {
     team: Arc<team::Live>,
     /// `--require-review` (#108).
     require_review: bool,
+    /// My branch (specs/2026-12-15-my-branch.md): a person's own AI saves to their branch; off with
+    /// `--suggestions-wait` (`ServeOptions::person_branches(false)`).
+    person_branches: bool,
     /// The tools every agent is offered (`--tools`, #40), unless a named token has its own.
     tools: crate::mcp::ToolSet,
     /// `--examples` (#57): a `core` caller is offered the built-in examples too.
@@ -3693,6 +3834,9 @@ pub struct HostGrant {
     pub name: String,
     pub verified_by: String,
     pub at: String,
+    /// The sign-in that names this caller as the person `name` (`Verified::person_of`, My branch): what it
+    /// saves goes to that person's branch. `None`: not known to be a person.
+    pub person_of: Option<String>,
     pub level: tokens::Level,
     pub private: bool,
     pub tools: Option<crate::mcp::ToolSet>,
@@ -3976,7 +4120,12 @@ fn oauth_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, pat
         }
     }
     match method {
-        Method::Get if list => json_response(200, &o.connections_json(of)),
+        Method::Get if list => {
+            let mut j = o.connections_json(of);
+            // where a person's AI's saves go on this server (My branch): their branch, or suggestions that wait
+            j["branches"] = json!(ctx.person_branches && ctx.edit.allow && ctx.edit.policy != crate::edit::CommitPolicy::Never);
+            json_response(200, &j)
+        }
         // behind the page's sign-in, like every /api/* route: an OAuth access token never opens it
         Method::Get if path == "/api/oauth/callers" => json_response_private(200, &json!({ "callers": caller_names(reg) })),
         // "Acts as" (#42): only a person on the page names a connection's caller
@@ -3992,6 +4141,30 @@ fn oauth_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, pat
                 return json_response_private(400, &json!({ "error": "send {\"acts_as\": \"support-agent\"}, or \"\" for no caller name" }));
             };
             match o.set_acts_as(&id, text) {
+                Ok(()) => {
+                    let mut j = o.connections_json(of);
+                    j["ok"] = json!(true);
+                    json_response_private(200, &j)
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
+        // "Whose AI is this?" (My branch, decision 4): an owner's connection's saves go to that name's branch
+        Method::Post if path.ends_with("/whose") && path.starts_with("/api/oauth/connections/") => {
+            if !write_allowed(req) {
+                return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+            }
+            let id = path.strip_prefix("/api/oauth/connections/").and_then(|r| r.strip_suffix("/whose")).map(percent_decode).unwrap_or_default();
+            if id.is_empty() || id.contains('/') {
+                return json_response_private(400, &json!({ "error": "say which connection: POST /api/oauth/connections/<id>/whose" }));
+            }
+            let Some(text) = body.get("whose").and_then(|v| if v.is_null() { Some("") } else { v.as_str() }) else {
+                return json_response_private(400, &json!({ "error": "send {\"whose\": \"Priya Shah\"}, or \"\" for nobody's" }));
+            };
+            if let Some(p) = ctx.person_named(text) {
+                return json_response_private(400, &json!({ "error": format!("{} is on the team and connects their own AI apps: an owner's connection can't save to {}'s branch", p.name, p.name) }));
+            }
+            match o.set_whose(&id, text) {
                 Ok(()) => {
                     let mut j = o.connections_json(of);
                     j["ok"] = json!(true);
@@ -4217,6 +4390,7 @@ struct LetIn {
 }
 
 /// What `let_in` found: the answer already, or a request let in.
+#[allow(clippy::large_enum_variant)] // one per request, never kept: an answer's size is fine where it stands
 enum Entry {
     Answered(Answered),
     In(Box<LetIn>),
@@ -5318,6 +5492,26 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 let own = proposals::list(&st.dir).iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_some()).count();
                 j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0).saturating_sub(own as u64));
             }
+            // the sidebar's seven Build counts and the Needs you sum, worked out in Rust (chat cards): the page, the
+            // MCP `summary` and `needs_you`, and their cards read the same numbers
+            j["build"] = json!(crate::needs::build(ont));
+            let mut around = crate::needs::Around { waiting: j["proposals_pending"].as_u64().unwrap_or(0) as usize, ..Default::default() };
+            if let (Some(me), false) = (header_name(req).or_else(|| req.me.person().map(|p| p.name.clone())), space.builtin) {
+                if let Ok(Some(repo)) = crate::branch::Repo::of(&space.dir, &spaces_root) {
+                    let id = draft_key(req, &me);
+                    if let Ok(Some(d)) = crate::branch::draft(&repo, &id) {
+                        let n = crate::mine::saves(&repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0);
+                        around.branch = Some((n, vec![]));
+                    }
+                    if let Some(nn) = crate::asks::get(&st.dir, &id).and_then(|a| a.not_now) {
+                        around.back = Some(json!({ "by": crate::trust::who_said(&nn.by), "why": nn.why }));
+                    }
+                }
+            }
+            // a large space's page counts Needs you a page at a time, as before
+            if !ont.is_large() {
+                j["needs"] = crate::needs::of(ont, &st.report.diags, &around, 0);
+            }
             json_response(200, &j)
         }
         (Method::Get, "/api/summary.md") => text_response(200, "text/markdown; charset=utf-8", ont.summary_markdown()),
@@ -5451,7 +5645,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                         let seen = back_seen(&text);
                         return yaml_seen(text, &seen);
                     }
-                    return json_response_private(404, &json!({ "error": format!("Your draft takes {} out, and it is no longer on main either, so there is nothing to open.", file), "removed": true }));
+                    return json_response_private(404, &json!({ "error": format!("Your branch takes {} out, and it is no longer on main either, so there is nothing to open.", file), "removed": true }));
                 }
                 None => {}
             }
@@ -6021,6 +6215,8 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         // lane E: mcp
         max_bundle: ctx.uploads.bundle(),
         // lane D: host
+        mine: person_branch(who, ctx),
+        cards: true,
     };
     let mut reply = hub.handle_body(&msg);
     // with no stream on offer (#116), `initialize` claims none: a session alone tells no change
@@ -6053,6 +6249,38 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         // notifications only: accepted, nothing to answer
         None => Response::from_string(String::new()).with_status_code(StatusCode(202)),
     }
+}
+
+/// My branch (specs/2026-12-15-my-branch.md, Part 1): the person whose own AI this caller is, and their
+/// branch, the one their page edits use; `None` keeps today's flow, one suggestion each. A team person's
+/// token or connection is theirs; an owner's connection is whose the browser that allowed it named; an
+/// app's caller is a person only when the app marked it (`Verified::person_of`). The agent token, a
+/// command-line token, an app's shared token and a connection set to "Write directly" have no person here.
+/// Never guessed from a name.
+fn person_branch(who: &Caller, ctx: &Ctx) -> Option<crate::mcp::Mine> {
+    // a branch is commits: with `--no-commit-edits` there is none to keep a person's saves on
+    if !ctx.person_branches || !ctx.edit.allow || ctx.edit.policy == crate::edit::CommitPolicy::Never {
+        return None;
+    }
+    let (id, person) = match who {
+        Caller::Owner => return None,
+        Caller::Token(g) => match &g.person {
+            Some((p, _)) if g.level == tokens::Level::Propose => (crate::branch::draft_id(&p.name), p.name.clone()),
+            _ => return None,
+        },
+        Caller::Connection(g) if g.direct || !g.can_propose() => return None,
+        Caller::Connection(g) => match (&g.person, &g.whose) {
+            (Some(p), _) => (crate::branch::draft_id(&p.name), p.name.clone()),
+            // the owner's connection is never a team person's: that name signs in with a link of its own
+            (None, Some(w)) if ctx.person_named(w).is_none() => (crate::branch::draft_id(w), w.clone()),
+            _ => return None,
+        },
+        Caller::Host(g) => match &g.person_of {
+            Some(sign_in) if g.level == tokens::Level::Propose => (crate::branch::host_draft_id(&g.name, sign_in), g.name.clone()),
+            _ => return None,
+        },
+    };
+    Some(crate::mcp::Mine { id, person, review_required: ctx.require_review })
 }
 
 /// `initialize`'s answer, alone or in a batch, says the server sends no

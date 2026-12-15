@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Lorefile card</title>
+<!--
+  Lorefile's chat card (specs/2026-12-15-chat-cards.md): one page for every card. A host that speaks
+  MCP Apps (SEP-1865) loads it in a sandboxed frame and sends it the tool's answer; it draws
+  `structuredContent` and asks the host to open Lorefile's page. It fetches nothing, holds no token and
+  calls no tool. Every value is drawn as text. Words in headlines and buttons are its own.
+-->
+<style>
+:root {
+  --lf-bg: var(--color-background-primary, #fffdf9);
+  --lf-bg2: var(--color-background-secondary, #f5f1e8);
+  --lf-text: var(--color-text-primary, #1f1b16);
+  --lf-text2: var(--color-text-secondary, #6d6458);
+  --lf-border: var(--color-border-primary, #e4ddd0);
+  --lf-font: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+  --lf-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  --lf-radius: var(--border-radius-md, 8px);
+  --lf-accent: #8C2F1B;
+  --lf-on-accent: #ffffff;
+  --lf-ok: #2d6a3a;
+  --lf-warn: #8a5300;
+  --lf-bad: #a1260d;
+  --lf-chip: #f3e4dc;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --lf-bg: var(--color-background-primary, #1d1b19);
+  --lf-bg2: var(--color-background-secondary, #262320);
+  --lf-text: var(--color-text-primary, #efe9df);
+  --lf-text2: var(--color-text-secondary, #a99f92);
+  --lf-border: var(--color-border-primary, #3a3530);
+  --lf-accent: #C9573F;
+  --lf-on-accent: #160c08;
+  --lf-ok: #7cc28a;
+  --lf-warn: #e0a64a;
+  --lf-bad: #f08a72;
+  --lf-chip: #3a2620;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+body { font: 13.5px/1.45 var(--lf-font); color: var(--lf-text); -webkit-font-smoothing: antialiased; }
+#card { background: var(--lf-bg); padding: 14px 16px 14px; border-radius: var(--lf-radius); max-width: 760px; }
+.eyebrow { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--lf-text2); font-weight: 600; margin: 0 0 4px; overflow-wrap: anywhere; }
+.eyebrow .state { color: var(--lf-text); }
+.eyebrow .state.bad { color: var(--lf-bad); }
+.eyebrow .state.warn { color: var(--lf-warn); }
+.title { font-size: 15px; font-weight: 600; margin: 0 0 2px; overflow-wrap: anywhere; }
+.title.big { font-size: 19px; letter-spacing: -.01em; }
+.desc, .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.desc { color: var(--lf-text2); margin: 2px 0 0; }
+.sec { margin-top: 12px; }
+.sec-h { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--lf-text2); font-weight: 600; margin: 0 0 4px; }
+.line { display: flex; gap: 8px; align-items: baseline; margin: 3px 0; }
+.line .mark { width: 14px; flex: none; text-align: center; font-weight: 700; }
+.line .mark.ok { color: var(--lf-ok); }
+.line .mark.warn { color: var(--lf-warn); }
+.line .mark.bad { color: var(--lf-bad); }
+.line .grow { flex: 1; min-width: 0; }
+.code { font-family: var(--lf-mono); font-size: 12px; color: var(--lf-text2); margin-right: 6px; }
+.sub { color: var(--lf-text2); font-size: 12.5px; }
+.chip { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--lf-chip); color: var(--lf-text); margin: 6px 0 0; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin-top: 10px; }
+.kv .k { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--lf-text2); font-weight: 600; padding-top: 1px; white-space: nowrap; }
+.kv .v { min-width: 0; overflow-wrap: anywhere; }
+table { border-collapse: collapse; width: 100%; table-layout: fixed; font-size: 12.5px; }
+th { text-align: left; font-weight: 600; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--lf-text2); padding: 5px 8px; border-bottom: 1px solid var(--lf-border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+td { padding: 5px 8px; border-bottom: 1px solid var(--lf-border); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+td .clamp { max-width: 100%; }
+td.key { font-family: var(--lf-mono); font-size: 12px; }
+.tablebox { border: 1px solid var(--lf-border); border-radius: var(--lf-radius); overflow: hidden; background: var(--lf-bg); }
+.steps { margin: 0; }
+.steps .line .n { font-family: var(--lf-mono); font-size: 12px; color: var(--lf-text2); width: 14px; flex: none; }
+.steps .done { color: var(--lf-text2); }
+.foot { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 14px; }
+.foot .note { flex: 1 1 180px; color: var(--lf-text2); font-size: 12.5px; }
+button { font: 600 13px/1.2 var(--lf-font); border-radius: var(--lf-radius); padding: 8px 13px; cursor: pointer; border: 1px solid var(--lf-border); background: transparent; color: var(--lf-text); }
+button.primary { background: var(--lf-accent); border-color: var(--lf-accent); color: var(--lf-on-accent); }
+button.link { border: none; padding: 0; background: none; color: var(--lf-accent); font-weight: 600; }
+button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px; }
+.addr { margin-top: 8px; font-family: var(--lf-mono); font-size: 11.5px; color: var(--lf-text2); user-select: all; overflow-wrap: anywhere; }
+.quote { color: var(--lf-text2); font-style: italic; }
+.plain { color: var(--lf-text2); }
+.strip { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.strip .eyebrow { margin: 0; flex: 1 1 auto; }
+.strip button { padding: 5px 10px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div id="card" role="region" aria-label="Lorefile"><div class="plain">Waiting for Lorefile’s answer…</div></div>
+<script>
+(function () {
+  'use strict';
+  var root = document.getElementById('card');
+  var nextId = 1, waiting = {}, canOpen = true;
+  var PROTOCOL = '2026-01-26';
+
+  // ---- talking to the host (MCP Apps, by hand: JSON-RPC 2.0 over postMessage) ----
+  function send(msg) { try { window.parent.postMessage(msg, '*'); } catch (e) {} }
+  function request(method, params) {
+    var id = nextId++;
+    send({ jsonrpc: '2.0', id: id, method: method, params: params || {} });
+    return new Promise(function (resolve, reject) {
+      waiting[id] = { resolve: resolve, reject: reject };
+      setTimeout(function () { if (waiting[id]) { delete waiting[id]; reject({ message: 'no answer' }); } }, 20000);
+    });
+  }
+  function notify(method, params) { send({ jsonrpc: '2.0', method: method, params: params || {} }); }
+
+  window.addEventListener('message', function (ev) {
+    if (ev.source !== window.parent) return;
+    var m = ev.data;
+    if (!m || typeof m !== 'object' || Array.isArray(m) || m.jsonrpc !== '2.0') return;
+    if (typeof m.method === 'string') {
+      var p = (m.params && typeof m.params === 'object') ? m.params : {};
+      if (m.method === 'ui/notifications/tool-result') draw(p);
+      else if (m.method === 'ui/notifications/host-context-changed') applyContext(p);
+      else if ((m.method === 'ui/resource-teardown' || m.method === 'ping') && (typeof m.id === 'number' || typeof m.id === 'string')) send({ jsonrpc: '2.0', id: m.id, result: {} });
+      return;
+    }
+    if ((typeof m.id === 'number' || typeof m.id === 'string') && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result || {});
+    }
+  });
+
+  function applyContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    var de = document.documentElement;
+    if (ctx.theme === 'dark' || ctx.theme === 'light') de.setAttribute('data-theme', ctx.theme);
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === 'object') {
+      Object.keys(vars).forEach(function (k) {
+        if (/^--[a-z0-9-]+$/i.test(k) && typeof vars[k] === 'string' && vars[k].length < 300) de.style.setProperty(k, vars[k]);
+      });
+    }
+  }
+  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+
+  request('ui/initialize', {
+    protocolVersion: PROTOCOL,
+    appInfo: { name: 'lorefile-card', version: '1' },
+    clientInfo: { name: 'lorefile-card', version: '1' },
+    capabilities: {},
+    appCapabilities: { availableDisplayModes: ['inline'] }
+  }).then(function (r) {
+    applyContext(r.hostContext);
+    canOpen = !!(r.hostCapabilities && r.hostCapabilities.openLinks);
+    notify('ui/notifications/initialized', {});
+  }, function () { notify('ui/notifications/initialized', {}); });
+
+  var lastSize = '';
+  function tellSize() {
+    var w = Math.ceil(document.documentElement.scrollWidth), h = Math.ceil(root.getBoundingClientRect().height);
+    var s = w + 'x' + h; if (s === lastSize) return; lastSize = s;
+    notify('ui/notifications/size-changed', { width: w, height: h });
+  }
+  if (window.ResizeObserver) new ResizeObserver(tellSize).observe(root);
+
+  // ---- drawing, with text only ----
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; }
+  function add(parent) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) parent.appendChild(arguments[i]); return parent; }
+  function str(x) { return (x === undefined || x === null) ? '' : (typeof x === 'object' ? JSON.stringify(x) : String(x)); }
+  function num(x) { var n = Number(x); return isFinite(n) ? n : 0; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+  function arr(x) { return Array.isArray(x) ? x : []; }
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function day(iso) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(str(iso)); return m ? (Number(m[3]) + ' ' + MONTHS[Number(m[2]) - 1]) : ''; }
+
+  // a link Lorefile gave: https, or a server on this computer; anything else is no link
+  function safeUrl(u) {
+    try {
+      var x = new URL(str(u));
+      var local = /^(127\.0\.0\.1|localhost)$/.test(x.hostname);
+      if (x.protocol === 'https:' || (x.protocol === 'http:' && local)) return x.href;
+    } catch (e) {}
+    return '';
+  }
+  function spaceOf(d) {
+    var links = [d.review_at, d.open_at, d.needs_at, d.publish_at];
+    for (var i = 0; i < links.length; i++) {
+      var u = safeUrl(links[i]); if (!u) continue;
+      var m = /\/s\/([^\/?#]+)\//.exec(new URL(u).pathname + '/');
+      if (m) { try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; } }
+    }
+    return '';
+  }
+  function eyebrow(space, parts, tone) {
+    var e = el('div', 'eyebrow');
+    if (space) add(e, el('span', null, space + ' · '));
+    add(e, el('span', 'state' + (tone ? ' ' + tone : ''), parts.join(' · ')));
+    return e;
+  }
+  function button(label, url, primary, wrap) {
+    var u = safeUrl(url); if (!u) return null;
+    var b = el('button', primary ? 'primary' : '', label + ' ↗');
+    b.type = 'button';
+    b.addEventListener('click', function () {
+      if (!canOpen) { showAddress(wrap, u); return; }
+      request('ui/open-link', { url: u }).then(null, function () { showAddress(wrap, u); });
+    });
+    return b;
+  }
+  function linkButton(label, url, wrap) {
+    var b = button(label, url, false, wrap); if (b) b.className = 'link'; return b;
+  }
+  function showAddress(wrap, u) {
+    if (!wrap || wrap.querySelector('.addr')) return;
+    add(wrap, el('div', 'addr', 'Copy this address: ' + u));
+  }
+  function line(mark, tone, parts) {
+    var l = el('div', 'line'); add(l, el('span', 'mark ' + (tone || ''), mark));
+    var g = el('span', 'grow');
+    parts.forEach(function (p) { if (p) add(g, p); });
+    return add(l, g);
+  }
+  function section(head) { var s = el('div', 'sec'); add(s, el('div', 'sec-h', head)); return s; }
+  function nothing(card) {
+    while (root.firstChild) root.removeChild(root.firstChild);
+    add(root, el('div', 'plain', 'See the answer above'));
+    tellSize();
+  }
+
+  function draw(result) {
+    var d = result && result.structuredContent;
+    if (!d || typeof d !== 'object' || d.v !== 1 || !DRAW[d.card]) return nothing();
+    var card = el('div');
+    try { DRAW[d.card](d, card); } catch (e) { return nothing(); }
+    while (root.firstChild) root.removeChild(root.firstChild);
+    add(root, card);
+    tellSize();
+  }
+
+  // ---- the save card ----
+  function rowsTable(rows) {
+    var cols = [];
+    rows.forEach(function (r) { Object.keys((r && r.row && typeof r.row === 'object') ? r.row : {}).forEach(function (k) { if (cols.indexOf(k) < 0 && cols.length < 3) cols.push(k); }); });
+    var box = el('div', 'tablebox'), t = el('table'), head = el('tr');
+    add(head, el('th', null, 'key')); cols.forEach(function (c) { add(head, el('th', null, c.replace(/_/g, ' '))); });
+    add(t, add(el('thead'), head));
+    var body = el('tbody');
+    rows.forEach(function (r) {
+      var tr = el('tr');
+      add(tr, add(el('td', 'key'), el('div', 'clamp', str(r.key))));
+      cols.forEach(function (c) { add(tr, add(el('td'), el('div', 'clamp', str(r.row && r.row[c])))); });
+      add(body, tr);
+    });
+    return add(box, add(t, body));
+  }
+  function questions(qs, parent) {
+    qs.forEach(function (q) {
+      var who = [q.on ? 'on ' + str(q.on) : '', q.by ? 'asked of ' + str(q.by) : '', day(q.at)].filter(Boolean).join(' · ');
+      add(parent, line('?', 'warn', [el('div', 'clamp', str(q.question)), who ? el('div', 'sub', who) : null]));
+    });
+  }
+  function saveCard(d, c) {
+    var space = spaceOf(d), errors = num(d.errors), warnings = num(d.warnings), diags = arr(d.diagnostics);
+    var foot = el('div', 'foot');
+    if (d.ok === false) {
+      add(c, eyebrow(space, ['Not saved', plural(errors, 'error').toUpperCase()], 'bad'));
+      if (d.summary) add(c, el('div', 'title', d.summary));
+      var s = el('div', 'sec');
+      diags.filter(function (x) { return x && x.level === 'error'; }).slice(0, 3).forEach(function (x) { add(s, line('✗', 'bad', [el('span', 'code', x.code), el('span', null, x.message)])); });
+      add(c, s);
+      add(foot, el('div', 'note', 'Nothing changed. Your AI has the fix.'));
+      return add(c, foot);
+    }
+    var state, note, btn, warnTone = warnings > 0 ? 'warn' : '';
+    var extra = [];
+    if (d.saved_to) {
+      state = ['Saved to your branch'];
+      if (d.corrects) extra.push('Corrects ' + str(d.corrects));
+      else if (d.replaced) extra.push('Replaces ' + str(d.replaced));
+    } else if (d.written) {
+      state = ['Saved', 'In use, not reviewed'];
+    } else if (d.held && d.queued) {
+      state = ['Waiting', 'The space’s policy holds it'];
+    } else {
+      state = ['Saved for review'];
+      if (d.replaced) extra.push('Replaces ' + str(d.replaced));
+    }
+    if (warnings > 0 && !d.written) extra.push(plural(warnings, 'warning').toUpperCase() + ' TO FIX');
+    add(c, eyebrow(space, state.concat(extra), warnTone));
+    if (d.summary) add(c, el('div', 'title', d.summary));
+    var body = el('div', 'sec');
+    if (d.fixes) add(body, line('✓', 'ok', [el('span', null, str(d.fixes).replace(/\.$/, '') + (d.warnings_after !== undefined ? '. After this: ' + plural(num(d.warnings_after), 'warning') : '.'))]));
+    else if (d.warnings_after !== undefined && warnings === 0) add(body, line('✓', 'ok', [el('span', null, num(d.warnings_after) ? 'Adds no warnings. The space still has ' + plural(num(d.warnings_after), 'warning') + ' from before.' : 'No warnings after this.')]));
+    diags.filter(function (x) { return x && x.level === 'warning'; }).slice(0, 3).forEach(function (x) { add(body, line('!', 'warn', [add(el('div', 'clamp'), el('span', 'code', x.code), el('span', null, x.message))])); });
+    if (warnings > 0 && !d.written) add(body, el('div', 'sub', 'Your AI has the fix and is sending a corrected one.'));
+    if (d.held && d.queued && !d.saved_to) add(body, line('·', '', [el('span', 'quote clamp', '“' + str(d.held) + '”')]));
+    if (d.held && d.saved_to) add(body, line('!', 'warn', [el('span', 'clamp', 'The space’s policy holds it: it needs a person’s own edit, or another person’s Accept.')]));
+    if (body.childNodes.length) add(c, body);
+    var rows = arr(d.new_rows);
+    if (rows.length) {
+      var ent = str(rows[0].entity), more = num(d.new_rows_more);
+      var sec = section('New rows · ' + ent + ' · ' + (rows.length + more));
+      add(sec, rowsTable(rows));
+      if (more) add(sec, el('div', 'sub', '+ ' + more + ' more'));
+      add(c, sec);
+    }
+    var qs = arr(d.open_questions);
+    if (qs.length) { var q = section(plural(qs.length, 'Open question').toUpperCase()); questions(qs, q); add(c, q); }
+    if (d.saved_to) {
+      add(c, add(el('div', 'sec'), el('div', 'sub', 'Your AI can use it now. Everyone else’s AIs read main until you publish.')));
+      var n = num(d.unpublished);
+      add(foot, el('div', 'note', plural(n, 'save') + ' not published'));
+      btn = button(d.review_required ? 'Ask for review' : 'Publish', d.review_at, true, foot);
+    } else if (d.written) {
+      add(foot, el('div', 'note', 'Graded proposed: a person still accepts it.'));
+      btn = button('Open in Lorefile', d.open_at, true, foot);
+    } else if (d.held && d.queued) {
+      btn = button('Review in Lorefile', d.review_at, true, foot);
+      add(foot, el('div', 'note', 'Nothing changes until a person accepts it.'));
+    } else {
+      btn = button('Review and accept in Lorefile', d.review_at, true, foot);
+      add(foot, el('div', 'note', 'Nothing changes until a person accepts it.'));
+    }
+    if (btn) foot.insertBefore(btn, d.saved_to || d.written ? null : foot.firstChild);
+    add(c, foot);
+  }
+
+  // ---- the entity card ----
+  var KIND = { type: 'Entity', entity: 'Entity', relationship: 'Link', link: 'Link', action: 'Action', constraint: 'Guardrail', rule: 'Guardrail', metric: 'Metric', 'function': 'Function', field_set: 'Field set', term: 'Word', word: 'Word', source: 'Source' };
+  function entityCard(d, c) {
+    var space = spaceOf(d), kind = KIND[str(d.kind)] || 'Item', counts = (d.counts && typeof d.counts === 'object') ? d.counts : {};
+    add(c, eyebrow(space, [kind].concat(d.domain ? [str(d.domain)] : []), ''));
+    add(c, el('div', 'title big', d.name));
+    if (d.description) add(c, el('div', 'desc', d.description));
+    if (d.unpublished) add(c, el('div', 'chip', 'In your branch, not yet published'));
+    var kv = el('div', 'kv');
+    function row(k, v) { if (!v) return; add(kv, el('div', 'k', k)); var vv = el('div', 'v'); if (typeof v === 'string') vv.textContent = v; else add(vv, v); add(kv, vv); }
+    var props = arr(d.properties);
+    if (props.length) {
+      var words = props.map(function (p) { var w = str(p.name); if (p.key) w += ' (key)'; var vs = arr(p.values); if (vs.length) w += ' (' + vs.map(str).join(', ') + (vs.length >= 3 ? ', …' : '') + ')'; return w; });
+      var total = num(counts.properties) || props.length;
+      if (total > props.length) words.push('+' + (total - props.length));
+      row('Fields · ' + total, add(el('div', 'clamp'), el('span', null, words.join(' · '))));
+    }
+    var rels = arr(d.relationships);
+    if (rels.length) {
+      var rt = num(counts.relationships) || rels.length;
+      var rw = rels.map(function (r) { return '→ ' + str(r.to) + (r.name ? ' (' + str(r.name).replace(/_/g, ' ') + ')' : ''); });
+      if (rt > rels.length) rw.push('+' + (rt - rels.length));
+      row('Links · ' + rt, add(el('div', 'clamp'), el('span', null, rw.join(' · '))));
+    }
+    var cons = arr(d.constraints);
+    if (cons.length) {
+      var ct = num(counts.constraints) || cons.length, block = cons.filter(function (x) { return x.severity === 'block'; }).length;
+      row('Guardrails · ' + ct, block ? (block + ' blocking') : cons.map(function (x) { return str(x.id); }).join(' · '));
+    }
+    if (d.rows) row('Rows', num(d.rows) + ' written in its file');
+    else if (d.source && d.source.connection) row('Rows', 'live in ' + str(d.source.connection) + (d.source.table ? '.' + str(d.source.table) : ''));
+    if (d.owner) row('Owner', str(d.owner));
+    if (d.requires_approval_from) row('Approves', str(d.requires_approval_from));
+    if (d.severity && !cons.length) row('Severity', str(d.severity));
+    if (d.basis) row('Basis', str(d.basis) + (d.grain ? ' · ' + str(d.grain) : ''));
+    if (kv.childNodes.length) add(c, kv);
+    var ow = arr(d.open_warnings);
+    if (ow.length) {
+      var s = el('div', 'sec'), n = ow.length + num(d.more_open_warnings);
+      add(s, el('div', 'sec-h', plural(n, 'warning')));
+      ow.slice(0, 2).forEach(function (w) { add(s, line('!', 'warn', [add(el('div', 'clamp'), el('span', 'code', w.code), el('span', null, w.message))])); });
+      add(c, s);
+    }
+    if (num(d.waiting)) add(c, add(el('div', 'sec'), el('div', 'sub', plural(num(d.waiting), 'suggestion') + ' waiting on it')));
+    var foot = el('div', 'foot'), b = button('Open ' + str(d.name) + ' in Lorefile', d.open_at, true, foot);
+    if (b) { add(foot, b); add(c, foot); }
+  }
+
+  // ---- the health card and its strip ----
+  function healthCard(d, c) {
+    var space = spaceOf(d);
+    add(c, eyebrow(space, ['Space'], ''));
+    var counts = [['entities', 'entity', 'entities'], ['links', 'link', 'links'], ['guardrails', 'guardrail', 'guardrails'], ['actions', 'action', 'actions'], ['sources', 'source', 'sources']]
+      .filter(function (k) { return d[k[0]] !== undefined; }).map(function (k) { return plural(num(d[k[0]]), k[1], k[2]); });
+    if (counts.length) add(c, el('div', 'title', counts.join(' · ')));
+    var steps = arr(d.build);
+    if (steps.length) {
+      var s = section('Build'), list = el('div', 'steps');
+      steps.filter(function (x) { return num(x.todo) > 0; }).forEach(function (x) {
+        var l = el('div', 'line'); add(l, el('span', 'n', x.n)); add(l, el('span', null, str(x.step))); add(l, el('span', 'sub grow', ' ' + str(x.words)));
+        add(list, l);
+      });
+      var done = steps.filter(function (x) { return num(x.todo) === 0; });
+      if (done.length) add(list, el('div', 'line done', done.map(function (x) { return x.n + ' ' + str(x.step) + ' ✓'; }).join('   ')));
+      add(c, add(s, list));
+    }
+    var needs = num(d.needs_you);
+    var ns = section('Needs you · ' + needs);
+    add(ns, el('div', 'sub', needs ? str(d.needs_words) : 'Nothing waits for a person.'));
+    add(c, ns);
+    var foot = el('div', 'foot');
+    if (num(d.unpublished)) {
+      var br = el('div', 'sec'), l2 = el('div', 'line');
+      add(l2, el('span', null, 'Your branch: ' + plural(num(d.unpublished), 'save') + ' not published'));
+      var pb = linkButton('Publish', d.publish_at, br); if (pb) { add(l2, el('span', 'sub', '·')); add(l2, pb); }
+      add(c, add(br, l2));
+    }
+    var b1 = button('Open ' + (space || 'it') + ' in Lorefile', d.open_at, true, foot), b2 = button('Needs you', d.needs_at, false, foot);
+    if (b1 || b2) { add(foot, b1, b2); add(c, foot); }
+  }
+  function stripCard(d, c) {
+    var space = spaceOf(d), s = el('div', 'strip'), parts = [];
+    if (d.read_for) parts.push('Read for “' + str(d.read_for) + '”'); else parts.push('Read');
+    if (d.warnings !== undefined) parts.push(plural(num(d.warnings), 'warning'));
+    add(s, eyebrow(space, parts, num(d.warnings) ? 'warn' : ''));
+    var b = button('Open', d.open_at, false, c);
+    add(c, add(s, b));
+  }
+
+  // ---- the Needs you card ----
+  function needsCard(d, c) {
+    var space = spaceOf(d), groups = arr(d.groups), total = num(d.total);
+    add(c, eyebrow(space, ['Needs you · ' + total], total ? 'warn' : ''));
+    if (!total) add(c, el('div', 'title', 'Nothing waits for a person.'));
+    var also = [];
+    groups.forEach(function (g) {
+      var rows = arr(g.rows), t = num(g.total), kind = str(g.kind);
+      if (kind === 'branch') {
+        var s = section('Your branch' + (num(g.saves) ? ' · ' + plural(num(g.saves), 'save') + ' not published' : ''));
+        if (!rows.length) add(s, el('div', null, 'Saves not published'));
+        rows.slice(0, 3).forEach(function (r) { add(s, line('·', '', [el('div', 'clamp', str(r.summary)), el('div', 'sub', [str(r.who), day(r.at)].filter(Boolean).join(' · '))])); });
+        var n = Math.max(num(g.saves), rows.length);
+        if (n > Math.min(rows.length, 3)) add(s, el('div', 'sub', '+ ' + (n - Math.min(rows.length, 3)) + ' more'));
+        add(c, s); return;
+      }
+      if (!rows.length) { also.push(t + ' ' + str(g.words)); return; }
+      var sec = section(str(g.words) + ' · ' + t);
+      rows.slice(0, 3).forEach(function (r) {
+        if (r.question !== undefined) questions([r], sec);
+        else add(sec, line('·', '', [el('div', 'clamp', str(r.summary || r.name || '')), el('div', 'sub', [str(r.who), day(r.at)].filter(Boolean).join(' · '))]));
+      });
+      if (t > Math.min(rows.length, 3)) add(sec, el('div', 'sub', '+ ' + (t - Math.min(rows.length, 3)) + ' more'));
+      add(c, sec);
+    });
+    if (also.length) {
+      var kv = el('div', 'kv'); add(kv, el('div', 'k', 'Also')); add(kv, el('div', 'v', also.join(' · '))); add(c, kv);
+    }
+    var foot = el('div', 'foot'), b = button('Open Needs you in Lorefile', d.needs_at, true, foot);
+    if (b) { add(foot, b); add(c, foot); }
+  }
+
+  var DRAW = { save: saveCard, entity: entityCard, health: healthCard, strip: stripCard, needs_you: needsCard };
+  tellSize();
+})();
+</script>
+</body>
+</html>
