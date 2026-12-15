@@ -354,8 +354,9 @@ fn the_page_draws_a_reference_as_a_link_it_never_opens() {
     for never in ["<img", "<iframe", "<object", "fetch(", "src="] {
         assert!(!code.contains(never), "the References code never loads a file: {}", never);
     }
-    // Sources is "Where things live", one list with chips; the YAML screen is "YAML files" (0.4.17)
-    assert!(PAGE.contains("stepHead(1, 'Where things live', 'Lorefile keeps the addresses. Your AI reads and saves with its own logins.'") && !PAGE.contains("'Where the data lives'"));
+    // Sources is one list with chips, titled as the sidebar says it (0.4.19; it was "Where things live"); the YAML
+    // screen is "YAML files" (0.4.17)
+    assert!(PAGE.contains("stepHead(1, 'Sources', 'Where your data and files live. Lorefile keeps the addresses; your AI reads and saves with its own logins.'") && !PAGE.contains("'Where the data lives'") && !PAGE.contains("stepHead(1, 'Where things live'"));
     assert!(PAGE.contains("['files', 'YAML files', 'document']") && !PAGE.contains("Open in Files"));
     let has_node = Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
     if !has_node {

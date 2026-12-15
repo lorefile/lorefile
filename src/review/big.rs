@@ -19,7 +19,7 @@
 use super::{agent_label, compare_whole, fingerprint, headline, how_words, lets_through, own_texts, overlay, plural, prepare, questions, Ctx, Prepared, READ_ONLY};
 use crate::ontology::Ontology;
 use crate::proposals::Proposal;
-use crate::validate::{Level, Report};
+use crate::validate::Report;
 use serde_json::{json, Value as Json};
 use serde_yaml::Value as Yaml;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -120,7 +120,8 @@ pub struct Big {
     /// The open questions it answers, which leave To settle when it is accepted (0.4.18), in words.
     pub settles: Vec<String>,
     pub warnings: usize,
-    pub other_warnings: usize,
+    /// What it does to the warnings the space already had (0.4.19).
+    pub other_warnings: super::OldWarnings,
     pub first: Vec<Json>,
     /// What it lets through that was stopped, asked about or hidden before.
     pub lets_through: Vec<String>,
@@ -592,7 +593,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         errors: vec![],
         questions: vec![],
         warnings: 0,
-        other_warnings: report.diags.iter().filter(|d| d.level == Level::Warning).count(),
+        other_warnings: super::OldWarnings::unknown(report),
         first: vec![],
         lets_through: vec![],
         areas: vec![],
@@ -1260,7 +1261,9 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
         "errors_count": b.errors.len(),
         "warnings": b.warnings,
         "warnings_by_code": warnings_by_code(&b.questions),
-        "other_warnings": b.other_warnings,
+        "other_warnings": b.other_warnings.left,
+        "fixes_warnings": b.other_warnings.fixes,
+        "warnings_line": b.other_warnings.line(),
         "first": b.first,
         "lets_through": b.lets_through,
         "areas": b.areas.iter().map(group_json).collect::<Vec<_>>(),

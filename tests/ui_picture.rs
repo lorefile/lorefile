@@ -100,8 +100,9 @@ fn a_small_suggestion_draws_every_card_in_its_section_and_no_arrow_through_a_car
     assert_eq!(got["edges"].as_array().unwrap().len(), 5, "one arrow per connection: {}", got["edges"]);
     assert!(got["edges"].as_array().unwrap().iter().any(|e| e[0] == "PurchaseOrder" && e[1] == "Supplier" && e[2] == "placed with"), "labelled with the connection's words: {}", got["edges"]);
     assert_eq!(got["same"], true, "the same parts give the same picture");
-    assert_eq!(got["sentence"], "Adds 2 sections, 6 kinds of things and 5 connections.");
-    assert_eq!(got["more"], "Adds 2 sections, 6 kinds of things and 5 connections, plus 3 other things (metrics, guardrails, words…).");
+    // the things by name (four at most), the rest counted (0.4.19; was "Adds 2 sections, 6 kinds of things and 5 connections.")
+    assert_eq!(got["sentence"], "Adds Purchase order, Purchase order line, Supply contract and 3 other things, 2 sections and 5 connections.");
+    assert_eq!(got["more"], "Adds Purchase order, Purchase order line, Supply contract and 3 other things, 2 sections and 5 connections, plus 3 other changes.");
     assert_eq!(got["noAdd"], serde_json::json!(["Variant"]), "the filter takes the new cards out");
 }
 
@@ -190,4 +191,38 @@ console.log(JSON.stringify({ oneWay, both, lone, why, words: pcNeedWords(ui.pc.M
     // the hints say what the files call them, as format 5 writes it
     assert!(PAGE.contains("In the files, an entity lists them under properties:.") && PAGE.contains("In the files, an entity lists them under relationships:."));
     assert!(!PAGE.contains("The files call it a field") && !PAGE.contains("The files call it a link"));
+}
+
+/// 0.4.19 (Vinay's screenshot): a suggestion that changed four entities and a source said "Changes 4 kinds of
+/// things and 1 source"; cards said "~ changed" and nothing of what; the figure said "0 connections" under two
+/// dashed lines; and a link's label sat on the "Already in your space" heading.
+#[test]
+fn a_change_says_what_by_name_and_each_card_says_what_changes() {
+    let body = format!(
+        r#"{}
+const card = (name, label, op, section, extra) => Object.assign({{ name, label, op, section, area: section ? 'Client onboarding' : 'Client onboarding', key: 'id', fields: 14 }}, extra || {{}});
+const r = {{ status: 'pending', changes: [
+    {{ kind: 'entity', op: 'change', name: 'Client' }}, {{ kind: 'entity', op: 'change', name: 'MeasurementDiscovery' }},
+    {{ kind: 'entity', op: 'change', name: 'MarketingDataContract' }}, {{ kind: 'entity', op: 'change', name: 'MediaSpendDaily' }},
+    {{ kind: 'source', op: 'change', name: 'harbor_bigquery', label: 'harbor_bigquery' }} ],
+  picture: {{ sections: [{{ key: 'area:Onboarding', name: 'Client onboarding', op: '', needs: [], take: ['area:Onboarding'], cards: 2 }}, {{ key: 'area:Contracts', name: 'Marketing data contracts', op: '', needs: [], take: ['area:Contracts'], cards: 2 }}],
+    cards: [card('Client', 'Client', 'change', 'area:Onboarding', {{ what: ['4 notes became 5 questions'] }}), card('MeasurementDiscovery', 'Measurement discovery', 'change', 'area:Onboarding'),
+      card('MarketingDataContract', 'Marketing data contract', 'change', 'area:Contracts', {{ what: ['new description'] }}), card('MediaSpendDaily', 'Media spend daily', 'change', 'area:Contracts', {{ what: ['+ 3 fields: impressions, reach, frequency'] }}),
+      card('Brand', 'Brand', 'same', '', {{ why: 'near' }}), card('Mapping', 'Marketing table mapping', 'same', '', {{ why: 'near' }})],
+    links: [{{ from: 'Brand', to: 'Client', name: 'onboarded_for', label: 'onboarded for', op: 'same' }}, {{ from: 'Mapping', to: 'MarketingDataContract', name: 'uses_contract', label: 'uses contract', op: 'same' }}],
+    there: {{ ends: 0, near: 2, more: 0 }}, across: [], across_total: 0 }} }};
+const M = pcModel(r), L = pcLayout(M, {{ show: {{}} }});
+ui.pc = {{ M, L, sel: null }};
+const [cw, ch] = PC_CARD, heads = L.units.filter(u => !u.folded).map(u => [u.x, u.y, u.x + u.w, u.y + PC_PAD[1] - 16]);
+const onHead = L.edges.filter(e => e.text && !e.crowd).filter(e => {{ const tw = String(e.text).length * 7.2 + 22, b = [e.lab[0] - tw / 2, e.lab[1] - 13, e.lab[0] + tw / 2, e.lab[1] + 13]; return heads.some(h => h[0] < b[2] && h[2] > b[0] && h[1] < b[3] && h[3] > b[1]); }}).map(e => e.text);
+console.log(JSON.stringify({{ sentence: pcSentence(r, M).replace(/<[^>]+>/g, ''), foot: pcFootWords(M), media: pcCardHtml(M.by.MediaSpendDaily, [0, 0]), plain: pcCardHtml(M.by.MeasurementDiscovery, [0, 0]), onHead, shown: L.edges.filter(e => e.text && !e.crowd).map(e => e.text) }}));"#,
+        CHECKS
+    );
+    let Some(got) = node(&body) else { return };
+    assert_eq!(got["sentence"], "Changes Client, Measurement discovery, Marketing data contract and Media spend daily, and the source harbor_bigquery.");
+    assert_eq!(got["foot"], "2 sections · 4 things changed · 2 connections already there", "never \"0 connections\" under drawn lines");
+    let media = got["media"].as_str().unwrap();
+    assert!(media.contains("+ 3 fields: impressions, reach, frequency") && media.contains("14 fields"), "the card says what changes: {}", media);
+    assert!(got["plain"].as_str().unwrap().contains("key"), "a card with nothing more to say keeps its key: {}", got["plain"]);
+    assert_eq!(got["onHead"], serde_json::json!([]), "no label sits on a section's heading: {}", got);
 }

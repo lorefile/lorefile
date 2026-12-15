@@ -213,6 +213,27 @@ pub struct Outcome {
     pub still_open: Vec<Diag>,
     /// The same kind of warnings in definitions this change didn't touch, said in one line (`elsewhere`).
     pub elsewhere: Vec<Diag>,
+    /// The codes of the warnings the space had that are gone after this change (0.4.19), one per warning:
+    /// said in the answer (`fixes`), so an agent knows what its change fixed.
+    pub fixes: Vec<&'static str>,
+}
+
+/// The warnings `before` has that `after` doesn't, by code (0.4.19), one per warning, matched by code and the
+/// item each is about (`validate::warning_key`): a warning partly fixed on the same item is still there.
+pub fn fixed_codes(before: &Report, after: &Report) -> Vec<&'static str> {
+    crate::validate::warnings_fixed_and_left(before, after).0
+}
+
+/// The answer's words for what a change fixes (0.4.19): "Fixes 2 warnings the space had (W175, W176)."
+/// Codes only: a warning's own words may name what the agent can't read.
+pub fn fixes_words(codes: &[&str]) -> Option<String> {
+    if codes.is_empty() {
+        return None;
+    }
+    let mut each: Vec<&str> = codes.to_vec();
+    each.sort_unstable();
+    each.dedup();
+    Some(format!("Fixes {} the space had ({}).", if codes.len() == 1 { "1 warning".to_string() } else { format!("{} warnings", codes.len()) }, each.join(", ")))
 }
 
 /// What a suggestion touched, to find the warnings still open in it (0.4.15): the whole files it sent
@@ -369,6 +390,10 @@ impl Outcome {
         }
         if let Some(w) = elsewhere_line(&self.elsewhere) {
             j["elsewhere"] = json!(w);
+        }
+        // what it fixes of the warnings the space had (0.4.19)
+        if let Some(w) = fixes_words(&self.fixes) {
+            j["fixes"] = json!(w);
         }
         if !self.files.is_empty() {
             j["files"] = json!(self.files);
@@ -901,6 +926,7 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     let existed = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message && b.file == d.file);
     out.diagnostics = after.diags.iter().filter(|d| rels.contains(&d.file) || !existed(d)).cloned().collect();
     out.diagnostics.sort_by_key(|d| if d.level == Level::Error { 0 } else { 1 });
+    out.fixes = fixed_codes(before, &after);
     out.ok = !out.diagnostics.iter().any(|d| d.level == Level::Error);
     if !out.ok || !cfg.allow {
         return out;
@@ -1082,6 +1108,7 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
     let was = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message && b.file == d.file);
     out.diagnostics = after.diags.iter().filter(|d| rels.contains(&d.file) || !was(d)).cloned().collect();
     out.diagnostics.sort_by_key(|d| if d.level == Level::Error { 0 } else { 1 });
+    out.fixes = fixed_codes(before, &after);
     out.ok = !out.diagnostics.iter().any(|d| d.level == Level::Error);
     if !out.ok || !cfg.allow {
         return out;
@@ -1482,6 +1509,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         None => after,
     };
     out.diagnostics = relevant(before, &after, &rel);
+    out.fixes = fixed_codes(before, &after);
     // clean means: this change adds no error of its own (see `relevant`)
     out.ok = !out.diagnostics.iter().any(|d| d.level == Level::Error);
     if !out.ok || !cfg.allow {

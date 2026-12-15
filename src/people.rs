@@ -79,6 +79,26 @@ fn squash(name: &str) -> String {
     fold(name).chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// The `people.yaml` entry that holds the names that are not people (0.4.19): a document, an archive, a form or a
+/// company someone wrote in a decision's `by`. Its `also` lists them; the People page leaves them out and says them
+/// in one line. Format 5 is frozen, so it is an ordinary entry: an older 0.4 copy shows one row, "Not a person",
+/// with those names as its other spellings, which reads right.
+pub const NOT_PEOPLE: &str = "Not a person";
+
+/// Whether a `people.yaml` entry is the one for names that are not people.
+pub fn holds_not_people(p: &Person) -> bool {
+    fold(&p.name) == fold(NOT_PEOPLE)
+}
+
+/// "vinaykarode at stellaheystella.com", the name a sign-in gives (an address, its `@` said " at "): its first
+/// part, "vinaykarode". `None` for any other name.
+pub fn signin_local(name: &str) -> Option<&str> {
+    let (local, domain) = name.trim().split_once(" at ")?;
+    let domain_ok = domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.') && domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let local_ok = !local.is_empty() && !local.contains(char::is_whitespace);
+    (domain_ok && local_ok).then_some(local)
+}
+
 /// "finance@northstar.example" → "Finance team", as the page has always shown addresses.
 pub fn shown(name: &str) -> String {
     match name.split_once('@') {
@@ -245,6 +265,9 @@ pub struct One {
     pub seen_in: Vec<&'static str>,
     /// How often each spelling was seen, for the main name.
     spellings: IndexMap<String, (usize, bool)>,
+    /// The sign-in names folded into this person (0.4.19): shown, never written to `people.yaml` by a rename, a
+    /// merge or "Not a person", so a person decides what is kept.
+    pub signins: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -301,6 +324,9 @@ impl One {
         if let Some(w) = self.does_words() {
             j["does_words"] = json!(w);
         }
+        if !self.signins.is_empty() {
+            j["signs_in_as"] = json!(self.signins);
+        }
         j
     }
 }
@@ -321,18 +347,20 @@ pub struct Derived {
     pub people: Vec<One>,
     pub unowned: IndexMap<&'static str, Vec<String>>,
     pub same_person: Vec<[String; 2]>,
+    /// Names someone marked "Not a person" (0.4.19): kept in `people.yaml`, left out of `people`.
+    pub not_people: Vec<String>,
 }
 
 impl Derived {
     /// The person a written name is: their entry, by any of their spellings.
     pub fn find(&self, name: &str) -> Option<&One> {
         let k = fold(name);
-        self.people.iter().find(|p| fold(&p.name) == k || p.also.iter().any(|a| fold(a) == k))
+        self.people.iter().find(|p| fold(&p.name) == k || p.also.iter().chain(p.signins.iter()).any(|a| fold(a) == k))
     }
 
     pub fn to_json(&self) -> Json {
         let unowned: serde_json::Map<String, Json> = self.unowned.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-        json!({ "people": self.people.iter().map(|p| p.to_json()).collect::<Vec<_>>(), "unowned": unowned, "same_person": self.same_person })
+        json!({ "people": self.people.iter().map(|p| p.to_json()).collect::<Vec<_>>(), "unowned": unowned, "same_person": self.same_person, "not_people": self.not_people })
     }
 }
 
@@ -348,7 +376,8 @@ pub struct Seen {
 pub fn derive(ont: &Ontology, extra: &[Seen]) -> Derived {
     let (people, unowned) = everyone(ont, extra);
     let same_person = same_person(&people, ont.people.as_ref());
-    Derived { people, unowned, same_person }
+    let not_people = ont.people.as_ref().and_then(|f| f.people.iter().find(|p| holds_not_people(p))).map(|p| p.also.clone()).unwrap_or_default();
+    Derived { people, unowned, same_person, not_people }
 }
 
 /// Everyone who owns, reviews or approves something, as `derive` names them, without the "same
@@ -451,26 +480,34 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
             }
         }
     }
+    fold_signins(&mut map, file);
     let mut people: Vec<One> = map
         .into_values()
+        // the names someone said are not people (0.4.19): in people.yaml, never in the list, unless one owns,
+        // reviews or approves something (an owner written since), which is listed and said
+        .filter(|e| !(e.spellings.keys().any(|s| entry_for(file, s).is_some_and(holds_not_people)) && e.owns_count() == 0 && e.approves.is_empty()))
         .map(|mut e| {
             let entry = e.spellings.keys().find_map(|s| entry_for(file, s)).cloned();
             e.name = match &entry {
                 Some(p) => p.name.trim().to_string(),
-                // the spelling used most, then one written in an owner field, then alphabetical
+                // a name over a sign-in's (0.4.19), then the spelling used most, then one written in an owner field,
+                // then alphabetical
                 None => {
                     let mut sp: Vec<(&String, &(usize, bool))> = e.spellings.iter().collect();
-                    sp.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(b.1 .1.cmp(&a.1 .1)).then(a.0.cmp(b.0)));
+                    sp.sort_by(|a, b| signin_local(a.0).is_some().cmp(&signin_local(b.0).is_some()).then(b.1 .0.cmp(&a.1 .0)).then(b.1 .1.cmp(&a.1 .1)).then(a.0.cmp(b.0)));
                     sp.first().map(|(s, _)| s.to_string()).unwrap_or_default()
                 }
             };
             let mut also: Vec<String> = entry.as_ref().map(|p| p.also.clone()).unwrap_or_default();
             for s in e.spellings.keys() {
-                if s != &e.name && !also.iter().any(|a| a == s) {
+                if s != &e.name && !also.iter().any(|a| a == s) && !e.signins.contains(s) {
                     also.push(s.clone());
                 }
             }
             e.also = also;
+            if entry.as_ref().is_some_and(holds_not_people) {
+                e.notes.push("marked Not a person, but owns or approves something: give that a person or a team".into());
+            }
             e.left = entry.as_ref().and_then(|p| p.left.clone());
             e.team = is_team(file, &e.name);
             let f = fold(&e.name);
@@ -485,6 +522,67 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
         .collect();
     people.sort_by(|a, b| b.owns_count().cmp(&a.owns_count()).then(b.approves.len().cmp(&a.approves.len())).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     (people, unowned)
+}
+
+/// One person, not two (0.4.19): a name seen only as a sign-in ("vinaykarode at stellaheystella.com") joins the one
+/// person whose name is its first part once spaces and punctuation go ("Vinay Karode"). Nothing is guessed: only an
+/// exact match, a person's full name (two words or more, never a team), one person who has it, and one sign-in
+/// that spells it (two accounts spelling one name stay apart, for a person to say). The sign-in is kept apart
+/// (`signins`): shown, and never written to `people.yaml` by a rename, a merge or "Not a person".
+fn fold_signins(map: &mut IndexMap<String, One>, file: Option<&PeopleFile>) {
+    let local_of = |e: &One| -> Option<String> {
+        let locals: Vec<String> = e.spellings.keys().filter_map(|s| signin_local(s)).map(squash).collect();
+        (!locals.is_empty() && locals.len() == e.spellings.len() && locals.iter().all(|l| l == &locals[0] && !l.is_empty())).then(|| locals[0].clone())
+    };
+    let keys: Vec<String> = map.keys().cloned().collect();
+    let locals: Vec<(String, String)> = keys.iter().filter_map(|k| map.get(k).and_then(local_of).map(|l| (k.clone(), l))).collect();
+    for (k, local) in &locals {
+        if locals.iter().filter(|(_, l)| l == local).count() != 1 {
+            continue;
+        }
+        let full = |s: &str| signin_local(s).is_none() && squash(s) == *local && fold(s).split_whitespace().count() >= 2 && !is_team(file, s);
+        let into: Vec<String> = map.iter().filter(|(k2, o)| *k2 != k && o.spellings.keys().any(|s| full(s))).map(|(k2, _)| k2.clone()).collect();
+        let [to] = into.as_slice() else { continue };
+        let Some(e) = map.shift_remove(k) else { continue };
+        let t = map.get_mut(to).expect("found above");
+        for s in e.spellings.keys() {
+            if !t.signins.contains(s) {
+                t.signins.push(s.clone());
+            }
+        }
+        for (s, (n, owner)) in e.spellings {
+            let x = t.spellings.entry(s).or_insert((0, false));
+            x.0 += n;
+            x.1 |= owner;
+        }
+        for (kind, items) in e.owns {
+            let v = t.owns.entry(kind).or_default();
+            for i in items {
+                if !v.contains(&i) {
+                    v.push(i);
+                }
+            }
+        }
+        for a in e.approves {
+            if !t.approves.contains(&a) {
+                t.approves.push(a);
+            }
+        }
+        for m in e.made {
+            if !t.made.contains(&m) {
+                t.made.push(m);
+            }
+        }
+        t.decided += e.decided;
+        if e.last_seen.as_deref() > t.last_seen.as_deref() {
+            t.last_seen = e.last_seen;
+        }
+        for s in e.seen_in {
+            if !t.seen_in.contains(&s) {
+                t.seen_in.push(s);
+            }
+        }
+    }
 }
 
 /// "Same person?" pairs (decision 12): one name is the first word(s) of the other, the two match
@@ -555,7 +653,7 @@ fn spellings_by_fold(all: &[(&'static str, String, String, String)]) -> Spelling
 /// `person_of`, with the spellings already counted.
 fn person_with(ont: &Ontology, name: &str, spellings: &Spellings) -> (String, bool) {
     let file = ont.people.as_ref();
-    if let Some(p) = entry_for(file, name) {
+    if let Some(p) = entry_for(file, name).filter(|p| !holds_not_people(p)) {
         return (p.name.trim().to_string(), is_team(file, &p.name));
     }
     let mut v: Vec<(String, usize)> = spellings.get(&fold(name)).map(|m| m.iter().map(|(s, n)| (s.clone(), *n)).collect()).unwrap_or_default();
@@ -637,7 +735,7 @@ pub fn edit_file(ont: &Ontology, op: &str, name: &str, other: &str) -> Result<(P
     }
     let entry = |f: &mut PeopleFile| -> usize {
         let k = fold(&main);
-        match f.people.iter().position(|p| fold(&p.name) == k || p.also.iter().any(|a| fold(a) == k)) {
+        match f.people.iter().position(|p| !holds_not_people(p) && (fold(&p.name) == k || p.also.iter().any(|a| fold(a) == k))) {
             Some(i) => i,
             None => {
                 f.people.push(Person { name: main.clone(), ..Default::default() });
@@ -645,6 +743,9 @@ pub fn edit_file(ont: &Ontology, op: &str, name: &str, other: &str) -> Result<(P
             }
         }
     };
+    if matches!(op, "team" | "person" | "left" | "back") && (fold(&main) == fold(NOT_PEOPLE) || entry_for(Some(&f), &main).is_some_and(holds_not_people)) {
+        return Err(format!("{} is marked Not a person: say it is a person first", main));
+    }
     let what = match op {
         "team" => {
             let i = entry(&mut f);
@@ -666,6 +767,50 @@ pub fn edit_file(ont: &Ontology, op: &str, name: &str, other: &str) -> Result<(P
             f.people[i].left = None;
             format!("marked {} as back", shown(&main))
         }
+        // a document, an archive, a form or a company someone wrote in a `by` (0.4.19): kept in people.yaml, hidden
+        // from the list. Never one that owns, reviews or approves something: an owner is a person or a team
+        "not_person" => {
+            if fold(name) == fold(NOT_PEOPLE) {
+                return Err(format!("\"{}\" is the entry that holds names that are not people", NOT_PEOPLE));
+            }
+            if let Some(p) = d.find(name).filter(|p| p.owns_count() > 0 || !p.approves.is_empty()) {
+                let w = p.does_words().unwrap_or_default();
+                let w = w.split(" · ").filter(|x| !x.starts_with("decided ")).collect::<Vec<_>>().join(" · ");
+                return Err(format!("{} {}: name a person or a team for that first, then mark it", shown(&p.name), w));
+            }
+            let mut names: Vec<String> = vec![main.clone()];
+            if let Some(p) = d.find(name) {
+                names.extend(p.also.iter().filter(|a| fold(a) != fold(&main)).cloned());
+            }
+            // its own entry, if it had one, goes: the not-people entry holds every spelling
+            f.people.retain(|p| holds_not_people(p) || !names.iter().any(|n| fold(&p.name) == fold(n)));
+            for p in f.people.iter_mut().filter(|p| !holds_not_people(p)) {
+                p.also.retain(|a| !names.iter().any(|n| fold(a) == fold(n)));
+            }
+            let i = match f.people.iter().position(holds_not_people) {
+                Some(i) => i,
+                None => {
+                    f.people.push(Person { name: NOT_PEOPLE.to_string(), ..Default::default() });
+                    f.people.len() - 1
+                }
+            };
+            for n in names {
+                if !f.people[i].also.iter().any(|a| fold(a) == fold(&n)) {
+                    f.people[i].also.push(n);
+                }
+            }
+            format!("said {} is not a person", shown(&main))
+        }
+        "is_person" => {
+            let n = name.trim();
+            let Some(i) = f.people.iter().position(holds_not_people) else { return Err(format!("{} isn't marked as not a person", n)) };
+            let before = f.people[i].also.len();
+            f.people[i].also.retain(|a| fold(a) != fold(n));
+            if f.people[i].also.len() == before {
+                return Err(format!("{} isn't marked as not a person", n));
+            }
+            format!("said {} is a person after all", n)
+        }
         "not_same" => {
             let o = d.find(other).map(|p| p.name.clone()).unwrap_or_else(|| other.trim().to_string());
             if o.is_empty() || fold(&o) == fold(&main) {
@@ -676,7 +821,7 @@ pub fn edit_file(ont: &Ontology, op: &str, name: &str, other: &str) -> Result<(P
             }
             format!("said {} and {} are two people", shown(&main), shown(&o))
         }
-        other => return Err(format!("op is rename, team, person, left, back or not_same, not `{}`", other)),
+        other => return Err(format!("op is rename, team, person, left, back, not_same, not_person or is_person, not `{}`", other)),
     };
     // an entry that says nothing beyond its name is dropped: the file holds only what can't be worked out
     f.people.retain(|p| !p.also.is_empty() || p.team.is_some() || p.left.is_some());
@@ -824,6 +969,10 @@ pub fn rename_plan(ont: &Ontology, from: &str, to: &str) -> Result<RenamePlan, S
     if to == person.name {
         return Err(format!("{} is already called that", person.name));
     }
+    // a name marked Not a person (0.4.19) is no one to rename or merge into: say it is a person first
+    if fold(&to) == fold(NOT_PEOPLE) || entry_for(ont.people.as_ref(), &to).is_some_and(holds_not_people) {
+        return Err(format!("{} is marked Not a person: say it is a person first (People, under the list)", to.trim()));
+    }
     let target = d.find(&to).filter(|p| fold(&p.name) != fold(&person.name)).cloned();
     let merge = target.is_some();
     let mut names: Vec<String> = vec![person.name.clone()];
@@ -862,9 +1011,9 @@ pub fn rename_plan(ont: &Ontology, from: &str, to: &str) -> Result<RenamePlan, S
     // people.yaml: `to` gains `from` and its spellings; `from`'s own entry goes
     let mut f = ont.people.clone().unwrap_or_default();
     let fk = fold(&person.name);
-    let old = f.people.iter().position(|p| fold(&p.name) == fk || p.also.iter().any(|a| fold(a) == fk)).map(|i| f.people.remove(i));
+    let old = f.people.iter().position(|p| !holds_not_people(p) && (fold(&p.name) == fk || p.also.iter().any(|a| fold(a) == fk))).map(|i| f.people.remove(i));
     let tk = fold(&to);
-    let idx = match f.people.iter().position(|p| fold(&p.name) == tk || p.also.iter().any(|a| fold(a) == tk)) {
+    let idx = match f.people.iter().position(|p| !holds_not_people(p) && (fold(&p.name) == tk || p.also.iter().any(|a| fold(a) == tk))) {
         Some(i) => i,
         None => {
             f.people.push(Person { name: target.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| to.clone()), ..Default::default() });
@@ -958,7 +1107,7 @@ pub fn other_spellings(ont: &Ontology) -> Vec<(&'static str, String, String, Str
     owners(ont)
         .into_iter()
         .filter_map(|(kind, item, who, file)| {
-            let p = f.people.iter().find(|p| p.also.iter().any(|a| fold(a) == fold(&who)) && fold(&p.name) != fold(&who))?;
+            let p = f.people.iter().filter(|p| !holds_not_people(p)).find(|p| p.also.iter().any(|a| fold(a) == fold(&who)) && fold(&p.name) != fold(&who))?;
             Some((kind, item, who, p.name.clone(), file))
         })
         .collect()
@@ -1020,6 +1169,57 @@ mod tests {
         let w = other_spellings(&ont);
         assert!(w.iter().any(|x| x.0 == "entity" && x.2 == "Vinay"), "W119 for Order: {:?}", w);
         assert!(owners_line(&ont).unwrap().starts_with("Owners: Vinay Karode (2 metrics, 1 entity)"), "{}", owners_line(&ont).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sign_in_name_is_its_person_and_what_is_not_a_person_leaves_the_list() {
+        // 0.4.19: Priya was listed twice ("Priya Shah" and "priyashah at harborpine.example"), and an archive, a form
+        // and a partner company named in decisions' `by` were listed as people
+        let client = "entity: Client\nowner: Priya Shah\nproperties:\n  client_id: { type: string, key: true }\ninstances:\n  - client_id: harbor-pine\n    decided:\n      - { by: Fennel public ad archive, at: 2026-12-14, statement: The archive lists Harbor & Pine's ads., status: decided }\n      - { by: Harbor intake form, at: 2026-12-14, statement: Harbor & Pine wants a pilot., status: open }\n";
+        let trust = "trust:\n  entities:\n    Client: { grade: accepted, by: priyashah at harborpine.example via page, at: 2026-12-15, of: abc }\n";
+        let dir = space("signin", &[("ontology.yaml", ONT), ("types/client.yaml", client), ("trust.yaml", trust)]);
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        let d = derive(&ont, &[]);
+        let names: Vec<&str> = d.people.iter().map(|p| p.name.as_str()).collect();
+        assert!(!names.iter().any(|n| n.contains(" at ")), "the sign-in joins its person: {:?}", names);
+        let p = d.find("priyashah at harborpine.example").unwrap();
+        assert_eq!(p.name, "Priya Shah", "the name over the sign-in");
+        assert_eq!((p.decided, p.owns["entity"].clone()), (1, vec!["Client".to_string()]));
+        assert_eq!(p.signins, vec!["priyashah at harborpine.example".to_string()], "kept apart, never written by a rename");
+        assert!(!p.also.iter().any(|a| a.contains(" at ")));
+        assert_eq!(signin_local("sam at fennel.example"), Some("sam"));
+        assert_eq!(signin_local("Meet at Harbor Pine"), None, "a name with \"at\" in it is not a sign-in");
+        // never into a team or a first name alone, and two accounts spelling one name stay apart
+        let teams = "entity: Team\nowner: Sales team\nproperties:\n  team_id: { type: string, key: true }\n";
+        let dir2 = space("signin2", &[("ontology.yaml", ONT), ("types/team.yaml", teams), ("types/client.yaml", client), ("trust.yaml", "trust:\n  entities:\n    Team: { grade: accepted, by: salesteam at vendor.example via page, at: 2026-12-15, of: abc }\n    Client: { grade: accepted, by: priyashah at other.example via page, at: 2026-12-15, of: abc }\n")]);
+        let d2 = derive(&crate::load_ontology(&dir2).unwrap().0, &[Seen { name: "priyashah at harborpine.example".into(), source: "history", at: None }]);
+        assert!(d2.find("salesteam at vendor.example").is_some_and(|p| p.name == "salesteam at vendor.example"), "never into a team");
+        assert_eq!(d2.people.iter().filter(|p| p.name.contains(" at ")).count(), 3, "two accounts spelling Priya Shah stay apart: {:?}", d2.people.iter().map(|p| &p.name).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir2);
+        assert!(edit_file(&ont, "not_person", "Not a person", "").is_err(), "the entry itself is no name to mark");
+        assert!(d.find("Fennel public ad archive").is_some());
+        // Not a person: kept in people.yaml, gone from the list, said apart; an owner can't be marked
+        assert!(edit_file(&ont, "not_person", "Priya Shah", "").unwrap_err().contains("owns 1 entity"));
+        let (f, said) = edit_file(&ont, "not_person", "Fennel public ad archive", "").unwrap();
+        assert_eq!(said, "said Fennel public ad archive is not a person");
+        std::fs::write(dir.join("people.yaml"), render(&f)).unwrap();
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        let (f, _) = edit_file(&ont, "not_person", "Harbor intake form", "").unwrap();
+        let text = render(&f);
+        assert!(text.contains("name: Not a person") && text.contains("Fennel public ad archive") && text.contains("Harbor intake form"), "{}", text);
+        std::fs::write(dir.join("people.yaml"), &text).unwrap();
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        assert!(problems(ont.people.as_ref().unwrap()).is_empty(), "no W121: {:?}", problems(ont.people.as_ref().unwrap()));
+        let d = derive(&ont, &[]);
+        let names: Vec<&str> = d.people.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["Priya Shah"], "{:?}", names);
+        assert_eq!(d.not_people, vec!["Fennel public ad archive", "Harbor intake form"]);
+        assert_eq!(person_of(&ont, "Harbor intake form").0, "Harbor intake form", "never named \"Not a person\" anywhere else");
+        // and back
+        let (f, said) = edit_file(&ont, "is_person", "Harbor intake form", "").unwrap();
+        assert_eq!(said, "said Harbor intake form is a person after all");
+        assert_eq!(f.people[0].also, vec!["Fennel public ad archive"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
