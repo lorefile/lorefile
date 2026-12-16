@@ -199,9 +199,14 @@ pub(crate) fn tidy(root: &Path) -> usize {
     tidy_at(root, loose(root, Want::Count).decided)
 }
 
+/// Whether `tidy_at` would move cards now.
+pub(super) fn due(root: &Path, decided: usize) -> bool {
+    decided >= SWEEP_AT && may_sweep(root)
+}
+
 /// `tidy`, when a look at `proposals/` just now counted `decided` decided cards.
 pub(super) fn tidy_at(root: &Path, decided: usize) -> usize {
-    if decided < SWEEP_AT || !may_sweep(root) {
+    if !due(root, decided) {
         return 0;
     }
     match sweep(root) {
@@ -215,47 +220,79 @@ pub(super) fn tidy_at(root: &Path, decided: usize) -> usize {
 
 /// The move: under the lock a decision holds, so no card changes while it moves. The pieces are written first,
 /// then the index, and only then does each card leave `proposals/`, and only when it is still what was read. A reader
-/// in between finds a card in both places, and the one in `proposals/` counts.
+/// in between finds a card in both places, and the one in `proposals/` counts. One piece at a time is held in memory,
+/// never the whole backlog (a space from before 0.4.24 may have 10,000 decided cards the first time).
 fn sweep(root: &Path) -> Result<usize, String> {
     let Some(_lock) = crate::edit::SpaceLock::try_take(root, crate::edit::DECIDE_LOCK) else { return Ok(0) };
-    let mut decided: Vec<(String, String, Proposal)> = loose(root, Want::All).cards.into_iter().filter(|(_, _, p)| p.status != "pending").collect();
+    // which cards are decided: each read once, and only its name, its time, its id and its text's print kept
+    struct Decided {
+        name: String,
+        created_at: String,
+        id: String,
+        print: (u64, usize),
+    }
+    let print = |text: &str| {
+        use std::hash::BuildHasher;
+        static SEED: LazyLock<std::collections::hash_map::RandomState> = LazyLock::new(Default::default);
+        (SEED.hash_one(text), text.len())
+    };
+    let read = |name: &str| crate::spaces::read_own(root, &format!("proposals/{}", name)).ok();
+    let mut decided: Vec<Decided> = Vec::new();
+    let dir = root.join(".lorefile").join("proposals");
+    for e in std::fs::read_dir(&dir).map_err(|e| format!("reading {}: {}", dir.display(), e))?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if Path::new(&name).extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(text) = read(&name) else { continue };
+        let Ok(p) = serde_json::from_str::<Proposal>(&text).map(Proposal::normalize) else { continue };
+        if p.status != "pending" {
+            decided.push(Decided { print: print(&text), name, created_at: p.created_at, id: p.id });
+        }
+    }
     if decided.len() < SWEEP_AT {
         return Ok(0);
     }
-    // what a list showed of each, approvals included: a piece never says more than the card did
-    for (name, _, p) in decided.iter_mut() {
-        *p = approvals_given_here(root, &format!(".lorefile/proposals/{}", name), std::mem::take(p));
-    }
-    decided.sort_by(|a, b| a.2.created_at.cmp(&b.2.created_at).then(a.2.id.cmp(&b.2.id)));
+    decided.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+    let pieces = crate::spaces::own_path(root, DIR).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&pieces).map_err(|e| format!("creating {}: {}", pieces.display(), e))?;
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     let mut lines: Vec<Line> = Vec::new();
-    let mut piece: Vec<String> = Vec::new();
+    // the cards that went into a piece, by their place in `decided`
+    let mut moving: Vec<usize> = Vec::new();
+    // one piece: its lines, and each card's slim one and its place in `decided`
+    let mut piece: Vec<(String, Proposal, usize)> = Vec::new();
     let mut bytes = 0;
-    let mut pieces: Vec<(String, Vec<String>)> = Vec::new();
-    for (_, _, p) in &decided {
-        let line = serde_json::to_string(p).map_err(|e| e.to_string())?;
+    let flush = |piece: &mut Vec<(String, Proposal, usize)>, lines: &mut Vec<Line>, moving: &mut Vec<usize>| -> Result<(), String> {
+        if piece.is_empty() {
+            return Ok(());
+        }
+        let text: String = piece.iter().map(|(l, _, _)| format!("{}\n", l)).collect();
+        let print: String = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()).iter().take(6).map(|b| format!("{:02x}", b)).collect();
+        let name = format!("{}-{}", stamp, print);
+        let path = crate::spaces::own_path(root, &format!("{}/{}.jsonl", DIR, name)).map_err(|e| e.to_string())?;
+        crate::edit::write_beside(&path, text.as_bytes(), crate::edit::Perms::New).map_err(|e| format!("writing {}: {}", path.display(), e))?;
+        for (_, card, d) in piece.drain(..) {
+            lines.push(Line { piece: name.clone(), card });
+            moving.push(d);
+        }
+        Ok(())
+    };
+    for (at, d) in decided.iter().enumerate() {
+        // read again: one that changed since waits for the next time
+        let Some(text) = read(&d.name).filter(|t| print(t) == d.print) else { continue };
+        let Ok(p) = serde_json::from_str::<Proposal>(&text).map(Proposal::normalize) else { continue };
+        // what a list showed of it, approvals included: a piece never says more than the card did
+        let p = approvals_given_here(root, &format!(".lorefile/proposals/{}", d.name), p);
+        let line = serde_json::to_string(&p).map_err(|e| e.to_string())?;
         if !piece.is_empty() && (piece.len() >= PIECE_CARDS || bytes + line.len() > PIECE_BYTES) {
-            pieces.push((String::new(), std::mem::take(&mut piece)));
+            flush(&mut piece, &mut lines, &mut moving)?;
             bytes = 0;
         }
         bytes += line.len() + 1;
-        piece.push(line);
+        piece.push((line, slim(&p), at));
     }
-    pieces.push((String::new(), piece));
-    let dir = crate::spaces::own_path(root, DIR).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {}", dir.display(), e))?;
-    let mut at = 0;
-    for (name, texts) in pieces.iter_mut() {
-        let text = format!("{}\n", texts.join("\n"));
-        let print: String = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()).iter().take(6).map(|b| format!("{:02x}", b)).collect();
-        *name = format!("{}-{}", stamp, print);
-        let path = crate::spaces::own_path(root, &format!("{}/{}.jsonl", DIR, name)).map_err(|e| e.to_string())?;
-        crate::edit::write_beside(&path, text.as_bytes(), crate::edit::Perms::New).map_err(|e| format!("writing {}: {}", path.display(), e))?;
-        for _ in texts.iter() {
-            lines.push(Line { piece: name.clone(), card: slim(&decided[at].2) });
-            at += 1;
-        }
-    }
+    flush(&mut piece, &mut lines, &mut moving)?;
     // the index: what it had, less the cards that moved again, with these; newest first, as a list is
     let moved: HashSet<&str> = lines.iter().map(|l| l.card.id.as_str()).collect();
     let (had, damaged) = read_index(root).map_err(|e| format!("reading the index of settled suggestions: {}", e))?;
@@ -275,10 +312,9 @@ fn sweep(root: &Path) -> Result<usize, String> {
     let path = crate::spaces::own_path(root, &format!("{}/{}", DIR, INDEX)).map_err(|e| e.to_string())?;
     crate::edit::write_beside(&path, text.as_bytes(), crate::edit::Perms::New).map_err(|e| format!("writing {}: {}", path.display(), e))?;
     let mut n = 0;
-    for (name, was, _) in &decided {
-        let rel = format!("proposals/{}", name);
-        if crate::spaces::read_own(root, &rel).is_ok_and(|now| now == *was) {
-            if let Ok(p) = crate::spaces::own_path(root, &rel) {
+    for d in moving.into_iter().map(|at| &decided[at]) {
+        if read(&d.name).is_some_and(|now| print(&now) == d.print) {
+            if let Ok(p) = crate::spaces::own_path(root, &format!("proposals/{}", d.name)) {
                 if std::fs::remove_file(p).is_ok() {
                     n += 1;
                 }

@@ -524,8 +524,14 @@ pub fn list(root: &Path) -> Vec<Proposal> {
         // a space kept in a store (#72)
         Some(all) => all.iter().filter_map(|t| serde_json::from_str::<Proposal>(t).ok()).map(Proposal::normalize).collect(),
         None => {
-            let loose = settled::loose(root, settled::Want::All);
-            settled::tidy_at(root, loose.decided);
+            let mut loose = settled::loose(root, settled::Want::All);
+            // a backlog that moves now: what was read of it goes first, and what is left is read again
+            if settled::due(root, loose.decided) {
+                let decided = loose.decided;
+                drop(loose);
+                settled::tidy_at(root, decided);
+                loose = settled::loose(root, settled::Want::All);
+            }
             let here: Vec<Proposal> = loose.cards.into_iter().map(|(name, _, p)| approvals_given_here(root, &format!(".lorefile/proposals/{}", name), p)).collect();
             let ids: std::collections::HashSet<String> = here.iter().map(|p| p.id.clone()).collect();
             let gone = settled::slims(root).into_iter().filter(|p| !ids.contains(&p.id));

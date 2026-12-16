@@ -2585,11 +2585,9 @@ fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
     type Asked = std::collections::HashMap<(u64, usize, String), Vec<(String, Json)>>;
     static ASKED: std::sync::LazyLock<std::sync::Mutex<Asked>> = std::sync::LazyLock::new(Default::default);
     let key = {
-        use std::hash::{BuildHasher, Hash, Hasher};
+        use std::hash::BuildHasher;
         static SEED: std::sync::LazyLock<std::collections::hash_map::RandomState> = std::sync::LazyLock::new(Default::default);
-        let mut h = SEED.build_hasher();
-        text.hash(&mut h);
-        (h.finish(), text.len(), entity.to_string())
+        (SEED.hash_one(text), text.len(), entity.to_string())
     };
     if let Some(found) = ASKED.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return found.clone();
