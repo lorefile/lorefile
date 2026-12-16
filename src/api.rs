@@ -1839,6 +1839,40 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] A person marked a release on the page (specs/2026-12-16-releases-and-email.md, Part
+    /// A): a name on `main` as it is now. Nothing in the space changed. `name` reads `(private)` and `note` is
+    /// left out when they name a private definition, unless private detail was asked for.
+    #[non_exhaustive]
+    ReleaseMarked {
+        /// The space's id.
+        space: String,
+        /// As the person typed it: `December release`.
+        name: String,
+        /// Its id: `december-release`.
+        id: String,
+        /// The commit of `main` it marks.
+        commit: String,
+        /// Who marked it: a person on the page.
+        by: Actor,
+        /// What the person wrote beside it, if anything.
+        note: Option<String>,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A person removed a release's name. `main` and its history keep every commit.
+    #[non_exhaustive]
+    ReleaseRemoved {
+        /// The space's id.
+        space: String,
+        /// Its name, read as in [`Event::ReleaseMarked`].
+        name: String,
+        /// Its id.
+        id: String,
+        /// Who removed it.
+        by: Actor,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -1868,6 +1902,8 @@ impl Event {
             Event::EventsDropped { .. } => "events_dropped",
             Event::AnswerFlagged { .. } => "answer_flagged",
             Event::FlagClosed { .. } => "flag_closed",
+            Event::ReleaseMarked { .. } => "release_marked",
+            Event::ReleaseRemoved { .. } => "release_removed",
         }
     }
 
@@ -1886,7 +1922,9 @@ impl Event {
             | Event::CheckPassed { space, .. }
             | Event::SpaceChanged { space, .. }
             | Event::AnswerFlagged { space, .. }
-            | Event::FlagClosed { space, .. } => Some(space),
+            | Event::FlagClosed { space, .. }
+            | Event::ReleaseMarked { space, .. }
+            | Event::ReleaseRemoved { space, .. } => Some(space),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } => None,
         }
     }
@@ -1907,6 +1945,8 @@ impl Event {
             | Event::TokenUsed { at, .. }
             | Event::AnswerFlagged { at, .. }
             | Event::FlagClosed { at, .. }
+            | Event::ReleaseMarked { at, .. }
+            | Event::ReleaseRemoved { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -1925,7 +1965,9 @@ impl Event {
             | Event::CheckPassed { space, .. }
             | Event::SpaceChanged { space, .. }
             | Event::AnswerFlagged { space, .. }
-            | Event::FlagClosed { space, .. } => *space = name.to_string(),
+            | Event::FlagClosed { space, .. }
+            | Event::ReleaseMarked { space, .. }
+            | Event::ReleaseRemoved { space, .. } => *space = name.to_string(),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } => {}
         }
     }

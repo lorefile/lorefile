@@ -35,10 +35,10 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 /// The recipe for a file from the user, in the text every agent gets at `initialize`.
 /// The rule of three, as agents are told it (sub-kinds spec, decision 22).
 /// What every agent reads (specs/2026-11-28-history-branches-identity.md, decision 4).
-const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
+const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them. When it helps the user, say how what you read relates to the latest named release (`summary` says it); say \"the December release\" only of what you read with `release`.";
 
 /// What a person's own AI is told instead of `READS_MAIN` (My branch, Part 6).
-const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file, learn_schema) is saved to their branch at once, and you can build on it in your next call; describe, search, list and summary mark what comes from it \"in your branch, not yet published\" (other answers include it unmarked), so say so to the user and never pass it off as agreed. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change.";
+const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file, learn_schema) is saved to their branch at once, and you can build on it in your next call; describe, search, list and summary mark what comes from it \"in your branch, not yet published\" (other answers include it unmarked), so say so to the user and never pass it off as agreed. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change. When it helps the user, say how what you read relates to the latest named release (`summary` says it); say \"the December release\" only of what you read with `release`, which reads the release alone, never your branch.";
 /// What agents are told at connect time about format 5's two arguments (format 5 spec, step 14).
 const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio, the agent token and a named token made with --private may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
 /// 0.4.14: a template whose tables are its kinds, each with its own source (one client's, one brand's,
@@ -245,7 +245,7 @@ fn instructions_without_sql(text: String) -> String {
 }
 
 /// The tools that only read. A new tool is a write until it is added here.
-const READ_TOOLS: [&str; 17] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check", "needs_you", "can_answer"];
+const READ_TOOLS: [&str; 18] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check", "needs_you", "can_answer", "releases"];
 
 /// The tools that are stable for every 0.4.x release (STABILITY.md; format freeze spec 1d, decision 2):
 /// not removed or renamed, their arguments and answer fields only added to. Every other tool is
@@ -462,7 +462,8 @@ fn tool_list() -> Json {
                 "owner": { "type": "string", "description": "Only what this person or team owns (part of the name is enough)" },
                 "grade": { "type": "string", "enum": ["accepted", "proposed", "checked", "ungraded"], "description": "Only guardrails, metrics, words and entities' data bindings with this trust grade" },
                 "severity": { "type": "string", "enum": ["block", "warn", "info"], "description": "Only guardrails of this severity" },
-                "offset": { "type": "integer", "default": 0, "description": "Skip this many hits: the next page" }
+                "offset": { "type": "integer", "default": 0, "description": "Skip this many hits: the next page" },
+                "release": release_arg()
             }, "required": ["query"] }
         },
         {
@@ -485,7 +486,8 @@ fn tool_list() -> Json {
                 "q": { "type": "string", "description": "Only those whose name or description has these words" },
                 "coverage": { "type": "string", "enum": ["no_rule", "checks_nothing", "unreached"], "description": "A coverage list: no_rule (entities no guardrail is on, with kind=entity), checks_nothing (actions whose check runs no guardrail, kind=action), unreached (guardrails no action's check runs, kind=guardrail). The same lists as the page's Guardrails › Coverage" },
                 "offset": { "type": "integer", "default": 0 },
-                "limit": { "type": "integer", "default": 50, "maximum": 200 }
+                "limit": { "type": "integer", "default": 50, "maximum": 200 },
+                "release": release_arg()
             }, "required": ["kind"] }
         },
         {
@@ -494,7 +496,8 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "name": { "type": "string", "description": "Exact name, e.g. 'Supplier', 'supplies', 'switch_supplier', 'SC-041'" },
                 "offset": { "type": "integer", "description": "An entity with many links shows 30, most linked first, and a source what it holds 50 at a time: skip this many for the next page" },
-                "limit": { "type": "integer", "description": "How many links (30) or a source's holdings (50) a page shows" }
+                "limit": { "type": "integer", "description": "How many links (30) or a source's holdings (50) a page shows" },
+                "release": release_arg()
             }, "required": ["name"] }
         },
         {
@@ -506,14 +509,16 @@ fn tool_list() -> Json {
                 "limit": { "type": "integer", "default": 50, "description": "At most this many neighbours in a page" },
                 "offset": { "type": "integer", "default": 0, "description": "Skip this many neighbours: the next page" },
                 "area": { "type": "string", "description": "Only neighbours in this area" },
-                "link": { "type": "string", "description": "Only neighbours through links of this name" }
+                "link": { "type": "string", "description": "Only neighbours through links of this name" },
+                "release": release_arg()
             }, "required": ["name"] }
         },
         {
             "name": "path",
             "description": "Shortest chain of relationships connecting two types, e.g. how a Customer relates to a Supplier.",
             "inputSchema": { "type": "object", "properties": {
-                "from": { "type": "string" }, "to": { "type": "string" }
+                "from": { "type": "string" }, "to": { "type": "string" },
+                "release": release_arg()
             }, "required": ["from", "to"] }
         },
         {
@@ -561,7 +566,8 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "area": { "type": "string", "description": "One area (or a top area and its sub-areas) in full, instead of the whole space" },
                 "task": { "type": "string", "description": "What you are about to do, in a few words ('refund an order'): only what bears on it, matched word by word against names, also-called words, tags and descriptions, one hop out (an action's checks and approver, an entity's actions and rules), in at most 600 words unless `max_words` says. An action is never shown without its blocking guardrails, or their count and the call that lists them. A task that matches nothing says so and gives the short summary" },
-                "max_words": { "type": "integer", "description": "At most this many words, header and footer included; what does not fit is counted under `Left out:` with the calls for more. Under 100 the answer is compact: `Left out:` is one total, with the actions counted apart, and `More:` is one call. Under 40 is answered as 40, and the header says so. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" }
+                "max_words": { "type": "integer", "description": "At most this many words, header and footer included; what does not fit is counted under `Left out:` with the calls for more. Under 100 the answer is compact: `Left out:` is one total, with the actions counted apart, and `More:` is one call. Under 40 is answered as 40, and the header says so. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" },
+                "release": release_arg()
             } }
         },
         {
@@ -582,6 +588,13 @@ fn tool_list() -> Json {
             "name": "needs_you",
             "description": "Read-only, experimental. What waits for a person in this space, as the web page's Needs you counts it: open questions, suggestions waiting for review, reviews asked of the person, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds, and (for a person's own AI) their branch not yet published. `total`, then `groups` in the page's order, each `{kind, words, total, rows}`; open questions and waiting suggestions carry up to five rows. `not_questions`: open entries that read as rules (W184), counted once in `total`; `items` says how many, and `fix` is the sentence the page offers the user. Fix them only when the user asks. Each row's `target` is where `set_decision_status` finds it. Call it when the user asks what is waiting for them, or what needs a decision.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "releases",
+            "description": "Read-only, experimental. The space's named releases, newest first: a name a person put on main as it was then (\"December release\"), who and when, and how many changes main has since. With `name`, what changed on main since that release, thing by thing. You read main; to read a release itself, pass `release` to describe, search, list, summary, neighbors or path. Checks (`validate`, `check`, `constraints_for`) always answer from main.",
+            "inputSchema": { "type": "object", "properties": {
+                "name": { "type": "string", "description": "A release's name or id, e.g. \"december-release\": what changed on main since it" }
+            } }
         },
         {
             "name": "can_answer",
@@ -722,6 +735,35 @@ pub struct Server<'a> {
     pub mine: Option<MineCtx<'a>>,
     /// The check of the space this server reads, when it was loaded with it: what `needs_you` counts from.
     report: Option<&'a Report>,
+    /// Named releases (specs/2026-12-16-releases-and-email.md, Part A): what the hub, which has the space's
+    /// history, worked out for this call. Said in the answer before the last private guard reads it.
+    pub releases: ReleaseSaid,
+}
+
+/// What a call says about named releases (`Hub::with_space_release`).
+#[derive(Debug, Default, Clone)]
+pub struct ReleaseSaid {
+    /// Read at a release (`release`): the sentence the answer starts with, and its `read_from`.
+    pub read_from: Option<(String, Json)>,
+    /// `describe` at a release of a name the release doesn't have and main does: the sentence that says so.
+    pub not_in_it: Option<String>,
+    /// `summary`'s line about the latest release.
+    pub line: Option<String>,
+    /// The `releases` tool's answer.
+    pub answer: Option<Result<Json, String>>,
+}
+
+/// What a call asks of named releases, read from its arguments by the hub.
+#[derive(Debug, Default, Clone)]
+struct ReleaseAsk {
+    /// `release`: read this release instead of main.
+    release: Option<String>,
+    /// `describe`'s name, to say whether main has it when the release doesn't.
+    describe: Option<String>,
+    /// The `releases` tool's `name`.
+    list_name: Option<String>,
+    /// The call asked for private definitions.
+    private: bool,
 }
 
 /// Who a caller is the AI of, and their branch (My branch): set by the server that knows the caller.
@@ -813,6 +855,11 @@ fn too_deep_in(name: &str, args: &Json) -> Option<String> {
     }
 }
 
+/// The `release` argument of the read tools (named releases, experimental).
+fn release_arg() -> Json {
+    json!({ "type": "string", "description": "[experimental] Read a named release instead of main: its name or id, e.g. \"december-release\" (`releases` lists them). The answer says what it was read from (`read_from`). Leave it out to read main, as everyone does by default" })
+}
+
 fn include_private_arg() -> Json {
     json!({ "type": "boolean", "default": false, "description": "Also show definitions the space keeps private (format 5). Allowed on stdio, the CLI, the agent token and a named token made with --private; an OAuth connection only once a person allows it in Settings › Connections. Without it, private definitions are left out and a check holds back a private rule's name and words, never its result" })
 }
@@ -824,7 +871,13 @@ pub const PRIVATE_TOOLS: [&str; 16] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None, report: None }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None, report: None, releases: ReleaseSaid::default() }
+    }
+
+    /// What the hub worked out about named releases for this call.
+    pub fn with_releases(mut self, said: ReleaseSaid) -> Self {
+        self.releases = said;
+        self
     }
 
     /// The space's check as it was loaded (`Loaded::report`): `needs_you` counts from it.
@@ -863,7 +916,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None, report: None }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None, report: None, releases: self.releases.clone() }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
@@ -2606,6 +2659,29 @@ impl<'a> Server<'a> {
         out
     }
 
+    /// Named releases: an answer read at a release starts with what it was read from, and carries `read_from`
+    /// (first, in a JSON answer). A name the release lacks and main has is said so. Before the last private guard.
+    fn read_from(&self, mut out: Json) -> Json {
+        let Some((words, from)) = &self.releases.read_from else { return out };
+        let Some(text) = out["content"][0]["text"].as_str().map(str::to_string) else { return out };
+        if out["isError"].as_bool() == Some(true) {
+            let more = self.releases.not_in_it.as_deref().map(|n| format!(" {}", n)).unwrap_or_default();
+            out["content"][0]["text"] = json!(format!("{}{}\n\n{}", words, more, text));
+            return out;
+        }
+        match serde_json::from_str::<Json>(&text) {
+            Ok(Json::Object(o)) => {
+                let mut m = serde_json::Map::new();
+                m.insert("read_from".into(), json!({ "words": words, "release": from }));
+                m.extend(o);
+                out["content"][0]["text"] = json!(Self::pretty(&Json::Object(m)));
+            }
+            Ok(a @ Json::Array(_)) => out["content"][0]["text"] = json!(Self::pretty(&json!({ "read_from": { "words": words, "release": from }, "items": a }))),
+            _ => out["content"][0]["text"] = json!(format!("{}\n\n{}", words, text)),
+        }
+        out
+    }
+
     fn call_tool_plain(&self, name: &str, args: &Json) -> Json {
         // a space (or a base it uses) in a newer format: one sentence, never an answer read from it
         if let Some(sentence) = self.ont.newer_refusal() {
@@ -2654,6 +2730,7 @@ impl<'a> Server<'a> {
             None => self.call_tool_inner(name, args),
         };
         let out = self.marked(name, out);
+        let out = self.read_from(out);
         let out = self.with_flag_link(name, args, out);
         let out = self.answering_flag(name, args, out);
         let out = if self.guest { hide_machine_paths(out, &self.machine_folders()) } else { out };
@@ -3427,6 +3504,10 @@ impl<'a> Server<'a> {
                     if let Some(line) = crate::questions::summary_line(ont) {
                         glance = format!("{}\n{}", glance, line);
                     }
+                    // named releases: the latest, and how main stands to it
+                    if let Some(line) = &self.releases.line {
+                        glance = format!("{}\n{}", glance, line);
+                    }
                     md = match md.find("\n\n") {
                         Some(i) => format!("{}\n\n{}{}", &md[..i], glance, &md[i..]),
                         None => format!("{}\n\n{}\n", md.trim_end(), glance),
@@ -3461,6 +3542,11 @@ impl<'a> Server<'a> {
             },
             "match_file" => self.match_file(args),
             "needs_you" => Self::text(Self::pretty(&self.needs_you()), false),
+            "releases" => match &self.releases.answer {
+                Some(Ok(j)) => Self::text(Self::pretty(j), false),
+                Some(Err(e)) => Self::text(e.clone(), true),
+                None => Self::text(crate::releases::NO_HISTORY, true),
+            },
             "can_answer" => self.can_answer(args, 0),
             "learn_file" => self.learn_file(args),
             "learn_schema" => self.learn_schema(args),
@@ -4783,6 +4869,103 @@ impl Hub<'_> {
     /// `with_space` for one tool: a person's own AI reads their branch, but `record_check` and `learn_run`,
     /// which still wait as suggestions on main (Part 2).
     fn with_space_for<T>(&mut self, id: &str, write: bool, asked: Option<String>, tool: &str, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
+        self.with_space_release(id, write, asked, tool, ReleaseAsk::default(), f)
+    }
+
+    /// Named releases, for one read (specs/2026-12-16-releases-and-email.md, A4): the space as a release has it
+    /// (`release`), never with the person's branch laid over it; `summary`'s line about the latest release; the
+    /// `releases` tool's answer. A release's name and note, which a person typed, are read as this caller reads
+    /// the space: a private name in them is never said to a caller who may not see it.
+    fn releases_for(&self, l: &crate::spaces::Loaded, history: Option<&PathBuf>, tool: &str, ask: &ReleaseAsk) -> Result<(Option<Arc<crate::spaces::Loaded>>, ReleaseSaid), String> {
+        let mut said = ReleaseSaid::default();
+        let wanted = ask.release.is_some() || tool == "summary" || tool == "releases";
+        if !wanted {
+            return Ok((None, said));
+        }
+        let repo = match history {
+            Some(root) => crate::branch::Repo::of(&l.dir, root)?,
+            None => None,
+        };
+        let sees = (ask.private && self.may_private) || l.public().is_none();
+        let shown = |t: &str| if sees { t.to_string() } else { l.scrub().generated(t) };
+        let Some(repo) = repo else {
+            if ask.release.is_some() {
+                return Err(crate::releases::NO_HISTORY.to_string());
+            }
+            if tool == "releases" {
+                said.answer = Some(Err(crate::releases::NO_HISTORY.to_string()));
+            }
+            return Ok((None, said));
+        };
+        if let Some(asked) = &ask.release {
+            let Some(r) = crate::releases::get(&repo, asked)? else { return Err(crate::releases::unknown(asked, &Self::releases_shown(&crate::releases::list(&repo)?, &shown))) };
+            let view = crate::releases::view(l, &repo, &r)?;
+            let m = Self::releases_shown(std::slice::from_ref(&r), &shown).remove(0);
+            let words = format!("Read from {}, not from {}. {}", m.words(), repo.main, crate::releases::NOTHING_PRIVATE);
+            said.read_from = Some((words, json!({ "name": m.name, "id": m.id, "at": m.at, "by": m.by, "marks": m.of })));
+            if let Some(n) = ask.describe.as_deref().filter(|n| !n.trim().is_empty()) {
+                let main = if sees { l } else { l.public().unwrap_or(l) };
+                if view.ont.describe(n).is_none() && main.ont.describe(n).is_some() {
+                    said.not_in_it = Some(format!("{} is not in {}: it is on {} now, so it was added or renamed after the release.", n, m.called(), repo.main));
+                }
+            }
+            return Ok((Some(view), said));
+        }
+        if tool == "summary" {
+            said.line = crate::releases::summary_line(l, &repo, &shown).map(|(line, _)| line);
+        }
+        if tool == "releases" {
+            said.answer = Some(self.releases_answer(l, &repo, ask.list_name.as_deref(), &shown));
+        }
+        Ok((None, said))
+    }
+
+    /// Releases as a caller reads them: a name or note that names a private definition this caller may not see
+    /// is read as the last guard reads it, and the id made from such a name is never said either.
+    fn releases_shown(all: &[crate::releases::Release], shown: &dyn Fn(&str) -> String) -> Vec<crate::releases::Release> {
+        all.iter().map(|r| crate::releases::Release::shown(r, shown)).collect()
+    }
+
+    /// The `releases` tool: the list, newest first (how far main moved since the newest one); with `name`, what
+    /// changed on main since it.
+    fn releases_answer(&self, l: &crate::spaces::Loaded, repo: &crate::branch::Repo, name: Option<&str>, shown: &dyn Fn(&str) -> String) -> Result<Json, String> {
+        let real = crate::releases::list(repo)?;
+        let all = Self::releases_shown(&real, shown);
+        let row = |r: &crate::releases::Release| {
+            let mut j = json!({ "name": r.name, "id": r.id, "at": r.at, "day": r.day(), "by": r.by, "marks": r.of });
+            if !r.note.is_empty() {
+                j["note"] = json!(r.note);
+            }
+            j
+        };
+        if let Some(asked) = name.filter(|n| !n.trim().is_empty()) {
+            let Some(i) = real.iter().position(|r| r.id == asked.trim() || r.name.eq_ignore_ascii_case(asked.trim()) || r.id == crate::releases::slug_of(asked)) else {
+                return Err(crate::releases::unknown(asked, &all));
+            };
+            let r = real[i].clone();
+            let view = crate::releases::view(l, repo, &r)?;
+            let s = crate::releases::since(l, &view, &r);
+            let mut j = row(&all[i]);
+            j["say"] = json!(format!("{}. Compared as everyone's agents read the space: definitions kept private are not counted.", crate::releases::since_words(&repo.main, &s)));
+            for k in ["changes_since", "changed", "counts", "changes"] {
+                j[k] = s[k].clone();
+            }
+            return Ok(j);
+        }
+        if all.is_empty() {
+            return Ok(json!({ "releases": [], "say": format!("This space has no release yet: you read {}, which is what everyone's agents read. A person marks one on the page (History › Mark a release).", repo.main) }));
+        }
+        let mut rows: Vec<Json> = all.iter().map(row).collect();
+        if let Ok(v) = crate::releases::view(l, repo, &real[0]) {
+            let s = crate::releases::since(l, &v, &real[0]);
+            rows[0]["changes_since"] = s["changes_since"].clone();
+            rows[0]["changed"] = s["changed"].clone();
+        }
+        Ok(json!({ "releases": rows, "say": format!("You read {}. Pass `release` with a name or id to describe, search, list, summary, neighbors or path to read one; `releases(name=…)` says what changed since it. Checks always answer from {}.", repo.main, repo.main) }))
+    }
+
+    /// `with_space_for`, with what the call asks of named releases.
+    fn with_space_release<T>(&mut self, id: &str, write: bool, asked: Option<String>, tool: &str, rel: ReleaseAsk, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
         let edit = self.edit_for(id);
         let author = self.author();
         let (history, slot) = {
@@ -4849,10 +5032,12 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let state = if tool == "learn_run" { None } else { self.mine_state(&l, history.as_ref(), false)? };
-        let on = state.as_ref().and_then(|st| st.view.clone()).unwrap_or_else(|| l.clone());
+        // a release (named releases) is read alone: never with the person's branch laid over it
+        let (at_release, said) = self.releases_for(&l, history.as_ref(), tool, &rel)?;
+        let state = if tool == "learn_run" || at_release.is_some() { None } else { self.mine_state(&l, history.as_ref(), false)? };
+        let on = at_release.or_else(|| state.as_ref().and_then(|st| st.view.clone())).unwrap_or_else(|| l.clone());
         let srv = build(&on, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
-        let srv = srv.with_mine(state.map(|st| st.ctx(&l, &on)));
+        let srv = srv.with_mine(state.map(|st| st.ctx(&l, &on))).with_releases(said);
         Ok(f(&srv))
     }
 
@@ -4938,7 +5123,24 @@ impl Hub<'_> {
                     return ok(self.promote(&space, &args));
                 }
                 let checks = if name == "propose_patch" && args.get("op").and_then(|o| o.as_str()) == Some("record_check") { "learn_run" } else { name };
-                let answer = self.with_space_for(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, |srv| srv.call_tool(name, &args));
+                // named releases (experimental): `release` reads one, on the read tools only; checks answer from main
+                let release = args.get("release").and_then(|r| r.as_str()).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
+                if let Some(o) = args.as_object_mut() {
+                    o.remove("release");
+                }
+                if release.is_some() && matches!(name, "validate" | "check" | "constraints_for") {
+                    return ok(Server::text(crate::releases::CHECKS_FROM_MAIN, true));
+                }
+                if release.is_some() && !crate::releases::READ_TOOLS.contains(&name) {
+                    return ok(Server::text(format!("`release` is read by {} only: `{}` answers from main.", crate::releases::READ_TOOLS.join(", "), name), true));
+                }
+                let rel = ReleaseAsk {
+                    release,
+                    describe: (name == "describe").then(|| Server::arg_str(&args, &["name", "type"])).flatten(),
+                    list_name: (name == "releases").then(|| Server::arg_str(&args, &["name"])).flatten(),
+                    private: args.get("include_private").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))),
+                };
+                let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| srv.call_tool(name, &args));
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer
                 let note = |hub: &mut Self, mut r: Json| {
                     if hub.changed == Some(true) {

@@ -922,6 +922,13 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
 /* History as lanes (0.4.14): main one line on the left, each suggestion, import or draft a coloured lane beside it */
 .hl{display:flex;flex-direction:column;border-top:var(--hair) solid var(--rule)}
 .hl-row{display:grid;grid-template-columns:auto minmax(0,1fr);border-bottom:var(--hair) solid var(--rule)}
+/* named releases (0.4.23): History's list, the flag on main's lane, the bar while the page reads one */
+.rel-list{display:flex;flex-direction:column;gap:var(--sp-2)}.rel-row{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.rel-row:last-child{border-bottom:0}
+.rel-h{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2)}.rel-h b{color:var(--accepted)}.rel-acts{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center}.rel-note{font-style:italic;color:var(--ink-2)}
+.rel-flag{display:inline-flex;align-items:center;gap:2px;font-size:var(--fs-small);font-weight:var(--fw-strong);color:var(--accepted);white-space:nowrap}
+.rel-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);background:var(--tint);color:var(--ink);border:var(--hair) solid var(--accepted);border-radius:var(--r-card);padding:var(--sp-2) var(--sp-3);margin-bottom:var(--sp-3)}.rel-bar span{flex:1 1 16em}
+.rel-since{border-left:2px solid var(--rule);padding-left:var(--sp-3);margin-top:var(--sp-1)}
+#rel-sheet label{min-width:4.5em;font-weight:var(--fw-mid)}#rel-sheet textarea{font:inherit}
 .hl-row:hover{background:var(--tint)}
 .hl-g{position:relative}.hl-g .hl-sp{display:block}.hl-g .hl-draw{position:absolute;top:0;left:0;height:100%;overflow:hidden}
 .hl-c{padding:var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-1);display:flex;flex-direction:column;gap:var(--sp-1);min-width:0}
@@ -1011,7 +1018,10 @@ const viaLabel = (v) => { v = (v || '').trim(); const m = /^(agent via .*\)) as 
 // a 401 means the sign-in went away (a new token, or signed out elsewhere): load again and the server shows its login screen
 // every request carries the name kept in this browser (percent-encoded: a header takes no other letters), so the server
 // lays this person's draft over the space for them, and knows who a write is by
-const withMe = (opt) => { const n = ME(); if (!n) return opt; const o = Object.assign({}, opt || {}); o.headers = Object.assign({}, o.headers || {}, { 'X-Lorefile-Me': encodeURIComponent(n) }); return o; };
+const withMe = (opt) => { const n = ME(), rd = READING && READING.id; if (!n && !rd) return opt; const o = Object.assign({}, opt || {}); o.headers = Object.assign({}, o.headers || {}, n ? { 'X-Lorefile-Me': encodeURIComponent(n) } : {}, rd ? { 'X-Lorefile-Release': encodeURIComponent(rd) } : {}); return o; };
+// named releases (0.4.23): the release this tab reads ("Read it"), kept per space for the tab; every request carries
+// it, the server answers as the release has it, and refuses any write. Back to main forgets it
+let READING = (() => { try { return JSON.parse(sessionStorage.getItem('lorefile-reading:' + location.pathname.split('/')[2]) || 'null'); } catch (e) { return null; } })();
 const api = async (p, opt) => { const r = await fetch(p, withMe(opt)); if (r.status === 401) { signedOut(); return new Promise(() => {}); } const j = await r.json(); if ((r.status === 400 || j && j.name_taken) && j && j.name_needed) askName('write'); return j; };
 // the sign-in went away (a new token, signed out elsewhere, a tunnel's session ended): say so and let the person choose when
 let SIGNED_OUT = false;
@@ -1112,6 +1122,7 @@ let NEEDS = null;
 async function loadDraft(){ try { DRAFT = await api(B + '/api/draft'); } catch (e) { DRAFT = null; } renderDraft(); }
 function renderDraft(){
   const el = $('h-draft'); if (!el) return;
+  if (READING) { el.hidden = false; el.innerHTML = `<span class="long">Reading ${esc(relCalled(READING.name))} ·</span><span class="short">Release ·</span><button type="button" class="lnk" onclick="readRelease(null)" title="Leave the release and read main again">Back to main</button>`; el.title = 'You are reading a release: how things were then, read-only'; return; }
   const d = DRAFT && DRAFT.draft;
   if (!d) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
@@ -1209,7 +1220,7 @@ async function pubDo(what, save){
   if (what === 'discard' && !confirm(`Throw away ${plural(live.length, 'save')}${live.some(x => x.agent) ? ` (${live.filter(x => x.agent).length} from your AIs)` : ''}? Your AIs stop seeing them. This can't be undone.`)) return;
   if (!decideName()) return;
   const r = await post(B + '/api/draft/' + what, save ? { save } : what === 'publish' ? { tip: r0.tip } : {});
-  toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit });
+  toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit, link: what === 'publish' && !REVIEW_ONLY() ? { label: 'Mark a release', js: "go('history');relMarkOpen()" } : null });
   await loadSummary();
   if (!r.error && (what === 'publish' || what === 'discard')) { go('home'); return; }
   // the branch moved under the screen (an AI saved again): the screen is read again, nothing was published
@@ -1553,7 +1564,9 @@ function renderNoSpace(message){
 }
 async function loadSummary(){
   O = asApp(await api(B + '/api/summary')); DC = {}; LISTS = {}; GRADES = {}; for (const k in ROWS) delete ROWS[k]; for (const k in GX) delete GX[k];
+  if (O.error && O.reading_release && READING) { toast({ error: O.error }); readRelease(null); return; }
   if (O.error) { renderNoSpace(O.error); return; }
+  if (READING) O.editable = false;
   // the files name these by their own key (metric:, function:, action:); the page wants .name everywhere
   (O.metrics || []).forEach(m => { m.name = m.name || m.metric; });
   (O.functions || []).forEach(f => { f.name = f.name || f.function; });
@@ -1569,7 +1582,7 @@ async function loadSummary(){
   const f = facts(); const s = O.stats;
   $('h-sp-name').textContent = (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
   const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? (O.space.downloaded ? 'downloaded ' : 'shipped ') + O.space.group + ' · read-only' : 'read-only');
-  setMode(modeLong, O.editable ? 'edit' : 'read-only');
+  setMode(READING ? 'reading a release · read-only' : modeLong, O.editable ? 'edit' : 'read-only');
   renderNav(); renderFooter();
 }
 async function reload(){ await post(B + '/api/reload', {}); await loadSummary(); render(); }
@@ -1610,7 +1623,8 @@ function toast(r){
   const git = r.draft && r.written ? (AUTH && AUTH.review_required ? ' · in your branch, until another person accepts it' : TEAM_ON() ? ' · in your branch, until you ask for a review or publish' : ' · in your branch: you and your AIs see it until you publish') : (r.commit ? ` · saved to history (${r.commit})` : (r.git_error ? ` · git: ${r.git_error}` : (r.written && nested() ? ' · uncommitted, review with git diff' : '')));
   let h = r.written ? `✓ ${esc(r.summary || ('Saved ' + r.file))}${esc(git)}` : (r.error ? `✗ ${esc(r.error)}` : (r.refused ? `✗ ${esc(r.refused)}` : `✗ Not saved: ${r.errors || 0} error(s). Nothing was written.`));
   for (const d of (r.diagnostics || []).slice(0, 4)) h += `<div class="d ${d.level}">${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)}</div>`;
-  el.innerHTML = h; document.body.appendChild(el); setTimeout(() => el.remove(), r.written ? 4500 : 9000);
+  if (r.link && r.written) h += ` <button type="button" class="lnk" onclick="this.closest('.toast').remove();${esc(r.link.js)}">${esc(r.link.label)}</button>`;
+  el.innerHTML = h; document.body.appendChild(el); setTimeout(() => el.remove(), r.written ? (r.link ? 9000 : 4500) : 9000);
 }
 const ro = () => !O.editable;
 // the space lives inside some other project's repository: that repository keeps the history, and the page leaves commits to you
@@ -1631,7 +1645,7 @@ const older = () => !!(O && O.older_format);
 const olderBanner = () => !older() || route.screen === 'needs' ? '' : `<div class="banner">This space is format ${esc(O.older_format)}. Lorefile ${esc(O.version || '')} reads it and will not save to it until it is moved. <button type="button" class="lnk" onclick="go('needs')">Move it to format ${esc(O.format || 5)}</button></div>`;
 // the space's home is a bucket (issue 110): a line on every screen while nothing can be saved to it
 const storageBanner = () => O.storage && O.storage.problem ? `<div class="banner">${esc(O.storage.problem)} You can go on reading what this server has.</div>` : '';
-const roBanner = () => storageBanner() + olderBanner() + (!ro() ? '' : shipped()
+const roBanner = () => storageBanner() + olderBanner() + (!ro() || READING ? '' : shipped()
   ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only.${info('this example', 'Browse it to see how things are done.')} ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
   : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things here.${info('read-only', `Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.`)}</div>`);
 const canCopySpace = () => !!(SPACES && SPACES.can_create);
@@ -2149,7 +2163,9 @@ async function render(){
   wireLists();
 }
 // every screen's page is the reading column (design system Part 5); Home and the Graph are plates instead
-const main = (inner, extra, cls) => `<div class="main reading${cls && cls !== 'reading' ? ' ' + cls : ''}">${inner}</div>${extra || ''}`;
+const main = (inner, extra, cls) => `<div class="main reading${cls && cls !== 'reading' ? ' ' + cls : ''}">${readingBar()}${inner}</div>${extra || ''}`;
+// "Read it" (named releases): the bar every screen starts with while the page reads a release
+const readingBar = () => READING ? `<div class="rel-bar" role="status">${icon('flag', 'sm')}<span>You are reading ${esc(READING.words || READING.name)}: how things were then, to read only.</span><button type="button" class="small" onclick="readRelease(null)">Back to main</button></div>` : '';
 // every page in the entity page's order (0.4.19): a small crumb, the title the sidebar gives it, one plain line (the
 // rest behind ⓘ), sections under small-caps headings with their counts and "Show all", a plain sentence before a code
 // name, and what to look at in the Notes beside the page, never an orange box over it.
@@ -2243,6 +2259,7 @@ const GLYPHS = {
   stop: '<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
   ok: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/>',
   minus: '<path d="M5 12h14"/>',
+  flag: '<path d="M5 21V4"/><path d="M5 4h12l-2.5 4.5L17 13H5"/>',
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
   pencil: '<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>',
   'key-cmd': '<path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z"/>',
@@ -6895,17 +6912,119 @@ function hlKeyHtml(lanes){
   const dot = (c) => `<svg width="14" height="14" class="${c}" aria-hidden="true"><circle cx="7" cy="7" r="5" class="hl-dot"/></svg>`;
   return `<div class="hl-key">${dot('hl-main')}<span>main: what agents read</span>${kinds.map(k => `${dot('hl-' + k)}<span>${esc(HL_KIND[k])}</span>`).join('')}${info('the lanes', 'A lane joins main when someone accepts or publishes it, and ends when someone sets it aside.')}</div>`;
 }
+// ---------- named releases (0.4.23): a name on main as it is now, on the page only ----------
+// History lists them newest first, each with What changed since, Read it, Go back… and (⋯) Remove; main's lane flags
+// the change each one marks. Marking, removing and going back are a person's clicks, never a token's.
+let RELS = null;
+// "the December release", "the release “v1.2”": as `releases::called` says it
+const relCalled = (name) => /(^|\s)release(\s|$)/i.test(name) ? 'the ' + name : `the release “${name}”`;
+async function loadReleases(){ try { RELS = await api(B + '/api/releases'); } catch (e) { RELS = null; } if (RELS && RELS.error) RELS = null; return RELS; }
+// the releases that mark this change of main, as flags on its row
+function relFlags(hash){
+  const rs = ((RELS && RELS.releases) || []).filter(r => hash && r.of && (r.of.startsWith(hash) || hash.startsWith(r.of)));
+  return rs.map(r => `<span class="rel-flag" title="${esc('Release: ' + r.name + ', marked by ' + r.by + ' on ' + r.day)}">${icon('flag', 'sm')}${esc(r.name)}</span>`).join(' ');
+}
+function releasesHtml(RL){
+  if (!RL || !RL.on) return '';
+  const rows = RL.releases || [], main = RL.main || 'main';
+  ui.relSince = ui.relSince || {};
+  const since = (r) => { const sv = ui.relSince[r.id]; if (sv === undefined) return ''; if (sv === true) return '<div class="rel-since hint">Comparing…</div>';
+    if (sv.error) return `<div class="rel-since"><div class="d error">✗ ${esc(sv.error)}</div></div>`;
+    const list = (sv.changes || []).slice(0, 40).map(c => `<div class="row">${tag(c.op === 'add' ? 'added' : c.op === 'remove' ? 'removed' : 'changed', c.op === 'remove' ? 'stop' : c.op === 'add' ? 'ok' : 'plain', 'small')}<span>${esc(c.label)}</span>${c.summary ? `<span class="hint">${esc(c.summary)}</span>` : ''}</div>`).join('');
+    const more = (sv.changes || []).length > 40 ? `<div class="hint">and ${fmtN(sv.changes.length - 40)} more</div>` : '';
+    return `<div class="rel-since"><div>${esc(sv.say || '')}</div>${list}${more}<div class="hint">Compared as everyone's agents read the space: definitions kept private are not counted.</div></div>`; };
+  const row = (r, i) => {
+    const moved = i === 0 && r.changes_since !== undefined ? `<div class="hint">${r.changes_since ? esc(`${main} has ${plural(r.changes_since, 'change')} since`) + (r.changed && r.changed.length ? ` (${esc(r.changed.join(', '))})` : '') : esc(`${main} is as it was then`)}</div>` : '';
+    const canBack = O && O.editable && !READING;
+    const acts = `<button class="small" onclick="relSince(${jq(r.id)})">${ui.relSince[r.id] !== undefined ? 'Hide what changed' : 'What changed since'}</button>`
+      + (READING && READING.id === r.id ? `<button class="small" onclick="readRelease(null)">Back to main</button>` : `<button class="small" onclick="readRelease(${jq(r.id)})">Read it</button>`)
+      + (canBack ? nameBtn('Go back…', 'Type your name first', `relBackOpen(${jq(r.id)})`) : '')
+      + (RL.can_mark && !READING ? `<button class="small" aria-label="More about ${esc(r.name)}" aria-expanded="${ui.relMore === r.id}" onclick="ui.relMore=ui.relMore===${jq(r.id)}?null:${jq(r.id)};ui.histReuse=true;render()">⋯</button>` : '');
+    const more = ui.relMore === r.id ? `<div class="row rel-since">${r.shared ? `<span class="hint">It was pushed to the git host as the tag release/${esc(r.id)}: remove it there first.</span>` : nameBtn('Remove the name', 'Type your name first', `relRemove(${jq(r.id)})`)}<span class="hint">Takes the name away, nothing else: ${esc(main)} and History keep every change. Its id is <span class="mono">${esc(r.id)}</span>.</span></div>` : '';
+    return `<div class="rel-row" role="listitem"><div class="rel-h">${icon('flag', 'sm')}<b>${esc(r.name)}</b><span class="hint">${esc(r.by)} · <span title="${esc(r.at)}">${esc(r.day || shortDate(r.at))}</span></span>${r.note ? `<span class="rel-note">“${esc(r.note)}”</span>` : ''}</div>${moved}<div class="rel-acts">${acts}</div>${since(r)}${more}</div>`;
+  };
+  const none = rows.length ? '' : `<div class="hint">No release yet. ${RL.can_mark ? `A release is a name on ${esc(main)} as it is now, such as “December release”: AIs can then say how what they read relates to it, and there is a way back to it.` : `A person who may publish to ${esc(main)} marks one.`}</div>`;
+  return `<section class="card" aria-labelledby="rel-h">${secHead('Releases', rows.length)}<span id="rel-h" class="sr">Releases</span><div class="hint">${(x => x.lead + (x.rest ? info('Releases', x.rest) : ''))(splitLead(`A name on ${esc(main)} as it was, newest first. Agents go on reading ${esc(main)}; one reads a release only when asked to. Going back is one save on your branch, which you then publish like any other.`))}</div><div class="rel-list" role="list">${rows.map(row).join('')}</div>${none}</section>`;
+}
+async function relSince(id){
+  ui.relSince = ui.relSince || {};
+  if (ui.relSince[id] !== undefined) { delete ui.relSince[id]; ui.histReuse = true; render(); return; }
+  ui.relSince[id] = true; ui.histReuse = true; render();
+  const r = await api(B + '/api/releases/since?id=' + encodeURIComponent(id));
+  ui.relSince[id] = r; if (route.screen === 'history') { ui.histReuse = true; render(); }
+}
+// Read it: the whole page as the release has it, read-only, until Back to main
+async function readRelease(id){
+  const r = id ? ((RELS && RELS.releases) || []).find(x => x.id === id) : null;
+  READING = r ? { id: r.id, name: r.name, words: `${relCalled(r.name)} (${r.day}, by ${r.by})` } : null;
+  try { const k = 'lorefile-reading:' + location.pathname.split('/')[2]; if (READING) sessionStorage.setItem(k, JSON.stringify(READING)); else sessionStorage.removeItem(k); } catch (e) {}
+  await loadSummary(); renderDraft();
+  if (READING) go('home'); else render();
+}
+// the Mark dialog: main's state first (errors can't be there; the person decides), a name and a note
+async function relMarkOpen(){
+  const RL = await loadReleases();
+  if (!RL || !RL.on) { toast({ error: (RL && RL.why) || 'Releases need this space’s own history.' }); return; }
+  if (!RL.can_mark) { toast({ error: 'Only someone who may publish to main marks a release.' }); return; }
+  const n = RL.main_now || {}, main = RL.main || 'main';
+  const el = document.createElement('div'); el.className = 'sheet'; el.id = 'rel-sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'rm-title');
+  el.innerHTML = `<div class="card"><b class="title-s" id="rm-title">Mark a release</b><div class="hint">A name on ${esc(main)} as it is now. Nothing in the space changes; agents go on reading ${esc(main)}.</div>
+    <div class="row"><label for="rm-name" class="w-label">Name</label><input id="rm-name" maxlength="60" placeholder="e.g. December release" class="grow" aria-describedby="rm-err"></div>
+    <div class="row"><label for="rm-note" class="w-label">Note</label><textarea id="rm-note" maxlength="500" rows="2" class="grow" placeholder="Optional, e.g. Agreed with Sam for the board pack"></textarea></div>
+    <div class="hint">${esc(main)} now: ${esc(plural(n.entities || 0, 'entity', 'entities'))} · ${esc(plural(n.errors || 0, 'error'))} · ${esc(plural(n.warnings || 0, 'warning'))} · ${esc(plural(n.open_questions || 0, 'open question'))}</div>
+    <div id="rm-err"></div><div class="row end"><button type="button" onclick="document.getElementById('rel-sheet').remove()">Cancel</button>${nameBtn('Mark the release', 'Type your name first', 'relMark()', 'primary')}</div></div>`;
+  document.body.appendChild(el); const i = $('rm-name'); if (i) { i.focus(); i.addEventListener('keydown', e => { if (e.key === 'Enter') relMark(); }); }
+}
+async function relMark(){
+  const name = (($('rm-name') || {}).value || '').trim(), note = (($('rm-note') || {}).value || '').trim();
+  if (!name) { $('rm-err').innerHTML = '<div class="d error">✗ Give the release a name, such as “December release”.</div>'; return; }
+  if (!decideName()) return;
+  const r = await post(B + '/api/releases/mark', { name, note });
+  if (r.error) { $('rm-err').innerHTML = `<div class="d error">✗ ${esc(r.error)}</div>`; return; }
+  const sh = $('rel-sheet'); if (sh) sh.remove();
+  toast(r); await loadReleases(); if (route.screen === 'history') render(); else go('history');
+}
+// Go back…: one save on the person's branch, then Publish or Ask for review like any other
+async function relBackOpen(id){
+  const r = ((RELS && RELS.releases) || []).find(x => x.id === id); if (!r) return;
+  const sv = await api(B + '/api/releases/since?id=' + encodeURIComponent(id));
+  const n = (sv && sv.changes_since) || 0, main = (RELS && RELS.main) || 'main';
+  const d = DRAFT && DRAFT.draft, saves = d ? (d.saves !== undefined ? d.saves : (d.changes || 0)) : 0;
+  const until = AUTH && AUTH.review_required ? 'another person accepts it' : 'you publish it';
+  const el = document.createElement('div'); el.className = 'sheet'; el.id = 'rel-sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'rb-title');
+  el.innerHTML = `<div class="card"><b class="title-s" id="rb-title">Go back to ${esc(relCalled(r.name))}</b>
+    <div>${n ? `This puts ${esc(plural(n, 'definition'))} back as ${n === 1 ? 'it was' : 'they were'} on ${esc(r.day)}` : `This puts every definition back as it was on ${esc(r.day)}`}, as <b>one save on your branch</b>. Nothing changes for anyone else until ${esc(until)}.</div>
+    ${saves ? `<div class="hint">Your branch already has ${esc(plural(saves, 'save'))}: this goes on top of them, and puts back what they changed too where the release has it otherwise.</div>` : ''}
+    <div class="hint">Grades, People and private/ are left as they are. ${esc(main)} keeps every change in History, and Undo works after a Publish.</div>
+    <div id="rb-err"></div><div class="row end"><button type="button" onclick="document.getElementById('rel-sheet').remove()">Cancel</button>${nameBtn('Put it on my branch', 'Type your name first', `relBack(${jq(id)})`, 'primary')}</div></div>`;
+  document.body.appendChild(el);
+}
+async function relBack(id){
+  if (!decideName()) return;
+  const r = await post(B + '/api/releases/go_back', { id });
+  if (r.error || r.refused) { $('rb-err').innerHTML = `<div class="d error">✗ ${esc(r.error || r.refused)}</div>`; return; }
+  const sh = $('rel-sheet'); if (sh) sh.remove();
+  toast(r); await loadSummary(); go('publish');
+}
+async function relRemove(id){
+  const r = ((RELS && RELS.releases) || []).find(x => x.id === id); if (!r) return;
+  if (!confirm(`Remove the name “${r.name}”?\n\nOnly the name goes: ${(RELS && RELS.main) || 'main'} and History keep every change, and agents never read a release unless asked.`)) return;
+  if (!decideName()) return;
+  const res = await post(B + '/api/releases/remove', { id });
+  toast(res); ui.relMore = null; await loadReleases(); render();
+}
 async function renderHistory(v){
   const lim = Math.max(100, Math.min(500, ui.histLimit || 100));
   // Show and Hide draw again from what was just read: working the lanes out again costs the server a git call
   // or more per lane (0.4.14 review); the old Branches list is asked only where there are no lanes
   const url = B + '/api/git/log?lanes=1&limit=' + lim + (ui.histEarlier === B ? '&earlier=all' : '');
   const reuse = ui.histReuse && ui.histCache && ui.histCache.url === url; ui.histReuse = false;
-  const L = reuse ? ui.histCache.L : await api(url);
+  const [L, RL] = reuse ? [ui.histCache.L, ui.histCache.RL] : await Promise.all([api(url), loadReleases()]);
   const BR = reuse ? ui.histCache.BR : L.lanes ? null : await api(B + '/api/git/branches').catch(() => null);
-  ui.histCache = { url, L, BR };
+  ui.histCache = { url, L, BR, RL }; RELS = RL;
   ui.hist = L.commits || []; ui.histDiff = ui.histDiff || {}; ui.histLanes = L.lanes || [];
-  const head = useHead('History', 'Every change, newest first. Who made each one (an agent or a person), when, and what it did. Main, the line on the left, is what agents read; each suggestion, import or draft is a lane beside it until it joins main or is set aside. Show lists a change line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.');
+  const markBtn = RL && RL.on && RL.can_mark && !READING ? `<button class="small" onclick="relMarkOpen()">${icon('flag', 'sm')} Mark a release</button>` : '';
+  const head = useHead('History', 'Every change, newest first. Who made each one (an agent or a person), when, and what it did. Main, the line on the left, is what agents read; each suggestion, import or draft is a lane beside it until it joins main or is set aside. A flag marks a named release. Show lists a change line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.', markBtn);
   if (L.builtin) { v.innerHTML = main(head + `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and has no history of its own. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space</a> and that space starts one.` : 'Copy it into a space and that space starts one.'}</div>`); return; }
   const h = L.history || '';
   let state = '';
@@ -6946,7 +7065,7 @@ async function renderHistory(v){
       const sub = joinWords(c, l);
       // a suggestion taken back since waits again: its review is one click away
       const again = l && l.taken_back_by && l.proposal ? `<button class="small primary" onclick="go('review',${jq(l.proposal)})">Review</button>` : '';
-      return `<div class="hl-row"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><b class="hl-msg" title="${esc(c.message)}">${esc(plainMsg(c.message))}</b><span class="hl-meta">${whoTag(c.kind)}<span class="hint">${esc(c.who || whoSaid(c.author))}</span><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span></span><span class="hl-acts">${showBtn(c.hash)}${undo}${again}</span></div>${sub ? `<div class="hint">${sub}</div>` : ''}<div class="mono hint">${filesLine(c)}</div>${diffOf(c.hash)}</div></div>`;
+      return `<div class="hl-row"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><b class="hl-msg" title="${esc(c.message)}">${esc(plainMsg(c.message))}</b>${relFlags(c.hash)}<span class="hl-meta">${whoTag(c.kind)}<span class="hint">${esc(c.who || whoSaid(c.author))}</span><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span></span><span class="hl-acts">${showBtn(c.hash)}${undo}${again}</span></div>${sub ? `<div class="hint">${sub}</div>` : ''}<div class="mono hint">${filesLine(c)}</div>${diffOf(c.hash)}</div></div>`;
     }
     const l = lanes[r.lane] || {};
     if (r.kind === 'end') {
@@ -6965,7 +7084,7 @@ async function renderHistory(v){
   const list = R.length ? `${hlKeyHtml(lanes)}<div class="hl" role="list" aria-label="Changes, newest first">${R.map(r => row(r).replace('<div class="hl-row', '<div role="listitem" class="hl-row')).join('')}</div>${more}` : (state ? '' : `<div class="empty-st"><p>No changes yet. The first save from this page, or the first thing an agent saves, shows up here, like <span class="serif">Accepted metric success</span>.</p></div>`);
   // a space whose history is not its own (no lanes): what still waits, in plain words, as before
   const waiting = !L.lanes && BR && BR.on && (BR.branches || []).length ? branchesHtml(BR) : '';
-  v.innerHTML = main(head + state + waiting + list + earlierHtml(L.earlier), '', 'reading');
+  v.innerHTML = main(head + state + releasesHtml(RL) + waiting + list + earlierHtml(L.earlier), '', 'reading');
 }
 async function histShow(hash){
   ui.histShow = ui.histShow === hash ? null : hash; ui.histReuse = true; render();

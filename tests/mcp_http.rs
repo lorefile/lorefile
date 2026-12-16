@@ -334,7 +334,7 @@ fn server_discover_is_method_not_found_and_every_tool_says_whether_it_only_reads
     let over_stdio = stdio(&srv.dir, &[list]).remove(0);
     for reply in [&over_http, &over_stdio] {
         let tools = reply["result"]["tools"].as_array().unwrap();
-        let reads = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "needs_you", "can_answer"];
+        let reads = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "needs_you", "can_answer", "releases"];
         for t in tools {
             let name = t["name"].as_str().unwrap();
             let a = &t["annotations"];

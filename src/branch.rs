@@ -171,6 +171,27 @@ impl Repo {
         Ok(format!("refs/heads/{}/{}{}", kind.folder(), self.scope, safe_id(id)?))
     }
 
+    /// The full ref of a name in a folder that holds no `Kind` of branch (`releases/`, `crate::releases`):
+    /// this space's scope included, as `refname` gives it.
+    pub(crate) fn ref_in(&self, folder: &str, id: &str) -> Result<String, String> {
+        Ok(format!("refs/heads/{}/{}{}", folder, self.scope, safe_id(id)?))
+    }
+
+    /// What `refs` is asked for to list such a folder in this space.
+    pub(crate) fn pattern_in(&self, folder: &str) -> String {
+        format!("refs/heads/{}/{}", folder, self.scope.trim_end_matches('/')).trim_end_matches('/').to_string()
+    }
+
+    /// Whether a name read from such a folder (`releases/brand/december`, shortened) is this space's: in a
+    /// repository of its own, a name with a slash after the folder belongs to no space of ours.
+    pub(crate) fn owns(&self, short: &str) -> bool {
+        let rest = short.split_once('/').map(|(_, r)| r).unwrap_or(short);
+        match rest.strip_prefix(self.scope.as_str()) {
+            Some(id) => !id.is_empty() && !id.contains('/'),
+            None => false,
+        }
+    }
+
     /// The name people see: `proposals/p-20261128-1`.
     pub fn short(refname: &str) -> String {
         refname.trim_start_matches("refs/heads/").to_string()
