@@ -648,6 +648,14 @@ pub fn keep_page_view(dir: &std::path::Path, branch: &str, fp: crate::spaces::Fi
     put(dir, branch, fp, tip, view, None);
 }
 
+/// Lets go of every view kept of the space at `dir` (a host closing it, 0.4.24): the page's views were its
+/// server's before 0.4.24, gone with the space, and its AIs' would otherwise wait for the budget to push them out.
+pub fn forget_views(dir: &std::path::Path) {
+    let real = dir.canonicalize().ok();
+    let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    v.retain(|(d, _), _| !(d.starts_with(dir) || real.as_ref().is_some_and(|r| d.starts_with(r))));
+}
+
 /// Keeps one view (`keep`), its marks kept when it already had them for this tip.
 fn put(dir: &std::path::Path, branch: &str, fp: crate::spaces::Fingerprint, tip: &str, view: std::sync::Arc<crate::spaces::Loaded>, marks: Option<std::sync::Arc<HashMap<String, Json>>>) {
     let bytes = view_bytes(&view.ont);

@@ -239,6 +239,7 @@ impl Spaces {
                 }
                 if let Some((d, _)) = st.from.take() {
                     crate::rules::forget_alone(&d);
+                    crate::mine::forget_views(&d);
                 }
                 count -= 1;
             }
@@ -259,6 +260,7 @@ impl Spaces {
                     drop_deep(o);
                     if let Some((d, _)) = st.from.take() {
                         crate::rules::forget_alone(&d);
+                        crate::mine::forget_views(&d);
                     }
                     return Ok(());
                 }
