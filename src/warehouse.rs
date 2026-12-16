@@ -781,7 +781,7 @@ fn link_name(ont: &Ontology, taken: &HashSet<String>, from: &str, to: &str, colu
     if let Some(c) = column {
         let stem = c.strip_suffix("_id").or_else(|| c.strip_suffix("_key")).unwrap_or(c);
         let s = snake(stem).to_ascii_lowercase();
-        if !s.is_empty() && s != first && !has(&s) && crate::learn::field_names(&[s.clone()], &mut Vec::new())[0] == s {
+        if !s.is_empty() && s != first && !has(&s) && crate::learn::field_names(std::slice::from_ref(&s), &mut Vec::new())[0] == s {
             return s;
         }
     }
@@ -809,7 +809,7 @@ pub fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
