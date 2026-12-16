@@ -100,12 +100,15 @@ pub enum Kind {
     Action,
     Function,
     Source,
+    /// A known question (preview `known-questions@1`, 0.4.22): graded as a metric is, and its check
+    /// lapses when anything it uses changes.
+    Question,
 }
 
 impl Kind {
     /// Every kind `trust.yaml` holds, in the file's order: what is read, kept, written back,
     /// stamped by a save and checked for W113 and W114.
-    pub const ALL: [Kind; 9] = [Kind::Metric, Kind::Binding, Kind::Term, Kind::Guardrail, Kind::Entity, Kind::Link, Kind::Action, Kind::Function, Kind::Source];
+    pub const ALL: [Kind; 10] = [Kind::Metric, Kind::Binding, Kind::Term, Kind::Guardrail, Kind::Entity, Kind::Link, Kind::Action, Kind::Function, Kind::Source, Kind::Question];
 
     /// The four kinds graded since the first version: what the summary's Trust line, an area's
     /// review (Accept this area, the board, In use not reviewed) and Vouch for all count. The five
@@ -129,6 +132,7 @@ impl Kind {
             Kind::Action => "action",
             Kind::Function => "function",
             Kind::Source => "source",
+            Kind::Question => "question",
         }
     }
 
@@ -144,6 +148,7 @@ impl Kind {
             Kind::Action => "actions",
             Kind::Function => "functions",
             Kind::Source => "sources",
+            Kind::Question => "questions",
         }
     }
 
@@ -159,6 +164,7 @@ impl Kind {
             Kind::Action => "action",
             Kind::Function => "function",
             Kind::Source => "source",
+            Kind::Question => "known question",
         }
     }
 
@@ -174,6 +180,7 @@ impl Kind {
             Kind::Action => "action",
             Kind::Function => "function",
             Kind::Source => "source",
+            Kind::Question => "recipe",
         }
     }
 
@@ -186,7 +193,7 @@ impl Kind {
             Kind::Binding => format!("source of {}", name),
             Kind::Term => format!("also-called word \"{}\"", name),
             Kind::Guardrail => format!("guardrail {}", name),
-            Kind::Entity | Kind::Link | Kind::Action | Kind::Function | Kind::Source => format!("{} {}", self.word(), name),
+            Kind::Entity | Kind::Link | Kind::Action | Kind::Function | Kind::Source | Kind::Question => format!("{} {}", self.word(), name),
         }
     }
 
@@ -203,6 +210,7 @@ impl Kind {
             "action" | "actions" => Some(Kind::Action),
             "function" | "functions" => Some(Kind::Function),
             "source" | "sources" => Some(Kind::Source),
+            "question" | "questions" | "known question" | "known questions" | "known_question" => Some(Kind::Question),
             _ => None,
         }
     }
@@ -224,6 +232,7 @@ impl Kind {
             Kind::Action => ("action", name),
             Kind::Function => ("function", name),
             Kind::Source => ("source", name),
+            Kind::Question => ("question", name),
         }
     }
 }
@@ -239,6 +248,7 @@ pub fn entries(book: &TrustBook, k: Kind) -> &IndexMap<String, TrustRecord> {
         Kind::Action => &book.actions,
         Kind::Function => &book.functions,
         Kind::Source => &book.sources,
+        Kind::Question => &book.questions,
     }
 }
 
@@ -253,6 +263,7 @@ pub fn entries_mut(book: &mut TrustBook, k: Kind) -> &mut IndexMap<String, Trust
         Kind::Action => &mut book.actions,
         Kind::Function => &mut book.functions,
         Kind::Source => &mut book.sources,
+        Kind::Question => &mut book.questions,
     }
 }
 
@@ -482,6 +493,8 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
                 out.insert(name.clone(), without(serde_json::to_value(s).unwrap_or(Json::Null), &["file", "extra"]));
             }
         }
+        // a known question: its recipe, and the fingerprint of each definition it uses (`reads`)
+        Kind::Question => out = crate::questions::graded_values(ont),
     }
     // a review date is left out of every kind's value, as `file` and `extra:` are
     for v in out.values_mut() {
@@ -521,7 +534,7 @@ const WORDS: [&str; 6] = ["description", "rationale", "caveats", "owner", "tags"
 /// rationale, caveats, owner, tags, decided) left out. A person changing only these
 /// keeps a checked grade; changing the rest makes it accepted. The four first kinds' recipes are
 /// as they were before format 5.
-fn recipe(k: Kind, v: &Json) -> Json {
+pub(crate) fn recipe(k: Kind, v: &Json) -> Json {
     match k {
         // who decided it, when and where (`decided:`) are words too: recording a decision changes no number
         Kind::Metric => {
@@ -572,6 +585,8 @@ fn recipe(k: Kind, v: &Json) -> Json {
             }
             r
         }
+        // how people ask it, its caveats, owner and tags are words: the recipe is the rest
+        Kind::Question => without(v.clone(), &crate::questions::WORDS),
     }
 }
 
@@ -588,6 +603,14 @@ pub struct Status {
     pub record: Option<TrustRecord>,
     /// There is an entry, but the thing no longer matches its fingerprint.
     pub changed: bool,
+}
+
+impl Status {
+    /// A known question whose check lapsed (0.4.22 review): a person had accepted or checked it, then something it
+    /// uses changed. A person who runs it again may check it again in one step, as a re-check is.
+    pub fn lapsed_question(&self, kind: Kind) -> bool {
+        kind == Kind::Question && self.grade.is_none() && self.changed && self.record.as_ref().is_some_and(|r| matches!(r.grade, Grade::Checked | Grade::Accepted))
+    }
 }
 
 /// "24 Nov" from "2026-11-24"; anything else as it is.
@@ -965,6 +988,11 @@ fn reads_only(k: Kind, old: &Json, new: &Json) -> bool {
 /// screen asks it too, so what it says about a grade is what happens.
 pub fn regrade(k: Kind, st: &Status, old: &Json, new: &Json) -> Regrade {
     let kept = |r: &TrustRecord| TrustRecord { of: fingerprint(new), ..r.clone() };
+    // a known question's check lapses when what it uses changes (decision 5): the check stays as it was,
+    // with its old fingerprint, so it reads "was checked by …, X changed" until a person checks it again
+    if k == Kind::Question && st.grade == Some(Grade::Checked) && reads_only(k, old, new) {
+        return Regrade::Leave;
+    }
     match (st.grade, &st.record) {
         // who stands behind a definition doesn't change because someone else named its owner
         (Some(Grade::Checked | Grade::Accepted), Some(r)) if owner_only(old, new) => Regrade::Keep(kept(r), "only its owner changes"),
@@ -1182,6 +1210,7 @@ pub fn review_kind(k: Kind) -> &'static str {
         Kind::Action => "action",
         Kind::Function => "function",
         Kind::Source => "source",
+        Kind::Question => "question",
     }
 }
 
@@ -1197,6 +1226,7 @@ fn area_count_words(k: Kind, n: usize) -> String {
         Kind::Action => ("action", "actions"),
         Kind::Function => ("function", "functions"),
         Kind::Source => ("source", "sources"),
+        Kind::Question => ("known question", "known questions"),
     };
     format!("{} {}", crate::ontology::grouped(n), if n == 1 { one } else { many })
 }
@@ -2024,7 +2054,8 @@ mod tests {
             assert!(keys.insert(k.key()));
         }
         assert_eq!(Kind::FIRST.iter().filter(|k| k.is_first()).count(), 4);
-        assert_eq!(Kind::ALL.iter().filter(|k| !k.is_first()).count(), 5);
+        // the five format 5 grades, and a known question (0.4.22)
+        assert_eq!(Kind::ALL.iter().filter(|k| !k.is_first()).count(), 6);
         // format 5: `source` is the source itself; the binding keeps every other spelling
         assert_eq!(Kind::parse("source"), Some(Kind::Source));
         assert_eq!(Kind::parse("Sources"), Some(Kind::Source));

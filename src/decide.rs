@@ -79,13 +79,13 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
             if let Some(verified_by) = ask.verified_by {
                 let _ = proposals::mark_verified(&now.dir, &p.id, verified_by);
             }
-            proposals::log(&now.dir, by, &format!("{}{} confirmed the check of {} {} against {} reported by {}", name, verified_words(ask.verified_by), c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
+            proposals::log(&now.dir, by, &format!("{}{} confirmed the check of {} {} against {} reported by {}", name, verified_words(ask.verified_by), if c.kind == "question" { "known question" } else { c.kind.as_str() }, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
             crate::events::emit(&now.dir, crate::events::accepted(&p.id, by, out.commit.clone(), &[(crate::trust::FILE.to_string(), String::new())], false, &now.ont));
         }
         let mut j = out.to_json();
         j["proposal_id"] = json!(p.id);
         if out.written {
-            j["summary"] = json!(format!("Marked {} {} as checked", c.kind, c.name));
+            j["summary"] = json!(format!("Marked {} {} as checked", if c.kind == "question" { "known question" } else { c.kind.as_str() }, c.name));
             j["trust"] = Json::Null;
             j["by"] = json!(by);
         }

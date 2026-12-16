@@ -29,6 +29,17 @@ fn is_seen(at: &str) -> Option<&'static str> {
 const EARLIER: &str = "earlier.jsonl";
 const CARDS: [&str; 2] = ["proposals", "draft-reviews"];
 
+/// The flags of "This answer is wrong" (0.4.22), a file each in `.lorefile/flags/`: kept in the bucket by a plain
+/// name, `flag-<id>.json`, never as a third folder of `CARDS`. A Lorefile from before them reads a plain name it
+/// doesn't know as a later one's (`place_ok`, `place`): it keeps it in the bucket and leaves it alone, where a
+/// folder it doesn't know would stop it reading `current.json` at all.
+const FLAG: &str = "flag-";
+
+/// The flag's id a plain name holds, `flag-f-20261216-1.json` → `f-20261216-1`.
+fn flag_id(at: &str) -> Option<&str> {
+    at.strip_prefix(FLAG)?.strip_suffix(".json").filter(|id| crate::flags::plain_id(id))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub(super) struct Current {
     pub layout: u32,
@@ -307,6 +318,7 @@ pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
     }
     let found = match at {
         _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == "sign-out" => crate::spaces::own_path(dir, at),
+        _ if flag_id(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.json", crate::flags::FOLDER, flag_id(at).unwrap_or_default())),
         _ if at.starts_with("private/") => crate::spaces::way_in(dir.to_path_buf(), at),
         _ if ACCESS.contains(&at) => crate::signin::place(dir, at, true).to_write(),
         _ if is_seen(at).is_some() => crate::signin::place(dir, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
@@ -345,6 +357,18 @@ pub(super) fn here(dir: &Path) -> Result<Here, String> {
             all => all.and_then(|all| all.collect::<std::io::Result<Vec<_>>>()).map_err(|e| format!("{} can't be read ({})", own.join(folder).display(), e))?,
         };
         out.extend(entries.into_iter().map(|e| (format!("{}/{}", folder, e.file_name().to_string_lossy()), e.path())));
+    }
+    let flags = own.join(crate::flags::FOLDER);
+    crate::spaces::no_link(&flags).map_err(|e| e.to_string())?;
+    match std::fs::read_dir(&flags) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        all => {
+            let all = all.and_then(|all| all.collect::<std::io::Result<Vec<_>>>()).map_err(|e| format!("{} can't be read ({})", flags.display(), e))?;
+            out.extend(all.into_iter().filter_map(|e| {
+                let at = format!("{}{}", FLAG, e.file_name().to_str()?);
+                flag_id(&at).is_some().then(|| (at, e.path()))
+            }));
+        }
     }
     let private = dir.join("private");
     crate::spaces::no_link(&private).map_err(|e| e.to_string())?;
@@ -473,13 +497,35 @@ mod tests {
         assert!(place(Path::new("/nowhere"), "auth.toml").unwrap().is_none() && place(Path::new("/nowhere"), "bucket").unwrap().is_none());
     }
 
+    /// A flag (0.4.22) is kept by a plain name: the arm of `place_ok` an older Lorefile (0.4.10 to 0.4.21, the same
+    /// code) reads it by, so it keeps the flag in the bucket and leaves it alone (`place` is `None`, and a save
+    /// takes out only a file whose place it knows). A third folder of cards would have stopped it reading
+    /// `current.json` at all.
+    #[test]
+    fn a_flag_is_kept_by_a_plain_name_an_older_lorefile_leaves_alone() {
+        let tip = "a".repeat(40);
+        let good = json!({ "layout": 1, "main": "main", "branches": { "main": { "tip": tip, "packs": [] } }, "files": { "flag-f-20261216-1.json": format!("state/{}", "c".repeat(32)) }, "log": [], "saved": { "at": "", "by": "" }, "saves": [] });
+        Current::read(good.to_string().as_bytes()).unwrap();
+        // the arm that lets it through is the plain one, which an older Lorefile has too
+        assert!(!"flag-f-20261216-1.json".contains('/') && place_ok("flag-f-20261216-1.json"));
+        let here = place(Path::new("/nowhere"), "flag-f-20261216-1.json").unwrap().unwrap();
+        assert!(here.ends_with(".lorefile/flags/f-20261216-1.json"), "{}", here.display());
+        // a plain name that is no flag's is a later one's, as before
+        assert_eq!(place(Path::new("/nowhere"), "flag-notes.json").unwrap(), None);
+        // the folder an older Lorefile can't read stays refused here too
+        let mut folder = good.clone();
+        folder["files"] = json!({ "flags/f-20261216-1.json": format!("state/{}", "c".repeat(32)) });
+        assert!(Current::read(folder.to_string().as_bytes()).is_err());
+        assert_eq!(file_for("flag-f-20261216-1.json", &"c".repeat(32)), format!("state/{}", "c".repeat(32)));
+    }
+
     /// Every file of the space's own that git doesn't hold, and none of the server's.
     #[test]
     fn what_is_kept_beside_the_history() {
         let d = std::env::temp_dir().join(format!("lorefile-kept-beside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews/sam.json", ".lorefile/team-seen.json", ".lorefile/tokens-used.json", ".lorefile/proposals/p-1.json", "private/pay.yaml", "private/types/a b.yaml"];
-        let not = [".lorefile/auth.toml", ".lorefile/events.jsonl", ".lorefile/bucket/known.json", ".lorefile/examples/x/ontology.yaml", "data/rows.csv", "private/data/rows.csv", "private/.DS_Store", "types/shift.yaml", "key.json"];
+        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews/sam.json", ".lorefile/team-seen.json", ".lorefile/tokens-used.json", ".lorefile/proposals/p-1.json", ".lorefile/flags/f-20261216-1.json", "private/pay.yaml", "private/types/a b.yaml"];
+        let not = [".lorefile/flags/notes.txt", ".lorefile/flags/x.json", ".lorefile/auth.toml", ".lorefile/events.jsonl", ".lorefile/bucket/known.json", ".lorefile/examples/x/ontology.yaml", "data/rows.csv", "private/data/rows.csv", "private/.DS_Store", "types/shift.yaml", "key.json"];
         for f in kept.iter().chain(&not) {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             std::fs::write(d.join(f), "{}").unwrap();
@@ -487,7 +533,7 @@ mod tests {
         let found = here(&d).unwrap();
         assert!(found.cant.is_empty());
         let found = found.files;
-        let want: BTreeMap<String, PathBuf> = kept.iter().map(|f| (f.trim_start_matches(".lorefile/").to_string(), d.join(f))).collect();
+        let want: BTreeMap<String, PathBuf> = kept.iter().map(|f| (f.trim_start_matches(".lorefile/").replace("flags/", "flag-"), d.join(f))).collect();
         assert_eq!(found, want);
         for (at, p) in &found {
             assert_eq!(place(&d, at).unwrap().map(|x| crate::edit::canon(&x)), Some(crate::edit::canon(p)), "{} goes back where it was", at);

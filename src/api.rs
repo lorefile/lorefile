@@ -1807,6 +1807,38 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] A person said an AI's answer built on these definitions was wrong ("This answer is
+    /// wrong", specs/2026-12-16-usage-and-flags.md): a flag waits in Needs you for whoever may edit. It carries
+    /// the definitions' names, never the person's note. A second note on the same person's open flag sends one too.
+    #[non_exhaustive]
+    AnswerFlagged {
+        /// The space's id.
+        space: String,
+        /// The flag's id (`f-20261216-1`).
+        id: String,
+        /// Who flagged it: a person on the page.
+        by: Actor,
+        /// The definitions, each `kind name` (`source globex_weekly`); `(private)` for a private one, unless
+        /// private detail was asked for.
+        about: Vec<String>,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A person closed a flag: `fixed`, `right` (as it is: the why was saved as a decision on the
+    /// definition) or `aside` (not about a definition).
+    #[non_exhaustive]
+    FlagClosed {
+        /// The space's id.
+        space: String,
+        /// The flag's id.
+        id: String,
+        /// Who closed it.
+        by: Actor,
+        /// `fixed`, `right` or `aside`.
+        state: String,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -1834,6 +1866,8 @@ impl Event {
             Event::SpaceChanged { .. } => "space_changed",
             Event::TokenUsed { .. } => "token_used",
             Event::EventsDropped { .. } => "events_dropped",
+            Event::AnswerFlagged { .. } => "answer_flagged",
+            Event::FlagClosed { .. } => "flag_closed",
         }
     }
 
@@ -1850,7 +1884,9 @@ impl Event {
             | Event::ProposalTakenBack { space, .. }
             | Event::CheckBlocked { space, .. }
             | Event::CheckPassed { space, .. }
-            | Event::SpaceChanged { space, .. } => Some(space),
+            | Event::SpaceChanged { space, .. }
+            | Event::AnswerFlagged { space, .. }
+            | Event::FlagClosed { space, .. } => Some(space),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } => None,
         }
     }
@@ -1869,6 +1905,8 @@ impl Event {
             | Event::CheckPassed { at, .. }
             | Event::SpaceChanged { at, .. }
             | Event::TokenUsed { at, .. }
+            | Event::AnswerFlagged { at, .. }
+            | Event::FlagClosed { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -1885,7 +1923,9 @@ impl Event {
             | Event::ProposalTakenBack { space, .. }
             | Event::CheckBlocked { space, .. }
             | Event::CheckPassed { space, .. }
-            | Event::SpaceChanged { space, .. } => *space = name.to_string(),
+            | Event::SpaceChanged { space, .. }
+            | Event::AnswerFlagged { space, .. }
+            | Event::FlagClosed { space, .. } => *space = name.to_string(),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } => {}
         }
     }
@@ -3944,7 +3984,9 @@ impl ServeOptions {
     /// `lorefile serve --replace-item`: for an app that connects AI apps its own way, so a person sees
     /// one set of instructions. `item` is one of
     ///
-    /// - `how_to_use`: "How to use it", in the side menu's Use group;
+    /// - `how_to_use`: your link in the side menu's Use group, after Known questions (0.4.22: the page's own
+    ///   "How to use it" became Known questions, and its steps to connect an AI moved to the top of Agents,
+    ///   which a replaced `how_to_use` leaves out);
     /// - `agents`: "Agents", in the same group;
     /// - `connect_agent`: "Connect an agent", in the footer and in the header's "⋯" menu;
     /// - `data`: "Data & SQL", in the Use group (a build without the `duckdb` feature never shows it);

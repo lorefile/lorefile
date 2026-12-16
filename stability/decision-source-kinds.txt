@@ -8,5 +8,6 @@ file
 gmail
 meeting
 run
+schema
 slack
 url

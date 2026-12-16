@@ -3,3 +3,4 @@
 extend@1                     since 0.4.4  current                  entity extend
 review-by@1                  since 0.4.4  current                  area review_by, sub-area review_by, entity review_by, field review_by, link review_by, field set review_by, guardrail review_by, action review_by, metric review_by, variant review_by, function review_by, word review_by, decision review_by
 origin-policy@1              since 0.4.4  current                  decision origin, space policy
+known-questions@1            since 0.4.22 current                  question question, question asks, question also_asked, question answer, question uses, question params, question run, question owner, question caveats, question tags, question decided, question private, question retired, question extra, question review_by

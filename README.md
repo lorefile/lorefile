@@ -211,7 +211,7 @@ Pick `ecommerce` in the picker. It is read-only, which the banner says, and a nu
 │ ✓ Actions 5        │                    ┌────▼────┐          WHAT TO DO NEXT  │
 │ ✓ People           │                    │Shipment │          12 entities have │
 │ USE                │                    │4 stop   │          fields without   │
-│ How to use it      │                    └─────────┘          plain words      │
+│ Known questions    │                    └─────────┘          plain words      │
 │ Agents             │                                         [Add words]      │
 │ Data & SQL         │                                                          │
 │ Files · Settings   │  ● Customers & orders ● Catalogue ● Fulfilment          │
@@ -608,7 +608,7 @@ Lorefile refused: "Partner" is not an entity       ChatGPT  link Client to Partn
 
 ### Cards in Claude and ChatGPT
 
-New in 0.4.20, experimental ([the spec](specs/2026-12-15-chat-cards.md)). Over HTTP, Claude and ChatGPT draw a small Lorefile card under the answer of `propose_patch`, `propose_change`, `propose_bundle`, `describe`, `summary` and the new read tool `needs_you`, through MCP Apps: the tool says `_meta.ui.resourceUri`, the host reads `ui://lorefile/card-<version>.html` (one page, no outside files, no CSP of its own, so the host's strictest), and the answer carries `structuredContent`, a subset of its text. A card's one button only opens Lorefile's page ("Publish ↗", "Open Partner in Lorefile ↗", "Needs you ↗"); it calls no tool and accepts nothing.
+New in 0.4.20, experimental ([the spec](specs/2026-12-15-chat-cards.md)). Over HTTP, Claude and ChatGPT draw a small Lorefile card under the answer of `propose_patch`, `propose_change`, `propose_bundle`, `describe`, `summary` and the new read tool `needs_you`, through MCP Apps: the tool says `_meta.ui.resourceUri`, the host reads `ui://lorefile/card-<version>.html` (one page, no outside files, no CSP of its own, so the host's strictest), and the answer carries `structuredContent`, a subset of its text. A card's one button only opens Lorefile's page ("Publish ↗", "Open Partner in Lorefile ↗", "Needs you ↗"); it calls no tool and accepts nothing. Since 0.4.22 `can_answer` ([Known questions](#known-questions): CHECKED ANSWER, KNOWN QUESTION, NOT KNOWN · BUILT FROM ACME'S DEFINITIONS, CAN'T BE ANSWERED YET) and `learn_schema` (once it has saved) carry a card too: eight card tools. The answer card never carries the recipe's query. The entity card has a second button, **This is wrong ↗** ([When an answer is wrong](#when-an-answer-is-wrong)), which also only opens the page.
 
 ```
 ┌ ACME · SAVED TO YOUR BRANCH ───────────────────────┐
@@ -628,6 +628,28 @@ The text answers gain what the cards draw: a save's `warnings_after`, `new_rows`
 - **An import is a branch too.** `lorefile import --from-sheets` onto a space with content, and an agent's `propose_bundle`, make one proposal on `imports/<id>` ([Bringing a large model in](#bringing-a-large-model-in-sheets)); Accept merges it.
 
 The **History** page lists every change, newest first, with `main` ("what agents read") as one line down the left. Each agent's suggestion, import and person's draft is a coloured lane beside it (since 0.4.14): it starts at the change it began from, and it joins `main` where someone accepted or published it ("Joined main · suggested by Claude · accepted by Priya"), ends where someone set it aside ("Set aside by Priya: “we say patron”"), or stays open while it waits, with Review, or Publish on your own draft. The agent's own step stays in the lane after Accept. A suggestion accepted one area at a time says "Part of it joined main", and one taken back since says so where it joined ("taken back by Priya, so it waits again"), with Review beside it. An agent's bundle is a suggestion like any other. At most the newest 40 lanes still open are drawn; History says how many more wait on Agents. There is nothing to switch to: the folder always stays on `main`. **Show** opens a change line by line; **Undo** puts the files it touched back as they were just before it, through the same compiler check as a save, as a new commit "Undo: …" (so an undo can be undone). Later edits to the same file are kept; when they overlap the change being undone, nothing is written and the page says which file. Only a space whose history is its own repository gets branches; with history off, page edits are saved straight to the files as before.
+
+### When an answer is wrong
+
+New in 0.4.22, experimental ([the spec](specs/2026-12-16-usage-and-flags.md), Part 2). Priya's ChatGPT says "Globex sends data daily". It is weekly. Before, she told ChatGPT, it said sorry, the chat ended, and Sam's Claude gave the same wrong answer on Thursday. Now she says so where everyone's AI reads:
+
+```
+Chat card (describe)                         Lorefile page, signed in as Priya
+┌───────────────────────────────────────┐    This answer is wrong
+│ LOREFILE · acme · Source              │    What did your AI get wrong?
+│ globex_weekly                         │    ┌──────────────────────────────────────┐
+│ Globex's impressions file. Refreshed… │ →  │ It said Globex sends data daily. …   │
+│ [ Open globex_weekly ↗ ] [ This is    │    └──────────────────────────────────────┘
+│                            wrong ↗ ]  │    Which definitions did the answer use?
+└───────────────────────────────────────┘      [x] globex_weekly  source · owner Sam Lee
+                                             Sam Lee will see this in Needs you. Lorefile keeps your
+                                             note and these names. It never sees or keeps the chat.
+```
+
+- **Where it starts.** The entity card's second button, **This is wrong ↗**; the `flag_at` link `describe`, `where_is`, `constraints_for` and `validate` give over HTTP (an AI joins several as `?flag=source:globex_weekly,entity:Partner`); or **An AI got this wrong…** in any definition's **⋯** menu. Each only opens the page, where the person confirms which definitions the answer used.
+- **What is kept.** One small file, `.lorefile/flags/f-20261216-1.json`: who (the person signed in), when, the note (at most 500 characters), the definitions with their fingerprint when flagged, and the state. Never the answer, the question, the chat or a row; not in git, not in the YAML. Anyone signed in may flag, readers too, up to 20 open flags each.
+- **Who sees it.** Needs you, "Answers flagged as wrong", the ones on what you own first and marked **yours**. MCP `needs_you` lists them; `describe` of a definition with an open flag says `flagged` (the day and how many, never the note): "A person flagged an answer that used this as wrong on 16 Dec. It is not settled. Say so when you use it."
+- **Closing it**, by whoever may edit: **It's fixed** (bold once a flagged definition changed since); **It's right as it is…** (one sentence, saved as a decision on the definition, so the next AI reads it); **Not about a definition…** (with a why). The person who flagged sees how it was closed for 14 days. A save may say `answers_flag: "f-…"` (`propose_patch`, `propose_change`); it closes nothing.
 
 ### A small team on one server
 
@@ -1014,9 +1036,67 @@ left for a person (2):
   · Stand says only "One row of stands.": describe what one row is
 ```
 
+**A warehouse's table list** (0.4.22): `--from-schema acme_ads.json` reads the JSON an AI sends to `learn_schema` ([Drafting from a warehouse](#drafting-from-a-warehouse-learn_schema)), with `--by`, `--area`, `--connection`, `--kind` and `--reason`, and makes one `import` proposal; a `.csv` works as above.
+
 **From an agent.** `propose_bundle` sends many files with their full text (up to 500 files and 5 MB) plus a reason. The whole set is compiled and checked as one, then becomes one proposal on its own `imports/<id>` branch. It is never written straight away, even on a server with `--allow-edit`: agents keep reading `main` until a person accepts it. The answer lists the warnings the bundle adds, in words, and an agent sends the corrected files with `replaces: "<id>"` so a person reviews only those ([Modelled so agents can use it](#modelled-so-agents-can-use-it)).
 
 **Larger uploads** (0.4.11, experimental): `lorefile serve --max-upload-mb N` (1 to 100) makes the largest request on the page and the largest bundle N MB, and the largest on `/mcp` 2 × N + 2 MB. Without it they are 4 MB, 5 MB and 12 MB. A request over its limit is refused before it is read. One process holds at most 512 MB of request bodies at once: past that a body is refused, 503 "send it again" while others hold the room, 413 when it could never fit. A body has at most 10 minutes to arrive. Before sign-in a body is at most 16 KB, and a body that goes 30 seconds without a byte is answered 408.
+
+### Drafting from a warehouse: `learn_schema`
+
+New in 0.4.22, experimental ([the spec](specs/2026-12-16-draft-from-warehouse.md)). Your AI reads a warehouse's table list with its own login and hands it to Lorefile, which turns it into entities, fields, keys, joins and one source, as **one** save for a person to look at. Lorefile never connects to the warehouse, never holds a login and never receives a row or query text: there is no field for either, and an unknown key is refused by name.
+
+Priya Shah asks her ChatGPT: "Draft our ads data from BigQuery." ChatGPT reads `acme-data.acme_ads`'s `INFORMATION_SCHEMA` and calls `learn_schema`:
+
+```
+ChatGPT   learn_schema { source: {kind: bigquery, project: acme-data, dataset: acme_ads},
+                         tables: [6 tables, each {name, comment, rows, columns: [{name, type, key, comment}]}],
+                         foreign_keys: [{from: ads.ad_group_id, to: ad_groups.ad_group_id}] }
+
+Lorefile  Nothing saved yet. This would make:
+            5 entities   Account, AdGroup, Ad, AdStatsDaily (new) · Campaign (already here: 3 fields added)
+            1 source     acme_bigquery (already here: used, not copied)
+            5 joins      1 declared by BigQuery · 4 guessed from column names
+            left out     tmp_ads_bak (looks like a scratch table: say if you want it)
+          Ask Priya:  Which area do these go in? · campaigns looks like Campaign, already here. The same thing?
+          Count these first, with your own login (counts, never rows): ads.campaign_id → campaigns.campaign_id … 3 more
+
+ChatGPT   (counts the four joins in BigQuery, asks Priya)
+          learn_schema { …the same…, checked: [{from, to, rows, unmatched}, …], answers: {area: Ads} }
+
+Lorefile  Saved to Priya Shah's branch: 4 new entities, Campaign +3; 5 joins (1 declared · 3 counted, all rows
+          match · 1 counted, some rows match nothing). 1 open question for Priya Shah.
+```
+
+What it drafts, by fixed rules (the same for every AI):
+
+| From | Lorefile makes |
+|---|---|
+| The source | The one already there (same kind and dataset, or the same name), never a second one; else a new source that says agents query it with their own access. A source marked `proposed` keeps its status, and the answer says to ask. |
+| A table (or a view) | One entity, named as a table is (`ad_groups` → `AdGroup`, `ads` → `Ad`), bound to it. Its description is the warehouse's comment, else the AI's words, else empty. |
+| A column | One field, typed from the warehouse's type. STRUCT and ARRAY columns are one `json` field. A column named like personal data (`email`, `phone`, `birth`, `ssn`, `address`, `ip`) gets `sensitivity: personal`, said as a guess. |
+| `key: true` | The key; several make a composite key; none, and the answer asks which column names one row. |
+| A few `values` | An `enum`, only when there are at most 12, each at most 60 characters, `distinct` is how many were sent, and none looks like an email, a number, a date or a secret. Otherwise they are dropped. |
+| Daily tables (`events_20261201`, …) with the same columns | One entity bound to `events_*`. |
+| `tmp_`, `_bak`, `_backup`, `_old`, `_test`, `_staging` | Left out, and said, with how to bring one in (`answers.tables.<name>.skip: false`). |
+
+**Joins say how they are known.** Each is a `many-to-one` link named after what it points at (`Ad.campaign`), `via` the column:
+
+| Known | When | The link |
+|---|---|---|
+| Declared | In `foreign_keys` | "Declared in BigQuery as a foreign key; BigQuery does not enforce it." |
+| Counted | In `checked`, every row matching | "Counted by ChatGPT for Priya Shah on 2026-12-16: all 48,210 rows match." |
+| Counted, rows match nothing | In `checked`, `unmatched` above 0 | Kept, **not checked**: "312 of 48,210 ad_stats_daily rows name an ad that is not in ads. Is that expected?" |
+| Seen | In `joins_seen`, 3 queries or more, one side a key | Kept, **not checked** |
+| Guessed | The column has the name and type of exactly one other table's key (or `<thing>_id` and that table's key is `id`) | Kept, **not checked** |
+
+"Not checked" is one open question on the link (`decided:` with `status: open`, `source.kind: schema`), asked of the person the AI works for: no new key. `describe` and `where_is` say `unverified` while it is open ("guessed from column names; no row was counted"), the entity's Links tab and Build › Links show a **Not checked** chip and a line under the link, and the question waits in Needs you. Answer it, or have the AI count it and save a decision that `supersedes` it.
+
+**It adds to what is there.** An entity bound to the table gets the fields it lacks, nothing else; one of the same name with no binding is the same thing unless the person names another (`answers.tables.campaigns.entity`); a field with another type, another key, or a field the table no longer has is left as it is and said in `notes`. The same call twice saves nothing.
+
+**Where it goes.** A person's own AI: one save on their branch. Any other caller: one suggestion on its own `imports/<id>` branch. At most 100 tables and 3,000 columns in one call, 200 columns a table; past that, one dataset or one name prefix at a time. From the command line the same JSON runs through the same engine as one proposal: `lorefile import --from-schema acme_ads.json --into spaces/acme --by "Priya Shah" --area Ads`.
+
+**W186** catches the AI that goes around it: a new link between two tables of one database source whose description doesn't say how the join is known and that carries no decision.
 
 ### Reviewing a big import
 
@@ -1144,8 +1224,8 @@ Every Build page, Sources to People, works the same way (0.4.21): a list, the it
 | **Words** | Every also-called word, A to Z ("“basket” → Order"), the entity it means (one click opens it), or one field: "“POC” → Client · onboarding contact (a field)" opens Client's Fields tab at that field (0.4.21), and that entity's area, its description and its grade with Looks right, a page at a time: 1,104 on the airport. A word written with two meanings is a row per meaning, each flagged "Two meanings: … also means …" as W117 says it (unless a person marked the pair different on purpose). Filters: area (a top area takes its sub-areas), grade and entity, A to Z or as the files have them, and a find box; the line above the rows gives the `list(kind="word", …)` call that answers the same. |
 | **Guardrails** | Every rule grouped by what it applies to, a builder that writes the expression, the expression one click away. A rule's severity reads as a verb wherever it shows (**stops**, **warns**, **notes**; the files say `block`, `warn`, `info`). Each says when it is checked and **Checked by**: the actions whose check runs it and why, the ones that skip it with their reason, or "None: no action's check runs it". **Coverage** lists the guardrails no action runs, the actions that check nothing and the entities no guardrail is on, each narrowed by area, the same lists as MCP `list(coverage=…)`. A picked guardrail shows About, Checked by, Decisions (when it has some) and YAML, with who signs off, its severity and its grade in Notes (0.4.21). |
 | **Actions** | What agents may do: every guardrail its check runs, grouped by why (from what it takes, when a row is of a kind, listed in checks), what it skips with each reason (**Skip…** asks for one; **Run it again** takes it back), the rules on its inputs' links it leaves out, and **Try it**: each input is picked from the rows read here or the sample (the key, then a few values that tell rows apart), or typed field by field where no rows are here; the answer is one line ("Blocked · 1 rule stops it · 1 warns · sign-off: Support Lead"), then the rules that failed, the ones that passed folded, and what was skipped with its reason: the same check `validate` gives an agent. A picked action shows About, Checks, Try it (its rows are read only when you open it) and YAML, with its approvers in Notes (0.4.21). |
-| **Needs you** | Everything that waits for a person, in one list, with its count in the header: your branch, once, when it holds saves not published (0.4.20, **Review and publish**), the open questions (To settle on the Review board: the first five, each saying what is asked, whose row it is on and who asked, and Show all; from 0.4.19, counted in the header too), agents' suggestions waiting, each a card with the review's own title, who sent it and when, what it adds ("2 areas · 6 entities · 5 links, with 2 rows of data", counted as the review counts) and the agent's own sentence, what is in use and not reviewed (by area, with Accept this area…), numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds. Each row opens the thing it is about. A space in an older format gets a **Move to format 5** card here ([Moving a space to format 5](#moving-a-space-to-format-5)), and a check whose answer changed since a Lorefile version (W156) gets **Seen, stop asking** ([Announced changes](#announced-changes)). |
-| **How to use it** | The questions this space can answer now, which tool answers each, and Try-it buttons. |
+| **Needs you** | Everything that waits for a person, in one list, with its count in the header: your branch, once, when it holds saves not published (0.4.20, **Review and publish**), the open questions (To settle on the Review board: the first five, each saying what is asked, whose row it is on and who asked, and Show all; from 0.4.19, counted in the header too), agents' suggestions waiting, each a card with the review's own title, who sent it and when, what it adds ("2 areas · 6 entities · 5 links, with 2 rows of data", counted as the review counts) and the agent's own sentence, what is in use and not reviewed (by area, with Accept this area…), numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds, answers flagged as wrong (0.4.22, the ones on what you own first, [When an answer is wrong](#when-an-answer-is-wrong)), and known questions that need a re-check or are past their re-check date (0.4.22). Each row opens the thing it is about. A space in an older format gets a **Move to format 5** card here ([Moving a space to format 5](#moving-a-space-to-format-5)), and a check whose answer changed since a Lorefile version (W156) gets **Seen, stop asking** ([Announced changes](#announced-changes)). |
+| **Known questions** (0.4.22, in place of How to use it) | The questions people ask, each with its recipe and who checked it ([Known questions](#known-questions)): **Try a question** asks `can_answer` as your AI would; a question opens on Recipe (in words, then what your AI runs, with Copy), Uses (each with its grade, and what changed since the check), Checks and YAML, with **Looks right**, **I checked it…** (with a re-check date) and Edit. **Could also answer** lists questions worked out from the definitions. The connect steps moved to the top of **Agents**. With the preview off, a card says how to turn it on and Try a question still answers. |
 | **Home** | Three tabs. **Overview**: how things are, entities on an isometric plane with sources below and agents above, a traffic light and its reasons on anything that needs a person, waiting proposals as dashed ghosts, areas you click to rename, describe, reorder or fill, and What to do next on the right. A large space opens on its areas: each a tile with its count and lights ("Baggage · 60 entities · 8 sub-areas") and, when the space keeps grades, how far its review has come ("0 of 186 accepted"), one line between two areas as thick as the links between them, entities as you zoom in, and a corner map of every area with the part on screen outlined. **Graph**: **Everything** draws every entity and every link at once, grouped and coloured by area (far out, the links between two areas are one line), with Find, zoom, and a click to read one in Notes; **Around one entity** puts one entity in the middle, links in on the left and out on the right with their words in their own lanes, its metrics, functions, guardrails and actions above, its source, parent and kinds below; click a neighbour to move there (`#graph/Quote`, so Back works); around a hub the neighbours are grouped by area ("Airfield · 14"). **List**: every entity, guardrail, link, action, metric, source and agent the Layers show, as sortable rows; an entity whose rows are read here has **Query these rows**. **Layers** (`F`) is one choice on all three tabs: what shows, narrowed by area, kind, owner, grade and light, kept in this browser and in the link ([Finding things with Layers](#finding-things-with-layers)). An area's card in Notes says who owns and who reviews it (**Name an owner**, **Name a reviewer**), what it holds (guardrails, how many stop, actions, metrics and words, each opening the List narrowed to it), its links within and to and from other areas, and its review with Open the review board. Narrowed to one area, the line under the toolbar offers **Accept this area…**, as an area's card in Notes does: what is proposed or ungraded there becomes accepted by you, in one change, after a sheet that says what it takes and leaves ([Accepting an area you have read](#accepting-an-area-you-have-read)). |
 | **People** | Build step 8 (0.4.21; it was under Use). Everyone named in decisions and as owners, worked out from owners, decisions, grades and history. Not members: no seat, no access (members, who can sign in, are under Members where an app has them). A name a sign-in gives ("priyashah at harborpine.example") is the person it spells ("Priya Shah"), shown once ("signs in as …"), with "(you)" beside the person looking. **Not a person** (in the person's ⋯ menu) keeps an archive, a form or a company someone named in a `by` in `people.yaml` and out of the list (0.4.19). Also: rename or merge spellings, mark a team or someone who left, and give unowned metrics and guardrails an owner in one change. An area's owner and reviewer count as owning ("owns 1 area · reviews 2 areas"), and approvers are counted from each action's `approvals:` ("approves 14 actions", which opens Actions narrowed to them, as MCP `list(kind="action", approver=…)`). Its count is what only a person can settle: "Same person?" pairs, things owned by someone marked as left, and owner spellings W119 flags. Its last line: "People are names in your data: no seat, no access. Who can sign in: Settings › Team", or your app's own page when it sets the `team` item. |
 | **Review board** | To settle (the open questions, as Needs you lists them), then area by area: each area and sub-area's stamp, "0 of 186 accepted", what is left, its owner and reviewer, who accepted it and when, Show in Layers and Accept this area… ([Accepting an area you have read](#accepting-an-area-you-have-read)). |
@@ -1187,6 +1267,11 @@ A long list whose rows all carry the same stamp (thirty imported metrics, say) s
 | Run the forecast for a £40k week | `describe("forecast_success")`, then the measurement MCP | The contract, then the forecast |
 | Remember that "cart" means Order | `propose_patch(add_term)` | Written, or queued for a person; for a person's own AI, saved to their branch, which it reads at once (0.4.20, [My branch](#my-branch-your-ais-build-on-what-they-just-saved)) |
 | What's waiting for me in Lorefile? | `needs_you` | The page's Needs you count, then each group in its order: open questions and suggestions waiting with up to five rows each, the rest counted in the page's words. Over HTTP, Claude and ChatGPT draw it as a card ([Cards](#cards-in-claude-and-chatgpt)). Experimental (0.4.20) |
+| Can you answer "which agreements have an open issue?" | `can_answer(question)` | `verdict` (checked, known, covered, partly or not covered) and a `say` sentence to start with: a known question's recipe and who checked it ("Checked answer. Priya Shah checked this recipe on 1 Dec 2026 …"), or what the space covers and what is `missing`. Never a result: the AI runs the recipe with its own login. Preview `known-questions`, experimental (0.4.22, [Known questions](#known-questions)) |
+| Remember how we answer that question | `propose_patch(add_question)`, `propose_patch(set_question)` | `{question, asks, answer, uses, run?, params?, …}`: written, saved to your branch, or queued for a person; only a person's check makes it "checked". Experimental (0.4.22) |
+| Test yourself on what this space can answer | `list(kind="question", test=true)`, then `can_answer(question, uses=[…], test=true)` | The checked questions' words, numbered; then what you would use compared with the recipe's `uses` (`same`, `left_out`, `extra`). Nothing is kept |
+| Draft our ads data from BigQuery | `learn_schema(source, tables, foreign_keys?, joins_seen?, checked?, answers?)` | Without `answers`, what it would make and what to ask or count first; with them, one save on your branch or one suggestion. Each join says whether it was declared, counted or guessed; one nobody counted is "not checked". Never a row or query text. Experimental (0.4.22, [Drafting from a warehouse](#drafting-from-a-warehouse-learn_schema)) |
+| That answer was wrong | the link in `flag_at` (from `describe`, `where_is`, `constraints_for` or `validate`, over HTTP) | The AI gives the person the link; the page asks for one note and the definitions the answer used. Nothing is kept from the chat ([When an answer is wrong](#when-an-answer-is-wrong)). Experimental (0.4.22) |
 | Which spaces do you have? | `spaces` | One line per brand with what it holds |
 | [a CSV] How did we do this month? | `match_file` | Same, changed, waiting or new; for a known file, the number that counts, the rows that do not, and who stands behind it |
 | [a CSV] Save this to Lorefile | `match_file`, then `learn_file` | The questions to ask, then one proposal: the file's shape, its meaning and its number, never its rows |
@@ -2005,7 +2090,7 @@ metrics:
 ```
 
 - **Before:** "Decided: client finance lead, 20 Nov, see the thread" sat in a caveat (600 characters, one per metric, gone when someone rewrote it) or in a YAML comment the page dropped. **After:** each decision is its own entry, kept through every rewrite, returned by `describe`, listed by `list(kind="decision")` and the SQL `decisions` table, and shown on the metric's and the guardrail's pages with its link.
-- `source.kind` is gmail, slack, call, document, contract, meeting, url, file (from 0.4.17: a file kept in your own storage, [References](#references-files-kept-in-your-storage)) or, in format 5, run. These are the kinds Lorefile knows by name, listed in [`stability/decision-source-kinds.txt`](stability/decision-source-kinds.txt): not part of the format, so a 0.4.x release may add one, and another word is kept as written with W139. A claim saved with `learn_run` points at the step of the run that showed it: `source: { kind: run, ref: "weekly newsletter, 5 Dec#14" }`. A format 4 space read by 0.4.0 still gets W139 for `run`, worded as expected (nothing needs fixing); a format 5 space gets nothing. The step's own text stays beside the proposal on the computer where it was reviewed, never in a file. Lorefile shows the `link` and never fetches it, and keeps only our own words: a `statement` that looks copied from a message (a mail header, an email address, a quote line, a long quotation) is refused (W139 when written by hand).
+- `source.kind` is gmail, slack, call, document, contract, meeting, url, file (from 0.4.17: a file kept in your own storage, [References](#references-files-kept-in-your-storage)) or, in format 5, run, and schema (from 0.4.22: a join a draft from a warehouse made and nobody checked, [Drafting from a warehouse](#drafting-from-a-warehouse-learn_schema)). These are the kinds Lorefile knows by name, listed in [`stability/decision-source-kinds.txt`](stability/decision-source-kinds.txt): not part of the format, so a 0.4.x release may add one, and another word is kept as written with W139. A claim saved with `learn_run` points at the step of the run that showed it: `source: { kind: run, ref: "weekly newsletter, 5 Dec#14" }`. A format 4 space read by 0.4.0 still gets W139 for `run`, worded as expected (nothing needs fixing); a format 5 space gets nothing. The step's own text stays beside the proposal on the computer where it was reviewed, never in a file. Lorefile shows the `link` and never fetches it, and keeps only our own words: a `statement` that looks copied from a message (a mail header, an email address, a quote line, a long quotation) is refused (W139 when written by hand).
 - `status: open` is a question asked and not settled; `status: conflict` is two sources that disagree (`source:` then lists both). Both show on the review board under "To settle", and `list(kind="decision", status="open")` returns both.
 - An approved exception to a rule for **one row** is a waiver: `waivers: [{ rule: OR-001, row: O-7, by: Founder, at: 2026-11-21, reason: "A launch-partner rate agreed once." }]` on the entity (every action) or on an action (that action only). The check passes that row and says who approved it; every other row still blocks. An agent's waiver of a blocking rule waits for a person. A skip, which turns a rule off for every row an action takes, may say `by`, `at` and `source` too.
 - Agents record decisions with any `propose_patch` op (each takes `decided`), and four ops make one op per kind of decision: `add_variant` (a variant on an existing metric), `set_filter` (an existing metric's filter), `set_row` (one inline row, such as a settings value) and `add_decision` (a decision on something that already says it). A person adding a decision keeps a checked grade: it changes no number.
@@ -2133,6 +2218,52 @@ trust:
 ```
 
 One line per graded thing, under `metrics`, `bindings` (by entity name), `terms` and `guardrails`, and, in format 5, `entities`, `links` (`From.name`), `actions`, `functions` and `sources`. Accept works on each kind: `lorefile trust accept cancel_order --by Priya` (`--kind entity` grades an entity itself rather than its data binding), and a change to the action afterwards gives W113 like any other. A field is graded with its entity, and a source's grade covers its settings. When a check replaces an accepted grade, `accepted_by` and `accepted_at` keep who accepted it. A check's `unverified` names an action an agent proposed and no person has accepted. **Vouch for all**, `trust accept --all` and Accept this area still grade the first four kinds only; the five new ones are accepted one at a time. `of` is a fingerprint of the definition as compiled (comments, spacing and key order do not count; a binding's covers the entity's name, key and `source:` block). A metric's and a binding's also cover the definition of each source they read, without its description, so pointing `shop_bigquery` at another project or dataset stops the grade of everything that reads it; a word written twice is graded as one thing, every meaning counted. A definition edited behind the grade's back stops counting. The save gate writes it in the same commit as the facts: an agent's save is `proposed`, a person's edit or Accept is `accepted`, a person changing only the words of a checked metric (description, caveats, owner, tags) keeps it checked, and changing the recipe makes it accepted again. Agents cannot write the file (`propose_change` refuses it, edits on or off), and a `grade:` key typed into a fact file is an unknown key. Undo puts the file back with the facts. A copy of a space leaves it behind; imports start ungraded unless `--keep-grades`. `summary` gains one Trust line and marks proposed (UNVERIFIED) and checked lines; `describe` returns `trust` with a ready sentence (`say`); `where_is` returns the binding's `trust`; `validate` keeps its verdicts and adds an `unverified` list, and `grade` on each rule result once the space has a `trust.yaml`. It grades definitions, never answers; it is as tamper-proof as the repository's review.
+
+### Known questions
+
+New in 0.4.22, behind the preview `known-questions@1` (`lorefile preview on known-questions`), experimental ([the spec](specs/2026-12-16-known-questions.md)). A space keeps the questions people really ask, each with the recipe that answers it and who checked it. Lorefile keeps the recipe. It never runs it: the AI runs the query with its own login.
+
+```yaml
+# logic/questions.yaml (any file whose top key is `questions:`)
+questions:
+  - question: open_issues_by_agreement
+    asks: Which agreements have an open issue?
+    also_asked: [agreements with problems, what is stuck with our partners]
+    answer: >
+      List every Agreement that has at least one AgreementIssue whose status is open.
+      Show the partner's name, the issue and the day it was raised, oldest first.
+    uses: [Agreement, AgreementIssue.status, AgreementIssue.raised_on, Partner.name]
+    params:
+      partner: "Optional. One partner's key, like globex. Left out: every partner."
+    run:
+      connection: acme_warehouse
+      sql: |
+        select p.name, a.agreement_id, i.title, i.raised_on
+        from agreements a
+        join partners p on p.partner_id = a.partner_id
+        join agreement_issues i on i.agreement_id = a.agreement_id
+        where i.status = 'open' and ({{partner}} is null or p.partner_id = {{partner}})
+    owner: Priya Shah
+    review_by: 2027-03-01
+```
+
+- **Who stands behind it**: the three grades a metric has, in a `questions:` section of `trust.yaml`. An AI's save is **proposed**, a person's **accepted**, and a person's confirmed check (`record_check` with `kind: question`, or **I checked it…** on the page) **checked**.
+- **When a check lapses.** The check covers the recipe (`answer`, `uses`, `params`, `run`) and each definition it uses (a metric's or a function's recipe, an entity's binding, a field's type, key and values, a link's target and join). When one changes, the AI says "Was checked by Priya Shah on 1 Dec 2026. AgreementIssue's data changed on 9 Dec, so the check no longer stands", W113 says so and Needs you lists it. Changing only how people ask (`asks`, `also_asked`, `caveats`, `owner`) keeps the check. Past its `review_by` date the grade stays, W166 says so, and the AI no longer says "Checked answer".
+- **The checks**: E002 (a name another definition has, in any case), E045 (a name in `uses` that isn't here), E046 (`run` on no source), E047 (a query that doesn't only read), W187 to W193 ([Validation codes](#validation-codes)).
+- **The ops**: `add_question` and `set_question` (experimental); `kind: question` on `record_check`, `set_review_by`, `set_owner`, `add_decision`, `set_extra`, `set_private` and `set_retired`.
+- **`can_answer(question)`**: before an AI answers a question about numbers or rows, it asks Lorefile. The answer starts with one `say` sentence the AI repeats:
+
+```
+can_answer("which agreements have an open issue with Globex?")
+  → checked · "Checked answer. Priya Shah checked this recipe on 1 Dec 2026 against acme_warehouse. Re-check by 1 Mar 2027."
+can_answer("how many agreements did we sign with Initech this year?")
+  → covered · "No known question. Built from Acme's definitions: Agreement (accepted), Partner (accepted). Nobody has checked this recipe."
+can_answer("what is our churn by partner?")
+  → partly · "Lorefile can't cover this yet. 3 things are missing."   (nothing is called "churn", Partner has no data, …)
+```
+
+  `known` is the recipe, never a result; `covers` and `missing` say what the space has and lacks. A question about another span of time ("this year" against "this quarter") is another question, and a retired one is no answer. When a definition the recipe uses has an open flag ([When an answer is wrong](#when-an-answer-is-wrong)), the answer says so after `say` and gives `flag_at`. It reads the space's files only and can't read a row, and takes a question of at most 1,000 characters. A private known question, or one on a private definition or source, is left out for a caller who may not see private definitions. A self-test: `list(kind="question", test=true)` lists the checked questions' words, and `can_answer(question, uses=[…], test=true)` compares what an AI would use with the recipe's `uses`.
+- **The page**: **Known questions** takes the place of How to use it under Use, with **Try a question** (it calls `can_answer`, as an AI would), each question's Recipe, Uses, Checks and YAML, and **I checked it…** with a re-check date. Over HTTP, Claude and ChatGPT draw `can_answer` as a card.
 
 ### An action
 
@@ -2332,7 +2463,7 @@ terms:
 
 ### Previews
 
-A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. 0.4.0 to 0.4.3 shipped none; 0.4.4 ships `extend@1` ([Add to a used entity](#add-to-a-used-entity)), `review-by@1` ([Review dates](#review-dates)) and `origin-policy@1` ([Origin and policy](#origin-and-policy)), and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
+A preview is how a 0.4.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. 0.4.0 to 0.4.3 shipped none; 0.4.4 ships `extend@1` ([Add to a used entity](#add-to-a-used-entity)), `review-by@1` ([Review dates](#review-dates)) and `origin-policy@1` ([Origin and policy](#origin-and-policy)); 0.4.22 adds `known-questions@1` ([Known questions](#known-questions)); and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
 
 ```
 $ lorefile preview list
@@ -2342,6 +2473,8 @@ review-by@1            since 0.4.4  off  used in 0 places
     A review date, `review_by:`, on a definition or a decision: validate, summary, describe and check say when one is past.
 origin-policy@1        since 0.4.4  off  used in 0 places
     Where a decided fact came from (`origin:` on a decision) and a `policy:` in ontology.yaml on which changes an Accept may not land or that need several people.
+known-questions@1      since 0.4.22 off  used in 0 places
+    Known questions: what people ask, the recipe that answers it and who checked it, in a file of `questions:` (and `questions:` in trust.yaml). MCP `can_answer` finds them.
 This space turns on: nothing
 ```
 
@@ -2461,7 +2594,7 @@ DuckDB is **fenced**, always: once a space's views are built, the catalog may to
 - **Build**, eight steps with live status, each a list, the item you picked with its tabs, and Notes beside it (0.4.21): **Sources** (where the rows live), **Entities** (each entity with a plain-English description, its fields, links, guardrails, data and YAML), **Links** (a relationship builder and one sentence per link), **Logic** (metrics: what counts and where the number comes from, each with its own page; functions: what can be run and which tool does it), **Words** (every also-called word and the entity it means, with its grade), **Guardrails** (rules grouped by what they apply to, a builder that writes the expression for you, and the expression itself one click away), **Actions** (what agents may do, with a try-it form that runs the same `validate` an agent runs), **People** (who owns and decides what, and what only a person can settle: two spellings of one person, things owned by someone who left; 0.4.21).
 - **Use**: **Agents** (the MCP tools, connect commands, an inbox of changes agents proposed, and an activity log), **Data & SQL** (DuckDB over the ontology and every readable source; not shown in a build without DuckDB).
 - One vocabulary, three places: an **entity** on the page is an `entity:` block in YAML (format 4 wrote `type:`), and a type to some MCP tools and ops (`where_is(type=…)`, `add_type`), whose names are stable from 0.4.0. The page and the files use the plain word.
-- **Use**: **How to use it** (the questions an agent can now answer about this space, which tool answers each, and a Try-it button that runs it), **Agents**, **History** (every change, Show and Undo), **Data & SQL**, **YAML files** (every YAML file, with a note on what each folder is for) and **Settings** (history and sharing: Share to any git address, Push, Pull, and how many drafts and proposals wait to join `main`; your name, typed and not checked; what this server runs with; how agents connect over stdio or HTTP; Sign out; Export for other tools: Apache Ossie, and OWL, SKOS and SHACL as Turtle or JSON-LD).
+- **Use**: **Known questions** (0.4.22: the questions people ask, their recipes and who checked them, with Try a question; it took the place of How to use it), **Agents**, **History** (every change, Show and Undo), **Data & SQL**, **YAML files** (every YAML file, with a note on what each folder is for) and **Settings** (history and sharing: Share to any git address, Push, Pull, and how many drafts and proposals wait to join `main`; your name, typed and not checked; what this server runs with; how agents connect over stdio or HTTP; Sign out; Export for other tools: Apache Ossie, and OWL, SKOS and SHACL as Turtle or JSON-LD).
 - A readiness meter in the header rises as fields get words, links get sentences and entities get tables.
 
 ### Editing from the page
@@ -2496,6 +2629,8 @@ lorefile serve --events-log ~/acme/events.jsonl      # one line per event, appen
 | `check_blocked` / `check_passed` | a check over MCP, the page or the library: `fail` or `unknown` / `pass` or `warn` | `action`, `actor` (who asked), `caller`, `known_by`, `verdict`, `failed` (blocking guardrails that failed or couldn't be worked out), `warned`, `requires_approval_from` |
 | `space_changed` | Lorefile saved the space's files (`outside: false`), or a request found them changed outside it (`outside: true`: then `files` is empty and `by`, `summary` and `commit` are null, since Lorefile doesn't know them) | `files`, `by`, `summary`, `commit`, `outside` |
 | `token_used` | a named token, an OAuth connection, or a caller the app's sign-in verified (named by its sign-in): its session's first request, then at most every 300 seconds | `token`, `via` (`token`, `connection` or `host`), `level` (no `space`) |
+| `answer_flagged` | a person flagged an AI's answer as wrong (0.4.22, experimental), or added a note to their open flag on the same definitions | `id`, `by`, `about` (each `kind name`; `(private)` for a private one unless private detail was asked for), never the note |
+| `flag_closed` | a person closed a flag (0.4.22, experimental) | `id`, `by`, `state` (`fixed`, `right` or `aside`) |
 
 `actor` and `by` are one shape: `name` (the caller a person bound, else the agent's, app's or person's own name), `via` (one word: `token`, `connection`, `client`, `library`, `page`, `cli`, `api`, `host` for a caller the app running the server vouched for, or `other`), `token` (the named token's or connection's name, as `token_used` gives it), `label` (the author as the activity log writes it) and `known_by` (`connection` when a person bound the name, else `said`). So a host joins a proposal, a check and a `token_used` on `via` and `token` without reading the sentence.
 
@@ -3057,6 +3192,9 @@ let space = Space::load("me/")?.on_event(Arc::new(move |e: &Event| { let _ = tx.
 | E042 | A word outside a closed list (format 5): a link's `cardinality` is one of one-to-one, one-to-many, many-to-one, many-to-many; a field's `sensitivity` one of public, internal, restricted, personal. A format 4 space read by 0.4.0 is moved in memory instead, as `migrate` would write it |
 | E043 | YAML that format 5 doesn't read: a tag, an anchor or alias, a merge key, or a second document in one file, with its line ([Plain YAML](#plain-yaml)) |
 | E044 | An entity that says `extend: true` (preview `extend`) and can't add to the used entity: no pack or space in `uses:` defines it; a field or a row key the used entity already has; a key field; a key other than `properties:` and `instances:`; or two files extending one entity ([Add to a used entity](#add-to-a-used-entity)) |
+| E045 | A known question's `uses` (preview `known-questions@1`, 0.4.22) names something that isn't here, or is empty: "known question wrong_field uses `AgreementIssue.state`: no field `AgreementIssue.state`. Did you mean `status`?" Name the entities, fields (`Entity.field`), metrics or functions its recipe reads |
+| E046 | A known question's `run.connection` is not a source here, or its `run` has both `sql` and `tool`, or neither. Name a source under `sources/`; keep one of the query or the tool |
+| E047 | A known question's `run.sql` is not one statement that only reads (it starts with `select` or `with`, is one statement, and holds no word that writes). Lorefile keeps the query and never runs it; the AI that runs it uses its own login |
 | W153 | A preview is on: it may change or be withdrawn before the next version that changes the format (0.5), and copies older than the one it arrived in will not read this space |
 | W154 | A preview is on and nothing in the space uses it: take it out of `preview:` so older copies read the space again |
 | W155 | A key under `extra:` is spelled like a real key of that definition (`extra.severity` on a guardrail): no check reads it, so a rule written there does nothing |
@@ -3090,6 +3228,14 @@ let space = Space::load("me/")?.on_event(Arc::new(move |e: &Event| { let _ = tx.
 | W183 | A field declared `type: string` whose rows hold typed values (0.4.19): one named for a date (`date`, `*_date`, `*_on`) whose every value is a date, or a status, priority, stage or kind field whose rows repeat a few short values. Its `fix` says to declare `type: date`, or `type: enum` with `values:` the values the rows hold; if nobody said the list is complete, to ask; and if a person says it stays text, to say why in the description and record their choice as a decision already made (0.4.21). A decided entry or a real open question on the field quiets it; an AI's rule saved as an open entry (W184) does not. Warning only: the format is unchanged, and a sentence-long status stays text. |
 | W184 | An open `decided:` entry reads as a rule, not a question (0.4.21): no "?" anywhere, and it starts with an instruction (Record, Keep, Treat, Use, Store, Model, Track, Capture, Preserve, Leave, Never, Always, Do not, Don't, Avoid, Ensure, Represent, Maintain, Retain, Note that) not followed by an asking word ("Record whether …" and "Keep or drop …" stay questions). When in doubt it says nothing: a choice anywhere in it (" or "), an instruction word used as a noun (Record, Store, Model, Track, Use, Capture and Leave count only before the, a, each, every, all, only and the like: "Store 14 is missing" is a question) and not knowing yet ("Don't know …", "Never heard …") stay questions. Never on a conflict, a private entry or one a later decision answers. Needs you groups these apart, counted once. Its `fix`: a rule goes in the description of what it is about; a choice someone made is `status: decided` (`set_decision_status`), `by` the person who chose it; a real question ends in "?". |
 | W185 | Said to a person's own AI only, never by `validate`: a question it raises (`status: open`) is `by` a name nobody here goes by: not the person it works for, no owner, nobody in `people.yaml`, no team member (0.4.21). Asked once a name; a question about what it means, so the AI may leave it. |
+| W186 | Said to an agent and on the review, never by `validate` (0.4.22): a suggestion adds a link with `via` between two entities bound to one database source (bigquery, snowflake, postgres, mysql, redshift, databricks), with no decision on it and a description that doesn't say how the join is known (declared, counted or guessed). Say it in the description, ask it as an open question on the link, or send the tables with `learn_schema` ([Drafting from a warehouse](#drafting-from-a-warehouse-learn_schema)) |
+| W187 | A known question's `asks` is not a question people ask (0.4.22): no "?", no question word, or it starts with an order ("Record …", "Keep …"). A request for data ("List …", "Show …") counts as a question. Put a rule in a description or a guardrail, and something a person must settle in `decided` with `status: open` |
+| W188 | A known question has no recipe: no `run`, no metric in `uses`, and an `answer` under 12 words. Say which rows, which filter and what to show, give the query, or name the metric it reads |
+| W189 | Two known questions ask the same thing. Keep one, with the other's words under `also_asked` |
+| W190 | A known question's recipe uses `{{name}}` and `params` doesn't say what it is, or `params` has one the recipe never uses |
+| W191 | A known question's query reads another source than the one the entities it uses are bound to. Run it on theirs, or say why in `caveats` |
+| W192 | A known question's recipe, or how people ask it (`asks`, `also_asked`, `caveats`), holds an email address, or a value that looks like a password, a token or a key. Make a value a parameter; never put a secret in a recipe |
+| W193 | A known question uses a retired definition; the message says what replaced it. Change `uses` and the recipe, or retire the question too |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs

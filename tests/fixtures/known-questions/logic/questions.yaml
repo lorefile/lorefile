@@ -1,0 +1,40 @@
+questions:
+  - question: open_issues_by_agreement
+    asks: Which agreements have an open issue?
+    also_asked:
+      - agreements with problems
+      - what is stuck with our partners
+    answer: >
+      List every Agreement that has at least one AgreementIssue whose status is open.
+      Show the partner's name, the issue and the day it was raised, oldest first.
+      A parked issue is not open.
+    uses: [Agreement, AgreementIssue.status, AgreementIssue.raised_on, Partner.name]
+    params:
+      partner: "Optional. One partner's key, like globex. Left out: every partner."
+    run:
+      connection: acme_warehouse
+      sql: |
+        select p.name, a.agreement_id, i.title, i.raised_on
+        from agreements a
+        join partners p on p.partner_id = a.partner_id
+        join agreement_issues i on i.agreement_id = a.agreement_id
+        where i.status = 'open' and ({{partner}} is null or p.partner_id = {{partner}})
+        order by i.raised_on
+    owner: Priya Shah
+    review_by: 2027-03-01
+  - question: agreements_signed_by_partner
+    asks: How many agreements did each partner sign this quarter?
+    answer: Count every Agreement by its partner, for those whose signed_on falls in this quarter, most first.
+    uses: [Agreement.signed_on, Partner.name]
+    run:
+      connection: acme_warehouse
+      sql: |
+        select p.name, count(*) as signed
+        from agreements a join partners p on p.partner_id = a.partner_id
+        where a.signed_on >= date_trunc(current_date, quarter)
+        group by p.name order by signed desc
+    owner: Sam Lee
+  - question: globex_counter_offer
+    asks: What did Globex counter-offer on the fee?
+    answer: Show the latest AgreementIssue on Globex's Agreement whose title mentions the fee, with the day it was raised.
+    uses: [AgreementIssue.title, Agreement, Partner]

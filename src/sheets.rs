@@ -2649,7 +2649,7 @@ pub struct SchemaOptions {
 }
 
 /// A database type as a field type, and whether that was a guess.
-fn sql_type(t: &str) -> (&'static str, bool) {
+pub(crate) fn sql_type(t: &str) -> (&'static str, bool) {
     let t = t.trim().to_ascii_lowercase();
     let base = t.split(['(', ' ']).next().unwrap_or("");
     match base {
@@ -2665,7 +2665,7 @@ fn sql_type(t: &str) -> (&'static str, bool) {
 }
 
 /// `flight_legs` → `FlightLeg`, and whether the singular was a guess.
-fn entity_name(table: &str) -> (String, bool) {
+pub(crate) fn entity_name(table: &str) -> (String, bool) {
     let base = table.rsplit('.').next().unwrap_or(table).trim().trim_matches('"').trim_matches('`');
     let low = base.to_ascii_lowercase();
     let (stem, guessed) = if low.ends_with("ies") && low.len() > 4 {

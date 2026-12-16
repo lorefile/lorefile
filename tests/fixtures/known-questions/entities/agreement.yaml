@@ -1,0 +1,11 @@
+entity: Agreement
+area: Partnerships
+description: A signed deal with a data partner.
+properties:
+  agreement_id: { type: string, key: true, description: The agreement's id. }
+  partner_id: { type: string, description: The partner's key. }
+  status: { type: string, description: "Active, paused or ended." }
+  signed_on: { type: date, description: The day it was signed. }
+relationships:
+  partner: { to: Partner, cardinality: many-to-one, via: partner_id, description: The partner who signed it. }
+source: { connection: acme_warehouse, table: agreements, key: agreement_id }

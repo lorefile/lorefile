@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.4.22 (2026-12-16)
+
+Three things, built side by side and joined as one release, each experimental. **Known questions**: a space keeps the questions people really ask, each with the recipe that answers it and who checked it, and any AI asks `can_answer` before it answers a question about numbers or rows. **A first draft from a warehouse**: an AI reads a warehouse's table list with its own login and hands it to `learn_schema`, which drafts entities, fields, keys and joins by fixed rules, and marks each join nobody counted as not checked. **"This answer is wrong"**: a person whose AI gave a wrong answer says so on the page, and the owner of what it used sees it in Needs you. The file format is still 5, and no check's verdict changes.
+
+### Upgrading from 0.4.21
+
+- **Known questions are a preview**, `known-questions@1` (`lorefile preview on known-questions`). Without it, a file whose top key is `questions:` is E037, once per question, as every preview key is; with it, the file loads and W153 says the preview is on. `trust.yaml` gains a `questions:` section, written by Lorefile only. `stability/format-5.txt` gains no line.
+- **New checks.** A known question's name that another definition has (in any case) is E002. Errors, only where the preview is on: E045 (a name in a known question's `uses` that isn't here), E046 (its `run` names no source, or has both or neither of `sql` and `tool`), E047 (its query is not one statement that only reads). Warnings: W187 to W193 ([README](README.md#validation-codes)). W113 and W166 cover known questions. **W186**, said to an agent and on the review, never by `validate`: a new join between two tables of one warehouse that doesn't say how it is known.
+- **Two new tools**, both experimental. `can_answer` reads only (read-only tokens list it; `--tools core` doesn't). `learn_schema` writes, like `learn_file` (read-only tokens and read-only sessions don't list it). The tool list is two longer, and lists like `PROPOSE_TOOLS` in an app gain `learn_schema`. Over HTTP both carry a card: eight card tools.
+- **New ops** (experimental): `add_question` and `set_question`; `kind: question` on `record_check`, `set_review_by`, `set_owner`, `add_decision`, `set_extra`, `set_private` and `set_retired`. `add_property` takes `values` (with `datatype: enum`) and `sensitivity`.
+- **Answers that gain keys**, only when there is something to say: `describe` of an entity adds `questions` (its known questions) and, with a link, `unverified` (a join a draft made and nobody checked); `where_is` adds `unverified`; `summary` adds one line, "Known questions: 12 (7 checked, 2 need a re-check). Before you answer a question about numbers or rows, call can_answer."; `needs_you` adds the groups `question_recheck` and `question_past`; `list` and `search` take `kind: "question"`.
+- **A new decision source kind, `schema`** (`stability/decision-source-kinds.txt`). An older Lorefile keeps it as written with W139 and refuses nothing.
+- **`lorefile import --from-schema`** takes a `.json` table list too (the JSON `learn_schema` takes); a `.csv` works as before.
+- **The page**: Known questions takes the place of How to use it under Use (the old `#usage` address opens it). The connect steps moved to the top of Agents. An app that replaced the `how_to_use` item keeps its link in the Use group.
+- **Flags are kept beside the space, not in it**: `.lorefile/flags/<id>.json`, never in git or the YAML. In a bucket each is kept by a plain name (`flag-<id>.json`), which Lorefile 0.4.10 to 0.4.21 leave alone, so an older server on the same bucket keeps reading it. A space kept in a library `Store` keeps no flags (`POST /api/flags` answers 400 there).
+- **New page endpoints** (experimental): `GET`/`POST /api/flags` for anyone signed in, readers too and on a server without `--allow-edit`; `POST /api/flags/close` for whoever may edit. New events (experimental): `answer_flagged` and `flag_closed`.
+- **Answers that gain keys** for flags: `flag_at` on `describe`, `where_is`, `constraints_for` and `validate` over HTTP; `flagged` on `describe` while a flag is open; a `flags` group in `needs_you`; `answers_flag` on `propose_patch` and `propose_change` (experimental). `describe` of a source now says its `decided`, as entities and actions do. The entity card has a second button.
+
+### New: known questions
+
+Priya Shah checked how Acme answers "Which agreements have an open issue?" against the warehouse. Before, nothing kept that: every AI wrote its own query, and Sam's Claude answered from another table.
+
+```
+BEFORE (0.4.21)                                    AFTER (0.4.22)
+ChatGPT  (writes its own query, says nothing       ChatGPT  can_answer("which agreements have an open issue with Globex?")
+          about how sure it is)                    Lorefile checked · "Checked answer. Priya Shah checked this recipe
+logic/questions.yaml → E001 "unrecognised file"             on 1 Dec 2026 against acme_warehouse. Re-check by 1 Mar 2027."
+                                                            known: the recipe, in words and as a query (never a result)
+                                                   ChatGPT  (runs it with its own login) "Checked answer. …"
+```
+
+- **The file.** Each question has `asks` (in people's words), `also_asked`, `answer` (the recipe in words), `uses` (the definitions it reads), `params`, `run` (a query on a source, or a tool on another MCP server), `owner`, `caveats` and `review_by`. Lorefile keeps the recipe. It never runs it.
+- **Who stands behind it**: the three grades a metric has. An AI's save is proposed, a person's accepted, and only a person's confirmed check makes it checked. A check lapses when anything it uses changes (an entity's data binding, a metric's recipe, a field's type or values, a link's join), and the AI then says so: "Was checked by Priya Shah on 1 Dec 2026. AgreementIssue's data changed on 9 Dec, so the check no longer stands." Past its re-check date it no longer says "Checked answer". Changing only how people ask keeps the check.
+- **`can_answer(question)`** answers checked, known, covered, partly or not covered, with a `say` sentence the AI starts with. When no known question matches, it says what the space covers ("Built from Acme's definitions: Agreement (accepted), Partner (accepted). Nobody has checked this recipe.") and what is missing ("Lorefile can't cover this yet. 3 things are missing.": nothing is called "churn", Partner has no data, an open question on Partner.status). A close match says "Use it only if it is the same question."; a question about another span of time ("this year", "this quarter") is another question. A private known question is left out for a caller who may not see private definitions. When a definition the recipe uses has an open flag, the answer says so. A person can check a question again once its check lapsed.
+- **The page.** Known questions, under Use: **Try a question** asks `can_answer` as your AI would; a question opens on its Recipe (in words, then what your AI runs, with Copy), Uses (each with its grade, and what changed since the check), Checks and YAML; **I checked it…** takes a re-check date, three months on by default. An entity's About tab says "Known questions · 3". Needs you lists "Known questions that need a re-check" and "… past their re-check date".
+- **The card**: CHECKED ANSWER, KNOWN QUESTION · NOT REVIEWED (or NEEDS A RE-CHECK, PAST ITS RE-CHECK DATE), NOT KNOWN · BUILT FROM ACME'S DEFINITIONS, or CAN'T BE ANSWERED YET. It never carries the query.
+- **A self-test**: `list(kind="question", test=true)` lists the checked questions' words; `can_answer(question, uses=[…], test=true)` compares what an AI would use with the recipe. Nothing is kept.
+
+### New: a first draft from a warehouse
+
+Priya Shah asked her ChatGPT to draft Acme's ads data from BigQuery. Before, it wrote five YAML files of its own: a second "Campaigns" entity beside the one Priya typed, and every join stated as a fact.
+
+```
+BEFORE (0.4.21)                                    AFTER (0.4.22)
+ChatGPT  propose_bundle: 5 files it wrote          ChatGPT  learn_schema {source, 6 tables, foreign_keys}
+Lorefile W180: Campaigns looks like Campaign       Lorefile Nothing saved yet: 4 new entities, Campaign +3,
+         joins saved as facts                               5 joins (1 declared, 4 guessed). Count these 4 first.
+                                                   ChatGPT  (counts them with its own login)
+                                                            learn_schema {…, checked, answers: {area: Ads}}
+                                                   Lorefile Saved to Priya Shah's branch; 1 join not checked:
+                                                            "312 of 48,210 ad_stats_daily rows name an ad that
+                                                            is not in ads. Is that expected?"
+```
+
+- Your AI reads the table list with its own login and sends names, types, comments, keys, declared foreign keys, joins seen in query history and its own counts. Never a row, never query text: there is no field for either, and an unknown key is refused by name.
+- Lorefile drafts by fixed rules, the same for Claude and ChatGPT: an entity a table, a field a column, the keys, one source (the one already there when it is), and a link a join that says whether it was declared, counted or guessed. It extends what the space has (Campaign gets three fields and its table) and never makes a copy. Backup and scratch tables are left out, and said.
+- A join nobody counted is kept and marked **Not checked**: one open question for the person, a chip and a line on the entity's Links tab and on Build › Links, and `unverified` in every answer that reads the link, until someone answers it or counts it.
+- One save on the person's branch, or one suggestion for any other caller. The same call twice saves nothing. At most 100 tables and 3,000 columns in one call.
+- **W186**: an AI that writes a join between two tables of one warehouse without saying how it is known hears it, with the fix: say it, ask it, or send the tables with `learn_schema`.
+- From the command line, `lorefile import --from-schema acme_ads.json --into spaces/acme --by "Priya Shah" --area Ads` runs the same engine and makes one proposal.
+
+### New: "This answer is wrong"
+
+Priya's ChatGPT said "Globex sends data daily". It is weekly. Before, she told ChatGPT, it said sorry, the chat ended, and Sam's Claude gave the same wrong answer on Thursday. Nothing in Lorefile recorded "this was wrong".
+
+```
+BEFORE (0.4.21)                                AFTER (0.4.22)
+Chat card: [ Open globex_weekly ↗ ]            Chat card: [ Open globex_weekly ↗ ] [ This is wrong ↗ ]
+                                               Page: "What did your AI get wrong?" + the definitions it used
+Sam's Needs you: nothing                       Sam's Needs you: Answers flagged as wrong · 1
+                                                 "It said Globex sends data daily…" on globex_weekly
+                                                 · Priya Shah · today · yours                  [ Look ]
+Sam's Claude, Thursday: "daily"                Sam's Claude: describe says `flagged`: "A person flagged an
+                                                 answer that used this as wrong on 16 Dec. It is not settled."
+```
+
+- A person whose AI gave a wrong answer says so on the page, in one note, and ticks the definitions the answer used. It starts from the entity card's **This is wrong ↗**, from the `flag_at` link an AI gives, or from **An AI got this wrong…** in any definition's **⋯** menu. Anyone signed in may flag, readers too, up to 20 open each.
+- It waits in Needs you, "Answers flagged as wrong", the ones on what you own first, until somebody who may edit closes it: **It's fixed**; **It's right as it is…** (the why is saved as a decision on the definition, so the next AI reads it); or **Not about a definition…**. The person who flagged sees how it was closed for 14 days.
+- Lorefile keeps the note and the names. It never sees or keeps the chat, the answer or the question.
 ## 0.4.21 (2026-12-16)
 
 Clearer Build pages, Needs you asks only real questions, and other names for a field. Every Build page now works the way Entities always did: a list, the item you picked with its tabs, and Notes beside it. People is the eighth Build step. Who made a save reads "ChatGPT for Priya Shah", and the branch reads "Your branch". A server without DuckDB, like www.lorefile.dev, no longer shows Data & SQL. An AI's rules saved as open questions are grouped apart from the real questions, and a word can now mean a field ("POC" for a client's onboarding contact). The file format is still 5, and no check's verdict changes.

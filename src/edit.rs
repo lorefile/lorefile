@@ -2321,7 +2321,7 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
                 return Outcome::refuse(trust::FILE, format!("`{}` is not a source under sources/", against));
             }
             let st = ont.grade_of(*kind, name);
-            if st.grade.is_none() || st.grade == Some(Grade::Proposed) {
+            if (st.grade.is_none() || st.grade == Some(Grade::Proposed)) && !st.lapsed_question(*kind) {
                 return Outcome::refuse(trust::FILE, format!("{} is {}; a person accepts it first (Looks right), then marks it as checked", kind.name_words(name), if st.changed { "changed since it was graded" } else { st.word() }));
             }
             let Some(mut r) = record(*kind, name, Grade::Checked, Some(against.to_string()), Some(note.to_string())) else { return Outcome::refuse(trust::FILE, format!("there is no {}", kind.name_words(name))) };

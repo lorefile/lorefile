@@ -534,6 +534,18 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
             r["checked_by"] = json!(list);
         }
     }
+    // a join a draft from a warehouse made and nobody checked (0.4.22): the Links page's "Not checked" chip
+    if kind == "link" && !rows.is_empty() {
+        let un = crate::warehouse::unverified(ont);
+        if !un.is_empty() {
+            for r in rows.iter_mut() {
+                let q = format!("{}.{}", r["from"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""));
+                if let Some(w) = un.get(&q) {
+                    r["unverified"] = json!(w);
+                }
+            }
+        }
+    }
     let next = (offset + rows.len() < total).then_some(offset + rows.len());
     let mut j = json!({ "kind": kind, "total": total, "offset": offset, "limit": limit, "next": next, "rows": rows });
     if let Some(g) = groups_out {

@@ -2256,6 +2256,11 @@ pub struct TrustBook {
     pub functions: IndexMap<String, TrustRecord>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub sources: IndexMap<String, TrustRecord>,
+    /// Known questions' grades (preview `known-questions@1`, 0.4.22): the preview table lists this
+    /// section, not the frozen format (`preview::is_preview_line`), and the loader refuses it while the space
+    /// doesn't turn the preview on.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub questions: IndexMap<String, TrustRecord>,
     /// Pairs a person said are different on purpose, so W115–W117 stay quiet about them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct: Vec<Distinct>,
@@ -2435,8 +2440,9 @@ pub struct DecisionSource {
 /// The kinds of place a decision is pointed at, known by name. Not part of the file format (amendment
 /// M5): `stability/decision-source-kinds.txt` lists them, the list may grow in a 0.4.x release, and
 /// another word is kept as written with W139. `file` (0.4.17): a plain file kept in the user's own
-/// storage (a screenshot, a PDF, a saved email), its path in `ref` and its https address in `link`.
-pub const DECISION_SOURCES: [&str; 9] = ["gmail", "slack", "call", "document", "contract", "meeting", "url", "run", "file"];
+/// storage (a screenshot, a PDF, a saved email), its path in `ref` and its https address in `link`. `schema` (0.4.22): a
+/// warehouse's table list an AI read with its own login (`learn_schema`), its place in `ref` (`acme-data.acme_ads`).
+pub const DECISION_SOURCES: [&str; 10] = ["gmail", "slack", "call", "document", "contract", "meeting", "url", "run", "file", "schema"];
 
 /// An approved exception to one rule, for one row (format 4): on an entity, for that row in every
 /// action; on an action, for that row in this action only (`input` names which input's row).
@@ -2476,7 +2482,7 @@ fn scalar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     })
 }
 
-fn scalar_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+pub(crate) fn scalar_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let s = scalar(d)?;
     Ok(if s.is_empty() { None } else { Some(s) })
 }

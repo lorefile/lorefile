@@ -39,8 +39,10 @@ impl Has {
 
 /// The format's lists of named things: the list's key, the fields that name an item, and what a
 /// person calls one.
-const NAMED: [(&str, &[&str], &str); 18] = [
+const NAMED: [(&str, &[&str], &str); 19] = [
     ("terms", &["term"], "word"),
+    // known questions (preview `known-questions@1`): matched by name, as metrics are
+    ("questions", &["question"], "known question"),
     ("entities", &["entity"], "entity"),
     ("actions", &["action"], "action"),
     ("constraints", &["id"], "guardrail"),

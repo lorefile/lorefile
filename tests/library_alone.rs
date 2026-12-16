@@ -450,7 +450,7 @@ fn a_read_only_session_lists_and_takes_no_propose_tool() {
     let (_s, dir) = Scratch::copy("session-read", "examples/supply-chain", "shop");
     let mut session = McpSession::open(&dir, &McpOptions::new().read_only()).unwrap();
     let names: Vec<String> = session_tools(&mut session).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    for p in ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"] {
+    for p in ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle", "learn_schema"] {
         assert!(!names.contains(&p.to_string()), "{} is listed: {:?}", p, names);
     }
     assert!(names.contains(&"validate".to_string()));

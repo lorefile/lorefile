@@ -1,0 +1,13 @@
+# Typed by hand by Priya, before any table was read.
+entity: Campaign
+description: One ad campaign, as the marketing team plans it.
+owner: Priya Shah
+properties:
+  campaign_id: { type: string, key: true, description: The campaign's id in the ads platform. }
+  name: { type: string, description: What the team calls it. }
+  budget: { type: string, description: "The planned spend, as written in the plan." }   # text on purpose
+  status: { type: string, description: Whether it runs. }
+decided:
+  - by: Priya Shah
+    at: 2026-12-01
+    statement: A campaign is what the ads platform calls one.

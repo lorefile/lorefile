@@ -1,5 +1,5 @@
 //! Chat cards (specs/2026-12-15-chat-cards.md, experimental): the page Claude and ChatGPT draw a tool's
-//! answer with, through MCP Apps (SEP-1865, `io.modelcontextprotocol/ui`). Over HTTP the six card tools
+//! answer with, through MCP Apps (SEP-1865, `io.modelcontextprotocol/ui`). Over HTTP the eight card tools
 //! say `_meta.ui.resourceUri`, the host reads `ui://lorefile/card-<version>.html` once, and each answer
 //! carries `structuredContent`, which the card draws.
 //!
@@ -9,8 +9,9 @@
 
 use serde_json::{json, Map, Value as Json};
 
-/// The tools that carry a card (decision 1).
-pub const TOOLS: [&str; 6] = ["propose_patch", "propose_change", "propose_bundle", "describe", "summary", "needs_you"];
+/// The tools that carry a card (decision 1); `can_answer` (known questions) and `learn_schema` (a draft from a
+/// warehouse, once saved) joined in 0.4.22.
+pub const TOOLS: [&str; 8] = ["propose_patch", "propose_change", "propose_bundle", "describe", "summary", "needs_you", "can_answer", "learn_schema"];
 
 /// The card's type, as MCP Apps names it.
 pub const MIME: &str = "text/html;profile=mcp-app";
@@ -83,8 +84,11 @@ pub fn of(tool: &str, args: &Json, answer: &Json, page: Option<&str>) -> Option<
     let text = answer["content"][0]["text"].as_str()?;
     let card = match tool {
         "propose_patch" | "propose_change" | "propose_bundle" => save(&serde_json::from_str::<Json>(text).ok()?),
+        // a draft from a warehouse (0.4.22): the save card once it is saved; its first, dry answer has none
+        "learn_schema" => Some(serde_json::from_str::<Json>(text).ok()?).filter(|j| j["saved"] == true).map(|j| save(&j))?,
         "describe" => entity(&serde_json::from_str::<Json>(text).ok()?),
         "needs_you" => needs(&serde_json::from_str::<Json>(text).ok()?),
+        "can_answer" => answer_card(&serde_json::from_str::<Json>(text).ok()?),
         "summary" => {
             let plain = ["task", "area", "max_words"].iter().all(|k| args.get(*k).is_none_or(|v| v.is_null()));
             if plain { health(text, page)? } else { strip(text, args, page)? }
@@ -135,7 +139,7 @@ fn entity(j: &Json) -> Json {
     let mut c = Map::new();
     c.insert("card".into(), json!("entity"));
     c.insert("v".into(), json!(1));
-    keep(&mut c, j, &["kind", "name", "description", "domain", "key", "owner", "rows", "more_open_warnings", "waiting", "unpublished", "open_at", "severity", "requires_approval_from", "basis", "grain", "applies_to"]);
+    keep(&mut c, j, &["kind", "name", "description", "domain", "key", "owner", "rows", "more_open_warnings", "waiting", "unpublished", "open_at", "flag_at", "severity", "requires_approval_from", "basis", "grain", "applies_to"]);
     if let Some(s) = j.get("source").filter(|s| s.is_object()) {
         c.insert("source".into(), only(s, &["connection", "kind", "table"]));
     }
@@ -184,6 +188,35 @@ fn needs(j: &Json) -> Json {
             }
             x
         }).collect()));
+    }
+    Json::Object(c)
+}
+
+/// The `can_answer` card (known questions, Part 4): the verdict, the sentence, the known question it found
+/// (never its query: `run` is long, and the card is for words people read), what it uses and may change,
+/// or what is missing.
+fn answer_card(j: &Json) -> Json {
+    let mut c = Map::new();
+    c.insert("card".into(), json!("answer"));
+    c.insert("v".into(), json!(1));
+    keep(&mut c, j, &["question", "verdict", "say", "matched_by", "open_at"]);
+    if let Some(k) = first(&j["known"], 1, Some(&["name", "asks", "match", "uses", "params", "owner", "review_by", "state"])) {
+        c.insert("known".into(), k);
+    }
+    if let Some(m) = first(&j["missing"], 5, Some(&["what", "words", "on", "name", "question", "asked_of"])) {
+        c.insert("missing".into(), m);
+    }
+    if let Some(v) = first(&j["covers"], 5, Some(&["words", "by", "grade"])) {
+        c.insert("covers".into(), v);
+    }
+    let mut counts = Map::new();
+    for k in ["missing", "covers"] {
+        if let Some(a) = j[k].as_array() {
+            counts.insert(k.into(), json!(a.len()));
+        }
+    }
+    if !counts.is_empty() {
+        c.insert("counts".into(), Json::Object(counts));
     }
     Json::Object(c)
 }
@@ -420,6 +453,16 @@ mod tests {
         is_subset(&card, &text).unwrap();
     }
 
+    /// 0.4.22: the entity card keeps `flag_at` for its second button, "This is wrong", which only opens a page.
+    #[test]
+    fn the_entity_card_keeps_its_flag_link_and_still_calls_no_tool() {
+        let text = json!({ "kind": "source", "name": "globex_weekly", "description": "Globex's impressions file. Refreshed every day.", "owner": "Sam Lee", "open_at": "https://www.lorefile.dev/s/acme/#sources/globex_weekly", "flag_at": "https://www.lorefile.dev/s/acme/?flag=source:globex_weekly", "flagged": "A person flagged an answer that used this as wrong on 16 Dec." });
+        let card = of("describe", &json!({ "name": "globex_weekly" }), &json!({ "content": [{ "type": "text", "text": text.to_string() }] }), None).unwrap();
+        assert_eq!(card["flag_at"], text["flag_at"]);
+        is_subset(&card, &text).unwrap();
+        assert!(HTML.contains("'This is wrong', d.flag_at") && !HTML.contains("tools/call"));
+    }
+
     #[test]
     fn an_error_answer_has_no_card() {
         assert!(of("describe", &json!({}), &json!({ "isError": true, "content": [{ "type": "text", "text": "no such thing" }] }), None).is_none());
@@ -452,6 +495,20 @@ mod tests {
         assert!(card.get("open_at").is_none() && card.get("needs_at").is_none(), "{}", card);
         let none = of("summary", &json!({}), &json!({ "content": [{ "type": "text", "text": text }] }), None).unwrap();
         assert!(none.get("open_at").is_none());
+    }
+
+    #[test]
+    fn the_answer_card_is_a_subset_of_its_text_and_never_carries_the_query() {
+        let checked = json!({ "question": "which agreements have an open issue with Globex?", "verdict": "checked", "say": "Checked answer. Priya Shah checked this recipe on 1 Dec 2026 against acme_warehouse. Re-check by 1 Mar 2027.", "known": [{ "name": "open_issues_by_agreement", "asks": "Which agreements have an open issue?", "match": "close: 5 of 6 words. Use it only if it is the same question.", "answer": "List every Agreement…", "uses": ["Agreement", "AgreementIssue.status", "AgreementIssue.raised_on", "Partner.name"], "params": { "partner": "Optional." }, "run": { "connection": "acme_warehouse", "sql": "select p.name from agreements a" }, "owner": "Priya Shah", "review_by": "2027-03-01", "state": "checked" }], "how": "Run `run` …", "open_at": "https://www.lorefile.dev/s/acme/#questions/open_issues_by_agreement" });
+        let missing = json!({ "question": "what is our churn by partner?", "verdict": "partly", "say": "Lorefile can't cover this yet. 3 things are missing.", "known": [], "covers": [{ "words": "partner", "by": "entity Partner", "grade": "proposed" }], "missing": [{ "what": "nothing_named", "words": ["churn"], "add": "Ask the user…" }, { "what": "no_data", "on": "Partner", "add": "No source feeds Partner." }, { "what": "open_question", "on": "Agreement.status", "question": "Does a paused agreement count as active?", "asked_of": "Priya Shah", "add": "A person settles this." }], "matched_by": "words", "note": "Lorefile matched words, not meaning." });
+        for text in [checked, missing] {
+            let answer = json!({ "content": [{ "type": "text", "text": text.to_string() }] });
+            let card = of("can_answer", &json!({ "question": text["question"] }), &answer, None).unwrap();
+            assert_eq!(card["card"], "answer");
+            is_subset(&card, &text).unwrap();
+            assert!(!card.to_string().contains("select") && card["known"].as_array().is_none_or(|k| k.iter().all(|x| x.get("run").is_none())), "{}", card);
+        }
+        assert!(TOOLS.contains(&"can_answer") && HTML.contains("answerCard"));
     }
 
     #[test]

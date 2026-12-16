@@ -1,0 +1,12 @@
+entity: AgreementIssue
+area: Partnerships
+description: A problem raised on an agreement.
+properties:
+  issue_id: { type: string, key: true, description: The issue's id. }
+  agreement_id: { type: string, description: The agreement it is on. }
+  title: { type: string, description: What is wrong. }
+  status: { type: string, description: "Open, parked or closed." }
+  raised_on: { type: date, description: The day it was raised. }
+relationships:
+  agreement: { to: Agreement, cardinality: many-to-one, via: agreement_id, description: The agreement it is raised on. }
+source: { connection: acme_warehouse, table: agreement_issues, key: issue_id }

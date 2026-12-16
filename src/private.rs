@@ -48,6 +48,9 @@ pub enum Kind {
     Word,
     /// One entry of a definition's `decided:`, named by `decision_name`.
     Decision,
+    /// A known question (preview `known-questions@1`): private when it says so, or when it uses a
+    /// private definition.
+    Question,
 }
 
 impl Kind {
@@ -66,6 +69,7 @@ impl Kind {
             Kind::Source => "source",
             Kind::Word => "word",
             Kind::Decision => "decision",
+            Kind::Question => "known question",
         }
     }
 
@@ -91,6 +95,7 @@ impl Kind {
             "source" | "connection" => Some(Kind::Source),
             "word" | "term" => Some(Kind::Word),
             "decision" => Some(Kind::Decision),
+            "question" | "known question" => Some(Kind::Question),
             _ => None,
         }
     }
@@ -110,6 +115,7 @@ impl Kind {
             "function" => Kind::Function,
             "area" => Kind::Area,
             "field_set" => Kind::FieldSet,
+            "question" => Kind::Question,
             _ => return None,
         })
     }
@@ -361,6 +367,11 @@ impl PrivateSet {
                 s.add(Item::new(Kind::Word, g.term.clone()), w, g.file_or_default(), None);
             }
         }
+        for q in ont.questions.values() {
+            if let Some(w) = mark(&q.file, q.private) {
+                s.add(Item::new(Kind::Question, q.name.clone()), w, &q.file, None);
+            }
+        }
 
         // 2. a private area: its sub-areas
         for d in &ont.manifest.domains {
@@ -504,6 +515,31 @@ impl PrivateSet {
                 }
                 if let Some(w) = why {
                     s.add(item, w, &file, Some(owner.clone()));
+                }
+            }
+        }
+        // 9. a known question that uses a private definition, or runs on a private source, is private
+        for q in ont.questions.values() {
+            let item = Item::new(Kind::Question, q.name.clone());
+            if s.has_item(&item) {
+                continue;
+            }
+            let by = crate::questions::used(ont, q).into_iter().find_map(|u| {
+                let i = match &u {
+                    crate::questions::Used::Entity(e) => Item::new(Kind::Entity, e.clone()),
+                    crate::questions::Used::Field(e, f) => Item::new(Kind::Field, format!("{e}.{f}")),
+                    crate::questions::Used::Link(e, l) => Item::new(Kind::Link, format!("{e}.{l}")),
+                    crate::questions::Used::Metric(m) => Item::new(Kind::Metric, m.clone()),
+                    crate::questions::Used::Function(f) => Item::new(Kind::Function, f.clone()),
+                };
+                s.is_private(i.kind, &i.name).then_some(i)
+            });
+            let by = by.or_else(|| q.run.as_ref().map(|r| Item::new(Kind::Source, r.connection.trim())).filter(|i| s.is_private(i.kind, &i.name)));
+            if let Some(i) = by {
+                s.add(item.clone(), Why::With(i), &q.file, None);
+                // its decisions are private with it, as step 8 makes a private definition's (0.4.22 review)
+                for n in 1..=q.decided.len() {
+                    s.add(Item::new(Kind::Decision, decision_name(Kind::Question, &q.name, n)), Why::With(item.clone()), &q.file, Some(item.clone()));
                 }
             }
         }
@@ -740,6 +776,10 @@ fn decided_lists(ont: &Ontology) -> Vec<(Item, String, &[Decision])> {
     }
     for g in &ont.glossary {
         out.push((Item::new(Kind::Word, g.term.clone()), g.file_or_default().to_string(), &g.decided));
+    }
+    // a known question's decisions (preview `known-questions@1`, 0.4.22 review): private as any other's
+    for q in ont.questions.values() {
+        out.push((Item::new(Kind::Question, q.name.clone()), q.file.clone(), &q.decided));
     }
     out.retain(|(_, _, list)| !list.is_empty());
     out
@@ -1011,6 +1051,12 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
             public_decisions(set, Kind::Metric, &name, &mut m.decided);
         }
         // functions: an input or output of a private entity reads `(private)`
+        o.questions.retain(|n, _| !hid(Kind::Question, n));
+        // a kept question's private decisions are taken out, as every definition's are (0.4.22 review)
+        for q in o.questions.values_mut() {
+            let name = q.name.clone();
+            public_decisions(set, Kind::Question, &name, &mut q.decided);
+        }
         o.functions.retain(|n, _| !hid(Kind::Function, n));
         for f in o.functions.values_mut() {
             let name = f.name.clone();
@@ -1079,6 +1125,7 @@ pub fn trust_private(set: &PrivateSet, k: crate::trust::Kind, n: &str) -> bool {
         T::Action => set.is_private(Kind::Action, n),
         T::Function => set.is_private(Kind::Function, n),
         T::Source => set.is_private(Kind::Source, n),
+        T::Question => set.is_private(Kind::Question, n),
     }
 }
 
@@ -1646,6 +1693,8 @@ pub fn hold_back_diags(j: &mut serde_json::Value, set: &PrivateSet, scrub: &Scru
                 match (k.as_str(), v) {
                     // the warnings still open in what a suggestion changed (0.4.15) are diagnostics too
                     ("diagnostics" | "still_open", J::Array(list)) => {
+                        // W189 exists only because two questions ask the same: held back, it would still say so
+                        list.retain(|d| !(d["code"] == "W189" && same_as_private(d, set)));
                         for d in list.iter_mut() {
                             hold_back_diag(d, set, scrub);
                         }
@@ -1659,6 +1708,11 @@ pub fn hold_back_diags(j: &mut serde_json::Value, set: &PrivateSet, scrub: &Scru
     }
 }
 
+/// Whether a W189 ("known questions a and b ask the same thing") names a private question (0.4.22 review).
+fn same_as_private(d: &serde_json::Value, set: &PrivateSet) -> bool {
+    d["message"].as_str().and_then(|m| m.strip_prefix("known questions ")).and_then(|m| m.split_once(" ask the same thing")).and_then(|(two, _)| two.split_once(" and ")).is_some_and(|(a, b)| set.is_private(Kind::Question, a.trim()) || set.is_private(Kind::Question, b.trim()))
+}
+
 /// One diagnostic, as `hold_back_diags` says it.
 fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
     use serde_json::json;
@@ -1670,9 +1724,12 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         "function" => Some(Kind::Function),
         "source" => Some(Kind::Source),
         "term" | "word" => Some(Kind::Word),
+        "question" => Some(Kind::Question),
         _ => None,
     };
     let name = d["subject"]["name"].as_str().unwrap_or("").to_string();
+    // W189 names two known questions and quotes what both ask: held back whole when either is private (0.4.22 review)
+    let pair_private = same_as_private(d, set);
     // a diagnostic about a link (W135, W172: "link `Order.refunds` …") is the link's, whose subject is its
     // start: a private link's is held back whole, its two ends included (0.4.14 review)
     let link = d["message"].as_str().and_then(|m| m.strip_prefix("link `")).and_then(|m| m.split('`').next()).map(str::to_string);
@@ -1686,7 +1743,7 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         Some(k) => set.is_private(k, &n),
         None => set.binding_hidden(&n),
     };
-    let private = kind.is_some_and(|k| set.is_private(k, &name)) || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || part.is_some_and(part_private) || d["file"].as_str().is_some_and(under_private);
+    let private = kind.is_some_and(|k| set.is_private(k, &name)) || pair_private || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || part.is_some_and(part_private) || d["file"].as_str().is_some_and(under_private);
     let Some(o) = d.as_object_mut() else { return };
     if private {
         let error = o.get("level").and_then(|l| l.as_str()) == Some("error");
@@ -1791,7 +1848,7 @@ pub fn names_private(ont: &Ontology, set: &PrivateSet, v: &str) -> Option<String
     if entity_private(ont, set, v) {
         return Some(v.trim_end_matches('?').trim().to_string());
     }
-    for k in [Kind::FieldSet, Kind::Action, Kind::Metric, Kind::Function, Kind::Source, Kind::Guardrail, Kind::Word, Kind::Link, Kind::Field] {
+    for k in [Kind::FieldSet, Kind::Action, Kind::Metric, Kind::Function, Kind::Source, Kind::Guardrail, Kind::Word, Kind::Link, Kind::Field, Kind::Question] {
         if set.is_private(k, v) {
             return Some(v.to_string());
         }
@@ -2155,6 +2212,7 @@ pub fn present(ont: &Ontology, item: &Item) -> bool {
         Kind::Source => ont.sources.contains_key(n),
         Kind::Word => ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(n)),
         Kind::Decision => decided_lists(ont).iter().any(|(o, _, list)| (1..=list.len()).any(|i| decision_name(o.kind, &o.name, i) == n)),
+        Kind::Question => ont.questions.contains_key(n),
     }
 }
 
@@ -2662,6 +2720,7 @@ fn subject_of(item: &Item, on: Option<&Item>) -> Option<Subject> {
         Kind::Word => s("term", &item.name),
         Kind::Area => None,
         Kind::Decision => on.and_then(|o| subject_of(o, None)),
+        Kind::Question => s("question", &item.name),
     }
 }
 

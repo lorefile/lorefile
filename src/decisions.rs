@@ -429,6 +429,10 @@ pub fn all(ont: &Ontology) -> Vec<Row> {
     for s in ont.sources.values() {
         push("source", s.connection.clone(), &s.connection, &s.file, &s.decided);
     }
+    // a known question's decisions (preview `known-questions@1`)
+    for q in ont.questions.values() {
+        push("question", q.name.clone(), &q.name, &q.file, &q.decided);
+    }
     // approved exceptions are decisions too: a skip that says who and when, and every waiver
     for a in ont.actions.values() {
         for k in a.skips.iter().filter(|k| k.by.is_some() || k.at.is_some() || k.source.is_some()) {
@@ -580,7 +584,7 @@ pub fn op_target(r: &Row) -> Option<serde_json::Value> {
     let decision = id.clone().or_else(|| is_day(&r.at).then(|| r.at.trim().to_string()))?;
     let after = |sep: char| r.name.split_once(sep).map(|(_, b)| b.to_string()).unwrap_or_default();
     let mut j = match r.on {
-        "metric" | "guardrail" | "word" | "entity" | "action" | "function" | "source" => json!({ "kind": r.on, "name": r.open }),
+        "metric" | "guardrail" | "word" | "entity" | "action" | "function" | "source" | "question" => json!({ "kind": r.on, "name": r.open }),
         "variant" => {
             // only the one bracket the name closes with: `channel in ["web", "app"]` keeps its own (0.4.21 review)
             let when = r.name.split_once(" [").map(|(_, w)| w.strip_suffix(']').unwrap_or(w).to_string()).unwrap_or_default();
