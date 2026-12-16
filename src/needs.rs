@@ -496,7 +496,7 @@ pub fn for_person(ont: &Ontology, me: &str, around: &Around, hide: Option<&Priva
     for d in crate::decisions::to_settle(ont).iter().filter(|d| !crate::decisions::is_rule_like(d)) {
         let subj = subject(d.on, &d.open).or_else(|| (d.on == "waiver").then(|| (Listed::Entity, d.open.clone())));
         let private = (d.private && hide.is_some()) || subj.as_ref().is_some_and(|(k, n)| hidden(*k, n)) || (d.on == "field" && hide.is_some_and(|s| s.is_private(crate::private::Kind::Field, &d.name)));
-        if private || (hide.is_some() && names_private(&d.statement)) {
+        if private || (hide.is_some() && (names_private(&d.statement) || names_private(&d.name))) {
             held += 1;
             continue;
         }
