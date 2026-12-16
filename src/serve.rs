@@ -1964,8 +1964,7 @@ struct SpaceDrafts {
     repo: Option<crate::branch::Repo>,
     /// draft id (`vinay`) → its tip
     tips: HashMap<String, String>,
-    /// draft id → (its tip, main's fingerprint, the view)
-    views: HashMap<String, (String, crate::spaces::Fingerprint, Arc<Loaded>)>,
+    // each person's view is kept with their AI's, within one memory budget (`mine::keep_page_view`, 0.4.24)
 }
 
 /// How long a look at a space's draft tips stands before git is asked again.
@@ -1983,7 +1982,7 @@ fn space_drafts(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path) -> (O
     let repo = crate::branch::Repo::of(dir, spaces_root).ok().flatten();
     let tips: HashMap<String, String> = repo.as_ref().and_then(|r| r.list().ok()).unwrap_or_default().into_iter().filter(|b| b.kind == crate::branch::Kind::Draft).map(|b| (b.id, b.tip)).collect();
     let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
-    let sd = d.spaces.entry(space_id.to_string()).or_insert_with(|| SpaceDrafts { at: None, repo: None, tips: HashMap::new(), views: HashMap::new() });
+    let sd = d.spaces.entry(space_id.to_string()).or_insert_with(|| SpaceDrafts { at: None, repo: None, tips: HashMap::new() });
     sd.at = Some(std::time::Instant::now());
     sd.repo = repo.clone();
     sd.tips = tips.clone();
@@ -2005,14 +2004,15 @@ fn draft_fp(fp: crate::spaces::Fingerprint, tip: &str) -> crate::spaces::Fingerp
 }
 
 /// Keep a person's draft view (after their save, so the next page load needs no compile).
-fn keep_view(ctx: &Ctx, space_id: &str, id: &str, tip: &str, main: &Loaded, kept: crate::edit::Kept) -> Arc<Loaded> {
+fn keep_view(ctx: &Ctx, space_id: &str, id: &str, draft: &crate::branch::Draft, main: &Loaded, kept: crate::edit::Kept) -> Arc<Loaded> {
     let (ont, report) = *kept.0;
-    let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, tip)));
+    let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &draft.tip)));
     let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(sd) = d.spaces.get_mut(space_id) {
-        sd.tips.insert(id.to_string(), tip.to_string());
-        sd.views.insert(id.to_string(), (tip.to_string(), main.fp, view.clone()));
+        sd.tips.insert(id.to_string(), draft.tip.clone());
     }
+    drop(d);
+    crate::mine::keep_page_view(&main.dir, &draft.branch, main.fp, &draft.tip, view.clone());
     view
 }
 
@@ -2021,22 +2021,15 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
     let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
     let id = draft.to_string();
     let (Some(repo), Some(tip)) = (repo, tips.get(&id)) else { return main };
-    {
-        let d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((t, fp, v)) = d.spaces.get(space_id).and_then(|sd| sd.views.get(&id)) {
-            if t == tip && *fp == main.fp {
-                return v.clone();
-            }
-        }
+    let branch = repo.refname(crate::branch::Kind::Draft, &id).map(|r| crate::branch::Repo::short(&r));
+    if let Some(v) = branch.as_ref().ok().and_then(|b| crate::mine::kept_view(&main.dir, b, main.fp, tip)) {
+        return v;
     }
     let built = crate::branch::draft(&repo, &id).and_then(|d| d.ok_or_else(|| "the draft is gone".to_string())).and_then(|d| edit::check_many(&main.dir, &d.overrides()).map(|x| (d, x)).map_err(|e| format!("{:#}", e)));
     match built {
         Ok((d, (ont, report))) => {
             let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &d.tip)));
-            let mut g = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(sd) = g.spaces.get_mut(space_id) {
-                sd.views.insert(id, (d.tip.clone(), main.fp, view.clone()));
-            }
+            crate::mine::keep_page_view(&main.dir, &d.branch, main.fp, &d.tip, view.clone());
             view
         }
         Err(e) => {
@@ -2185,7 +2178,7 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
         match crate::branch::draft(repo, &id) {
             Ok(Some(d)) => {
                 if let Some(kept) = out.state.take() {
-                    let v = keep_view(ctx, space_id, &id, &d.tip, main, kept);
+                    let v = keep_view(ctx, space_id, &id, &d, main, kept);
                     j["stats"] = json!(v.ont.stats());
                     j["trust"] = trust_json(&v.ont);
                 }
@@ -2381,7 +2374,7 @@ fn release_go_back(req: &Asked, ctx: &Ctx, (space_id, spaces_root): (&str, &Path
         match crate::branch::draft(repo, &id) {
             Ok(Some(nd)) => {
                 if let Some(kept) = out.state.take() {
-                    let v = keep_view(ctx, space_id, &id, &nd.tip, main, kept);
+                    let v = keep_view(ctx, space_id, &id, &nd, main, kept);
                     j["stats"] = json!(v.ont.stats());
                 }
                 j["draft"] = crate::branch::draft_json(repo, &nd);

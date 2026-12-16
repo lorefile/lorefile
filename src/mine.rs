@@ -500,9 +500,10 @@ pub fn fp_with(fp: crate::spaces::Fingerprint, tip: &str) -> crate::spaces::Fing
     (fp.0, fp.1, fp.2 ^ ((h as u128) << 64 | h as u128))
 }
 
-/// A person's view, kept: main's state, the branch's tip, the view and what it marks, when it was last read,
-/// and about how much memory it takes (`view_bytes`).
-type Kept = (crate::spaces::Fingerprint, String, std::sync::Arc<crate::spaces::Loaded>, std::sync::Arc<HashMap<String, Json>>, std::time::Instant, usize);
+/// A person's view, kept: main's state, the branch's tip, the view and what it marks (worked out when an AI
+/// first reads it; the page keeps a view without), when it was last read, and about how much memory it takes
+/// (`view_bytes`).
+type Kept = (crate::spaces::Fingerprint, String, std::sync::Arc<crate::spaces::Loaded>, Option<std::sync::Arc<HashMap<String, Json>>>, std::time::Instant, usize);
 
 /// A person's view and what in it comes from their branch.
 pub type View = (std::sync::Arc<crate::spaces::Loaded>, std::sync::Arc<HashMap<String, Json>>);
@@ -514,8 +515,9 @@ const MOST_VIEWS: usize = 64;
 
 /// The memory people's views may take together, in megabytes, unless `ServeOptions::view_memory_mb` says
 /// otherwise (0.4.24): each view is a whole compiled copy of a space with a person's branch laid over it, and
-/// 64 of a 1,000-entity space took 1.6 GB of a 2 GB instance. 600 MB keeps about 10 such views and 64 of a
-/// 100-entity space, and leaves a 2 GB instance room for the spaces themselves.
+/// 64 of a 1,000-entity space held about 3.8 GB (59 MB each), past a 2 GB instance at about 30 people. 600 MB
+/// keeps about 10 such views and 64 of a 100-entity space, and leaves a 2 GB instance room for the spaces
+/// themselves.
 pub const VIEW_MEMORY_MB: u32 = 600;
 
 static VIEW_BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(VIEW_MEMORY_MB as usize * MB);
@@ -600,29 +602,60 @@ const PER_DEFINITION: usize = 2_400;
 const PER_DECISION: usize = 1_100;
 const PER_CELL: usize = 330;
 
-/// The space as a person and their AIs read it: main with their branch laid over it (as the page does,
-/// `serve::view_for`), and what in it comes from the branch. Kept by the branch's tip, so a server
-/// that hasn't seen the tip compiles it once.
+/// The space as a person and their AIs read it: main with their branch laid over it, and what in it comes from
+/// the branch. Kept by the branch's tip, so a server that hasn't seen the tip compiles it once; the page's view
+/// of the same branch (`serve::view_for`, `keep_page_view`) is the same one, kept once (0.4.24).
 pub fn view(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Save]) -> Result<View, String> {
     let key = (main.dir.clone(), d.branch.clone());
-    {
+    let hit = {
         let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((fp, tip, l, m, read, _)) = v.get_mut(&key) {
-            if *fp == main.fp && *tip == d.tip {
+        match v.get_mut(&key) {
+            Some((fp, tip, l, m, read, _)) if *fp == main.fp && *tip == d.tip => {
                 *read = std::time::Instant::now();
-                return Ok((l.clone(), m.clone()));
+                match m {
+                    Some(m) => return Ok((l.clone(), m.clone())),
+                    None => Some(l.clone()),
+                }
             }
+            _ => None,
         }
-    }
-    let (ont, report) = crate::edit::check_many(&main.dir, &d.overrides()).map_err(|e| format!("{:#}", e))?;
-    let l = std::sync::Arc::new(main.overlay(ont, report, fp_with(main.fp, &d.tip)));
+    };
+    let l = match hit {
+        Some(l) => l,
+        None => {
+            let (ont, report) = crate::edit::check_many(&main.dir, &d.overrides()).map_err(|e| format!("{:#}", e))?;
+            std::sync::Arc::new(main.overlay(ont, report, fp_with(main.fp, &d.tip)))
+        }
+    };
     let m = std::sync::Arc::new(marks(&main.ont, &l.ont, saves));
-    let bytes = view_bytes(&l.ont);
+    put(&main.dir, &d.branch, main.fp, &d.tip, l.clone(), Some(m.clone()));
+    Ok((l, m))
+}
+
+/// A person's view the page or their AI kept (`view`, `keep_page_view`), by the space's folder, the branch
+/// (`drafts/priya`), main's state and the branch's tip; `None` when none is kept for them. Read now, it goes last.
+pub fn kept_view(dir: &std::path::Path, branch: &str, fp: crate::spaces::Fingerprint, tip: &str) -> Option<std::sync::Arc<crate::spaces::Loaded>> {
     let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let k = v.get_mut(&(dir.to_path_buf(), branch.to_string())).filter(|k| k.0 == fp && k.1 == tip)?;
+    k.4 = std::time::Instant::now();
+    Some(k.2.clone())
+}
+
+/// Keeps a view of a person's branch the page worked out (after their save, or to show it), within the same
+/// budget as their AI's (0.4.24: the page kept one for every person, with no limit), and as the same one.
+pub fn keep_page_view(dir: &std::path::Path, branch: &str, fp: crate::spaces::Fingerprint, tip: &str, view: std::sync::Arc<crate::spaces::Loaded>) {
+    put(dir, branch, fp, tip, view, None);
+}
+
+/// Keeps one view (`keep`), its marks kept when it already had them for this tip.
+fn put(dir: &std::path::Path, branch: &str, fp: crate::spaces::Fingerprint, tip: &str, view: std::sync::Arc<crate::spaces::Loaded>, marks: Option<std::sync::Arc<HashMap<String, Json>>>) {
+    let bytes = view_bytes(&view.ont);
+    let key = (dir.to_path_buf(), branch.to_string());
+    let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let marks = marks.or_else(|| v.get(&key).filter(|k| k.0 == fp && k.1 == tip).and_then(|k| k.3.clone()));
     v.remove(&key);
     let budget = VIEW_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
-    keep(&mut v, key, (main.fp, d.tip.clone(), l.clone(), m.clone(), std::time::Instant::now(), bytes), budget, |k| (k.4, k.5));
-    Ok((l, m))
+    keep(&mut v, key, (fp, tip.to_string(), view, marks, std::time::Instant::now(), bytes), budget, |k| (k.4, k.5));
 }
 
 /// Keeps `new` among `kept` within `budget` bytes and `MOST_VIEWS` views (0.4.24; 64 views and no budget
