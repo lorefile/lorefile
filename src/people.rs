@@ -79,6 +79,15 @@ fn squash(name: &str) -> String {
     fold(name).chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// `squash(name) == squashed`, without making the squashed name when `name` is plain ASCII (0.4.24): what a sign-in
+/// is matched against every name with. ASCII folds to its lower case, letter by letter, and keeps no accent.
+fn squashes_to(name: &str, squashed: &str) -> bool {
+    if !name.is_ascii() {
+        return squash(name) == squashed;
+    }
+    name.bytes().filter(u8::is_ascii_alphanumeric).map(|b| b.to_ascii_lowercase()).eq(squashed.bytes())
+}
+
 /// The `people.yaml` entry that holds the names that are not people (0.4.19): a document, an archive, a form or a
 /// company someone wrote in a decision's `by`. Its `also` lists them; the People page leaves them out and says them
 /// in one line. Format 5 is frozen, so it is an ordinary entry: an older 0.4 copy shows one row, "Not a person",
@@ -109,7 +118,8 @@ pub fn signin_person(names: &[String], signin: &str) -> Option<String> {
     if names.iter().any(|n| signin_local(n).is_some_and(|l| squash(l) == local) && fold(n) != fold(signin)) {
         return None;
     }
-    let mut found: Vec<&String> = names.iter().filter(|n| signin_local(n).is_none() && fold(n).split_whitespace().count() >= 2 && squash(n) == local && !local.is_empty()).collect();
+    // the squashed form first: it rules out almost every name without making a new string
+    let mut found: Vec<&String> = names.iter().filter(|n| !local.is_empty() && signin_local(n).is_none() && squashes_to(n, &local) && fold(n).split_whitespace().count() >= 2).collect();
     found.dedup_by(|a, b| fold(a) == fold(b));
     match found.as_slice() {
         [one] => Some(one.trim().to_string()),
@@ -1743,5 +1753,21 @@ mod tests {
         assert!(index.people.contains("s. lee") && index.not_people.contains("s. lee"));
         assert_eq!(index.also_of.get("priya"), Some(&vec![4]));
         assert_eq!(Index::new(None).first.len(), 0);
+    }
+
+    /// `squashes_to` is `squash` and a comparison, with no new string for a plain name (0.4.24).
+    #[test]
+    fn squashes_to_says_what_squash_says() {
+        let (people, _) = made_up_people(600, 11);
+        let mut names: Vec<String> = people.into_iter().map(|p| p.name).collect();
+        names.extend(["Priya Shah", "priya.shah", "PRIYA-SHAH", "  Priya   Shah ", "Prïya Shah", "ΣΟΦΙΑΣ", "Σοφιας", "", "?", "Straẞe", "\u{212A}elvin"].map(String::from));
+        for a in &names {
+            // the made-up names' first 80 and the hand-written ones at the end
+            for b in names.iter().take(80).chain(names.iter().rev().take(11)) {
+                let want = squash(b);
+                assert_eq!(squashes_to(a, &want), squash(a) == want, "{:?} {:?}", a, b);
+            }
+        }
+        assert!(squashes_to("  Priya   Shah ", "priyashah") && squashes_to("PRIYA-SHAH", "priyashah") && !squashes_to("Priya Shaw", "priyashah"));
     }
 }
