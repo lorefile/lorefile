@@ -56,6 +56,9 @@ pub struct Around {
     pub back: Option<Json>,
     /// Answers flagged as wrong, still open (0.4.22, `flags::needs_rows`): the viewer's own first.
     pub flags: Vec<Json>,
+    /// The suggestions waiting, as this caller may see them, for `for_person` to say whose each is (0.4.23).
+    /// `of` counts them from `waiting`; nothing else reads this.
+    pub pending: Vec<crate::proposals::Proposal>,
 }
 
 /// Needs you, as the page's pill and screen count it (`loadNeeds`, 11 kinds, plus My branch): `total`, then
@@ -203,6 +206,392 @@ pub fn glance(ont: &Ontology, needs: &Json) -> String {
     format!("At a glance: {}. Build: {}. Needs you: {}.", counts, build_words, needs_words)
 }
 
+// ---------------------------------------------------------------------------
+// Who a thing waits for (0.4.23, specs/2026-12-16-releases-and-email.md, Part B): answered here once, for the
+// page's For you, MCP's `for_you`, the events' `for` and an app's mail alike.
+// ---------------------------------------------------------------------------
+
+use crate::ontology::Listed;
+use crate::private::PrivateSet;
+
+/// One person a definition waits for, and why, in that person's words ("you own it").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiter {
+    /// As the space writes them: People's main name ("Sam Lee").
+    pub name: String,
+    pub why: String,
+}
+
+/// A name as one person: not a team, not somebody People marks as left. People's main name for it.
+fn a_person(ont: &Ontology, name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || crate::people::entry_for(ont.people.as_ref(), name).is_some_and(|p| p.left.is_some()) {
+        return None;
+    }
+    let (main, team) = crate::people::person_of(ont, name);
+    (!team).then_some(main)
+}
+
+/// The definition a kind and a name are about, as `Listed` reads them: a field, a row, a binding and a sample are
+/// their entity's; a variant its metric's; a skip its action's. Each word the decisions (`on`), a review's changes
+/// (`kind`) and the review dates use.
+pub fn subject(kind: &str, name: &str) -> Option<(Listed, String)> {
+    let before = |sep: &str| name.split(sep).next().unwrap_or(name).trim().to_string();
+    Some(match kind {
+        "entity" | "type" | "binding" | "sample" => (Listed::Entity, name.trim().to_string()),
+        "field" => (Listed::Entity, before(".")),
+        "row" => (Listed::Entity, before(":")),
+        "link" | "relationship" => (Listed::Link, name.trim().to_string()),
+        "metric" => (Listed::Metric, name.trim().to_string()),
+        "variant" => (Listed::Metric, before(" [")),
+        "guardrail" | "rule" | "constraint" => (Listed::Guardrail, name.trim().to_string()),
+        "action" => (Listed::Action, name.trim().to_string()),
+        "skip" => (Listed::Action, before(" skips ")),
+        "function" => (Listed::Function, name.trim().to_string()),
+        "source" => (Listed::Source, name.trim().to_string()),
+        "word" | "term" => (Listed::Word, name.trim().to_string()),
+        "area" => (Listed::Area, name.trim().to_string()),
+        _ => return None,
+    })
+}
+
+/// Whether `ont` has the definition.
+fn has(ont: &Ontology, kind: Listed, name: &str) -> bool {
+    match kind {
+        Listed::Entity => ont.type_(name).is_some(),
+        Listed::Link => !ont.relationship(name).is_empty(),
+        Listed::Guardrail => ont.constraint(name).is_some(),
+        Listed::Action => ont.action(name).is_some(),
+        Listed::Metric => ont.metrics.contains_key(name),
+        Listed::Function => ont.functions.contains_key(name),
+        Listed::Source => ont.sources.contains_key(name),
+        Listed::Word => ont.word_entry(name).is_some() || ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(name)),
+        Listed::Area => ont.manifest.domains.iter().any(|d| d.name.eq_ignore_ascii_case(name.trim()) || d.areas.iter().any(|a| crate::ontology::area_path(&d.name, &a.name).eq_ignore_ascii_case(name.trim()))),
+    }
+}
+
+/// The owner a definition names itself, as written: an entity's, a guardrail's, a metric's, a function's or a
+/// source's; a link's is its entity's (it is written in its entity's file).
+fn owner_of(ont: &Ontology, kind: Listed, name: &str) -> Option<String> {
+    match kind {
+        Listed::Link => ont.relationship(name).first().and_then(|r| owner_of(ont, Listed::Entity, &r.from)),
+        Listed::Entity => ont.type_(name).and_then(|t| crate::flags::owner(ont, kind, &t.name)),
+        _ => crate::flags::owner(ont, kind, name),
+    }
+}
+
+/// Who a definition waits for (0.4.23): its owner when it names one, else its area's owner and its reviewer. Names
+/// as the space writes them, each once. A team is nobody ("Growth team" owns it: it waits for nobody in
+/// particular), and so is a person People marks as left; an owner who left hands it to the area.
+pub fn waits_for(ont: &Ontology, kind: Listed, name: &str) -> Vec<Waiter> {
+    if let Some(o) = owner_of(ont, kind, name) {
+        let left = crate::people::entry_for(ont.people.as_ref(), &o).is_some_and(|p| p.left.is_some());
+        if !left {
+            return a_person(ont, &o).map(|n| vec![Waiter { name: n, why: "you own it".into() }]).unwrap_or_default();
+        }
+    }
+    let mut out: Vec<Waiter> = Vec::new();
+    for area in ont.areas_of(kind, name) {
+        let s = crate::areas::stewards(ont, &area);
+        for (st, why) in [(s.owner, "you own its area"), (s.reviewer, "you review its area")] {
+            let Some(n) = st.and_then(|st| a_person(ont, &st.name)) else { continue };
+            if !out.iter().any(|w| crate::people::fold(&w.name) == crate::people::fold(&n)) {
+                out.push(Waiter { name: n, why: format!("{}, {}", why, area) });
+            }
+        }
+    }
+    out
+}
+
+/// The page's address for a definition, as a fragment (`#logic/weekly_impressions`).
+pub fn page_of(kind: Listed, name: &str) -> String {
+    let screen = match kind {
+        Listed::Entity => "entities",
+        Listed::Link => "links",
+        Listed::Guardrail => "rules",
+        Listed::Action => "actions",
+        Listed::Metric | Listed::Function => "logic",
+        Listed::Source => "sources",
+        Listed::Word => "words",
+        Listed::Area => return "#areas".into(),
+    };
+    let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+    format!("#{}/{}", screen, enc)
+}
+
+/// Where a person reviews another's branch on the page (`#publish/of:priya`), from its review's id (`draft-priya`).
+pub fn branch_page(review_id: &str) -> String {
+    format!("#publish/of:{}", crate::asks::draft_of(review_id).unwrap_or(review_id))
+}
+
+/// The definitions a waiting suggestion changes, each once, and the space as it would be with it (for what it
+/// adds). Read from its texts laid over the space, as its review lists them; a large one (a bundle, an import), or
+/// any in a large space, is never compiled for this: the definitions in the files it writes, as the space has them.
+pub fn changes_of(ont: &Ontology, p: &crate::proposals::Proposal) -> (Vec<(Listed, String)>, Option<Ontology>) {
+    let mut out: Vec<(Listed, String)> = Vec::new();
+    let mut add = |k: Listed, n: String| {
+        if !out.iter().any(|(a, b)| *a == k && *b == n) {
+            out.push((k, n));
+        }
+    };
+    if let Some(c) = &p.check {
+        if let Some((k, n)) = subject(&c.kind, &c.name) {
+            add(k, n);
+        }
+        return (out, None);
+    }
+    // a large space is never compiled twice per suggestion here either: its page counts Needs you a page at a time
+    if crate::review::big::large_by_shape(p) || ont.is_large() {
+        let files: Vec<String> = p.parts().into_iter().map(|(f, _, _)| f).collect();
+        let at = |f: &str| files.iter().any(|x| x == f);
+        ont.types.values().filter(|t| at(&t.file)).for_each(|t| add(Listed::Entity, t.name.clone()));
+        ont.metrics.values().filter(|m| at(&m.file)).for_each(|m| add(Listed::Metric, m.name.clone()));
+        ont.constraints.values().filter(|c| at(&c.file)).for_each(|c| add(Listed::Guardrail, c.id.clone()));
+        ont.functions.values().filter(|f| at(&f.file)).for_each(|f| add(Listed::Function, f.name.clone()));
+        ont.actions.values().filter(|a| at(&a.file)).for_each(|a| add(Listed::Action, a.name.clone()));
+        return (out, None);
+    }
+    let Some((before, after)) = crate::review::own_texts(ont, p) else { return (out, None) };
+    for c in crate::review::compare_whole(&before, &after) {
+        let (kind, name) = (c["kind"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or(""));
+        if let Some((k, n)) = subject(kind, name).filter(|(_, n)| !n.is_empty()) {
+            add(k, n);
+        }
+    }
+    (out, Some(after))
+}
+
+/// Who a waiting suggestion waits for: for each definition it changes, `waits_for` on the space as it is (on the
+/// space with the suggestion, for one it adds). Each person once, with the first definition that is theirs.
+pub fn suggestion_waits_for(ont: &Ontology, p: &crate::proposals::Proposal) -> Vec<(Waiter, String)> {
+    let (changed, after) = changes_of(ont, p);
+    let mut out: Vec<(Waiter, String)> = Vec::new();
+    for (k, n) in changed {
+        let here = if has(ont, k, &n) { Some(ont) } else { after.as_ref().filter(|a| has(a, k, &n)) };
+        for w in here.map(|o| waits_for(o, k, &n)).unwrap_or_default() {
+            if !out.iter().any(|(x, _)| crate::people::fold(&x.name) == crate::people::fold(&w.name)) {
+                out.push((w, n.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// One person, as `for_person` reads a name: the name the space writes for them and, when the name is a sign-in
+/// ("samlee at acme.example"), that sign-in. People's join, exact matches only: the sign-in spells one full name
+/// ("Sam Lee"), and `people.yaml`'s other spellings ("Sam") are the same person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub name: String,
+    pub signs_in_as: Option<String>,
+    pub team: bool,
+}
+
+impl Person {
+    /// Whether a name the space writes is this person.
+    pub fn is(&self, name: &str) -> bool {
+        let f = crate::people::fold(name);
+        !self.team && (f == crate::people::fold(&self.name) || self.signs_in_as.as_deref().is_some_and(|s| crate::people::fold(s) == f))
+    }
+}
+
+/// The person a caller's name is (`Sam Lee via page`, `samlee at acme.example`, `Sam`).
+pub fn person(ont: &Ontology, said: &str) -> Person {
+    let said = crate::trust::who_said(said);
+    let said = said.trim();
+    let signs_in_as = crate::people::signin_local(said).map(|_| said.to_string());
+    let joined = match &signs_in_as {
+        Some(s) => {
+            let mut names = crate::people::named(ont);
+            names.push(s.clone());
+            crate::people::signin_person(&names, s).unwrap_or_else(|| s.clone())
+        }
+        None => said.to_string(),
+    };
+    let (name, team) = crate::people::person_of(ont, &joined);
+    Person { name, signs_in_as, team }
+}
+
+/// At most this many things are listed for one person; `total` counts them all.
+const FOR_ONE: usize = 100;
+/// At most this many waiting suggestions are read for whose they are (each is laid over the space once).
+const READ_SUGGESTIONS: usize = 50;
+
+/// A short stable id for something with no id of its own (an open question, a review date): an app keeps the ids
+/// it mailed, to mail again only when they change.
+fn short_id(prefix: &str, parts: &[&str]) -> String {
+    let h: u64 = parts.join("\u{1f}").bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    format!("{}-{:012x}", prefix, h & 0xffff_ffff_ffff)
+}
+
+/// What waits for one person (0.4.23, item 15): `{person, signs_in_as, total, items, nobody, held_back, say}`. Each
+/// item is `{kind, id, on, why, words, from, at, page}`, in this order: reviews asked of them (`around.asked`, which
+/// the caller fills only with branches this person may accept), their branch come back, suggestions on what they
+/// answer for, answers flagged as wrong on it (`yours`), open questions on it, and review dates past on it. Their
+/// own unpublished branch is not here (decision 9). `nobody` counts what waits for nobody in particular. A team is
+/// nobody, so nothing waits for one.
+///
+/// `hide`: the private definitions this caller may not read (MCP, an app's mail): what is about one is left out and
+/// counted in `held_back`, and a note that names one is held back.
+pub fn for_person(ont: &Ontology, me: &str, around: &Around, hide: Option<&PrivateSet>) -> Json {
+    let who = person(ont, me);
+    let scrub = hide.filter(|s| !s.is_empty()).map(|s| crate::private::Scrub::new(ont, s));
+    let hidden = |k: Listed, n: &str| hide.is_some_and(|s| crate::private::of_listed(k).is_some_and(|pk| s.is_private(pk, n)));
+    let names_private = |t: &str| scrub.as_ref().is_some_and(|s| s.generated(t) != t);
+    let mut items: Vec<Json> = Vec::new();
+    let mut held = 0usize;
+    let (mut q_nobody, mut s_nobody, mut d_nobody) = (0usize, 0usize, 0usize);
+    let s = |j: &Json, k: &str| j[k].as_str().unwrap_or("").to_string();
+    let item = |kind: &str, id: String, on: &str, why: &str, words: String, from: &str, at: &str, page: String| json!({ "kind": kind, "id": id, "on": on, "why": why, "words": words, "from": from, "at": at, "page": page });
+    if !who.team {
+        // a person waits on a person: the reviews asked of them first
+        for a in &around.asked {
+            let (id, whose) = (s(a, "id"), s(a, "who"));
+            let n = a["saves"].as_u64().unwrap_or(0) as usize;
+            let mut j = item("review_asked", format!("{}@{}", id, s(a, "at")), &whose, "you may accept it", format!("{} asks you to review {}", whose, plural(n.max(1), "save", "saves")), &whose, &s(a, "at"), branch_page(&id));
+            let says = s(a, "says");
+            if !says.is_empty() {
+                j["says"] = json!(if names_private(&says) { crate::flags::PRIVATE_NOTE.to_string() } else { says });
+            }
+            items.push(j);
+        }
+        if let Some(b) = &around.back {
+            let by = if b["who"].is_string() { s(b, "who") } else { s(b, "by") };
+            let mut j = item("came_back", format!("back@{}", s(b, "at")), "your branch", "your branch", format!("{} said not now on your branch", by), &by, &s(b, "at"), "#publish".into());
+            let why = s(b, "why");
+            if !why.is_empty() {
+                j["says"] = json!(if names_private(&why) { crate::flags::PRIVATE_NOTE.to_string() } else { why });
+            }
+            items.push(j);
+        }
+    }
+    for p in around.pending.iter().filter(|p| p.status == "pending").take(READ_SUGGESTIONS) {
+        if let Some(set) = hide.filter(|s| !s.is_empty()) {
+            let (changed, _) = changes_of(ont, p);
+            if crate::private::waits_private(p, scrub.as_ref()) || p.parts().iter().any(|(f, _, _)| !crate::private::in_file(set, f).is_empty()) || changed.iter().any(|(k, n)| hidden(*k, n)) {
+                held += 1;
+                continue;
+            }
+        }
+        let w = suggestion_waits_for(ont, p);
+        if w.is_empty() {
+            s_nobody += 1;
+            continue;
+        }
+        if let Some((mine, on)) = w.iter().find(|(x, _)| who.is(&x.name)) {
+            let mut j = item("suggestion", p.id.clone(), on, &mine.why, format!("A suggestion on {}", on), &crate::mine::who(&p.via), &p.created_at, format!("#review/{}", p.id));
+            let said = p.summary.trim();
+            if !said.is_empty() && !names_private(said) {
+                j["summary"] = json!(said);
+            }
+            items.push(j);
+        }
+    }
+    if !who.team {
+        for f in around.flags.iter().filter(|f| f["yours"] == true) {
+            items.push(item("flag", s(f, "id"), &s(f, "on"), "you answer for what it is on", format!("An answer flagged as wrong, on {}", s(f, "on")), &s(f, "who"), &s(f, "at"), "#needs".into()));
+        }
+    }
+    // open questions: an AI's rules saved as questions (W184) are nobody's, and stay under Everyone
+    for d in crate::decisions::to_settle(ont).iter().filter(|d| !crate::decisions::is_rule_like(d)) {
+        let subj = subject(d.on, &d.open).or_else(|| (d.on == "waiver").then(|| (Listed::Entity, d.open.clone())));
+        let private = (d.private && hide.is_some()) || subj.as_ref().is_some_and(|(k, n)| hidden(*k, n)) || (d.on == "field" && hide.is_some_and(|s| s.is_private(crate::private::Kind::Field, &d.name)));
+        if private || (hide.is_some() && names_private(&d.statement)) {
+            held += 1;
+            continue;
+        }
+        let w = subj.as_ref().filter(|(k, n)| has(ont, *k, n)).map(|(k, n)| waits_for(ont, *k, n)).unwrap_or_default();
+        if w.is_empty() {
+            q_nobody += 1;
+            continue;
+        }
+        if let (Some(mine), Some((k, n))) = (w.iter().find(|x| who.is(&x.name)), &subj) {
+            items.push(item("open_question", short_id("q", &[d.on, &d.name, &d.statement, &d.at]), &d.name, &mine.why, d.statement.clone(), &d.by, &d.at, page_of(*k, n)));
+        }
+    }
+    // review dates past (preview `review-by@1`)
+    if crate::review_dates::is_on(ont) {
+        for due in crate::review_dates::past(ont) {
+            let Some((k, n)) = subject(due.top.0, &due.top.1) else { continue };
+            if hidden(k, &n) || (hide.is_some() && names_private(&due.name)) {
+                held += 1;
+                continue;
+            }
+            let w = waits_for(ont, k, &n);
+            if w.is_empty() {
+                d_nobody += 1;
+                continue;
+            }
+            if let Some(mine) = w.iter().find(|x| who.is(&x.name)) {
+                items.push(item("review_date", short_id("due", &[due.kind, &due.name, &due.date]), &due.name, &mine.why, format!("Its review date, {}, has passed", due.date.trim()), "", &due.date, page_of(k, &n)));
+            }
+        }
+    }
+    let total = items.len();
+    let say = match total {
+        0 => format!("Nothing waits for {} in particular.", who.name),
+        _ => {
+            let first: Vec<String> = items.iter().take(3).map(said_short).collect();
+            let more = if total > 3 { format!(", and {} more", total - 3) } else { String::new() };
+            format!("{} wait{} for {}: {}{}.", plural(total, "thing", "things"), if total == 1 { "s" } else { "" }, who.name, first.join("; "), more)
+        }
+    };
+    items.truncate(FOR_ONE);
+    let metrics = ont.metrics.values().filter(|m| m.owner.trim().is_empty() && !hidden(Listed::Metric, &m.name)).count();
+    let guardrails = ont.constraints.values().filter(|c| c.owner.trim().is_empty() && !hidden(Listed::Guardrail, &c.id)).count();
+    json!({
+        "person": who.name,
+        "signs_in_as": who.signs_in_as,
+        // the page splits Needs you into For you | Everyone for a person; a team is nobody
+        "split": !who.team,
+        "total": total,
+        "items": items,
+        "nobody": { "open_questions": q_nobody, "suggestions": s_nobody, "review_dates": d_nobody, "metrics_no_owner": metrics, "guardrails_no_owner": guardrails },
+        "held_back": held,
+        "say": say,
+    })
+}
+
+/// One thing that waits, in a few words for the middle of `say`: "a suggestion on weekly_impressions".
+fn said_short(i: &Json) -> String {
+    let on = i["on"].as_str().unwrap_or("");
+    match i["kind"].as_str().unwrap_or("") {
+        "suggestion" => format!("a suggestion on {}", on),
+        "open_question" => format!("an open question on {}", on),
+        "flag" => format!("an answer flagged as wrong, on {}", on),
+        "review_date" => format!("a past review date on {}", on),
+        _ => i["words"].as_str().unwrap_or("").to_string(),
+    }
+}
+
+/// Acme (0.4.23 tests): Sam Lee owns `weekly_impressions`, which has an open question; Growth team owns
+/// `leads_per_week`, which has one too; Campaign has no owner and sits in Ads, which Priya Shah owns and Dana
+/// Reyes reviews; `margin_secret` is private and Sam's, with a question of its own.
+#[cfg(test)]
+pub(crate) fn acme_for_tests(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("lorefile-for-you-{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("types")).unwrap();
+    std::fs::create_dir_all(dir.join("logic")).unwrap();
+    std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\nareas:\n  - name: Ads\n    owner: Priya Shah\n    reviewer: Dana Reyes\n    entities: [Campaign]\n  - name: Growth\n    owner: Growth team\n    entities: [Lead]\n").unwrap();
+    std::fs::write(dir.join("types/campaign.yaml"), "entity: Campaign\ndescription: One ad campaign.\nproperties:\n  campaign_id: { type: string, key: true, description: Its id. }\n").unwrap();
+    std::fs::write(dir.join("types/lead.yaml"), "entity: Lead\ndescription: Somebody who may buy.\nproperties:\n  lead_id: { type: string, key: true, description: Its id. }\n").unwrap();
+    std::fs::write(dir.join("logic/metrics.yaml"), ACME_METRICS).unwrap();
+    std::fs::write(dir.join("logic/secret.yaml"), "metrics:\n  - metric: margin_secret\n    description: What we keep on a campaign.\n    owner: Sam Lee\n    sql: select sum(margin) from campaigns\n    private: true\n    decided:\n      - { by: Globex, at: 2026-12-15, statement: \"Is margin_secret before tax?\", status: open }\n").unwrap();
+    dir
+}
+
+#[cfg(test)]
+pub(crate) const ACME_METRICS: &str = "metrics:\n  - metric: weekly_impressions\n    description: Impressions in a week.\n    owner: Sam Lee\n    sql: select count(*) from impressions\n    decided:\n      - { by: Globex, at: 2026-12-15, statement: \"Is a week Monday to Sunday here?\", status: open }\n  - metric: leads_per_week\n    description: Leads in a week.\n    owner: Growth team\n    sql: select count(*) from leads\n    decided:\n      - { by: Globex, at: 2026-12-15, statement: \"Does a lead count twice?\", status: open }\n";
+
+/// A suggestion waiting on Acme: one file's new text, laid over what it holds now.
+#[cfg(test)]
+pub(crate) fn suggestion_for_tests(dir: &std::path::Path, id: &str, file: &str, from: &str, to: &str) -> crate::proposals::Proposal {
+    let before = std::fs::read_to_string(dir.join(file)).unwrap();
+    assert!(before.contains(from), "{} has no {:?}", file, from);
+    crate::proposals::Proposal { id: id.into(), file: file.into(), content: before.replacen(from, to, 1), before, status: "pending".into(), ok: true, via: "agent via MCP (token \"globex\", made 15 Dec)".into(), created_at: "2026-12-15T22:14:00Z".into(), summary: format!("changed {}", file), ..Default::default() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +686,93 @@ mod tests {
         assert!(line.contains("2 suggestions waiting"), "{}", line);
         let total: u64 = needs["groups"].as_array().unwrap().iter().map(|g| g["total"].as_u64().unwrap()).sum();
         assert_eq!(needs["total"].as_u64().unwrap(), total);
+    }
+    fn acme(tag: &str) -> (std::path::PathBuf, Ontology) {
+        let dir = acme_for_tests(tag);
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        (dir, ont)
+    }
+
+    fn kinds(j: &Json) -> Vec<(String, String)> {
+        j["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap().to_string(), i["on"].as_str().unwrap().to_string())).collect()
+    }
+
+    /// One rule for every kind (0.4.23): the owner, else the area's owner and reviewer; a team is nobody.
+    #[test]
+    fn a_definition_waits_for_its_owner_else_its_area_and_never_for_a_team() {
+        let (dir, ont) = acme("rule");
+        let names = |k: Listed, n: &str| waits_for(&ont, k, n).into_iter().map(|w| (w.name, w.why)).collect::<Vec<_>>();
+        assert_eq!(names(Listed::Metric, "weekly_impressions"), [("Sam Lee".to_string(), "you own it".to_string())]);
+        assert_eq!(names(Listed::Entity, "Campaign"), [("Priya Shah".to_string(), "you own its area, Ads".to_string()), ("Dana Reyes".to_string(), "you review its area, Ads".to_string())]);
+        assert!(names(Listed::Metric, "leads_per_week").is_empty(), "Growth team is nobody");
+        assert!(names(Listed::Entity, "Lead").is_empty(), "its area's owner is a team");
+        // a suggestion on Sam's metric waits for Sam; one on Campaign falls to its area's people
+        let p = suggestion_for_tests(&dir, "p-1", "logic/metrics.yaml", "Impressions in a week.", "Impressions in a week, Monday to Sunday.");
+        assert_eq!(suggestion_waits_for(&ont, &p).into_iter().map(|(w, on)| (w.name, on)).collect::<Vec<_>>(), [("Sam Lee".to_string(), "weekly_impressions".to_string())]);
+        let q = suggestion_for_tests(&dir, "p-2", "types/campaign.yaml", "One ad campaign.", "One ad campaign, on one network.");
+        assert_eq!(suggestion_waits_for(&ont, &q).into_iter().map(|(w, _)| w.name).collect::<Vec<_>>(), ["Priya Shah", "Dana Reyes"]);
+        assert_eq!(page_of(Listed::Metric, "weekly_impressions"), "#logic/weekly_impressions");
+        assert_eq!(branch_page("draft-priya"), "#publish/of:priya");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sam's case (spec B1): two things wait for him, each with why; a sign-in is the person it spells; accepting
+    /// the suggestion takes it off the next answer; a team owner is nobody's.
+    #[test]
+    fn what_waits_for_sam_is_his_suggestion_and_his_open_question() {
+        let (dir, ont) = acme("sam");
+        let p = suggestion_for_tests(&dir, "p-20261215-1", "logic/metrics.yaml", "Impressions in a week.", "Impressions in a week, Monday to Sunday.");
+        let q = suggestion_for_tests(&dir, "p-20261215-2", "types/campaign.yaml", "One ad campaign.", "One ad campaign, on one network.");
+        let around = Around { pending: vec![p.clone(), q.clone()], ..Default::default() };
+        // as an app's mail reads it: nothing private
+        let set = PrivateSet::of(&ont);
+        let sam = for_person(&ont, "Sam Lee via page", &around, Some(&set));
+        assert_eq!((sam["person"].as_str(), sam["total"].as_u64(), sam["split"].as_bool()), (Some("Sam Lee"), Some(2), Some(true)), "{:#}", sam);
+        assert_eq!(kinds(&sam), [("suggestion".into(), "weekly_impressions".into()), ("open_question".into(), "weekly_impressions".into())], "{:#}", sam);
+        // on the page, which shows private definitions, his private metric's question too
+        assert_eq!(kinds(&for_person(&ont, "Sam Lee", &around, None))[2], ("open_question".into(), "margin_secret".into()));
+        let s = &sam["items"][0];
+        assert_eq!((s["why"].as_str(), s["words"].as_str(), s["page"].as_str(), s["id"].as_str()), (Some("you own it"), Some("A suggestion on weekly_impressions"), Some("#review/p-20261215-1"), Some("p-20261215-1")));
+        let oq = &sam["items"][1];
+        assert_eq!((oq["words"].as_str(), oq["from"].as_str(), oq["page"].as_str()), (Some("Is a week Monday to Sunday here?"), Some("Globex"), Some("#logic/weekly_impressions")));
+        assert!(oq["id"].as_str().unwrap().starts_with("q-"));
+        // what nobody in particular waits on: the team's metric's question
+        assert_eq!(sam["nobody"]["open_questions"], 1, "{:#}", sam["nobody"]);
+        assert_eq!(sam["say"], "2 things wait for Sam Lee: a suggestion on weekly_impressions; an open question on weekly_impressions.");
+        // the sign-in an app gives is the person it spells
+        let signed = for_person(&ont, "samlee at acme.example", &around, Some(&set));
+        assert_eq!((signed["person"].as_str(), signed["signs_in_as"].as_str(), signed["total"].as_u64()), (Some("Sam Lee"), Some("samlee at acme.example"), Some(2)), "{:#}", signed);
+        // Priya owns Ads: the suggestion on Campaign is hers, not Sam's
+        let priya = for_person(&ont, "Priya Shah", &around, None);
+        assert_eq!(kinds(&priya), [("suggestion".into(), "Campaign".into())]);
+        assert_eq!(priya["items"][0]["why"], "you own its area, Ads");
+        // accepted: off the next answer
+        let done = Around { pending: vec![crate::proposals::Proposal { status: "accepted".into(), ..p }, q], ..Default::default() };
+        assert_eq!(for_person(&ont, "Sam Lee", &done, Some(&set))["total"], 1);
+        // a team is nobody: nothing waits for it, and the page doesn't split for it
+        let team = for_person(&ont, "Growth team", &around, None);
+        assert_eq!((team["total"].as_u64(), team["split"].as_bool()), (Some(0), Some(false)), "{:#}", team);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A caller who may not read private definitions (an app's mail, an AI without the right) hears none of one: its
+    /// question is held back and counted, and a suggestion on it too.
+    #[test]
+    fn what_is_about_a_private_definition_is_held_back_for_a_caller_who_may_not_read_it() {
+        let (dir, ont) = acme("private");
+        let set = PrivateSet::of(&ont);
+        assert!(set.is_private(crate::private::Kind::Metric, "margin_secret"));
+        let p = suggestion_for_tests(&dir, "p-1", "logic/secret.yaml", "What we keep on a campaign.", "What we keep on a campaign, after fees.");
+        let around = Around { pending: vec![p], asked: vec![json!({ "id": "draft-priya", "who": "Priya Shah", "saves": 2, "says": "margin_secret moved, see the note", "at": "2026-12-16T09:40:00Z" })], ..Default::default() };
+        let shown = for_person(&ont, "Sam Lee", &around, None);
+        assert!(serde_json::to_string(&shown).unwrap().contains("margin_secret"));
+        let held = for_person(&ont, "Sam Lee", &around, Some(&set));
+        let text = serde_json::to_string(&held).unwrap();
+        assert!(!text.contains("margin_secret") && !text.contains("before tax"), "{}", text);
+        assert_eq!(held["held_back"], 2, "the question and the suggestion: {:#}", held);
+        assert_eq!(kinds(&held), [("review_asked".into(), "Priya Shah".into()), ("open_question".into(), "weekly_impressions".into())]);
+        assert_eq!(held["items"][0]["says"], crate::flags::PRIVATE_NOTE);
+        assert_eq!(held["items"][0]["page"], "#publish/of:priya");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

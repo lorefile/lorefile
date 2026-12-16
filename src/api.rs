@@ -1615,6 +1615,66 @@ pub enum Event {
         files: Vec<String>,
         /// What it changes, in one sentence.
         summary: String,
+        /// \[experimental\] `for` in JSON (0.4.23): who it waits for, by name as the space writes them ("Sam
+        /// Lee"), each once: the owner of each definition it changes, else that definition's area's owner and
+        /// reviewer. A team is nobody. Empty when nobody in particular, and when it is about a private
+        /// definition (unless private detail was asked for).
+        #[serde(rename = "for")]
+        waits_for: Vec<String>,
+        /// \[experimental\] Where it is on the page, as an address's fragment (`#review/p-20261216-1`): put the
+        /// page's own address in front.
+        page: String,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A person asked for a review of their branch (Ask for review, 0.4.23): it waits for
+    /// everyone who may accept it but them. Told at once: a person waits on a person.
+    #[non_exhaustive]
+    ReviewAsked {
+        /// The space's id.
+        space: String,
+        /// The review's id (`draft-priya`), as Needs you and [`Event::ReviewAnswered`] name it.
+        id: String,
+        /// Whose branch it is, by the name they go by ("Priya Shah", or the name your app's sign-in gave).
+        person: String,
+        /// Who asked.
+        by: Actor,
+        /// How many saves it holds.
+        saves: usize,
+        /// What they said about it, in their words; a note that names a private definition reads
+        /// "A note on a private definition: not shown here.", unless private detail was asked for.
+        says: String,
+        /// `for` in JSON: empty, which means everyone who may accept it but the person who asked.
+        #[serde(rename = "for")]
+        waits_for: Vec<String>,
+        /// Where to review it on the page (`#publish/of:priya`).
+        page: String,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A person answered an Ask for review (0.4.23): accepted all of it (`accepted`), part of it
+    /// (`part`, the rest stays on the branch), or said Not now (`not_now`). It waits for the person who asked.
+    #[non_exhaustive]
+    ReviewAnswered {
+        /// The space's id.
+        space: String,
+        /// The review's id (`draft-priya`).
+        id: String,
+        /// Whose branch it is, as [`Event::ReviewAsked`] named them.
+        person: String,
+        /// Who answered.
+        by: Actor,
+        /// `accepted`, `part` or `not_now`.
+        answer: String,
+        /// How many saves stayed on the branch.
+        left: usize,
+        /// Why, in the reviewer's words (empty when none was given); masked as `says` is.
+        why: String,
+        /// `for` in JSON: the person who asked, by name as the space writes them when People knows them.
+        #[serde(rename = "for")]
+        waits_for: Vec<String>,
+        /// Where they see it on the page: `#publish` (their branch) or, all accepted, `#history`.
+        page: String,
         /// When.
         at: String,
     },
@@ -1868,6 +1928,8 @@ impl Event {
             Event::EventsDropped { .. } => "events_dropped",
             Event::AnswerFlagged { .. } => "answer_flagged",
             Event::FlagClosed { .. } => "flag_closed",
+            Event::ReviewAsked { .. } => "review_asked",
+            Event::ReviewAnswered { .. } => "review_answered",
         }
     }
 
@@ -1886,7 +1948,9 @@ impl Event {
             | Event::CheckPassed { space, .. }
             | Event::SpaceChanged { space, .. }
             | Event::AnswerFlagged { space, .. }
-            | Event::FlagClosed { space, .. } => Some(space),
+            | Event::FlagClosed { space, .. }
+            | Event::ReviewAsked { space, .. }
+            | Event::ReviewAnswered { space, .. } => Some(space),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } => None,
         }
     }
@@ -1907,6 +1971,8 @@ impl Event {
             | Event::TokenUsed { at, .. }
             | Event::AnswerFlagged { at, .. }
             | Event::FlagClosed { at, .. }
+            | Event::ReviewAsked { at, .. }
+            | Event::ReviewAnswered { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -1925,7 +1991,9 @@ impl Event {
             | Event::CheckPassed { space, .. }
             | Event::SpaceChanged { space, .. }
             | Event::AnswerFlagged { space, .. }
-            | Event::FlagClosed { space, .. } => *space = name.to_string(),
+            | Event::FlagClosed { space, .. }
+            | Event::ReviewAsked { space, .. }
+            | Event::ReviewAnswered { space, .. } => *space = name.to_string(),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } => {}
         }
     }
