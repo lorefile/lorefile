@@ -566,6 +566,9 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_term" => (&["term", "means"], &["description", "file"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "sql", "owner", "caveats", "basis", "variants", "file"]),
         "set_metric" => (&["metric"], &["owner", "description", "caveats", "grain", "basis"]),
+        // preview known-questions@1 (0.4.22): a question people ask, with its recipe; the words or the recipe changed
+        "add_question" => (&["question", "asks", "answer", "uses"], &["also_asked", "params", "run", "owner", "caveats", "tags", "review_by", "file"]),
+        "set_question" => (&["question"], &["asks", "also_asked", "answer", "uses", "params", "run", "caveats", "tags"]),
         "add_field_set" => (&["name", "properties"], &["description"]),
         "include_field_set" => (&["type", "set"], &["prefix"]),
         "add_type" => (&["name"], &["domain", "description", "properties", "key", "extends", "where"]),
@@ -619,8 +622,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 48] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by",
+pub const OPS: [&str; 50] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -628,7 +631,7 @@ pub const OPS: [&str; 48] = [
 /// starts here until the promise lists it: `promote` (0.4.4, #75) and `set_review_by` (preview
 /// review-by@1, #77).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 3] = ["promote", "set_review_by", "set_decision_status"];
+pub const EXPERIMENTAL_OPS: [&str; 5] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question"];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
@@ -2061,6 +2064,8 @@ enum Target {
     Action(String),
     Function(String),
     Source(String),
+    /// A known question (preview `known-questions@1`), by its name.
+    Question(String),
 }
 
 /// "decided by Finance lead, 2026-11-20" or "2 decisions".
@@ -2163,6 +2168,7 @@ fn decision_target(body: &Json, op: &str) -> Result<Target, String> {
         "action" => Target::Action(name.clone()),
         "function" => Target::Function(name.clone()),
         "source" => Target::Source(name.clone()),
+        "question" | "known question" | "known_question" => Target::Question(name.clone()),
         "entity" | "type" | "field" | "link" | "binding" | "row" => match (sub("field"), sub("link"), sub("row"), body.get("binding").and_then(|b| b.as_bool()).unwrap_or(kind == "binding")) {
             (Some(f), _, _, _) => Target::Field(name.clone(), f),
             (_, Some(l), _, _) => Target::Link(name.clone(), l),
@@ -2184,6 +2190,7 @@ fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> R
         Target::Function(name) => record_lines(text, file, "functions", "function", name, ds),
         Target::Source(conn) => record_lines(text, file, "sources", "connection", conn, ds),
         Target::Entity(name) => record_lines(text, file, "entities", "entity", name, ds),
+        Target::Question(name) => record_lines(text, file, "questions", "question", name, ds),
         _ => edit_holder(text, file, target, &mut |m| push_decisions(m, ds)),
     }
 }
@@ -2261,6 +2268,7 @@ fn plan_decision_status(ws: &Workspace, body: &Json) -> Result<Patch, String> {
         Target::Link(n, l) => format!("link {}.{}", n, l),
         Target::Binding(n) => format!("{}'s binding", n),
         Target::Row(n, r) => format!("row {} of {}", r, n),
+        Target::Question(n) => format!("known question {}", n),
     };
     let by_day = crate::decisions::is_day(&which);
     let words = field(body, "statement").to_string();
@@ -2347,6 +2355,7 @@ fn plan_decision_status(ws: &Workspace, body: &Json) -> Result<Patch, String> {
         Target::Action(n) => format!("the action {}", part(n)),
         Target::Function(n) => format!("the function {}", part(n)),
         Target::Source(n) => format!("the source {}", n),
+        Target::Question(n) => format!("the known question {}", n),
     };
     Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: format!("marked as decided{}: \"{}\" (on {})", who, quoted, on) })
 }
@@ -2362,6 +2371,7 @@ fn edit_target(text: &str, file: &str, target: &Target, f: &mut dyn FnMut(&mut M
         Target::Action(name) => edit_item(text, file, "actions", "action", name, f),
         Target::Function(name) => edit_item(text, file, "functions", "function", name, f),
         Target::Source(conn) => edit_item(text, file, "sources", "connection", conn, f),
+        Target::Question(name) => edit_item(text, file, "questions", "question", name, f),
         Target::Entity(name) => edit_item(text, file, "entities", "entity", name, f),
         Target::Field(name, fld) => edit_item(text, file, "entities", "entity", name, |m| {
             let props = m.get_mut(key("properties")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| format!("{} has no fields of its own", name))?;
@@ -2396,10 +2406,15 @@ fn edit_target(text: &str, file: &str, target: &Target, f: &mut dyn FnMut(&mut M
 /// review date says a person looked again. Accept never moves one.
 fn plan_review_by(ws: &Workspace, body: &Json) -> Result<Patch, String> {
     let ont = ws.ont;
-    if !crate::review_dates::is_on(ont) {
+    let kind = field(body, "kind").to_ascii_lowercase();
+    // a known question's re-check date is part of `known-questions@1`, every other kind's of `review-by@1`
+    let question = matches!(kind.as_str(), "question" | "known question");
+    if question && !crate::questions::is_on(ont) {
+        return Err("a known question is preview `known-questions`, which this space doesn't turn on: a person turns it on with `lorefile preview on known-questions` first".into());
+    }
+    if !question && !crate::review_dates::is_on(ont) {
         return Err("`review_by` is preview `review-by`, which this space doesn't turn on: a person turns it on with `lorefile preview on review-by` first".into());
     }
-    let kind = field(body, "kind").to_ascii_lowercase();
     let name = field(body, "name").to_string();
     let date = field(body, "review_by").to_string();
     if !date.is_empty() && chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
@@ -2452,6 +2467,7 @@ fn plan_review_by(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                 "word" | "term" => Target::Word(name.clone()),
                 "action" => Target::Action(name.clone()),
                 "function" => Target::Function(name.clone()),
+                "question" | "known question" => Target::Question(name.clone()),
                 "entity" | "type" | "field" | "link" => match (sub("field"), sub("link")) {
                     (Some(f), _) => Target::Field(name.clone(), f),
                     (_, Some(l)) => Target::Link(name.clone(), l),
@@ -2470,6 +2486,7 @@ fn plan_review_by(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             let of = match &target {
                 Target::Field(e, f) => format!("field {}.{}", e, f),
                 Target::Link(e, l) => format!("link {}.{}", e, l),
+                Target::Question(q) => format!("known question {}", q),
                 _ => format!("{} {}", kind, name),
             };
             let (pk, item) = target_kind_name(&target);
@@ -2570,6 +2587,7 @@ fn plan_extra(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                 "action" => Target::Action(name.clone()),
                 "function" => Target::Function(name.clone()),
                 "source" => Target::Source(name.clone()),
+                "question" | "known question" => Target::Question(name.clone()),
                 "entity" | "type" | "field" | "link" => match (sub("field"), sub("link")) {
                     (Some(f), _) => Target::Field(name.clone(), f),
                     (_, Some(l)) => Target::Link(name.clone(), l),
@@ -2678,6 +2696,7 @@ fn plan_private(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                 PKind::Action => Target::Action(name.clone()),
                 PKind::Function => Target::Function(name.clone()),
                 PKind::Source => Target::Source(name.clone()),
+                PKind::Question => Target::Question(name.clone()),
                 _ => match (sub("field"), sub("link")) {
                     (Some(f), _) => Target::Field(name.clone(), f),
                     (_, Some(l)) => Target::Link(name.clone(), l),
@@ -2693,6 +2712,7 @@ fn plan_private(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                 Target::Action(n) => (PKind::Action, n.clone()),
                 Target::Function(n) => (PKind::Function, n.clone()),
                 Target::Source(n) => (PKind::Source, n.clone()),
+                Target::Question(n) => (PKind::Question, n.clone()),
                 Target::Field(e, f) => (PKind::Field, format!("{}.{}", e, f)),
                 Target::Link(e, l) => (PKind::Link, format!("{}.{}", e, l)),
                 Target::Entity(e) | Target::Binding(e) | Target::Row(e, _) => (PKind::Entity, e.clone()),
@@ -2776,6 +2796,7 @@ fn item_keys(t: &Target) -> Option<(&'static str, &'static str, String)> {
         Target::Function(n) => ("functions", "function", n.clone()),
         Target::Source(n) => ("sources", "connection", n.clone()),
         Target::Entity(n) => ("entities", "entity", n.clone()),
+        Target::Question(n) => ("questions", "question", n.clone()),
         _ => return None,
     })
 }
@@ -2824,6 +2845,7 @@ fn target_kind_name(t: &Target) -> (&'static str, String) {
         Target::Action(n) => ("action", n.clone()),
         Target::Function(n) => ("function", n.clone()),
         Target::Source(n) => ("source", n.clone()),
+        Target::Question(n) => ("question", n.clone()),
         Target::Entity(e) | Target::Field(e, _) | Target::Link(e, _) | Target::Binding(e) | Target::Row(e, _) => ("type", e.clone()),
     }
 }
@@ -2908,6 +2930,7 @@ fn target_file(ws: &Workspace, t: &Target) -> Result<String, String> {
         Target::Action(n) => ont.action(n).map(|a| a.file.clone()).ok_or_else(|| format!("no action named `{}`", n)),
         Target::Function(n) => ont.functions.get(n).map(|f| f.file.clone()).ok_or_else(|| format!("no function named `{}`", n)),
         Target::Source(n) => ont.sources.get(n).map(|s| s.file.clone()).ok_or_else(|| format!("no source named `{}`", n)),
+        Target::Question(n) => ont.questions.get(n).map(|q| q.file.clone()).ok_or_else(|| format!("no known question named `{}`", n)),
         Target::Link(from, l) => ont.relationship(&format!("{}.{}", from, l)).first().map(|r| r.file.clone()).ok_or_else(|| format!("{} has no link `{}`", from, l)),
         Target::Entity(n) | Target::Field(n, _) | Target::Binding(n) | Target::Row(n, _) => ty(n),
     }
@@ -3542,6 +3565,26 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let where_ = if !variants.is_empty() { format!("{} variants", variants.len()) } else if !sql.is_empty() { "sql".to_string() } else { let t = field(body, "tool"); if t.is_empty() { format!("{}.{}", field(body, "connection"), field(body, "table")) } else { format!("{} tool {}", field(body, "connection"), t) } };
             Ok(Patch { file: rel, text, kind: "metric".into(), name: name.clone(), summary: format!("added metric {} ({})", name, where_) })
         }
+        "add_question" => {
+            let (item, name) = crate::questions::op_item(ont, body)?;
+            // join the file the other questions live in, else logic/questions.yaml
+            let explicit = field(body, "file");
+            let sibling = ont.questions.values().next().map(|x| x.file.clone());
+            let file = if !explicit.is_empty() { explicit.to_string() } else { sibling.unwrap_or_else(|| ws.made("logic/questions.yaml")) };
+            let (rel, text) = append_list_item(ws, &file, "questions", item)?;
+            Ok(Patch { file: rel, text, kind: "question".into(), name: name.clone(), summary: format!("added known question {}", name) })
+        }
+        "set_question" => {
+            let name = field(body, "question").to_string();
+            let q = ont.questions.get(&name).ok_or_else(|| format!("no known question named `{}`; add it with add_question", name))?;
+            let file = q.file.clone();
+            let text = ws.read(&file)?;
+            let mut changed: Vec<String> = Vec::new();
+            let out = edit_item(&text, &file, "questions", "question", &name, |m| crate::questions::op_set(ont, body, m, &mut changed))?;
+            let recipe = changed.iter().any(|k| !crate::questions::WORDS.contains(&k.as_str()));
+            let summary = format!("changed {} of known question {}{}", changed.join(", "), name, if recipe { " (its recipe: a check of it ends)" } else { "" });
+            Ok(Patch { file, text: out, kind: "question".into(), name, summary })
+        }
         "set_metric" => {
             // words only: who owns it, what it is, its caveats, grain and basis. The recipe is what
             // the number is, so changing it is a new proposal of the metric, not a word fix.
@@ -4028,6 +4071,10 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                     let c = ont.constraint(&name).ok_or_else(|| format!("no guardrail with id `{}`", name))?;
                     (c.file.clone(), "constraints", "id", "constraint", c.id.clone())
                 }
+                "question" | "known question" => {
+                    let q = ont.questions.get(&name).ok_or_else(|| format!("no known question named `{}`", name))?;
+                    (q.file.clone(), "questions", "question", "question", q.name.clone())
+                }
                 other => return Err(format!("set_owner's kind is entity, metric, function, guardrail, source or area, not `{}`", other)),
             };
             // a name already in the space (an existing team address included) is used as written;
@@ -4042,7 +4089,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 }
             };
             let text = ws.read(&file)?;
-            let noun = match pk { "type" => "entity", "constraint" => "guardrail", k => k };
+            let noun = match pk { "type" => "entity", "constraint" => "guardrail", "question" => "known question", k => k };
             let new = match set_owner_line(&text, list, id_key, &item, &owner) {
                 Some(t) if owner_in_text(&t, list, id_key, &item).as_deref() == Some(owner.as_str()) || (owner.is_empty() && owner_in_text(&t, list, id_key, &item).is_none()) => t,
                 // a flow-style item, or a line edit that didn't land: the mapping (comments in this file go)
@@ -4074,6 +4121,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 Target::Link(n, l) => ("type", format!("{}.{}", n, l)),
                 Target::Binding(n) => ("type", format!("{}'s binding", n)),
                 Target::Row(n, r) => ("type", format!("{} row {}", n, r)),
+                Target::Question(n) => ("question", n.clone()),
             };
             let item = match &target { Target::Metric(m, _) => m.clone(), Target::Field(e, _) | Target::Link(e, _) | Target::Binding(e) | Target::Row(e, _) => e.clone(), _ => n.clone() };
             Ok(Patch { file, text: out, kind: k.into(), name: item, summary: format!("recorded a decision on {} ({})", n, decided_words(decided)) })
@@ -4122,6 +4170,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                     (_, Some(l)) => Target::Link(name.clone(), l),
                     _ => Target::Entity(name.clone()),
                 },
+                "question" | "known question" => Target::Question(name.clone()),
                 "guardrail" | "constraint" | "rule" => return Err("a guardrail is never retired: a rule runs or it doesn't. To leave it out of one action's check, use add_skip with the reason".into()),
                 other => return Err(format!("set_retired retires an entity (or its `field` or `link`), metric, word, action, function or source; not `{}`", other)),
             };
@@ -4170,6 +4219,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 Target::Action(n) => ("action", format!("action {}", n), n.clone()),
                 Target::Function(n) => ("function", format!("function {}", n), n.clone()),
                 Target::Source(n) => ("source", format!("source {}", n), n.clone()),
+                Target::Question(n) => ("question", format!("known question {}", n), n.clone()),
                 Target::Field(e, f) => ("type", format!("field {}.{}", e, f), e.clone()),
                 Target::Link(e, l) => ("type", format!("link {}.{}", e, l), e.clone()),
                 Target::Entity(e) | Target::Binding(e) | Target::Row(e, _) => ("type", format!("entity {}", e), e.clone()),

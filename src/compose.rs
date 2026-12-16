@@ -653,6 +653,7 @@ pub fn apply(raw: &mut Raw, root: &Path) {
         by_file(&mut raw.metrics, |x| &x.file);
         by_file(&mut raw.functions, |x| &x.file);
         by_file(&mut raw.field_sets, |x| &x.file);
+        by_file(&mut raw.questions, |x| &x.file);
     }
 }
 
@@ -1009,6 +1010,12 @@ fn merge(raw: &mut Raw, mut used: Raw, used_manifest: Option<Manifest>, label: &
     take!(metrics, "metric", |x: &crate::schema::MetricDef| x.name.clone());
     take!(functions, "function", |x: &crate::schema::FunctionDef| x.name.clone());
     take!(field_sets, "field set", |x: &crate::schema::FieldSet| x.name.clone());
+    // a base's known questions (preview `known-questions@1`): this space's own of the same name wins
+    for q in std::mem::take(&mut used.questions) {
+        if !raw.questions.iter().any(|y| y.name == q.name) {
+            raw.questions.push(q);
+        }
+    }
     // the used files are not this space's: they stay out of its Files (each definition's `file`
     // says `uses/<base>/…`, where it came from)
     raw.overrides.extend(used.overrides);

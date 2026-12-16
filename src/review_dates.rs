@@ -50,7 +50,7 @@ impl Due {
                 let which = self.name.split(" of ").next().unwrap_or("").trim();
                 format!("decision {} on {} \"{}\"", which, kind, owner)
             }
-            None => format!("{} \"{}\"", self.kind, self.name),
+            None => format!("{} \"{}\"", if self.kind == "question" { "known question" } else { self.kind }, self.name),
         }
     }
 

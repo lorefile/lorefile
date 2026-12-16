@@ -48,6 +48,9 @@ pub enum Kind {
     Word,
     /// One entry of a definition's `decided:`, named by `decision_name`.
     Decision,
+    /// A known question (preview `known-questions@1`): private when it says so, or when it uses a
+    /// private definition.
+    Question,
 }
 
 impl Kind {
@@ -66,6 +69,7 @@ impl Kind {
             Kind::Source => "source",
             Kind::Word => "word",
             Kind::Decision => "decision",
+            Kind::Question => "known question",
         }
     }
 
@@ -91,6 +95,7 @@ impl Kind {
             "source" | "connection" => Some(Kind::Source),
             "word" | "term" => Some(Kind::Word),
             "decision" => Some(Kind::Decision),
+            "question" | "known question" => Some(Kind::Question),
             _ => None,
         }
     }
@@ -110,6 +115,7 @@ impl Kind {
             "function" => Kind::Function,
             "area" => Kind::Area,
             "field_set" => Kind::FieldSet,
+            "question" => Kind::Question,
             _ => return None,
         })
     }
@@ -361,6 +367,11 @@ impl PrivateSet {
                 s.add(Item::new(Kind::Word, g.term.clone()), w, g.file_or_default(), None);
             }
         }
+        for q in ont.questions.values() {
+            if let Some(w) = mark(&q.file, q.private) {
+                s.add(Item::new(Kind::Question, q.name.clone()), w, &q.file, None);
+            }
+        }
 
         // 2. a private area: its sub-areas
         for d in &ont.manifest.domains {
@@ -505,6 +516,27 @@ impl PrivateSet {
                 if let Some(w) = why {
                     s.add(item, w, &file, Some(owner.clone()));
                 }
+            }
+        }
+        // 9. a known question that uses a private definition, or runs on a private source, is private
+        for q in ont.questions.values() {
+            let item = Item::new(Kind::Question, q.name.clone());
+            if s.has_item(&item) {
+                continue;
+            }
+            let by = crate::questions::used(ont, q).into_iter().find_map(|u| {
+                let i = match &u {
+                    crate::questions::Used::Entity(e) => Item::new(Kind::Entity, e.clone()),
+                    crate::questions::Used::Field(e, f) => Item::new(Kind::Field, format!("{e}.{f}")),
+                    crate::questions::Used::Link(e, l) => Item::new(Kind::Link, format!("{e}.{l}")),
+                    crate::questions::Used::Metric(m) => Item::new(Kind::Metric, m.clone()),
+                    crate::questions::Used::Function(f) => Item::new(Kind::Function, f.clone()),
+                };
+                s.is_private(i.kind, &i.name).then_some(i)
+            });
+            let by = by.or_else(|| q.run.as_ref().map(|r| Item::new(Kind::Source, r.connection.trim())).filter(|i| s.is_private(i.kind, &i.name)));
+            if let Some(i) = by {
+                s.add(item, Why::With(i), &q.file, None);
             }
         }
         s
@@ -1011,6 +1043,7 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
             public_decisions(set, Kind::Metric, &name, &mut m.decided);
         }
         // functions: an input or output of a private entity reads `(private)`
+        o.questions.retain(|n, _| !hid(Kind::Question, n));
         o.functions.retain(|n, _| !hid(Kind::Function, n));
         for f in o.functions.values_mut() {
             let name = f.name.clone();
@@ -1079,6 +1112,7 @@ pub fn trust_private(set: &PrivateSet, k: crate::trust::Kind, n: &str) -> bool {
         T::Action => set.is_private(Kind::Action, n),
         T::Function => set.is_private(Kind::Function, n),
         T::Source => set.is_private(Kind::Source, n),
+        T::Question => set.is_private(Kind::Question, n),
     }
 }
 
@@ -2155,6 +2189,7 @@ pub fn present(ont: &Ontology, item: &Item) -> bool {
         Kind::Source => ont.sources.contains_key(n),
         Kind::Word => ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(n)),
         Kind::Decision => decided_lists(ont).iter().any(|(o, _, list)| (1..=list.len()).any(|i| decision_name(o.kind, &o.name, i) == n)),
+        Kind::Question => ont.questions.contains_key(n),
     }
 }
 
@@ -2662,6 +2697,7 @@ fn subject_of(item: &Item, on: Option<&Item>) -> Option<Subject> {
         Kind::Word => s("term", &item.name),
         Kind::Area => None,
         Kind::Decision => on.and_then(|o| subject_of(o, None)),
+        Kind::Question => s("question", &item.name),
     }
 }
 

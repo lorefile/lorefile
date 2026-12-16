@@ -437,7 +437,7 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
       var sec = section(str(g.words) + ' · ' + t);
       rows.slice(0, 3).forEach(function (r) {
         if (r.question !== undefined) questions([r], sec);
-        else add(sec, line('·', '', [el('div', 'clamp', str(r.summary || r.name || '')), el('div', 'sub', [str(r.who), day(r.at)].filter(Boolean).join(' · '))]));
+        else add(sec, line('·', '', [el('div', 'clamp', str(r.summary || r.asks || r.cause || r.name || '')), el('div', 'sub', [str(r.who), day(r.at)].filter(Boolean).join(' · '))]));
       });
       if (t > Math.min(rows.length, 3)) add(sec, el('div', 'sub', '+ ' + (t - Math.min(rows.length, 3)) + ' more'));
       add(c, sec);
@@ -449,7 +449,54 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
     if (b) { add(foot, b); add(c, foot); }
   }
 
-  var DRAW = { save: saveCard, entity: entityCard, health: healthCard, strip: stripCard, needs_you: needsCard };
+  // ---- the can_answer card (known questions, 0.4.22): what the AI was told first, in a person's words ----
+  var ANSWER_STATE = { checked: 'Checked answer', past: 'Known question · past its re-check date', lapsed: 'Known question · needs a re-check', accepted: 'Known question · accepted', proposed: 'Known question · not reviewed', ungraded: 'Known question · not reviewed' };
+  function usesWords(uses) {
+    // Agreement · AgreementIssue (status, raised_on) · Partner
+    var order = [], fields = {};
+    arr(uses).forEach(function (u) {
+      var s = str(u), i = s.indexOf('.'), e = i < 0 ? s : s.slice(0, i);
+      if (order.indexOf(e) < 0) { order.push(e); fields[e] = []; }
+      if (i >= 0) fields[e].push(s.slice(i + 1));
+    });
+    return order.map(function (e) { return fields[e].length > 1 ? e + ' (' + fields[e].join(', ') + ')' : e; }).join(' · ');
+  }
+  function answerCard(d, c) {
+    var space = spaceOf(d), k = arr(d.known)[0], verdict = str(d.verdict), foot = el('div', 'foot');
+    var head, tone;
+    if (k) { head = ANSWER_STATE[str(k.state)] || 'Known question'; tone = k.state === 'checked' ? 'ok' : 'warn'; }
+    else if (verdict === 'covered') { head = 'Not known · built from ' + (space ? space + '’s' : 'the space’s') + ' definitions'; tone = 'warn'; }
+    else { head = 'Can’t be answered yet'; tone = 'bad'; }
+    add(c, eyebrow(space, [head.toUpperCase()], tone));
+    add(c, el('div', 'title', str(k ? k.asks : d.question)));
+    var s = el('div', 'sec');
+    add(s, line(k && k.state === 'checked' ? '✓' : k ? '!' : verdict === 'covered' ? '·' : '✗', tone, [el('span', null, str(d.say))]));
+    add(c, s);
+    if (k) {
+      var u = section('Uses'); add(u, el('div', 'clamp', usesWords(k.uses))); add(c, u);
+      var ps = Object.keys(k.params && typeof k.params === 'object' ? k.params : {});
+      if (ps.length) { var kv = el('div', 'kv'); add(kv, el('div', 'k', 'You may change')); add(kv, el('div', 'v', ps.join(', '))); add(c, kv); }
+    } else {
+      // what changes the verdict is counted, as the sentence counts it; what only asks for care is listed after it
+      var soft = ['not_reviewed', 'no_metric', 'past_review'], miss = arr(d.missing), n = miss.filter(function (x) { return soft.indexOf(x.what) < 0; }).length;
+      if (miss.length) {
+        var m = section(n ? (n === 1 ? '1 THING IS MISSING' : n + ' THINGS ARE MISSING') : 'SAY SO WHEN YOU USE IT');
+        miss.slice(0, 5).forEach(function (x) {
+          var w = x.what === 'nothing_named' ? 'Nothing here is called “' + arr(x.words).map(str).join('”, “') + '”' : x.what === 'no_data' ? str(x.on) + ' has no data source' : x.what === 'open_question' ? 'Open question on ' + str(x.on) + (x.asked_of ? ' · asked of ' + str(x.asked_of) : '') : x.what === 'not_reviewed' ? str(x.on) + ' is not reviewed' : x.what === 'not_here' ? 'Nothing is called ' + str(x.name) : x.what === 'retired' ? str(x.on) + ' is retired' : x.what === 'no_metric' ? 'No metric for this number' : x.what === 'past_review' ? str(x.on) + ' is past its review date' : x.what === 'no_column' ? 'No column feeds ' + str(x.on) : str(x.on || x.what);
+          add(m, line('·', '', [el('div', 'clamp', w)]));
+        });
+        add(c, m);
+      }
+      var cov = arr(d.covers);
+      if (cov.length && verdict === 'covered') { var cv = section('Built from'); add(cv, el('div', 'clamp', cov.map(function (x) { return str(x.by) + (x.grade ? ' (' + str(x.grade) + ')' : ''); }).join(' · '))); add(c, cv); }
+    }
+    var b = button(k ? 'Open in Lorefile' : 'Open Known questions', d.open_at, true, foot);
+    if (b) add(foot, b);
+    add(foot, el('div', 'note', 'Lorefile keeps the recipe. Your AI runs it with its own login.'));
+    add(c, foot);
+  }
+
+  var DRAW = { save: saveCard, entity: entityCard, health: healthCard, strip: stripCard, needs_you: needsCard, answer: answerCard };
   tellSize();
 })();
 </script>

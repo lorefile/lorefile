@@ -293,10 +293,13 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
     r.diags.extend(ont.preview_diags.iter().cloned());
     r.diags.extend(crate::preview::w153(&ont.previews_on));
     r.diags.extend(crate::preview::w154(&ont.previews_on, &ont.preview_uses));
-    // W166: a review date that is past, or is no date (preview `review-by@1`, #77)
-    if crate::review_dates::is_on(ont) {
+    // W166: a review date that is past, or is no date (preview `review-by@1`, #77; a known question's
+    // re-check date is part of `known-questions@1`)
+    if crate::review_dates::is_on(ont) || crate::questions::is_on(ont) {
         r.diags.extend(crate::review_dates::w166(ont));
     }
+    // E045 to E047 and W187 to W193: what is wrong with a known question (preview `known-questions@1`)
+    r.diags.extend(crate::questions::checks(ont));
     // W169: a policy entry that can't do what it says (preview `origin-policy@1`, #76)
     if crate::policy::is_on(ont) {
         r.diags.extend(crate::policy::w169(ont));
@@ -1192,6 +1195,13 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
         for (k, name) in ont.graded.every() {
             let st = ont.graded.get(*k, name);
             if let (true, Some(rec)) = (st.changed, &st.record) {
+                // a known question's check lapses when what it uses changes: it says what changed (0.4.22)
+                if *k == crate::trust::Kind::Question {
+                    let cause = ont.questions.get(name.as_str()).and_then(|q| crate::questions::lapse_cause(ont, q)).map(|(_, c)| c).unwrap_or_else(|| "its recipe or something it uses changed".into());
+                    let then = if rec.grade == crate::schema::Grade::Checked { format!("was checked by {} on {}", crate::trust::who_said(&rec.by), rec.at) } else { format!("was {} ({}, {})", rec.grade.word(), crate::trust::who_said(&rec.by), rec.at) };
+                    r.warn_on("W113", f, subject_of(*k, name), format!("known question {} {}; {}, so it no longer stands. Run it again and report the check (record_check)", name, then, cause));
+                    continue;
+                }
                 // a kind that picks its parent's rows was graded together with that parent's source
                 let via = (*k == crate::trust::Kind::Binding).then(|| ont.types.get(name.as_str())).flatten().filter(|t| t.is_where_kind()).and_then(|t| t.rows_of.clone());
                 let why = via.map(|b| format!(", perhaps because {}'s source changed (its rows are {}'s)", b, b)).unwrap_or_default();
@@ -1897,12 +1907,15 @@ pub fn warnings_fixed_and_left(before: &Report, after: &Report) -> (Vec<&'static
 }
 
 pub fn agent_fixes(d: &Diag) -> bool {
-    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176" | "W181" | "W182" | "W183" | "W184") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
+    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176" | "W181" | "W182" | "W183" | "W184" | "W187" | "W188" | "W189" | "W190" | "W192" | "W193") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
 }
 
 /// How to fix a warning, in plain words for an agent (0.4.15): the change in the file first, then the
 /// op that makes it, and never by making up what nobody said.
 pub fn fix_for(d: &Diag) -> Option<String> {
+    if let Some(fix) = crate::questions::fix_for(d) {
+        return Some(fix);
+    }
     let name = d.subject.as_ref().map(|s| s.name.as_str()).unwrap_or("the entity");
     Some(match d.code {
         "W182" => format!("Leave those fields empty: send {}'s file without them in that row, or propose_patch `set_row {{type: {}, key, set: {{field: null}}}}`; a field that is not a key may be empty unless `required: true`. If the text means not known rather than doesn't apply, ask it as an open question on the row (a `decided:` entry, `status: open`) instead. If someone decided it doesn't apply, keep that as a decision on the row, already made (`status: decided`), with the `by` and `source` you were told; if nobody said it, just leave the field empty.", name, name),

@@ -1,0 +1,9 @@
+entity: Partner
+area: Partnerships
+description: A data partner.
+properties:
+  partner_id: { type: string, key: true, description: The partner's key. }
+  name: { type: string, description: The partner's name. }
+instances:
+  - { partner_id: globex, name: Globex }
+  - { partner_id: initech, name: Initech }

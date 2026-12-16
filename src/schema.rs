@@ -2256,6 +2256,11 @@ pub struct TrustBook {
     pub functions: IndexMap<String, TrustRecord>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub sources: IndexMap<String, TrustRecord>,
+    /// Known questions' grades (preview `known-questions@1`, 0.4.22): the preview table lists this
+    /// section, not the frozen format (`preview::is_preview_line`), and the loader refuses it while the space
+    /// doesn't turn the preview on.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub questions: IndexMap<String, TrustRecord>,
     /// Pairs a person said are different on purpose, so W115–W117 stay quiet about them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct: Vec<Distinct>,
@@ -2476,7 +2481,7 @@ fn scalar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     })
 }
 
-fn scalar_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+pub(crate) fn scalar_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let s = scalar(d)?;
     Ok(if s.is_empty() { None } else { Some(s) })
 }

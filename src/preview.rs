@@ -27,7 +27,7 @@ pub const HAS_TEST_PREVIEW: bool = false;
 
 /// The kinds of definition a preview may add a key to (and `extra:` sits on), in the words messages
 /// use, each with the names `stability/format-5.txt` lists its keys under.
-pub const KINDS: [(&str, &[&str]); 15] = [
+pub const KINDS: [(&str, &[&str]); 16] = [
     ("space", &["ontology"]),
     ("area", &["area"]),
     ("sub-area", &["sub_area"]),
@@ -43,6 +43,8 @@ pub const KINDS: [(&str, &[&str]); 15] = [
     ("source", &["source"]),
     ("word", &["glossary_term"]),
     ("decision", &["decision"]),
+    // a known question (`known-questions@1`, 0.4.22): a kind of its own, in a file of its own
+    ("question", &["question"]),
 ];
 
 /// Where a preview stands in this copy of Lorefile.
@@ -123,9 +125,43 @@ const REVIEW_BY: Preview = Preview { name: "review-by", revision: 1, about: "A r
 /// may not land by Accept or need more than one person.
 const ORIGIN_POLICY: Preview = Preview { name: "origin-policy", revision: 1, about: "Where a decided fact came from (`origin:` on a decision) and a `policy:` in ontology.yaml on which changes an Accept may not land or that need several people.", keys: &[("decision", "origin"), ("space", "policy")], since: "0.4.4", state: State::Current };
 
+/// Every key of a known question, each gated: a file of known questions loads only with the preview on.
+const QUESTION_KEYS: &[(&str, &str)] = &[
+    ("question", "question"),
+    ("question", "asks"),
+    ("question", "also_asked"),
+    ("question", "answer"),
+    ("question", "uses"),
+    ("question", "params"),
+    ("question", "run"),
+    ("question", "owner"),
+    ("question", "caveats"),
+    ("question", "tags"),
+    ("question", "decided"),
+    ("question", "private"),
+    ("question", "retired"),
+    ("question", "extra"),
+    ("question", "review_by"),
+];
+
+/// `known-questions@1` (0.4.22, `specs/2026-12-16-known-questions.md`): the questions a business asks,
+/// each with its recipe and who checked it, in files whose top key is `questions:`, and their grades in
+/// the `questions:` section of `trust.yaml`.
+pub const KNOWN_QUESTIONS: Preview = Preview {
+    name: "known-questions",
+    revision: 1,
+    about: "Known questions: what people ask, the recipe that answers it and who checked it, in a file of `questions:` (and `questions:` in trust.yaml). MCP `can_answer` finds them.",
+    keys: QUESTION_KEYS,
+    since: "0.4.22",
+    state: State::Current,
+};
+
+/// The top keys of the kinds of file a preview adds: the frozen format's list of files leaves them out.
+pub const FILE_KINDS: &[(&str, &str)] = &[("questions", "known-questions")];
+
 /// The previews this Lorefile ships.
 #[cfg(not(test))]
-const TABLE: &[Preview] = &[EXTEND, REVIEW_BY, ORIGIN_POLICY];
+const TABLE: &[Preview] = &[EXTEND, REVIEW_BY, ORIGIN_POLICY, KNOWN_QUESTIONS];
 
 /// Test builds: the shipped previews, then the test-only ones. `test-flag@1` is the test-only
 /// preview phase 1 names; the others give the replaced, withdrawn and stable states something to
@@ -135,6 +171,7 @@ const TABLE: &[Preview] = &[
     EXTEND,
     REVIEW_BY,
     ORIGIN_POLICY,
+    KNOWN_QUESTIONS,
     Preview { name: "test-flag", revision: 1, about: "A flag on an action, for tests.", keys: &[("action", "test_flag")], since: "0.4", state: State::Current },
     Preview { name: "test-shape", revision: 1, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4", state: State::Replaced { name: "test-shape", revision: 2 } },
     Preview { name: "test-shape", revision: 2, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4.1", state: State::Current },
@@ -224,6 +261,10 @@ pub fn read(listed: &[String]) -> (Vec<Named>, Vec<String>) {
 /// `stability/format-5.txt`, since the table, not the frozen format, says what it is.
 pub fn is_preview_line(path: &str) -> bool {
     let Some((owner, key)) = path.split_once('.') else { return false };
+    // a kind of file a preview adds has its grades in trust.yaml's section of the same name (`questions:`)
+    if owner == "trust_book" && FILE_KINDS.iter().any(|(top, _)| *top == key) {
+        return true;
+    }
     // a key that holds a shape of its own (`policy:`) lists what is inside it too: `ontology.policy[].when`
     let key = key.split(['.', '[']).next().unwrap_or(key);
     TABLE.iter().any(|p| p.keys.iter().any(|(k, y)| *y == key && KINDS.iter().any(|(kind, names)| kind == k && names.contains(&owner))))
@@ -318,6 +359,9 @@ pub fn definitions<'a>(rel: &str, value: &'a Yaml) -> Vec<Def<'a>> {
         plain(top, "function", "function", &mut out);
     } else if has("functions") {
         list("functions").into_iter().for_each(|m| plain(m, "function", "function", &mut out));
+    } else if has("questions") {
+        // known questions (`known-questions@1`): each is a definition of its own kind, with its decisions
+        list("questions").into_iter().for_each(|m| plain(m, "question", "question", &mut out));
     } else if has("trust") || has("people") {
         // written by Lorefile only, and no definitions in them
     } else if has("terms") {
@@ -518,8 +562,17 @@ pub fn gate(on: &[Named], rel: &str, value: &Yaml) -> Vec<Diag> {
     uses_in(rel, value)
         .into_iter()
         .filter(|u| !names_key(on, u.kind, u.key))
+        // a known question is a kind of its own: said once, by its name, not once per key
+        .filter(|u| u.kind != "question" || u.key == "question")
         .map(|u| {
             let owner = words(u.kind, &u.owner);
+            if u.kind == "question" {
+                let message = match current(u.preview) {
+                    Some(p) => format!("known question {} is a preview. Turn it on with `lorefile preview on {}`, or take the file out.", u.owner, p.name),
+                    None => format!("known question {} was part of preview `{}`, which Lorefile {} no longer has. Take the file out.", u.owner, u.preview, v),
+                };
+                return diag(Level::Error, "E037", &u.file, u.subject.clone(), message);
+            }
             let message = match current(u.preview) {
                 Some(p) => format!("`{}:` on {} is a preview. Turn it on with `lorefile preview on {}`, or take the key out.", u.key, owner, p.name),
                 None => format!("`{}:` on {} was part of preview `{}`, which Lorefile {} no longer has. Take the key out.", u.key, owner, u.preview, v),

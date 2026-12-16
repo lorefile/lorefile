@@ -1,0 +1,5 @@
+connection: acme_warehouse
+kind: bigquery
+project: acme-data
+dataset: partnerships
+description: Acme's warehouse. Every agent reads it with its own login.

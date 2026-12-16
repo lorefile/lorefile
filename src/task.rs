@@ -197,7 +197,7 @@ fn text_words(text: &str) -> Vec<String> {
 
 /// The prefix rule: the same word (of three letters or more), or one starts with the other and
 /// the shorter has four letters or more. So `an` never matches inside `plan`.
-fn word_match(a: &str, b: &str) -> bool {
+pub(crate) fn word_match(a: &str, b: &str) -> bool {
     let (la, lb) = (a.chars().count(), b.chars().count());
     if a == b {
         return la >= 3;

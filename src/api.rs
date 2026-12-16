@@ -3944,7 +3944,9 @@ impl ServeOptions {
     /// `lorefile serve --replace-item`: for an app that connects AI apps its own way, so a person sees
     /// one set of instructions. `item` is one of
     ///
-    /// - `how_to_use`: "How to use it", in the side menu's Use group;
+    /// - `how_to_use`: your link in the side menu's Use group, after Known questions (0.4.22: the page's own
+    ///   "How to use it" became Known questions, and its steps to connect an AI moved to the top of Agents,
+    ///   which a replaced `how_to_use` leaves out);
     /// - `agents`: "Agents", in the same group;
     /// - `connect_agent`: "Connect an agent", in the footer and in the header's "⋯" menu;
     /// - `data`: "Data & SQL", in the Use group (a build without the `duckdb` feature never shows it);

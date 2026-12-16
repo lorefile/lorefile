@@ -75,7 +75,7 @@ pub fn e038(owner: &str, extra: &IndexMap<String, Yaml>) -> Vec<String> {
 
 /// Where W155 says a real key goes, for each kind of definition: beside the key that names it (for
 /// a guardrail, beside its rule), or beside the second when the real key is the first.
-const BESIDE: [(&str, &str, &str); 15] = [
+const BESIDE: [(&str, &str, &str); 16] = [
     ("space", "name", "description"),
     ("area", "name", "description"),
     ("sub-area", "name", "description"),
@@ -91,6 +91,8 @@ const BESIDE: [(&str, &str, &str); 15] = [
     ("source", "connection", "kind"),
     ("word", "term", "means"),
     ("decision", "statement", "by"),
+    // a known question (preview `known-questions@1`)
+    ("question", "question", "asks"),
 ];
 
 /// A key as W155 compares it: lower case, without `_` and `-` (`Applies-To` is `applies_to`).
@@ -154,6 +156,7 @@ pub fn keys_of(kind: &str) -> Vec<String> {
         "source" => SOURCE_KEYS.iter().map(|k| k.to_string()).collect(),
         "word" => real_keys::<GlossaryTerm>(),
         "decision" => real_keys::<Decision>(),
+        "question" => crate::questions::KEYS.iter().map(|k| k.to_string()).collect(),
         _ => Vec::new(),
     }
 }
@@ -319,6 +322,13 @@ pub fn every_definition(ont: &Ontology) -> Vec<Owned<'_>> {
         let top = ("word", g.term.clone());
         out.add("word", g.term.clone(), g.file_or_default(), &on, &g.extra, g.review_by.as_deref(), None, &top);
         out.decided("word", &g.term, &g.decided, g.file_or_default(), &on, &top);
+    }
+    // known questions (preview `known-questions@1`): a question's review date is its re-check date
+    for q in ont.questions.values() {
+        let on = Some(("question", q.name.clone()));
+        let top = ("question", q.name.clone());
+        out.add("question", q.name.clone(), &q.file, &on, &q.extra, q.review_by.as_deref(), None, &top);
+        out.decided("question", &q.name, &q.decided, &q.file, &on, &top);
     }
     out.0
 }

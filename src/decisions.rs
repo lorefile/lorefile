@@ -429,6 +429,10 @@ pub fn all(ont: &Ontology) -> Vec<Row> {
     for s in ont.sources.values() {
         push("source", s.connection.clone(), &s.connection, &s.file, &s.decided);
     }
+    // a known question's decisions (preview `known-questions@1`)
+    for q in ont.questions.values() {
+        push("question", q.name.clone(), &q.name, &q.file, &q.decided);
+    }
     // approved exceptions are decisions too: a skip that says who and when, and every waiver
     for a in ont.actions.values() {
         for k in a.skips.iter().filter(|k| k.by.is_some() || k.at.is_some() || k.source.is_some()) {

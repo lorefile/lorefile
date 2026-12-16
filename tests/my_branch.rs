@@ -563,10 +563,10 @@ fn cards_are_declared_over_http_drawn_from_the_text_and_never_over_stdio() {
     let port = srv.port;
     let t = team(port);
     let claude = sams_claude(&t);
-    // tools/list: the six card tools say which page draws them; nothing else does
+    // tools/list: the seven card tools say which page draws them; nothing else does
     let list = rpc(port, &claude, "tools/list", json!({}));
     let with: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter(|x| x["_meta"]["ui"]["resourceUri"].is_string()).map(|x| x["name"].as_str().unwrap()).collect();
-    let mut want = vec!["propose_patch", "propose_change", "propose_bundle", "describe", "summary", "needs_you"];
+    let mut want = vec!["propose_patch", "propose_change", "propose_bundle", "describe", "summary", "needs_you", "can_answer"];
     want.sort();
     let mut got = with.clone();
     got.sort();

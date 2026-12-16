@@ -581,7 +581,7 @@ const MENU_GROUP: &str = "Links";
 const INSIDE: &str = "inside:";
 
 /// The page's own items an app can replace with a link of its own or hide (#137), by the names they
-/// keep: "How to use it" and "Agents" in the side menu's Use group, and "Connect an agent" in the
+/// keep: "How to use it" (since 0.4.22 an app's own link after Known questions) and "Agents" in the side menu's Use group, and "Connect an agent" in the
 /// footer (and in the header's "⋯" menu, which opens the same thing).
 /// Since 0.4.21 also "Data & SQL" in the Use group (`data`, for an app that wants no SQL page), and the link to
 /// where sign-ins are managed (`team`: People's last line and Settings, Lorefile's own Settings › Team without it).
@@ -5534,6 +5534,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             // the sidebar's seven Build counts and the Needs you sum, worked out in Rust (chat cards): the page, the
             // MCP `summary` and `needs_you`, and their cards read the same numbers
             j["build"] = json!(crate::needs::build(ont));
+            // known questions (preview `known-questions@1`): the sidebar's count, and whether the page keeps them
+            if crate::questions::is_on(ont) {
+                j["questions"] = json!(crate::questions::counts(ont));
+            }
             let mut around = crate::needs::Around { waiting: j["proposals_pending"].as_u64().unwrap_or(0) as usize, ..Default::default() };
             if let (Some(me), false) = (header_name(req).or_else(|| req.me.person().map(|p| p.name.clone())), space.builtin) {
                 if let Ok(Some(repo)) = crate::branch::Repo::of(&space.dir, &spaces_root) {

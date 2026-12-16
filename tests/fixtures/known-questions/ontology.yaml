@@ -1,0 +1,7 @@
+name: acme
+format: 5
+description: Acme works with data partners. Priya Shah runs partnerships; Sam Lee is the analyst.
+preview: [known-questions]
+areas:
+  - name: Partnerships
+    description: Data partners, their agreements and what goes wrong.

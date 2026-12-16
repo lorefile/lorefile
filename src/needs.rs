@@ -64,7 +64,8 @@ pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows
     let f = crate::page::facts(ont);
     let n = |k: &str| f[k].as_u64().unwrap_or(0) as usize;
     let settle = crate::decisions::to_settle(ont);
-    let in_use = ont.graded.list().into_iter().filter(|j| j["grade"] == "proposed" || j.get("changed_since").is_some()).count();
+    // a known question an AI saved counts here too (preview `known-questions@1`); a lapsed check counts below, once per cause
+    let in_use = ont.graded.list().into_iter().filter(|j| j["grade"] == "proposed" || j.get("changed_since").is_some()).count() + crate::questions::in_use(ont);
     // a large space's page counts these a page at a time (`/api/list`): not worked out on every summary here
     let unreached = if ont.is_large() { 0 } else { ont.coverage(crate::reach::Coverage::Unreached).len() };
     let mut groups: Vec<Json> = Vec::new();
@@ -105,6 +106,11 @@ pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows
     add("rules_unreached", "rule no action checks", unreached, vec![]);
     add("two_meanings", "word with two meanings", diag("W117"), vec![]);
     add("no_column", "field no column feeds", diag("W133"), vec![]);
+    // known questions (preview `known-questions@1`): a check that lapsed (one row per cause), and one past its date
+    let (recheck, past) = crate::questions::needs(ont);
+    // one row per cause, counted once each: a change to a busy entity ends many checks at once (decision 5)
+    add("question_recheck", "known question needs a re-check", recheck.len(), recheck.into_iter().take(rows).collect());
+    add("question_past", "known question past its re-check date", past.len(), past.into_iter().take(rows).collect());
     // the person's branch is counted once, and said with how many saves it holds
     if let (Some((saves, _)), Some(g)) = (&around.branch, groups.iter_mut().find(|g| g["kind"] == "branch")) {
         g["saves"] = json!(saves);
