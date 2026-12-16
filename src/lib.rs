@@ -159,6 +159,7 @@ mod decisions;
 mod duck;
 mod edit;
 mod events;
+mod flags;
 #[cfg(feature = "cli")]
 mod examples;
 mod format4;

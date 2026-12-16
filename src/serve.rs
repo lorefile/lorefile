@@ -513,10 +513,14 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
     if h.spaces.is_some() && *method == Method::Post && matches!(path, "/api/spaces" | "/api/examples/add") {
         return refuse(HOST_NO_NEW_SPACE);
     }
+    // "This answer is wrong" (0.4.22): anyone signed in may flag an answer, readers too; a flag edits nothing
+    if *method == Method::Post && path == "/api/flags" {
+        return None;
+    }
     match h.level {
         tokens::Level::Read => refuse(HOST_PAGE_READ_ONLY),
         tokens::Level::Propose => {
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back")
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/flags/close")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
                 || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
             if open { None } else { refuse(HOST_PAGE_SUGGEST) }
@@ -1465,6 +1469,102 @@ fn migrate_space(st: &mut State<'_>, spaces_root: &Path, body: &Json, by: &str) 
     }
 }
 
+/// How long the person who flagged an answer sees its outcome under Needs you › Recently closed.
+const FLAG_RECENT_DAYS: i64 = 14;
+
+/// "This answer is wrong" (0.4.22): `GET /api/flags` (the open flags, the ones this person closed lately, and the
+/// definitions a `?flag=` link names, as `names`), `POST /api/flags` (anyone signed in, readers too: a flag edits
+/// nothing) and `POST /api/flags/close` (whoever may edit). The page shows every definition to the people it signs
+/// in, so nothing is masked here; `needs_you` and events mask private names.
+#[allow(clippy::too_many_arguments)] // the request's parts, as the other routes take them
+fn flags_api(req: &Asked, st: &crate::spaces::Loaded, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, json_body: bool, editable: bool, builtin: bool) -> Resp {
+    let ont = &st.ont;
+    let me = req.me.person().map(|p| p.name.clone()).or_else(|| header_name(req));
+    let viewer = crate::flags::Viewer { person: me.as_deref(), person_id: req.me.id(), hide: None };
+    let answered = crate::flags::answered_on(ont);
+    let activity = proposals::activity(&st.dir, 500);
+    let shown = |f: &crate::flags::Flag| crate::flags::shown(f, ont, &answered, &activity, &viewer);
+    if *method == Method::Get && path == "/api/flags" {
+        let all = crate::flags::all(&st.dir);
+        let open: Vec<Json> = crate::flags::needs_rows(&st.dir, ont, &viewer).iter().filter_map(|r| all.iter().find(|f| Some(f.id.as_str()) == r["id"].as_str())).filter_map(shown).collect();
+        let since = (chrono::Utc::now() - chrono::Duration::days(FLAG_RECENT_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let recent: Vec<Json> = all.iter().filter_map(shown).filter(|j| j["state"] != "open" && j["mine"] == true && j["closed_at"].as_str().is_none_or(|t| t >= since.as_str())).take(20).collect();
+        let mut j = json!({ "open": open, "recent": recent, "may_flag": !builtin, "may_close": editable && req.me.host().is_none_or(|h| h.level != tokens::Level::Read), "most_open": crate::flags::MOST_OPEN, "note_max": crate::flags::NOTE_MAX });
+        if let Some(id) = params.get("id") {
+            j["flag"] = all.iter().find(|f| &f.id == id).and_then(shown).unwrap_or(Json::Null);
+        }
+        // a link's names, read against main: one that isn't there is left out without a word
+        if let Some(names) = params.get("names") {
+            j["names"] = json!(crate::flags::read_link(names).into_iter().filter_map(|(k, n)| {
+                let name = crate::flags::resolve(ont, k, &n)?;
+                Some(json!({ "kind": k.word(), "name": name, "owner": crate::flags::owner(ont, k, &name) }))
+            }).collect::<Vec<_>>());
+        }
+        return json_response_private(200, &j);
+    }
+    if *method != Method::Post {
+        return json_response(405, &json!({ "error": "method not allowed" }));
+    }
+    if !write_allowed(req) {
+        return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    if !json_body {
+        return json_response_private(415, &json!({ "error": "send the body as application/json" }));
+    }
+    if builtin {
+        return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY }));
+    }
+    // who: the person the page signed in, else the name typed in this browser; never a name the flag's sheet types
+    let Some(name) = me.clone() else {
+        return json_response_private(400, &json!({ "error": "Type your name first: a flag says who sent it.", "name_needed": true }));
+    };
+    let by = crate::trust::by_words(Some(&name), "page");
+    if crate::trust::who_said(&by) == "a person" {
+        return json_response_private(400, &json!({ "error": "Type your name first: a flag says who sent it.", "name_needed": true }));
+    }
+    if path == "/api/flags" {
+        let about: Vec<(crate::ontology::Listed, String)> = match body.get("about") {
+            Some(Json::Array(a)) => crate::flags::read_link(&a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(",")),
+            Some(Json::String(s)) => crate::flags::read_link(s),
+            _ => Vec::new(),
+        };
+        return match crate::flags::file(&st.dir, ont, &name, req.me.id(), str_field(body, "note"), &about) {
+            Ok(f) => {
+                crate::flags::told_filed(&st.dir, ont, &by, &f);
+                json_response_private(200, &json!({ "ok": true, "joined": f.joined, "flag": shown(&f.flag) }))
+            }
+            Err(e) => json_response_private(if e == crate::flags::TOO_MANY { 429 } else { 400 }, &json!({ "error": cap_first(&e) })),
+        };
+    }
+    // closing: whoever may edit
+    if !editable {
+        return json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit to close a flag", "editable": false }));
+    }
+    let id = str_field(body, "id");
+    let state = str_field(body, "state");
+    let done = if state == "right" {
+        // "It's right as it is": the why went in as a decision on the definition, an edit as any other. The flag says
+        // so, and closes once the decision is on main
+        crate::flags::answer(&st.dir, id, crate::flags::Answer { by: by.clone(), at: proposals::now(), save: String::new(), says: str_field(body, "why").chars().take(300).collect() })
+    } else {
+        crate::flags::close(&st.dir, ont, id, &by, state, str_field(body, "why")).inspect(|f| crate::flags::told_closed(&st.dir, &by, f))
+    };
+    for f in crate::flags::settle(&st.dir, ont) {
+        crate::flags::told_closed(&st.dir, f.closed_by.as_deref().unwrap_or("Lorefile"), &f);
+    }
+    match done.map(|_| crate::flags::get(&st.dir, id)) {
+        Ok(Some(f)) => json_response_private(200, &json!({ "ok": true, "flag": shown(&f) })),
+        Ok(None) => json_response_private(404, &json!({ "error": format!("there is no flag {}", id) })),
+        Err(e) => json_response_private(409, &json!({ "error": cap_first(&e) })),
+    }
+}
+
+/// A sentence with its first letter in capitals.
+fn cap_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 /// `--require-review` (#108): no definition reaches main without the Accept of a person other than the
 /// one who wrote it. Every route that may write is refused unless it is listed here: it writes no
 /// definition, it lands on a draft or in the queue, it is an Accept (`decide` looks at who), a grade,
@@ -1479,6 +1579,8 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
         "/api/examples/add" => true,
         "/api/proposals/accept" | "/api/proposals/accept_group" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/sign" | "/api/proposals/take_back" => true,
         "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" => true,
+        // a flag, and closing one, touch only `.lorefile/flags/`; "right as it is" is an edit, on the person's draft
+        "/api/flags" | "/api/flags/close" => true,
         "/api/git/undo" | "/api/git/init" | "/api/git/commit" | "/api/git/remote" | "/api/git/push" => true,
         "/api/git/sync" => body.get("status").and_then(|v| v.as_bool()).unwrap_or(false),
         // an edit on the page goes to the person's draft; `answer` refuses one that has none to go to
@@ -5338,6 +5440,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return resp;
     }
 
+    // "This answer is wrong" (0.4.22, specs/2026-12-16-usage-and-flags.md, Part 2)
+    if path == "/api/flags" || path == "/api/flags/close" {
+        let editable = base_edit.allow && !space.builtin;
+        let resp = match read(&slot) {
+            Ok(st) => flags_api(req, &st, &method, &path, params, &body, json_body, editable, space.builtin),
+            Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+        };
+        touched();
+        return resp;
+    }
+
     let st = match read(&slot) {
         Ok(st) => st,
         Err(e) => {
@@ -5543,6 +5656,9 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     }
                 }
             }
+            // answers flagged as wrong (0.4.22): the ones on what this person answers for first
+            let me = header_name(req).or_else(|| req.me.person().map(|p| p.name.clone()));
+            around.flags = crate::flags::needs_rows(&st.dir, ont, &crate::flags::Viewer { person: me.as_deref(), person_id: req.me.id(), hide: None });
             // a large space's page counts Needs you a page at a time, as before
             if !ont.is_large() {
                 j["needs"] = crate::needs::of(ont, &st.report.diags, &around, 0);

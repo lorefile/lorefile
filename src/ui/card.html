@@ -370,8 +370,9 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
       add(c, s);
     }
     if (num(d.waiting)) add(c, add(el('div', 'sec'), el('div', 'sub', plural(num(d.waiting), 'suggestion') + ' waiting on it')));
-    var foot = el('div', 'foot'), b = button('Open ' + str(d.name) + ' in Lorefile', d.open_at, true, foot);
-    if (b) { add(foot, b); add(c, foot); }
+    // the second button (0.4.22): "This is wrong" opens Lorefile's page on its flag sheet, as the first opens the page
+    var foot = el('div', 'foot'), b = button('Open ' + str(d.name) + ' in Lorefile', d.open_at, true, foot), w = button('This is wrong', d.flag_at, false, foot);
+    if (b || w) { add(foot, b, w); add(c, foot); }
   }
 
   // ---- the health card and its strip ----

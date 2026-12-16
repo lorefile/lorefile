@@ -11,10 +11,12 @@ enum Error::NewerFormat { message: String }
 enum Error::NotFound { dir: std::path::PathBuf }
 enum Error::Refused { message: String }
 enum Event [non_exhaustive] Clone, Debug, PartialEq, Serialize; serde(tag = "kind", rename_all = "snake_case")   [experimental]
+enum Event::AnswerFlagged { space: String, id: String, by: Actor, about: Vec<String>, at: String }   [experimental]
 enum Event::BranchSaved { space: String, save: String, actor: Actor, person: String, files: Vec<String>, summary: String, at: String }   [experimental]
 enum Event::CheckBlocked { space: String, action: String, actor: Actor, caller: Option<String>, known_by: Option<String>, verdict: String, failed: Vec<String>, warned: Vec<String>, requires_approval_from: String, at: String }   [experimental]
 enum Event::CheckPassed { space: String, action: String, actor: Actor, caller: Option<String>, known_by: Option<String>, verdict: String, failed: Vec<String>, warned: Vec<String>, requires_approval_from: String, at: String }   [experimental]
 enum Event::EventsDropped { count: u64, at: String }   [experimental]
+enum Event::FlagClosed { space: String, id: String, by: Actor, state: String, at: String }   [experimental]
 enum Event::ProposalAccepted { space: String, id: String, by: Actor, commit: Option<String>, files: Vec<String>, partial: bool, at: String }   [experimental]
 enum Event::ProposalApproved { space: String, id: String, by: Actor, approvals: usize, needed: usize, at: String }   [experimental]
 enum Event::ProposalCreated { space: String, id: String, actor: Actor, files: Vec<String>, summary: String, at: String }   [experimental]
