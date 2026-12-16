@@ -8,7 +8,7 @@
 use crate::ontology::Ontology;
 use crate::schema::{PeopleFile, Person};
 use indexmap::IndexMap;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value as Json};
 
 /// The people file, at the root of the space. Written by Lorefile only.
@@ -120,12 +120,13 @@ pub fn signin_person(names: &[String], signin: &str) -> Option<String> {
 /// Everyone People names who is a person, not a team, by their main name, and every sign-in it has seen (0.4.21):
 /// what `signin_person` looks in. The sign-ins only tell it when two of them spell one name.
 pub fn named(ont: &Ontology) -> Vec<String> {
-    let file = ont.people.as_ref();
+    let book = Book::of(ont);
     let mut out: Vec<String> = ont.people_seen().people.iter().filter(|p| !p.team).flat_map(|p| std::iter::once(p.name.clone()).chain(p.signins.iter().cloned())).collect();
-    if let Some(f) = file {
-        out.extend(f.people.iter().filter(|p| !holds_not_people(p) && !is_team(file, &p.name)).map(|p| p.name.trim().to_string()));
+    if let Some(f) = ont.people.as_ref() {
+        out.extend(f.people.iter().filter(|p| !holds_not_people(p) && !book.is_team(&p.name)).map(|p| p.name.trim().to_string()));
     }
-    out.sort_by_key(|n| fold(n));
+    // each name folded once, not at every comparison (a stable sort, as `sort_by_key` is)
+    out.sort_by_cached_key(|n| fold(n));
     out.dedup_by(|a, b| fold(a) == fold(b));
     out
 }
@@ -143,18 +144,140 @@ pub fn shown(name: &str) -> String {
     }
 }
 
-/// The `people.yaml` entry a name belongs to: by its name or one of its other spellings.
+/// The `people.yaml` entry a name belongs to: by its name or one of its other spellings. It reads the whole file:
+/// for many names, look them up in a `Book` (`entry_in` for a loaded space).
 pub fn entry_for<'a>(file: Option<&'a PeopleFile>, name: &str) -> Option<&'a Person> {
     let k = fold(name);
     file?.people.iter().find(|p| fold(&p.name) == k || p.also.iter().any(|a| fold(a) == k))
 }
 
-/// Team or person, in order: `people.yaml` says so; an address; the whole word "team"; else a person.
-pub fn is_team(file: Option<&PeopleFile>, name: &str) -> bool {
-    if let Some(t) = entry_for(file, name).and_then(|p| p.team) {
-        return t;
+/// `entry_for` in a loaded space, looked up in its `people.yaml` index (0.4.24).
+pub fn entry_in<'a>(ont: &'a Ontology, name: &str) -> Option<&'a Person> {
+    Book::of(ont).entry(name)
+}
+
+/// `people.yaml` by name (0.4.24): each entry under the fold of its name and of each other spelling, worked out once,
+/// so a name is looked up, never found by reading the whole list. A space that named 10,000 people read the list
+/// for every name it met, and its first answer took over two minutes.
+#[derive(Debug, Default)]
+pub struct Index {
+    /// The first entry, in the file's order, whose name or other spelling has this fold: what `entry_for` finds.
+    first: HashMap<String, usize>,
+    /// Each entry's name, folded.
+    names: Vec<String>,
+    /// The first entry whose own name has this fold.
+    by_name: HashMap<String, usize>,
+    /// The entries, in order, that list this fold as another spelling; never the one for names that are not people.
+    also_of: HashMap<String, Vec<usize>>,
+    /// Every name and other spelling of the entries that are people: all but the one for names that are not people.
+    people: HashSet<String>,
+    /// The other spellings of the entry for names that are not people.
+    not_people: HashSet<String>,
+}
+
+impl Index {
+    pub fn new(file: Option<&PeopleFile>) -> Index {
+        let mut ix = Index::default();
+        let not = fold(NOT_PEOPLE);
+        for (i, p) in file.map(|f| f.people.as_slice()).unwrap_or_default().iter().enumerate() {
+            let name = fold(&p.name);
+            // `holds_not_people`, with the name folded once
+            let held = name == not;
+            ix.first.entry(name.clone()).or_insert(i);
+            ix.by_name.entry(name.clone()).or_insert(i);
+            if !held {
+                ix.people.insert(name.clone());
+            }
+            for a in &p.also {
+                let a = fold(a);
+                ix.first.entry(a.clone()).or_insert(i);
+                if held {
+                    ix.not_people.insert(a);
+                } else {
+                    let v = ix.also_of.entry(a.clone()).or_default();
+                    if v.last() != Some(&i) {
+                        v.push(i);
+                    }
+                    ix.people.insert(a);
+                }
+            }
+            ix.names.push(name);
+        }
+        ix
     }
-    name.contains('@') || fold(name).split(|c: char| !c.is_alphanumeric()).any(|w| w == "team")
+}
+
+/// A `people.yaml` and its `Index`: what People looks names up in.
+#[derive(Clone, Copy)]
+pub struct Book<'a> {
+    file: Option<&'a PeopleFile>,
+    index: &'a Index,
+}
+
+impl<'a> Book<'a> {
+    /// A loaded space's, its index built once (`Ontology::people_lookups`).
+    pub fn of(ont: &'a Ontology) -> Book<'a> {
+        Book { file: ont.people.as_ref(), index: &ont.people_lookups().index }
+    }
+
+    /// A file's, with the index built from that same file.
+    pub fn new(file: Option<&'a PeopleFile>, index: &'a Index) -> Book<'a> {
+        Book { file, index }
+    }
+
+    /// `entry_for`, looked up.
+    pub fn entry(&self, name: &str) -> Option<&'a Person> {
+        self.entry_folded(&fold(name))
+    }
+
+    fn entry_folded(&self, k: &str) -> Option<&'a Person> {
+        let i = *self.index.first.get(k)?;
+        self.file?.people.get(i)
+    }
+
+    /// Who People counts a name as: the fold of its entry's name when it has one, else its own fold.
+    fn key_of(&self, name: &str) -> String {
+        let k = fold(name);
+        match self.index.first.get(&k) {
+            Some(i) => self.index.names[*i].clone(),
+            None => k,
+        }
+    }
+
+    /// Team or person, in order: `people.yaml` says so; an address; the whole word "team"; else a person.
+    pub fn is_team(&self, name: &str) -> bool {
+        let k = fold(name);
+        if let Some(t) = self.entry_folded(&k).and_then(|p| p.team) {
+            return t;
+        }
+        name.contains('@') || k.split(|c: char| !c.is_alphanumeric()).any(|w| w == "team")
+    }
+}
+
+/// What People looks names up in for one loaded space (0.4.24), worked out the first time it is asked
+/// (`Ontology::people_lookups`): `people.yaml` by name, and every owner spelling by its fold.
+#[derive(Debug, Default)]
+pub struct Lookups {
+    index: Index,
+    spellings: Spellings,
+}
+
+impl Lookups {
+    pub fn of(ont: &Ontology) -> Lookups {
+        Lookups { index: Index::new(ont.people.as_ref()), spellings: spellings_by_fold(&owners(ont)) }
+    }
+}
+
+/// Whether People already has a name, by its fold: an owner or a reviewer, or an entry of `people.yaml` by its name
+/// or another spelling, never the entry for names that are not people (W181's question, looked up).
+pub fn knows(ont: &Ontology, folded: &str) -> bool {
+    let l = ont.people_lookups();
+    l.spellings.contains_key(folded) || l.index.people.contains(folded)
+}
+
+/// Whether a name, by its fold, is one someone marked "Not a person" (W181).
+pub fn marked_not_person(ont: &Ontology, folded: &str) -> bool {
+    ont.people_lookups().index.not_people.contains(folded)
 }
 
 /// A `by` from trust.yaml, history or the activity log, as a person's name: `None` for agents,
@@ -380,13 +503,23 @@ pub struct Derived {
     pub same_person: Vec<[String; 2]>,
     /// Names someone marked "Not a person" (0.4.19): kept in `people.yaml`, left out of `people`.
     pub not_people: Vec<String>,
+    /// `find`'s lookup (0.4.24): the first of `people` each spelling's fold belongs to, built the first time it asks.
+    found: std::sync::OnceLock<HashMap<String, usize>>,
 }
 
 impl Derived {
     /// The person a written name is: their entry, by any of their spellings.
     pub fn find(&self, name: &str) -> Option<&One> {
-        let k = fold(name);
-        self.people.iter().find(|p| fold(&p.name) == k || p.also.iter().chain(p.signins.iter()).any(|a| fold(a) == k))
+        let found = self.found.get_or_init(|| {
+            let mut m: HashMap<String, usize> = HashMap::new();
+            for (i, p) in self.people.iter().enumerate() {
+                for n in std::iter::once(&p.name).chain(p.also.iter()).chain(p.signins.iter()) {
+                    m.entry(fold(n)).or_insert(i);
+                }
+            }
+            m
+        });
+        found.get(&fold(name)).and_then(|i| self.people.get(*i))
     }
 
     pub fn to_json(&self) -> Json {
@@ -408,7 +541,7 @@ pub fn derive(ont: &Ontology, extra: &[Seen]) -> Derived {
     let (people, unowned) = everyone(ont, extra);
     let same_person = same_person(&people, ont.people.as_ref());
     let not_people = ont.people.as_ref().and_then(|f| f.people.iter().find(|p| holds_not_people(p))).map(|p| p.also.clone()).unwrap_or_default();
-    Derived { people, unowned, same_person, not_people }
+    Derived { people, unowned, same_person, not_people, ..Default::default() }
 }
 
 /// Everyone who owns, reviews or approves something, as `derive` names them, without the "same
@@ -420,12 +553,15 @@ pub fn answering(ont: &Ontology) -> Vec<One> {
 /// `derive`'s list and what nobody owns.
 fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str, Vec<String>>) {
     let file = ont.people.as_ref();
-    // key → person; the key is the people.yaml entry's fold when there is one, else the name's fold
+    // names are looked up in people.yaml's index, each once (0.4.24): never by reading the file for every name
+    let book = Book::of(ont);
+    // key → person; the key is the people.yaml entry's fold when there is one, else the name's fold. `see` returns
+    // where the person is in the map, so its caller adds to the same person without looking the name up again
     let mut map: IndexMap<String, One> = IndexMap::new();
-    let key_of = |name: &str| -> String { entry_for(file, name).map(|p| fold(&p.name)).unwrap_or_else(|| fold(name)) };
-    let see = |map: &mut IndexMap<String, One>, name: &str, source: &'static str, is_owner: bool, at: Option<&str>| {
-        let k = key_of(name);
-        let e = map.entry(k).or_default();
+    let see = |map: &mut IndexMap<String, One>, name: &str, source: &'static str, is_owner: bool, at: Option<&str>| -> usize {
+        let e = map.entry(book.key_of(name));
+        let i = e.index();
+        let e = e.or_default();
         let s = e.spellings.entry(name.trim().to_string()).or_insert((0, false));
         s.0 += 1;
         s.1 |= is_owner;
@@ -437,6 +573,7 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
                 e.last_seen = Some(at);
             }
         }
+        i
     };
     // people.yaml first, so someone nobody mentions is still listed ("owns nothing")
     if let Some(f) = file {
@@ -451,11 +588,8 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
     let mut unowned: IndexMap<&'static str, Vec<String>> = IndexMap::new();
     let all_owners = owners(ont);
     for (kind, item, who, _) in &all_owners {
-        see(&mut map, who, "owner", true, None);
-        let k = key_of(who);
-        if let Some(e) = map.get_mut(&k) {
-            e.owns.entry(kind).or_default().push(item.clone());
-        }
+        let i = see(&mut map, who, "owner", true, None);
+        map[i].owns.entry(kind).or_default().push(item.clone());
     }
     for m in ont.metrics.values().filter(|m| m.owner.trim().is_empty()) {
         unowned.entry("metric").or_default().push(m.name.clone());
@@ -468,19 +602,15 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
         for k in crate::trust::Kind::ALL {
             for r in crate::trust::entries(book, k).values() {
                 if let Some(n) = person_from_by(&r.by) {
-                    see(&mut map, &n, "trust", false, Some(&r.at));
-                    if let Some(e) = map.get_mut(&key_of(&n)) {
-                        e.decided += 1;
-                    }
+                    let i = see(&mut map, &n, "trust", false, Some(&r.at));
+                    map[i].decided += 1;
                 }
             }
         }
         for d in &book.distinct {
             if let Some(n) = person_from_by(&d.by) {
-                see(&mut map, &n, "trust", false, Some(&d.at));
-                if let Some(e) = map.get_mut(&key_of(&n)) {
-                    e.decided += 1;
-                }
+                let i = see(&mut map, &n, "trust", false, Some(&d.at));
+                map[i].decided += 1;
             }
         }
     }
@@ -490,11 +620,10 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
     // who approves which actions (People #3): named in `requires_approval_from`
     for (action, names) in approvals(ont) {
         for n in names {
-            see(&mut map, &n, "approval", false, None);
-            if let Some(e) = map.get_mut(&key_of(&n)) {
-                if !e.approves.contains(&action) {
-                    e.approves.push(action.clone());
-                }
+            let i = see(&mut map, &n, "approval", false, None);
+            let e = &mut map[i];
+            if !e.approves.contains(&action) {
+                e.approves.push(action.clone());
             }
         }
     }
@@ -503,22 +632,21 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
         if d.by.trim().is_empty() || owner_ok(d.by.trim()).is_err() {
             continue;
         }
-        see(&mut map, d.by.trim(), "decision", false, if d.at.is_empty() { None } else { Some(d.at.as_str()) });
-        if let Some(e) = map.get_mut(&key_of(d.by.trim())) {
-            let what = format!("{} {}", d.on, d.name);
-            if !e.made.contains(&what) {
-                e.made.push(what);
-            }
+        let i = see(&mut map, d.by.trim(), "decision", false, if d.at.is_empty() { None } else { Some(d.at.as_str()) });
+        let e = &mut map[i];
+        let what = format!("{} {}", d.on, d.name);
+        if !e.made.contains(&what) {
+            e.made.push(what);
         }
     }
-    fold_signins(&mut map, file);
+    fold_signins(&mut map, &book);
     let mut people: Vec<One> = map
         .into_values()
         // the names someone said are not people (0.4.19): in people.yaml, never in the list, unless one owns,
         // reviews or approves something (an owner written since), which is listed and said
-        .filter(|e| !(e.spellings.keys().any(|s| entry_for(file, s).is_some_and(holds_not_people)) && e.owns_count() == 0 && e.approves.is_empty()))
+        .filter(|e| !(e.spellings.keys().any(|s| book.entry(s).is_some_and(holds_not_people)) && e.owns_count() == 0 && e.approves.is_empty()))
         .map(|mut e| {
-            let entry = e.spellings.keys().find_map(|s| entry_for(file, s)).cloned();
+            let entry = e.spellings.keys().find_map(|s| book.entry(s)).cloned();
             e.name = match &entry {
                 Some(p) => p.name.trim().to_string(),
                 // a name over a sign-in's (0.4.19), then the spelling used most, then one written in an owner field,
@@ -540,7 +668,7 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
                 e.notes.push("marked Not a person, but owns or approves something: give that a person or a team".into());
             }
             e.left = entry.as_ref().and_then(|p| p.left.clone());
-            e.team = is_team(file, &e.name);
+            e.team = book.is_team(&e.name);
             let f = fold(&e.name);
             if matches!(f.as_str(), "tbd" | "none" | "?" | "n/a" | "nobody" | "todo" | "-") {
                 e.notes.push("this isn't a person: name a real owner".into());
@@ -551,7 +679,8 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
         })
         .filter(|e| !e.name.is_empty())
         .collect();
-    people.sort_by(|a, b| b.owns_count().cmp(&a.owns_count()).then(b.approves.len().cmp(&a.approves.len())).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    // most owned first, then most approved, then by name: each name lower-cased once (a stable sort, as before)
+    people.sort_by_cached_key(|p| (std::cmp::Reverse(p.owns_count()), std::cmp::Reverse(p.approves.len()), p.name.to_lowercase()));
     (people, unowned)
 }
 
@@ -560,22 +689,39 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
 /// exact match, a person's full name (two words or more, never a team), one person who has it, and one sign-in
 /// that spells it (two accounts spelling one name stay apart, for a person to say). The sign-in is kept apart
 /// (`signins`): shown, and never written to `people.yaml` by a rename, a merge or "Not a person".
-fn fold_signins(map: &mut IndexMap<String, One>, file: Option<&PeopleFile>) {
+fn fold_signins(map: &mut IndexMap<String, One>, book: &Book) {
     let local_of = |e: &One| -> Option<String> {
         let locals: Vec<String> = e.spellings.keys().filter_map(|s| signin_local(s)).map(squash).collect();
         (!locals.is_empty() && locals.len() == e.spellings.len() && locals.iter().all(|l| l == &locals[0] && !l.is_empty())).then(|| locals[0].clone())
     };
-    let keys: Vec<String> = map.keys().cloned().collect();
-    let locals: Vec<(String, String)> = keys.iter().filter_map(|k| map.get(k).and_then(local_of).map(|l| (k.clone(), l))).collect();
+    let locals: Vec<(String, String)> = map.iter().filter_map(|(k, e)| local_of(e).map(|l| (k.clone(), l))).collect();
+    if locals.is_empty() {
+        return;
+    }
+    // how many sign-ins spell each name, and who has each full name (two words or more, not a sign-in, never a
+    // team) by its squashed form, each worked out once (0.4.24), not for every sign-in again. Joining never changes
+    // them: what leaves the map is a sign-in alone, and what a person gains is sign-ins
+    let mut spelled: HashMap<&str, usize> = HashMap::new();
+    for (_, l) in &locals {
+        *spelled.entry(l.as_str()).or_default() += 1;
+    }
+    let mut full: HashMap<String, Vec<String>> = HashMap::new();
+    for (k, o) in map.iter() {
+        let mut mine: Vec<String> = o.spellings.keys().filter(|s| signin_local(s).is_none() && fold(s).split_whitespace().count() >= 2 && !book.is_team(s)).map(|s| squash(s)).collect();
+        mine.sort();
+        mine.dedup();
+        for q in mine {
+            full.entry(q).or_default().push(k.clone());
+        }
+    }
     for (k, local) in &locals {
-        if locals.iter().filter(|(_, l)| l == local).count() != 1 {
+        if spelled.get(local.as_str()) != Some(&1) {
             continue;
         }
-        let full = |s: &str| signin_local(s).is_none() && squash(s) == *local && fold(s).split_whitespace().count() >= 2 && !is_team(file, s);
-        let into: Vec<String> = map.iter().filter(|(k2, o)| *k2 != k && o.spellings.keys().any(|s| full(s))).map(|(k2, _)| k2.clone()).collect();
+        let into: Vec<&String> = full.get(local).map(|v| v.iter().filter(|k2| *k2 != k).collect()).unwrap_or_default();
         let [to] = into.as_slice() else { continue };
         let Some(e) = map.shift_remove(k) else { continue };
-        let t = map.get_mut(to).expect("found above");
+        let t = map.get_mut(*to).expect("found above");
         for s in e.spellings.keys() {
             if !t.signins.contains(s) {
                 t.signins.push(s.clone());
@@ -620,48 +766,116 @@ fn fold_signins(map: &mut IndexMap<String, One>, file: Option<&PeopleFile>) {
 /// once spaces and punctuation go, or two names of 5+ letters differ by one letter. Never a team
 /// with a person, never a pair `people.yaml` says are two people.
 fn same_person(people: &[One], file: Option<&PeopleFile>) -> Vec<[String; 2]> {
-    // each name's forms worked out once, and the pairs `people.yaml` keeps apart as a set: the pairs are still every
-    // two names, but each costs a few comparisons (0.4.21 review: 400 names took seconds)
-    let apart: std::collections::HashSet<(String, String)> = file.map(|f| f.not_same.iter().flat_map(|p| [(fold(&p[0]), fold(&p[1])), (fold(&p[1]), fold(&p[0]))]).collect()).unwrap_or_default();
-    struct Form {
-        folded: String,
-        shown: String,
-        words: Vec<String>,
-        squashed: String,
-        letters: usize,
-        chars: usize,
-    }
-    let forms: Vec<Form> = people
-        .iter()
-        .map(|p| {
-            let shown = fold(&shown(&p.name));
-            Form { folded: fold(&p.name), words: shown.split_whitespace().map(str::to_string).collect(), squashed: squash(&p.name), letters: shown.chars().filter(|c| c.is_alphabetic()).count(), chars: shown.chars().count(), shown }
-        })
-        .collect();
+    // each name's forms worked out once, and the pairs `people.yaml` keeps apart as a set
+    let apart: HashSet<(String, String)> = file.map(|f| f.not_same.iter().flat_map(|p| [(fold(&p[0]), fold(&p[1])), (fold(&p[1]), fold(&p[0]))]).collect()).unwrap_or_default();
+    let forms: Vec<Form> = people.iter().map(|p| Form::of(&p.name)).collect();
     let mut out = Vec::new();
-    for (i, a) in people.iter().enumerate() {
-        let fa = &forms[i];
-        for (j, b) in people.iter().enumerate().skip(i + 1) {
-            let fb = &forms[j];
-            if a.team != b.team {
-                continue;
-            }
-            let prefix = |s: &[String], l: &[String]| s.len() < l.len() && l[..s.len()] == *s;
-            let squashed = fa.squashed == fb.squashed;
-            // one letter apart needs lengths at most one apart: the distance is worked out only then
-            let one_off = fa.letters >= 5 && fb.letters >= 5 && fa.chars.abs_diff(fb.chars) <= 1 && edit_distance(&fa.shown, &fb.shown) == 1;
-            let alike = prefix(&fa.words, &fb.words) || prefix(&fb.words, &fa.words) || squashed || one_off;
-            if alike && !apart.contains(&(fa.folded.clone(), fb.folded.clone())) {
-                // the shorter name first: "Priya" and "Priya Shah"
-                if a.name.len() <= b.name.len() {
-                    out.push([a.name.clone(), b.name.clone()]);
-                } else {
-                    out.push([b.name.clone(), a.name.clone()]);
-                }
+    // only the pairs that share something are compared (0.4.24), in the order every two were before: the same
+    // pairs, in the same order
+    for (i, j) in alike_candidates(&forms) {
+        let (a, b, fa, fb) = (&people[i], &people[j], &forms[i], &forms[j]);
+        if a.team != b.team {
+            continue;
+        }
+        if fa.alike(fb) && !apart.contains(&(fa.folded.clone(), fb.folded.clone())) {
+            // the shorter name first: "Priya" and "Priya Shah"
+            if a.name.len() <= b.name.len() {
+                out.push([a.name.clone(), b.name.clone()]);
+            } else {
+                out.push([b.name.clone(), a.name.clone()]);
             }
         }
     }
     out
+}
+
+/// A name's forms for "Same person?", worked out once.
+struct Form {
+    folded: String,
+    /// How the page shows it, folded: "finance@x" is "finance team".
+    shown: String,
+    words: Vec<String>,
+    squashed: String,
+    letters: usize,
+    chars: usize,
+}
+
+impl Form {
+    fn of(name: &str) -> Form {
+        let shown = fold(&shown(name));
+        Form { folded: fold(name), words: shown.split_whitespace().map(str::to_string).collect(), squashed: squash(name), letters: shown.chars().filter(|c| c.is_alphabetic()).count(), chars: shown.chars().count(), shown }
+    }
+
+    /// One name is the first word(s) of the other, the two match once spaces and punctuation go, or both have 5+
+    /// letters and they are one letter apart.
+    fn alike(&self, b: &Form) -> bool {
+        let prefix = |s: &[String], l: &[String]| s.len() < l.len() && l[..s.len()] == *s;
+        // one letter apart needs lengths at most one apart: the distance is worked out only then
+        let one_off = self.letters >= 5 && b.letters >= 5 && self.chars.abs_diff(b.chars) <= 1 && edit_distance(&self.shown, &b.shown) == 1;
+        prefix(&self.words, &b.words) || prefix(&b.words, &self.words) || self.squashed == b.squashed || one_off
+    }
+}
+
+/// Every two names (`i < j`, sorted, once each) that may be `alike`, found by what they share, not by trying every
+/// two (0.4.24: 10,000 names were 50 million comparisons). It finds every alike pair, and a few that are not:
+/// - one name's words are the first words of the other's: the other's first words are looked up;
+/// - the same squashed form: the names that have it;
+/// - one letter apart: two such names share the name itself or the name with one letter left out ("priya shah",
+///   "priya shaw" both give "priya sha"; "sam lee" is "sam leee" with one letter left out).
+fn alike_candidates(forms: &[Form]) -> Vec<(usize, usize)> {
+    fn within(group: &[usize], out: &mut Vec<(usize, usize)>) {
+        for (x, &i) in group.iter().enumerate() {
+            out.extend(group[x + 1..].iter().map(|&j| (i, j)));
+        }
+    }
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut by_words: HashMap<&[String], Vec<usize>> = HashMap::new();
+    for (i, f) in forms.iter().enumerate() {
+        by_words.entry(f.words.as_slice()).or_default().push(i);
+    }
+    for (j, f) in forms.iter().enumerate() {
+        for n in 0..f.words.len() {
+            if let Some(v) = by_words.get(&f.words[..n]) {
+                out.extend(v.iter().map(|&i| (i.min(j), i.max(j))));
+            }
+        }
+    }
+    let mut by_squash: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, f) in forms.iter().enumerate() {
+        by_squash.entry(f.squashed.as_str()).or_default().push(i);
+    }
+    for g in by_squash.values() {
+        within(g, &mut out);
+    }
+    let mut by_near: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (i, f) in forms.iter().enumerate().filter(|(_, f)| f.letters >= 5) {
+        let cs: Vec<char> = f.shown.chars().collect();
+        // with each letter left out in turn, then whole (`skip` past the end)
+        let mut keys: Vec<u64> = (0..=cs.len()).map(|skip| near_key(&cs, skip)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for k in keys {
+            by_near.entry(k).or_default().push(i);
+        }
+    }
+    for g in by_near.values() {
+        within(g, &mut out);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A hash of the letters of `cs` with the one at `skip` left out: equal letters give equal hashes. Two different
+/// ones that hash alike only make one more pair to compare.
+fn near_key(cs: &[char], skip: usize) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (n, c) in cs.iter().enumerate() {
+        if n != skip {
+            h = (h ^ u64::from(*c)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -681,7 +895,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// `describe` uses): `(main, team)`. The main name is the people.yaml entry, else the spelling the
 /// owner fields use most for that person.
 pub fn person_of(ont: &Ontology, name: &str) -> (String, bool) {
-    person_with(ont, name, &spellings_by_fold(&owners(ont)))
+    person_with(ont, name, &ont.people_lookups().spellings)
 }
 
 /// Every owner spelling under its `fold`, with how often it is written, in the order `owners`
@@ -699,14 +913,14 @@ fn spellings_by_fold(all: &[(&'static str, String, String, String)]) -> Spelling
 
 /// `person_of`, with the spellings already counted.
 fn person_with(ont: &Ontology, name: &str, spellings: &Spellings) -> (String, bool) {
-    let file = ont.people.as_ref();
-    if let Some(p) = entry_for(file, name).filter(|p| !holds_not_people(p)) {
-        return (p.name.trim().to_string(), is_team(file, &p.name));
+    let book = Book::of(ont);
+    if let Some(p) = book.entry(name).filter(|p| !holds_not_people(p)) {
+        return (p.name.trim().to_string(), book.is_team(&p.name));
     }
     let mut v: Vec<(String, usize)> = spellings.get(&fold(name)).map(|m| m.iter().map(|(s, n)| (s.clone(), *n)).collect()).unwrap_or_default();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let main = v.first().map(|(s, _)| s.clone()).unwrap_or_else(|| name.trim().to_string());
-    let team = is_team(file, &main);
+    let team = book.is_team(&main);
     (main, team)
 }
 
@@ -727,10 +941,10 @@ pub fn owners_line(ont: &Ontology) -> Option<String> {
     let mut by: IndexMap<String, (bool, IndexMap<&'static str, usize>)> = IndexMap::new();
     // each spelling's person worked out once (not by counting every owner again for each owner)
     let all = owners(ont);
-    let spellings = spellings_by_fold(&all);
+    let spellings = &ont.people_lookups().spellings;
     let mut person: HashMap<&str, (String, bool)> = HashMap::new();
     for (kind, _, who, _) in &all {
-        let (main, team) = person.entry(who.as_str()).or_insert_with(|| person_with(ont, who, &spellings)).clone();
+        let (main, team) = person.entry(who.as_str()).or_insert_with(|| person_with(ont, who, spellings)).clone();
         let e = by.entry(main).or_insert((team, IndexMap::new()));
         *e.1.entry(*kind).or_default() += 1;
     }
@@ -1117,6 +1331,9 @@ fn owners_after(text: &str, keys: &[String]) -> usize {
 
 /// W121: contradictions inside `people.yaml` itself.
 pub fn problems(f: &PeopleFile) -> Vec<String> {
+    // each name looked up, not the file read again for each spelling (0.4.24)
+    let index = Index::new(Some(f));
+    let book = Book::new(Some(f), &index);
     let mut out = Vec::new();
     let mut owner_of: IndexMap<String, String> = IndexMap::new();
     for p in &f.people {
@@ -1127,7 +1344,8 @@ pub fn problems(f: &PeopleFile) -> Vec<String> {
                     owner_of.insert(fold(a), p.name.clone());
                 }
             }
-            if let Some(other) = f.people.iter().find(|q| fold(&q.name) == fold(a) && fold(&q.name) != fold(&p.name)) {
+            // the first entry whose own name is this spelling, unless it is this entry's name
+            if let Some(other) = Some(fold(a)).filter(|k| *k != fold(&p.name)).and_then(|k| index.by_name.get(&k)).map(|i| &f.people[*i]) {
                 out.push(format!("people.yaml: {} is listed as another spelling of {}, but also has its own entry", other.name, p.name));
             }
         }
@@ -1138,8 +1356,8 @@ pub fn problems(f: &PeopleFile) -> Vec<String> {
         }
     }
     for pair in &f.not_same {
-        let a = entry_for(Some(f), &pair[0]).map(|p| fold(&p.name)).unwrap_or_else(|| fold(&pair[0]));
-        let b = entry_for(Some(f), &pair[1]).map(|p| fold(&p.name)).unwrap_or_else(|| fold(&pair[1]));
+        let a = book.key_of(&pair[0]);
+        let b = book.key_of(&pair[1]);
         if a == b {
             out.push(format!("people.yaml: not_same names {} twice (\"{}\" and \"{}\" are one entry)", pair[0], pair[0], pair[1]));
         }
@@ -1151,11 +1369,15 @@ pub fn problems(f: &PeopleFile) -> Vec<String> {
 /// (kind, item, written, main, file).
 pub fn other_spellings(ont: &Ontology) -> Vec<(&'static str, String, String, String, String)> {
     let Some(f) = ont.people.as_ref() else { return vec![] };
+    let index = &ont.people_lookups().index;
     owners(ont)
         .into_iter()
         .filter_map(|(kind, item, who, file)| {
-            let p = f.people.iter().filter(|p| !holds_not_people(p)).find(|p| p.also.iter().any(|a| fold(a) == fold(&who)) && fold(&p.name) != fold(&who))?;
-            Some((kind, item, who, p.name.clone(), file))
+            // the first entry (never the one for names that are not people) that lists it as another spelling and
+            // is not called it: looked up, not read through for each owner (0.4.24)
+            let k = fold(&who);
+            let i = *index.also_of.get(&k)?.iter().find(|i| index.names[**i] != k)?;
+            Some((kind, item, who, f.people[i].name.clone(), file))
         })
         .collect()
 }
@@ -1374,5 +1596,152 @@ mod tests {
         assert_eq!(n("Straẞe Desk above $250k"), vec!["Straẞe Desk"]);
         assert_eq!(n("\u{2126}hm Desk above $1k; ẞ Ops for strategic accounts"), vec!["\u{2126}hm Desk", "ẞ Ops"], "the Ohm sign");
         assert_eq!(n("İİ Sales Lead ABOVE $5k"), vec!["İİ Sales Lead"], "a letter that grows, and a condition in capitals");
+    }
+
+    /// `same_person` as it was before 0.4.24, word for word: every two names compared. The finder that replaced it
+    /// must give exactly its pairs, in its order.
+    fn same_person_every_pair(people: &[One], file: Option<&PeopleFile>) -> Vec<[String; 2]> {
+        let apart: std::collections::HashSet<(String, String)> = file.map(|f| f.not_same.iter().flat_map(|p| [(fold(&p[0]), fold(&p[1])), (fold(&p[1]), fold(&p[0]))]).collect()).unwrap_or_default();
+        struct Form {
+            folded: String,
+            shown: String,
+            words: Vec<String>,
+            squashed: String,
+            letters: usize,
+            chars: usize,
+        }
+        let forms: Vec<Form> = people
+            .iter()
+            .map(|p| {
+                let shown = fold(&shown(&p.name));
+                Form { folded: fold(&p.name), words: shown.split_whitespace().map(str::to_string).collect(), squashed: squash(&p.name), letters: shown.chars().filter(|c| c.is_alphabetic()).count(), chars: shown.chars().count(), shown }
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (i, a) in people.iter().enumerate() {
+            let fa = &forms[i];
+            for (j, b) in people.iter().enumerate().skip(i + 1) {
+                let fb = &forms[j];
+                if a.team != b.team {
+                    continue;
+                }
+                let prefix = |s: &[String], l: &[String]| s.len() < l.len() && l[..s.len()] == *s;
+                let squashed = fa.squashed == fb.squashed;
+                let one_off = fa.letters >= 5 && fb.letters >= 5 && fa.chars.abs_diff(fb.chars) <= 1 && edit_distance(&fa.shown, &fb.shown) == 1;
+                let alike = prefix(&fa.words, &fb.words) || prefix(&fb.words, &fa.words) || squashed || one_off;
+                if alike && !apart.contains(&(fa.folded.clone(), fb.folded.clone())) {
+                    if a.name.len() <= b.name.len() {
+                        out.push([a.name.clone(), b.name.clone()]);
+                    } else {
+                        out.push([b.name.clone(), a.name.clone()]);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A few thousand made-up names of every shape "Same person?" reads (0.4.24): full names and first names, a
+    /// suffix and an initial, one letter typed wrong, run together or with dots, addresses and teams, accents,
+    /// capitals and extra spaces, short names, names with no letters, and Greek with its final sigma.
+    fn made_up_people(n: usize, seed: u64) -> (Vec<One>, PeopleFile) {
+        const FIRST: [&str; 24] = ["Priya", "Sam", "Ana", "Ava", "Ama", "Li", "Jordan", "Maria", "Mario", "Omar", "Grace", "Elena", "Elina", "Lea", "Leo", "Kenji", "Ravi", "Sofía", "Zoë", "Søren", "Οδυσσέας", "Dana", "Dina", "Ines"];
+        const LAST: [&str; 18] = ["Shah", "Shaw", "Lee", "Leigh", "Ortiz", "Okafor", "Gonzalez", "Gonzales", "Wood", "Woods", "Nguyen", "Mensah", "Lopez", "López", "Reyes", "Reyna", "Wu", "ΠΑΠΑΣ"];
+        let mut state = seed;
+        let mut next = move |m: usize| -> usize {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % m.max(1)
+        };
+        let mut people: Vec<One> = Vec::new();
+        for _ in 0..n {
+            let (f, l) = (FIRST[next(FIRST.len())], LAST[next(LAST.len())]);
+            let full = format!("{} {}", f, l);
+            let name = match next(13) {
+                0 => f.to_string(),
+                1 => format!("{} {}", full, ["Jr", "II", "Sr."][next(3)]),
+                2 => format!("{}{}{}", f, ["", ".", "-", "_", " . "][next(5)], l).to_lowercase(),
+                3 => {
+                    // one letter typed wrong: changed, added or left out
+                    let mut cs: Vec<char> = full.chars().collect();
+                    let at = next(cs.len());
+                    match next(3) {
+                        0 => cs[at] = ['a', 'e', 'o', 'x'][next(4)],
+                        1 => cs.insert(at, ['a', 'h', 's'][next(3)]),
+                        _ => {
+                            cs.remove(at);
+                        }
+                    }
+                    cs.into_iter().collect()
+                }
+                4 => format!("{}{}{}@{}.example", f, [".", "_", ""][next(3)], l, ["acme", "globex"][next(2)]).to_lowercase(),
+                5 => [format!("{} team", f), "Growth team".to_string(), format!("{} Team East", l)][next(3)].clone(),
+                6 => format!("  {}   {} ", f, l),
+                7 => full.to_uppercase(),
+                8 => format!("{} {}. {}", f, (b'A' + next(26) as u8) as char, l),
+                9 => ["Li", "Al Wu", "Bo", "Li Wu"][next(4)].to_string(),
+                10 => ["?", "-", "&", "TBD", "n/a"][next(5)].to_string(),
+                11 => format!("{} {}", f.replace('o', "ö").replace('a', "á"), l),
+                _ => full,
+            };
+            let team = name.contains('@') || name.to_lowercase().contains("team") || next(20) == 0;
+            people.push(One { name: name.trim().to_string(), team, ..Default::default() });
+        }
+        // pairs people.yaml says are two people, some written in other capitals
+        let mut file = PeopleFile::default();
+        for _ in 0..n / 25 {
+            let (a, b) = (people[next(n)].name.clone(), people[next(n)].name.clone());
+            file.not_same.push(if next(2) == 0 { [a, b] } else { [b.to_uppercase(), a] });
+        }
+        (people, file)
+    }
+
+    /// "Same person?" finds pairs by what two names share, not by trying every two (0.4.24): exactly the pairs it
+    /// found before, in the same order, on a few thousand made-up names.
+    #[test]
+    fn same_person_finds_the_pairs_every_two_found_in_their_order() {
+        let mut total = 0;
+        for (n, seed) in [(1200, 7), (1000, 2026), (800, 424)] {
+            let (people, file) = made_up_people(n, seed);
+            for f in [None, Some(&file)] {
+                let before = same_person_every_pair(&people, f);
+                let now = same_person(&people, f);
+                assert_eq!(now, before, "{} names, seed {}, people.yaml {}", n, seed, f.is_some());
+                total += now.len();
+            }
+        }
+        // every way to be alike is there: a first name, one run together, one letter apart, a team
+        assert!(total > 5000, "only {} pairs", total);
+        let (people, _) = made_up_people(1200, 7);
+        let pairs = same_person(&people, None);
+        let has = |want: &dyn Fn(&str, &str) -> bool| pairs.iter().any(|[a, b]| want(a, b));
+        assert!(has(&|a, b| !a.contains(' ') && b.starts_with(&format!("{} ", a))), "a first name and a full name");
+        assert!(has(&|a, b| squash(a) == squash(b) && fold(a) != fold(b)), "one run together");
+        assert!(has(&|a, b| squash(a) != squash(b) && edit_distance(&fold(a), &fold(b)) == 1), "one letter apart");
+        let none = Index::default();
+        let team = |n: &str| Book::new(None, &none).is_team(n);
+        assert!(has(&|a, b| team(a) && team(b)), "two teams");
+    }
+
+    /// The index finds what reading the whole file found: the first entry by name or other spelling, a team, the
+    /// entry for names that are not people (0.4.24).
+    #[test]
+    fn the_people_index_finds_what_reading_the_file_found() {
+        let file: PeopleFile = serde_yaml::from_str(
+            "people:\n  - name: Sam\n    also: [Samuel, S. Lee]\n  - name: Samuel\n    team: true\n  - name: Growth\n    team: true\n    also: [growth team]\n  - name: Not a person\n    also: [Harbor intake form, S. Lee]\n  - name: Priya Shah\n    also: [Priya, priya]\n    left: 2026-11-01\n",
+        )
+        .unwrap();
+        let index = Index::new(Some(&file));
+        let book = Book::new(Some(&file), &index);
+        for name in ["Sam", "samuel", " SAMUEL ", "S. Lee", "Growth", "growth team", "Harbor intake form", "Not a person", "Priya", "Príya", "priya shah", "Dana", "Finance team", "finance@acme.example", "", "-"] {
+            assert_eq!(book.entry(name), entry_for(Some(&file), name), "{:?}", name);
+            // `is_team` as it was, reading the file
+            let was = entry_for(Some(&file), name).and_then(|p| p.team).unwrap_or_else(|| name.contains('@') || fold(name).split(|c: char| !c.is_alphanumeric()).any(|w| w == "team"));
+            assert_eq!(book.is_team(name), was, "{:?}", name);
+            assert_eq!(book.key_of(name), entry_for(Some(&file), name).map(|p| fold(&p.name)).unwrap_or_else(|| fold(name)), "{:?}", name);
+        }
+        assert!(index.not_people.contains("harbor intake form") && !index.people.contains("harbor intake form"));
+        assert!(index.people.contains("s. lee") && index.not_people.contains("s. lee"));
+        assert_eq!(index.also_of.get("priya"), Some(&vec![4]));
+        assert_eq!(Index::new(None).first.len(), 0);
     }
 }
