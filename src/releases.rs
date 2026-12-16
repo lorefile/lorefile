@@ -241,7 +241,7 @@ pub fn latest(repo: &Repo) -> Result<Option<Release>, String> {
     let mut rows = history::current().refs(&repo.top, &[repo.pattern_in(FOLDER)])?;
     rows.retain(|r| repo.owns(&Repo::short(&r.name)));
     let t = |at: &str| chrono::DateTime::parse_from_rfc3339(at).map(|d| d.timestamp()).unwrap_or(0);
-    rows.sort_by(|a, b| t(&b.at).cmp(&t(&a.at)));
+    rows.sort_by_key(|r| std::cmp::Reverse(t(&r.at)));
     for r in rows {
         if let Some(rel) = read_one(repo, &r.name, &r.id)? {
             return Ok(Some(rel));

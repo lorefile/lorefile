@@ -462,11 +462,8 @@ impl Book {
             return Ok(false);
         }
         let p = std::mem::take(&mut sp.pending);
-        let mut c = match read(root) {
-            Ok(c) => c.unwrap_or_default(),
-            // a file of a later Lorefile, or one that isn't JSON: left alone, and these counts with it
-            Err(e) => return Err(e),
-        };
+        // a file of a later Lorefile, or one that isn't JSON: left alone, and these counts with it
+        let mut c = read(root)?.unwrap_or_default();
         if !c.counting {
             sp.on = Some((false, Instant::now()));
             return Ok(false);
