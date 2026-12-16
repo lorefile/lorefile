@@ -4062,14 +4062,15 @@ impl ServeOptions {
 
 #[cfg(feature = "serve")]
 impl ServeOptions {
-    /// \[experimental\] The memory people's own views may take together, in megabytes (0.4.24): 600 without
-    /// it. A person's AI reads the space with their branch laid over it, and that view is a whole compiled
-    /// copy of the space, kept so the next answer is quick. Views are kept for every server and host in the
-    /// process together, the one read longest ago going first, by an estimate of their size from what they
-    /// hold (definitions, decisions, rows), and 64 at most however small. 600 keeps about 10 views of a
-    /// 1,000-entity space and 64 of a 100-entity one, and leaves a 2 GB instance room for the spaces
-    /// themselves. A view larger than all of it is worked out for its request and not kept; 0 keeps none.
-    /// As views are the process's, the last server or host started with this sets it.
+    /// \[experimental\] The memory people's own views may take together, in megabytes (0.4.24): 300 without
+    /// it. A person (on the page) and their AIs read the space with their branch laid over it, and that view is
+    /// a whole compiled copy of the space, about 30 MB for 1,000 entities, kept so the next answer is quick.
+    /// Views are kept for every server and host in the process together, the one read longest ago going
+    /// first, by an estimate of their size from what they hold (definitions, decisions, row values), and 64 at
+    /// most however small. 300 keeps about 10 views of a 1,000-entity space and 64 of a 100-entity one, and
+    /// leaves a 2 GB instance room for the spaces themselves. A view larger than all of it is worked out for
+    /// its request and not kept; 0 keeps none. As views are the process's, the last server or host started
+    /// with this sets it.
     pub fn view_memory_mb(mut self, mb: u32) -> ServeOptions {
         self.view_memory_mb = Some(mb);
         self

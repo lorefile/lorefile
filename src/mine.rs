@@ -514,11 +514,11 @@ static VIEWS: std::sync::LazyLock<std::sync::Mutex<HashMap<(std::path::PathBuf, 
 const MOST_VIEWS: usize = 64;
 
 /// The memory people's views may take together, in megabytes, unless `ServeOptions::view_memory_mb` says
-/// otherwise (0.4.24): each view is a whole compiled copy of a space with a person's branch laid over it, and
-/// 64 of a 1,000-entity space held about 3.8 GB (59 MB each), past a 2 GB instance at about 30 people. 600 MB
-/// keeps about 10 such views and 64 of a 100-entity space, and leaves a 2 GB instance room for the spaces
-/// themselves.
-pub const VIEW_MEMORY_MB: u32 = 600;
+/// otherwise (0.4.24): each view is a whole compiled copy of a space with a person's branch laid over it, about
+/// 30 MB for a 1,000-entity space. 0.4.23 kept 64 for AIs and one more for every person on the page: 3.8 GB
+/// for 64 people, past a 2 GB instance at about 30. 300 MB keeps about 10 views of a 1,000-entity space and 64
+/// of a 100-entity one, and leaves a 2 GB instance room for the spaces themselves.
+pub const VIEW_MEMORY_MB: u32 = 300;
 
 static VIEW_BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(VIEW_MEMORY_MB as usize * MB);
 
@@ -593,14 +593,15 @@ fn view_counts(ont: &crate::ontology::Ontology) -> (usize, usize, usize) {
 }
 
 /// What a view holds, in bytes (`view_bytes`): a part whatever its size, then each definition, decision and
-/// row value. Counted with a counting allocator on 0.4.23, as the live memory one more person's AI reading the
-/// space through their branch added (`search`), on the report's made-up spaces: 100, 300 and 1,000 entities (2,858, 7,627 and 25,506 definitions) took 7.2,
-/// 18.2 and 59.1 MB a view; 20,000 decisions 20.7 MB more; 20,000 rows of 4 values 25.2 MB more. macOS's own
-/// figure (RSS) is lower, as it compresses memory nobody touches; Linux, where the app runs, does not.
-const BASE_BYTES: usize = 640 * 1024;
-const PER_DEFINITION: usize = 2_400;
-const PER_DECISION: usize = 1_100;
-const PER_CELL: usize = 330;
+/// row value. Counted with a counting allocator, as the live memory one more person adds who saves on the page
+/// and whose AI reads through their branch (`search`), on the report's made-up spaces: 100, 300 and 1,000
+/// entities (2,858, 7,627 and 25,506 definitions) took 3.6, 9.1 and 29.6 MB a view; 20,000 decisions 10.3 MB
+/// more; 20,000 rows of 4 values 12.6 MB more. macOS's own figure (RSS) is lower, as it compresses memory
+/// nobody touches; Linux, where the app runs, does not.
+const BASE_BYTES: usize = 320 * 1024;
+const PER_DEFINITION: usize = 1_200;
+const PER_DECISION: usize = 540;
+const PER_CELL: usize = 165;
 
 /// The space as a person and their AIs read it: main with their branch laid over it, and what in it comes from
 /// the branch. Kept by the branch's tip, so a server that hasn't seen the tip compiles it once; the page's view
@@ -712,26 +713,26 @@ mod tests {
         let t0 = std::time::Instant::now();
         let at = |s: u64| t0 + std::time::Duration::from_secs(s);
         let budget = VIEW_MEMORY_MB as usize * MB;
-        // views of a 1,000-entity space (59 MB each, measured): about 10 kept, not 64
+        // views of a 1,000-entity space (30 MB each, measured): ten kept, not 64
         let mut kept: HashMap<usize, (std::time::Instant, usize)> = HashMap::new();
         for i in 0..64 {
-            keep(&mut kept, i, (at(i as u64), 59 * MB), budget, |k| *k);
+            keep(&mut kept, i, (at(i as u64), 30 * MB), budget, |k| *k);
         }
         assert_eq!(kept.len(), 10);
         assert!(kept.values().map(|k| k.1).sum::<usize>() <= budget);
         assert_eq!(kept.keys().min(), Some(&54), "the newest ten");
-        // views of a 100-entity space (7.2 MB each): 64, as before
+        // views of a 100-entity space (3.6 MB each): 64, as before
         let mut kept: HashMap<usize, (std::time::Instant, usize)> = HashMap::new();
         for i in 0..100 {
-            keep(&mut kept, i, (at(i as u64), 7 * MB + MB / 5), budget, |k| *k);
+            keep(&mut kept, i, (at(i as u64), 3 * MB + 3 * MB / 5), budget, |k| *k);
         }
         assert_eq!(kept.len(), MOST_VIEWS);
         // read last goes last: a view read again is kept over one made after it
         let mut kept: HashMap<&str, (std::time::Instant, usize)> = HashMap::new();
-        keep(&mut kept, "priya", (at(1), 250 * MB), budget, |k| *k);
-        keep(&mut kept, "sam", (at(2), 250 * MB), budget, |k| *k);
+        keep(&mut kept, "priya", (at(1), 120 * MB), budget, |k| *k);
+        keep(&mut kept, "sam", (at(2), 120 * MB), budget, |k| *k);
         kept.get_mut("priya").unwrap().0 = at(3);
-        keep(&mut kept, "ana", (at(4), 250 * MB), budget, |k| *k);
+        keep(&mut kept, "ana", (at(4), 120 * MB), budget, |k| *k);
         let mut names: Vec<&str> = kept.keys().copied().collect();
         names.sort();
         assert_eq!(names, ["ana", "priya"]);
@@ -756,7 +757,7 @@ mod tests {
         assert_eq!(view_counts(&ont), (1 + 2 + 1 + 1 + 1, 1, 3));
         assert_eq!(view_bytes(&ont), BASE_BYTES + 6 * PER_DEFINITION + PER_DECISION + 3 * PER_CELL);
         // the measured spaces, reckoned: within a tenth of what they held
-        for (defs, mb) in [(2_858, 7.2), (7_627, 18.2), (25_506, 59.1)] {
+        for (defs, mb) in [(2_858, 3.6), (7_627, 9.1), (25_506, 29.6)] {
             let reckoned = (BASE_BYTES + defs * PER_DEFINITION) as f64 / MB as f64;
             assert!((reckoned - mb).abs() <= mb / 10.0, "{} definitions: {:.1} MB reckoned, {} held", defs, reckoned, mb);
         }
