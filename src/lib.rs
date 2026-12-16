@@ -205,6 +205,7 @@ mod questions;
 mod rdf;
 mod reach;
 mod references;
+mod releases;
 mod rules;
 mod run;
 mod schema;
@@ -226,6 +227,7 @@ mod team;
 #[cfg(feature = "serve")]
 mod tokens;
 mod trust;
+mod usage;
 mod validate;
 mod warehouse;
 #[cfg(feature = "webhook")]

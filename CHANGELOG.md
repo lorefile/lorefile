@@ -1,5 +1,100 @@
 # Changelog
 
+## 0.4.23 (2026-12-16)
+
+Three things, built side by side and joined as one release, each experimental. **What AIs read**: a server counts which definitions a connected AI asks for by name, each definition's page says so, and Needs you asks about the ones no AI has read in 30 days. **Named releases**: a person puts a name on `main` as it is now ("December release"); AIs go on reading `main`, say how it stands to the latest release, and read a release when asked; the way back is one save on your branch, published like any other. **Who waits for what**: one answer to "who does this wait for?", read by the page, MCP and the events, so Needs you splits into For you and Everyone and an app can tell owners by mail. Open-source Lorefile still sends no mail. The file format is still 5, no check's verdict changes, and no W or E code is added.
+
+### Upgrading from 0.4.22
+
+- **A new file beside the space, `.lorefile/usage.json`** (what AIs read): a definition's kind and name, a count per day for 35 days, the last day, a total, and the day counting first saw it. Never a row, never what an AI sent, never who asked, never the time of day, never a private definition. Not in git, not in the YAML, not pushed by Share, not in the one-file export. A bucket keeps it by a plain name (`usage.json`), which Lorefile 0.4.10 to 0.4.22 leave alone, and lines two servers' copies up by adding their counts.
+- **Counting is on by default** for `lorefile serve` and an app's `Host`, over HTTP `/mcp` only: never over stdio (`lorefile mcp`), the page, the command line or the library's own calls. Off for a server with `lorefile serve --no-usage` or `ServeOptions::usage(false)` (experimental); off for one space in Settings › Count what AIs read, which deletes the counts.
+- **Releases live in git only**, as branches named `releases/<id>` on a small marker commit (its parent is the commit of main it marks, its files exactly main's, its last lines `Lorefile-Release: <id>` and `Lorefile-Release-Of: <commit>`). No file of a space changes shape, and a bucket keeps them as it keeps any branch (`current.json` layout still 1). `git branch` on the space's folder lists them beside `drafts/…` and `proposals/…`. An older Lorefile on the same bucket keeps them and ignores them.
+- **Push, Pull and Sync don't carry releases in 0.4.23**: a release stays on the computer, or in the bucket, where it was marked. The one-file export (`acme.tar`) carries none either.
+- **A new read tool, `releases`** (experimental; read-only tokens list it, `--tools core` and `--tools stable` don't). The tool list is one longer.
+- **`release` on six read tools** (experimental): `describe`, `search`, `list`, `summary`, `neighbors` and `path`. Without it nothing changes. With it the answer is read from that release and starts with `read_from` (a JSON answer) or the sentence "Read from the December release (15 Dec 2026, by Priya Shah), not from main." (a text answer). `validate`, `check` and `constraints_for` refuse it: checks answer from main.
+- **Answers that gain lines or keys**, only when there is something to say: `summary` gains one line about the latest release; `needs_you` gains the group `unread` (definitions no AI has read in 30 days) and, for a person's own AI, `for_you` (what waits for that person, and why). The server instructions gain one sentence about releases.
+- **New events** (experimental): `release_marked`, `release_removed`, `review_asked` and `review_answered` (`Event::ReleaseMarked`, `Event::ReleaseRemoved`, `Event::ReviewAsked`, `Event::ReviewAnswered`). `proposal_created` gains `for` (who it waits for; `waits_for` in Rust, as `for` is a keyword) and `page` (where it is on the page). Every new variant is `#[non_exhaustive]`: match with `..`.
+- **The flags' "yours"** (0.4.22) now asks the one rule: a flag is yours when you own what it is on, or, when nobody does, when you own or review its area. Before, the area's people saw it as theirs even when the definition had an owner.
+- **New page endpoints** (internal, like every `/api/*`): `GET /api/usage`, `POST /api/usage` and `/api/usage/keep`; `GET /api/releases`, `/api/releases/since`, `POST /api/releases/mark`, `/remove` and `/go_back`; `GET /api/needs?for=me`. While the page reads a release it sends `X-Lorefile-Release: <id>`, and every write and check it sends then is refused (403).
+
+### Security
+
+- **`needs_you` said an open question as written to an AI that may not see private definitions** (since 0.4.20): a question on a public definition whose words named a private one reached it word for word, because the last guard took the groups' `rows` for a table's rows. Every row now goes through the guard and reads `(private)` there, as every other answer does.
+
+### New: what AIs read
+
+ChatGPT asks for `Partner` every day, and nobody can tell. `PartnerScorecard`, which no AI has asked for since October, looks the same. Sam guesses when he tidies up.
+
+```
+BEFORE (0.4.22)                                  AFTER (0.4.23)
+Entities › Partner                               Entities › Partner
+Partner                                          Partner
+UNGRADED  A company that sends Acme data.        AIs read this 15 times this week · last today ·
+                                                   shown in search and lists 40 times
+Needs you: Nothing waits for you                 Needs you › STILL NEEDED? · 4
+                                                   AIs asked for definitions by name 21 times in the last 30 days. Not these:
+                                                   Brand             entity  never read         [Keep] [Open]
+                                                   PartnerScorecard  entity  last read 13 Nov   [Keep] [Open]
+```
+
+- **What counts.** A definition an AI asks for by name: `describe`, `where_is` (the entity and the source it names), `constraints_for`, `validate` and `check` (the action and each rule that ran). A second, small number counts how often one came back in a list: `search`, `list`, `neighbors`, `path`. `summary` counts for the space only. An error counts nothing. A private definition is never counted, nor one that is only on a person's branch.
+- **The page.** Each definition's page says "AIs read this 14 times this week · last today" under its title (nothing in counting's first week; "Private: reads are not counted." on a private one). Settings › **Count what AIs read** turns it on or off for the space; Off asks first, then deletes the counts.
+- **Still needed?** Needs you asks one question, once counting has been on 30 days and AIs asked for definitions by name at least 20 times in them: the definitions no AI has read in 30 days. It counts 1 in Needs you's total however many it lists. **Keep** stops it asking about one for 90 days; nothing in the definition changes. **Open** goes to it. MCP `needs_you` has the same group (`kind: "unread"`).
+- **How old a definition is.** The file notes the day counting first saw each definition on main, so one added last week that nobody graded yet is "No AI has read this yet", never "in 30 days", and Still needed? leaves it alone.
+- **A guide, not an audit log.** Counts wait in memory and are written once they have waited 10 minutes (the server looks once a minute), with every save the server makes anyway, and when a space closes: a server that is killed loses at most about 10 minutes of them. `validate` gives the same answer with the file and without it, and `search` is not ranked by counts.
+- **Not yet:** the sortable "Read" column in the lists (Entities, Logic, Guardrails…) that the spec names. A definition's page and Still needed? carry the counts.
+
+### New: named releases
+
+Priya Shah and Sam Lee agree the model is good enough for the board pack on 15 December. On the 18th finance asks "the numbers moved, what did the model say when we signed off?"
+
+```
+BEFORE (0.4.22)                                   AFTER (0.4.23)
+History: a list of commits; which one was         History › Mark a release: "December release",
+  "what we signed off"? Guess by date.              "Agreed with Sam for the board pack". main doesn't move.
+ChatGPT can only say "I read main".               ChatGPT  summary
+                                                  Lorefile Latest release: December release, 15 Dec 2026, by Priya
+                                                           Shah. `main` has 4 changes since (Partner, …).
+                                                  ChatGPT  describe weekly_impressions, release: "december-release"
+                                                  Lorefile Read from the December release (15 Dec 2026, by Priya
+                                                           Shah), not from main. weekly_impressions is not in the
+                                                           December release: it is on main now, so it was added or
+                                                           renamed after the release.
+Going back: undo four changes one by one,         History › December release › Go back… → one save on Priya's
+  newest first.                                     branch → Publish (or Ask for review)
+```
+
+- **A release is a name on main as it is now.** Anyone who may publish to main marks one, on the page only (History › **Mark a release**: a name of 1 to 60 characters and a note); never a token, never an agent, and no MCP tool marks, removes or goes back. With `--require-review` a person may still mark one: it changes no definition. A name already in use is refused and says whose it is.
+- **AIs go on reading main**, so a published fix binds at once. An AI reads a release only when asked (`release`); `summary` says how main stands to the latest one; `releases` lists them, newest first, and with `name` says what changed since one. A person's own AI reading a release reads the release alone, never its branch.
+- **History** lists the releases above the lanes, newest first (who, when, the note, "main has 4 changes since"), with **What changed since**, **Read it**, **Go back…** and, in ⋯, **Remove the name**. Main's lane carries a flag at the change each one marks. After a Publish the toast offers **Mark a release**.
+- **Read it** opens the whole page as the release has it, to read only, with a bar across the top of every screen and **Back to main**. Needs you, the suggestions waiting and their reviews stay about main: they are what waits now.
+- **Go back…** puts every definition as the release has it as ONE save on your branch ("Go back to the December release: puts back 4 definitions"); grades, People and `private/` are left alone. Nothing changes for anyone else until you publish it (or another person accepts it); after a Publish, Undo undoes it.
+- **Remove** takes the name away, nothing else; History keeps every commit.
+- **Private words stay home.** What main keeps private now is private in every release too: a release holds the old, public text of a definition made private since, and none of `private/`. A release's name and note are a person's words: where they name a private definition, an AI or a listener who may not see it reads `(private)`, and "what changed since" compares only what everyone's AIs read. A read at a release is not counted as something AIs read, and its answer draws no chat card (a card looks like main now).
+
+### New: who waits for what (telling owners, core side)
+
+Sam Lee owns `weekly_impressions`. On Monday Globex's agent suggests a change to it and asks whether a week runs Monday to Sunday. Before, Sam's Needs you showed six things in one list, and nothing could say which two were his. Lorefile still sends no mail: it says who each thing waits for, and an app (lorefile-app, later) turns that into mail.
+
+```
+BEFORE (0.4.22), name "Sam Lee"                   AFTER (0.4.23), name "Sam Lee"
+USE › Needs you                                   USE › Needs you
+OPEN QUESTIONS · 3                                [ For you · 2 ]  Everyone · 6
+  Is a week Monday to Sunday here?        [Show]  WAITING FOR SAM LEE · 2
+  …                                                 SUGGESTION A suggestion on weekly_impressions    [Review]
+SUGGESTIONS WAITING · 2                               You own it · from Globex's agent · today 3:44
+  An agent wants to describe Weekly …    [Review]   OPEN QUESTION Is a week Monday to Sunday here?    [Answer]
+  …                                                   You own it · from Globex · 15 Dec
+                                                  ALSO OPEN, FOR NOBODY IN PARTICULAR
+                                                    1 open question · 1 metric with no owner       [See them]
+```
+
+- **One rule** for "who does this wait for?": a definition's owner when it names one, else its area's owner and reviewer; a team ("Growth team") is nobody, and a person People marks as left hands it to the area. The page, MCP, the events and the flags' "yours" all ask it.
+- **For you | Everyone.** Needs you, for a named person, opens on For you when something waits for them: the reviews people ask of them, their branch when it comes back, and the suggestions, open questions, flags and past review dates on what they own or on the areas they own or review, each with why. Everyone is the whole list, as before. With nobody named there is no split.
+- **`GET /api/needs?for=me`**: what waits for the person asking, and why, with a stable id per item, the counts that wait for nobody in particular, and one sentence. Only ever the person asking: a team person, or somebody the app's sign-in vouched for, is who they signed in as, whatever name the page sends. Read against main. A thing about a private definition is held back and counted, unless the page asks for it.
+- **MCP `needs_you`** gains `for_you` for a person's own AI, so it can say "2 things wait for you", in a space that keeps private definitions too (what is about one is held back and counted).
+- **Events**: `review_asked` when a person asks for a review of their branch, `review_answered` when a reviewer accepts it, accepts part of it or says Not now, and `for` and `page` on `proposal_created`. An event about a private definition names no owner, and a note that names one reads "A note on a private definition: not shown here."
+
 ## 0.4.22 (2026-12-16)
 
 Three things, built side by side and joined as one release, each experimental. **Known questions**: a space keeps the questions people really ask, each with the recipe that answers it and who checked it, and any AI asks `can_answer` before it answers a question about numbers or rows. **A first draft from a warehouse**: an AI reads a warehouse's table list with its own login and hands it to `learn_schema`, which drafts entities, fields, keys and joins by fixed rules, and marks each join nobody counted as not checked. **"This answer is wrong"**: a person whose AI gave a wrong answer says so on the page, and the owner of what it used sees it in Needs you. The file format is still 5, and no check's verdict changes.

@@ -1973,7 +1973,7 @@ pub struct Ctx<'a> {
 const READ_ONLY: &str = "This Lorefile server is read-only (started without --allow-edit), so nobody can accept here. Restart it with --allow-edit.";
 
 /// The texts of a proposal laid over today's space, before and after: what it changes, whatever its state.
-fn own_texts(ont: &Ontology, p: &Proposal) -> Option<(Ontology, Ontology)> {
+pub(crate) fn own_texts(ont: &Ontology, p: &Proposal) -> Option<(Ontology, Ontology)> {
     let parts = p.parts();
     // an empty text means the file did not exist when it was proposed (an empty file is never written)
     let before: Vec<(String, Option<String>)> = parts.iter().map(|(f, _, b)| (f.clone(), if b.is_empty() { None } else { Some(b.clone()) })).collect();

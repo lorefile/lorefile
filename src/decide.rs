@@ -395,8 +395,9 @@ pub fn accept_draft(now: &Loaded, edit: EditConfig, repo: &crate::branch::Repo, 
         if let Err(e) = crate::branch::discard(repo, &s.draft).and_then(|_| crate::asks::set(&now.dir, &s.ask.draft, None)) {
             notes.push(format!("{}'s draft was published, but {} stays: {}", p.name, s.draft.branch, e));
         }
-        // event: space_changed, from the save (edit::apply_files)
+        // event: space_changed, from the save (edit::apply_files); and review_answered, for the person who asked
         proposals::log(&now.dir, by, &format!("{} accepted {}", name, what), &out.file);
+        crate::events::emit(&now.dir, crate::events::review_answered(&s.ask.draft, &s.ask.by, by, "accepted", 0, "", &now.ont));
         j["summary"] = json!(format!("Accepted {}: agents read it now", what));
         j["git"] = Json::Null;
         j["stats"] = Json::Null;
@@ -444,12 +445,14 @@ pub fn accept_some(now: &Loaded, edit: EditConfig, repo: &crate::branch::Repo, s
         let at = proposals::now();
         let kept: Vec<crate::asks::Left> = left.iter().map(|(save, why)| crate::asks::Left { save: save.clone(), by: by.to_string(), at: at.clone(), why: why.trim().chars().take(300).collect() }).collect();
         let why = left.iter().filter(|(_, w)| !w.trim().is_empty()).map(|(_, w)| w.trim()).collect::<Vec<_>>().join("; ");
+        let why_said = why.clone();
         let ask = crate::asks::Ask { not_now: Some(crate::asks::NotNow { by: by.to_string(), at, why: if why.is_empty() { format!("accepted {} of {}", n, n + left.len()) } else { why } }), left: kept, ..s.ask.clone() };
         if let Err(e) = crate::asks::set(&now.dir, &s.ask.draft, Some(ask)) {
             notes.push(format!("{} saves of {}'s branch were published, but what was left could not be noted: {}", n, p.name, e));
         }
-        // event: space_changed, from the save (edit::apply_files)
+        // event: space_changed, from the save (edit::apply_files); and review_answered, for the person who asked
         proposals::log(&now.dir, by, &format!("{} accepted {} of {}'s branch, and left {}", name, line.trim_start_matches("Publish ").split(" from ").next().unwrap_or(""), p.name, left.len()), &out.file);
+        crate::events::emit(&now.dir, crate::events::review_answered(&s.ask.draft, &s.ask.by, by, "part", left.len(), &why_said, &now.ont));
         j["summary"] = json!(format!("Accepted {} save{}: agents read them now. {} stay{} on {}'s branch", n, if n == 1 { "" } else { "s" }, left.len(), if left.len() == 1 { "s" } else { "" }, p.name));
         j["git"] = Json::Null;
         j["stats"] = Json::Null;
@@ -470,8 +473,11 @@ pub fn give_back(now: &Loaded, s: &crate::asks::Shown, by: &str, name: &str, why
     let ask = crate::asks::Ask { not_now: Some(crate::asks::NotNow { by: by.to_string(), at: proposals::now(), why: why.clone() }), ..s.ask.clone() };
     match crate::asks::set(&now.dir, &s.ask.draft, Some(ask)) {
         Ok(()) => {
-            // event: none (a draft is its author's until it is accepted or published)
             proposals::log(&now.dir, by, &format!("{} gave {}'s draft back{}", name, p.name, if why.is_empty() { String::new() } else { format!(": \"{}\"", why) }), "");
+            // event: review_answered, unless its author took the question back (then nobody waits)
+            if crate::people::fold(&crate::trust::who_said(by)) != crate::people::fold(&crate::trust::who_said(&s.ask.by)) {
+                crate::events::emit(&now.dir, crate::events::review_answered(&s.ask.draft, &s.ask.by, by, "not_now", s.draft.changes, &why, &now.ont));
+            }
             answer(200, json!({ "ok": true, "summary": format!("Given back to {}", p.name) }))
         }
         Err(e) => answer(500, json!({ "error": e })),

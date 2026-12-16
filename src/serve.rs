@@ -521,7 +521,7 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
         tokens::Level::Read => refuse(HOST_PAGE_READ_ONLY),
         tokens::Level::Propose => {
             // closing a flag is not theirs (0.4.22 review): it takes a flag off the owner's Needs you, as a dismiss would
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back")
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
                 || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
             if open { None } else { refuse(HOST_PAGE_SUGGEST) }
@@ -1560,6 +1560,65 @@ fn flags_api(req: &Asked, st: &crate::spaces::Loaded, method: &Method, path: &st
     }
 }
 
+/// What AIs read (0.4.23, specs/2026-12-16-usage-and-flags.md, Part 1): `GET /api/usage` (each definition's line,
+/// Needs you's question, the switch), `POST /api/usage` (Settings' switch: `{counting: false}` deletes the counts) and
+/// `POST /api/usage/keep` (`{kind, name}`: Needs you doesn't ask about it for 90 days). Both writes touch
+/// `.lorefile/usage.json` alone and are whoever may edit's. `book` is `None` on a server that counts nothing.
+#[allow(clippy::too_many_arguments)] // one call per kind of request, as `flags_api`
+fn usage_api(req: &Asked, book: Option<&Arc<crate::usage::Book>>, st: &crate::spaces::Loaded, method: &Method, path: &str, body: &Json, json_body: bool, editable: bool, builtin: bool) -> Resp {
+    let may = editable && req.me.host().is_none_or(|h| h.level == tokens::Level::Direct);
+    let Some(book) = book.filter(|_| !builtin) else {
+        if *method == Method::Get && path == "/api/usage" {
+            return json_response_private(200, &json!({ "server": book.is_some(), "counting": false, "builtin": builtin, "keeps": crate::usage::KEEPS }));
+        }
+        let why = if builtin { SHIPPED_READ_ONLY } else { "this server counts nothing: it was started with --no-usage" };
+        return json_response_private(409, &json!({ "error": why }));
+    };
+    // what a caller who may not see private definitions reads: only that is ever counted
+    let seen = st.public().map(|p| &p.ont).unwrap_or(&st.ont);
+    if *method == Method::Get && path == "/api/usage" {
+        let mut j = crate::usage::page(book.counts(&st.dir).as_ref(), &st.ont, seen, crate::usage::today());
+        j["may_change"] = json!(may);
+        return json_response_private(200, &j);
+    }
+    if *method != Method::Post {
+        return json_response(405, &json!({ "error": "method not allowed" }));
+    }
+    if !write_allowed(req) {
+        return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    if !json_body {
+        return json_response_private(415, &json!({ "error": "send the body as application/json" }));
+    }
+    if !may {
+        return json_response_private(403, &json!({ "error": "only somebody who may edit this space can change what is counted; with edit mode off, start the server with --allow-edit", "editable": false }));
+    }
+    if path == "/api/usage" {
+        let Some(on) = body.get("counting").and_then(Json::as_bool) else {
+            return json_response_private(400, &json!({ "error": "send {\"counting\": true} or {\"counting\": false}" }));
+        };
+        return match book.set_counting(&st.dir, on) {
+            Ok(c) => {
+                let who = req.me.person().map(|p| p.name.clone()).or_else(|| header_name(req));
+                // event: no event (what AIs read is Lorefile's own note beside the history, nothing a host acts on)
+                proposals::log(&st.dir, &crate::trust::by_words(who.as_deref(), "page"), if on { "turned on counting what AIs read" } else { "turned off counting what AIs read, and deleted the counts" }, "");
+                json_response_private(200, &json!({ "ok": true, "counting": c.counting, "since": c.since }))
+            }
+            Err(e) => json_response_private(500, &json!({ "error": e })),
+        };
+    }
+    // Keep: a definition a person can see, never a private one
+    let kind = crate::ontology::Listed::parse(str_field(body, "kind")).filter(|k| crate::usage::KINDS.contains(k));
+    let Some(name) = kind.and_then(|k| crate::flags::resolve(seen, k, str_field(body, "name"))) else {
+        return json_response_private(404, &json!({ "error": format!("there is no {} {} to keep", str_field(body, "kind"), str_field(body, "name")) }));
+    };
+    let key = crate::usage::key(kind.unwrap_or(crate::ontology::Listed::Entity), &name);
+    match book.keep(&st.dir, &key) {
+        Ok(until) => json_response_private(200, &json!({ "ok": true, "kept": key, "until": until })),
+        Err(e) => json_response_private(409, &json!({ "error": cap_first(&e) })),
+    }
+}
+
 /// A sentence with its first letter in capitals.
 fn cap_first(s: &str) -> String {
     let mut c = s.chars();
@@ -1582,8 +1641,12 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
         "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" => true,
         // a flag, and closing one, touch only `.lorefile/flags/`; "right as it is" is an edit, on the person's draft
         "/api/flags" | "/api/flags/close" => true,
+        // what AIs read (0.4.23): the switch and Keep touch only `.lorefile/usage.json`
+        "/api/usage" | "/api/usage/keep" => true,
         "/api/git/undo" | "/api/git/init" | "/api/git/commit" | "/api/git/remote" | "/api/git/push" => true,
         "/api/git/sync" => body.get("status").and_then(|v| v.as_bool()).unwrap_or(false),
+        // named releases: a name changes no definition; going back is a save on the person's branch
+        "/api/releases/mark" | "/api/releases/remove" | "/api/releases/go_back" => true,
         // an edit on the page goes to the person's draft; `answer` refuses one that has none to go to
         _ => is_edit(method, path) && from_page(req) && !moves_to_private(path, body),
     };
@@ -2136,6 +2199,201 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
     json_response_private(out.status(), &j)
 }
 
+// ---------------------------------------------------------------------------
+// Named releases (specs/2026-12-16-releases-and-email.md, Part A): a name on main, on the page only
+// ---------------------------------------------------------------------------
+
+/// The release the page reads ("Read it"), by its id: the page sends `X-Lorefile-Release` with every
+/// request while it shows one.
+fn reading_release(req: &Asked) -> Option<String> {
+    header_value(req, "X-Lorefile-Release").map(|v| percent_decode(v.trim()).trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// The space as the release the page reads has it, and the release; an error in words when there is none.
+fn release_read(main: &Loaded, space: &Space, spaces_root: &Path, asked: &str) -> Result<(Arc<Loaded>, crate::releases::Release, crate::branch::Repo), String> {
+    let repo = if space.builtin { None } else { crate::branch::Repo::of(&space.dir, spaces_root)? };
+    let Some(repo) = repo else { return Err(crate::releases::NO_HISTORY.to_string()) };
+    let Some(r) = crate::releases::get(&repo, asked)? else { return Err(crate::releases::unknown(asked, &crate::releases::list(&repo)?)) };
+    Ok((crate::releases::view(main, &repo, &r)?, r, repo))
+}
+
+/// `/api/releases`: the list (GET), what changed since one (GET `/api/releases/since?id=`), and Mark, Remove and
+/// Go back (POST). Only a person on the page marks, removes or goes back: never a token, never an agent (the
+/// gate in `write_allowed` refuses a bearer). Marking and removing need what publishing to main needs; going back
+/// is one save on the person's own branch, which then goes through Publish or Ask for review like any other.
+#[allow(clippy::too_many_arguments)] // the request's parts and the space; a struct would only rename them
+fn releases_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, space_id: &str, spaces_root: &Path, cfg: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, json_body: bool) -> Resp {
+    let silent = |e: String| if edit::is_silent(&e) { edit::git_silent_save() } else { e };
+    let repo = if space.builtin { Ok(None) } else { crate::branch::Repo::of(&space.dir, spaces_root) };
+    let repo = match repo {
+        Ok(r) => r,
+        Err(e) => return json_response_private(409, &json!({ "error": silent(e) })),
+    };
+    // who may publish to main may mark: the owner, one of the people, the app's `direct`; never `read` or `propose`
+    let may_mark = cfg.allow && !space.builtin && repo.is_some() && !req.me.suggests_only() && req.me.host().is_none_or(|h| h.level == tokens::Level::Direct);
+    let main = match slot.read() {
+        Ok((l, _)) => l,
+        Err(e) => return json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e) })),
+    };
+    if *method == Method::Get {
+        let Some(repo) = repo else { return json_response(200, &json!({ "on": false, "why": crate::releases::NO_HISTORY, "releases": [] })) };
+        if path == "/api/releases/since" {
+            let asked = params.get("id").map(|s| s.as_str()).unwrap_or("");
+            return match release_read(&main, space, spaces_root, asked) {
+                Ok((v, r, _)) => {
+                    let s = crate::releases::since(&main, &v, &r);
+                    let mut j = (*s).clone();
+                    j["release"] = r.json();
+                    j["say"] = json!(edit::sentence(&crate::releases::since_words(&repo.main, &s)));
+                    json_response(200, &j)
+                }
+                Err(e) => json_response(404, &json!({ "error": e })),
+            };
+        }
+        if path != "/api/releases" {
+            return json_response(404, &json!({ "error": "unknown releases address" }));
+        }
+        let all = match crate::releases::list(&repo) {
+            Ok(a) => a,
+            Err(e) => return json_response(409, &json!({ "error": silent(e) })),
+        };
+        let mut rows: Vec<Json> = all.iter().map(|r| {
+            let mut j = r.json();
+            j["shared"] = json!(crate::releases::shared(&repo, r));
+            j
+        }).collect();
+        // how far main moved since the newest: worked out once per state of main
+        if let (Some(r), Some(row)) = (all.first(), rows.first_mut()) {
+            if let Ok(v) = crate::releases::view(&main, &repo, r) {
+                let s = crate::releases::since(&main, &v, r);
+                row["changes_since"] = s["changes_since"].clone();
+                row["changed"] = s["changed"].clone();
+            }
+        }
+        // what the Mark dialog shows first: main as it is now (errors can't be there; the person decides)
+        let st = &main.report;
+        let state = json!({ "entities": main.ont.types.len(), "errors": st.errors().len(), "warnings": st.warnings().len(), "open_questions": crate::decisions::to_settle(&main.ont).len() });
+        return json_response(200, &json!({ "on": true, "main": repo.main, "releases": rows, "can_mark": may_mark, "main_now": state }));
+    }
+    if *method != Method::Post {
+        return json_response(405, &json!({ "error": "method not allowed" }));
+    }
+    if !write_allowed(req) {
+        return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    if !json_body {
+        return json_response_private(415, &json!({ "error": "send the body as application/json" }));
+    }
+    if space.builtin {
+        return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }));
+    }
+    if !cfg.allow {
+        return json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit", "editable": false }));
+    }
+    let Some(repo) = repo else { return json_response_private(409, &json!({ "error": crate::releases::NO_HISTORY })) };
+    let Some(by) = usable_name(body, req) else { return json_response_private(400, &json!({ "error": agent_name_refusal(body).unwrap_or_else(|| SAY_WHO.to_string()), "name_needed": true })) };
+    if let Some(no) = agent_name_refusal(body) {
+        return json_response_private(400, &json!({ "error": no, "name_needed": true }));
+    }
+    if matches!(path, "/api/releases/mark" | "/api/releases/remove") && !may_mark {
+        return json_response_private(403, &json!({ "error": "Only someone who may publish to main marks or removes a release. You can still read one, see what changed since, and go back to one on your branch." }));
+    }
+    let w = match slot.write() {
+        Ok(w) => w,
+        Err(e) => return json_response_private(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e) })),
+    };
+    if let Some(gone) = signed_out_since(req, ctx) {
+        return gone;
+    }
+    let main = w.shared();
+    match path {
+        "/api/releases/mark" => match crate::releases::mark(&repo, str_field(body, "name"), str_field(body, "note"), &by) {
+            Ok(r) => {
+                proposals::log(&w.dir, &by, &format!("marked the release '{}'", r.name), "");
+                crate::events::emit(&w.dir, crate::events::release_marked(&r, &by, &main.ont));
+                json_response_private(200, &json!({ "ok": true, "written": true, "release": r.json(), "summary": format!("Marked {} on {}: nothing in the space changed", r.called(), repo.main) }))
+            }
+            Err(e) => json_response_private(409, &json!({ "error": silent(e) })),
+        },
+        "/api/releases/remove" => {
+            let r = match crate::releases::get(&repo, str_field(body, "id")) {
+                Ok(Some(r)) => r,
+                Ok(None) => return json_response_private(404, &json!({ "error": format!("There is no release {} here (removed already?)", str_field(body, "id")) })),
+                Err(e) => return json_response_private(409, &json!({ "error": silent(e) })),
+            };
+            match crate::releases::remove(&repo, &r) {
+                Ok(()) => {
+                    proposals::log(&w.dir, &by, &format!("removed the release '{}'", r.name), "");
+                    crate::events::emit(&w.dir, crate::events::release_removed(&r, &by, &main.ont));
+                    json_response_private(200, &json!({ "ok": true, "written": true, "summary": format!("Removed the name \u{201c}{}\u{201d}: {} and History keep every change", r.name, repo.main) }))
+                }
+                Err(e) => json_response_private(409, &json!({ "error": silent(e) })),
+            }
+        }
+        "/api/releases/go_back" => {
+            let r = match crate::releases::get(&repo, str_field(body, "id")) {
+                Ok(Some(r)) => r,
+                Ok(None) => return json_response_private(404, &json!({ "error": format!("There is no release {} here", str_field(body, "id")) })),
+                Err(e) => return json_response_private(409, &json!({ "error": silent(e) })),
+            };
+            drop(w);
+            release_go_back(req, ctx, (space_id, spaces_root), &main, &repo, &r, cfg, &by)
+        }
+        _ => json_response_private(404, &json!({ "error": "unknown releases address" })),
+    }
+}
+
+/// Go back to a release: one save on the person's branch that puts every definition file as the release has it
+/// (grades, People and `private/` left alone). Nothing changes for anyone else until they publish it.
+#[allow(clippy::too_many_arguments)] // the person, the space and the release
+fn release_go_back(req: &Asked, ctx: &Ctx, (space_id, spaces_root): (&str, &Path), main: &Arc<Loaded>, repo: &crate::branch::Repo, r: &crate::releases::Release, cfg: EditConfig, by: &str) -> Resp {
+    if !(cfg.commit && cfg.own) {
+        return json_response_private(409, &json!({ "error": crate::releases::NO_HISTORY }));
+    }
+    let cfg = if req.me.suggests_only() { EditConfig { reviewed: true, ..cfg } } else { cfg };
+    let id = draft_key(req, by);
+    let d = match crate::branch::draft(repo, &id) {
+        Ok(d) => d,
+        Err(e) => return json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+    };
+    let files = match crate::releases::go_back_files(repo, r, d.as_ref()) {
+        Ok(f) => f,
+        Err(e) => return json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+    };
+    if files.is_empty() {
+        return json_response_private(409, &json!({ "error": format!("Nothing to put back: {} already has every definition as {} has it.", if d.is_some() { "your branch" } else { repo.main.as_str() }, r.called()), "written": false }));
+    }
+    let n = crate::releases::view(main, repo, r).map(|v| crate::releases::since(main, &v, r)["changes_since"].as_u64().unwrap_or(0) as usize).unwrap_or(0);
+    let n = if n == 0 { files.len() } else { n };
+    let summary = crate::releases::go_back_words(r, n);
+    let view = if d.is_some() { view_for(ctx, space_id, &main.dir, spaces_root, main.clone(), &id) } else { main.clone() };
+    let reason = if d.as_ref().is_some_and(|d| d.changes > 0) { "It goes on top of the saves already on your branch, and also undoes what those saves changed where the release had it differently.".to_string() } else { String::new() };
+    let note = Note { via: by, summary: &summary, reason: &reason, loaded: Some(&view.ont), ..Default::default() };
+    let mut out = edit::apply_draft(&view.dir, cfg, repo, &id, d.as_ref(), &view.report, &files, &note, Some(("release", &r.name)));
+    let mut j = out.to_json();
+    if out.written {
+        // event: none (a save on the person's branch; Publish sends what any Publish sends)
+        proposals::log(&view.dir, by, &format!("{} (in their draft, not published yet)", summary), "");
+        forget_drafts(ctx, space_id);
+        // the page's toast adds where it waits ("in your branch, until …"); an answer read elsewhere says it here
+        j["summary"] = json!(summary);
+        j["waits"] = json!(if ctx.require_review || cfg.reviewed { "On your branch until you ask for a review and another person accepts it." } else { "On your branch until you publish it: nothing changes for anyone else before." });
+        match crate::branch::draft(repo, &id) {
+            Ok(Some(nd)) => {
+                if let Some(kept) = out.state.take() {
+                    let v = keep_view(ctx, space_id, &id, &nd.tip, main, kept);
+                    j["stats"] = json!(v.ont.stats());
+                }
+                j["draft"] = crate::branch::draft_json(repo, &nd);
+            }
+            Ok(None) => {}
+            Err(e) => j["git_error"] = json!(e),
+        }
+        j["by"] = json!(by);
+    }
+    json_response_private(out.status(), &j)
+}
+
 /// `/api/draft`: the caller's draft (GET), and Publish, Discard, Update my draft (POST).
 #[allow(clippy::too_many_arguments)] // the request's parts and the space; a struct would only rename them
 fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &Path, cfg: EditConfig, method: &Method, path: &str, body: &Json, json_body: bool) -> Resp {
@@ -2208,8 +2466,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             });
             match asked {
                 Ok(()) => {
-                    // event: none (a draft is the person's own until it is accepted or published)
                     proposals::log(&w.dir, &by, &format!("{} asked for a review of their draft", who), "");
+                    crate::events::emit(&w.dir, crate::events::review_asked(&id, &by, crate::mine::saves(&repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1)), &str_field(body, "says").chars().take(500).collect::<String>(), &w.ont));
                     json_response_private(200, &json!({ "ok": true, "written": true, "id": crate::asks::id_of(&id), "summary": if ctx.one_owner() && !ctx.team.any() && req.me.host().is_none() { "Asked for a review, and there is nobody else here yet: add a person in Settings › Team, and it waits for them" } else { "Asked for a review: it waits in everybody else's Needs you" }, "draft": crate::branch::draft_json(&repo, &d) }))
                 }
                 Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
@@ -2311,6 +2569,53 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
     drop(w);
     forget_drafts(ctx, &space.id);
     resp
+}
+
+/// `GET /api/needs?for=me` (0.4.23, item 15): what waits for the person asking, and why (`needs::for_person`), read
+/// against main. Only ever the person asking: somebody signed in (one of the people, or somebody the app's sign-in
+/// vouched for) is who they signed in as, whatever name the page sends; the owner is the name they typed. Nobody
+/// reads what waits for another person. Without `private=show` it reads as a caller who may not see private
+/// definitions: what an app may put in a mail.
+#[allow(clippy::too_many_arguments)] // the request, the space and where it lives
+fn needs_for_me(req: &Asked, ctx: &Ctx, st: &Loaded, space: &Space, spaces_root: &Path, params: &HashMap<String, String>, editable: bool) -> Resp {
+    if params.get("for").map(|f| f.trim()) != Some("me") {
+        return json_response_private(400, &json!({ "error": "Ask with for=me: what waits for the person asking. Nobody reads what waits for somebody else." }));
+    }
+    let me = match req.me.person() {
+        Some(p) => Some(p.name.clone()),
+        None if req.me == Me::Owner => header_name(req),
+        None => None,
+    }
+    .map(|n| crate::trust::who_said(&n))
+    .filter(|n| n != "a person" && n != "an agent");
+    let Some(me) = me else {
+        return json_response_private(200, &json!({ "person": null, "split": false, "total": 0, "items": [], "say": "Nobody is named here: type your name, or sign in, to see what waits for you." }));
+    };
+    let set = (params.get("private").map(String::as_str) != Some("show")).then(|| crate::private::PrivateSet::of(&st.ont));
+    let mut around = crate::needs::Around::default();
+    if !space.builtin {
+        around.pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_none()).collect();
+        if let Ok(Some(repo)) = crate::branch::Repo::of(&space.dir, spaces_root) {
+            let mine = draft_key(req, &me);
+            // the branches other people asked a review of, when this person may accept them
+            if editable && !req.me.suggests_only() {
+                for a in crate::asks::all(&st.dir).into_iter().filter(|a| a.not_now.is_none() && a.draft != mine) {
+                    if let Ok(Some(d)) = crate::branch::draft(&repo, &a.draft) {
+                        if crate::asks::about(&repo, &a, &d.tip) {
+                            let n = crate::mine::saves(&repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1));
+                            around.asked.push(json!({ "id": crate::asks::id_of(&a.draft), "who": crate::trust::who_said(&a.by), "saves": n, "says": a.says, "at": a.at }));
+                        }
+                    }
+                }
+            }
+            if let Some(nn) = crate::asks::get(&st.dir, &mine).and_then(|a| a.not_now) {
+                around.back = Some(json!({ "who": crate::trust::who_said(&nn.by), "why": nn.why, "at": nn.at }));
+            }
+        }
+        let named = crate::needs::person(&st.ont, &me).name;
+        around.flags = crate::flags::needs_rows(&st.dir, &st.ont, &crate::flags::Viewer { person: Some(&named), person_id: req.me.id(), hide: set.as_ref() });
+    }
+    json_response_private(200, &crate::needs::for_person(&st.ont, &me, &around, set.as_ref()))
 }
 
 /// Whether a person's branch holds a save of an AI's (My branch): then Publish grades what it adds anew,
@@ -3146,7 +3451,9 @@ impl Opened {
     /// server's start would give.
     pub(crate) fn new(setup: Setup, cookie_end: String) -> std::result::Result<Opened, String> {
         let (reg, ctx, _) = prepare(setup, None, cookie_end).map_err(|e| format!("{:#}", e))?;
-        Ok(Opened { reg: Arc::new(Mutex::new(reg)), ctx: Arc::new(ctx) })
+        let (reg, ctx) = (Arc::new(Mutex::new(reg)), Arc::new(ctx));
+        usage_timer(&ctx, &reg);
+        Ok(Opened { reg, ctx })
     }
 
     /// A request's first half, on one of the host's threads: who sends it, and whether they come in. `Begun::Done`
@@ -3318,6 +3625,8 @@ pub struct Setup {
     /// The name the app that runs Lorefile inside it gave this space, when a host opened it (#117): what
     /// its sign-in sees as `HostRequest::space`.
     pub host_space: Option<String>,
+    /// What AIs read (0.4.23): whether this server counts it, on unless `--no-usage` / `ServeOptions::usage(false)`.
+    pub usage: bool,
 }
 
 impl Setup {
@@ -3345,6 +3654,7 @@ impl Setup {
             uploads: Uploads::default(),
             // lane D: host
             host_space: None,
+            usage: true,
         }
     }
 }
@@ -3365,6 +3675,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
     let (reg, ctx, facts) = prepare(setup, Some(host), bound.port().to_string())?;
     let reg = Arc::new(Mutex::new(reg));
     let ctx = Arc::new(ctx);
+    usage_timer(&ctx, &reg);
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
     let accept = {
@@ -3400,6 +3711,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         uploads,
         // lane D: host
         host_space,
+        usage,
     } = setup;
     let login = &login;
     let flags = &flags;
@@ -3486,6 +3798,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         uploads,
         // lane D: host
         host_space,
+        usage: usage.then(|| Arc::new(crate::usage::Book::new())),
     };
     Ok((reg, ctx, facts))
 }
@@ -3709,6 +4022,56 @@ struct Ctx {
     // lane B: rule functions
     /// The functions a guardrail reads with `app("name", …)` (#114), set for each request by `within`.
     functions: crate::rules::AppFunctions,
+    /// What AIs read (0.4.23): each space's counts, kept in memory and written now and then; `None` with
+    /// `--no-usage`.
+    usage: Option<Arc<crate::usage::Book>>,
+}
+
+/// What AIs read (0.4.23): once a minute, the counts that waited 10 minutes are written (a bucket gets them with one
+/// save), so a server stopped without warning, or an instance recycled while nobody asks, loses at most about 10
+/// minutes of them. The thread ends with the server, or when a host closes the space.
+fn usage_timer(ctx: &Arc<Ctx>, reg: &Arc<Mutex<Registry>>) {
+    if ctx.usage.is_none() {
+        return;
+    }
+    let (weak, reg) = (Arc::downgrade(ctx), Arc::downgrade(reg));
+    let tick = ctx.usage.as_ref().map(|b| b.tick()).unwrap_or(std::time::Duration::from_secs(60));
+    let _ = std::thread::Builder::new().name("lorefile-usage".into()).spawn(move || loop {
+        std::thread::sleep(tick);
+        let (Some(ctx), Some(reg)) = (weak.upgrade(), reg.upgrade()) else { return };
+        let Some(book) = ctx.usage.as_ref() else { return };
+        match &ctx.home {
+            // in the bucket's own save, under its gate, only when something waited. What the save brings in from
+            // other servers (a sign-out, a connection removed) is taken in here as a request's look takes it in; a
+            // save that doesn't go in puts the folder back, and its counts are counted again.
+            Some(home) if book.due() => {
+                let taken: std::cell::RefCell<Vec<(PathBuf, crate::usage::Taken)>> = std::cell::RefCell::new(Vec::new());
+                let back = || taken.take().into_iter().for_each(|(root, t)| book.put_back(&root, t));
+                let told = |moved: crate::bucket::Moved| folder_moved(moved, &reg, &ctx);
+                let saved = home.write(&told, |_| {
+                    back();
+                    *taken.borrow_mut() = book.flush_for_save();
+                });
+                if saved.is_err() {
+                    back();
+                }
+            }
+            Some(_) => {}
+            None => drop(book.flush_due()),
+        }
+    });
+}
+
+/// A server stopped, or a space a host closed (0.4.23): what it counted and has not written yet is written, and a
+/// bucket gets it with one save.
+impl Drop for Ctx {
+    fn drop(&mut self) {
+        let Some(book) = self.usage.take() else { return };
+        let wrote = book.flush_all();
+        if let (Some(home), false) = (&self.home, wrote.is_empty()) {
+            let _ = home.write(&|_| {}, |_| ());
+        }
+    }
 }
 
 impl Ctx {
@@ -4598,7 +4961,16 @@ fn does(req: &Asked) -> Does {
 /// `answer`, and on a server whose space is kept in a bucket (#110) only once the bucket has what it
 /// changed: an answer that leaves here was saved.
 fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
-    let Some(home) = &ctx.home else { return answer(req, first, reg, ctx) };
+    let Some(home) = &ctx.home else {
+        let resp = answer(req, first, reg, ctx);
+        // what AIs read (0.4.23) is written with every save the server makes, and once it has waited 10 minutes
+        match (&ctx.usage, does(req)) {
+            (Some(book), Does::Write) => drop(book.flush_all()),
+            (Some(book), _) => drop(book.flush_due()),
+            _ => {}
+        }
+        return resp;
+    };
     let does = does(req);
     if req.path == "/api/login" {
         if !can_sign_in(req, ctx) {
@@ -4615,13 +4987,36 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         _ => answer_again(req, reg, ctx),
     };
     let told = |moved: crate::bucket::Moved| folder_moved(moved, reg, ctx);
+    // what AIs read (0.4.23) goes into the save the request makes anyway, no extra write; a save that doesn't go in
+    // puts the folder back as it was, and what it held is counted again
+    let taken: std::cell::RefCell<Vec<(std::path::PathBuf, crate::usage::Taken)>> = std::cell::RefCell::new(Vec::new());
+    let back = || {
+        if let Some(book) = &ctx.usage {
+            taken.take().into_iter().for_each(|(root, t)| book.put_back(&root, t));
+        }
+    };
+    let mut saved = |moved: crate::bucket::Moved| {
+        back();
+        let resp = run(moved);
+        if let Some(book) = &ctx.usage {
+            *taken.borrow_mut() = book.flush_for_save();
+        }
+        resp
+    };
+    // counts that waited 10 minutes reach the bucket with the next save, or the timer's (`usage_timer`)
     match does {
         Does::Read => home.read(&told, run),
         Does::SignIn => home.access(&told, run),
-        Does::Write => match home.write(&told, &mut run) {
+        Does::Write => match home.write(&told, &mut saved) {
             Ok(resp) => resp,
-            Err(why) if req.path == "/mcp" => json_response(200, &crate::mcp::not_saved(&req.body, &why)),
-            Err(why) => json_response_private(503, &json!({ "error": why, "written": false, "not_saved": true })),
+            Err(why) => {
+                back();
+                if req.path == "/mcp" {
+                    json_response(200, &crate::mcp::not_saved(&req.body, &why))
+                } else {
+                    json_response_private(503, &json!({ "error": why, "written": false, "not_saved": true }))
+                }
+            }
         },
     }
 }
@@ -5237,6 +5632,26 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // what the flags mean for this space (commit or not) asks git, so it is only worked out where it matters
     let space_edit = || if base_edit.allow { base_edit.for_space(&space.dir, &spaces_root) } else { base_edit };
 
+    // named releases: the list, what changed since one, Mark, Remove, Go back (specs/2026-12-16-releases-and-email.md)
+    if path == "/api/releases" || path.starts_with("/api/releases/") {
+        let resp = releases_api(req, ctx, &slot, &space, &space_id, &spaces_root, space_edit(), &method, &path, params, &body, json_body);
+        if method == Method::Post {
+            touched();
+            forget_drafts(ctx, &space_id);
+        }
+        return resp;
+    }
+    // Read it: while the page reads a release, nothing it sends writes (the page's buttons are off too), and no
+    // check is answered from it: checks answer from main
+    if reading_release(req).is_some() && matches!(method, Method::Post | Method::Put | Method::Delete) {
+        if !reads_by_post(&path, &body) {
+            return json_response_private(403, &json!({ "error": crate::releases::READING, "reading_release": true }));
+        }
+        if path == "/api/check" || (path == "/api/tool" && matches!(str_field(&body, "name"), "validate" | "check" | "constraints_for")) {
+            return json_response_private(403, &json!({ "error": crate::releases::CHECKS_FROM_MAIN, "reading_release": true }));
+        }
+    }
+
     // history: start it, commit, undo a change, share with a remote, push and pull
     if method == Method::Post && path.starts_with("/api/git/") {
         let what = path["/api/git/".len()..].to_string();
@@ -5456,6 +5871,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return resp;
     }
 
+    // what AIs read (0.4.23, specs/2026-12-16-usage-and-flags.md, Part 1)
+    if path == "/api/usage" || path == "/api/usage/keep" {
+        let editable = base_edit.allow && !space.builtin;
+        let resp = match read(&slot) {
+            Ok(st) => usage_api(req, ctx.usage.as_ref(), &st, &method, &path, &body, json_body, editable, space.builtin),
+            Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+        };
+        touched();
+        return resp;
+    }
+
     let st = match read(&slot) {
         Ok(st) => st,
         Err(e) => {
@@ -5554,9 +5980,22 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // Everyone else (agents, other people, scripts with no name) reads main.
     // What waits for a review is compared with main, which is where Accept writes it: another person's
     // draft is never read through one's own (#108).
-    let reviewing = path == "/api/proposals" || path.starts_with("/api/proposals/") || (path == "/api/graph" && params.contains_key("proposal"));
-    let st = match (header_name(req).filter(|_| !reviewing), space.builtin || !base_edit.allow) {
-        (Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &draft_key(req, &n)),
+    let reviewing = path == "/api/proposals" || path.starts_with("/api/proposals/") || (path == "/api/graph" && params.contains_key("proposal")) || path == "/api/needs";
+    // Read it (named releases): the space as the release has it, for whoever the page shows it to; never a draft over
+    // it. What waits for a person (Needs you, suggestions and their reviews) is about main now, release or not.
+    let reading = match reading_release(req).filter(|_| !reviewing) {
+        Some(asked) => match release_read(&st, &space, &spaces_root, &asked) {
+            Ok(x) => Some(x),
+            Err(e) => {
+                touched();
+                return json_response(404, &json!({ "error": e, "reading_release": true }));
+            }
+        },
+        None => None,
+    };
+    let st = match (&reading, header_name(req).filter(|_| !reviewing), space.builtin || !base_edit.allow) {
+        (Some((v, _, _)), _, _) => v.clone(),
+        (None, Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &draft_key(req, &n)),
         _ => st,
     };
 
@@ -5668,6 +6107,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             // answers flagged as wrong (0.4.22): the ones on what this person answers for first
             let me = header_name(req).or_else(|| req.me.person().map(|p| p.name.clone()));
             around.flags = crate::flags::needs_rows(&st.dir, ont, &crate::flags::Viewer { person: me.as_deref(), person_id: req.me.id(), hide: None });
+            // definitions no AI has read in 30 days (0.4.23): one question, as MCP's needs_you asks it
+            if let Some(book) = ctx.usage.as_ref().filter(|_| !space.builtin) {
+                around.unread = book.counts(&st.dir).and_then(|c| crate::usage::unread(&c, st.public().map(|p| &p.ont).unwrap_or(ont), crate::usage::today()));
+            }
             // a large space's page counts Needs you a page at a time, as before
             if !ont.is_large() {
                 j["needs"] = crate::needs::of(ont, &st.report.diags, &around, 0);
@@ -5675,6 +6118,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             json_response(200, &j)
         }
         (Method::Get, "/api/summary.md") => text_response(200, "text/markdown; charset=utf-8", ont.summary_markdown()),
+        // what waits for the person asking, and why (0.4.23): theirs only
+        (Method::Get, "/api/needs") => needs_for_me(req, ctx, &st, &space, &spaces_root, params, base_edit.allow),
         // one page of a list, filtered and sorted here (readiness WP 5)
         (Method::Get, "/api/list") => {
             let narrow = crate::page::Narrow::from_params(params);
@@ -5786,6 +6231,15 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             let file = params.get("file").cloned().unwrap_or_default();
             // the page asking for a person: their own draft's text, which a save from the editor goes back
             // to. A script (its saves go to main) and an agent read main, as every other person does
+            // a release the page reads: the file as the release has it
+            if let Some((_, r, repo)) = &reading {
+                touched();
+                return match edit::safe_rel_path(&file).map_err(|e| e.to_string()).and_then(|f| crate::releases::text_at(repo, r, &f)) {
+                    Ok(Some(text)) => yaml_response(text),
+                    Ok(None) => json_response(404, &json!({ "error": format!("{} has no {}", edit::sentence(&r.called()), file) })),
+                    Err(e) => json_response(409, &json!({ "error": e })),
+                };
+            }
             let mine = header_name(req).filter(|_| from_page(req) && !space.builtin && base_edit.allow);
             let drafted = match mine.map(|n| drafted_text(ctx, &space_id, &space.dir, &spaces_root, &draft_key(req, &n), &file)).transpose() {
                 Ok(d) => d.flatten(),
@@ -6406,7 +6860,8 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         mine: person_branch(who, ctx),
         cards: true,
     };
-    let mut reply = hub.handle_body(&msg);
+    // what AIs read (0.4.23): a connected AI's calls are counted, and nobody else's
+    let mut reply = crate::usage::counting(ctx.usage.as_ref(), || hub.handle_body(&msg));
     // with no stream on offer (#116), `initialize` claims none: a session alone tells no change
     // unasked, it only notes one in its next tool answer
     if !ctx.mcp.streams_on() {

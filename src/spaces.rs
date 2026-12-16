@@ -192,6 +192,15 @@ impl Loaded {
             .as_deref()
     }
 
+    /// This state read with `also` private too (a named release, 0.4.23: main's private set joined to the
+    /// release's own), before its public view or last guard is first built.
+    pub fn with_private_too(self, also: &crate::private::PrivateSet) -> Loaded {
+        let mut set = crate::private::PrivateSet::of(&self.ont);
+        set.join(also);
+        let _ = self.private.set(set);
+        self
+    }
+
     /// The last guard on an answer for a caller who may not see private definitions.
     pub fn scrub(&self) -> &crate::private::Scrub {
         self.scrub.get_or_init(|| crate::private::Scrub::new(&self.ont, self.private_set()))

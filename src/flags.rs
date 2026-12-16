@@ -160,19 +160,14 @@ pub fn owner(ont: &Ontology, kind: Listed, name: &str) -> Option<String> {
     o.map(|o| o.trim().to_string()).filter(|o| !o.is_empty())
 }
 
-/// Whether `person` answers for the definition: its owner, or its area's owner or reviewer.
+/// Whether `person` answers for the definition: who it waits for (0.4.23, `needs::waits_for`, answered once for
+/// the page, the AI and the mail): its owner, else its area's owner or reviewer; a team is nobody.
 fn answers_for(ont: &Ontology, kind: Listed, name: &str, person: &str) -> bool {
-    let same = |n: &str| crate::people::fold(n) == crate::people::fold(person);
     if person.trim().is_empty() {
         return false;
     }
-    if owner(ont, kind, name).is_some_and(|o| same(&o)) {
-        return true;
-    }
-    ont.areas_of(kind, name).iter().any(|a| {
-        let s = crate::areas::stewards(ont, a);
-        s.owner.iter().chain(s.reviewer.iter()).any(|st| same(&st.name))
-    })
+    let me = crate::needs::person(ont, person);
+    crate::needs::waits_for(ont, kind, name).iter().any(|w| me.is(&w.name))
 }
 
 /// The definitions a `?flag=` link names, as `kind:name` with commas between them (`source:globex_weekly,entity:Partner`):

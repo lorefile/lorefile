@@ -248,6 +248,11 @@ enum Cmd {
         /// more. A body over its limit is refused by its declared length, before it is read.
         #[arg(long, value_name = "MB")]
         max_upload_mb: Option<u32>,
+        /// [experimental] Count nothing of what AIs read: no "AIs read this" lines on the page, no `.lorefile/usage.json`
+        /// written. Without it, which definitions a connected AI asks for by name is counted per space (names and a
+        /// count per day; never rows, never the question, never who asked), and a person turns it off in Settings.
+        #[arg(long)]
+        no_usage: bool,
         /// [experimental] One more link in the page's side menu, after Use, on every screen
         /// (repeatable, 20 at most): LABEL=ADDRESS, or GROUP: LABEL=ADDRESS, e.g.
         /// "Help=https://wiki.example.com/lorefile". The address is a path on this site (/account) or
@@ -1260,6 +1265,7 @@ pub fn main() -> Result<()> {
             no_mcp_streams,
             max_upload_mb,
             // lane D: host
+            no_usage,
             ..
         } => {
             let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
@@ -1294,6 +1300,7 @@ pub fn main() -> Result<()> {
                 mcp: serve::McpHttp { sessions: !no_mcp_sessions, streams: !no_mcp_streams },
                 uploads: serve::Uploads::of_mb(max_upload_mb).map_err(|e| anyhow::anyhow!("--max-upload-mb: {}", e))?,
                 // lane D: host
+                usage: !no_usage,
                 ..serve::Setup::new(reg, edit, login)
             };
             return serve::run(setup, &host, port, None, events_said);

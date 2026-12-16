@@ -1615,6 +1615,66 @@ pub enum Event {
         files: Vec<String>,
         /// What it changes, in one sentence.
         summary: String,
+        /// \[experimental\] `for` in JSON (0.4.23): who it waits for, by name as the space writes them ("Sam
+        /// Lee"), each once: the owner of each definition it changes, else that definition's area's owner and
+        /// reviewer. A team is nobody. Empty when nobody in particular, and when it is about a private
+        /// definition (unless private detail was asked for).
+        #[serde(rename = "for")]
+        waits_for: Vec<String>,
+        /// \[experimental\] Where it is on the page, as an address's fragment (`#review/p-20261216-1`): put the
+        /// page's own address in front.
+        page: String,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A person asked for a review of their branch (Ask for review, 0.4.23): it waits for
+    /// everyone who may accept it but them. Told at once: a person waits on a person.
+    #[non_exhaustive]
+    ReviewAsked {
+        /// The space's id.
+        space: String,
+        /// The review's id (`draft-priya`), as Needs you and [`Event::ReviewAnswered`] name it.
+        id: String,
+        /// Whose branch it is, by the name they go by ("Priya Shah", or the name your app's sign-in gave).
+        person: String,
+        /// Who asked.
+        by: Actor,
+        /// How many saves it holds.
+        saves: usize,
+        /// What they said about it, in their words; a note that names a private definition reads
+        /// "A note on a private definition: not shown here.", unless private detail was asked for.
+        says: String,
+        /// `for` in JSON: empty, which means everyone who may accept it but the person who asked.
+        #[serde(rename = "for")]
+        waits_for: Vec<String>,
+        /// Where to review it on the page (`#publish/of:priya`).
+        page: String,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A person answered an Ask for review (0.4.23): accepted all of it (`accepted`), part of it
+    /// (`part`, the rest stays on the branch), or said Not now (`not_now`). It waits for the person who asked.
+    #[non_exhaustive]
+    ReviewAnswered {
+        /// The space's id.
+        space: String,
+        /// The review's id (`draft-priya`).
+        id: String,
+        /// Whose branch it is, as [`Event::ReviewAsked`] named them.
+        person: String,
+        /// Who answered.
+        by: Actor,
+        /// `accepted`, `part` or `not_now`.
+        answer: String,
+        /// How many saves stayed on the branch.
+        left: usize,
+        /// Why, in the reviewer's words (empty when none was given); masked as `says` is.
+        why: String,
+        /// `for` in JSON: the person who asked, by name as the space writes them when People knows them.
+        #[serde(rename = "for")]
+        waits_for: Vec<String>,
+        /// Where they see it on the page: `#publish` (their branch) or, all accepted, `#history`.
+        page: String,
         /// When.
         at: String,
     },
@@ -1839,6 +1899,40 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] A person marked a release on the page (specs/2026-12-16-releases-and-email.md, Part
+    /// A): a name on `main` as it is now. Nothing in the space changed. `name` reads `(private)` and `note` is
+    /// left out when they name a private definition, unless private detail was asked for.
+    #[non_exhaustive]
+    ReleaseMarked {
+        /// The space's id.
+        space: String,
+        /// As the person typed it: `December release`.
+        name: String,
+        /// Its id: `december-release`.
+        id: String,
+        /// The commit of `main` it marks.
+        commit: String,
+        /// Who marked it: a person on the page.
+        by: Actor,
+        /// What the person wrote beside it, if anything.
+        note: Option<String>,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A person removed a release's name. `main` and its history keep every commit.
+    #[non_exhaustive]
+    ReleaseRemoved {
+        /// The space's id.
+        space: String,
+        /// Its name, read as in [`Event::ReleaseMarked`].
+        name: String,
+        /// Its id.
+        id: String,
+        /// Who removed it.
+        by: Actor,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -1868,6 +1962,10 @@ impl Event {
             Event::EventsDropped { .. } => "events_dropped",
             Event::AnswerFlagged { .. } => "answer_flagged",
             Event::FlagClosed { .. } => "flag_closed",
+            Event::ReleaseMarked { .. } => "release_marked",
+            Event::ReleaseRemoved { .. } => "release_removed",
+            Event::ReviewAsked { .. } => "review_asked",
+            Event::ReviewAnswered { .. } => "review_answered",
         }
     }
 
@@ -1886,7 +1984,11 @@ impl Event {
             | Event::CheckPassed { space, .. }
             | Event::SpaceChanged { space, .. }
             | Event::AnswerFlagged { space, .. }
-            | Event::FlagClosed { space, .. } => Some(space),
+            | Event::FlagClosed { space, .. }
+            | Event::ReleaseMarked { space, .. }
+            | Event::ReleaseRemoved { space, .. }
+            | Event::ReviewAsked { space, .. }
+            | Event::ReviewAnswered { space, .. } => Some(space),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } => None,
         }
     }
@@ -1907,6 +2009,10 @@ impl Event {
             | Event::TokenUsed { at, .. }
             | Event::AnswerFlagged { at, .. }
             | Event::FlagClosed { at, .. }
+            | Event::ReleaseMarked { at, .. }
+            | Event::ReleaseRemoved { at, .. }
+            | Event::ReviewAsked { at, .. }
+            | Event::ReviewAnswered { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -1925,7 +2031,11 @@ impl Event {
             | Event::CheckPassed { space, .. }
             | Event::SpaceChanged { space, .. }
             | Event::AnswerFlagged { space, .. }
-            | Event::FlagClosed { space, .. } => *space = name.to_string(),
+            | Event::FlagClosed { space, .. }
+            | Event::ReleaseMarked { space, .. }
+            | Event::ReleaseRemoved { space, .. }
+            | Event::ReviewAsked { space, .. }
+            | Event::ReviewAnswered { space, .. } => *space = name.to_string(),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } => {}
         }
     }
@@ -3626,6 +3736,8 @@ pub struct ServeOptions {
     no_mcp_streams: bool,
     max_upload_mb: Option<u32>,
     // lane D: host
+    /// What AIs read off ([`ServeOptions::usage`] `false`, 0.4.23): on by default, so kept as "off".
+    no_usage: bool,
 }
 
 #[cfg(feature = "bucket")]
@@ -3700,6 +3812,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("mcp_streams", &!self.no_mcp_streams)
             .field("max_upload_mb", &self.max_upload_mb)
             // lane D: host
+            .field("usage", &!self.no_usage)
             .finish()
     }
 }
@@ -3763,6 +3876,19 @@ impl ServeOptions {
     /// by their own sign-in ([`Team`]). It binds the server's page and `/mcp`, not your app's own calls.
     pub fn require_review(mut self, yes: bool) -> ServeOptions {
         self.require_review = yes;
+        self
+    }
+
+    /// \[experimental\] Count which definitions a connected AI asks for by name (specs/2026-12-16-usage-and-flags.md,
+    /// Part 1, default on), as `lorefile serve` does unless `--no-usage`: the page then says "AIs read this 14 times
+    /// this week" on a definition, and Needs you asks once about the ones no AI has read in 30 days. Each space keeps
+    /// the counts in `.lorefile/usage.json` (a bucket carries it): a definition's kind and name, a count per day for
+    /// 35 days, the last day and a total. Never a row, never what an AI sent, never who asked, never a private
+    /// definition. They are kept in memory and written at most every 10 minutes, with a save, and when a space
+    /// closes. A person turns them off for one space in Settings. `false`: nothing is counted or written, and the
+    /// page shows no usage lines.
+    pub fn usage(mut self, on: bool) -> ServeOptions {
+        self.no_usage = !on;
         self
     }
 
@@ -4859,6 +4985,7 @@ pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_
         mcp: crate::serve::McpHttp { sessions: !options.no_mcp_sessions, streams: !options.no_mcp_streams },
         uploads,
         // lane D: host
+        usage: !options.no_usage,
         ..crate::serve::Setup::new(reg, edit, login)
     })
 }
