@@ -6,7 +6,6 @@ Three things, built side by side and joined as one release, each experimental. *
 
 ### Upgrading from 0.4.21
 
-FLAGS_UPGRADING
 - **Known questions are a preview**, `known-questions@1` (`lorefile preview on known-questions`). Without it, a file whose top key is `questions:` is E037, once per question, as every preview key is; with it, the file loads and W153 says the preview is on. `trust.yaml` gains a `questions:` section, written by Lorefile only. `stability/format-5.txt` gains no line.
 - **New checks.** Errors, only where the preview is on: E045 (a name in a known question's `uses` that isn't here), E046 (its `run` names no source, or has both or neither of `sql` and `tool`), E047 (its query is not one statement that only reads). Warnings: W187 to W193 ([README](README.md#validation-codes)). W113 and W166 cover known questions. **W186**, said to an agent and on the review, never by `validate`: a new join between two tables of one warehouse that doesn't say how it is known.
 - **Two new tools**, both experimental. `can_answer` reads only (read-only tokens list it; `--tools core` doesn't). `learn_schema` writes, like `learn_file` (read-only tokens and read-only sessions don't list it). The tool list is two longer, and lists like `PROPOSE_TOOLS` in an app gain `learn_schema`. Over HTTP both carry a card: eight card tools.
@@ -15,6 +14,9 @@ FLAGS_UPGRADING
 - **A new decision source kind, `schema`** (`stability/decision-source-kinds.txt`). An older Lorefile keeps it as written with W139 and refuses nothing.
 - **`lorefile import --from-schema`** takes a `.json` table list too (the JSON `learn_schema` takes); a `.csv` works as before.
 - **The page**: Known questions takes the place of How to use it under Use (the old `#usage` address opens it). The connect steps moved to the top of Agents. An app that replaced the `how_to_use` item keeps its link in the Use group.
+- **Flags are kept beside the space, not in it**: `.lorefile/flags/<id>.json`, never in git or the YAML. In a bucket each is kept by a plain name (`flag-<id>.json`), which Lorefile 0.4.10 to 0.4.21 leave alone, so an older server on the same bucket keeps reading it. A space kept in a library `Store` keeps no flags (`POST /api/flags` answers 400 there).
+- **New page endpoints** (experimental): `GET`/`POST /api/flags` for anyone signed in, readers too and on a server without `--allow-edit`; `POST /api/flags/close` for whoever may edit. New events (experimental): `answer_flagged` and `flag_closed`.
+- **Answers that gain keys** for flags: `flag_at` on `describe`, `where_is`, `constraints_for` and `validate` over HTTP; `flagged` on `describe` while a flag is open; a `flags` group in `needs_you`; `answers_flag` on `propose_patch` and `propose_change` (experimental). `describe` of a source now says its `decided`, as entities and actions do. The entity card has a second button.
 
 ### New: known questions
 
@@ -59,7 +61,24 @@ Lorefile W180: Campaigns looks like Campaign       Lorefile Nothing saved yet: 4
 - **W186**: an AI that writes a join between two tables of one warehouse without saying how it is known hears it, with the fix: say it, ask it, or send the tables with `learn_schema`.
 - From the command line, `lorefile import --from-schema acme_ads.json --into spaces/acme --by "Priya Shah" --area Ads` runs the same engine and makes one proposal.
 
-FLAGS_NEW
+### New: "This answer is wrong"
+
+Priya's ChatGPT said "Globex sends data daily". It is weekly. Before, she told ChatGPT, it said sorry, the chat ended, and Sam's Claude gave the same wrong answer on Thursday. Nothing in Lorefile recorded "this was wrong".
+
+```
+BEFORE (0.4.21)                                AFTER (0.4.22)
+Chat card: [ Open globex_weekly ↗ ]            Chat card: [ Open globex_weekly ↗ ] [ This is wrong ↗ ]
+                                               Page: "What did your AI get wrong?" + the definitions it used
+Sam's Needs you: nothing                       Sam's Needs you: Answers flagged as wrong · 1
+                                                 "It said Globex sends data daily…" on globex_weekly
+                                                 · Priya Shah · today · yours                  [ Look ]
+Sam's Claude, Thursday: "daily"                Sam's Claude: describe says `flagged`: "A person flagged an
+                                                 answer that used this as wrong on 16 Dec. It is not settled."
+```
+
+- A person whose AI gave a wrong answer says so on the page, in one note, and ticks the definitions the answer used. It starts from the entity card's **This is wrong ↗**, from the `flag_at` link an AI gives, or from **An AI got this wrong…** in any definition's **⋯** menu. Anyone signed in may flag, readers too, up to 20 open each.
+- It waits in Needs you, "Answers flagged as wrong", the ones on what you own first, until somebody who may edit closes it: **It's fixed**; **It's right as it is…** (the why is saved as a decision on the definition, so the next AI reads it); or **Not about a definition…**. The person who flagged sees how it was closed for 14 days.
+- Lorefile keeps the note and the names. It never sees or keeps the chat, the answer or the question.
 ## 0.4.21 (2026-12-16)
 
 Clearer Build pages, Needs you asks only real questions, and other names for a field. Every Build page now works the way Entities always did: a list, the item you picked with its tabs, and Notes beside it. People is the eighth Build step. Who made a save reads "ChatGPT for Priya Shah", and the branch reads "Your branch". A server without DuckDB, like www.lorefile.dev, no longer shows Data & SQL. An AI's rules saved as open questions are grouped apart from the real questions, and a word can now mean a field ("POC" for a client's onboarding contact). The file format is still 5, and no check's verdict changes.

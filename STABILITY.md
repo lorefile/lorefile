@@ -568,7 +568,7 @@ questions    file, `questions:` in trust.yaml), the `can_answer` tool and
              `test`), the ops `add_question` and `set_question`, `kind:
              question` on the ops that take a kind, `list(kind="question")`
              and its `test`, the `needs_you` groups `question_recheck` and
-             `question_past`, and the seventh card. E045 to E047 are
+             `question_past`, and its card. E045 to E047 are
              errors only where the preview is on; W187 to W193 are
              warnings.
 Warehouse   (0.4.22) the `learn_schema` tool, its arguments and answer
@@ -578,6 +578,14 @@ draft        (`would_make`, `left_out`, `questions`, `count_first`,
              `sensitivity`, `lorefile import --from-schema` with a `.json`
              table list, and W186, which is said to an agent and on the
              review, never by `validate`.
+Flags       (0.4.22) "This answer is wrong": the `.lorefile/flags/`
+             folder and its files (`flag-<id>.json` in a bucket), the
+             page's `/api/flags` and `/api/flags/close`, `?flag=` links,
+             `flag_at` and `flagged` in the MCP answers, the `flags` group
+             of `needs_you`, `answers_flag` on `propose_patch` and
+             `propose_change`, the entity card's second button, and the
+             events `answer_flagged` and `flag_closed`
+             (`Event::AnswerFlagged`, `Event::FlagClosed`).
 
 ## Internal
 
