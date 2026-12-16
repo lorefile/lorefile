@@ -884,7 +884,9 @@ fn a_one_space_token_stays_in_its_space_and_is_not_told_where_files_live() {
     assert!(!machine(text), "the catalogue names no folder on this machine: {}", text);
     let q = call("query", json!({"sql": "select current_setting('allowed_directories')"}));
     assert_eq!(q["result"]["isError"], true, "{}", q);
-    assert!(q["result"]["content"][0]["text"].as_str().unwrap().contains("not available to a connection"), "{}", q);
+    // a build without DuckDB has no SQL to refuse: it says so, and what to do instead (0.4.21)
+    let said = q["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(said.contains("not available to a connection") || (!cfg!(feature = "duckdb") && said.starts_with("This server has no SQL")), "{}", q);
     // the owner's header still gets the real path
     let w = rpc_result(&mcp(port, OTTER, "/s/%40ecommerce/mcp", AGENT, &json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"where_is","arguments":{"type":"Order"}}})));
     assert!(machine(w["result"]["content"][0]["text"].as_str().unwrap()), "{}", w);

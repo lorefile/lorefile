@@ -329,7 +329,11 @@ fn retired_counts(sc: &Scope) -> Vec<String> {
             || match r.what {
                 What::Entity => ont.domain_of(&r.name).is_some_and(|a| sc.area.as_deref().is_some_and(|w| in_area(&a, w))),
                 What::Action => ont.action(&r.name).is_some_and(|a| a.input_entities().iter().any(|(_, t)| sc.types.iter().any(|x| x.name == *t))),
-                What::Word => ont.glossary.iter().find(|g| g.term == r.name).is_some_and(|g| sc.types.iter().any(|t| ont.type_(&g.means).is_some_and(|m| m.name == t.name))),
+                // the word's entity worked out once, not once per entity in the scope (0.4.21 review)
+                What::Word => ont.glossary.iter().find(|g| g.term == r.name).is_some_and(|g| {
+                    let e = ont.type_(&g.means).map(|m| m.name.clone()).or_else(|| ont.word_field(&g.means).map(|(e, _)| e));
+                    e.is_some_and(|e| sc.types.iter().any(|t| t.name == e))
+                }),
                 _ => true,
             }
     };
@@ -411,7 +415,8 @@ impl<'a> Scope<'a> {
             .glossary
             .iter()
             .enumerate()
-            .filter(|(_, g)| g.retired.is_none() && (whole || ont.type_(&g.means).is_some_and(|t| inside.contains(t.name.as_str())) || ont.action(&g.means).is_some_and(|a| action_names.contains(a.name.as_str()))))
+            // a word for a field (`Client.onboarding_contact`, 0.4.21) comes with its entity
+            .filter(|(_, g)| g.retired.is_none() && (whole || ont.type_(&g.means).is_some_and(|t| inside.contains(t.name.as_str())) || ont.action(&g.means).is_some_and(|a| action_names.contains(a.name.as_str())) || ont.word_field(&g.means).is_some_and(|(e, _)| inside.contains(e.as_str()))))
             .map(|(i, _)| i)
             .collect();
         // a source is in an area when it feeds something there, as the area summary says

@@ -149,6 +149,12 @@ struct Measured {
     mcp: BTreeMap<&'static str, Took>,
     save_term: Took,
     save_describe: Took,
+    /// Each Build page (0.4.21): its list and one item, as the page asks for them.
+    build_pages: BTreeMap<&'static str, Took>,
+    /// The most rows one list answer held.
+    build_rows: usize,
+    /// A deep item's page found with `at=`, without reading the list: (kind, what went wrong).
+    build_deep: Vec<String>,
 }
 
 impl Measured {
@@ -161,6 +167,7 @@ impl Measured {
             "plane": self.plane.json(), "search_during_plane": self.search_during_plane.json(),
             "mcp_first": self.mcp_first.json(), "mcp": mcp,
             "save_term": self.save_term.json(), "save_describe": self.save_describe.json(),
+            "build_pages": self.build_pages.iter().map(|(k, v)| (k.to_string(), v.json())).collect::<serde_json::Map<String, Json>>(), "build_rows": self.build_rows, "build_deep": self.build_deep,
         })
     }
 }
@@ -229,6 +236,9 @@ fn measure(size: Size) -> Measured {
             std::thread::sleep(Duration::from_millis(50));
             m.search_during_plane = http_get(port, "/api/search?q=gate&limit=20", lim);
             m.plane = plane.join().unwrap_or_else(|_| Took::stopped("the request thread panicked"));
+        }
+        if stop.is_none() {
+            build_pages(port, &mut m);
         }
         drop(srv);
     }
@@ -360,6 +370,88 @@ fn serve(dir: &Path, port: u16) -> Option<Server> {
         std::thread::sleep(Duration::from_millis(20));
     }
     None
+}
+
+/// Each Build page as the page opens it (0.4.21): its list, a page of at most 100 rows, then one item with
+/// its detail (and `describe`, for the pages that ask it). The time is the sum of those calls; the most rows
+/// one answer held is kept; and the last item of each list is found with `at=`, as a deep link finds it.
+fn build_pages(port: u16, m: &mut Measured) {
+    let lim = Duration::from_secs(60);
+    let pages: [(&'static str, &str, &str, bool); 8] = [("sources", "source", "&sort=place", false), ("entities", "entity", "", true), ("links", "link", "", true), ("logic", "metric", "&choices=1", true), ("words", "word", "&sort=name&choices=1", false), ("guardrails", "guardrail", "", true), ("actions", "action", "", true), ("people", "", "", false)];
+    let key = |k: &str, r: &Json| -> String {
+        match k {
+            "source" => r["connection"].as_str(),
+            "link" => return format!("{}.{}", r["from"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or("")),
+            "word" => r["term"].as_str(),
+            "guardrail" => r["id"].as_str(),
+            "action" => r["action"].as_str(),
+            "metric" => r["metric"].as_str().or_else(|| r["name"].as_str()),
+            _ => r["name"].as_str(),
+        }
+        .unwrap_or("")
+        .to_string()
+    };
+    for (page, kind, extra, describe) in pages {
+        if kind.is_empty() {
+            let (t, _) = http_body(port, "/api/people", lim);
+            m.build_pages.insert(page, t);
+            continue;
+        }
+        let (list, body) = http_body(port, &format!("/api/list?kind={}{}&offset=0&limit=100", kind, extra), lim);
+        let j: Json = serde_json::from_str(&body).unwrap_or(Json::Null);
+        let rows = j["rows"].as_array().cloned().unwrap_or_default();
+        m.build_rows = m.build_rows.max(rows.len());
+        let mut secs = list.secs;
+        let mut bytes = list.bytes;
+        if let Some(first) = rows.first().map(|r| key(kind, r)).filter(|n| !n.is_empty()) {
+            let (one, _) = http_body(port, &format!("/api/list?kind={}&name={}&detail=1", kind, enc(&first)), lim);
+            secs = secs.zip(one.secs).map(|(a, b)| a + b);
+            bytes += one.bytes;
+            if describe {
+                let (d, _) = http_body(port, &format!("/api/describe?name={}", enc(&first)), lim);
+                secs = secs.zip(d.secs).map(|(a, b)| a + b);
+                bytes += d.bytes;
+            }
+        }
+        m.build_pages.insert(page, Took { secs, bytes, note: list.note });
+        // the last item, found with `at=` as a deep link finds it
+        let total = j["total"].as_u64().unwrap_or(0);
+        if total > 100 {
+            let (_, last) = http_body(port, &format!("/api/list?kind={}{}&offset={}&limit=1", kind, extra, total - 1), lim);
+            let l: Json = serde_json::from_str(&last).unwrap_or(Json::Null);
+            let name = l["rows"].get(0).map(|r| key(kind, r)).unwrap_or_default();
+            let (_, at) = http_body(port, &format!("/api/list?kind={}{}&count=1&at={}", kind, extra, enc(&name)), lim);
+            let a: Json = serde_json::from_str(&at).unwrap_or(Json::Null);
+            if a["at"].as_u64() != Some(total - 1) {
+                m.build_deep.push(format!("{}: `{}` is the last of {}, and at= said {}", kind, name, total, a["at"]));
+            }
+        }
+    }
+}
+
+/// A value in a query string.
+fn enc(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect()
+}
+
+/// `http_get`, and the answer's body.
+fn http_body(port: u16, path: &str, lim: Duration) -> (Took, String) {
+    let t = Instant::now();
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return (Took::stopped("could not connect"), String::new()) };
+    let _ = s.set_read_timeout(Some(lim));
+    if s.write_all(format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", path, port).as_bytes()).is_err() {
+        return (Took::stopped("could not send"), String::new());
+    }
+    let mut raw = Vec::new();
+    if s.read_to_end(&mut raw).is_err() {
+        return (Took::stopped(format!("stopped after {:.0} s", lim.as_secs_f64())), String::new());
+    }
+    let secs = t.elapsed().as_secs_f64();
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body) } else { body.to_string() };
+    let ok = head.split_whitespace().nth(1) == Some("200");
+    (Took { secs: Some(secs), bytes: body.len(), note: if ok { String::new() } else { format!("HTTP {}", head.split_whitespace().nth(1).unwrap_or("?")) } }, body)
 }
 
 /// GET a path; the time until the whole answer is in, and its size. Stopped at `lim`.
@@ -582,6 +674,19 @@ fn check_save(size: Size) {
     within("one small save (propose_patch set_type_description)", &m.save_describe, b.save);
 }
 
+/// Every Build page (0.4.21) shows its list and one item within a second: never a whole list (a page of at most
+/// 100 rows), and a deep item's page found with `at=`. On this Mac the page then holds under 2,000 elements: a list
+/// row is 3 to 5 of them and the list column keeps at most 300 rows.
+fn check_build_pages(size: Size) {
+    let m = measured(size);
+    assert_eq!(m.build_pages.len(), 8, "every Build page measured: {:?}", m.build_pages.keys().collect::<Vec<_>>());
+    for (page, t) in &m.build_pages {
+        within(&format!("the {} page's list and one item", page), t, 1.0);
+    }
+    assert!(m.build_rows <= 100, "a list answer held {} rows: the page asks for 100 at a time", m.build_rows);
+    assert!(m.build_deep.is_empty(), "a deep item's page was not found with at=: {}", m.build_deep.join("; "));
+}
+
 macro_rules! budgets {
     ($($size:ident => $mod:ident),* $(,)?) => {$(
         mod $mod {
@@ -597,6 +702,7 @@ macro_rules! budgets {
             #[test] #[ignore] fn mcp_summary_task_in_time() { check_mcp_summary_task(Size::$size) }
             #[test] #[ignore] fn mcp_answers_fit() { check_mcp_answers(Size::$size) }
             #[test] #[ignore] fn one_small_save() { check_save(Size::$size) }
+            #[test] #[ignore] fn build_pages_open_within_a_second() { check_build_pages(Size::$size) }
         }
     )*};
 }

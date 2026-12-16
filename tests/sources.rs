@@ -278,8 +278,11 @@ fn whether_a_sources_files_loaded_comes_from_the_files() {
     }
     let r = mcp(&sp.0, false, &[("describe", json!({ "name": "files" })), ("tables", json!({}))]);
     assert_eq!(parsed(&r[0])["loaded"], *lo);
-    if !text(&r[1]).contains("without the `duckdb` feature") {
+    // a build without DuckDB offers no `tables` (0.4.21): it answers "This server has no SQL. …"
+    if cfg!(feature = "duckdb") {
         assert_eq!(parsed(&r[1])["sources_loaded"]["files"], *lo);
+    } else {
+        assert!(text(&r[1]).starts_with("This server has no SQL"), "{}", text(&r[1]));
     }
     // all loaded: "N tables · M rows"
     sp.write("data/products.csv", "sku\nP1\nP2\n");

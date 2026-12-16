@@ -178,6 +178,10 @@ fn needs(j: &Json) -> Json {
             if let Some(n) = g.get("saves").filter(|n| n.is_u64()) {
                 x["saves"] = n.clone();
             }
+            // rules saved as questions count once, and say how many they are (W184, 0.4.21)
+            if let Some(n) = g.get("items").filter(|n| n.is_u64()) {
+                x["items"] = n.clone();
+            }
             x
         }).collect()));
     }
@@ -205,7 +209,8 @@ fn health(text: &str, page: Option<&str>) -> Option<Json> {
         }
     }
     // "3 entities without data (Sources), 5 entities need plain words (Entities); Links, Logic … and Actions done"
-    const STEPS: [&str; 7] = ["Sources", "Entities", "Links", "Logic", "Words", "Guardrails", "Actions"];
+    // eight steps since 0.4.21: People is the last, as on the page
+    const STEPS: [&str; 8] = ["Sources", "Entities", "Links", "Logic", "Words", "Guardrails", "Actions", "People"];
     let (todo_part, done_part) = match build_part.split_once("; ") {
         Some((a, b)) => (a, b),
         None if build_part.ends_with(" done") || build_part == "every step done" => ("", build_part),
@@ -423,11 +428,12 @@ mod tests {
 
     #[test]
     fn the_health_card_reads_the_glance_line() {
-        let text = "# acme\n\nAt a glance: 24 entities, 31 links, 12 guardrails, 6 actions, 3 sources. Build: 3 entities without data (Sources), 5 entities need plain words (Entities); Links, Logic, Words, Guardrails and Actions done. Needs you: 9 (5 open questions, 2 suggestions waiting, 2 more).\nOpen it in Lorefile: https://www.lorefile.dev/s/acme/#home · Needs you: https://www.lorefile.dev/s/acme/#needs\n";
+        let text = "# acme\n\nAt a glance: 24 entities, 31 links, 12 guardrails, 6 actions, 3 sources. Build: 3 entities without data (Sources), 5 entities need plain words (Entities); Links, Logic, Words, Guardrails, Actions and People done. Needs you: 9 (5 open questions, 2 suggestions waiting, 2 more).\nOpen it in Lorefile: https://www.lorefile.dev/s/acme/#home · Needs you: https://www.lorefile.dev/s/acme/#needs\n";
         let card = of("summary", &json!({}), &json!({ "content": [{ "type": "text", "text": text }] }), Some("https://www.lorefile.dev/s/acme/")).unwrap();
         assert_eq!((card["entities"].as_u64(), card["links"].as_u64(), card["sources"].as_u64(), card["needs_you"].as_u64()), (Some(24), Some(31), Some(3), Some(9)));
         let build = card["build"].as_array().unwrap();
-        assert_eq!(build.len(), 7);
+        assert_eq!(build.len(), 8);
+        assert_eq!((build[7]["step"].as_str(), build[7]["n"].as_u64()), (Some("People"), Some(8)));
         assert_eq!(build[0]["todo"], 3);
         assert_eq!(build[2]["words"], "done");
         assert_eq!(card["needs_at"], "https://www.lorefile.dev/s/acme/#needs");

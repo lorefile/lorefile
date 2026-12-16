@@ -806,11 +806,14 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     let dataset_names: HashSet<String> = ont.types.values().filter(|t| is_table_bound(t)).map(|t| t.name.clone()).collect();
     let mut used_names: HashSet<String> = dataset_names.iter().map(|n| n.to_lowercase()).collect();
 
-    // synonyms per entity, from the glossary
+    // synonyms per entity, from the glossary (a word for a field, `Entity.field`, never matches a dataset's name)
     let mut synonyms: HashMap<&str, Vec<String>> = HashMap::new();
     for g in &ont.glossary {
         synonyms.entry(g.means.as_str()).or_default().push(g.term.clone());
     }
+    // a field's other names (0.4.21): `ai_context.synonyms` on the field, as Ossie 0.3.0.dev0's `Field` allows
+    // (`AIContext`: a string, or an object whose `synonyms` is a list of text)
+    let field_synonyms = ont.field_words_all();
 
     // ---- datasets
     let mut datasets: IndexMap<String, Json> = IndexMap::new();
@@ -830,6 +833,9 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
             insert_if(&mut f, "description", json!(p.description));
             let field = Json::Object(f.clone());
             let d = diff(&to_json(&p)?, &property_from_field(&field, p.key), &[]);
+            if let Some(words) = field_synonyms.get(&(t.name.clone(), pn.clone())) {
+                f.insert("ai_context".into(), json!({ "synonyms": words }));
+            }
             if !d.is_empty() {
                 f.insert("nonportable_extensions".into(), ext_list(d));
             }
@@ -1696,8 +1702,11 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
                         notes.push(format!("{}.{} is computed (`{}`); Lorefile properties name a column, so the expression is kept in its description", name, s(&f["name"]), sql));
                     }
                 }
-                if f["ai_context"].is_object() || f["ai_context"].is_string() {
-                    notes.push(format!("{}.{}: ai_context on a field has no place in Lorefile (a glossary term means an entity, not a property); dropped", name, s(&f["name"])));
+                // a field's synonyms become words that mean `Entity.field` (0.4.21); the rest of its ai_context has no place
+                let ctx = &f["ai_context"];
+                let rest = ctx.is_string() || ctx.as_object().is_some_and(|o| o.iter().any(|(k, v)| k != "synonyms" && !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty())));
+                if rest {
+                    notes.push(format!("{}.{}: ai_context on a field other than its synonyms has no place in Lorefile; dropped (its synonyms become words for the field)", name, s(&f["name"])));
                 }
             }
             if let Some(ex) = ds["ai_context"].get("examples") {
@@ -2003,6 +2012,13 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
     for ds in &datasets {
         if let Some(e) = ds_entity.get(&fold(s(&ds["name"]))) {
             add_synonyms(&ds["ai_context"], e, &mut terms);
+            // a field's synonyms: words that mean `Entity.field` (0.4.21)
+            for f in arr(&ds["fields"]) {
+                let fname = s(&f["name"]).trim().to_string();
+                if !fname.is_empty() {
+                    add_synonyms(&f["ai_context"], &format!("{}.{}", e, fname), &mut terms);
+                }
+            }
         }
         for m in arr(&ds["metrics"]) {
             add_synonyms(&m["ai_context"], s(&m["name"]), &mut terms);
@@ -2344,5 +2360,45 @@ mod tests {
         assert_eq!(verbalize("Order", "Customer", "placed_by", "\u{212A} Order is placed by one Customer.").0, "\u{212A} {Order} is placed by one {Customer}");
         assert_eq!(verbalize("Élève", "École", "attends", "Each élève attends one école.").0, "Each {Élève} attends one {École}");
         assert_eq!(verbalize("Élève", "École", "attends", "Les élèves: each Élève attends one École.").0, "Les élèves: each {Élève} attends one {École}", "a near miss before the word");
+    }
+}
+
+#[cfg(test)]
+mod field_word_tests {
+    use super::*;
+
+    #[test]
+    fn a_fields_other_names_go_out_as_its_synonyms_and_come_back_as_words() {
+        // 0.4.21: `ai_context.synonyms` on the field (Ossie 0.3.0.dev0's Field takes an AIContext), never on the dataset
+        let dir = std::env::temp_dir().join(format!("lorefile-ossie-field-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            ("ontology.yaml", "name: acme\n"),
+            ("sources/crm.yaml", "connection: crm\nkind: postgres\n"),
+            ("types/client.yaml", "entity: Client\ndescription: A business we serve.\nproperties:\n  client_id: { type: string, key: true }\n  onboarding_contact: { type: string, description: The person who runs onboarding. }\nsource: { connection: crm, table: clients }\n"),
+            ("glossary.yaml", "terms:\n  - { term: account, means: Client }\n  - { term: point of contact, means: Client.onboarding_contact }\n  - { term: POC, means: Client.onboarding_contact }\n"),
+        ];
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        let ex = export(&ont).unwrap();
+        let ds = ex.semantic_model["datasets"].as_array().unwrap().iter().find(|d| d["name"] == "Client").unwrap().clone();
+        assert_eq!(ds["ai_context"]["synonyms"], json!(["account"]), "a field's words never on the dataset: {}", ds);
+        let f = ds["fields"].as_array().unwrap().iter().find(|f| f["name"] == "onboarding_contact").unwrap();
+        assert_eq!(f["ai_context"]["synonyms"], json!(["point of contact", "POC"]), "{}", f);
+        // another tool's model, with no Lorefile glossary carried: the field's synonyms become words for the field
+        let mut sm = ex.semantic_model.clone();
+        sm.as_object_mut().unwrap().remove("nonportable_extensions");
+        let at = dir.join("other.semantic_model.json");
+        std::fs::write(&at, serde_json::to_string(&sm).unwrap()).unwrap();
+        let im = import(&at, None, None, false).unwrap();
+        let glossary = im.files.iter().find(|(f, _)| f.ends_with("glossary.yaml")).map(|(_, t)| t.clone()).unwrap_or_default();
+        assert!(glossary.contains("means: Client.onboarding_contact"), "{}\n{:?}", glossary, im.notes);
+        assert!(glossary.contains("POC") && glossary.contains("point of contact"), "{}", glossary);
+        assert!(!im.notes.iter().any(|n| n.contains("ai_context on a field")), "only synonyms: nothing dropped: {:?}", im.notes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

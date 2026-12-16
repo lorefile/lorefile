@@ -356,7 +356,8 @@ pub fn board_json(ont: &Ontology, activity: &[Json]) -> Json {
         "has_file": ont.graded.has_file,
         "outside": outside,
         "stewards": any_steward(ont),
-        "to_settle": settle,
+        // each says whether it reads as an AI's rule rather than a question (W184, 0.4.21)
+        "to_settle": settle.iter().map(crate::decisions::settle_json).collect::<Vec<_>>(),
     })
 }
 

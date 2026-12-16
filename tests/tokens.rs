@@ -512,7 +512,9 @@ fn a_tokens_own_set_wins_over_the_servers() {
     assert!(err, "{:?}", texts);
     assert_eq!(texts, ["`search` is not offered here: this token was made with --tools core. It offers: summary, where_is, constraints_for, validate."]);
     let every = tools_list(7814, AGENT);
-    assert!(every.len() >= 18, "{:?}", every);
+    // a build without DuckDB offers no `query` or `tables` (0.4.21)
+    assert!(every.len() >= if cfg!(feature = "duckdb") { 18 } else { 16 }, "{:?}", every);
+    assert_eq!(every.iter().any(|t| t == "query" || t == "tables"), cfg!(feature = "duckdb"), "{:?}", every);
     assert_eq!(tools_list(7814, &plain), every.iter().filter(|t| !PROPOSE_TOOLS.contains(&t.as_str())).cloned().collect::<Vec<_>>(), "a token with no set takes the server's");
     drop(srv);
     // the server offers core; a token made with --tools all gets every tool

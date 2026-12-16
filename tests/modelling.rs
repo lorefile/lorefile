@@ -97,11 +97,12 @@ fn propose_bundle_answers_the_weak_suggestion_with_three_warnings_and_the_fix_re
     let r = talk(&dir, &[], &[serde_json::from_str(INIT).unwrap(), call(2, "propose_bundle", json!({ "files": bundle_files(&fixture("before")), "reason": "Onboarding notes from the client thread" }))]);
     let j = answer(&r[1]);
     assert_eq!(j["ok"], true, "{}", j);
-    // the open question kept as text ("Open: confirm …") is W175 from 0.4.18
-    assert_eq!(j["warnings"], 6, "{}", j);
+    // the open question kept as text ("Open: confirm …") is W175 from 0.4.18; the rule kept as an open question ("Record the
+    // onboarding context while leaving … unconfirmed.") is W184 from 0.4.21
+    assert_eq!(j["warnings"], 7, "{}", j);
     assert_eq!(
         codes(&j),
-        ["W171 BusinessRevenueDaily", "W171 MediaSpendDaily", "W172 BusinessRevenueDaily", "W172 MediaSpendDaily", "W173 MarketingTableMapping", "W175 Client"],
+        ["W171 BusinessRevenueDaily", "W171 MediaSpendDaily", "W172 BusinessRevenueDaily", "W172 MediaSpendDaily", "W173 MarketingTableMapping", "W175 Client", "W184 Client"],
         "{}",
         j
     );
@@ -111,7 +112,7 @@ fn propose_bundle_answers_the_weak_suggestion_with_three_warnings_and_the_fix_re
     assert!(said("W173", "MarketingTableMapping").starts_with("entity `MarketingTableMapping` keeps `schema_name`, `warehouse` and `table_name` as text. This looks like where data lives: use a source and a binding."), "{}", j);
     let first = j["queued"].as_str().unwrap().to_string();
     let fix = j["fix_first"].as_str().unwrap();
-    assert!(fix.starts_with("6 warnings above. Fix each one you can from what you were told, never by inventing a table or a name") && fix.contains(&format!("`replaces: \"{}\"`", first)), "{}", j);
+    assert!(fix.starts_with("7 warnings above. Fix each one you can from what you were told, never by inventing a table or a name") && fix.contains(&format!("`replaces: \"{}\"`", first)), "{}", j);
 
     // a corrected bundle that doesn't compile is refused, and the first one still waits
     let broken = vec![json!({ "path": "types/broken.yaml", "content": "entity: Broken\nextends: Nowhere\n" })];
@@ -163,7 +164,8 @@ fn the_corrected_shape_hears_none_of_them() {
     }
     let before = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--json", "--no-examples", "--dir", fixture("before").to_str().unwrap()]).output().unwrap();
     let v: Value = serde_json::from_slice(&before.stdout).unwrap();
-    assert_eq!(v["diagnostics"].as_array().map(|a| a.len()), Some(6), "{}", v);
+    assert_eq!(v["diagnostics"].as_array().map(|a| a.len()), Some(7), "{}", v);
+    assert!(v["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "W184"), "the rule kept as an open question: {}", v);
     assert!(v["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "W175"), "the open question kept as text: {}", v);
     let _ = fs::remove_dir_all(&dir);
 }

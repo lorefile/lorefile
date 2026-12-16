@@ -54,6 +54,15 @@ pub mod words {
         }
     }
 
+    /// What a word means, as a review says it (0.4.21): "Client", or for a word that means a field (`Client.onboarding_contact`)
+    /// "the field onboarding contact of Client".
+    pub fn means_words(ont: &Ontology, means: &str) -> String {
+        match ont.word_field(means) {
+            Some((e, f)) => format!("the field {} of {}", snake(&f).replace('_', " "), label(&e)),
+            None => label(means),
+        }
+    }
+
     /// A currency is three capital letters (USD, EUR) or a currency sign.
     pub fn is_currency(unit: &str) -> bool {
         let u = unit.trim();
@@ -662,7 +671,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
             None => {
                 let facts: Vec<String> = g.decided.iter().map(decided_line).collect();
                 let tail = if facts.is_empty() { String::new() } else { format!("; decided {}", facts.join("; ")) };
-                out.push(json!({ "kind": "word", "op": "add", "name": g.term, "label": g.term, "means": g.means, "sentence": format!("people say \"{}\" for {}{}", g.term, label(&g.means), tail), "description": g.description, "decided": facts }))
+                out.push(json!({ "kind": "word", "op": "add", "name": g.term, "label": g.term, "means": g.means, "sentence": format!("people say \"{}\" for {}{}", g.term, words::means_words(after, &g.means), tail), "description": g.description, "decided": facts }))
             }
             Some(b) if same(b, g) => {}
             Some(b) => {
@@ -1070,13 +1079,119 @@ pub fn host_app(via: &str) -> Option<String> {
     known.iter().find(|(k, _)| *k == app).map(|(_, n)| n.to_string())
 }
 
+/// Who made a save or a suggestion, in one set of words everywhere (0.4.21): the Publish screen and its commit
+/// message, History, Needs you, a review and the chat cards. "ChatGPT for Priya Shah", "Claude for Sam Lee", "Claude
+/// Code", "An AI app for Priya Shah" (an app's label Lorefile doesn't know), "Priya Shah" (a person on the page).
+/// The AI app's name is `host_app`'s or the connection's or token's; the person is the label's "for …"
+/// (`person_behind`) or, for an app's own sign-in, the caller after " as ", tied to a person People names when one
+/// full name in `names` spells it (`people::signin_person`), else as the sign-in gives it.
+pub fn who_for(via: &str, names: &[String]) -> String {
+    who_for_unsure(via, names).0
+}
+
+/// `who_for`, and the sign-in name it could not tie to a person, for "Which person is this?" on the page.
+pub fn who_for_unsure(via: &str, names: &[String]) -> (String, Option<String>) {
+    if !big::is_agent(via) {
+        return (crate::trust::who_said(via), None);
+    }
+    let (label, bound) = crate::mcp::split_via(via.trim());
+    let host = label.starts_with(&format!("{} (host \"", crate::mcp::VIA));
+    let app = if let Some(a) = host_app(label) {
+        a
+    } else if host && bound.is_some() {
+        "An AI app".to_string()
+    } else if let Some(name) = label.split("connection \"").nth(1).and_then(|r| r.split('"').next()).map(str::trim).filter(|n| !n.is_empty()) {
+        name.to_string()
+    } else if let Some(name) = label.strip_prefix(&format!("{} (token \"", crate::mcp::VIA)).and_then(|r| r.split('"').next()).map(str::trim).filter(|n| !n.is_empty()) {
+        name.to_string()
+    } else {
+        // `agent via MCP (Claude Code)` → "Claude Code"; nobody's, so said alone
+        return (agent_label(via), None);
+    };
+    let (person, unsure) = match whose(label) {
+        Some(Some(n)) => (Some(n), None),
+        Some(None) => (None, None),
+        None => match bound.filter(|_| host).map(str::trim).filter(|b| !b.is_empty()) {
+            Some(b) => match crate::people::signin_person(names, b) {
+                Some(p) => (Some(p), None),
+                None => (Some(b.to_string()), crate::people::signin_local(b).map(|_| b.to_string())),
+            },
+            None => (None, None),
+        },
+    };
+    (match person {
+        Some(p) => format!("{} for {}", app, p),
+        None => app,
+    }, unsure)
+}
+
+/// `who_for`'s words said where People wasn't at hand ("ChatGPT for priyashah at harborpine.example"), with the
+/// sign-in tied to the person People names, where one full name in `names` spells it: "ChatGPT for Priya Shah".
+pub fn tie_who(words: &str, names: &[String]) -> String {
+    match words.rsplit_once(" for ") {
+        Some((app, signin)) => match crate::people::signin_person(names, signin) {
+            Some(p) => format!("{} for {}", app, p),
+            None => words.to_string(),
+        },
+        None => words.to_string(),
+    }
+}
+
+/// Every app sign-in an answer's `who` words end with ("ChatGPT for priyashah at harborpine.example"), added to
+/// `names`: what `people::signin_person` reads to see two sign-ins that spell one person, which it ties to nobody
+/// (0.4.21 review). The sign-ins of the saves and commits being named are seldom in People's own list.
+pub fn add_signins(j: &Json, names: &mut Vec<String>) {
+    match j {
+        Json::Object(o) => {
+            for (k, v) in o {
+                match (k.as_str(), v.as_str()) {
+                    ("who", Some(w)) => add_signin(w, names),
+                    _ => add_signins(v, names),
+                }
+            }
+        }
+        Json::Array(a) => a.iter().for_each(|v| add_signins(v, names)),
+        _ => {}
+    }
+}
+
+/// The sign-in one `who` string ends with, added to `names` once.
+pub fn add_signin(words: &str, names: &mut Vec<String>) {
+    if let Some((_, signin)) = words.rsplit_once(" for ") {
+        let signin = signin.trim();
+        if crate::people::signin_local(signin).is_some() && !names.iter().any(|n| n == signin) {
+            names.push(signin.to_string());
+        }
+    }
+}
+
+/// `tie_who` on every `who` in an answer (History's commits and lanes).
+pub fn tie_all(j: &mut Json, names: &[String]) {
+    match j {
+        Json::Object(o) => {
+            for (k, v) in o.iter_mut() {
+                if k == "who" {
+                    if let Some(w) = v.as_str() {
+                        *v = Json::String(tie_who(w, names));
+                    }
+                } else {
+                    tie_all(v, names);
+                }
+            }
+        }
+        Json::Array(a) => a.iter_mut().for_each(|v| tie_all(v, names)),
+        _ => {}
+    }
+}
+
 /// Who sent a suggestion and how it reached Lorefile, as a card says it under its title (0.4.16): the AI app's name
 /// ("ChatGPT", "Claude, for Sam", "Claude Code") and the way, "an AI connection" (an OAuth connection, or one an app
 /// that runs Lorefile made), "an AI app" (a named token), or nothing more (an agent on this computer, a person).
 pub fn sender(via: &str) -> Json {
     let is_agent = big::is_agent(via);
     let label = crate::mcp::split_via(via.trim()).0;
-    let name = if !is_agent { crate::trust::who_said(via) } else if host_app(via).is_some() || label.contains("(connection \"") { agent_name(via) } else { agent_label(via) };
+    // in the words every screen uses (0.4.21): "ChatGPT for Priya Shah"
+    let name = who_for(via, &[]);
     let how = if !is_agent {
         ""
     } else if label.contains("(connection \"") || host_app(via).is_some() {
@@ -1435,7 +1550,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
         }
         // what the warning is about comes from its subject; a field's name is still in the message
         let n = match (&d.subject, d.code) {
-            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173" | "W175" | "W176" | "W182" | "W183") => s.name.clone(),
+            (Some(s), "W109" | "W101" | "W102" | "W103" | "W107" | "W111" | "W171" | "W173" | "W175" | "W176" | "W182" | "W183" | "W184") => s.name.clone(),
             _ => first_name(&d.message),
         };
         let about = d.subject.as_ref().map(|s| s.kind).unwrap_or("");
@@ -1457,6 +1572,7 @@ pub fn questions(before_report: &Report, after: &Ontology, after_report: &Report
             "W175" => json!({ "code": d.code, "text": format!("A row of {} keeps open questions as text (\"Open: …\"), so nobody is asked in To settle.", label(&n)) }),
             "W182" => json!({ "code": d.code, "text": format!("A row of {} fills fields with text saying they don't apply. A field that doesn't apply is left empty.", label(&n)) }),
             "W183" => json!({ "code": d.code, "text": format!("{} keeps dates, or a few values that repeat, as plain text. Typed, a check and an agent read them as what they are.", label(&n)) }),
+            "W184" => json!({ "code": d.code, "text": format!("This saves a rule as an open question on {}, so it would wait in Needs you though nobody is asked anything. A rule belongs in the description; a choice someone made is a decision already made.", label(&n)) }),
             "W176" => json!({ "code": d.code, "text": format!("{} lists columns with their types as text. They belong on the entity whose rows have them, as fields.", if d.message.starts_with("row ") { format!("A row of {}", label(&n)) } else { format!("{}'s description", label(&n)) }) }),
             // said twice: usually Not now (the agent should reuse what exists), or different on purpose with a why
             "W115" | "W116" | "W117" => match &d.pair {
@@ -2284,10 +2400,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 127] = [
+const CODES: [&str; 129] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183", "W184", "W185",
 ];
 
 /// Is this one of the codes the validator gives?
@@ -2633,7 +2749,8 @@ mod tests {
         assert_eq!(agent_name(live), "ChatGPT");
         assert_eq!(agent_label(live), "ChatGPT");
         assert_eq!(how_words(live), "asked in a chat with ChatGPT");
-        assert_eq!(sender(live), json!({ "name": "ChatGPT", "how": "an AI connection" }));
+        // whose ChatGPT it is, as the sign-in gives it where People isn't at hand (0.4.21)
+        assert_eq!(sender(live), json!({ "name": "ChatGPT for sam at globex.com", "how": "an AI connection" }));
         assert_eq!(host_app("agent via MCP (host \"jane.doe-via-claude-code\") as jane.doe at acme.com").as_deref(), Some("Claude Code"));
         // no app Lorefile knows in the label (a word that could be a person's name, or no app at all): as before
         for (via, label) in [("agent via MCP (host \"acme-sign-in\")", "acme-sign-in"), ("agent via MCP (host \"sam-via-agent-token\") as workspace token", "sam-via-agent-token"), ("agent via MCP (host \"someone-via-an-ai-app\")", "someone-via-an-ai-app"), ("agent via MCP (host \"x-via-priya\")", "x-via-priya"), ("agent via MCP (host \"okta-via-sso\")", "okta-via-sso")] {
@@ -2646,9 +2763,46 @@ mod tests {
         assert_eq!(host_app("agent via MCP (token \"sam-via-chatgpt\", made 5 Dec)"), None);
         // the other senders, as a card says them
         assert_eq!(sender("agent via MCP (connection \"ChatGPT\", approved 27 Nov)"), json!({ "name": "ChatGPT", "how": "an AI connection" }));
-        assert_eq!(sender("agent via MCP (token \"Claude\", made 5 Dec, for Sam)"), json!({ "name": "Claude, for Sam", "how": "an AI app" }));
+        assert_eq!(sender("agent via MCP (token \"Claude\", made 5 Dec, for Sam)"), json!({ "name": "Claude for Sam", "how": "an AI app" }));
         assert_eq!(sender("agent via MCP (Claude Code)"), json!({ "name": "Claude Code", "how": "" }));
         assert_eq!(sender("Sam via page"), json!({ "name": "Sam", "how": "" }));
+    }
+
+    /// One set of words for who made a save, everywhere (0.4.21): the spec's table, row by row.
+    #[test]
+    fn who_for_says_the_app_and_the_person_in_plain_words() {
+        let names = vec!["Priya Shah".to_string(), "Sam Lee".to_string(), "Growth team".to_string()];
+        let host = "agent via MCP (host \"priyashah-via-chatgpt\") as priyashah at harborpine.example";
+        assert_eq!(who_for(host, &names), "ChatGPT for Priya Shah");
+        assert_eq!(who_for_unsure(host, &names).1, None);
+        assert_eq!(who_for("agent via MCP (connection \"ChatGPT\", approved 27 Nov, for Sam Lee)", &names), "ChatGPT for Sam Lee");
+        assert_eq!(who_for("agent via MCP (token \"Claude\", made 5 Dec, for Sam Lee)", &names), "Claude for Sam Lee");
+        assert_eq!(who_for("agent via MCP (Claude Code)", &names), "Claude Code");
+        assert_eq!(who_for("agent via MCP (host \"priyashah-via-notes-bot\") as priyashah at harborpine.example", &names), "An AI app for Priya Shah");
+        assert_eq!(who_for("Priya Shah via page", &names), "Priya Shah");
+        // a sign-in nobody's full name spells: as the sign-in gives it, and the page asks "Which person is this?"
+        let (w, unsure) = who_for_unsure("agent via MCP (host \"sam-via-chatgpt\") as samlee2 at globex.example", &names);
+        assert_eq!((w.as_str(), unsure.as_deref()), ("ChatGPT for samlee2 at globex.example", Some("samlee2 at globex.example")));
+        // no git name, no label: never `host--` or `-via-` in the words
+        for via in [host, "agent via MCP (host \"priyashah-via-notes-bot\") as priyashah at harborpine.example"] {
+            let w = who_for(via, &names);
+            assert!(!w.contains("-via-") && !w.contains("host--"), "{}", w);
+        }
+        // said where People wasn't at hand, then tied once it is
+        assert_eq!(tie_who(&who_for(host, &[]), &names), "ChatGPT for Priya Shah");
+        assert_eq!(tie_who("ChatGPT for someone at nowhere.example", &names), "ChatGPT for someone at nowhere.example");
+        let mut lanes = json!([{ "who": who_for(host, &[]), "steps": [{ "who": who_for(host, &[]) }] }]);
+        tie_all(&mut lanes, &names);
+        assert_eq!(lanes, json!([{ "who": "ChatGPT for Priya Shah", "steps": [{ "who": "ChatGPT for Priya Shah" }] }]));
+        // the login token's bound caller (" as Assistant", #68) is not a person: said alone, as before
+        assert_eq!(who_for("agent via MCP (Claude Code) as Assistant", &names), "Claude Code");
+        // a look-alike sign-in among those named: neither is tied to Priya Shah (0.4.21 review)
+        let evil = "agent via MCP (host \"priya-via-chatgpt\") as priya.shah at evil.example";
+        let mut both = json!([{ "who": who_for(host, &[]) }, { "who": who_for(evil, &[]) }]);
+        let mut seen = names.clone();
+        add_signins(&both, &mut seen);
+        tie_all(&mut both, &seen);
+        assert_eq!(both, json!([{ "who": "ChatGPT for priyashah at harborpine.example" }, { "who": "ChatGPT for priya.shah at evil.example" }]));
     }
 
     /// 0.4.16: a suggestion of several changes is headlined by one rule, who, how many and what about; the first

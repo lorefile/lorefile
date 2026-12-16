@@ -77,6 +77,14 @@ pub enum Kind {
     Owner,
 }
 
+/// What a word's `means:` names (0.4.21): a definition `kind_of` finds, or one field of an entity (`Entity.field`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WordTarget {
+    Thing(Kind),
+    /// The entity and the field, as the space writes them.
+    Field(String, String),
+}
+
 impl Kind {
     /// What `search`'s `kind` names, in the words agents write: a kind `list` names (`entity`,
     /// `guardrail`, `word`, `area`, …), or `field_set` or `owner`.
@@ -291,6 +299,9 @@ pub struct Ontology {
     /// Everyone who owns, reviews or approves something (`people::answering`), worked out the
     /// first time a search names one: what owner hits come from (screen-gaps batch 5).
     answering: std::sync::OnceLock<Vec<crate::people::One>>,
+    /// People as `people::derive` names them from the space alone (no history), worked out the first time the
+    /// sidebar's step 8, a plain name for who made a save, or History asks (0.4.21 review: every summary did it).
+    people_seen: std::sync::OnceLock<crate::people::Derived>,
 }
 
 /// What `from_raw` indexes (readiness spec, work package 2). Positions are into
@@ -809,6 +820,7 @@ impl Ontology {
             masked: self.masked.clone(),
             idx: Index::default(),
             answering: std::sync::OnceLock::new(),
+            people_seen: std::sync::OnceLock::new(),
         };
         edit(&mut o);
         o.reindex();
@@ -1512,6 +1524,7 @@ impl Ontology {
         self.graded = trust::resolve(self);
         // who decided what is part of how People names someone: worked out again when asked
         self.answering = std::sync::OnceLock::new();
+        self.people_seen = std::sync::OnceLock::new();
     }
 
     /// The grade of one thing right now.
@@ -1784,6 +1797,60 @@ impl Ontology {
         } else {
             None
         }
+    }
+
+    /// The field a word means when its `means:` is `Entity.field` (0.4.21): `(entity, field)` as the space writes
+    /// them. Only when nothing `kind_of` finds has that name, so `Client.partner`, a link, still means the link
+    /// even if a field has that name too. The field may be the entity's own, one from a parent (`extends`) or one
+    /// from a field set it includes. No new key: format 5's `means:` is text, and this is what it may name.
+    pub fn word_field(&self, means: &str) -> Option<(String, String)> {
+        let (e, f) = means.trim().split_once('.')?;
+        let (e, f) = (e.trim(), f.trim());
+        if e.is_empty() || f.is_empty() || f.contains('.') {
+            return None;
+        }
+        let t = self.types.get(e).or_else(|| self.idx.lower.get(&e.to_lowercase()).and_then(|n| self.types.get(n)))?;
+        let field = t.properties.keys().find(|k| k.as_str() == f).or_else(|| t.properties.keys().find(|k| k.eq_ignore_ascii_case(f)))?;
+        if self.kind_of(means).is_some() {
+            return None;
+        }
+        Some((t.name.clone(), field.clone()))
+    }
+
+    /// What a word's `means:` names (0.4.21): what `kind_of` finds, else a field (`word_field`). `None` for nothing
+    /// here, which W108 warns about.
+    pub fn word_target(&self, means: &str) -> Option<WordTarget> {
+        match self.kind_of(means) {
+            Some(k) => Some(WordTarget::Thing(k)),
+            None => self.word_field(means).map(|(e, f)| WordTarget::Field(e, f)),
+        }
+    }
+
+    /// The words for one field of an entity (0.4.21), not retired: those that mean `Entity.field`, and those that
+    /// mean the same field on a parent it gets it from. In the glossary's order.
+    pub fn field_words(&self, entity: &str, field: &str) -> Vec<&crate::schema::GlossaryTerm> {
+        if self.glossary.is_empty() {
+            return Vec::new();
+        }
+        self.glossary
+            .iter()
+            // the field's own name first: `word_field` reads every action and guardrail, so it runs only for words
+            // about a field of this name (0.4.21 review: describe took seconds with many field words)
+            .filter(|g| g.retired.is_none() && g.means.split_once('.').is_some_and(|(_, f)| f.trim().eq_ignore_ascii_case(field)))
+            .filter(|g| self.word_field(&g.means).is_some_and(|(e, f)| f == field && self.is_a(entity, &e)))
+            .collect()
+    }
+
+    /// Every field word in the space by the field it names (0.4.21): `(entity, field)` → the terms, in the
+    /// glossary's order, worked out once for a loop over many entities (the export, the page's plane).
+    pub fn field_words_all(&self) -> HashMap<(String, String), Vec<String>> {
+        let mut out: HashMap<(String, String), Vec<String>> = HashMap::new();
+        for g in self.glossary.iter().filter(|g| g.retired.is_none() && g.means.contains('.')) {
+            if let Some(k) = self.word_field(&g.means) {
+                out.entry(k).or_default().push(g.term.clone());
+            }
+        }
+        out
     }
 
     /// The includes of a field set on an entity, its parents' included: one per time it is included
@@ -2128,13 +2195,19 @@ impl Ontology {
         for g in &self.glossary {
             let s = score_text(&g.term, 95).max(score_text(&g.description, 30));
             if s > 0 {
+                // a word for a field (0.4.21) says which, and opens its entity
+                let field = g.means.contains('.').then(|| self.word_field(&g.means)).flatten();
+                let means = match &field {
+                    Some((e, f)) => format!("the field {} of {}", f, e),
+                    None => format!("means {}", g.means),
+                };
                 hits.push(Hit {
                     kind: Kind::Term,
                     name: g.term.clone(),
-                    snippet: format!("means {}{}", g.means, if g.description.is_empty() { String::new() } else { format!(" — {}", truncate(&g.description, 100)) }),
+                    snippet: format!("{}{}", means, if g.description.is_empty() { String::new() } else { format!(" — {}", truncate(&g.description, 100)) }),
                     score: s,
                     file: g.file_or_default().into(),
-                    next: None,
+                    next: field.map(|(e, _)| format!("describe({})", json!(e))),
                 });
             }
         }
@@ -2163,6 +2236,11 @@ impl Ontology {
     /// Everyone who owns, reviews or approves something, as People names them (worked out once).
     pub fn answering(&self) -> &[crate::people::One] {
         self.answering.get_or_init(|| crate::people::answering(self))
+    }
+
+    /// `people::derive(self, &[])`, worked out once for this loaded space (0.4.21).
+    pub fn people_seen(&self) -> &crate::people::Derived {
+        self.people_seen.get_or_init(|| crate::people::derive(self, &[]))
     }
 
     /// Areas and sub-areas, field sets and owners as hits (screen-gaps batch 5, Find #5): "reclaim"
@@ -2303,6 +2381,22 @@ impl Ontology {
                     json!({ "kind": "field", "name": full, "entity": t.name, "property": pn, "snippet": truncate(&snippet, 140), "score": score, "file": t.file }),
                 ));
             }
+        }
+        // a field's other names (0.4.21): "POC" lands on Client's onboarding_contact, saying what it matched
+        for g in self.glossary.iter().filter(|g| g.retired.is_none() && g.means.contains('.')) {
+            let term = g.term.to_lowercase();
+            let score = if term == q { 125 } else if term.contains(&q) { 80 } else { 0 };
+            if score == 0 {
+                continue;
+            }
+            let Some((e, f)) = self.word_field(&g.means) else { continue };
+            let full = format!("{}.{}", e, f);
+            if out.iter().any(|(sc, n, _)| *n == full && *sc >= score) {
+                continue;
+            }
+            out.retain(|(_, n, _)| *n != full);
+            let file = self.types.get(&e).map(|t| t.file.clone()).unwrap_or_default();
+            out.push((score, full.clone(), json!({ "kind": "field", "name": full, "entity": e, "property": f, "snippet": format!("also called “{}”", g.term), "score": score, "file": file })));
         }
         out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         out.truncate(limit.max(1));
@@ -2595,6 +2689,9 @@ impl Ontology {
                     if let Some(sv) = &p.sensitivity { j["sensitivity"] = json!(sv); }
                     if !p.decided.is_empty() { j["decided"] = json!(p.decided); }
                     if let Some(r) = &p.retired { j["retired"] = retired_json(r); }
+                    // the field's other names (0.4.21): words that mean `Entity.field`
+                    let words: Vec<&str> = self.field_words(&t.name, n).into_iter().map(|g| g.term.as_str()).collect();
+                    if !words.is_empty() { j["also_called"] = json!(words); }
                     j
                 })
                 .collect();
@@ -2879,9 +2976,27 @@ impl Ontology {
         if let Some(fs) = self.field_set(name) {
             return Some(self.describe_field_set(fs));
         }
+        // a word for a field (0.4.21): its entity's card, that field first, and the word said as the field's
+        let lower = name.trim().to_lowercase();
+        if let Some((g, (e, f))) = self.glossary.iter().filter(|g| g.term.to_lowercase() == lower && g.means.contains('.')).find_map(|g| self.word_field(&g.means).map(|x| (g, x))) {
+            if let Some(mut j) = self.describe(&e) {
+                if let Some(props) = j.get_mut("properties").and_then(|p| p.as_array_mut()) {
+                    if let Some(i) = props.iter().position(|p| p["name"] == json!(f)) {
+                        let first = props.remove(i);
+                        props.insert(0, first);
+                    }
+                }
+                let mut words = format!("\"{}\" is a word for the field `{}` of `{}`", g.term, f, e);
+                if !g.description.trim().is_empty() {
+                    words.push_str(": ");
+                    words.push_str(g.description.trim());
+                }
+                j["word"] = json!({ "term": g.term, "means": g.means, "description": g.description, "field": f, "words": words });
+                return Some(j);
+            }
+        }
         // a word for something that isn't an entity (a metric, a function, an action): what it
         // means, said as the word's (B3a; a word for an entity is found by `type_` above)
-        let lower = name.trim().to_lowercase();
         if let Some(g) = self.glossary.iter().find(|g| g.term.to_lowercase() == lower && !g.means.eq_ignore_ascii_case(name.trim())) {
             if let Some(mut j) = self.describe(&g.means) {
                 // what the word means, then the glossary's own words for it ("ARR" is a word for
@@ -4741,6 +4856,54 @@ fn grade_kind(kind: Listed) -> Option<TKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_has_other_names_through_words() {
+        // 0.4.21: `means: Client.onboarding_contact`; one from a parent and one from a field set resolve too
+        let dir = std::env::temp_dir().join(format!("lorefile-field-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            ("ontology.yaml", "name: acme\n"),
+            ("types/client.yaml", "entity: Client\ndescription: A business we serve.\nincludes: [span]\nproperties:\n  client_id: { type: string, key: true }\n  onboarding_contact: { type: string, description: The person at the client who runs onboarding. }\n"),
+            ("types/key_client.yaml", "entity: KeyClient\nextends: Client\ndescription: A client with a named account lead.\n"),
+            ("fields/span.yaml", "field_set: span\ndescription: When something runs.\nproperties:\n  starts_on: { type: date, description: The first day. }\n"),
+            ("glossary.yaml", "terms:\n  - { term: point of contact, means: Client.onboarding_contact }\n  - { term: POC, means: Client.onboarding_contact, description: Short for point of contact. }\n  - { term: kickoff, means: Client.starts_on }\n  - { term: lead, means: KeyClient.onboarding_contact }\n"),
+        ];
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        assert_eq!(ont.word_field("Client.starts_on"), Some(("Client".into(), "starts_on".into())), "a field set's field");
+        assert_eq!(ont.word_field("KeyClient.onboarding_contact"), Some(("KeyClient".into(), "onboarding_contact".into())), "a parent's field");
+        assert!(!crate::validate::validate(&ont).diags.iter().any(|d| d.code == "W108"));
+        // describe("POC"): Client's card, the field first, the word said as the field's
+        let j = ont.describe("POC").unwrap();
+        assert_eq!(j["name"], "Client");
+        assert_eq!(j["properties"][0]["name"], "onboarding_contact");
+        assert_eq!(j["word"]["field"], "onboarding_contact");
+        assert_eq!(j["word"]["words"], "\"POC\" is a word for the field `onboarding_contact` of `Client`: Short for point of contact.");
+        // describe("Client"): the field's other names; a kind gets its parent's field's words and its own
+        let c = ont.describe("Client").unwrap();
+        let f = c["properties"].as_array().unwrap().iter().find(|p| p["name"] == "onboarding_contact").unwrap();
+        assert_eq!(f["also_called"], serde_json::json!(["point of contact", "POC"]));
+        let k = ont.describe("KeyClient").unwrap();
+        let f = k["properties"].as_array().unwrap().iter().find(|p| p["name"] == "onboarding_contact").unwrap();
+        assert_eq!(f["also_called"], serde_json::json!(["point of contact", "POC", "lead"]));
+        // search finds "POC" as the field, and opens its entity
+        let hit = ont.search("POC", 5).into_iter().find(|h| h.kind == Kind::Term).unwrap();
+        assert!(hit.snippet.starts_with("the field onboarding_contact of Client"), "{}", hit.snippet);
+        assert_eq!(hit.next.as_deref(), Some("describe(\"Client\")"));
+        // the page's jump list lands on the field
+        let jump = ont.field_hits("poc", 5);
+        assert_eq!(jump[0]["name"], "Client.onboarding_contact", "{:?}", jump);
+        // one word for two fields is W117, as one word for two entities is
+        std::fs::write(dir.join("glossary.yaml"), "terms:\n  - { term: POC, means: Client.onboarding_contact }\n  - { term: POC, means: Client.starts_on }\n").unwrap();
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        assert!(crate::validate::validate(&ont).diags.iter().any(|d| d.code == "W117" && d.message.contains("POC")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn nearest_names_are_those_holding_the_word_then_the_fewest_letters_apart() {
