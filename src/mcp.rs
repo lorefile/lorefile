@@ -1695,7 +1695,7 @@ impl<'a> Server<'a> {
     /// The proposals as this call's caller may see them: without private definitions, none that would
     /// add one. Asked of the proposals, since the space may have nothing private yet.
     fn waiting(&self) -> Vec<Proposal> {
-        let mut all = proposals::list(&self.ont.root);
+        let mut all = proposals::waiting(&self.ont.root);
         if !self.sees.get() {
             all.retain(|p| !crate::private::waits_private(p, self.veiled()));
         }
@@ -3772,7 +3772,7 @@ impl<'a> Server<'a> {
 
     /// The `learn_file` proposals still waiting for a person, newest first.
     fn pending_learned(&self) -> Vec<Proposal> {
-        proposals::list(&self.ont.root).into_iter().filter(|p| p.status == "pending" && p.learned.is_some()).collect()
+        proposals::waiting(&self.ont.root).into_iter().filter(|p| p.status == "pending" && p.learned.is_some()).collect()
     }
 
     /// The space as it would be with a waiting proposal accepted, to say how it reads the file.
@@ -4129,7 +4129,7 @@ impl<'a> Server<'a> {
             }
         }
         // the same draft still waiting: not queued twice
-        if let Some(old) = proposals::list(&self.ont.root).into_iter().find(|p| p.status == "pending" && p.files.len() == plan.files.len() && p.files.iter().all(|f| plan.files.iter().any(|(n, t)| *n == f.file && *t == f.content))) {
+        if let Some(old) = proposals::waiting(&self.ont.root).into_iter().find(|p| p.status == "pending" && p.files.len() == plan.files.len() && p.files.iter().all(|f| plan.files.iter().any(|(n, t)| *n == f.file && *t == f.content))) {
             j["saved"] = json!(false);
             j["queued"] = json!(old.id);
             j["say"] = json!(format!("Already waiting as {}, exactly as drafted: nothing new to save. A person accepts it in Lorefile (Agents › To review){}.", old.id, self.review_link(&old.id).map(|l| format!(": {}", l)).unwrap_or_default()));
@@ -4156,7 +4156,7 @@ impl<'a> Server<'a> {
 
     /// The `learn_run` proposals still waiting for a person.
     fn pending_runs(&self) -> Vec<Proposal> {
-        proposals::list(&self.ont.root).into_iter().filter(|p| p.status == "pending" && p.run.is_some()).collect()
+        proposals::waiting(&self.ont.root).into_iter().filter(|p| p.status == "pending" && p.run.is_some()).collect()
     }
 
     /// `learn_run` (0.3.6, #11): what an agent learned from its own run, each claim pointing at the

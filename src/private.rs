@@ -2154,6 +2154,11 @@ impl OpWalk<'_> {
 /// the 0.4.5 review, 1). A text that isn't YAML and says "private" anywhere counts as one: an event
 /// stays quiet when in doubt.
 pub fn marks_private(text: &str) -> bool {
+    // a key `private` is in the text as that word, in any case, unless a quoted key spells it with escapes: a text
+    // with neither marks nothing, and isn't read as YAML (0.4.24: each waiting suggestion is asked this on each read)
+    if !text.contains('\\') && !text.as_bytes().windows(7).any(|w| w.eq_ignore_ascii_case(b"private")) {
+        return false;
+    }
     fn walk(v: &serde_yaml::Value) -> bool {
         match v {
             serde_yaml::Value::Mapping(m) => m.iter().any(|(k, v)| {

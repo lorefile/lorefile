@@ -1747,6 +1747,20 @@ impl SpaceLock {
     }
 }
 
+impl SpaceLock {
+    /// `take`, once: `None` when somebody holds the lock now (this thread too), a store's space, or a folder the lock
+    /// can't be made in. For work that can wait for another time (`proposals::settled::tidy`, 0.4.24).
+    pub(crate) fn try_take(root: &Path, name: &str) -> Option<SpaceLock> {
+        if crate::store::is_bound(root) {
+            return None;
+        }
+        let path = crate::spaces::lorefile_dir(root).ok()?.join(name);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
+        let _ = std::io::Write::write_all(&mut f, std::process::id().to_string().as_bytes());
+        Some(SpaceLock(path, None))
+    }
+}
+
 /// How often a lock held through a long step says it is still held: well within the 30 seconds after
 /// which one counts as left behind.
 const FRESH_EVERY: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });

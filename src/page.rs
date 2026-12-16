@@ -517,7 +517,7 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     }
     // an entity's page: the waiting proposals that touch it (screen-gaps batch 3)
     if kind == "entity" && detail && !rows.is_empty() {
-        let all = crate::proposals::list(&st.dir);
+        let all = crate::proposals::waiting(&st.dir);
         for r in rows.iter_mut() {
             if let Some(n) = r["name"].as_str().map(str::to_string) {
                 r["waiting"] = json!(crate::review::waiting_on(&all, &n));

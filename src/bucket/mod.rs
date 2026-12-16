@@ -152,6 +152,26 @@ thread_local! {
     static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether this thread answers a request that saves to a bucket: what it changes in the folder goes into that save,
+/// or goes back with it (0.4.24: decided suggestions move out of the way only then).
+pub(crate) fn writing() -> bool {
+    INSIDE.get()
+}
+
+/// Bring a settled suggestions' piece (0.4.24) from the bucket this folder is a working copy of, into the folder:
+/// a new server fetches none until something asks for one of its cards. `None` when no server of this process keeps
+/// the folder in a bucket.
+#[cfg(feature = "bucket")]
+pub(crate) fn bring_settled(dir: &Path, piece: &str) -> Option<Result<(), String>> {
+    home::bring_settled(dir, piece)
+}
+
+/// A build without the `bucket` feature: no folder is kept in one.
+#[cfg(not(feature = "bucket"))]
+pub(crate) fn bring_settled(_dir: &Path, _piece: &str) -> Option<Result<(), String>> {
+    None
+}
+
 /// Run a request that has its turn with the folder: the save that is going on is its own.
 #[cfg(feature = "bucket")]
 fn inside<T>(run: impl FnOnce() -> T) -> T {

@@ -2316,6 +2316,9 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     }
     // replaced: what this one does differently from the version it replaced (while it waits: after, today's files say it)
     if let Some(old) = ctx.all.iter().find(|o| o.replaced_by.as_deref() == Some(p.id.as_str())).filter(|_| p.status == "pending") {
+        // one that moved out of the way is listed without its texts (0.4.24): read whole
+        let whole = old.slim.then(|| crate::proposals::get(&ont.root, &old.id)).flatten();
+        let old = whole.as_ref().unwrap_or(old);
         let mine = overlay(&ont.root, &after_files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect::<Vec<_>>());
         let theirs = overlay(&ont.root, &old.parts().into_iter().map(|(f, t, _)| (f, Some(t))).collect::<Vec<_>>());
         if let (Some((m, _)), Some((o, _))) = (mine, theirs) {
@@ -2573,6 +2576,35 @@ pub fn waiting_on(all: &[Proposal], entity: &str) -> Vec<Json> {
 /// after: `entity:Bag`, `guardrail:BAG-001`, `link:Bag.departs_on`, `action:load_bag`, `word:bag`.
 /// Shown by their names.
 fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
+    // each item about it names it whole, as one word of the text (YAML folds a line break into a space), unless a quoted
+    // text spells it with escapes: a text with neither has none, and isn't read as YAML (0.4.24)
+    if !entity.contains(char::is_whitespace) && !text.contains(entity) && !text.contains('\\') {
+        return vec![];
+    }
+    // the same text asked about the same entity again (describe, asked often, over what waits): as it was answered
+    type Asked = std::collections::HashMap<(u64, usize, String), Vec<(String, Json)>>;
+    static ASKED: std::sync::LazyLock<std::sync::Mutex<Asked>> = std::sync::LazyLock::new(Default::default);
+    let key = {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        static SEED: std::sync::LazyLock<std::collections::hash_map::RandomState> = std::sync::LazyLock::new(Default::default);
+        let mut h = SEED.build_hasher();
+        text.hash(&mut h);
+        (h.finish(), text.len(), entity.to_string())
+    };
+    if let Some(found) = ASKED.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found.clone();
+    }
+    let out = items_about(text, entity);
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.len() >= 2048 {
+        asked.clear();
+    }
+    asked.insert(key, out.clone());
+    out
+}
+
+/// `about_items`, read.
+fn items_about(text: &str, entity: &str) -> Vec<(String, Json)> {
     let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(text) else { return vec![] };
     let doc = serde_json::to_value(&doc).unwrap_or(Json::Null);
     let mut items: Vec<&Json> = vec![&doc];
@@ -2606,7 +2638,7 @@ fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
 /// space keeps private today (`private::waits_private`).
 pub fn waiting_hint(ont: &Ontology, text: &str, private: bool, scrub: Option<&crate::private::Scrub>) -> Option<String> {
     let said = |p: &Proposal| private || !crate::private::waits_private(p, scrub);
-    for p in crate::proposals::list(&ont.root).into_iter().filter(|p| p.status == "pending" && p.check.is_none()) {
+    for p in crate::proposals::waiting(&ont.root).into_iter().filter(|p| p.status == "pending" && p.check.is_none()) {
         // a large one is never compiled again for a hint: the names it was queued with, if any
         if big::large_by_shape(&p) {
             let new = |n: &&String| ont.type_(n).is_none() && !ont.metrics.contains_key(*n) && !ont.sources.contains_key(*n) && !ont.relationships.iter().any(|r| &r.name == *n);

@@ -239,7 +239,7 @@ impl Space {
         }
         // what still waits, oldest first, without a branch the new store doesn't hold. Read before
         // anything is written: a read that fails after it would leave them behind without a word
-        let waiting: Vec<crate::proposals::Proposal> = crate::proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
+        let waiting: Vec<crate::proposals::Proposal> = crate::proposals::waiting(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
         let mut earlier = match &now.store {
             Some((b, _)) => b.store.state().earlier()?,
             None => crate::store::folder::earlier(&now.dir)?,
@@ -1127,7 +1127,7 @@ impl Space {
         // the same changes already waiting: nothing new
         let mut mine: Vec<(String, String)> = files.clone();
         mine.sort();
-        let waiting = crate::proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
+        let waiting = crate::proposals::waiting(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
             let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
             theirs.sort();
             theirs == mine
