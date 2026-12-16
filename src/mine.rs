@@ -500,13 +500,105 @@ pub fn fp_with(fp: crate::spaces::Fingerprint, tip: &str) -> crate::spaces::Fing
     (fp.0, fp.1, fp.2 ^ ((h as u128) << 64 | h as u128))
 }
 
-/// A person's view, kept: main's state, the branch's tip, the view and what it marks.
-type Kept = (crate::spaces::Fingerprint, String, std::sync::Arc<crate::spaces::Loaded>, std::sync::Arc<HashMap<String, Json>>, std::time::Instant);
+/// A person's view, kept: main's state, the branch's tip, the view and what it marks, when it was last read,
+/// and about how much memory it takes (`view_bytes`).
+type Kept = (crate::spaces::Fingerprint, String, std::sync::Arc<crate::spaces::Loaded>, std::sync::Arc<HashMap<String, Json>>, std::time::Instant, usize);
 
 /// A person's view and what in it comes from their branch.
 pub type View = (std::sync::Arc<crate::spaces::Loaded>, std::sync::Arc<HashMap<String, Json>>);
 
 static VIEWS: std::sync::LazyLock<std::sync::Mutex<HashMap<(std::path::PathBuf, String), Kept>>> = std::sync::LazyLock::new(Default::default);
+
+/// The most people's views kept, for every space in the process together, however small.
+const MOST_VIEWS: usize = 64;
+
+/// The memory people's views may take together, in megabytes, unless `ServeOptions::view_memory_mb` says
+/// otherwise (0.4.24): each view is a whole compiled copy of a space with a person's branch laid over it, and
+/// 64 of a 1,000-entity space took 1.6 GB of a 2 GB instance. 600 MB keeps about 10 such views and 64 of a
+/// 100-entity space, and leaves a 2 GB instance room for the spaces themselves.
+pub const VIEW_MEMORY_MB: u32 = 600;
+
+static VIEW_BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(VIEW_MEMORY_MB as usize * MB);
+
+const MB: usize = 1024 * 1024;
+
+/// Sets the memory people's views may take together, for the whole process (`ServeOptions::view_memory_mb`):
+/// views are shared by every server and host in it, so the last one started with it sets it. Views kept past
+/// it go at the next view worked out; 0 keeps none.
+pub fn set_view_memory_mb(mb: u32) {
+    VIEW_BUDGET.store(mb as usize * MB, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// About how much memory a view of `ont` takes, in bytes, reckoned from what it holds (`view_counts`): its
+/// definitions, its decisions and the values of its inline rows. Not measured as it runs: the numbers are a
+/// view's live memory, counted with a counting allocator on 0.4.23 (`PER_DEFINITION`).
+pub fn view_bytes(ont: &crate::ontology::Ontology) -> usize {
+    let (definitions, decisions, cells) = view_counts(ont);
+    BASE_BYTES + definitions * PER_DEFINITION + decisions * PER_DECISION + cells * PER_CELL
+}
+
+/// What a view is reckoned by (`view_bytes`): its definitions (each entity, field, link, guardrail, action,
+/// metric and variant, function, word, source, known question and field set), its decisions, and the values
+/// of its inline rows.
+fn view_counts(ont: &crate::ontology::Ontology) -> (usize, usize, usize) {
+    use crate::schema::PropertySpec;
+    let (mut defs, mut decided, mut cells) = (0usize, 0usize, 0usize);
+    for t in ont.types.values() {
+        defs += 1 + t.properties.len() + t.relationships.len();
+        decided += t.decided.len();
+        cells += t.instances.iter().map(|r| r.len()).sum::<usize>();
+        for p in t.properties.values() {
+            if let PropertySpec::Full(p) = p {
+                decided += p.decided.len();
+            }
+        }
+        decided += t.source.as_ref().map_or(0, |s| s.decided.len()) + t.sample.as_ref().map_or(0, |s| s.decided.len());
+    }
+    for r in &ont.relationships {
+        defs += 1 + r.properties.len();
+        decided += r.decided.len();
+    }
+    for c in ont.constraints.values() {
+        defs += 1;
+        decided += c.decided.len();
+    }
+    for a in ont.actions.values() {
+        defs += 1;
+        decided += a.decided.len();
+    }
+    for m in ont.metrics.values() {
+        defs += 1 + m.variants.len();
+        decided += m.decided.len() + m.variants.iter().map(|v| v.decided.len()).sum::<usize>();
+    }
+    for f in ont.functions.values() {
+        defs += 1;
+        decided += f.decided.len();
+    }
+    for g in &ont.glossary {
+        defs += 1;
+        decided += g.decided.len();
+    }
+    for s in ont.sources.values() {
+        defs += 1;
+        decided += s.decided.len();
+    }
+    for q in ont.questions.values() {
+        defs += 1;
+        decided += q.decided.len();
+    }
+    defs += ont.field_sets.values().map(|s| 1 + s.properties.len()).sum::<usize>();
+    (defs, decided, cells)
+}
+
+/// What a view holds, in bytes (`view_bytes`): a part whatever its size, then each definition, decision and
+/// row value. Counted with a counting allocator on 0.4.23, as the live memory one more person's AI reading the
+/// space through their branch added (`search`), on the report's made-up spaces: 100, 300 and 1,000 entities (2,858, 7,627 and 25,506 definitions) took 7.2,
+/// 18.2 and 59.1 MB a view; 20,000 decisions 20.7 MB more; 20,000 rows of 4 values 25.2 MB more. macOS's own
+/// figure (RSS) is lower, as it compresses memory nobody touches; Linux, where the app runs, does not.
+const BASE_BYTES: usize = 640 * 1024;
+const PER_DEFINITION: usize = 2_400;
+const PER_DECISION: usize = 1_100;
+const PER_CELL: usize = 330;
 
 /// The space as a person and their AIs read it: main with their branch laid over it (as the page does,
 /// `serve::view_for`), and what in it comes from the branch. Kept by the branch's tip, so a server
@@ -514,9 +606,10 @@ static VIEWS: std::sync::LazyLock<std::sync::Mutex<HashMap<(std::path::PathBuf, 
 pub fn view(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Save]) -> Result<View, String> {
     let key = (main.dir.clone(), d.branch.clone());
     {
-        let v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((fp, tip, l, m, _)) = v.get(&key) {
+        let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((fp, tip, l, m, read, _)) = v.get_mut(&key) {
             if *fp == main.fp && *tip == d.tip {
+                *read = std::time::Instant::now();
                 return Ok((l.clone(), m.clone()));
             }
         }
@@ -524,15 +617,28 @@ pub fn view(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Sa
     let (ont, report) = crate::edit::check_many(&main.dir, &d.overrides()).map_err(|e| format!("{:#}", e))?;
     let l = std::sync::Arc::new(main.overlay(ont, report, fp_with(main.fp, &d.tip)));
     let m = std::sync::Arc::new(marks(&main.ont, &l.ont, saves));
+    let bytes = view_bytes(&l.ont);
     let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    // a few people's views at most: the one kept longest goes first, never all of them at once
-    if v.len() >= 64 {
-        if let Some(k) = v.iter().min_by_key(|(_, k)| k.4).map(|(k, _)| k.clone()) {
-            v.remove(&k);
-        }
-    }
-    v.insert(key, (main.fp, d.tip.clone(), l.clone(), m.clone(), std::time::Instant::now()));
+    v.remove(&key);
+    let budget = VIEW_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+    keep(&mut v, key, (main.fp, d.tip.clone(), l.clone(), m.clone(), std::time::Instant::now(), bytes), budget, |k| (k.4, k.5));
     Ok((l, m))
+}
+
+/// Keeps `new` among `kept` within `budget` bytes and `MOST_VIEWS` views (0.4.24; 64 views and no budget
+/// before), `of` giving each one's last read and size: the view read longest ago goes first, as many as it
+/// takes. A view larger than the whole budget is not kept: its request has it, and the next one works it out
+/// again.
+fn keep<K: Clone + Eq + std::hash::Hash, V>(kept: &mut HashMap<K, V>, key: K, new: V, budget: usize, of: impl Fn(&V) -> (std::time::Instant, usize)) {
+    let size = of(&new).1;
+    if size > budget {
+        return;
+    }
+    while kept.len() >= MOST_VIEWS || kept.values().map(|k| of(k).1).sum::<usize>() + size > budget {
+        let Some(oldest) = kept.iter().min_by_key(|(_, k)| of(k).0).map(|(k, _)| k.clone()) else { break };
+        kept.remove(&oldest);
+    }
+    kept.insert(key, new);
 }
 
 /// What the agent is told when its save lined the branch up with main first, or could not.
@@ -566,6 +672,62 @@ pub fn line_up_first(repo: &Repo, d: &Draft, by: &str) -> Result<Option<String>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.4.24: people's views are kept by their size, not only by a count of 64.
+    #[test]
+    fn views_are_kept_within_the_memory_budget_the_one_read_longest_ago_going_first() {
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let budget = VIEW_MEMORY_MB as usize * MB;
+        // views of a 1,000-entity space (59 MB each, measured): about 10 kept, not 64
+        let mut kept: HashMap<usize, (std::time::Instant, usize)> = HashMap::new();
+        for i in 0..64 {
+            keep(&mut kept, i, (at(i as u64), 59 * MB), budget, |k| *k);
+        }
+        assert_eq!(kept.len(), 10);
+        assert!(kept.values().map(|k| k.1).sum::<usize>() <= budget);
+        assert_eq!(kept.keys().min(), Some(&54), "the newest ten");
+        // views of a 100-entity space (7.2 MB each): 64, as before
+        let mut kept: HashMap<usize, (std::time::Instant, usize)> = HashMap::new();
+        for i in 0..100 {
+            keep(&mut kept, i, (at(i as u64), 7 * MB + MB / 5), budget, |k| *k);
+        }
+        assert_eq!(kept.len(), MOST_VIEWS);
+        // read last goes last: a view read again is kept over one made after it
+        let mut kept: HashMap<&str, (std::time::Instant, usize)> = HashMap::new();
+        keep(&mut kept, "priya", (at(1), 250 * MB), budget, |k| *k);
+        keep(&mut kept, "sam", (at(2), 250 * MB), budget, |k| *k);
+        kept.get_mut("priya").unwrap().0 = at(3);
+        keep(&mut kept, "ana", (at(4), 250 * MB), budget, |k| *k);
+        let mut names: Vec<&str> = kept.keys().copied().collect();
+        names.sort();
+        assert_eq!(names, ["ana", "priya"]);
+        // one larger than all of it is not kept, and takes none of the others with it; 0 keeps none
+        keep(&mut kept, "huge", (at(5), budget + 1), budget, |k| *k);
+        assert_eq!(kept.len(), 2);
+        keep(&mut kept, "lee", (at(6), MB), 0, |k| *k);
+        assert!(!kept.contains_key("lee"));
+    }
+
+    #[test]
+    fn a_views_size_is_reckoned_from_what_it_holds() {
+        let dir = std::env::temp_dir().join(format!("lorefile-mine-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/gate.yaml"), "entity: Gate\ndescription: A gate at Harbor & Pine.\nproperties:\n  code: { type: string, key: true }\n  name:\n    type: string\n    decided:\n      - { by: Priya Shah, at: 2026-12-01, statement: Gates are named by the ops team., source: { kind: meeting, ref: weekly ops } }\nrelationships:\n  next_to: { to: Gate, cardinality: many-to-one }\ninstances:\n  - { code: G1, name: North }\n  - { code: G2 }\n").unwrap();
+        std::fs::write(dir.join("glossary.yaml"), "terms:\n  - term: door\n    means: Gate\n").unwrap();
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        // Gate, its two fields and its link; the link again as the space lists it; the word
+        assert_eq!(view_counts(&ont), (1 + 2 + 1 + 1 + 1, 1, 3));
+        assert_eq!(view_bytes(&ont), BASE_BYTES + 6 * PER_DEFINITION + PER_DECISION + 3 * PER_CELL);
+        // the measured spaces, reckoned: within a tenth of what they held
+        for (defs, mb) in [(2_858, 7.2), (7_627, 18.2), (25_506, 59.1)] {
+            let reckoned = (BASE_BYTES + defs * PER_DEFINITION) as f64 / MB as f64;
+            assert!((reckoned - mb).abs() <= mb / 10.0, "{} definitions: {:.1} MB reckoned, {} held", defs, reckoned, mb);
+        }
+    }
 
     /// Which branch, in words, never its git name (0.4.21).
     #[test]
