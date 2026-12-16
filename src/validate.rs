@@ -246,9 +246,10 @@ fn long_descriptions(ont: &Ontology, r: &mut Report) {
     }
     for l in &ont.relationships {
         let on = Some(("entity", l.from.as_str()));
-        check(&l.file, on, format!("the link {}.{}'s description", l.from, l.name), &l.description);
+        // said as other warnings about a link are ("link `Order.refunds` …"), so a private link's is held back whole
+        check(&l.file, on, format!("link `{}.{}`'s description", l.from, l.name), &l.description);
         for (n, p) in &l.properties {
-            check(&l.file, on, format!("{}.{}.{}'s description", l.from, l.name, n), &p.description);
+            check(&l.file, on, format!("link `{}.{}`'s field {}'s description", l.from, l.name, n), &p.description);
         }
     }
     for s in ont.field_sets.values() {
@@ -3367,7 +3368,7 @@ instances:
         let w194: Vec<(&str, Option<&super::Subject>, &str)> = diags.iter().filter(|x| x.code == "W194").map(|x| (x.file.as_str(), x.subject.as_ref(), x.message.as_str())).collect();
         assert!(w194.iter().all(|(_, _, m)| m.contains(&format!(" is {n} characters; a description says what it is in a paragraph (2,000 characters at most)"))), "{:?}", w194);
         let said: Vec<&str> = w194.iter().map(|(_, _, m)| m.split(" is ").next().unwrap()).collect();
-        assert_eq!(said, ["Partner's description", "Partner.terms's description", "the link Partner.billed_by's description", "the guardrail P-1's rationale", "the word supplier's description"]);
+        assert_eq!(said, ["Partner's description", "Partner.terms's description", "link `Partner.billed_by`'s description", "the guardrail P-1's rationale", "the word supplier's description"]);
         assert!(w194.iter().all(|(_, s, _)| s.is_some()), "each on what it is about");
         assert!(diags.iter().filter(|x| x.code == "W194").all(|x| x.level == super::Level::Warning));
         assert!(!diags.iter().any(|x| x.level == super::Level::Error), "a warning only (format 5 is frozen): {:?}", diags.iter().filter(|x| x.level == super::Level::Error).collect::<Vec<_>>());
