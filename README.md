@@ -2249,7 +2249,7 @@ questions:
 
 - **Who stands behind it**: the three grades a metric has, in a `questions:` section of `trust.yaml`. An AI's save is **proposed**, a person's **accepted**, and a person's confirmed check (`record_check` with `kind: question`, or **I checked it…** on the page) **checked**.
 - **When a check lapses.** The check covers the recipe (`answer`, `uses`, `params`, `run`) and each definition it uses (a metric's or a function's recipe, an entity's binding, a field's type, key and values, a link's target and join). When one changes, the AI says "Was checked by Priya Shah on 1 Dec 2026. AgreementIssue's data changed on 9 Dec, so the check no longer stands", W113 says so and Needs you lists it. Changing only how people ask (`asks`, `also_asked`, `caveats`, `owner`) keeps the check. Past its `review_by` date the grade stays, W166 says so, and the AI no longer says "Checked answer".
-- **The checks**: E045 (a name in `uses` that isn't here), E046 (`run` on no source), E047 (a query that doesn't only read), W187 to W193 ([Validation codes](#validation-codes)).
+- **The checks**: E002 (a name another definition has, in any case), E045 (a name in `uses` that isn't here), E046 (`run` on no source), E047 (a query that doesn't only read), W187 to W193 ([Validation codes](#validation-codes)).
 - **The ops**: `add_question` and `set_question` (experimental); `kind: question` on `record_check`, `set_review_by`, `set_owner`, `add_decision`, `set_extra`, `set_private` and `set_retired`.
 - **`can_answer(question)`**: before an AI answers a question about numbers or rows, it asks Lorefile. The answer starts with one `say` sentence the AI repeats:
 
