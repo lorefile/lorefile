@@ -586,6 +586,29 @@ Flags       (0.4.22) "This answer is wrong": the `.lorefile/flags/`
              `propose_change`, the entity card's second button, and the
              events `answer_flagged` and `flag_closed`
              (`Event::AnswerFlagged`, `Event::FlagClosed`).
+What AIs   (0.4.23) usage counts: the file `.lorefile/usage.json`
+read         (`usage.json` in a bucket) and its layout, the page's
+             `/api/usage` and `/api/usage/keep`, `lorefile serve
+             --no-usage`, `ServeOptions::usage`, and the `needs_you` group
+             `unread` with its `items` and `reads`. What is counted, and
+             when Needs you asks, may change in a 0.4.x release. Counting
+             never changes what `validate` says or how `search` ranks.
+Releases    (0.4.23) named releases: the branches `releases/<id>` and
+             their marker commit's last lines, the `releases` tool and
+             its answer, `release` on describe, search, list, summary,
+             neighbors and path and the `read_from` they answer with,
+             summary's release line, the page's `/api/releases*` and
+             `X-Lorefile-Release`, and the events `release_marked` and
+             `release_removed` (`Event::ReleaseMarked`,
+             `Event::ReleaseRemoved`). Push, Pull and Sync don't carry a
+             release in 0.4.23.
+Who waits   (0.4.23) who each thing waits for: the events `review_asked`
+             and `review_answered` (`Event::ReviewAsked`,
+             `Event::ReviewAnswered`), `for` (`waits_for`) and `page` on
+             `proposal_created`, `GET /api/needs?for=me` and its answer,
+             `needs_you`'s `for_you`, and the page's For you tab. None of
+             it adds a file to a space or to `.lorefile/`, and Lorefile
+             sends no mail.
 
 ## Internal
 
