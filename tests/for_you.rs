@@ -280,3 +280,31 @@ fn what_waits_for_each_person_is_theirs_alone_and_every_wait_is_one_event() {
     let _ = fs::remove_file(&events);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The engineer's review (0.4.23): a person's own AI hears what waits for them over MCP (`needs_you`'s `for_you`),
+/// in a space that keeps a private definition too, where it reads the public view; and nothing private is said.
+#[test]
+fn a_persons_ai_hears_for_you_in_a_space_with_a_private_definition() {
+    if !has_git() {
+        return;
+    }
+    let (root, dir) = acme("mcp");
+    fs::create_dir_all(dir.join("private")).unwrap();
+    fs::write(dir.join("private/pay.yaml"), "entity: PayBand\ndescription: The pay bands, agreed at the quokka review.\nproperties:\n  band_id: { type: string, key: true, description: Its id. }\n").unwrap();
+    // Globex's question on Sam's metric names the private entity
+    fs::write(dir.join("logic/metrics.yaml"), METRICS.replace("Is a week Monday to Sunday here?", "Is a week Monday to Sunday here, as in PayBand?")).unwrap();
+    let srv = serve(&root, &["--allow-edit", "--require-review"]);
+    let port = srv.port;
+    let dana = Browser::open(port, LOGIN, "Dana Reyes");
+    let sam_token = dana.ok("/api/team", json!({ "name": "Sam Lee" }))["added"]["token"].as_str().unwrap().to_string();
+    let sam = Browser::open(port, &sam_token, "");
+    let claude = sam.ok("/api/tokens", json!({ "app": "Claude" }))["made"]["token"].as_str().unwrap().to_string();
+    let said = mcp(port, &claude, "needs_you", json!({}));
+    let j: Json = serde_json::from_str(&said).unwrap_or_else(|_| panic!("not JSON: {}", said));
+    assert_eq!((j["for_you"]["person"].as_str(), j["for_you"]["split"].as_bool()), (Some("Sam Lee"), Some(true)), "{:#}", j);
+    // the question names a private definition: held back and counted, never said
+    assert_eq!((j["for_you"]["total"].as_u64(), j["for_you"]["held_back"].as_u64()), (Some(0), Some(1)), "{:#}", j["for_you"]);
+    assert!(!said.contains("PayBand") && !said.contains("quokka"), "{}", said);
+    drop(srv);
+    let _ = fs::remove_dir_all(&root);
+}

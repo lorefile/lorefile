@@ -7476,7 +7476,8 @@ async function hubBody(d, own, inh){
 // one's own draft that another person gave back (issue 108)
 const cameBack = () => { const v = DRAFT && DRAFT.draft && DRAFT.draft.review; return v && !v.waiting && v.by ? v : null; };
 async function loadNeeds(){
-  if (!O || O.error) { NEEDS = null; renderNeedsPill(); return; }
+  // while the page reads a release, Needs you is about main now: it counts nothing from the release (0.4.23)
+  if (!O || O.error || READING) { NEEDS = null; renderNeedsPill(); return; }
   const f = facts(), diag = (c) => (O.diagnostics || []).filter(d => d.code === c).length;
   // move: a space in an older format, which nothing saves to until a person moves it (format 5 spec, E8);
   // seen: W156, checks that answer differently since a person last said they had read the changes (format freeze 2b)
@@ -7609,6 +7610,7 @@ function forYouHtml(){
   return h;
 }
 async function renderNeeds(v){
+  if (READING) { v.innerHTML = main(pageHead({ eyebrow: crumb('Use'), title: 'Needs you', desc: 'What waits for a person is about main now, not a release.' }) + `<div class="empty-st"><p>You are reading ${esc(READING.words || READING.name)}. Needs you counts what waits on main now.</p><button type="button" class="primary small" onclick="readRelease(null);go('needs')">Back to main</button></div>`, '', 'reading'); return; }
   v.innerHTML = main(loadingHtml('Counting what waits…'), '', 'reading');
   await loadNeeds(); if (route.screen !== 'needs') return;
   await loadForYou(); if (route.screen !== 'needs') return;

@@ -270,3 +270,25 @@ fn two_servers_of_a_bucket_add_their_counts_up() {
     assert!(b.files().iter().any(|(name, bytes)| name.ends_with("current.json") && String::from_utf8_lossy(bytes).contains("\"usage.json\"")), "current.json names usage.json");
     let _ = fs::remove_dir_all(&s);
 }
+
+/// The engineer's review (0.4.23): counts are written on a timer, not only when a later request comes. Three reads,
+/// then nobody asks: the file is there once the wait is over, with no request after.
+#[test]
+fn counts_are_written_once_they_have_waited_with_no_request_after() {
+    let s = scratch("usage-timer");
+    let dir = s.join("acme");
+    acme(&dir);
+    commit_by_hand(&dir, "Acme's space");
+    let place = Place { address: String::new(), env: vec![("LOREFILE_TEST_USAGE_EVERY_MS".into(), "800".into())] };
+    let srv = Server::start(&dir, &place);
+    for _ in 0..3 {
+        ok(&srv.tool(AGENT, "describe", json!({ "name": "Partner" })));
+    }
+    let until = Instant::now() + Duration::from_secs(20);
+    while reads(&dir, "entity:Partner") < 3 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(reads(&dir, "entity:Partner"), 3, "{}", usage(&dir));
+    drop(srv);
+    let _ = fs::remove_dir_all(&s);
+}

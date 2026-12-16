@@ -82,6 +82,11 @@ pub fn of(tool: &str, args: &Json, answer: &Json, page: Option<&str>) -> Option<
         return None;
     }
     let text = answer["content"][0]["text"].as_str()?;
+    // an answer read from a named release (0.4.23) draws no card: a card looks like main now, and its buttons open
+    // main's page
+    if text.starts_with("Read from ") || serde_json::from_str::<Json>(text).ok().is_some_and(|j| j.get("read_from").is_some()) {
+        return None;
+    }
     let card = match tool {
         "propose_patch" | "propose_change" | "propose_bundle" => save(&serde_json::from_str::<Json>(text).ok()?),
         // a draft from a warehouse (0.4.22): the save card once it is saved; its first, dry answer has none

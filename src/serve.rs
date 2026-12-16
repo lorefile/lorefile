@@ -3451,7 +3451,9 @@ impl Opened {
     /// server's start would give.
     pub(crate) fn new(setup: Setup, cookie_end: String) -> std::result::Result<Opened, String> {
         let (reg, ctx, _) = prepare(setup, None, cookie_end).map_err(|e| format!("{:#}", e))?;
-        Ok(Opened { reg: Arc::new(Mutex::new(reg)), ctx: Arc::new(ctx) })
+        let ctx = Arc::new(ctx);
+        usage_timer(&ctx);
+        Ok(Opened { reg: Arc::new(Mutex::new(reg)), ctx })
     }
 
     /// A request's first half, on one of the host's threads: who sends it, and whether they come in. `Begun::Done`
@@ -3673,6 +3675,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
     let (reg, ctx, facts) = prepare(setup, Some(host), bound.port().to_string())?;
     let reg = Arc::new(Mutex::new(reg));
     let ctx = Arc::new(ctx);
+    usage_timer(&ctx);
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
     let accept = {
@@ -4022,6 +4025,28 @@ struct Ctx {
     /// What AIs read (0.4.23): each space's counts, kept in memory and written now and then; `None` with
     /// `--no-usage`.
     usage: Option<Arc<crate::usage::Book>>,
+}
+
+/// What AIs read (0.4.23): once a minute, the counts that waited 10 minutes are written (a bucket gets them with one
+/// save), so a server stopped without warning, or an instance recycled while nobody asks, loses at most about 10
+/// minutes of them. The thread ends with the server, or when a host closes the space.
+fn usage_timer(ctx: &Arc<Ctx>) {
+    if ctx.usage.is_none() {
+        return;
+    }
+    let weak = Arc::downgrade(ctx);
+    let tick = ctx.usage.as_ref().map(|b| b.tick()).unwrap_or(std::time::Duration::from_secs(60));
+    let _ = std::thread::Builder::new().name("lorefile-usage".into()).spawn(move || loop {
+        std::thread::sleep(tick);
+        let Some(ctx) = weak.upgrade() else { return };
+        let Some(book) = ctx.usage.as_ref() else { return };
+        match &ctx.home {
+            // in the bucket's own save, under its gate, only when something waited
+            Some(home) if book.due() => drop(home.write(&|_| {}, |_| drop(book.flush_due()))),
+            Some(_) => {}
+            None => drop(book.flush_due()),
+        }
+    });
 }
 
 /// A server stopped, or a space a host closed (0.4.23): what it counted and has not written yet is written, and a
@@ -4928,7 +4953,7 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         // what AIs read (0.4.23) is written with every save the server makes, and once it has waited 10 minutes
         match (&ctx.usage, does(req)) {
             (Some(book), Does::Write) => drop(book.flush_all()),
-            (Some(book), _) => book.flush_due(),
+            (Some(book), _) => drop(book.flush_due()),
             _ => {}
         }
         return resp;
@@ -4965,14 +4990,9 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         }
         resp
     };
+    // counts that waited 10 minutes reach the bucket with the next save, or the timer's (`usage_timer`)
     match does {
-        // counts that waited 10 minutes go into the folder, where the bucket's next look saves them
-        Does::Read => home.read(&told, |moved| {
-            if let Some(book) = &ctx.usage {
-                book.flush_due();
-            }
-            run(moved)
-        }),
+        Does::Read => home.read(&told, run),
         Does::SignIn => home.access(&told, run),
         Does::Write => match home.write(&told, &mut saved) {
             Ok(resp) => resp,
@@ -5948,8 +5968,9 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // What waits for a review is compared with main, which is where Accept writes it: another person's
     // draft is never read through one's own (#108).
     let reviewing = path == "/api/proposals" || path.starts_with("/api/proposals/") || (path == "/api/graph" && params.contains_key("proposal")) || path == "/api/needs";
-    // Read it (named releases): the space as the release has it, for whoever the page shows it to; never a draft over it
-    let reading = match reading_release(req) {
+    // Read it (named releases): the space as the release has it, for whoever the page shows it to; never a draft over
+    // it. What waits for a person (Needs you, suggestions and their reviews) is about main now, release or not.
+    let reading = match reading_release(req).filter(|_| !reviewing) {
         Some(asked) => match release_read(&st, &space, &spaces_root, &asked) {
             Ok(x) => Some(x),
             Err(e) => {

@@ -432,9 +432,10 @@ pub fn since(main: &crate::spaces::Loaded, release: &crate::spaces::Loaded, r: &
     j
 }
 
-/// The answer `since` keeps, from the review's list of changes.
+/// The answer `since` keeps, from the review's list of changes. `changed` names each thing as the space writes it
+/// (`weekly_reach`, `GlobexFeed`), which an AI can `describe`; each change keeps the review's `label` beside it.
 fn since_json(changes: &[Json]) -> Json {
-    let label = |c: &Json| c["label"].as_str().unwrap_or("").to_string();
+    let label = |c: &Json| c["name"].as_str().filter(|n| !n.is_empty()).or_else(|| c["label"].as_str()).unwrap_or("").to_string();
     let words = changes.iter().filter(|c| c["kind"] == "word").count();
     let mut named: Vec<String> = changes.iter().filter(|c| c["kind"] != "word").map(label).filter(|l| !l.is_empty()).collect();
     let mut seen = BTreeSet::new();
@@ -443,7 +444,7 @@ fn since_json(changes: &[Json]) -> Json {
     if words > 0 && changed.len() < 10 {
         changed.push(crate::review::plural(words, "word"));
     }
-    let each: Vec<Json> = changes.iter().map(|c| json!({ "kind": c["kind"], "op": c["op"], "label": c["label"], "summary": c["summary"].as_str().or_else(|| c["sentence"].as_str()).unwrap_or("") })).collect();
+    let each: Vec<Json> = changes.iter().map(|c| json!({ "kind": c["kind"], "op": c["op"], "name": c["name"], "label": c["label"], "summary": c["summary"].as_str().or_else(|| c["sentence"].as_str()).unwrap_or("") })).collect();
     json!({ "changes_since": changes.len(), "changed": changed, "changes": each, "counts": crate::review::counts(changes) })
 }
 

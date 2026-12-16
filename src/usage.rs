@@ -439,14 +439,29 @@ impl Book {
         all.get_mut(root).is_some_and(|sp| Self::flush_space(root, sp, today()).unwrap_or(false))
     }
 
-    /// Write the spaces whose counts have waited `every`: the server asks on each request, so once AIs stop asking,
-    /// what they asked last is written with the next request of anybody's.
-    pub fn flush_due(&self) {
+    /// How often a server's timer asks `flush_due`: once a minute (sooner in Lorefile's own tests, where `every` is
+    /// shorter).
+    pub fn tick(&self) -> Duration {
+        self.every.clamp(Duration::from_millis(200), Duration::from_secs(60))
+    }
+
+    /// Whether any space's counts have waited `every`: a bucket's timer saves only then.
+    pub fn due(&self) -> bool {
+        self.lock().values().any(|sp| sp.pending.from.is_some_and(|f| f.elapsed() >= self.every))
+    }
+
+    /// Write the spaces whose counts have waited `every`, and say which files changed: the server asks on each request
+    /// and once a minute (`serve`'s timer), so a server stopped without warning loses at most about `every`.
+    pub fn flush_due(&self) -> Vec<PathBuf> {
         let mut all = self.lock();
         let t = today();
+        let mut wrote = Vec::new();
         for (root, sp) in all.iter_mut().filter(|(_, sp)| sp.pending.from.is_some_and(|f| f.elapsed() >= self.every)) {
-            let _ = Self::flush_space(root, sp, t);
+            if Self::flush_space(root, sp, t).unwrap_or(false) {
+                wrote.push(root.clone());
+            }
         }
+        wrote
     }
 
     /// Write every space's counts into a save the server makes now (no extra write), and give back what was written:

@@ -586,7 +586,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "needs_you",
-            "description": "Read-only, experimental. What waits for a person in this space, as the web page's Needs you counts it: open questions, suggestions waiting for review, reviews asked of the person, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds, and (for a person's own AI) their branch not yet published. `total`, then `groups` in the page's order, each `{kind, words, total, rows}`; open questions and waiting suggestions carry up to five rows. `not_questions`: open entries that read as rules (W184), counted once in `total`; `items` says how many, and `fix` is the sentence the page offers the user. Fix them only when the user asks. Each row's `target` is where `set_decision_status` finds it. Call it when the user asks what is waiting for them, or what needs a decision.",
+            "description": "Read-only, experimental. What waits for a person in this space, as the web page's Needs you counts it: open questions, suggestions waiting for review, reviews asked of the person, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds, and (for a person's own AI) their branch not yet published. `total`, then `groups` in the page's order, each `{kind, words, total, rows}`; open questions and waiting suggestions carry up to five rows. `not_questions`: open entries that read as rules (W184), counted once in `total`; `items` says how many, and `fix` is the sentence the page offers the user. Fix them only when the user asks. Each row's `target` is where `set_decision_status` finds it. For a person's own AI, `for_you` is what waits for that person in particular, each item with why and `open_at`: when the user asks what waits for them, start with its `say`; `groups` are everyone's. `unread` (where a server counts what AIs read) lists definitions no AI has read in 30 days: it counts 1 in `total`, and `items` says how many. Ask the user whether each is still needed; never delete one yourself. Call it when the user asks what is waiting for them, what needs a decision, or what to tidy up.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -738,6 +738,9 @@ pub struct Server<'a> {
     /// Named releases (specs/2026-12-16-releases-and-email.md, Part A): what the hub, which has the space's
     /// history, worked out for this call. Said in the answer before the last private guard reads it.
     pub releases: ReleaseSaid,
+    /// The person this caller's AI acts for (My branch), also where it keeps today's flow (a space with private
+    /// definitions, and no branch): `needs_you`'s `for_you` is theirs (0.4.23 review).
+    pub person: Option<String>,
 }
 
 /// What a call says about named releases (`Hub::with_space_release`).
@@ -871,7 +874,13 @@ pub const PRIVATE_TOOLS: [&str; 16] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None, report: None, releases: ReleaseSaid::default() }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None, report: None, releases: ReleaseSaid::default(), person: None }
+    }
+
+    /// The person this caller's AI acts for, whether or not it saves to their branch.
+    pub fn with_person(mut self, person: Option<String>) -> Self {
+        self.person = person;
+        self
     }
 
     /// What the hub worked out about named releases for this call.
@@ -916,7 +925,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None, report: None, releases: self.releases.clone() }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None, report: None, releases: self.releases.clone(), person: self.person.clone() }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
@@ -1438,7 +1447,7 @@ impl<'a> Server<'a> {
         // answers flagged as wrong (0.4.22), with their notes, as this caller may see them: a flag only on private
         // definitions is left out for a caller who may not read them, and a private name in one reads as such
         let hide = self.private.as_ref().filter(|_| !self.sees.get()).map(|p| p.set);
-        self.needs_you_with(self.flag_rows(hide))
+        self.needs_you_with(self.flag_rows(hide), None)
     }
 
     /// The open flags as Needs you lists them for this caller, read against main of the whole space; `hide` names
@@ -1448,22 +1457,25 @@ impl<'a> Server<'a> {
         crate::flags::needs_rows(&self.ont.root, self.main_ont(), &crate::flags::Viewer { person: me, person_id: None, hide })
     }
 
-    fn needs_you_with(&self, flags: Vec<Json>) -> Json {
+    /// `hidden`: the caller may not see private definitions. The groups are then worked out on the public view, a
+    /// person's words in them read through its last guard, and For you holds back what is about a private definition.
+    fn needs_you_with(&self, flags: Vec<Json>, hidden: Option<&Private<'_>>) -> Json {
+        let said = |t: &str| hidden.map(|p| p.scrub.text(t)).unwrap_or_else(|| t.to_string());
         let waiting: Vec<Proposal> = self.waiting().into_iter().filter(|p| p.status == "pending").collect();
-        let waiting_rows: Vec<Json> = waiting.iter().map(|p| json!({ "summary": if p.summary.trim().is_empty() { format!("a change to {}", p.file) } else { p.summary.clone() }, "who": crate::mine::who(&p.via), "at": p.created_at })).collect();
+        let waiting_rows: Vec<Json> = waiting.iter().map(|p| json!({ "summary": said(&if p.summary.trim().is_empty() { format!("a change to {}", p.file) } else { p.summary.clone() }), "who": crate::mine::who(&p.via), "at": p.created_at })).collect();
         let mut around = crate::needs::Around { waiting: waiting.len(), waiting_rows, ..Default::default() };
         if let Some(m) = &self.mine {
             let live: Vec<&crate::mine::Save> = m.saves.iter().filter(|s| s.live()).collect();
-            around.branch = Some((live.len(), live.iter().map(|s| json!({ "summary": s.summary, "who": s.who, "at": s.at })).collect()));
+            around.branch = Some((live.len(), live.iter().map(|s| json!({ "summary": said(&s.summary), "who": s.who, "at": s.at })).collect()));
             // other people's branches that asked for a review: this person may be the one to accept them
             for a in crate::asks::all(&self.ont.root).into_iter().filter(|a| a.draft != m.id && a.not_now.is_none()) {
                 if let Ok(Some(d)) = crate::branch::draft(&m.repo, &a.draft) {
                     let n = crate::mine::saves(&m.repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1));
-                    around.asked.push(json!({ "summary": format!("{}'s branch · {} save{}", crate::trust::who_said(&a.by), n, if n == 1 { "" } else { "s" }), "who": crate::trust::who_said(&a.by), "at": a.at, "id": crate::asks::id_of(&a.draft), "saves": n, "says": a.says }));
+                    around.asked.push(json!({ "summary": format!("{}'s branch · {} save{}", crate::trust::who_said(&a.by), n, if n == 1 { "" } else { "s" }), "who": crate::trust::who_said(&a.by), "at": a.at, "id": crate::asks::id_of(&a.draft), "saves": n, "says": said(&a.says) }));
                 }
             }
             if let Some(nn) = crate::asks::get(&self.ont.root, &m.id).and_then(|a| a.not_now) {
-                around.back = Some(json!({ "summary": format!("{} said not now", crate::trust::who_said(&nn.by)), "who": crate::trust::who_said(&nn.by), "why": nn.why, "at": nn.at }));
+                around.back = Some(json!({ "summary": format!("{} said not now", crate::trust::who_said(&nn.by)), "who": crate::trust::who_said(&nn.by), "why": said(&nn.why), "at": nn.at }));
             }
         }
         around.flags = flags;
@@ -1471,19 +1483,23 @@ impl<'a> Server<'a> {
         if let (Some(book), true) = (crate::usage::current(), self.history_root.is_some()) {
             around.unread = book.counts(&self.main_ont().root).and_then(|c| crate::usage::unread(&c, self.usage_seen(), crate::usage::today()));
         }
-        // what waits for this person in particular (0.4.23): for a person's own AI, read against main
-        if self.mine.is_some() {
+        // what waits for this person in particular (0.4.23): for a person's own AI, read against main, on its branch
+        // or (a space with private definitions) not
+        let person = self.mine.as_ref().map(|m| m.person.clone()).or_else(|| self.person.clone());
+        if person.is_some() {
             around.pending = waiting;
         }
-        let diags = match (&self.mine, self.report) {
-            (Some(m), _) => m.view.report.diags.clone(),
-            (None, Some(r)) => r.diags.clone(),
-            (None, None) => validate::validate(self.ont).diags,
+        let ont = hidden.map(|p| &p.public.ont).unwrap_or(self.ont);
+        let diags = match (hidden, &self.mine, self.report) {
+            (Some(p), _, _) => validate::validate(&p.public.ont).diags,
+            (None, Some(m), _) => m.view.report.diags.clone(),
+            (None, None, Some(r)) => r.diags.clone(),
+            (None, None, None) => validate::validate(self.ont).diags,
         };
-        let mut j = crate::needs::of(self.ont, &diags, &around, 5);
-        if let Some(m) = &self.mine {
-            let hide = self.private.as_ref().filter(|_| !self.sees.get()).map(|p| p.set);
-            let mut mine = crate::needs::for_person(self.main_ont(), &m.person, &around, hide);
+        let mut j = crate::needs::of(ont, &diags, &around, 5);
+        if let Some(person) = &person {
+            let hide = hidden.map(|p| p.set).or_else(|| self.private.as_ref().filter(|_| !self.sees.get()).map(|p| p.set));
+            let mut mine = crate::needs::for_person(self.main_ont(), person, &around, hide);
             if let (Some(l), Some(items)) = (&self.link, mine["items"].as_array_mut()) {
                 for i in items {
                     i["open_at"] = json!(format!("{}{}", l, i["page"].as_str().unwrap_or("")));
@@ -2685,7 +2701,10 @@ impl<'a> Server<'a> {
             return out;
         }
         match serde_json::from_str::<Json>(&text) {
-            Ok(Json::Object(o)) => {
+            Ok(Json::Object(mut o)) => {
+                // the page's links open main as it is now, not the release
+                o.remove("open_at");
+                o.remove("flag_at");
                 let mut m = serde_json::Map::new();
                 m.insert("read_from".into(), json!({ "words": words, "release": from }));
                 m.extend(o);
@@ -2888,7 +2907,9 @@ impl<'a> Server<'a> {
         };
         // a statement that reads the ontology's own tables gets definitions back as rows: those are
         // names in their places, not data
-        let data = !(matches!(name, "query" | "sql") && ONTOLOGY_TABLES.is_match(&Self::arg_str(args, &["sql", "query"]).unwrap_or_default()));
+        // `needs_you`'s groups carry `rows` too: Lorefile's own lists of questions, suggestions and asks, never a table's
+        // rows, so read through the guard like any text (0.4.23 review: an open question naming a private definition)
+        let data = name != "needs_you" && !(matches!(name, "query" | "sql") && ONTOLOGY_TABLES.is_match(&Self::arg_str(args, &["sql", "query"]).unwrap_or_default()));
         if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
             for item in c.iter_mut() {
                 if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
@@ -3127,7 +3148,9 @@ impl<'a> Server<'a> {
                         }
                     }
                 }
-                Self::text(Self::pretty(&self.on(p.public).needs_you_with(flags)), false)
+                // the groups as the public view has them; the person (their branch, the reviews asked of them, For you)
+                // from this server, with what is private held back (0.4.23 review)
+                Self::text(Self::pretty(&self.needs_you_with(flags, Some(p))), false)
             }
             _ => self.on(p.public).call_tool_inner(name, args),
         }
@@ -5018,7 +5041,7 @@ impl Hub<'_> {
             let on = state.as_ref().and_then(|st| st.view.clone()).unwrap_or_else(|| main.clone());
             let (out, reload, saved) = {
                 let srv = build(&on, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
-                let srv = srv.with_mine(state.map(|st| st.ctx(&main, &on)));
+                let srv = srv.with_mine(state.map(|st| st.ctx(&main, &on))).with_person(self.mine.as_ref().map(|m| m.person.clone()));
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -5052,7 +5075,7 @@ impl Hub<'_> {
         let state = if tool == "learn_run" || at_release.is_some() { None } else { self.mine_state(&l, history.as_ref(), false)? };
         let on = at_release.or_else(|| state.as_ref().and_then(|st| st.view.clone())).unwrap_or_else(|| l.clone());
         let srv = build(&on, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone(), self.verified.clone()), link, asked, (self.may_private, self.embedded)).with_max_bundle(self.max_bundle);
-        let srv = srv.with_mine(state.map(|st| st.ctx(&l, &on))).with_releases(said);
+        let srv = srv.with_mine(state.map(|st| st.ctx(&l, &on))).with_releases(said).with_person(self.mine.as_ref().map(|m| m.person.clone()));
         Ok(f(&srv))
     }
 
