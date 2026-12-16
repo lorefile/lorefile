@@ -23,6 +23,8 @@ enum Event::ProposalCreated { space: String, id: String, actor: Actor, files: Ve
 enum Event::ProposalDismissed { space: String, id: String, by: Actor, at: String }   [experimental]
 enum Event::ProposalReopened { space: String, id: String, by: Actor, at: String }   [experimental]
 enum Event::ProposalTakenBack { space: String, id: String, by: Actor, commit: Option<String>, files: Vec<String>, at: String }   [experimental]
+enum Event::ReleaseMarked { space: String, name: String, id: String, commit: String, by: Actor, note: Option<String>, at: String }   [experimental]
+enum Event::ReleaseRemoved { space: String, name: String, id: String, by: Actor, at: String }   [experimental]
 enum Event::SpaceChanged { space: String, files: Vec<String>, by: Option<Actor>, summary: Option<String>, commit: Option<String>, outside: bool, at: String }   [experimental]
 enum Event::TokenUsed { token: String, via: String, level: String, at: String }   [experimental]
 enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")

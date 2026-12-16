@@ -328,6 +328,28 @@ pub fn flag_closed(id: &str, by: &str, state: &str) -> Event {
     Event::FlagClosed { space: String::new(), id: id.to_string(), by: actor(by), state: state.to_string(), at: now() }
 }
 
+/// A person marked a release (named releases): its name and note read by `ont`'s masker as every event's words
+/// are, so a name that names a private definition reads `(private)` and such a note is left out.
+pub fn release_marked(r: &crate::releases::Release, by: &str, ont: &Ontology) -> Event {
+    let r = release_read(r, ont);
+    Event::ReleaseMarked { space: String::new(), name: r.name, id: r.id, commit: r.of, by: actor(by), note: Some(r.note).filter(|n| !n.trim().is_empty()), at: now() }
+}
+
+/// A person removed a release's name.
+pub fn release_removed(r: &crate::releases::Release, by: &str, ont: &Ontology) -> Event {
+    let r = release_read(r, ont);
+    Event::ReleaseRemoved { space: String::new(), name: r.name, id: r.id, by: actor(by), at: now() }
+}
+
+/// A release as a caller who may not see private definitions reads it: a name that names one reads
+/// `(private)`, and so does its id; such a note is left out.
+fn release_read(r: &crate::releases::Release, ont: &Ontology) -> crate::releases::Release {
+    match masker(ont) {
+        Some(m) => r.shown(&|t: &str| if m.names(t) { PLACEHOLDER.to_string() } else { t.to_string() }),
+        None => r.clone(),
+    }
+}
+
 /// A proposal queued, read from its record; `fallback` says what it changes when it has no
 /// summary. `ont` is the space it was queued on.
 pub fn created(p: &crate::proposals::Proposal, fallback: &str, ont: &Ontology) -> Event {

@@ -16,6 +16,7 @@ describe include_private                                         true or false
 describe limit                                                   whole number
 describe name                                                    text, required
 describe offset                                                  whole number
+describe release                                                 [experimental] text
 instances                                                        experimental, reads only
 instances include_private                                        true or false
 instances key                                                    text
@@ -142,6 +143,7 @@ list limit                                                       whole number
 list offset                                                      whole number
 list owner                                                       text
 list q                                                           text
+list release                                                     [experimental] text
 list severity                                                    one of: block, warn, info
 list source_kind                                                 text
 list status                                                      one of: decided, open, conflict
@@ -164,9 +166,11 @@ neighbors limit                                                  whole number
 neighbors link                                                   text
 neighbors name                                                   text, required
 neighbors offset                                                 whole number
+neighbors release                                                [experimental] text
 path                                                             experimental, reads only
 path from                                                        text, required
 path include_private                                             true or false
+path release                                                     [experimental] text
 path to                                                          text, required
 propose_bundle                                                   experimental, may change the space (a person accepts)
 propose_bundle files                                             list of {path, content}, required
@@ -513,6 +517,8 @@ query                                                            experimental, r
 query limit                                                      whole number
 query offset                                                     whole number
 query sql                                                        text, required
+releases                                                         experimental, reads only
+releases name                                                    text
 search                                                           stable, reads only
 search area                                                      text
 search grade                                                     one of: accepted, proposed, checked, ungraded
@@ -522,12 +528,14 @@ search limit                                                     whole number
 search offset                                                    whole number
 search owner                                                     text
 search query                                                     text, required
+search release                                                   [experimental] text
 search severity                                                  one of: block, warn, info
 spaces                                                           stable, reads only
 summary                                                          stable, reads only
 summary area                                                     text
 summary include_private                                          true or false
 summary max_words                                                whole number
+summary release                                                  [experimental] text
 summary task                                                     text
 tables                                                           experimental, reads only
 validate                                                         stable, reads only
