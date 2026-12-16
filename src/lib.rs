@@ -226,6 +226,7 @@ mod team;
 #[cfg(feature = "serve")]
 mod tokens;
 mod trust;
+mod usage;
 mod validate;
 mod warehouse;
 #[cfg(feature = "webhook")]

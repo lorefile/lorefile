@@ -35,6 +35,12 @@ const CARDS: [&str; 2] = ["proposals", "draft-reviews"];
 /// folder it doesn't know would stop it reading `current.json` at all.
 const FLAG: &str = "flag-";
 
+/// What AIs read (0.4.23), `.lorefile/usage.json`: kept by a plain name too, so a Lorefile from before it leaves it
+/// alone. Two servers' copies are lined up before a save, as the files of `SEEN` are, but by adding
+/// (`usage::add_up`): its numbers are counts, not times. Unlike them, a save of it does stand in another one's way
+/// (`Mine::clashes`): the one that comes second lines the two up and saves again, so no count is lost.
+pub(super) const USAGE: &str = "usage.json";
+
 /// The flag's id a plain name holds, `flag-f-20261216-1.json` → `f-20261216-1`.
 fn flag_id(at: &str) -> Option<&str> {
     at.strip_prefix(FLAG)?.strip_suffix(".json").filter(|id| crate::flags::plain_id(id))
@@ -77,7 +83,7 @@ impl Who {
     pub fn read(bytes: &[u8]) -> Option<Who> {
         let c: Json = serde_json::from_slice(bytes).ok()?;
         let all = c["files"].as_object()?;
-        let files = ACCESS.into_iter().chain(SEEN.map(|(at, _)| at)).filter_map(|at| all.get(at)?.as_str().filter(|f| file_ok(f)).map(|f| (at, f.to_string()))).collect();
+        let files = ACCESS.into_iter().chain(SEEN.map(|(at, _)| at)).chain([USAGE]).filter_map(|at| all.get(at)?.as_str().filter(|f| file_ok(f)).map(|f| (at, f.to_string()))).collect();
         Some(Who { space: c["space"].as_str().unwrap_or_default().to_string(), files, gone: serde_json::from_value(c["gone"].clone()).unwrap_or_default() })
     }
 }
@@ -317,7 +323,7 @@ pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
         return Err(format!("`{}` is no place for a file of Lorefile's", at));
     }
     let found = match at {
-        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == "sign-out" => crate::spaces::own_path(dir, at),
+        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == USAGE || at == "sign-out" => crate::spaces::own_path(dir, at),
         _ if flag_id(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.json", crate::flags::FOLDER, flag_id(at).unwrap_or_default())),
         _ if at.starts_with("private/") => crate::spaces::way_in(dir.to_path_buf(), at),
         _ if ACCESS.contains(&at) => crate::signin::place(dir, at, true).to_write(),
@@ -350,6 +356,7 @@ pub(super) fn here(dir: &Path) -> Result<Here, String> {
     }
     out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(dir, of).with_file_name(name))));
     out.insert(EARLIER.into(), own.join(EARLIER));
+    out.insert(USAGE.into(), own.join(USAGE));
     for folder in CARDS {
         crate::spaces::no_link(&own.join(folder)).map_err(|e| e.to_string())?;
         let entries = match std::fs::read_dir(own.join(folder)) {
@@ -519,12 +526,31 @@ mod tests {
         assert_eq!(file_for("flag-f-20261216-1.json", &"c".repeat(32)), format!("state/{}", "c".repeat(32)));
     }
 
+    /// What AIs read (0.4.23) is kept by a plain name, as a flag is: the arm of `place_ok` a Lorefile from before it reads
+    /// it by, so that one keeps it in the bucket and leaves it alone. It is lined up with the files of who may come
+    /// in, before a save, and a save of it waits for another server's (it is no file of `SEEN`).
+    #[test]
+    fn usage_is_kept_by_a_plain_name_an_older_lorefile_leaves_alone() {
+        let tip = "a".repeat(40);
+        let good = json!({ "layout": 1, "main": "main", "branches": { "main": { "tip": tip, "packs": [] } }, "files": { "usage.json": format!("state/{}", "c".repeat(32)) }, "log": [], "saved": { "at": "", "by": "" }, "saves": [] });
+        Current::read(good.to_string().as_bytes()).unwrap();
+        assert!(!USAGE.contains('/') && place_ok(USAGE));
+        assert!(place(Path::new("/nowhere"), USAGE).unwrap().unwrap().ends_with(".lorefile/usage.json"));
+        assert!(Who::read(good.to_string().as_bytes()).unwrap().files.contains_key(USAGE), "lined up before a save");
+        assert!(is_seen(USAGE).is_none(), "a save of it waits for another one's");
+        let mine = Mine { files: BTreeMap::from([(USAGE.to_string(), Some(format!("state/{}", "d".repeat(32))))]), ..Default::default() };
+        let was = Current::read(good.to_string().as_bytes()).unwrap();
+        let mut now = was.clone();
+        now.files.insert(USAGE.into(), format!("state/{}", "e".repeat(32)));
+        assert!(mine.clashes(&was, &now));
+    }
+
     /// Every file of the space's own that git doesn't hold, and none of the server's.
     #[test]
     fn what_is_kept_beside_the_history() {
         let d = std::env::temp_dir().join(format!("lorefile-kept-beside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews/sam.json", ".lorefile/team-seen.json", ".lorefile/tokens-used.json", ".lorefile/proposals/p-1.json", ".lorefile/flags/f-20261216-1.json", "private/pay.yaml", "private/types/a b.yaml"];
+        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews/sam.json", ".lorefile/team-seen.json", ".lorefile/tokens-used.json", ".lorefile/usage.json", ".lorefile/proposals/p-1.json", ".lorefile/flags/f-20261216-1.json", "private/pay.yaml", "private/types/a b.yaml"];
         let not = [".lorefile/flags/notes.txt", ".lorefile/flags/x.json", ".lorefile/auth.toml", ".lorefile/events.jsonl", ".lorefile/bucket/known.json", ".lorefile/examples/x/ontology.yaml", "data/rows.csv", "private/data/rows.csv", "private/.DS_Store", "types/shift.yaml", "key.json"];
         for f in kept.iter().chain(&not) {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();

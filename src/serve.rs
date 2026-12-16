@@ -1560,6 +1560,65 @@ fn flags_api(req: &Asked, st: &crate::spaces::Loaded, method: &Method, path: &st
     }
 }
 
+/// What AIs read (0.4.23, specs/2026-12-16-usage-and-flags.md, Part 1): `GET /api/usage` (each definition's line,
+/// Needs you's question, the switch), `POST /api/usage` (Settings' switch: `{counting: false}` deletes the counts) and
+/// `POST /api/usage/keep` (`{kind, name}`: Needs you doesn't ask about it for 90 days). Both writes touch
+/// `.lorefile/usage.json` alone and are whoever may edit's. `book` is `None` on a server that counts nothing.
+#[allow(clippy::too_many_arguments)] // one call per kind of request, as `flags_api`
+fn usage_api(req: &Asked, book: Option<&Arc<crate::usage::Book>>, st: &crate::spaces::Loaded, method: &Method, path: &str, body: &Json, json_body: bool, editable: bool, builtin: bool) -> Resp {
+    let may = editable && req.me.host().is_none_or(|h| h.level == tokens::Level::Direct);
+    let Some(book) = book.filter(|_| !builtin) else {
+        if *method == Method::Get && path == "/api/usage" {
+            return json_response_private(200, &json!({ "server": book.is_some(), "counting": false, "builtin": builtin, "keeps": crate::usage::KEEPS }));
+        }
+        let why = if builtin { SHIPPED_READ_ONLY } else { "this server counts nothing: it was started with --no-usage" };
+        return json_response_private(409, &json!({ "error": why }));
+    };
+    // what a caller who may not see private definitions reads: only that is ever counted
+    let seen = st.public().map(|p| &p.ont).unwrap_or(&st.ont);
+    if *method == Method::Get && path == "/api/usage" {
+        let mut j = crate::usage::page(book.counts(&st.dir).as_ref(), &st.ont, seen, crate::usage::today());
+        j["may_change"] = json!(may);
+        return json_response_private(200, &j);
+    }
+    if *method != Method::Post {
+        return json_response(405, &json!({ "error": "method not allowed" }));
+    }
+    if !write_allowed(req) {
+        return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    if !json_body {
+        return json_response_private(415, &json!({ "error": "send the body as application/json" }));
+    }
+    if !may {
+        return json_response_private(403, &json!({ "error": "only somebody who may edit this space can change what is counted; with edit mode off, start the server with --allow-edit", "editable": false }));
+    }
+    if path == "/api/usage" {
+        let Some(on) = body.get("counting").and_then(Json::as_bool) else {
+            return json_response_private(400, &json!({ "error": "send {\"counting\": true} or {\"counting\": false}" }));
+        };
+        return match book.set_counting(&st.dir, on) {
+            Ok(c) => {
+                let who = req.me.person().map(|p| p.name.clone()).or_else(|| header_name(req));
+                // event: no event (what AIs read is Lorefile's own note beside the history, nothing a host acts on)
+                proposals::log(&st.dir, &crate::trust::by_words(who.as_deref(), "page"), if on { "turned on counting what AIs read" } else { "turned off counting what AIs read, and deleted the counts" }, "");
+                json_response_private(200, &json!({ "ok": true, "counting": c.counting, "since": c.since }))
+            }
+            Err(e) => json_response_private(500, &json!({ "error": e })),
+        };
+    }
+    // Keep: a definition a person can see, never a private one
+    let kind = crate::ontology::Listed::parse(str_field(body, "kind")).filter(|k| crate::usage::KINDS.contains(k));
+    let Some(name) = kind.and_then(|k| crate::flags::resolve(seen, k, str_field(body, "name"))) else {
+        return json_response_private(404, &json!({ "error": format!("there is no {} {} to keep", str_field(body, "kind"), str_field(body, "name")) }));
+    };
+    let key = crate::usage::key(kind.unwrap_or(crate::ontology::Listed::Entity), &name);
+    match book.keep(&st.dir, &key) {
+        Ok(until) => json_response_private(200, &json!({ "ok": true, "kept": key, "until": until })),
+        Err(e) => json_response_private(409, &json!({ "error": cap_first(&e) })),
+    }
+}
+
 /// A sentence with its first letter in capitals.
 fn cap_first(s: &str) -> String {
     let mut c = s.chars();
@@ -1582,6 +1641,8 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
         "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" => true,
         // a flag, and closing one, touch only `.lorefile/flags/`; "right as it is" is an edit, on the person's draft
         "/api/flags" | "/api/flags/close" => true,
+        // what AIs read (0.4.23): the switch and Keep touch only `.lorefile/usage.json`
+        "/api/usage" | "/api/usage/keep" => true,
         "/api/git/undo" | "/api/git/init" | "/api/git/commit" | "/api/git/remote" | "/api/git/push" => true,
         "/api/git/sync" => body.get("status").and_then(|v| v.as_bool()).unwrap_or(false),
         // an edit on the page goes to the person's draft; `answer` refuses one that has none to go to
@@ -3318,6 +3379,8 @@ pub struct Setup {
     /// The name the app that runs Lorefile inside it gave this space, when a host opened it (#117): what
     /// its sign-in sees as `HostRequest::space`.
     pub host_space: Option<String>,
+    /// What AIs read (0.4.23): whether this server counts it, on unless `--no-usage` / `ServeOptions::usage(false)`.
+    pub usage: bool,
 }
 
 impl Setup {
@@ -3345,6 +3408,7 @@ impl Setup {
             uploads: Uploads::default(),
             // lane D: host
             host_space: None,
+            usage: true,
         }
     }
 }
@@ -3400,6 +3464,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         uploads,
         // lane D: host
         host_space,
+        usage,
     } = setup;
     let login = &login;
     let flags = &flags;
@@ -3486,6 +3551,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         uploads,
         // lane D: host
         host_space,
+        usage: usage.then(|| Arc::new(crate::usage::Book::new())),
     };
     Ok((reg, ctx, facts))
 }
@@ -3709,6 +3775,21 @@ struct Ctx {
     // lane B: rule functions
     /// The functions a guardrail reads with `app("name", …)` (#114), set for each request by `within`.
     functions: crate::rules::AppFunctions,
+    /// What AIs read (0.4.23): each space's counts, kept in memory and written now and then; `None` with
+    /// `--no-usage`.
+    usage: Option<Arc<crate::usage::Book>>,
+}
+
+/// A server stopped, or a space a host closed (0.4.23): what it counted and has not written yet is written, and a
+/// bucket gets it with one save.
+impl Drop for Ctx {
+    fn drop(&mut self) {
+        let Some(book) = self.usage.take() else { return };
+        let wrote = book.flush_all();
+        if let (Some(home), false) = (&self.home, wrote.is_empty()) {
+            let _ = home.write(&|_| {}, |_| ());
+        }
+    }
 }
 
 impl Ctx {
@@ -4598,7 +4679,16 @@ fn does(req: &Asked) -> Does {
 /// `answer`, and on a server whose space is kept in a bucket (#110) only once the bucket has what it
 /// changed: an answer that leaves here was saved.
 fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
-    let Some(home) = &ctx.home else { return answer(req, first, reg, ctx) };
+    let Some(home) = &ctx.home else {
+        let resp = answer(req, first, reg, ctx);
+        // what AIs read (0.4.23) is written with every save the server makes, and once it has waited 10 minutes
+        match (&ctx.usage, does(req)) {
+            (Some(book), Does::Write) => drop(book.flush_all()),
+            (Some(book), _) => book.flush_due(),
+            _ => {}
+        }
+        return resp;
+    };
     let does = does(req);
     if req.path == "/api/login" {
         if !can_sign_in(req, ctx) {
@@ -4615,13 +4705,41 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         _ => answer_again(req, reg, ctx),
     };
     let told = |moved: crate::bucket::Moved| folder_moved(moved, reg, ctx);
+    // what AIs read (0.4.23) goes into the save the request makes anyway, no extra write; a save that doesn't go in
+    // puts the folder back as it was, and what it held is counted again
+    let taken: std::cell::RefCell<Vec<(std::path::PathBuf, crate::usage::Taken)>> = std::cell::RefCell::new(Vec::new());
+    let back = || {
+        if let Some(book) = &ctx.usage {
+            taken.take().into_iter().for_each(|(root, t)| book.put_back(&root, t));
+        }
+    };
+    let mut saved = |moved: crate::bucket::Moved| {
+        back();
+        let resp = run(moved);
+        if let Some(book) = &ctx.usage {
+            *taken.borrow_mut() = book.flush_for_save();
+        }
+        resp
+    };
     match does {
-        Does::Read => home.read(&told, run),
+        // counts that waited 10 minutes go into the folder, where the bucket's next look saves them
+        Does::Read => home.read(&told, |moved| {
+            if let Some(book) = &ctx.usage {
+                book.flush_due();
+            }
+            run(moved)
+        }),
         Does::SignIn => home.access(&told, run),
-        Does::Write => match home.write(&told, &mut run) {
+        Does::Write => match home.write(&told, &mut saved) {
             Ok(resp) => resp,
-            Err(why) if req.path == "/mcp" => json_response(200, &crate::mcp::not_saved(&req.body, &why)),
-            Err(why) => json_response_private(503, &json!({ "error": why, "written": false, "not_saved": true })),
+            Err(why) => {
+                back();
+                if req.path == "/mcp" {
+                    json_response(200, &crate::mcp::not_saved(&req.body, &why))
+                } else {
+                    json_response_private(503, &json!({ "error": why, "written": false, "not_saved": true }))
+                }
+            }
         },
     }
 }
@@ -5456,6 +5574,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return resp;
     }
 
+    // what AIs read (0.4.23, specs/2026-12-16-usage-and-flags.md, Part 1)
+    if path == "/api/usage" || path == "/api/usage/keep" {
+        let editable = base_edit.allow && !space.builtin;
+        let resp = match read(&slot) {
+            Ok(st) => usage_api(req, ctx.usage.as_ref(), &st, &method, &path, &body, json_body, editable, space.builtin),
+            Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+        };
+        touched();
+        return resp;
+    }
+
     let st = match read(&slot) {
         Ok(st) => st,
         Err(e) => {
@@ -5668,6 +5797,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             // answers flagged as wrong (0.4.22): the ones on what this person answers for first
             let me = header_name(req).or_else(|| req.me.person().map(|p| p.name.clone()));
             around.flags = crate::flags::needs_rows(&st.dir, ont, &crate::flags::Viewer { person: me.as_deref(), person_id: req.me.id(), hide: None });
+            // definitions no AI has read in 30 days (0.4.23): one question, as MCP's needs_you asks it
+            if let Some(book) = ctx.usage.as_ref().filter(|_| !space.builtin) {
+                around.unread = book.counts(&st.dir).and_then(|c| crate::usage::unread(&c, st.public().map(|p| &p.ont).unwrap_or(ont), crate::usage::today()));
+            }
             // a large space's page counts Needs you a page at a time, as before
             if !ont.is_large() {
                 j["needs"] = crate::needs::of(ont, &st.report.diags, &around, 0);
@@ -6406,7 +6539,8 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         mine: person_branch(who, ctx),
         cards: true,
     };
-    let mut reply = hub.handle_body(&msg);
+    // what AIs read (0.4.23): a connected AI's calls are counted, and nobody else's
+    let mut reply = crate::usage::counting(ctx.usage.as_ref(), || hub.handle_body(&msg));
     // with no stream on offer (#116), `initialize` claims none: a session alone tells no change
     // unasked, it only notes one in its next tool answer
     if !ctx.mcp.streams_on() {

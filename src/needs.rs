@@ -56,6 +56,8 @@ pub struct Around {
     pub back: Option<Json>,
     /// Answers flagged as wrong, still open (0.4.22, `flags::needs_rows`): the viewer's own first.
     pub flags: Vec<Json>,
+    /// Definitions no AI has read in 30 days (0.4.23, `usage::unread`): `{items, reads, rows}`, where a server counts.
+    pub unread: Option<Json>,
 }
 
 /// Needs you, as the page's pill and screen count it (`loadNeeds`, 11 kinds, plus My branch): `total`, then
@@ -115,9 +117,18 @@ pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows
     // one row per cause, counted once each: a change to a busy entity ends many checks at once (decision 5)
     add("question_recheck", "known question needs a re-check", recheck.len(), recheck.into_iter().take(rows).collect());
     add("question_past", "known question past its re-check date", past.len(), past.into_iter().take(rows).collect());
+    // what AIs read (0.4.23): one question for the whole group, counted once however many it lists (decision 7)
+    if let Some(u) = &around.unread {
+        add("unread", UNREAD, 1, u["rows"].as_array().map(|r| r.iter().take(rows).cloned().collect()).unwrap_or_default());
+    }
     // the person's branch is counted once, and said with how many saves it holds
     if let (Some((saves, _)), Some(g)) = (&around.branch, groups.iter_mut().find(|g| g["kind"] == "branch")) {
         g["saves"] = json!(saves);
+    }
+    // the definitions no AI read count once too, and say how many they are
+    if let (Some(u), Some(g)) = (&around.unread, groups.iter_mut().find(|g| g["kind"] == "unread")) {
+        g["items"] = u["items"].clone();
+        g["reads"] = u["reads"].clone();
     }
     // the rules saved as questions count once too, and say how many they are
     if let Some(g) = groups.iter_mut().find(|g| g["kind"] == "not_questions") {
@@ -127,6 +138,9 @@ pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows
     let total: usize = groups.iter().map(|g| g["total"].as_u64().unwrap_or(0) as usize).sum();
     json!({ "total": total, "groups": groups })
 }
+
+/// The words of the group of definitions no AI has read (0.4.23).
+pub const UNREAD: &str = "definitions no AI has read in 30 days · still needed?";
 
 /// The words of the group that holds an AI's rules saved as questions (W184).
 pub const NOT_QUESTIONS: &str = "Saved as questions, but they read as rules";
@@ -163,6 +177,7 @@ pub fn words(j: &Json) -> String {
             "suggestions" => parts.push(format!("{} waiting", plural(t, "suggestion", "suggestions"))),
             "branch" => parts.push("your branch".into()),
             "flags" => parts.push(format!("{} flagged", plural(t, "answer", "answers"))),
+            "unread" => parts.push(format!("{} no AI read in 30 days", plural(g["items"].as_u64().unwrap_or(0) as usize, "definition", "definitions"))),
             _ => more += t,
         }
     }

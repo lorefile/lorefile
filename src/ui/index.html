@@ -255,6 +255,9 @@ footer a.ft-app{font-weight:var(--fw-strong)}
 .ph-text{display:flex;flex-direction:column;gap:var(--sp-1);min-width:0}
 .ph-eyebrow{font-size:var(--fs-small);color:var(--ink-2);overflow-wrap:anywhere}
 .ph-desc{color:var(--ink-2)}
+/* what AIs read (0.4.23): one quiet line under a definition's head */
+.use-line{margin:2px 0 8px}
+.use-line .use-shown{opacity:.85}
 .ph-tools{display:flex;gap:var(--sp-3);align-items:center;flex-wrap:wrap}
 /* the head's ⋯ (0.4.21): an item's rare actions in one menu, on every Build page */
 .ph-more{position:relative;display:inline-flex}.ph-more-btn{min-width:var(--h-control)}
@@ -1560,6 +1563,8 @@ async function loadSummary(){
   try { const sp = await api(B + '/api/spaces'); if (sp && sp.spaces) { SPACES = asApp(sp); renderSpacePicker(); } } catch (e) {}
   LOADED_AT = Date.now(); PEOPLE_AT = 0; loadPeople();
   if (O.editable && !(O.space && O.space.builtin)) await loadDraft(); else { DRAFT = null; renderDraft(); }
+  // what AIs read (0.4.23): each definition's line, before a page draws it
+  await loadUsage();
   renderMe(); loadNeeds();
   const f = facts(); const s = O.stats;
   $('h-sp-name').textContent = (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
@@ -5107,7 +5112,7 @@ function framePage(o){
   const phone = tier() === 'phone';
   const tabs = (o.tabs || []).map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${o.tab === k}" aria-controls="tab-panel" class="${o.tab === k ? 'on' : ''}" onclick="${o.onTab ? o.onTab(k) : `frameTab('${k}')`}">${l}</button>`).join('');
   const fold = phone && o.notes ? `<section class="notes-fold"><button type="button" class="nf-head" aria-expanded="${!!ui.notesOpen}" onclick="ui.notesOpen=!ui.notesOpen;render()"><span class="nf-words"><span class="panel-name">${esc(o.about || 'About this')}</span><span class="nf-sum">${esc(o.sum || '')}</span></span>${icon('panel', 'nf-ic')}</button>${ui.notesOpen ? `<div class="nf-body">${o.notes}</div>` : ''}</section>` : '';
-  const inner = (o.back ? phoneBack(o.back, `go('${route.screen}')`) : '') + (o.top || '') + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${o.head}</div></div>` + (o.lead || '') + fold
+  const inner = (o.back ? phoneBack(o.back, `go('${route.screen}')`) : '') + (o.top || '') + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${o.head}${o.read || ''}</div></div>` + (o.lead || '') + fold
     + (tabs ? `<div class="tabs" id="${o.tabsId || 'bp-tabs'}" role="tablist" aria-label="${esc(o.label || '')}">${tabs}</div><div id="tab-panel" role="tabpanel">${o.body}</div>` : (o.body || ''));
   return listCol(o.list, o.at || (route.arg ? 'item' : 'list'), o.listName) + main(inner, phone || !o.notes ? '' : `<div class="aside foldable notes">${asidePanel(o.notes)}</div>`, 'reading');
 }
@@ -5222,7 +5227,7 @@ async function renderSources(v){
   const factRows = [s.owner ? ['Owner', esc(s.owner)] : null, s.authority_words ? ['Truth', esc(cap(s.authority_words))] : null, s.sensitivity_words ? ['Seen by', esc(cap(s.sensitivity_words))] : null, s.retention ? ['Kept', esc(s.retention)] : null].filter(Boolean);
   const notes = frameAbout(`About ${esc(s.connection)}`, '', [['Kind', esc(words(s.place || 'data'))], ['Rows', esc(cap(where))]].concat(factRows).concat([s.retired ? ['Retired', retiredTag(s.retired)] : null, s.private ? ['Private', privateTag(s.private)] : null])) + stepLooks(looks, 'Every entity has data behind it.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Sources')} · <span class="mono">${esc(s.file || '')}</span>`, title: esc(s.connection), desc: esc(s.file_store ? s.file_store.kind_words : (SOURCE_WORDS[s.kind] || s.kind)), menu: ([ro() ? null : ['Edit the YAML file', `openEditor(${jq(s.file)},${jq(s.connection)},'source')`], ['Open the YAML file', "frameTab('yaml')"], flagItem('source', s.connection)]) });
-  v.innerHTML = framePage({ list, listName: 'Sources', head, top: roBanner() + retiredHtml(s.retired) + privateHtml(s.private), tabs, tab, body, notes, about: 'About this source', sum: words(s.place || 'data') + ' · ' + where, back: 'Sources', label: s.connection });
+  v.innerHTML = framePage({ list, listName: 'Sources', head, read: readLine('source', s.connection), top: roBanner() + retiredHtml(s.retired) + privateHtml(s.private), tabs, tab, body, notes, about: 'About this source', sum: words(s.place || 'data') + ' · ' + where, back: 'Sources', label: s.connection });
   frameScroll();
 }
 
@@ -5775,7 +5780,7 @@ async function renderThings(v){
   const desc = `<div class="lg no-line lg-desc"><span class="lg-stamp">${stamp(d.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-say" id="sayw-desc">${sayHtml('desc', d.description, { op: { op: 'set_type_description', type: d.name }, label: `the description of ${d.name}`, empty: `Not described yet. What is a ${d.name}, in plain words?` })}</div></div>`;
   // the step's own look-at, under the entity's (0.4.21): entities with fields not described
   const notes = entityNotes(d, ft, own, undesc) + stepLooks(f.gapTypes.length ? [[`${esc(plural(f.gapTypes.length, 'entity', 'entities'))} ${f.gapTypes.length === 1 ? 'has' : 'have'} fields with no plain words`, '<span class="hint">the number in the list</span>']] : [], 'Every field of every entity is described.');
-  v.innerHTML = framePage({ list, listName: 'Entities', at: '', head, top: roBanner() + retiredHtml(d.retired) + privateHtml(d.private) + fromHtml('entity', d.name, d), lead: desc, tabs, tab: ui.typeTab, onTab: (k) => `switchTab('${k}')`, tabsId: 'ent-tabs', body, notes, about: 'About this entity', sum: (d.domain || 'Other') + (d.owner ? ' · ' + owner(d.owner) : ''), back: 'Entities', label: d.name });
+  v.innerHTML = framePage({ list, listName: 'Entities', at: '', head, read: readLine('entity', d.name), top: roBanner() + retiredHtml(d.retired) + privateHtml(d.private) + fromHtml('entity', d.name, d), lead: desc, tabs, tab: ui.typeTab, onTab: (k) => `switchTab('${k}')`, tabsId: 'ent-tabs', body, notes, about: 'About this entity', sum: (d.domain || 'Other') + (d.owner ? ' · ' + owner(d.owner) : ''), back: 'Entities', label: d.name });
   if (ui.typeTab === 'graph') mountEntityGraph(d.name);
   // arriving from the jump list on a field: bring it into view
   if (ui.focusField) { const row = $('fr-' + skey(ui.focusField)); ui.focusField = null; if (row) { row.scrollIntoView({ block: 'center' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1600); } }
@@ -5936,7 +5941,7 @@ async function renderLinks(v){
   const unvR = r.unverified || (d && typeof d.unverified === 'string' ? d.unverified : null);
   const notes = frameAbout(`About this link`, stamp(r.description ? { grade: 'ungraded' } : { grade: 'undescribed' }, { big: true }), [['From', ent(r.from)], ['To', ent(r.to)], ['How many', esc(r.cardinality || 'not said')], unvR ? ['Checked', `${notChecked(unvR)} <span class="hint">${esc(unvR)}</span>`] : null, r.retired ? ['Retired', retiredTag(r.retired)] : null, r.private ? ['Private', privateTag(r.private)] : null]) + stepLooks(looks, 'Every link has a sentence.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Links')}${d && d.file ? ` · <span class="mono">${esc(d.file)}</span>` : ''}`, title: `${esc(r.from)} → ${esc(linkWords(r.name))} → ${esc(r.to)}`, menu: ([can ? [`Add a link from ${r.from}`, `ui.lf.from=${jq(r.from)};go('links','new')`] : null, ['Open the YAML file', "frameTab('yaml')"], flagItem('link', r.from + '.' + r.name)]) });
-  v.innerHTML = framePage({ list, listName: 'Links', head, top: roBanner(), tabs, tab, body, notes, about: 'About this link', sum: `${r.from} → ${r.to}`, back: 'Links', label: key(r) });
+  v.innerHTML = framePage({ list, listName: 'Links', head, read: readLine('link', r.from + '.' + r.name), top: roBanner(), tabs, tab, body, notes, about: 'About this link', sum: `${r.from} → ${r.to}`, back: 'Links', label: key(r) });
   frameScroll();
 }
 // adding a link, in the middle column (was a fold-out card over the list)
@@ -6062,7 +6067,7 @@ async function logicMetric(v, name, ML, list, looks){
   if (route.screen !== 'logic' || (route.arg && route.arg !== name)) return;
   const notes = frameAbout(`About ${esc(m.label || labelOf(m.name))}`, stamp(t, { big: true }), [['Owner', ownerPicker('metric', m.name, m.owner || '')], ['Basis', bases.length ? esc(bases.join(', ')) : '<span class="hint">not said</span>'], ['Grade', `${stamp(t, { small: true, oneLine: true })}${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}${checkable ? `<button class="small" onclick="openCheck('metric',${jq(m.name)})">Check again…</button>` : ''}`], m.retired ? ['Retired', retiredTag(m.retired)] : null]) + stepLooks(looks, 'Every metric has an owner.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Logic', 'Metric')} · <span class="mono">${esc(m.file || '')}</span>`, title: esc(m.label || labelOf(m.name)), desc: lead1, menu: ([counts[0] ? [`Open ${counts[0]} in the Graph`, `go('graph',${jq(counts[0])})`] : null, ['Open the YAML file', "frameTab('yaml')"], flagItem('metric', m.name)]) });
-  v.innerHTML = framePage({ list, listName: 'Logic', head, top: roBanner() + retiredHtml(d.retired) + fromHtml('metric', d.name, d) + nameBar(), tabs, tab, body, notes, about: 'About this metric', sum: (m.owner ? owner(m.owner) : 'no owner') + (bases[0] ? ' · ' + bases[0] : ''), back: 'Logic', label: m.name });
+  v.innerHTML = framePage({ list, listName: 'Logic', head, read: readLine('metric', m.name), top: roBanner() + retiredHtml(d.retired) + fromHtml('metric', d.name, d) + nameBar(), tabs, tab, body, notes, about: 'About this metric', sum: (m.owner ? owner(m.owner) : 'no owner') + (bases[0] ? ' · ' + bases[0] : ''), back: 'Logic', label: m.name });
 }
 // one function: About, In and out, YAML
 async function logicFunction(v, name, FL, list, looks){
@@ -6079,7 +6084,7 @@ async function logicFunction(v, name, FL, list, looks){
   if (route.screen !== 'logic' || route.arg && route.arg !== FN + name) return;
   const notes = frameAbout(`About ${esc(labelOf(fn.name))}`, '', [['Owner', ownerPicker('function', fn.name, fn.owner || '')], ['Runs', esc((fn.runs || {}).kind || 'where? not said')], fn.retired ? ['Retired', retiredTag(fn.retired)] : null, fn.private ? ['Private', privateTag(fn.private)] : null]) + stepLooks(looks, 'Every metric has an owner.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Logic', 'Function')} · <span class="mono">${esc(fn.file || '')}</span>`, title: esc(labelOf(fn.name)), desc: `Takes ${esc(ioText(fn.inputs))}, gives ${esc(ioText(fn.outputs))}`, menu: ([['Open the YAML file', "frameTab('yaml')"], flagItem('function', fn.name)]) });
-  v.innerHTML = framePage({ list, listName: 'Logic', head, top: roBanner() + retiredHtml(fn.retired), tabs, tab, body, notes, about: 'About this function', sum: (fn.runs || {}).kind || 'runs where?', back: 'Logic', label: fn.name });
+  v.innerHTML = framePage({ list, listName: 'Logic', head, read: readLine('function', fn.name), top: roBanner() + retiredHtml(fn.retired), tabs, tab, body, notes, about: 'About this function', sum: (fn.runs || {}).kind || 'runs where?', back: 'Logic', label: fn.name });
 }
 
 // --- words (screen-gaps batch 5, Logic #1): every also-called word, the entity it means, its description and grade,
@@ -6134,7 +6139,7 @@ async function renderWords(v){
   const t = TR('term', g.term);
   const notes = frameAbout(`About “${esc(g.term)}”`, stamp(t, { big: true }), [['Area', esc(g.area || 'none')], ['Grade', `${stamp(t, { small: true, oneLine: true })}`], g.comes_from ? ['Came from', fromTag(g) + fromActs('term', g.term, g)] : null, g.retired ? ['Retired', retiredTag(g.retired)] : null, g.private ? ['Private', privateTag(g.private)] : null]) + stepLooks(looks, 'No word has two meanings.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Words')}${g.file ? ` · <span class="mono">${esc(g.file)}</span>` : ''}`, title: `“${esc(g.term)}”`, desc: `means ${esc(mine.map(wordMeansText).join(' or '))}`, menu: ([['Open the YAML file', "frameTab('yaml')"], flagItem('word', g.term)]) });
-  v.innerHTML = framePage({ list, listName: 'Words', head, top: roBanner() + nameBar(), tabs, tab, body, notes, about: 'About this word', sum: `means ${wordMeansText(g)}`, back: 'Words', label: g.term });
+  v.innerHTML = framePage({ list, listName: 'Words', head, read: readLine('word', g.term), top: roBanner() + nameBar(), tabs, tab, body, notes, about: 'About this word', sum: `means ${wordMeansText(g)}`, back: 'Words', label: g.term });
   frameScroll();
 }
 // --- one field set (screen-gaps batch 5, Find #5): a search hit for it opens its fields and who includes it.
@@ -6554,6 +6559,7 @@ async function renderSettings(v){
   if (g.own) { try { const br = await api(B + '/api/git/branches'); if (br && br.on) g.branches = br.counts; } catch (e) {} }
   await loadOAuth(); await loadTeam();
   const previews = await previewsCard();
+  await loadUsage();
   const vc = await storageCard() + historyCard(g);
   const row = (k, val) => `<tr><th class="w-short">${k}</th><td>${val}</td></tr>`;
   const editRow = O.editable ? 'on' + (historyUnknown(O.history) ? ', history unknown right now' : O.commit_edits ? ', each change is saved to history' : (nested() ? ', changes stay uncommitted until you commit above' : ', history is off')) : 'off · start with <code>--allow-edit</code>';
@@ -6561,7 +6567,7 @@ async function renderSettings(v){
   const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">${(x => x.lead + (x.rest ? info('and every change you', x.rest) : ''))(splitLead(`${BY_APP() ? 'The app you signed in with says so' : 'Your sign-in link says so'}, and every change you make here does too. Your edits, and your AIs' saves, wait on your own branch until another person accepts them${(TEAM && TEAM.review_required) || (AUTH && AUTH.review_required) ? '' : ' or you publish them'}.`))}</div></div>` + (BY_APP() ? '' : myAiCard()) : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Kept in this browser', x.rest) : ''))(splitLead(`Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}`))}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
   const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people.${info('who writes the YAML', 'An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and YAML files lets you read what the agent reads.')}</div></div>`;
-  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Settings', desc: `This space, its history and how agents connect. Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + words + server + fromLegend() + previews + connectionsCard() + who);
+  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Settings', desc: `This space, its history and how agents connect. Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + words + server + fromLegend() + previews + usageCard() + connectionsCard() + who);
 }
 const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
 // a count where none reads as words: "no links", "1 link", "3 links"
@@ -7047,7 +7053,7 @@ async function renderRules(v){
   const t = TR('guardrail', c.id);
   const notes = frameAbout(`About ${esc(c.id)}`, stamp(t, { big: true }), [['Signs off', `${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}`], ['Severity', tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')], ['Grade', stamp(t, { small: true, oneLine: true })]]) + stepLooks(looks, 'Every guardrail is signed off, and some action runs each.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Guardrails')} · <span class="mono">${esc(c.id)}</span>`, title: esc(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, menu: ([ro() ? null : ['Edit in ' + c.file, `openEditor(${jq(c.file)},${jq(c.id)},'constraint')`], ['Open the YAML file', "frameTab('yaml')"], flagItem('guardrail', c.id)]) });
-  v.innerHTML = framePage({ list, listName: 'Guardrails', at, head, top: roBanner(), lead: nameBar(), tabs, tab, body, notes, about: 'About this guardrail', sum: (c.owner ? owner(c.owner) : 'nobody signs off') + ' · ' + (sevLabel[c.severity] || c.severity), back: 'Guardrails', label: c.name });
+  v.innerHTML = framePage({ list, listName: 'Guardrails', at, head, read: readLine('guardrail', c.id), top: roBanner(), lead: nameBar(), tabs, tab, body, notes, about: 'About this guardrail', sum: (c.owner ? owner(c.owner) : 'nobody signs off') + ' · ' + (sevLabel[c.severity] || c.severity), back: 'Guardrails', label: c.name });
   frameScroll();
 }
 // the server's words mark names with backticks (for agents); the page sets them in mono
@@ -7163,7 +7169,7 @@ async function renderActions(v){
   const nothing = (O.actions || []).filter(a => !((O.action_rules || {})[a.action] || []).length).length;
   const looks = [nothing && !PAGED() ? [`${esc(plural(nothing, 'action'))} ${nothing === 1 ? 'checks' : 'check'} nothing`, `<button class="small" onclick="ui.cov.tab='checks_nothing';go('rules','coverage')">Coverage</button>`] : null];
   const notes = frameAbout(`About ${esc(human(d.name))}`, '', [['Approvers', approves], ['Done by', doneBy || '<span class="hint">not said</span>'], ['Checks', esc(plural(nChecks, 'guardrail'))]]) + stepLooks(looks, 'Every action checks something first.');
-  v.innerHTML = framePage({ list, listName: 'Actions', at: route.arg ? 'item' : '', head: head, top: roBanner() + retiredHtml(d.retired) + fromHtml('action', d.name, d), tabs, tab, body, notes, about: 'About this action', sum: 'approved by ' + plainText(String(approves)), back: 'Actions', label: d.name });
+  v.innerHTML = framePage({ list, listName: 'Actions', at: route.arg ? 'item' : '', head: head, read: readLine('action', d.name), top: roBanner() + retiredHtml(d.retired) + fromHtml('action', d.name, d), tabs, tab, body, notes, about: 'About this action', sum: 'approved by ' + plainText(String(approves)), back: 'Actions', label: d.name });
   frameScroll();
 }
 // every guardrail an action's check runs: from its inputs (their entities, parents and links), when a row is of a
@@ -7374,12 +7380,16 @@ async function loadNeeds(){
   // My branch: your own branch counts once, however many saves it holds
   g.branch = DRAFT && DRAFT.draft && DRAFT.draft.saves ? 1 : 0;
   g.flags = ((FLAGS && FLAGS.open) || []).length;
+  // definitions no AI has read in 30 days (0.4.23): one question, counted once however many it lists
+  g.unread = USAGE && USAGE.unread && (USAGE.unread.rows || []).length ? 1 : 0;
   // the server's sum (0.4.20), kind by kind: the same numbers MCP's needs_you and its card give
   // (answers flagged as wrong are counted from /api/flags, read on every load: a flag sent from this page counts at once)
   const SK = { branch: 'branch', back: 'back', move: 'move', seen: 'seen', open_questions: 'settle', not_questions: 'notqOne', suggestions: 'proposals', in_use: 'inUse', metrics_no_owner: 'metrics', guardrails_no_sign_off: 'rules', rules_unreached: 'unreached', two_meanings: 'two', no_column: 'nocol', question_recheck: 'qre', question_past: 'qpast' };
   g.qre = 0; g.qpast = 0; g.qreRows = []; g.qpastRows = [];
   if (O.needs && Array.isArray(O.needs.groups)) { for (const k of Object.values(SK)) if (k !== 'back') g[k] = 0; for (const x of O.needs.groups) if (SK[x.kind] && SK[x.kind] !== 'back') g[SK[x.kind]] = x.total; }
   g.total = g.branch + g.flags + g.move + g.back + g.seen + g.proposals + g.settle + g.notqOne + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol + g.qre + g.qpast;
+  // still needed? (0.4.23): once, however many definitions it lists
+  g.total += g.unread;
   NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
@@ -7493,6 +7503,8 @@ async function renderNeeds(v){
   }
   h += sec('Known questions that need a re-check', g.qre, (g.qreRows || []).map(r => `<div class="nt-look"><span><b>${esc(r.cause)}</b>: ${esc(plural(r.count, 'known question'))} ${r.count === 1 ? 'needs' : 'need'} a re-check<br><span class="hint">${(r.questions || []).slice(0, 3).map(q => esc(q.asks)).join(' · ')}</span></span><button type="button" class="small" onclick="go('questions',${jq(((r.questions || [])[0] || {}).name || '')})">Show</button></div>`).join(''), link('questions', '', 'Known questions'));
   h += sec('Known questions past their re-check date', g.qpast, (g.qpastRows || []).map(q => `<div class="nt-look"><span>${esc(q.asks)}<br><span class="hint">${esc(q.say || '')}</span></span><button type="button" class="small" onclick="go('questions',${jq(q.name)})">Show</button></div>`).join(''), link('questions', '', 'Known questions'));
+  // what AIs read (0.4.23): still needed?
+  h += unreadSec();
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
   h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
   const body = h || `<div class="card"><b>Nothing waits for you${info('what shows here', `A move to a newer format, checks that answer differently since you last looked, open questions, agents’ suggestions, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.`)}</b></div>`;
@@ -7653,6 +7665,53 @@ function flagsRecentSec(){
   if (!rs.length) return '';
   return `<section class="hub-sec"><h3 class="hub-h"><span>Recently closed</span></h3>${rs.map(f => `<div class="nt-look"><span>Your flag on ${esc(flagOnWords(f))}: ${esc(f.state_words)}${f.closed_by ? ' by ' + esc(f.closed_by) : ''}${f.closed_at ? ', ' + esc(shortDate(f.closed_at)) : ''}${f.why ? `<br><span class="hint">“${esc(f.why)}”</span>` : ''}</span><button type="button" class="small" onclick="flagLook(${jq(f.id)})">Look</button></div>`).join('')}</section>`;
 }
+// --- What AIs read (0.4.23, specs/2026-12-16-usage-and-flags.md, Part 1): the server counts which definitions a
+// connected AI asks for by name. A definition's page says how often; Needs you asks once about the ones no AI read
+// in 30 days; Settings turns it off for this space. Nothing on the page counts: only an AI's calls over MCP do.
+let USAGE = null;
+async function loadUsage(){ try { USAGE = await api(B + '/api/usage'); } catch (e) { USAGE = null; } if (USAGE && USAGE.error) USAGE = null; return USAGE; }
+// the line under a definition's head: "AIs read this 14 times this week · last today"; nothing while counting is off,
+// or in its first week, and "Private: reads are not counted." on a private one
+function readLine(kind, name){
+  const k = kind + ':' + name, w = USAGE && USAGE.counting && USAGE.words && USAGE.words[k];
+  if (!w) return '';
+  const n = (USAGE.shown || {})[k];
+  return `<div class="use-line hint">${esc(w)}${n ? ` <span class="use-shown">· shown in search and lists ${esc(plural(n, 'time'))}</span>` : ''}</div>`;
+}
+const openDef = (kind, name) => openHit({ entity: 'type', guardrail: 'constraint', link: 'relationship', word: 'term' }[kind] || kind, name);
+// Needs you's one question: the definitions no AI has read in 30 days, each with Keep (90 days) and Open
+function unreadSec(){
+  const u = USAGE && USAGE.unread, rows = (u && u.rows) || [];
+  if (!rows.length) return '';
+  const can = !!USAGE.may_change, space = (O.space && O.space.name) || O.manifest.name;
+  const when = (x) => x.kind === 'guardrail' ? `not checked in 30 days${x.last ? ' · last ' + shortDate(x.last) : ''}` : x.last ? `last read ${shortDate(x.last)}` : 'never read';
+  const row = (x) => `<div class="nt-look nd-q"><span><span class="mono">${esc(x.kind === 'word' ? '“' + x.name + '”' : x.name)}</span> <span class="hint">${esc(x.kind)}</span><br><span class="hint">${esc(when(x))}</span></span><span class="nd-acts">${can ? `<button type="button" class="small" onclick="keepUnread(${jq(x.kind)},${jq(x.name)})">Keep</button>` : ''}<button type="button" class="small" onclick="openDef(${jq(x.kind)},${jq(x.name)})">Open</button></span></div>`;
+  return `<section class="hub-sec" id="nd-unread"><h3 class="hub-h"><span>Still needed? · ${grouped(u.items || rows.length)}</span></h3><div class="hint">AIs connected to ${esc(space)} asked for definitions by name ${esc(plural(u.reads || 0, 'time'))} in the last 30 days. Not these:</div>${rows.map(row).join('')}<div class="hint">${can ? 'Keep: stop asking about this one for 90 days. Nothing in the definition changes. ' : ''}Open: go to it, to fix its description, or to delete it the usual way.</div></section>`;
+}
+async function keepUnread(kind, name){
+  const r = await post(B + '/api/usage/keep', { kind, name });
+  if (!r || !r.ok) { note((r && r.error) || 'Not kept: the server did not answer', true); return; }
+  note(`Kept ${name}: Needs you won’t ask about it until ${shortDate(r.until)}.`);
+  await loadUsage(); await loadNeeds(); if (route.screen === 'needs') render();
+}
+// Settings › Count what AIs read: on by default; off deletes the counts. Whoever may edit the space changes it
+function usageCard(){
+  const u = USAGE; if (!u || u.builtin) return '';
+  const head = `<b>Count what AIs read${info('what AIs read', 'Which definitions a connected AI asks for by name, counted by this server from its own answers. Each definition’s page says how often, and Needs you asks once about the ones no AI has read in 30 days. Private definitions are never counted. A guide, not an audit log: a server that stops can lose up to ten minutes of counts.')}</b>`;
+  if (!u.server) return `<div class="card">${head}<div class="hint">This server counts nothing: it was started with <code>--no-usage</code>.</div></div>`;
+  const on = !!u.counting, can = !!u.may_change;
+  const sw = (val, label) => `<button type="button" role="radio" aria-checked="${on === val}" class="chip pick${on === val ? ' on' : ''}" ${can ? '' : 'disabled'} onclick="setCounting(${val})">${label}</button>`;
+  const since = on ? (u.since ? `Counting since ${esc(shortDate(u.since))}.` : 'Nothing counted yet.') + ' Off deletes the counts.' : 'Off: nothing is counted.';
+  return `<div class="card" id="usage-card">${head}<div class="row" role="radiogroup" aria-label="Count what AIs read">${sw(true, 'On')}${sw(false, 'Off')}</div><div class="muted">${esc(u.keeps || '')}</div><div class="hint">${since}${can ? '' : ' Only somebody who may edit this space changes it.'}</div></div>`;
+}
+async function setCounting(on){
+  if (!on && !confirm('Turn off counting what AIs read for this space? The counts kept so far are deleted.')) return;
+  const r = await post(B + '/api/usage', { counting: on });
+  if (!r || !r.ok) { note((r && r.error) || 'Not changed: the server did not answer', true); return; }
+  note(on ? 'Counting what AIs read: on.' : 'Counting what AIs read: off. The counts are deleted.');
+  await loadUsage(); loadNeeds(); render();
+}
+
 // the flag's sheet, behind Look
 let FLAG_SHEET = null;
 async function flagLook(id){

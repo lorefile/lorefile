@@ -6,7 +6,7 @@
 //! A server that starts and finds `trying.json` puts the folder back to what `known.json` says, then
 //! brings in the bucket as always: a save whose swap went in is there, one whose swap didn't never was.
 
-use super::current::{file_for, file_ok, here, emptied, is_whole, line_up, new_people, one_name, only_here, place, print, taken_off, without, Branch, Current, Mine, Piece, Saved, Who, ACCESS, SEEN};
+use super::current::{file_for, file_ok, here, emptied, is_whole, line_up, new_people, one_name, only_here, place, print, taken_off, without, Branch, Current, Mine, Piece, Saved, Who, ACCESS, SEEN, USAGE};
 mod meet;
 
 use super::{google, most, time_for, Bucket, Fail, Got, Moved, KNOWN, TRYING};
@@ -1001,6 +1001,8 @@ impl Home {
         let mut new = Vec::new();
         let changed = self.access_file(at, |ours| {
             let all = match ours {
+                // what AIs read (0.4.23) adds up; the rest are lists and times
+                Some(o) if base.as_deref() != Some(o) && at == USAGE => crate::usage::add_up(base.as_deref().unwrap_or_default(), o, &theirs),
                 Some(o) if base.as_deref() != Some(o) => line_up(base.as_deref().unwrap_or_default(), o, &theirs),
                 _ => theirs.clone(),
             };
