@@ -550,6 +550,67 @@ pub(crate) fn guardrail_name_ok(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The most characters one description holds (0.4.24): what a definition is, in a paragraph. The same as
+/// `extra:`, a source's description and `learn_run`'s text (an area's is 600). Every op refuses a longer one,
+/// for the page and agents alike; `validate` warns of a hand-written one (W194).
+pub const MAX_DESCRIPTION: usize = 2000;
+
+/// What a description over `MAX_DESCRIPTION` is told, `what` naming it ("Partner's description"): in words an
+/// AI can act on, since the long ones are an email thread or a document pasted whole.
+pub fn description_words(what: &str, chars: usize) -> String {
+    format!(
+        "{} is {} characters; a description says what it is in a paragraph (2,000 characters at most). Keep the thread or the document behind a link, and save what was decided as a decision (`add_decision`)",
+        what,
+        crate::ontology::grouped(chars)
+    )
+}
+
+/// Every description an op writes, refused over `MAX_DESCRIPTION` before anything is planned (0.4.24): the
+/// words that say what a definition is (`description`; the `text` of the three set_*_description ops; a
+/// guardrail's `rationale`; a known question's `answer`), and those of the fields and the variants it writes.
+/// Not read here: a row's values (`set_row`), a tool's `params`, and a source's description, which its ops
+/// refuse in their own words at the same length.
+fn check_descriptions(body: &Json) -> Result<(), String> {
+    let op = field(body, "op");
+    let long = |v: Option<&Json>, what: String| -> Result<(), String> {
+        let n = v.and_then(|v| v.as_str()).map(|s| s.trim().chars().count()).unwrap_or(0);
+        if n > MAX_DESCRIPTION {
+            Err(description_words(&what, n))
+        } else {
+            Ok(())
+        }
+    };
+    let named = |k: &str| field(body, k).to_string();
+    match op {
+        "set_type_description" => long(body.get("text"), format!("{}'s description", named("type")))?,
+        "set_property_description" => long(body.get("text"), format!("{}.{}'s description", named("type"), named("property")))?,
+        "set_relationship_description" => long(body.get("text"), format!("the link {}.{}'s description", named("type"), named("relationship")))?,
+        "add_constraint" => long(body.get("rationale"), format!("the guardrail {}'s rationale", named("name")))?,
+        "add_question" | "set_question" => long(body.get("answer"), format!("the known question {}'s answer", named("question")))?,
+        "add_type" | "make_parent" | "add_field_set" => long(body.get("description"), format!("{}'s description", named("name")))?,
+        "add_property" => long(body.get("description"), format!("{}.{}'s description", named("type"), named("property")))?,
+        "add_relationship" => long(body.get("description"), format!("the link {}.{}'s description", named("type"), named("name")))?,
+        "add_action" => long(body.get("description"), format!("the action {}'s description", if named("action").is_empty() { named("name") } else { named("action") }))?,
+        "add_term" => long(body.get("description"), format!("the word {}'s description", named("term")))?,
+        "add_metric" | "set_metric" => long(body.get("description"), format!("the metric {}'s description", named("metric")))?,
+        "add_variant" => long(body.get("description"), format!("the variant {} of {}'s description", named("when"), named("metric")))?,
+        "add_function" => long(body.get("description"), format!("the function {}'s description", named("function")))?,
+        _ => {}
+    }
+    // the fields an op writes with their own words (`add_type`, `add_field_set`), and a metric's variants
+    if matches!(op, "add_type" | "add_field_set") {
+        for (f, spec) in body.get("properties").and_then(|p| p.as_object()).into_iter().flatten() {
+            long(spec.get("description"), format!("{}.{}'s description", named("name"), f))?;
+        }
+    }
+    if op == "add_metric" {
+        for v in body.get("variants").and_then(|v| v.as_array()).into_iter().flatten() {
+            long(v.get("description"), format!("the variant {} of {}'s description", field(v, "when"), named("metric")))?;
+        }
+    }
+    Ok(())
+}
+
 fn field<'a>(body: &'a Json, k: &str) -> &'a str {
     body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim()
 }
@@ -1745,6 +1806,10 @@ pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
         "add_area" => {
             let (top, sub) = area_path_ok(field(body, "name"))?;
             let description = field(body, "description").to_string();
+            // as `describe_area` (0.4.24: `add_area` took any length)
+            if description.chars().count() > 600 {
+                return Err("an area's description is at most 600 characters".into());
+            }
             match sub {
                 None => {
                     area_name_free(&domains, &top, None)?;
@@ -2024,6 +2089,7 @@ pub fn plan(ont: &Ontology, body: &Json) -> Result<Patch, String> {
 /// what it made or changed (a field, a link or a binding for the ops about those).
 pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
     check_fields(body)?;
+    check_descriptions(body)?;
     let decided = decided_of(body)?;
     let op = field(body, "op");
     if decided.is_empty() || matches!(op, "add_decision" | "add_variant" | "set_filter" | "set_row" | "add_skip") {
@@ -4988,6 +5054,54 @@ mod tests {
         assert!(w.files.iter().any(|(_, t)| t.contains("Where money moves.")), "describe_area still takes `description`");
         let x = plan(&ont, &json!({ "op": "set_owner", "kind": "entity", "name": "Order", "owner": "" }));
         assert!(x.is_ok(), "an empty owner removes it: {:?}", x.err());
+    }
+
+    #[test]
+    fn a_description_past_2000_characters_is_refused_by_every_op() {
+        // 0.4.24: an AI saved a 19,400-character email summary as an entity's description, with no warning
+        let ont = ecommerce();
+        let email = "Hi team, following up on the call with Globex about the November invoices. ".repeat(260);
+        let (at, over) = ("x".repeat(MAX_DESCRIPTION), "x".repeat(MAX_DESCRIPTION + 1));
+        let e = plan(&ont, &json!({ "op": "set_type_description", "type": "Order", "text": email, "reason": "summary of the email thread" })).err().unwrap();
+        assert_eq!(e, format!("Order's description is {} characters; a description says what it is in a paragraph (2,000 characters at most). Keep the thread or the document behind a link, and save what was decided as a decision (`add_decision`)", crate::ontology::grouped(email.trim().chars().count())));
+        // 2,000 is taken; spaces around it don't count
+        assert!(plan(&ont, &json!({ "op": "set_type_description", "type": "Order", "text": format!("  {at}  ") })).is_ok());
+        let props = |d: &str| json!({ "sku": { "type": "string", "key": true }, "note": { "type": "string", "description": d } });
+        for (op, said) in [
+            (json!({ "op": "set_type_description", "type": "Order", "text": over }), "Order's description is 2,001 characters"),
+            (json!({ "op": "set_property_description", "type": "Order", "property": "order_id", "text": over }), "Order.order_id's description is 2,001"),
+            (json!({ "op": "set_relationship_description", "type": "Order", "relationship": "placed_by", "text": over }), "the link Order.placed_by's description is 2,001"),
+            (json!({ "op": "add_type", "name": "Voucher", "description": over }), "Voucher's description is 2,001"),
+            (json!({ "op": "add_type", "name": "Voucher", "description": "A voucher.", "properties": props(&over) }), "Voucher.note's description is 2,001"),
+            (json!({ "op": "add_field_set", "name": "audit", "properties": props(&over) }), "audit.note's description is 2,001"),
+            (json!({ "op": "add_property", "type": "Order", "property": "gift", "datatype": "boolean", "description": over }), "Order.gift's description is 2,001"),
+            (json!({ "op": "add_relationship", "type": "Order", "name": "paid_with", "to": "Customer", "description": over }), "the link Order.paid_with's description is 2,001"),
+            (json!({ "op": "add_constraint", "applies_to": "Order", "name": "Paid", "rule": "true", "rationale": over }), "the guardrail Paid's rationale is 2,001"),
+            (json!({ "op": "add_action", "action": "flag_order", "description": over }), "the action flag_order's description is 2,001"),
+            (json!({ "op": "add_action", "name": "flag_order", "description": over }), "the action flag_order's description is 2,001"),
+            (json!({ "op": "add_term", "term": "cart", "means": "Order", "description": over }), "the word cart's description is 2,001"),
+            (json!({ "op": "add_metric", "metric": "m", "description": over, "connection": "shop", "table": "orders" }), "the metric m's description is 2,001"),
+            (json!({ "op": "add_metric", "metric": "m", "description": "M.", "variants": [{ "when": "true", "description": over, "connection": "shop", "table": "orders" }] }), "the variant true of m's description is 2,001"),
+            (json!({ "op": "set_metric", "metric": "success", "description": over }), "the metric success's description is 2,001"),
+            (json!({ "op": "add_variant", "metric": "success", "when": "true", "description": over }), "the variant true of success's description is 2,001"),
+            (json!({ "op": "add_function", "function": "f", "kind": "manual", "description": over }), "the function f's description is 2,001"),
+            (json!({ "op": "add_question", "question": "q", "asks": "Q?", "answer": over, "uses": ["Order"] }), "the known question q's answer is 2,001"),
+            (json!({ "op": "set_question", "question": "q", "answer": over }), "the known question q's answer is 2,001"),
+        ] {
+            let e = plan(&ont, &op).err().unwrap_or_default();
+            assert!(e.starts_with(said) && e.contains("`add_decision`"), "{}: {}", op, e);
+        }
+        // in a batch, with its place, and make_parent's description through the add_type it stands for
+        let e = plan_many(&ont, &[json!({ "op": "add_term", "term": "cart", "means": "Order" }), json!({ "op": "set_type_description", "type": "Order", "text": over })]).err().unwrap();
+        assert!(e.starts_with("op 2 (set_type_description): Order's description is 2,001 characters"), "{}", e);
+        let e = plan_many(&ont, &[json!({ "op": "make_parent", "name": "Party", "description": over, "children": ["Customer", "Order"] })]).err().unwrap();
+        assert!(e.contains("Party's description is 2,001 characters"), "{}", e);
+        // an area's stays 600, now for add_area as for describe_area; a source's and a row's are their own
+        let e = plan_many(&ont, &[json!({ "op": "add_area", "name": "Money", "description": "y".repeat(601) })]).err().unwrap();
+        assert!(e.contains("an area's description is at most 600 characters"), "{}", e);
+        let e = plan(&ont, &json!({ "op": "add_source", "connection": "wh", "kind": "postgres", "description": over })).err().unwrap_or_default();
+        assert!(e.contains("a source's description is at most 2,000 characters"), "{}", e);
+        assert!(plan(&ont, &json!({ "op": "set_row", "type": "Order", "key": "o-1", "set": { "description": over } })).err().is_none_or(|e| !e.contains("`add_decision`")));
     }
 
     // ---- #63: a file written again keeps its style -------------------------------------------
