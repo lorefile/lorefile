@@ -355,7 +355,7 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .f-row .fw-new{opacity:0;transition:opacity var(--ease)}.f-row:hover .fw-new,.f-row:focus-within .fw-new,.f-row .fw-new:focus-visible{opacity:1}
 @media (hover:none){.f-row .fw-new{opacity:1}}
 .nd-q{padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}.nd-acts{display:flex;gap:var(--sp-2);flex:none;position:relative;align-items:flex-start}.nd-menu{position:absolute;right:0;top:calc(100% + var(--sp-1));z-index:var(--z-modal);background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-2);min-width:240px}.nd-tell{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap;margin:var(--sp-2) 0}.nd-card{border-left:3px solid var(--warn);gap:var(--sp-2)}.nd-chips{gap:var(--sp-2)}.nd-chips .chip{margin:0}
-.nd-say{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);color:var(--ink-2)}
+.nd-say{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);color:var(--ink-2)}.nd-tabs{margin-bottom:var(--sp-4)}
 .nt-sec .namebox{gap:var(--sp-2)}
 /* on a phone, Notes is a fold-out under the title with the same head, its glyph turned 90° */
 .main.reading > .notes-fold{margin:0 calc(-1 * var(--page-pad));width:auto;max-width:none;border-top:var(--hair) solid var(--rule);border-bottom:var(--hair) solid var(--rule);background:var(--card)}
@@ -7582,11 +7582,43 @@ async function settleAll(){
   if (!r || r.error) { el.insertAdjacentHTML('beforeend', `<div class="failed">Couldn’t read the rest: ${esc((r && r.error) || 'the server did not answer')} <button class="small" onclick="render()">Try again</button></div>`); return; }
   el.innerHTML = (r.rows || []).map(settleRow).join('') + (r.total > (r.rows || []).length ? `<div class="hint">${grouped(r.total - r.rows.length)} more on the Review board.</div>` : '');
 }
+// For you | Everyone (0.4.23): what waits for this person in particular, and why, worked out on the server
+// (`needs::for_person`, GET /api/needs?for=me) as MCP's for_you and an app's mail read it. With nobody named (one
+// owner who typed no name), no split
+let FY = null;
+async function loadForYou(){
+  let r = null; if (!shipped()) { try { r = await api(B + '/api/needs?for=me&private=show'); } catch (e) { r = null; } }
+  FY = r && !r.error && r.split && r.person ? r : null;
+}
+const FY_KIND = { review_asked: 'Review asked', came_back: 'Came back', suggestion: 'Suggestion', flag: 'Flagged', open_question: 'Open question', review_date: 'Review date' };
+const FY_GO = { review_asked: 'Review', came_back: 'See your branch', suggestion: 'Review', flag: 'Look', open_question: 'Answer', review_date: 'Show' };
+function fyRow(x){
+  const when = x.at ? (/T\d/.test(x.at) ? localWhen(x.at) : shortDate(x.at)) : '';
+  const sub = [x.why ? cap(x.why) : '', x.from ? 'from ' + x.from : '', when].filter(Boolean).join(' · ');
+  const main = x.kind === 'review_asked' || x.kind === 'suggestion';
+  return `<div class="nt-look nd-q"><span><span>${tag(FY_KIND[x.kind] || x.kind, x.kind === 'review_asked' || x.kind === 'came_back' ? 'warn' : 'plain', 'caps small')} ${esc(x.words)}</span>${x.says ? `<br><span class="nd-say">“${esc(x.says)}”</span>` : ''}${x.summary ? `<br><span>${esc(cap(x.summary))}</span>` : ''}<br><span class="hint">${esc(sub)}</span></span><button type="button" class="small${main ? ' primary' : ''}" onclick="fyOpen(${jq(x.page || '#needs')})">${esc(FY_GO[x.kind] || 'Show')}</button></div>`;
+}
+function fyOpen(page){ if (page === '#needs') { ui.ndTab = 'all'; render(); return; } location.hash = page; }
+function forYouHtml(){
+  const f = FY, items = f.items || [], nb = f.nobody || {};
+  const also = [[nb.open_questions, 'open question', 'open questions'], [nb.suggestions, 'suggestion', 'suggestions'], [nb.review_dates, 'past review date', 'past review dates'], [nb.metrics_no_owner, 'metric with no owner', 'metrics with no owner'], [nb.guardrails_no_owner, 'guardrail nobody signs off', 'guardrails nobody signs off']].filter(([n]) => n).map(([n, a, b]) => plural(n, a, b));
+  let h = items.length
+    ? `<section class="hub-sec"><h3 class="hub-h"><span>Waiting for ${esc(f.person)} · ${grouped(f.total)}</span></h3>${items.map(fyRow).join('')}${f.total > items.length ? `<div class="hint">${grouped(f.total - items.length)} more under Everyone.</div>` : ''}</section>`
+    : `<div class="card"><b>Nothing waits for you in particular</b><div class="hint">What you own, the areas you own or review, the reviews people ask of you and your branch when it comes back show here. Everything else is under Everyone.</div></div>`;
+  if (also.length) h += `<section class="hub-sec"><h3 class="hub-h"><span>Also open, for nobody in particular</span></h3><div class="nt-look"><span>${esc(also.join(' · '))}<br><span class="hint">Nobody owns these, or a team does. Name an owner, and each waits for them.</span></span><button type="button" class="small" onclick="ui.ndTab='all';render()">See them</button></div></section>`;
+  return h;
+}
 async function renderNeeds(v){
   v.innerHTML = main(loadingHtml('Counting what waits…'), '', 'reading');
   await loadNeeds(); if (route.screen !== 'needs') return;
+  await loadForYou(); if (route.screen !== 'needs') return;
   renderNav();
   const g = NEEDS || { total: 0 }, f = facts();
+  // For you first when something waits for this person; Everyone is the whole list, as before
+  const tab = FY ? (ui.ndTab || (FY.total ? 'you' : 'all')) : 'all';
+  const ndHead = () => pageHead({ eyebrow: crumb('Use'), title: 'Needs you', desc: FY ? 'What waits for you, and everything that waits for a person. Each row opens the thing it is about.' : 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total || (FY && FY.total) ? nameBar() : '');
+  const tabs = FY ? `<div class="tabs nd-tabs" role="tablist" aria-label="Whose">${[['you', 'For you', FY.total], ['all', 'Everyone', g.total]].map(([k, l, n]) => `<button type="button" role="tab" id="nd-tab-${k}" aria-selected="${tab === k}" aria-controls="nd-panel" class="${tab === k ? 'on' : ''}" onclick="ui.ndTab='${k}';render()">${l} · ${grouped(n || 0)}</button>`).join('')}</div>` : '';
+  if (tab === 'you') { v.innerHTML = main(ndHead() + tabs + `<div id="nd-panel" role="tabpanel" aria-labelledby="nd-tab-you">${forYouHtml()}</div>`, '', 'reading'); return; }
   const sec = (title, n, body, more) => n ? `<section class="hub-sec"><h3 class="hub-h"><span>${esc(title)} · ${grouped(n)}</span>${more || ''}</h3>${body}</section>` : '';
   const link = (screen, arg, label) => `<button type="button" class="lnk" onclick="go(${jq(screen)}${arg ? ',' + jq(arg) : ''})">${esc(label)}</button>`;
   const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && !p.mine), said = (p) => ((PR.cards || {})[p.id] || {}).headline;
@@ -7627,7 +7659,7 @@ async function renderNeeds(v){
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
   h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
   const body = h || `<div class="card"><b>Nothing waits for you${info('what shows here', `A move to a newer format, checks that answer differently since you last looked, open questions, agents’ suggestions, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.`)}</b></div>`;
-  v.innerHTML = main(pageHead({ eyebrow: crumb('Use'), title: 'Needs you', desc: 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total ? nameBar() : '') + body + flagsRecentSec(), '', 'reading');
+  v.innerHTML = main(ndHead() + (FY ? tabs + `<div id="nd-panel" role="tabpanel" aria-labelledby="nd-tab-all">${body}${flagsRecentSec()}</div>` : body + flagsRecentSec()), '', 'reading');
 }
 
 // --- Needs you › Move to format 5 (format 5 spec, E8): the dry run's counts from GET /api/migrate, every change on

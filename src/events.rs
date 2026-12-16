@@ -249,6 +249,12 @@ impl Masker {
                     *summary = PRIVATE_CHANGE.to_string();
                 }
             }
+            // a person's words (0.4.23): held back whole when they name a private definition, as a flag's note is
+            Event::ReviewAsked { says: note, .. } | Event::ReviewAnswered { why: note, .. } => {
+                if self.names(note) {
+                    *note = crate::flags::PRIVATE_NOTE.to_string();
+                }
+            }
             Event::CheckBlocked { action, requires_approval_from, .. } | Event::CheckPassed { action, requires_approval_from, .. } => {
                 if self.set.is_private(crate::private::Kind::Action, action) || self.names(action) {
                     *action = PLACEHOLDER.to_string();
@@ -357,7 +363,33 @@ pub fn created(p: &crate::proposals::Proposal, fallback: &str, ont: &Ontology) -
     let files: Vec<String> = parts.iter().map(|(f, _)| f.clone()).collect();
     let files = if files.is_empty() && !p.file.is_empty() { vec![p.file.clone()] } else { files };
     let summary = if p.summary.trim().is_empty() { fallback.to_string() } else { p.summary.clone() };
-    masked(Event::ProposalCreated { space: String::new(), id: p.id.clone(), actor: actor(&p.via), files, summary, at: now() }, &[ont], &parts)
+    // who it waits for (0.4.23): worked out only when somebody listens, since it lays the change over the space
+    let waits_for = if listening() { crate::needs::suggestion_waits_for(ont, p).into_iter().map(|(w, _)| w.name).collect() } else { Vec::new() };
+    let mut ev = masked(Event::ProposalCreated { space: String::new(), id: p.id.clone(), actor: actor(&p.via), files, summary, waits_for, page: format!("#review/{}", p.id), at: now() }, &[ont], &parts);
+    // an event about a private definition names no owner
+    if let Event::ProposalCreated { files, summary, waits_for, .. } = &mut ev {
+        if files.iter().any(|f| f == PLACEHOLDER) || summary == PRIVATE_CHANGE {
+            waits_for.clear();
+        }
+    }
+    ev
+}
+
+/// Ask for review (0.4.23): `who` asked for a review of their branch (`draft`, holding `saves` saves) and said
+/// `says`. It waits for everyone who may accept it but them, so `for` is empty. A note that names a private
+/// definition is held back, as a flag's is.
+pub fn review_asked(draft: &str, who: &str, saves: usize, says: &str, ont: &Ontology) -> Event {
+    let id = crate::asks::id_of(draft);
+    masked(Event::ReviewAsked { space: String::new(), page: crate::needs::branch_page(&id), id, person: crate::trust::who_said(who), by: actor(who), saves, says: says.trim().to_string(), waits_for: Vec::new(), at: now() }, &[ont], &[])
+}
+
+/// A reviewer's answer to an Ask for review (0.4.23): `accepted`, `part` (`left` saves stayed) or `not_now`, with
+/// why. It waits for the person who asked (`asker`, as the ask records them), by the name the space writes for them.
+pub fn review_answered(draft: &str, asker: &str, by: &str, answer: &str, left: usize, why: &str, ont: &Ontology) -> Event {
+    let person = crate::trust::who_said(asker);
+    let named = crate::needs::person(ont, asker).name;
+    let page = if answer == "accepted" { "#history" } else { "#publish" };
+    masked(Event::ReviewAnswered { space: String::new(), id: crate::asks::id_of(draft), person, by: actor(by), answer: answer.to_string(), left, why: why.trim().to_string(), waits_for: vec![named], page: page.into(), at: now() }, &[ont], &[])
 }
 
 /// A save on a person's branch (My branch): `files` as the save wrote them, on `ont` (the person's view).
@@ -870,7 +902,7 @@ mod tests {
         let mut e = created(&crate::proposals::Proposal { id: "p-1".into(), file: "types/order.yaml".into(), via: "agent via MCP (Claude Code)".into(), summary: "proposed a note on Order".into(), ..Default::default() }, "", &Ontology::default());
         e.set_space("acme-shop");
         let line = serde_json::to_string(&e).unwrap();
-        assert!(line.starts_with(r#"{"kind":"proposal_created","space":"acme-shop","id":"p-1","actor":{"name":"Claude Code","via":"client","token":null,"label":"agent via MCP (Claude Code)","known_by":"said"},"files":["types/order.yaml"],"summary":"proposed a note on Order","at":""#), "{}", line);
+        assert!(line.starts_with(r##"{"kind":"proposal_created","space":"acme-shop","id":"p-1","actor":{"name":"Claude Code","via":"client","token":null,"label":"agent via MCP (Claude Code)","known_by":"said"},"files":["types/order.yaml"],"summary":"proposed a note on Order","for":[],"page":"#review/p-1","at":""##), "{}", line);
     }
 
     #[test]
@@ -918,6 +950,62 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(dir.join("events.jsonl")).unwrap().permissions().mode() & 0o777, 0o600);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// 0.4.23: a suggestion's event says who it waits for and where it is on the page; one on an unowned entity
+    /// falls to its area's people; one about a private definition names no owner, unless private detail was asked.
+    #[test]
+    fn a_suggestion_says_who_it_waits_for_and_a_private_one_names_nobody() {
+        let dir = crate::needs::acme_for_tests("events");
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        let sams = crate::needs::suggestion_for_tests(&dir, "p-20261215-1", "logic/metrics.yaml", "Impressions in a week.", "Impressions in a week, Monday to Sunday.");
+        let unowned = crate::needs::suggestion_for_tests(&dir, "p-20261215-2", "types/campaign.yaml", "One ad campaign.", "One ad campaign, on one network.");
+        let secret = crate::needs::suggestion_for_tests(&dir, "p-20261215-3", "logic/secret.yaml", "What we keep on a campaign.", "What we keep, after fees.");
+        let (hook, got) = catch();
+        scoped(Some(&hook), None, || {
+            for p in [&sams, &unowned, &secret] {
+                emit(&dir, created(p, "", &ont));
+            }
+        });
+        let got = got.lock().unwrap().clone();
+        let line = serde_json::to_value(&got[0]).unwrap();
+        assert_eq!((line["for"].clone(), line["page"].as_str()), (serde_json::json!(["Sam Lee"]), Some("#review/p-20261215-1")), "{}", line);
+        assert!(matches!(&got[1], Event::ProposalCreated { waits_for, .. } if waits_for == &["Priya Shah", "Dana Reyes"]), "{:?}", got[1]);
+        assert!(matches!(&got[2], Event::ProposalCreated { waits_for, summary, .. } if waits_for.is_empty() && summary == PRIVATE_CHANGE), "{:?}", got[2]);
+        let (hook, got) = catch_hook(true);
+        scoped(Some(&hook), None, || emit(&dir, created(&secret, "", &ont)));
+        assert!(matches!(&got.lock().unwrap()[0], Event::ProposalCreated { waits_for, .. } if waits_for == &["Sam Lee"]));
+        // nobody listening: nothing is laid over the space for it
+        assert!(matches!(created(&sams, "", &ont), Event::ProposalCreated { waits_for, .. } if waits_for.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.4.23: Ask for review and its answer, each one event; a note that names a private definition is held back.
+    #[test]
+    fn a_review_asked_and_answered_says_whom_it_waits_for_and_keeps_private_words_out() {
+        let dir = crate::needs::acme_for_tests("review");
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        let (hook, got) = catch();
+        scoped(Some(&hook), None, || {
+            emit(&dir, review_asked("priyashah", "Priya Shah via page", 3, "Partner link and the weekly number, for the board pack.", &ont));
+            emit(&dir, review_answered("priyashah", "samlee at acme.example via page", "Priya Shah via page", "part", 1, "margin_secret is not ours to change", &ont));
+            emit(&dir, review_answered("priyashah", "Priya Shah via page", "Sam Lee via page", "not_now", 3, "", &ont));
+        });
+        let got = got.lock().unwrap().clone();
+        let asked = serde_json::to_value(&got[0]).unwrap();
+        assert_eq!(asked["kind"], "review_asked");
+        assert_eq!((asked["id"].as_str(), asked["person"].as_str(), asked["saves"].as_u64(), asked["page"].as_str(), asked["for"].clone()), (Some("draft-priyashah"), Some("Priya Shah"), Some(3), Some("#publish/of:priyashah"), serde_json::json!([])), "{}", asked);
+        assert_eq!(asked["says"], "Partner link and the weekly number, for the board pack.");
+        let part = serde_json::to_value(&got[1]).unwrap();
+        assert_eq!((part["answer"].as_str(), part["left"].as_u64(), part["page"].as_str()), (Some("part"), Some(1), Some("#publish")));
+        // the asker signed in as the person the space names: `for` says the name, `person` the sign-in
+        assert_eq!((part["for"].clone(), part["person"].as_str()), (serde_json::json!(["Sam Lee"]), Some("samlee at acme.example")), "{}", part);
+        assert_eq!(part["why"], crate::flags::PRIVATE_NOTE, "{}", part);
+        assert!(!serde_json::to_string(&got).unwrap().contains("margin_secret"));
+        assert!(matches!(&got[2], Event::ReviewAnswered { answer, waits_for, by, .. } if answer == "not_now" && waits_for == &["Priya Shah"] && by.name == "Sam Lee"));
+        let (hook, got) = catch_hook(true);
+        scoped(Some(&hook), None, || emit(&dir, review_answered("priyashah", "Priya Shah", "Sam Lee", "part", 1, "margin_secret is not ours to change", &ont)));
+        assert!(matches!(&got.lock().unwrap()[0], Event::ReviewAnswered { why, .. } if why.contains("margin_secret")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

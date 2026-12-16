@@ -1459,7 +1459,7 @@ impl<'a> Server<'a> {
             for a in crate::asks::all(&self.ont.root).into_iter().filter(|a| a.draft != m.id && a.not_now.is_none()) {
                 if let Ok(Some(d)) = crate::branch::draft(&m.repo, &a.draft) {
                     let n = crate::mine::saves(&m.repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1));
-                    around.asked.push(json!({ "summary": format!("{}'s branch · {} save{}", crate::trust::who_said(&a.by), n, if n == 1 { "" } else { "s" }), "who": crate::trust::who_said(&a.by), "at": a.at }));
+                    around.asked.push(json!({ "summary": format!("{}'s branch · {} save{}", crate::trust::who_said(&a.by), n, if n == 1 { "" } else { "s" }), "who": crate::trust::who_said(&a.by), "at": a.at, "id": crate::asks::id_of(&a.draft), "saves": n, "says": a.says }));
                 }
             }
             if let Some(nn) = crate::asks::get(&self.ont.root, &m.id).and_then(|a| a.not_now) {
@@ -1471,12 +1471,26 @@ impl<'a> Server<'a> {
         if let (Some(book), true) = (crate::usage::current(), self.history_root.is_some()) {
             around.unread = book.counts(&self.main_ont().root).and_then(|c| crate::usage::unread(&c, self.usage_seen(), crate::usage::today()));
         }
+        // what waits for this person in particular (0.4.23): for a person's own AI, read against main
+        if self.mine.is_some() {
+            around.pending = waiting;
+        }
         let diags = match (&self.mine, self.report) {
             (Some(m), _) => m.view.report.diags.clone(),
             (None, Some(r)) => r.diags.clone(),
             (None, None) => validate::validate(self.ont).diags,
         };
         let mut j = crate::needs::of(self.ont, &diags, &around, 5);
+        if let Some(m) = &self.mine {
+            let hide = self.private.as_ref().filter(|_| !self.sees.get()).map(|p| p.set);
+            let mut mine = crate::needs::for_person(self.main_ont(), &m.person, &around, hide);
+            if let (Some(l), Some(items)) = (&self.link, mine["items"].as_array_mut()) {
+                for i in items {
+                    i["open_at"] = json!(format!("{}{}", l, i["page"].as_str().unwrap_or("")));
+                }
+            }
+            j["for_you"] = mine;
+        }
         if let Some(l) = &self.link {
             j["needs_at"] = json!(format!("{}#needs", l));
         }

@@ -2466,8 +2466,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             });
             match asked {
                 Ok(()) => {
-                    // event: none (a draft is the person's own until it is accepted or published)
                     proposals::log(&w.dir, &by, &format!("{} asked for a review of their draft", who), "");
+                    crate::events::emit(&w.dir, crate::events::review_asked(&id, &by, crate::mine::saves(&repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1)), &str_field(body, "says").chars().take(500).collect::<String>(), &w.ont));
                     json_response_private(200, &json!({ "ok": true, "written": true, "id": crate::asks::id_of(&id), "summary": if ctx.one_owner() && !ctx.team.any() && req.me.host().is_none() { "Asked for a review, and there is nobody else here yet: add a person in Settings › Team, and it waits for them" } else { "Asked for a review: it waits in everybody else's Needs you" }, "draft": crate::branch::draft_json(&repo, &d) }))
                 }
                 Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
@@ -2569,6 +2569,53 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
     drop(w);
     forget_drafts(ctx, &space.id);
     resp
+}
+
+/// `GET /api/needs?for=me` (0.4.23, item 15): what waits for the person asking, and why (`needs::for_person`), read
+/// against main. Only ever the person asking: somebody signed in (one of the people, or somebody the app's sign-in
+/// vouched for) is who they signed in as, whatever name the page sends; the owner is the name they typed. Nobody
+/// reads what waits for another person. Without `private=show` it reads as a caller who may not see private
+/// definitions: what an app may put in a mail.
+#[allow(clippy::too_many_arguments)] // the request, the space and where it lives
+fn needs_for_me(req: &Asked, ctx: &Ctx, st: &Loaded, space: &Space, spaces_root: &Path, params: &HashMap<String, String>, editable: bool) -> Resp {
+    if params.get("for").map(|f| f.trim()) != Some("me") {
+        return json_response_private(400, &json!({ "error": "Ask with for=me: what waits for the person asking. Nobody reads what waits for somebody else." }));
+    }
+    let me = match req.me.person() {
+        Some(p) => Some(p.name.clone()),
+        None if req.me == Me::Owner => header_name(req),
+        None => None,
+    }
+    .map(|n| crate::trust::who_said(&n))
+    .filter(|n| n != "a person" && n != "an agent");
+    let Some(me) = me else {
+        return json_response_private(200, &json!({ "person": null, "split": false, "total": 0, "items": [], "say": "Nobody is named here: type your name, or sign in, to see what waits for you." }));
+    };
+    let set = (params.get("private").map(String::as_str) != Some("show")).then(|| crate::private::PrivateSet::of(&st.ont));
+    let mut around = crate::needs::Around::default();
+    if !space.builtin {
+        around.pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_none()).collect();
+        if let Ok(Some(repo)) = crate::branch::Repo::of(&space.dir, spaces_root) {
+            let mine = draft_key(req, &me);
+            // the branches other people asked a review of, when this person may accept them
+            if editable && !req.me.suggests_only() {
+                for a in crate::asks::all(&st.dir).into_iter().filter(|a| a.not_now.is_none() && a.draft != mine) {
+                    if let Ok(Some(d)) = crate::branch::draft(&repo, &a.draft) {
+                        if crate::asks::about(&repo, &a, &d.tip) {
+                            let n = crate::mine::saves(&repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1));
+                            around.asked.push(json!({ "id": crate::asks::id_of(&a.draft), "who": crate::trust::who_said(&a.by), "saves": n, "says": a.says, "at": a.at }));
+                        }
+                    }
+                }
+            }
+            if let Some(nn) = crate::asks::get(&st.dir, &mine).and_then(|a| a.not_now) {
+                around.back = Some(json!({ "who": crate::trust::who_said(&nn.by), "why": nn.why, "at": nn.at }));
+            }
+        }
+        let named = crate::needs::person(&st.ont, &me).name;
+        around.flags = crate::flags::needs_rows(&st.dir, &st.ont, &crate::flags::Viewer { person: Some(&named), person_id: req.me.id(), hide: set.as_ref() });
+    }
+    json_response_private(200, &crate::needs::for_person(&st.ont, &me, &around, set.as_ref()))
 }
 
 /// Whether a person's branch holds a save of an AI's (My branch): then Publish grades what it adds anew,
@@ -5900,7 +5947,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // Everyone else (agents, other people, scripts with no name) reads main.
     // What waits for a review is compared with main, which is where Accept writes it: another person's
     // draft is never read through one's own (#108).
-    let reviewing = path == "/api/proposals" || path.starts_with("/api/proposals/") || (path == "/api/graph" && params.contains_key("proposal"));
+    let reviewing = path == "/api/proposals" || path.starts_with("/api/proposals/") || (path == "/api/graph" && params.contains_key("proposal")) || path == "/api/needs";
     // Read it (named releases): the space as the release has it, for whoever the page shows it to; never a draft over it
     let reading = match reading_release(req) {
         Some(asked) => match release_read(&st, &space, &spaces_root, &asked) {
@@ -6037,6 +6084,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             json_response(200, &j)
         }
         (Method::Get, "/api/summary.md") => text_response(200, "text/markdown; charset=utf-8", ont.summary_markdown()),
+        // what waits for the person asking, and why (0.4.23): theirs only
+        (Method::Get, "/api/needs") => needs_for_me(req, ctx, &st, &space, &spaces_root, params, base_edit.allow),
         // one page of a list, filtered and sorted here (readiness WP 5)
         (Method::Get, "/api/list") => {
             let narrow = crate::page::Narrow::from_params(params);
