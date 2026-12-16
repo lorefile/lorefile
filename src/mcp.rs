@@ -1565,6 +1565,8 @@ impl<'a> Server<'a> {
         let j = serde_json::from_str::<Json>(text).ok();
         let (reads, shown) = crate::usage::names_in(self.usage_seen(), name, args, j.as_ref(), text);
         book.count(&self.main_ont().root, &reads, &shown);
+        // how old a definition nobody graded is: the day counting first saw it on main (0.4.23 review)
+        book.see(&self.main_ont().root, || crate::usage::definitions(self.usage_seen()).into_iter().map(|(k, n)| crate::usage::key(k, &n)).collect());
     }
 
     /// `flag_at` on the answers of `where_is`, `constraints_for` and `validate` (0.4.22), for the definition each is

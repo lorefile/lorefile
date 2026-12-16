@@ -84,16 +84,20 @@ pub struct Entry {
     /// never a read, and nothing else uses it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub shown: u64,
+    /// The day counting first saw it on main (0.4.23 review): how old a definition nobody graded is at least. Every
+    /// definition main has is noted once a day, with the first count of the day.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub first: String,
 }
 
 impl Entry {
     fn is_empty(&self) -> bool {
-        self.last.is_empty() && self.total == 0 && self.days.is_empty() && self.shown == 0
+        self.last.is_empty() && self.total == 0 && self.days.is_empty() && self.shown == 0 && self.first.is_empty()
     }
 
     /// The reads of the `n` days up to `today`, today included.
     pub fn within(&self, today: NaiveDate, n: i64) -> u64 {
-        self.days.iter().filter(|(d, _)| day(d).is_some_and(|d| d <= today && (today - d).num_days() < n)).map(|(_, c)| *c).sum()
+        self.days.iter().filter(|(d, _)| day(d).is_some_and(|d| d <= today && (today - d).num_days() < n)).fold(0u64, |a, (_, c)| a.saturating_add(*c))
     }
 }
 
@@ -159,7 +163,12 @@ impl Counts {
         if c.v != LAYOUT {
             return None;
         }
-        let days_ok = |e: &mut Entry| e.days.retain(|d, _| day(d).is_some());
+        let days_ok = |e: &mut Entry| {
+            e.days.retain(|d, _| day(d).is_some());
+            if day(&e.first).is_none() {
+                e.first.clear();
+            }
+        };
         c.read.retain(|k, _| key_ok(k));
         while c.read.len() > MOST_NAMES {
             let last = c.read.keys().next_back().cloned().unwrap_or_default();
@@ -199,14 +208,21 @@ impl Counts {
 
     /// Every read by name in the last `n` days.
     pub fn reads_within(&self, today: NaiveDate, n: i64) -> u64 {
-        self.read.values().map(|e| e.within(today, n)).sum()
+        self.read.values().fold(0u64, |a, e| a.saturating_add(e.within(today, n)))
+    }
+
+    /// Whether counting has noted the definitions main has (`Entry::first`): then one with no note is newer than
+    /// the last note.
+    fn noted(&self) -> bool {
+        self.read.values().any(|e| !e.first.is_empty())
     }
 
     /// The counts waiting in memory, added.
     fn add(&mut self, p: &Pending) {
         let put = |e: &mut Entry, d: &str, n: u64| {
-            *e.days.entry(d.to_string()).or_insert(0) += n;
-            e.total += n;
+            let x = e.days.entry(d.to_string()).or_insert(0);
+            *x = x.saturating_add(n);
+            e.total = e.total.saturating_add(n);
             if e.last.as_str() < d {
                 e.last = d.to_string();
             }
@@ -218,7 +234,16 @@ impl Counts {
         }
         for (k, n) in &p.shown {
             if self.read.contains_key(k) || self.read.len() < MOST_NAMES {
-                self.read.entry(k.clone()).or_default().shown += n;
+                let e = self.read.entry(k.clone()).or_default();
+                e.shown = e.shown.saturating_add(*n);
+            }
+        }
+        for (k, d) in &p.seen {
+            if self.read.contains_key(k) || self.read.len() < MOST_NAMES {
+                let e = self.read.entry(k.clone()).or_default();
+                if e.first.is_empty() || e.first.as_str() > d.as_str() {
+                    e.first = d.clone();
+                }
             }
         }
         for (d, n) in &p.space {
@@ -250,13 +275,14 @@ pub fn add_up(base: &[u8], ours: &[u8], theirs: &[u8]) -> Vec<u8> {
     }
     let none = Entry::default();
     let add = |b: &Entry, o: &Entry, t: &Entry| -> Entry {
-        let more = |o: u64, b: u64, t: u64| t + o.saturating_sub(b);
+        let more = |o: u64, b: u64, t: u64| t.saturating_add(o.saturating_sub(b));
         let mut days = t.days.clone();
         for (d, n) in &o.days {
             let x = more(*n, b.days.get(d).copied().unwrap_or(0), t.days.get(d).copied().unwrap_or(0));
             days.insert(d.clone(), x);
         }
-        Entry { last: o.last.clone().max(t.last.clone()), total: more(o.total, b.total, t.total), days, shown: more(o.shown, b.shown, t.shown) }
+        let first = [&o.first, &t.first].into_iter().filter(|f| !f.is_empty()).min().cloned().unwrap_or_default();
+        Entry { last: o.last.clone().max(t.last.clone()), total: more(o.total, b.total, t.total), days, shown: more(o.shown, b.shown, t.shown), first }
     };
     let bb = b.clone().unwrap_or_default();
     let since = {
@@ -316,13 +342,15 @@ struct Pending {
     space: BTreeMap<String, u64>,
     /// The day of the first count here, for `since`.
     first: Option<String>,
+    /// The definitions main had at the day's first count, each with that day (`Entry::first`).
+    seen: BTreeMap<String, String>,
     /// When the first count not yet written came.
     from: Option<Instant>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.reads.is_empty() && self.shown.is_empty() && self.space.is_empty()
+        self.reads.is_empty() && self.shown.is_empty() && self.space.is_empty() && self.seen.is_empty()
     }
 }
 
@@ -335,6 +363,8 @@ struct Space {
     pending: Pending,
     /// The space's switch as last read, and when.
     on: Option<(bool, Instant)>,
+    /// The day main's definitions were last noted (`Book::see`).
+    noted: Option<NaiveDate>,
 }
 
 /// A server's counts, by space: kept in memory and written now and then. One for each server that counts
@@ -409,6 +439,22 @@ impl Book {
         if from.elapsed() >= self.every {
             let _ = Self::flush_space(root, sp, today);
         }
+    }
+
+    /// Note the definitions main has, once a day (`Entry::first`): `names` is asked only then.
+    pub fn see(&self, root: &Path, names: impl FnOnce() -> Vec<String>) {
+        let today = today();
+        let mut all = self.lock();
+        let sp = all.entry(root.to_path_buf()).or_default();
+        if sp.noted == Some(today) || !self.on(root, sp) {
+            return;
+        }
+        sp.noted = Some(today);
+        let d = day_text(today);
+        for k in names().into_iter().filter(|k| key_ok(k)).take(MOST_NAMES) {
+            sp.pending.seen.entry(k).or_insert_with(|| d.clone());
+        }
+        sp.pending.from.get_or_insert_with(Instant::now);
     }
 
     /// Write what one space counted. Returns whether the file changed.
@@ -492,6 +538,9 @@ impl Book {
         for (k, n) in t.0.space {
             *p.space.entry(k).or_insert(0) += n;
         }
+        for (k, d) in t.0.seen {
+            p.seen.entry(k).or_insert(d);
+        }
         if p.first.is_none() {
             p.first = t.0.first;
         }
@@ -525,7 +574,10 @@ impl Book {
         let mut all = self.lock();
         let sp = all.entry(root.to_path_buf()).or_default();
         let was = read(root).ok().flatten();
-        sp.pending = Pending::default();
+        // off drops what waits; on while on keeps it (the engineer's review, N3)
+        if !on || !was.as_ref().is_none_or(|c| c.counting) {
+            sp.pending = Pending::default();
+        }
         let c = match (on, was) {
             (false, _) => Counts::off(),
             (true, Some(c)) if c.counting => c,
@@ -699,9 +751,21 @@ pub fn definitions(ont: &Ontology) -> Vec<(Listed, String)> {
     out
 }
 
-/// The day a definition was graded first, as `trust.yaml` says: how old it is at least. `None` when nobody
-/// graded it, which reads as older than counting.
-fn born(ont: &Ontology, kind: Listed, name: &str) -> Option<NaiveDate> {
+/// How old a definition is at least: the day it was graded first (`trust.yaml`), or the day counting first saw it on
+/// main when that was after counting began; one counting has not noted yet, while it notes every definition, is
+/// newer than its last note (`noted`: `Counts::noted`, worked out once by the caller). `None`: older than counting.
+fn born(c: &Counts, noted: bool, ont: &Ontology, kind: Listed, name: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let since = day(&c.since);
+    let seen = match c.read.get(&key(kind, name)).map(|e| e.first.as_str()).filter(|f| !f.is_empty()) {
+        Some(f) => day(f).filter(|f| since.is_some_and(|s| *f > s)),
+        None if noted => Some(today),
+        None => None,
+    };
+    [graded(ont, kind, name), seen].into_iter().flatten().min()
+}
+
+/// The day a definition was graded first, as `trust.yaml` says.
+fn graded(ont: &Ontology, kind: Listed, name: &str) -> Option<NaiveDate> {
     use crate::trust::Kind as T;
     let kinds: &[T] = match kind {
         Listed::Entity => &[T::Entity, T::Binding],
@@ -757,7 +821,7 @@ pub fn words(c: &Counts, kind: Listed, name: &str, ont: &Ontology, today: NaiveD
         (_, m, Some(l)) if m > 0 => format!("AIs read this {} in the last 30 days · last {}", times(m), when(l, today)),
         (_, _, Some(l)) => format!("No AI has read this in 30 days · last {}", when(l, today)),
         // never read: "yet" for one made after counting began, or while counting is younger than 30 days
-        _ if c.days_on(today) <= QUIET_DAYS || born(ont, kind, name).zip(day(&c.since)).is_some_and(|(b, s)| b >= s) => "No AI has read this yet".into(),
+        _ if c.days_on(today) <= QUIET_DAYS || born(c, c.noted(), ont, kind, name, today).zip(day(&c.since)).is_some_and(|(b, s)| b >= s) => "No AI has read this yet".into(),
         _ => "No AI has read this in 30 days".into(),
     })
 }
@@ -776,13 +840,14 @@ pub fn unread(c: &Counts, ont: &Ontology, today: NaiveDate) -> Option<Json> {
         return None;
     }
     let retired = ont.retired_tags();
+    let noted = c.noted();
     let mut rows: Vec<(String, Listed, String)> = Vec::new();
     for (kind, name) in definitions(ont) {
         let k = key(kind, &name);
         if c.keep.get(&k).and_then(|d| day(d)).is_some_and(|until| until > today) || crate::ontology::retired_tag(&retired, &name).is_some() {
             continue;
         }
-        if born(ont, kind, &name).is_some_and(|b| (today - b).num_days() < QUIET_DAYS) {
+        if born(c, noted, ont, kind, &name, today).is_some_and(|b| (today - b).num_days() < QUIET_DAYS) {
             continue;
         }
         let e = c.read.get(&k);
@@ -971,6 +1036,44 @@ mod tests {
         assert_eq!(words(&c, Listed::Entity, "Scorecard", &ont, t).unwrap(), "No AI has read this yet");
         c.counting = false;
         assert!(words(&c, Listed::Entity, "Partner", &ont, t).is_none());
+    }
+
+    #[test]
+    fn a_definition_counting_saw_lately_is_not_asked_about() {
+        // the ontology review's S6: GlobexFeed was added by hand last week, nobody graded it
+        let dir = folder("born");
+        std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        for e in ["Partner", "PartnerScorecard", "GlobexFeed", "Brand"] {
+            std::fs::write(dir.join(format!("types/{}.yaml", e.to_lowercase())), format!("entity: {}\ndescription: One of Acme's.\nproperties:\n  id: {{ type: string, key: true, description: Its id. }}\n", e)).unwrap();
+        }
+        let (ont, _) = crate::load_ontology(&dir).unwrap();
+        let t = d("2026-12-16");
+        let mut c = Counts { since: "2026-11-06".into(), ..Counts::default() };
+        let mut partner = Entry { last: "2026-12-16".into(), total: 25, first: "2026-11-06".into(), ..Default::default() };
+        partner.days.insert("2026-12-16".into(), 25);
+        c.read.insert("entity:Partner".into(), partner);
+        c.read.insert("entity:PartnerScorecard".into(), Entry { first: "2026-11-06".into(), ..Default::default() });
+        c.read.insert("entity:GlobexFeed".into(), Entry { first: "2026-12-10".into(), ..Default::default() });
+        // Brand has no note while counting notes every definition: it is newer than the last note
+        let names = |u: &Json| u["rows"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let u = unread(&c, &ont, t).unwrap();
+        assert_eq!(names(&u), ["PartnerScorecard"], "{:#}", u);
+        assert_eq!(words(&c, Listed::Entity, "GlobexFeed", &ont, t).unwrap(), "No AI has read this yet");
+        assert_eq!(words(&c, Listed::Entity, "PartnerScorecard", &ont, t).unwrap(), "No AI has read this in 30 days");
+        // a file with no notes at all (counting before 0.4.23's review): every definition reads as old, as before
+        for e in c.read.values_mut() {
+            e.first.clear();
+        }
+        assert_eq!(names(&unread(&c, &ont, t).unwrap()).len(), 3);
+        // two servers' notes: the earlier day stays
+        let mut o = c.clone();
+        o.read.insert("entity:Brand".into(), Entry { first: "2026-12-01".into(), ..Default::default() });
+        let mut th = c.clone();
+        th.read.insert("entity:Brand".into(), Entry { first: "2026-11-20".into(), ..Default::default() });
+        let both = Counts::from_bytes(&add_up(&c.to_bytes(), &o.to_bytes(), &th.to_bytes())).unwrap();
+        assert_eq!(both.read["entity:Brand"].first, "2026-11-20");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

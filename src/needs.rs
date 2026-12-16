@@ -379,17 +379,51 @@ pub fn changes_of(ont: &Ontology, p: &crate::proposals::Proposal) -> (Vec<(Liste
 /// Who a waiting suggestion waits for: for each definition it changes, `waits_for` on the space as it is (on the
 /// space with the suggestion, for one it adds). Each person once, with the first definition that is theirs.
 pub fn suggestion_waits_for(ont: &Ontology, p: &crate::proposals::Proposal) -> Vec<(Waiter, String)> {
-    let (changed, after) = changes_of(ont, p);
+    let read = read_suggestion(ont, p);
     let mut out: Vec<(Waiter, String)> = Vec::new();
-    for (k, n) in changed {
-        let here = if has(ont, k, &n) { Some(ont) } else { after.as_ref().filter(|a| has(a, k, &n)) };
-        for w in here.map(|o| waits_for(o, k, &n)).unwrap_or_default() {
+    for (k, n) in read.changed.iter().cloned() {
+        let ws = if has(ont, k, &n) { waits_for(ont, k, &n) } else { read.added.iter().find(|(x, _)| x.0 == k && x.1 == n).map(|(_, w)| w.clone()).unwrap_or_default() };
+        for w in ws {
             if !out.iter().any(|(x, _)| crate::people::fold(&x.name) == crate::people::fold(&w.name)) {
                 out.push((w, n.clone()));
             }
         }
     }
     out
+}
+
+/// What a waiting suggestion changes, read once and kept (0.4.23 review: For you laid every waiting suggestion over
+/// the whole space, twice, on every call): the definitions it changes, and for one only the suggestion has, who it
+/// would wait for on the space with the suggestion laid over.
+struct Read {
+    changed: Vec<(Listed, String)>,
+    added: Vec<((Listed, String), Vec<Waiter>)>,
+}
+
+/// Kept by (space, suggestion, a print of its texts and of what decides who waits: the areas and People).
+type ReadKey = (std::path::PathBuf, String, u64);
+static READ: std::sync::Mutex<Vec<(ReadKey, std::sync::Arc<Read>)>> = std::sync::Mutex::new(Vec::new());
+const READ_KEPT: usize = 500;
+
+fn read_suggestion(ont: &Ontology, p: &crate::proposals::Proposal) -> std::sync::Arc<Read> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (f, t, b) in p.parts() {
+        (f, t, b).hash(&mut h);
+    }
+    format!("{:?}{:?}", ont.manifest.domains, ont.people).hash(&mut h);
+    let key = (ont.root.clone(), p.id.clone(), h.finish());
+    if let Some((_, r)) = READ.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
+        return r.clone();
+    }
+    let (changed, after) = changes_of(ont, p);
+    let added = changed.iter().filter(|(k, n)| !has(ont, *k, n)).filter_map(|(k, n)| after.as_ref().filter(|a| has(a, *k, n)).map(|a| ((*k, n.clone()), waits_for(a, *k, n)))).collect();
+    let r = std::sync::Arc::new(Read { changed, added });
+    let mut kept = READ.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|(k, _)| *k != key);
+    kept.insert(0, (key, r.clone()));
+    kept.truncate(READ_KEPT);
+    r
 }
 
 /// One person, as `for_person` reads a name: the name the space writes for them and, when the name is a sign-in
@@ -482,7 +516,7 @@ pub fn for_person(ont: &Ontology, me: &str, around: &Around, hide: Option<&Priva
     }
     for p in around.pending.iter().filter(|p| p.status == "pending").take(READ_SUGGESTIONS) {
         if let Some(set) = hide.filter(|s| !s.is_empty()) {
-            let (changed, _) = changes_of(ont, p);
+            let changed = &read_suggestion(ont, p).changed;
             if crate::private::waits_private(p, scrub.as_ref()) || p.parts().iter().any(|(f, _, _)| !crate::private::in_file(set, f).is_empty()) || changed.iter().any(|(k, n)| hidden(*k, n)) {
                 held += 1;
                 continue;
