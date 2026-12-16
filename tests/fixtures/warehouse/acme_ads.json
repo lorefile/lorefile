@@ -1,0 +1,52 @@
+{
+  "source": { "kind": "bigquery", "project": "acme-data", "dataset": "acme_ads" },
+  "tables": [
+    { "name": "accounts", "comment": "One row per advertiser account.", "rows": 212,
+      "columns": [
+        { "name": "account_id", "type": "STRING", "key": true, "comment": "The account's id in the ads platform." },
+        { "name": "account_name", "type": "STRING", "comment": "The account's name." },
+        { "name": "currency", "type": "STRING", "distinct": 2, "values": ["USD", "EUR"], "comment": "The account's billing currency." },
+        { "name": "customer_email", "type": "STRING", "description": "Who gets the invoices." },
+        { "name": "created_at", "type": "TIMESTAMP", "comment": "When the account was opened." }
+      ] },
+    { "name": "campaigns", "comment": "One row per campaign.", "rows": 1840,
+      "columns": [
+        { "name": "campaign_id", "type": "STRING", "key": true, "comment": "The campaign's id." },
+        { "name": "account_id", "type": "STRING", "comment": "The account the campaign belongs to." },
+        { "name": "name", "type": "STRING", "comment": "The campaign's name." },
+        { "name": "budget", "type": "NUMERIC", "comment": "The daily budget, in the account's currency." },
+        { "name": "status", "type": "STRING", "distinct": 3, "values": ["ACTIVE", "PAUSED", "REMOVED"] },
+        { "name": "start_date", "type": "DATE", "comment": "The first day it runs." },
+        { "name": "objective", "type": "STRING", "description": "What the campaign is meant to get: clicks, sign-ups or sales." }
+      ] },
+    { "name": "ad_groups", "description": "One group of ads inside a campaign.", "rows": 6104,
+      "columns": [
+        { "name": "ad_group_id", "type": "STRING", "key": true, "comment": "The ad group's id." },
+        { "name": "campaign_id", "type": "STRING", "comment": "The campaign it is in." },
+        { "name": "name", "type": "STRING", "comment": "The ad group's name." },
+        { "name": "bid_strategy", "type": "STRING", "description": "How bids are set for its ads." }
+      ] },
+    { "name": "ads", "comment": "One row per ad.", "rows": 48210,
+      "columns": [
+        { "name": "ad_id", "type": "STRING", "key": true, "comment": "The ad's id." },
+        { "name": "ad_group_id", "type": "STRING", "comment": "The ad group it is in." },
+        { "name": "campaign_id", "type": "STRING", "comment": "The campaign it runs in." },
+        { "name": "headline", "type": "STRING", "comment": "The ad's headline." },
+        { "name": "status", "type": "STRING", "distinct": 3, "values": ["ENABLED", "PAUSED", "REMOVED"] }
+      ] },
+    { "name": "ad_stats_daily", "comment": "One row per ad per day.", "rows": 48210,
+      "columns": [
+        { "name": "date", "type": "DATE", "key": true, "comment": "The day." },
+        { "name": "ad_id", "type": "STRING", "key": true, "comment": "The ad." },
+        { "name": "impressions", "type": "INT64", "comment": "Times the ad was shown that day." },
+        { "name": "clicks", "type": "INT64", "comment": "Clicks on the ad that day." },
+        { "name": "cost", "type": "NUMERIC", "comment": "What the ad cost that day, in the account's currency." }
+      ] },
+    { "name": "tmp_ads_bak", "rows": 48000,
+      "columns": [
+        { "name": "ad_id", "type": "STRING" },
+        { "name": "headline", "type": "STRING" }
+      ] }
+  ],
+  "foreign_keys": [ { "from": "ads.ad_group_id", "to": "ad_groups.ad_group_id" } ]
+}

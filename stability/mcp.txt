@@ -71,6 +71,61 @@ learn_run steps[]                                                [experimental] 
 learn_run steps[].action                                         [experimental] text, required
 learn_run steps[].n                                              [experimental] whole number, required
 learn_run steps[].result                                         [experimental] text
+learn_schema                                                     experimental, may change the space (a person accepts)
+learn_schema answers                                             {area, by, tables}
+learn_schema answers.area                                        text
+learn_schema answers.by                                          text
+learn_schema answers.tables                                      map of {skip, entity, key}
+learn_schema answers.tables.*                                    {skip, entity, key}
+learn_schema answers.tables.*.entity                             text
+learn_schema answers.tables.*.key                                list of text
+learn_schema answers.tables.*.skip                               true or false
+learn_schema checked                                             list of {from, to, rows, unmatched}
+learn_schema checked[]                                           {from, to, rows, unmatched}
+learn_schema checked[].from                                      text, required
+learn_schema checked[].rows                                      whole number, required
+learn_schema checked[].to                                        text, required
+learn_schema checked[].unmatched                                 whole number, required
+learn_schema foreign_keys                                        list of {from, to, name}
+learn_schema foreign_keys[]                                      {from, to, name}
+learn_schema foreign_keys[].from                                 any value, required
+learn_schema foreign_keys[].name                                 text
+learn_schema foreign_keys[].to                                   any value, required
+learn_schema joins_seen                                          list of {left, right, queries}
+learn_schema joins_seen[]                                        {left, right, queries}
+learn_schema joins_seen[].left                                   text, required
+learn_schema joins_seen[].queries                                whole number, required
+learn_schema joins_seen[].right                                  text, required
+learn_schema reason                                              text
+learn_schema replaces                                            text
+learn_schema source                                              {kind, connection, project, dataset, database, schema, account, warehouse}, required
+learn_schema source.account                                      text
+learn_schema source.connection                                   text
+learn_schema source.database                                     text
+learn_schema source.dataset                                      text
+learn_schema source.kind                                         text, required
+learn_schema source.project                                      text
+learn_schema source.schema                                       text
+learn_schema source.warehouse                                    text
+learn_schema tables                                              list of {name, comment, description, rows, type, columns}, required
+learn_schema tables[]                                            {name, comment, description, rows, type, columns}
+learn_schema tables[].columns                                    list of {name, type, key, comment, description, distinct, empty, values, mode, nullable}, required
+learn_schema tables[].columns[]                                  {name, type, key, comment, description, distinct, empty, values, mode, nullable}
+learn_schema tables[].columns[].comment                          text
+learn_schema tables[].columns[].description                      text
+learn_schema tables[].columns[].distinct                         whole number
+learn_schema tables[].columns[].empty                            whole number
+learn_schema tables[].columns[].key                              true or false
+learn_schema tables[].columns[].mode                             text
+learn_schema tables[].columns[].name                             text, required
+learn_schema tables[].columns[].nullable                         true or false
+learn_schema tables[].columns[].type                             text
+learn_schema tables[].columns[].values                           list of text
+learn_schema tables[].comment                                    text
+learn_schema tables[].description                                text
+learn_schema tables[].name                                       text, required
+learn_schema tables[].rows                                       whole number
+learn_schema tables[].type                                       text
 list                                                             stable, reads only
 list about                                                       text
 list approver                                                    text
@@ -207,8 +262,10 @@ propose_patch op add_property.datatype                           a value
 propose_patch op add_property.description                        a value
 propose_patch op add_property.key                                a value
 propose_patch op add_property.property                           a value, required
+propose_patch op add_property.sensitivity                        a value
 propose_patch op add_property.type                               a value, required
 propose_patch op add_property.unit                               a value
+propose_patch op add_property.values                             a value
 propose_patch op add_question                                    [experimental] an op
 propose_patch op add_question.also_asked                         [experimental] a value
 propose_patch op add_question.answer                             [experimental] a value, required

@@ -80,11 +80,17 @@ pub fn plan_many(ont: &Ontology, ops: &[Json]) -> Result<BatchPlan, String> {
 /// `plan_many` on top of files not written yet (a proposal being accepted with a person's
 /// fixes): the ops read those texts, and the result holds them plus whatever the ops changed.
 pub fn plan_many_over(ont: &Ontology, start: &[(String, String)], ops: &[Json]) -> Result<BatchPlan, String> {
-    if ops.is_empty() {
-        return Err("`ops` is empty".into());
-    }
     if ops.len() > 40 {
         return Err("at most 40 ops in one batch".into());
+    }
+    plan_many_unbounded(ont, start, ops)
+}
+
+/// `plan_many_over` without the 40-op limit, which is the agent's: a tool's own plan (`learn_schema`,
+/// 0.4.22) goes through the same planner however many ops it makes. Never reached from the MCP `ops`.
+pub(crate) fn plan_many_unbounded(ont: &Ontology, start: &[(String, String)], ops: &[Json]) -> Result<BatchPlan, String> {
+    if ops.is_empty() {
+        return Err("`ops` is empty".into());
     }
     let mut pending: HashMap<String, String> = start.iter().cloned().collect();
     let mut order: Vec<String> = start.iter().map(|(f, _)| f.clone()).collect();
@@ -512,6 +518,11 @@ pub struct Patch {
 }
 
 /// Names go into file names, URLs and the page: letters, digits, spaces and `_ . -`, starting with a letter.
+/// Whether `s` can be an entity's name as `add_type` takes it (`learn_schema`, 0.4.22).
+pub(crate) fn plain_entity_name(s: &str) -> bool {
+    plain_name(s, "an entity name").is_ok()
+}
+
 fn plain_name(s: &str, what: &str) -> Result<(), String> {
     let ok = s.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == ' ')
@@ -574,7 +585,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_type" => (&["name"], &["domain", "description", "properties", "key", "extends", "where"]),
         "set_kind_of" => (&["type", "extends"], &["where"]),
         "make_parent" => (&["name", "children"], &["description", "fields"]),
-        "add_property" => (&["type", "property"], &["datatype", "description", "unit", "key", "column"]),
+        "add_property" => (&["type", "property"], &["datatype", "description", "unit", "key", "column", "values", "sensitivity"]),
         "add_function" => (&["function", "kind"], &["description", "inputs", "outputs", "server", "tool", "args", "url", "method", "owner", "caveats", "may_be_called_by", "file", "steps", "auth", "writes_back"]),
         "set_does" => (&["action", "?does"], &[]),
         "set_owner" => (&["kind", "name", "?owner"], &[]),
@@ -3845,6 +3856,19 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let desc = field(body, "description");
             if !desc.is_empty() {
                 pm.insert(key("description"), Yaml::String(desc.to_string()));
+            }
+            // an enum's values, and who may see the field's values (0.4.22: a draft from a warehouse marks a
+            // column named like personal data)
+            if let Some(vals) = body.get("values").filter(|v| !v.is_null()) {
+                let list = vals.as_array().ok_or("`values` is the list of an enum field's values")?;
+                if datatype != "enum" {
+                    return Err("`values` are an enum field's: say `datatype: enum`".into());
+                }
+                pm.insert(key("values"), Yaml::Sequence(list.iter().map(|v| serde_yaml::to_value(v).unwrap_or(Yaml::Null)).collect()));
+            }
+            let sensitivity = field(body, "sensitivity");
+            if !sensitivity.is_empty() {
+                pm.insert(key("sensitivity"), Yaml::String(sensitivity.to_string()));
             }
             serde_yaml::from_value::<crate::schema::Property>(Yaml::Mapping(pm.clone())).map_err(|e| format!("field `{}`: {}", prop, e))?;
             let column = field(body, "column").to_string();

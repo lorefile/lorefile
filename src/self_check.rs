@@ -16,6 +16,10 @@
 //! - W185 (0.4.21): a person's own AI raises a question `by` a name nobody here goes by (not that person, not an
 //!   owner, nobody in `people.yaml`, no team member). Lorefile knows which person the AI works for (My branch),
 //!   so a question it raises for them is `by` them, never their company.
+//! - W186 (0.4.22): a new link with `via` joins two tables of one database source (bigquery, snowflake, postgres,
+//!   mysql, redshift, databricks), and nothing says how the join is known: no decision on it, and its description
+//!   says neither declared nor counted nor guessed. An AI that writes a join as a fact is caught here, so every
+//!   AI either says how it knows or sends the tables with `learn_schema`, which says it for them.
 
 use crate::decisions::Row;
 use crate::ontology::Ontology;
@@ -24,7 +28,7 @@ use crate::validate::{Diag, Level, Subject};
 /// Whether a warning is one of these: a question about what the suggestion means, which an agent may
 /// answer by leaving it as it is (a decision that answers nothing, a description still true).
 pub fn asks(d: &Diag) -> bool {
-    matches!(d.code, "W177" | "W178" | "W179" | "W180" | "W185")
+    matches!(d.code, "W177" | "W178" | "W179" | "W180" | "W185" | "W186")
 }
 
 /// What an answer says when every warning a suggestion adds is a question about what it means (`asks`):
@@ -175,6 +179,7 @@ fn found(before: &Ontology, after: &Ontology) -> Vec<(Diag, String)> {
     };
     let mut out = Vec::new();
     twice_over(before, after, &mut out);
+    nothing_vouches(before, after, &mut out);
     // a decision that says `private: true` is never quoted, wherever it sits (a row's own decisions too)
     let was: Vec<Row> = crate::decisions::all(before).into_iter().filter(|r| !r.private).collect();
     let now: Vec<Row> = crate::decisions::all(after).into_iter().filter(|r| !r.private).collect();
@@ -290,6 +295,45 @@ fn twice_over(before: &Ontology, after: &Ontology, out: &mut Vec<(Diag, String)>
                 old.qualified()
             ),
             format!("The new link {} joins {} and {}, which {} already joins.", rel.qualified(), rel.from, rel.to, old.qualified()),
+        ));
+    }
+}
+
+/// Words in a link's description that say how its join is known (W186): declared by the warehouse, counted, or
+/// said to be a guess.
+const KNOWN_BY: [&str; 15] = ["declared", "foreign key", "counted", "rows match", "match nothing", "unmatched", "guessed", "a guess", "checked", "not checked", "joined this way", "enforced", "verified", "confirmed", "constraint"];
+
+/// W186 (0.4.22): a new link with `via` between two entities bound to one database source, with no decision on it
+/// and a description that doesn't say how the join is known. Only what the suggestion adds: never a link the
+/// space already had.
+fn nothing_vouches(before: &Ontology, after: &Ontology, out: &mut Vec<(Diag, String)>) {
+    let was: std::collections::HashSet<String> = before.relationships.iter().map(|r| r.qualified()).collect();
+    for r in after.relationships.iter().filter(|r| r.retired.is_none() && r.via.is_some() && !was.contains(&r.qualified())) {
+        let (Some(a), Some(b)) = (after.types.get(&r.from).and_then(|t| t.source.as_ref()), after.types.get(&r.to).and_then(|t| t.source.as_ref())) else { continue };
+        if a.connection != b.connection {
+            continue;
+        }
+        let Some(src) = after.sources.get(&a.connection) else { continue };
+        if !crate::warehouse::DATABASES.contains(&src.kind.trim().to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        if !r.decided.is_empty() {
+            continue;
+        }
+        let low = r.description.to_lowercase();
+        if KNOWN_BY.iter().any(|w| low.contains(w)) {
+            continue;
+        }
+        out.push(warn(
+            "W186",
+            &r.file,
+            ("entity", r.from.clone()),
+            format!(
+                "link `{}` joins two tables of {} and nothing says how the join is known. Fix: say it in the description (declared in the warehouse, or counted: N rows, M unmatched), or add an open question on the link, or send the tables with `learn_schema`",
+                r.qualified(),
+                src.connection
+            ),
+            format!("The new link {} joins two tables of {}, and nothing says whether the join was declared, counted or guessed.", r.qualified(), src.connection),
         ));
     }
 }

@@ -464,9 +464,11 @@ enum Cmd {
         #[arg(long, value_name = "FOLDER_OR_XLSX", conflicts_with_all = ["from_schema", "from_markdown", "template"])]
         from_sheets: Option<PathBuf>,
         /// A database's column list as a CSV (table, column, type, is_key, comment), as
-        /// information_schema.columns exports it: one entity per table, bound to it. Lorefile never
+        /// information_schema.columns exports it: one entity per table, bound to it. Or a `.json` table
+        /// list, as `learn_schema` takes it [experimental]: entities, fields, keys and the joins, each
+        /// saying how it is known, added to what the space has as one proposal. Lorefile never
         /// connects to the database.
-        #[arg(long, value_name = "CSV", conflicts_with_all = ["from_markdown", "template"])]
+        #[arg(long, value_name = "CSV_OR_JSON", conflicts_with_all = ["from_markdown", "template"])]
         from_schema: Option<PathBuf>,
         /// Markdown notes written by `export --markdown` and edited in a notes app [experimental]:
         /// changed descriptions, new words and new links come back as one proposal for a person to
@@ -1171,6 +1173,11 @@ pub fn main() -> Result<()> {
         }
         if from_sheets.is_some() || from_schema.is_some() {
             let Some(into) = into else { bail!("--into <folder> says which space to create or extend") };
+            // a table list as `learn_schema` takes it (0.4.22): the same engine
+            if let Some(p) = from_schema.as_ref().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))) {
+                let o = SchemaJson { connection: connection.as_deref(), kind: kind.as_deref(), area: area.as_deref(), by: by.as_deref(), reason: reason.as_deref() };
+                return import_schema_json(p, into, &o, cli.dir.as_deref(), *report, cli.json);
+            }
             let source = match (from_sheets, from_schema) {
                 (Some(p), _) => SheetsSource::Sheets(p.clone()),
                 (None, Some(p)) => SheetsSource::Schema(p.clone(), sheets::SchemaOptions { connection: connection.clone(), kind: kind.clone(), area: area.clone() }),
@@ -2271,6 +2278,122 @@ fn import_sheets(source: SheetsSource, into: &Path, by: Option<&str>, reason: Op
     }
     if matches!(done.landed, sheets::Landed::Written { .. }) {
         eprintln!("Next: lorefile validate --dir {} --layout", done.dir.display());
+    }
+    Ok(())
+}
+
+/// What `import --from-schema file.json` takes from the command line besides the file.
+struct SchemaJson<'a> {
+    connection: Option<&'a str>,
+    kind: Option<&'a str>,
+    area: Option<&'a str>,
+    by: Option<&'a str>,
+    reason: Option<&'a str>,
+}
+
+/// `lorefile import --from-schema acme_ads.json --into <space>` (0.4.22, experimental): a table list as `learn_schema`
+/// takes it, drafted by the same engine (`crate::warehouse`) and queued as one proposal on its own imports/<id>
+/// branch. The person running it is who is asked about the joins nobody counted.
+fn import_schema_json(file: &Path, into: &Path, o: &SchemaJson, spaces_root: Option<&Path>, report: bool, as_json: bool) -> Result<()> {
+    if !into.join("ontology.yaml").is_file() && !into.join("ontology.yml").is_file() {
+        bail!("{} is not a space (no ontology.yaml): make it first (`lorefile init {}`), then import the table list into it", into.display(), into.display());
+    }
+    let meta = std::fs::metadata(file).map_err(|e| anyhow::anyhow!("{}: {}", file.display(), e))?;
+    if meta.len() as usize > crate::bundle::MAX_BYTES {
+        bail!("{} is {:.1} MB; one import takes at most {:.0} MB. Send one dataset, or one name prefix, at a time", file.display(), meta.len() as f64 / 1_048_576.0, crate::bundle::MAX_BYTES as f64 / 1_048_576.0);
+    }
+    let text = std::fs::read_to_string(file).map_err(|e| anyhow::anyhow!("{}: {}", file.display(), e))?;
+    let mut args: Json = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{} is not JSON: {}", file.display(), e))?;
+    // the command line's words win over the file's
+    if let Some(c) = o.connection {
+        args["source"]["connection"] = json!(c);
+    }
+    if let Some(k) = o.kind {
+        args["source"]["kind"] = json!(k);
+    }
+    if args.get("answers").is_none_or(|a| a.is_null()) {
+        args["answers"] = json!({});
+    }
+    if let Some(a) = o.area {
+        args["answers"]["area"] = json!(a);
+    }
+    if let Some(b) = o.by {
+        args["answers"]["by"] = json!(b);
+    }
+    let input = crate::warehouse::parse(&args).map_err(|e| anyhow::anyhow!("{}: {}. Nothing was queued", file.display(), e))?;
+    let ont = Ontology::from_raw(crate::loader::load(into)?);
+    let before = validate::validate(&ont);
+    let (by_name, kept) = trust::import_by_words(o.by);
+    if !kept {
+        eprintln!("note  --by {:?} is not a short plain name (letters, digits, spaces and . - ' _, at most 60, without \"via\"), so the import is graded as a person's", o.by.unwrap_or(""));
+    }
+    let ctx = crate::warehouse::Ctx { person: o.by.map(str::trim).filter(|b| !b.is_empty()).map(str::to_string), agent: None, today: trust::today() };
+    let d = crate::warehouse::plan(&ont, &input, &ctx).map_err(|e| anyhow::anyhow!("{}. Nothing was queued", e))?;
+    let answer = crate::warehouse::answer(&d);
+    let say_notes = |d: &crate::warehouse::Drafted| {
+        for j in &d.joins {
+            eprintln!("  {} {} → {}: {}", if j.there { "=" } else { "+" }, j.link, j.to, j.words);
+        }
+        for l in &d.look_first {
+            eprintln!("look at this first: {}", l);
+        }
+        for l in &d.left_out {
+            eprintln!("left out: {}", l);
+        }
+        if report {
+            for n in &d.notes {
+                eprintln!("note  {}", n);
+            }
+        } else if !d.notes.is_empty() {
+            eprintln!("{} notes on what was guessed or left for a person; add --report to list them", d.notes.len());
+        }
+    };
+    if d.ops.is_empty() {
+        if as_json {
+            print_json(&json!({ "from": file, "into": into, "draft": answer, "landed": { "written": false, "queued": Json::Null, "files": 0 } }));
+            return Ok(());
+        }
+        say_notes(&d);
+        eprintln!("Nothing to propose: {} the space already has {} left alone.", crate::warehouse::things(d.left_alone), if d.left_alone == 1 { "was" } else { "were" });
+        return Ok(());
+    }
+    let plan = patch::plan_many_unbounded(&ont, &[], &d.ops).map_err(|e| anyhow::anyhow!("{}. Nothing was queued", e))?;
+    let files = plan.files;
+    let mut mine: Vec<(String, String)> = files.clone();
+    mine.sort();
+    let waiting = proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && {
+        let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
+        theirs.sort();
+        theirs == mine
+    });
+    if let Some(w) = waiting {
+        if as_json {
+            print_json(&json!({ "from": file, "into": into, "draft": answer, "already_waiting": w.id, "landed": { "written": false, "queued": Json::Null, "files": 0 } }));
+            return Ok(());
+        }
+        say_notes(&d);
+        eprintln!("Already waiting as {}, exactly as this table list drafts it: nothing new was queued.", w.id);
+        return Ok(());
+    }
+    let reason = o.reason.map(str::trim).filter(|r| !r.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Drafted from the table list of {} {} ({}).", crate::warehouse::kind_words(&input.source.kind), crate::warehouse::where_words(&input.source), file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+    let summary = edit::sentence(&d.line);
+    let q = crate::bundle::queue(&ont, &before, spaces_root.unwrap_or(into), &files, &reason, &by_name, &summary, crate::bundle::IMPORT, true).map_err(|e| anyhow::anyhow!(e))?;
+    if as_json {
+        print_json(&json!({ "from": file, "into": into, "draft": answer, "landed": { "written": false, "queued": q.proposal.id, "branch": q.proposal.branch, "files": q.files }, "warnings": q.warnings }));
+        return Ok(());
+    }
+    eprintln!("{}", summary);
+    say_notes(&d);
+    eprintln!("✓ checked as one with {}: 0 new errors · {} new warnings", into.display(), q.warnings);
+    match &q.proposal.branch {
+        Some(b) => eprintln!("Queued as one proposal, {} ({} files), on its own branch {}. main and the folder are untouched until a person accepts it in the page (Agents › To review, or History › Branches); Accept merges it.", q.proposal.id, q.files, b),
+        None => eprintln!("Queued as one proposal, {} ({} files). Nothing was written; a person accepts it in the page (Agents › To review).", q.proposal.id, q.files),
+    }
+    if d.open > 0 {
+        eprintln!("{} open: {} nobody has counted. Count each with your own login, or answer the question on the page.", if d.open == 1 { "1 question is" } else { "Questions are" }, if d.open == 1 { "a join" } else { "joins" });
+    }
+    if d.left_alone > 0 {
+        eprintln!("{} the space already has {} left alone.", crate::warehouse::things(d.left_alone), if d.left_alone == 1 { "was" } else { "were" });
     }
     Ok(())
 }

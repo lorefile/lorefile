@@ -1344,7 +1344,7 @@ const SAY_WHO: &str = "Say who you are first: type your name, so every change sa
 
 /// Requests that read, sent as POST: they change nothing, so they need no name.
 fn reads_by_post(path: &str, body: &Json) -> bool {
-    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/api/auth/reveal" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle"))
+    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/api/auth/reveal" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle" | "learn_schema"))
 }
 
 /// No `Origin` (a client that is not a browser), or one that names the `Host`.
@@ -5356,7 +5356,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     if method == Method::Post && path == "/api/patch" {
         crate::decisions::stamp_person_body(&mut body, crate::policy::is_on(&st.ont));
     }
-    let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle");
+    let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle" | "learn_schema");
     let is_write = as_tool
         || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people" || path == "/api/seen" || path == "/api/migrate" || path == "/api/remove_copy"))
         || (method == Method::Delete && path == "/api/file");
@@ -5585,6 +5585,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     crate::sources::describe_more(ont, &st.data(), &crate::proposals::list(&st.dir), &mut j);
                     // the page shows everything, a private definition tagged (format 5 spec, B5)
                     crate::private::tag_described(&mut j, ont, st.private_set());
+                    // a join a draft from a warehouse made and nobody checked (0.4.22): the Links tab's "Not checked"
+                    crate::warehouse::put_unverified(ont, &mut j, false);
                     json_response(200, &j)
                 }
                 // an area by its name, when nothing else has it, as MCP describe answers
