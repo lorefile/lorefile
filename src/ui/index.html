@@ -1220,7 +1220,7 @@ async function pubDo(what, save){
   if (what === 'discard' && !confirm(`Throw away ${plural(live.length, 'save')}${live.some(x => x.agent) ? ` (${live.filter(x => x.agent).length} from your AIs)` : ''}? Your AIs stop seeing them. This can't be undone.`)) return;
   if (!decideName()) return;
   const r = await post(B + '/api/draft/' + what, save ? { save } : what === 'publish' ? { tip: r0.tip } : {});
-  toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit, link: what === 'publish' && !REVIEW_ONLY() ? { label: 'Mark a release', js: "go('history');relMarkOpen()" } : null });
+  toast(r.error ? { error: r.error } : { written: true, summary: r.summary, commit: r.commit, link: what === 'publish' && !REVIEW_ONLY() ? { label: 'Mark a release', run: () => { go('history'); relMarkOpen(); } } : null });
   await loadSummary();
   if (!r.error && (what === 'publish' || what === 'discard')) { go('home'); return; }
   // the branch moved under the screen (an AI saved again): the screen is read again, nothing was published
@@ -1623,8 +1623,10 @@ function toast(r){
   const git = r.draft && r.written ? (AUTH && AUTH.review_required ? ' · in your branch, until another person accepts it' : TEAM_ON() ? ' · in your branch, until you ask for a review or publish' : ' · in your branch: you and your AIs see it until you publish') : (r.commit ? ` · saved to history (${r.commit})` : (r.git_error ? ` · git: ${r.git_error}` : (r.written && nested() ? ' · uncommitted, review with git diff' : '')));
   let h = r.written ? `✓ ${esc(r.summary || ('Saved ' + r.file))}${esc(git)}` : (r.error ? `✗ ${esc(r.error)}` : (r.refused ? `✗ ${esc(r.refused)}` : `✗ Not saved: ${r.errors || 0} error(s). Nothing was written.`));
   for (const d of (r.diagnostics || []).slice(0, 4)) h += `<div class="d ${d.level}">${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)}</div>`;
-  if (r.link && r.written) h += ` <button type="button" class="lnk" onclick="this.closest('.toast').remove();${esc(r.link.js)}">${esc(r.link.label)}</button>`;
-  el.innerHTML = h; document.body.appendChild(el); setTimeout(() => el.remove(), r.written ? (r.link ? 9000 : 4500) : 9000);
+  if (r.link && r.written) h += ` <button type="button" class="lnk t-link">${esc(r.link.label)}</button>`;
+  el.innerHTML = h; document.body.appendChild(el);
+  const tl = el.querySelector('.t-link'); if (tl) tl.onclick = () => { el.remove(); r.link.run(); };
+  setTimeout(() => el.remove(), r.written ? (r.link ? 9000 : 4500) : 9000);
 }
 const ro = () => !O.editable;
 // the space lives inside some other project's repository: that repository keeps the history, and the page leaves commits to you

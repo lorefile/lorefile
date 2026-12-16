@@ -4923,7 +4923,17 @@ impl Hub<'_> {
             return Ok((None, said));
         }
         let repo = match history {
-            Some(root) => crate::branch::Repo::of(&l.dir, root)?,
+            Some(root) => match crate::branch::Repo::of(&l.dir, root) {
+                Ok(repo) => repo,
+                // git does not answer: a summary goes on without its release line (its History line says why),
+                // and `releases` says so in its own answer; only a read at a release needs git to go on
+                Err(_) if ask.release.is_none() && tool == "summary" => return Ok((None, said)),
+                Err(e) if ask.release.is_none() && tool == "releases" => {
+                    said.answer = Some(Err(e));
+                    return Ok((None, said));
+                }
+                Err(e) => return Err(e),
+            },
             None => None,
         };
         let sees = (ask.private && self.may_private) || l.public().is_none();
