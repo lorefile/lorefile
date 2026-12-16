@@ -4952,7 +4952,10 @@ impl Hub<'_> {
             return Ok((Some(view), said));
         }
         if tool == "summary" {
-            said.line = crate::releases::summary_line(l, &repo, &shown).map(|(line, _)| line);
+            // a person's own AI reads main with their branch laid over it, unless the space keeps private definitions
+            let on_branch = self.mine.is_some() && (self.may_private || l.public().is_none());
+            let you_read = if on_branch { format!("{} with your branch laid over it (a release is read alone)", repo.main) } else { repo.main.clone() };
+            said.line = crate::releases::summary_line(l, &repo, &shown, &you_read).map(|(line, _)| line);
         }
         if tool == "releases" {
             said.answer = Some(self.releases_answer(l, &repo, ask.list_name.as_deref(), &shown));
@@ -4986,7 +4989,7 @@ impl Hub<'_> {
             let view = crate::releases::view(l, repo, &r)?;
             let s = crate::releases::since(l, &view, &r);
             let mut j = row(&all[i]);
-            j["say"] = json!(format!("{}. Compared as everyone's agents read the space: definitions kept private are not counted.", crate::releases::since_words(&repo.main, &s)));
+            j["say"] = json!(format!("{}. Compared as everyone's agents read the space: definitions kept private are not counted.", crate::releases::since_words(&format!("`{}`", repo.main), &s)));
             for k in ["changes_since", "changed", "counts", "changes"] {
                 j[k] = s[k].clone();
             }

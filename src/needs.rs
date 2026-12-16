@@ -325,7 +325,9 @@ pub fn page_of(kind: Listed, name: &str) -> String {
         Listed::Link => "links",
         Listed::Guardrail => "rules",
         Listed::Action => "actions",
-        Listed::Metric | Listed::Function => "logic",
+        Listed::Metric => "logic",
+        // the page opens a function at `#logic/fn:<name>` (0.4.23 review)
+        Listed::Function => return format!("#logic/fn:{}", name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect::<String>()),
         Listed::Source => "sources",
         Listed::Word => "words",
         Listed::Area => return "#areas".into(),

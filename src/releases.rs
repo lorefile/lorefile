@@ -52,7 +52,7 @@ pub const CHECKS_FROM_MAIN: &str = "Checks answer from main, never from a releas
 /// The read tools that take `release`.
 pub const READ_TOOLS: [&str; 6] = ["describe", "search", "list", "summary", "neighbors", "path"];
 /// What a release never holds, said in every answer read from one.
-pub const NOTHING_PRIVATE: &str = "A release keeps nothing from the private/ folder, which never enters history.";
+pub const NOTHING_PRIVATE: &str = "A release never holds what the private/ folder keeps.";
 /// A write sent while the page reads a release ("Read it").
 pub const READING: &str = "You are reading a release, which only shows how things were: go back to main to change anything.";
 
@@ -137,7 +137,9 @@ pub fn slug_of(name: &str) -> String {
 
 /// A name as it is kept: one line, 1 to 60 characters, no control characters.
 pub fn clean_name(name: &str) -> Result<String, String> {
-    let one: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // control characters and invisible format characters (bidi marks, zero-width spaces) are no part of a name: they
+    // make it read differently on the page and in an AI's words (0.4.23 review)
+    let one: String = name.chars().filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{ad}')).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let one = one.split_whitespace().collect::<Vec<_>>().join(" ");
     let n = one.chars().count();
     if n == 0 {
@@ -459,16 +461,17 @@ pub fn since_words(main_name: &str, s: &Json) -> String {
 }
 
 /// `summary`'s line, and the `release` object beside it (`name`, `id`, `at`, `by`, `changes_since`, `changed`).
-pub fn summary_line(main: &crate::spaces::Loaded, repo: &Repo, shown: &dyn Fn(&str) -> String) -> Option<(String, Json)> {
+/// `you_read`: what this caller reads, `main` or (a person's own AI) main with their branch laid over it.
+pub fn summary_line(main: &crate::spaces::Loaded, repo: &Repo, shown: &dyn Fn(&str) -> String, you_read: &str) -> Option<(String, Json)> {
     let real = latest(repo).ok()??;
     let view = view(main, repo, &real).ok();
     let s = view.as_ref().map(|v| since(main, v, &real));
     let r = real.shown(shown);
     let after = match &s {
-        Some(s) => format!(" {}.", cap(&since_words(&repo.main, s))),
+        Some(s) => format!(" {}.", since_words(&format!("`{}`", repo.main), s)),
         None => String::new(),
     };
-    let line = format!("Latest release: {}, {}, by {} (`release: \"{}\"` reads it; `releases` lists them).{} You read {}; say how what you read relates to the release when it helps the user.", r.name, r.day(), r.by, r.id, after, repo.main);
+    let line = format!("Latest release: {}, {}, by {} (`release: \"{}\"` reads it; `releases` lists them).{} You read {}; say how what you read relates to the release when it helps the user.", r.name, r.day(), r.by, r.id, after, you_read);
     let mut j = json!({ "name": r.name, "id": r.id, "at": r.at, "by": r.by });
     if let Some(s) = &s {
         j["changes_since"] = s["changes_since"].clone();
@@ -649,8 +652,8 @@ mod tests {
         assert_eq!(s["changes_since"], 1, "{}", s);
         assert_eq!(s["changed"], json!(["Partner"]), "the private word is never named: {}", s);
         assert_eq!(since_words("main", &s), "main has 1 change since (Partner)");
-        let (line, j) = summary_line(&main, &repo, &|t: &str| t.to_string()).unwrap();
-        assert!(line.starts_with("Latest release: December release, ") && line.contains("Main has 1 change since (Partner)."), "{}", line);
+        let (line, j) = summary_line(&main, &repo, &|t: &str| t.to_string(), "main").unwrap();
+        assert!(line.starts_with("Latest release: December release, ") && line.contains("`main` has 1 change since (Partner)."), "{}", line);
         assert_eq!(j["changes_since"], 1);
         assert_eq!(text_at(&repo, &r, "types/partner.yaml").unwrap(), None);
         let _ = fs::remove_dir_all(&d);

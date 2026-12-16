@@ -88,7 +88,7 @@ fn priyas_december_release_end_to_end() {
 
     // finance asks ChatGPT: summary says how main stands to the release, and never a private word
     let (sum, _) = ai(&srv, "summary", json!({}));
-    assert!(sum.contains("Latest release: December release, ") && sum.contains("by Priya Shah") && sum.contains("Main has 1 change since (Partner)."), "{}", sum);
+    assert!(sum.contains("Latest release: December release, ") && sum.contains("by Priya Shah") && sum.contains("`main` has 1 change since (Partner)."), "{}", sum);
     assert!(!sum.contains("golden handshake"), "{}", sum);
     // describe at the release: Partner is not in it, and main has it
     let (t, err) = ai(&srv, "describe", json!({ "name": "Partner", "release": "december-release" }));
@@ -117,7 +117,7 @@ fn priyas_december_release_end_to_end() {
     let (t, _) = ai(&srv, "releases", json!({ "name": "december-release" }));
     let j = json_of(&t);
     assert_eq!(j["changes"][0]["label"], "Partner", "{}", t);
-    assert!(j["say"].as_str().unwrap().starts_with("main has 1 change since (Partner)"), "{}", t);
+    assert!(j["say"].as_str().unwrap().starts_with("`main` has 1 change since (Partner)"), "{}", t);
 
     // Read it: the page reads the release, and can't write while it does
     let me = [("X-Lorefile-Me", "Priya Shah"), ("X-Lorefile-Release", "december-release")];

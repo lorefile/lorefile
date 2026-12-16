@@ -2325,7 +2325,7 @@ fn releases_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, space_id: &s
                 Ok(()) => {
                     proposals::log(&w.dir, &by, &format!("removed the release '{}'", r.name), "");
                     crate::events::emit(&w.dir, crate::events::release_removed(&r, &by, &main.ont));
-                    json_response_private(200, &json!({ "ok": true, "written": true, "summary": format!("Removed the name {}: {} and History keep every change", r.called(), repo.main) }))
+                    json_response_private(200, &json!({ "ok": true, "written": true, "summary": format!("Removed the name \u{201c}{}\u{201d}: {} and History keep every change", r.name, repo.main) }))
                 }
                 Err(e) => json_response_private(409, &json!({ "error": silent(e) })),
             }
@@ -2367,7 +2367,7 @@ fn release_go_back(req: &Asked, ctx: &Ctx, (space_id, spaces_root): (&str, &Path
     let n = if n == 0 { files.len() } else { n };
     let summary = crate::releases::go_back_words(r, n);
     let view = if d.is_some() { view_for(ctx, space_id, &main.dir, spaces_root, main.clone(), &id) } else { main.clone() };
-    let reason = if d.as_ref().is_some_and(|d| d.changes > 0) { "It goes on top of the saves already on your branch, and puts back what they changed too where the release has it otherwise.".to_string() } else { String::new() };
+    let reason = if d.as_ref().is_some_and(|d| d.changes > 0) { "It goes on top of the saves already on your branch, and also undoes what those saves changed where the release had it differently.".to_string() } else { String::new() };
     let note = Note { via: by, summary: &summary, reason: &reason, loaded: Some(&view.ont), ..Default::default() };
     let mut out = edit::apply_draft(&view.dir, cfg, repo, &id, d.as_ref(), &view.report, &files, &note, Some(("release", &r.name)));
     let mut j = out.to_json();

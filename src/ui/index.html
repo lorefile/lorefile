@@ -2165,7 +2165,7 @@ async function render(){
 // every screen's page is the reading column (design system Part 5); Home and the Graph are plates instead
 const main = (inner, extra, cls) => `<div class="main reading${cls && cls !== 'reading' ? ' ' + cls : ''}">${readingBar()}${inner}</div>${extra || ''}`;
 // "Read it" (named releases): the bar every screen starts with while the page reads a release
-const readingBar = () => READING ? `<div class="rel-bar" role="status">${icon('flag', 'sm')}<span>You are reading ${esc(READING.words || READING.name)}: how things were then, to read only.</span><button type="button" class="small" onclick="readRelease(null)">Back to main</button></div>` : '';
+const readingBar = () => READING ? `<div class="rel-bar" role="status">${icon('flag', 'sm')}<span>You are reading ${esc(READING.words || READING.name)}: how things were then. Read-only.</span><button type="button" class="small" onclick="readRelease(null)">Back to main</button></div>` : '';
 // every page in the entity page's order (0.4.19): a small crumb, the title the sidebar gives it, one plain line (the
 // rest behind ⓘ), sections under small-caps headings with their counts and "Show all", a plain sentence before a code
 // name, and what to look at in the Notes beside the page, never an orange box over it.
@@ -6994,7 +6994,7 @@ async function relBackOpen(id){
   const el = document.createElement('div'); el.className = 'sheet'; el.id = 'rel-sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'rb-title');
   el.innerHTML = `<div class="card"><b class="title-s" id="rb-title">Go back to ${esc(relCalled(r.name))}</b>
     <div>${n ? `This puts ${esc(plural(n, 'definition'))} back as ${n === 1 ? 'it was' : 'they were'} on ${esc(r.day)}` : `This puts every definition back as it was on ${esc(r.day)}`}, as <b>one save on your branch</b>. Nothing changes for anyone else until ${esc(until)}.</div>
-    ${saves ? `<div class="hint">Your branch already has ${esc(plural(saves, 'save'))}: this goes on top of them, and puts back what they changed too where the release has it otherwise.</div>` : ''}
+    ${saves ? `<div class="hint">Your branch already has ${esc(plural(saves, 'save'))}: this goes on top of them, and also undoes what those saves changed where the release had it differently.</div>` : ''}
     <div class="hint">Grades, People and private/ are left as they are. ${esc(main)} keeps every change in History, and Undo works after a Publish.</div>
     <div id="rb-err"></div><div class="row end"><button type="button" onclick="document.getElementById('rel-sheet').remove()">Cancel</button>${nameBtn('Put it on my branch', 'Type your name first', `relBack(${jq(id)})`, 'primary')}</div></div>`;
   document.body.appendChild(el);
@@ -7595,7 +7595,7 @@ const FY_KIND = { review_asked: 'Review asked', came_back: 'Came back', suggesti
 const FY_GO = { review_asked: 'Review', came_back: 'See your branch', suggestion: 'Review', flag: 'Look', open_question: 'Answer', review_date: 'Show' };
 function fyRow(x){
   const when = x.at ? (/T\d/.test(x.at) ? localWhen(x.at) : shortDate(x.at)) : '';
-  const sub = [x.why ? cap(x.why) : '', x.from ? 'from ' + x.from : '', when].filter(Boolean).join(' · ');
+  const sub = [x.why ? cap(x.why) : '', x.from ? 'from ' + String(x.from).replace(/^(An?) /, (m, a) => a.toLowerCase() + ' ') : '', when].filter(Boolean).join(' · ');
   const main = x.kind === 'review_asked' || x.kind === 'suggestion';
   return `<div class="nt-look nd-q"><span><span>${tag(FY_KIND[x.kind] || x.kind, x.kind === 'review_asked' || x.kind === 'came_back' ? 'warn' : 'plain', 'caps small')} ${esc(x.words)}</span>${x.says ? `<br><span class="nd-say">“${esc(x.says)}”</span>` : ''}${x.summary ? `<br><span>${esc(cap(x.summary))}</span>` : ''}<br><span class="hint">${esc(sub)}</span></span><button type="button" class="small${main ? ' primary' : ''}" onclick="fyOpen(${jq(x.page || '#needs')})">${esc(FY_GO[x.kind] || 'Show')}</button></div>`;
 }
