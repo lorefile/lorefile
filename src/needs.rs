@@ -54,6 +54,8 @@ pub struct Around {
     pub branch: Option<(usize, Vec<Json>)>,
     /// Their branch came back with a "Not now": who said it and why.
     pub back: Option<Json>,
+    /// Answers flagged as wrong, still open (0.4.22, `flags::needs_rows`): the viewer's own first.
+    pub flags: Vec<Json>,
 }
 
 /// Needs you, as the page's pill and screen count it (`loadNeeds`, 11 kinds, plus My branch): `total`, then
@@ -83,6 +85,8 @@ pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows
     if let Some(b) = &around.back {
         add("back", "Your branch came back", 1, vec![b.clone()]);
     }
+    // a person said an AI's answer built on these was wrong (0.4.22): after the branch, before the open questions
+    add("flags", "Answers flagged as wrong", around.flags.len(), around.flags.iter().take(rows).cloned().collect());
     add("move", "Move to the current format", usize::from(ont.older_format.is_some()), vec![]);
     add("seen", "checks that answer differently since you last looked", diag("W156"), vec![]);
     // an AI's rules saved as questions (W184, 0.4.21) are grouped apart and counted once, never hidden: the check reads
@@ -158,6 +162,7 @@ pub fn words(j: &Json) -> String {
             "open_questions" => parts.push(plural(t, "open question", "open questions")),
             "suggestions" => parts.push(format!("{} waiting", plural(t, "suggestion", "suggestions"))),
             "branch" => parts.push("your branch".into()),
+            "flags" => parts.push(format!("{} flagged", plural(t, "answer", "answers"))),
             _ => more += t,
         }
     }
@@ -265,6 +270,19 @@ mod tests {
         // nothing an agent could read is gone: all 50 are still open
         assert_eq!(crate::decisions::select(&ont, &crate::decisions::Filter { status: Some("open".into()), ..Default::default() }).len(), 50);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.4.22: an answer flagged as wrong is a group of its own, after the branch and before the open questions.
+    #[test]
+    fn answers_flagged_as_wrong_come_before_the_open_questions() {
+        let ont = shop();
+        let flag = json!({ "summary": "“It said daily.” · on Order", "who": "Priya Shah", "at": "2026-12-16T10:04:00Z", "id": "f-20261216-1" });
+        let needs = of(&ont, &[], &Around { flags: vec![flag.clone(), flag], branch: Some((1, vec![])), ..Default::default() }, 5);
+        let kinds: Vec<&str> = needs["groups"].as_array().unwrap().iter().map(|g| g["kind"].as_str().unwrap()).collect();
+        assert_eq!(&kinds[..2], ["branch", "flags"], "{:?}", kinds);
+        let g = &needs["groups"][1];
+        assert_eq!((g["total"].as_u64(), g["words"].as_str(), g["rows"].as_array().map(|r| r.len())), (Some(2), Some("Answers flagged as wrong"), Some(2)));
+        assert!(words(&needs).starts_with("your branch, 2 answers flagged"), "{}", words(&needs));
     }
 
     #[test]

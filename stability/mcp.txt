@@ -176,12 +176,14 @@ propose_bundle files[].path                                      text, required
 propose_bundle reason                                            text
 propose_bundle replaces                                          text
 propose_change                                                   experimental, may change the space (a person accepts)
+propose_change answers_flag                                      [experimental] text
 propose_change content                                           text, required
 propose_change file                                              text, required
 propose_change include_private                                   true or false
 propose_change reason                                            text
 propose_change replaces                                          text
 propose_patch                                                    stable, may change the space (a person accepts)
+propose_patch answers_flag                                       [experimental] text
 propose_patch decided                                            map | list of map
 propose_patch include_private                                    true or false
 propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_key, set_type_description, set_property_description, add_relationship, set_relationship_description, set_relationship_via, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, set_decision_status, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, promote, set_review_by, add_question, set_question

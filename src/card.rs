@@ -139,7 +139,7 @@ fn entity(j: &Json) -> Json {
     let mut c = Map::new();
     c.insert("card".into(), json!("entity"));
     c.insert("v".into(), json!(1));
-    keep(&mut c, j, &["kind", "name", "description", "domain", "key", "owner", "rows", "more_open_warnings", "waiting", "unpublished", "open_at", "severity", "requires_approval_from", "basis", "grain", "applies_to"]);
+    keep(&mut c, j, &["kind", "name", "description", "domain", "key", "owner", "rows", "more_open_warnings", "waiting", "unpublished", "open_at", "flag_at", "severity", "requires_approval_from", "basis", "grain", "applies_to"]);
     if let Some(s) = j.get("source").filter(|s| s.is_object()) {
         c.insert("source".into(), only(s, &["connection", "kind", "table"]));
     }
@@ -451,6 +451,16 @@ mod tests {
         assert_eq!(card["new_rows"][0]["row"].as_object().unwrap().len(), 3);
         assert!(card.get("note").is_none() && card.get("file").is_none());
         is_subset(&card, &text).unwrap();
+    }
+
+    /// 0.4.22: the entity card keeps `flag_at` for its second button, "This is wrong", which only opens a page.
+    #[test]
+    fn the_entity_card_keeps_its_flag_link_and_still_calls_no_tool() {
+        let text = json!({ "kind": "source", "name": "globex_weekly", "description": "Globex's impressions file. Refreshed every day.", "owner": "Sam Lee", "open_at": "https://www.lorefile.dev/s/acme/#sources/globex_weekly", "flag_at": "https://www.lorefile.dev/s/acme/?flag=source:globex_weekly", "flagged": "A person flagged an answer that used this as wrong on 16 Dec." });
+        let card = of("describe", &json!({ "name": "globex_weekly" }), &json!({ "content": [{ "type": "text", "text": text.to_string() }] }), None).unwrap();
+        assert_eq!(card["flag_at"], text["flag_at"]);
+        is_subset(&card, &text).unwrap();
+        assert!(HTML.contains("'This is wrong', d.flag_at") && !HTML.contains("tools/call"));
     }
 
     #[test]

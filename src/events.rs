@@ -308,6 +308,26 @@ pub fn actor(who: &str) -> Actor {
     Actor { name, via: via.into(), token, label: label.to_string(), known_by: if bound.is_some() { "connection" } else { "said" }.into() }
 }
 
+/// A person flagged an answer as wrong ("This answer is wrong"): the definitions it names, each `kind name`, read
+/// by `ont`'s masker as every event's words are. Never the note.
+pub fn answer_flagged(id: &str, by: &str, about: &[(String, String)], ont: &Ontology) -> Event {
+    let mut ev = Event::AnswerFlagged { space: String::new(), id: id.to_string(), by: actor(by), about: about.iter().map(|(k, n)| format!("{} {}", k, n)).collect(), at: now() };
+    if let (Some(m), Event::AnswerFlagged { about: said, .. }) = (masker(ont), &mut ev) {
+        for (s, (k, n)) in said.iter_mut().zip(about) {
+            let private = crate::flags::kind_of(k).and_then(crate::private::of_listed).is_some_and(|k| m.set.is_private(k, n));
+            if private || m.names(n) {
+                *s = PLACEHOLDER.to_string();
+            }
+        }
+    }
+    ev
+}
+
+/// A person closed a flag: `fixed`, `right` or `aside`.
+pub fn flag_closed(id: &str, by: &str, state: &str) -> Event {
+    Event::FlagClosed { space: String::new(), id: id.to_string(), by: actor(by), state: state.to_string(), at: now() }
+}
+
 /// A proposal queued, read from its record; `fallback` says what it changes when it has no
 /// summary. `ont` is the space it was queued on.
 pub fn created(p: &crate::proposals::Proposal, fallback: &str, ont: &Ontology) -> Event {
@@ -621,6 +641,25 @@ mod tests {
             e => panic!("{:?}", e),
         }
         assert!(matches!(&got[2], Event::SpaceChanged { outside: true, by: None, summary: None, .. }));
+    }
+
+    /// 0.4.22: a flag's event names its definitions, a private one as `(private)`, and never the person's note.
+    #[test]
+    fn a_flags_event_hides_a_private_definitions_name() {
+        let (dir, ont) = private_space("flag");
+        let about = [("entity".to_string(), "Patron".to_string()), ("entity".to_string(), "Engagement".to_string()), ("word".to_string(), "quiet hours".to_string())];
+        let (hook, got) = catch();
+        scoped(Some(&hook), None, || {
+            emit(&dir, answer_flagged("f-20261216-1", "Priya Shah via page", &about, &ont));
+            emit(&dir, flag_closed("f-20261216-1", "Sam Lee via page", "fixed"));
+        });
+        let got = got.lock().unwrap().clone();
+        assert!(matches!(&got[0], Event::AnswerFlagged { about, by, .. } if about == &["(private)", "entity Engagement", "(private)"] && by.name == "Priya Shah" && by.via == "page"), "{:?}", got[0]);
+        assert_eq!((got[1].kind(), got[0].kind()), ("flag_closed", "answer_flagged"));
+        let (hook, got) = catch_hook(true);
+        scoped(Some(&hook), None, || emit(&dir, answer_flagged("f-20261216-1", "Priya Shah via page", &about, &ont)));
+        assert!(matches!(&got.lock().unwrap()[0], Event::AnswerFlagged { about, .. } if about[0] == "entity Patron"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

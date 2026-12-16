@@ -52,6 +52,9 @@ const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind ge
 const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. An entry is `status: open` only when it is a question a person must answer: write it as the question, ending in \"?\". A rule for how to record or read something (\"Record a counterproposal without inferring acceptance\") is not a question: put it in the description of the entity or field it is about. Why something was chosen (\"status stays text, new deals add states\") is a decision already made: `status: decided`, `by` the person who chose it, `at` the day; if nobody chose it but you, say it in the description and record no decision. When people call a field something else (\"POC\" for `onboarding_contact`), save it as a word that means `Entity.field`, never as text in the description. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. A decision's `by` is the person or team who said or decided it (a name or a role, as owners are). A document, an archive, a form, a system or another company is never a `by`: it goes in `source`. When a fact you were told names nobody, or you raise a question, `by` is the person you work for, never for a rule or a choice nobody made, never their company. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
+/// "This answer is wrong" (0.4.22): what an AI does when its person says an answer was wrong. A person files the
+/// flag on the page, in their own words; the AI only hands over the link.
+const FLAG_RULE: &str = "When the user says an answer you gave was wrong, give them the `flag_at` link of the definitions it used (`describe`, `where_is`, `constraints_for` and `validate` answer with one over HTTP); if it used several, join their `kind:name` parts with commas after `?flag=` in one link. They say what was wrong on Lorefile's page, and the definitions' owners see it. A definition with `flagged` in its answer had an answer flagged as wrong that nobody settled yet: say so when you rely on it.";
 const REFERENCES_RULE: &str = "A screenshot, an email, call notes or a PDF the user gives you as proof of something is a reference file, not data, and Lorefile never stores it (a file whose rows and columns are data goes to `match_file`; when unsure which, ask). When the user wants it kept (ask first if they haven't said so), call `where_is` with `file` (a few words about it): it names the places this space keeps files (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), the default one and its saving rule. Save the file there with your own connector, following the rule, then link it with `propose_patch` op `add_decision` on the narrowest definition it settles (one client's fact on that client's row), its `decided.source` being {kind: \"file\", ref: its path there, link: its https address as your connector gave it back}, and `by` and `at` who decided what it shows and when, as for any decision. Never invent a link or a path. If you can't save it, tell the user where it goes (the place and the path) and link it once they say it is there. `describe` lists a definition's `references`; open one with your own connector: Lorefile never fetches it.";
 /// The references sentence for a connection that only reads (0.4.17).
 const REFERENCES_READ: &str = "Definitions may list `references` (in `describe`): screenshots, emails and call notes kept in the user's own storage, each with its link. Open one with your own connector: Lorefile never stores or fetches them. `where_is` with `file` says where this space keeps such files.";
@@ -625,7 +628,8 @@ fn tool_list() -> Json {
                 "decided": { "description": "Who decided this, when and where: {by (the person or team, never a document, an archive, a form, a system or a company: those go in source), at, source: {kind, ref, link}, statement, status} or a list; goes on what the op makes or changes", "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
                 "ops": { "type": "array", "description": "Several ops as one change, in the order they depend on each other; each item has the same fields as a single call", "items": { "type": "object", "additionalProperties": true } },
                 "reason": { "type": "string", "description": "One sentence on why, for the person who reviews it" },
-                "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" }
+                "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
+                "answers_flag": { "type": "string", "description": "[experimental] The id of a flag (`f-20261216-1`, from `needs_you`) this save fixes, when the user asked you to fix what was flagged: the flag's sheet says your save answers it. A person closes it" }
             }, "additionalProperties": true }
         },
         {
@@ -635,7 +639,8 @@ fn tool_list() -> Json {
                 "file": { "type": "string", "description": "Path relative to the ontology folder, ending in .yaml, e.g. types/supplier.yaml" },
                 "content": { "type": "string", "description": "The full new text of the file" },
                 "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed" },
-                "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" }
+                "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
+                "answers_flag": { "type": "string", "description": "[experimental] The id of a flag (`f-20261216-1`, from `needs_you`) this save fixes, when the user asked you to fix what was flagged: the flag's sheet says your save answers it. A person closes it" }
             }, "required": ["file", "content"] }
         },
         {
@@ -1329,6 +1334,20 @@ impl<'a> Server<'a> {
     }
 
     fn needs_you(&self) -> Json {
+        // answers flagged as wrong (0.4.22), with their notes, as this caller may see them: a flag only on private
+        // definitions is left out for a caller who may not read them, and a private name in one reads as such
+        let hide = self.private.as_ref().filter(|_| !self.sees.get()).map(|p| p.set);
+        self.needs_you_with(self.flag_rows(hide))
+    }
+
+    /// The open flags as Needs you lists them for this caller, read against main of the whole space; `hide` names
+    /// the private definitions this caller may not read.
+    fn flag_rows(&self, hide: Option<&crate::private::PrivateSet>) -> Vec<Json> {
+        let me = self.mine.as_ref().map(|m| m.person.as_str());
+        crate::flags::needs_rows(&self.ont.root, self.main_ont(), &crate::flags::Viewer { person: me, person_id: None, hide })
+    }
+
+    fn needs_you_with(&self, flags: Vec<Json>) -> Json {
         let waiting: Vec<Proposal> = self.waiting().into_iter().filter(|p| p.status == "pending").collect();
         let waiting_rows: Vec<Json> = waiting.iter().map(|p| json!({ "summary": if p.summary.trim().is_empty() { format!("a change to {}", p.file) } else { p.summary.clone() }, "who": crate::mine::who(&p.via), "at": p.created_at })).collect();
         let mut around = crate::needs::Around { waiting: waiting.len(), waiting_rows, ..Default::default() };
@@ -1346,6 +1365,7 @@ impl<'a> Server<'a> {
                 around.back = Some(json!({ "summary": format!("{} said not now", crate::trust::who_said(&nn.by)), "who": crate::trust::who_said(&nn.by), "why": nn.why, "at": nn.at }));
             }
         }
+        around.flags = flags;
         let diags = match (&self.mine, self.report) {
             (Some(m), _) => m.view.report.diags.clone(),
             (None, Some(r)) => r.diags.clone(),
@@ -1372,6 +1392,70 @@ impl<'a> Server<'a> {
         };
         let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
         self.link.as_ref().map(|l| format!("{}#{}/{}", l, screen, enc))
+    }
+
+    /// The page's "This answer is wrong" for one definition (0.4.22: `flag_at`, and the entity card's second
+    /// button), when the server knows its address: `…/s/acme/?flag=source:globex_weekly`. `None` for a kind no flag
+    /// is about (a field set, an area).
+    fn flag_link(&self, kind: &str, name: &str) -> Option<String> {
+        let k = crate::flags::kind_of(kind)?;
+        let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+        self.link.as_ref().map(|l| format!("{}?flag={}:{}", l, k.word(), enc))
+    }
+
+    /// main as everyone else reads it: what a flag's state is read against (a person's own branch is no answer yet).
+    fn main_ont(&self) -> &Ontology {
+        self.mine.as_ref().map(|m| &m.main.ont).unwrap_or(self.ont)
+    }
+
+    /// `flag_at` on the answers of `where_is`, `constraints_for` and `validate` (0.4.22), for the definition each is
+    /// about; `describe` puts its own beside `open_at`.
+    fn with_flag_link(&self, name: &str, args: &Json, mut out: Json) -> Json {
+        if self.link.is_none() || out["isError"].as_bool() == Some(true) || !matches!(name, "where_is" | "constraints_for" | "validate" | "check") {
+            return out;
+        }
+        let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).filter(|j| j.is_object() && j.get("flag_at").is_none()) else { return out };
+        let ont = self.ont;
+        let (kind, what) = match name {
+            "where_is" => ("entity", Self::arg_str(args, &["type", "name", "entity"]).unwrap_or_default()),
+            "constraints_for" => {
+                let n = j["name"].as_str().map(str::to_string).or_else(|| Self::arg_str(args, &["name"])).unwrap_or_default();
+                (if ont.actions.contains_key(n.trim()) { "action" } else { "entity" }, n)
+            }
+            _ => ("action", j["action"].as_str().map(str::to_string).or_else(|| Self::arg_str(args, &["action"])).unwrap_or_default()),
+        };
+        let Some(k) = crate::flags::kind_of(kind) else { return out };
+        let Some(found) = crate::flags::resolve(ont, k, &what) else { return out };
+        if let Some(l) = self.flag_link(kind, &found) {
+            j["flag_at"] = json!(l);
+            out["content"][0]["text"] = json!(Self::pretty(&j));
+        }
+        out
+    }
+
+    /// A save sent with `answers_flag` (0.4.22): the flag's sheet says this save answers it. It closes nothing; a
+    /// person does. A flag that isn't there or isn't open is said in the answer, and the save stands.
+    fn answering_flag(&self, name: &str, args: &Json, mut out: Json) -> Json {
+        let Some(id) = args.get("answers_flag").and_then(|v| v.as_str()).map(str::trim).filter(|i| !i.is_empty()) else { return out };
+        if !matches!(name, "propose_patch" | "propose_change") || out["isError"].as_bool() == Some(true) {
+            return out;
+        }
+        let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).filter(|j| j.is_object()) else { return out };
+        let save = j["queued"].as_str().or(j["save"].as_str()).unwrap_or("").to_string();
+        if j["written"].as_bool() != Some(true) && save.is_empty() {
+            return out;
+        }
+        let said = match crate::flags::answer(&self.ont.root, id, crate::flags::Answer { by: self.via.clone(), at: crate::proposals::now(), save, says: String::new() }) {
+            Ok(f) => {
+                // event: no event (it changes nothing a host acts on: the flag stays open until a person closes it)
+                proposals::log(&self.ont.root, &self.via, &format!("said a save answers flag {}", f.id), "");
+                json!(format!("The flag's sheet now says this save answers it. It stays open until a person closes it on the page{}.", if self.mine.is_some() { ", once the save is published" } else { "" }))
+            }
+            Err(e) => json!(format!("Not noted on the flag: {}. The save stands.", e)),
+        };
+        j["answers_flag"] = said;
+        out["content"][0]["text"] = json!(Self::pretty(&j));
+        out
     }
 
     /// Where a person publishes their branch: the page's Publish screen, opened on one save (HTTP only).
@@ -2494,6 +2578,8 @@ impl<'a> Server<'a> {
             None => self.call_tool_inner(name, args),
         };
         let out = self.marked(name, out);
+        let out = self.with_flag_link(name, args, out);
+        let out = self.answering_flag(name, args, out);
         let out = if self.guest { hide_machine_paths(out, &self.machine_folders()) } else { out };
         // the last guard: no private name in any answer to a caller who may not see it (but the
         // refusal of a name the caller asked for, which says that name back)
@@ -2856,6 +2942,10 @@ impl<'a> Server<'a> {
                 }
                 out
             }
+            // the rest of Needs you from the public view; the flags read against the whole space and masked (0.4.22):
+            // on the public view a private definition isn't there, so a flag on one would read as on a deleted one
+            // and keep its name
+            "needs_you" => Self::text(Self::pretty(&self.on(p.public).needs_you_with(self.flag_rows(Some(p.set)))), false),
             _ => self.on(p.public).call_tool_inner(name, args),
         }
     }
@@ -2958,6 +3048,15 @@ impl<'a> Server<'a> {
                         // the page's address for it (chat cards): over HTTP only
                         if let Some(l) = self.open_link(j["kind"].as_str().unwrap_or(""), j["name"].as_str().unwrap_or(&n)) {
                             j["open_at"] = json!(l);
+                        }
+                        // "This answer is wrong" (0.4.22): where the person says so, and whether somebody already did
+                        if let Some(l) = self.flag_link(j["kind"].as_str().unwrap_or(""), j["name"].as_str().unwrap_or(&n)) {
+                            j["flag_at"] = json!(l);
+                        }
+                        if let Some(k) = crate::flags::kind_of(j["kind"].as_str().unwrap_or("")) {
+                            if let Some(f) = crate::flags::flagged_words(&ont.root, self.main_ont(), k, j["name"].as_str().unwrap_or(&n)) {
+                                j["flagged"] = f["words"].clone();
+                            }
                         }
                         if j["kind"] == "source" {
                             return Self::text(self.source_page(&j, args), false);
@@ -4480,6 +4579,10 @@ impl Hub<'_> {
 
     /// The text every agent gets at `initialize` with every tool on offer.
     fn full_instructions(&self, scope: String) -> String {
+        format!("{} {}", self.full_instructions_alone(scope), FLAG_RULE)
+    }
+
+    fn full_instructions_alone(&self, scope: String) -> String {
         if !self.can_propose {
             return format!(
                 "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} {} {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {} {}",

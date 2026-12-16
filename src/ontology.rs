@@ -3019,6 +3019,11 @@ impl Ontology {
             j["used_by"] = json!(uses.feeds);
             j["sample_for"] = json!(uses.samples);
             j["file"] = json!(s.file);
+            // who decided it, as an entity's are said (0.4.22: a flag closed as "right as it is" is a decision here,
+            // and the next AI reads its why)
+            if !s.decided.is_empty() {
+                j["decided"] = json!(s.decided);
+            }
             return Some(j);
         }
         if let Some(fs) = self.field_set(name) {

@@ -555,7 +555,7 @@ fn field<'a>(body: &'a Json, k: &str) -> &'a str {
 }
 
 /// Fields any op may carry: who sent it, why, and which space (an MCP call's own arguments).
-const ANY_OP: [&str; 7] = ["op", "reason", "space", "by", "decided", "include_private", "replaces"];
+const ANY_OP: [&str; 8] = ["op", "reason", "space", "by", "decided", "include_private", "replaces", "answers_flag"];
 
 /// What each op reads: the fields it needs, then the ones it may take. A needed field marked `?`
 /// must be there but may be empty (an empty owner removes it, an empty area text clears it).

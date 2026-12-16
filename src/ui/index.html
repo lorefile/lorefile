@@ -1509,6 +1509,8 @@ async function boot(){
   try { const rv = new URLSearchParams(location.search).get('review'); if (rv) history.replaceState(null, '', location.pathname + '#review/' + encodeURIComponent(rv)); } catch (e) {}
   // a save's link from a chat (My branch): /s/<space>/?publish=<save> opens the Publish screen on that save's card
   try { const ps = new URLSearchParams(location.search); if (ps.has('publish')) history.replaceState(null, '', location.pathname + '#publish' + (ps.get('publish') ? '/' + encodeURIComponent(ps.get('publish')) : '')); } catch (e) {}
+  // "This is wrong" from a chat card or an AI's flag_at (0.4.22): /s/<space>/?flag=source:globex_weekly,entity:Partner opens the flag's sheet
+  try { const fl = new URLSearchParams(location.search); if (fl.has('flag')) history.replaceState(null, '', location.pathname + '#flag' + (fl.get('flag') ? '/' + encodeURIComponent(fl.get('flag')) : '')); } catch (e) {}
   try { AUTH = await api(B + '/api/auth'); } catch (e) { AUTH = null; }
   try { SPACES = asApp(await api(B + '/api/spaces')); } catch (e) { SPACES = null; }
   // who is using the page: asked once, before it opens, wherever a change can be made (spec decision 5)
@@ -2133,7 +2135,7 @@ async function render(){
   const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, flag: renderFlag, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
   await fn(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
@@ -5218,7 +5220,7 @@ async function renderSources(v){
   // each fact under its own word, as the server sends it (0.4.21 review): who owns it, how far its rows are the truth, who may see them, how long they are kept
   const factRows = [s.owner ? ['Owner', esc(s.owner)] : null, s.authority_words ? ['Truth', esc(cap(s.authority_words))] : null, s.sensitivity_words ? ['Seen by', esc(cap(s.sensitivity_words))] : null, s.retention ? ['Kept', esc(s.retention)] : null].filter(Boolean);
   const notes = frameAbout(`About ${esc(s.connection)}`, '', [['Kind', esc(words(s.place || 'data'))], ['Rows', esc(cap(where))]].concat(factRows).concat([s.retired ? ['Retired', retiredTag(s.retired)] : null, s.private ? ['Private', privateTag(s.private)] : null])) + stepLooks(looks, 'Every entity has data behind it.');
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Sources')} · <span class="mono">${esc(s.file || '')}</span>`, title: esc(s.connection), desc: esc(s.file_store ? s.file_store.kind_words : (SOURCE_WORDS[s.kind] || s.kind)), menu: ([ro() ? null : ['Edit the YAML file', `openEditor(${jq(s.file)},${jq(s.connection)},'source')`], ['Open the YAML file', "frameTab('yaml')"]]) });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Sources')} · <span class="mono">${esc(s.file || '')}</span>`, title: esc(s.connection), desc: esc(s.file_store ? s.file_store.kind_words : (SOURCE_WORDS[s.kind] || s.kind)), menu: ([ro() ? null : ['Edit the YAML file', `openEditor(${jq(s.file)},${jq(s.connection)},'source')`], ['Open the YAML file', "frameTab('yaml')"], flagItem('source', s.connection)]) });
   v.innerHTML = framePage({ list, listName: 'Sources', head, top: roBanner() + retiredHtml(s.retired) + privateHtml(s.private), tabs, tab, body, notes, about: 'About this source', sum: words(s.place || 'data') + ' · ' + where, back: 'Sources', label: s.connection });
   frameScroll();
 }
@@ -5768,7 +5770,7 @@ async function renderThings(v){
   const tabs = [['about', 'About'], ['fields', 'Fields'], ['links', 'Links'], ['data', 'Data'], ['graph', 'Graph'], ['yaml', 'YAML']];
   const body = await thingsBody(d, own, inh);
   // the rare actions in the head's ⋯ (0.4.21): "Add a more specific type…" was "Make a kind of ContractTerm…" beside the title
-  const head = pageHead({ eyebrow: `<span class="mono">${esc(d.file)}</span>${d.extends ? ` · a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : ''}`, title: esc(d.name), menu: ([ro() ? null : ['Add a more specific type…', `newTypeForm(${jq(d.name)})`], ['Open the YAML file', "switchTab('yaml')"]]) });
+  const head = pageHead({ eyebrow: `<span class="mono">${esc(d.file)}</span>${d.extends ? ` · a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : ''}`, title: esc(d.name), menu: ([ro() ? null : ['Add a more specific type…', `newTypeForm(${jq(d.name)})`], ['Open the YAML file', "switchTab('yaml')"], flagItem('entity', d.name)]) });
   const desc = `<div class="lg no-line lg-desc"><span class="lg-stamp">${stamp(d.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-say" id="sayw-desc">${sayHtml('desc', d.description, { op: { op: 'set_type_description', type: d.name }, label: `the description of ${d.name}`, empty: `Not described yet. What is a ${d.name}, in plain words?` })}</div></div>`;
   // the step's own look-at, under the entity's (0.4.21): entities with fields not described
   const notes = entityNotes(d, ft, own, undesc) + stepLooks(f.gapTypes.length ? [[`${esc(plural(f.gapTypes.length, 'entity', 'entities'))} ${f.gapTypes.length === 1 ? 'has' : 'have'} fields with no plain words`, '<span class="hint">the number in the list</span>']] : [], 'Every field of every entity is described.');
@@ -5932,7 +5934,7 @@ async function renderLinks(v){
   if (route.screen !== 'links' || route.arg && route.arg !== name) return;
   const unvR = r.unverified || (d && typeof d.unverified === 'string' ? d.unverified : null);
   const notes = frameAbout(`About this link`, stamp(r.description ? { grade: 'ungraded' } : { grade: 'undescribed' }, { big: true }), [['From', ent(r.from)], ['To', ent(r.to)], ['How many', esc(r.cardinality || 'not said')], unvR ? ['Checked', `${notChecked(unvR)} <span class="hint">${esc(unvR)}</span>`] : null, r.retired ? ['Retired', retiredTag(r.retired)] : null, r.private ? ['Private', privateTag(r.private)] : null]) + stepLooks(looks, 'Every link has a sentence.');
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Links')}${d && d.file ? ` · <span class="mono">${esc(d.file)}</span>` : ''}`, title: `${esc(r.from)} → ${esc(linkWords(r.name))} → ${esc(r.to)}`, menu: ([can ? [`Add a link from ${r.from}`, `ui.lf.from=${jq(r.from)};go('links','new')`] : null, ['Open the YAML file', "frameTab('yaml')"]]) });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Links')}${d && d.file ? ` · <span class="mono">${esc(d.file)}</span>` : ''}`, title: `${esc(r.from)} → ${esc(linkWords(r.name))} → ${esc(r.to)}`, menu: ([can ? [`Add a link from ${r.from}`, `ui.lf.from=${jq(r.from)};go('links','new')`] : null, ['Open the YAML file', "frameTab('yaml')"], flagItem('link', r.from + '.' + r.name)]) });
   v.innerHTML = framePage({ list, listName: 'Links', head, top: roBanner(), tabs, tab, body, notes, about: 'About this link', sum: `${r.from} → ${r.to}`, back: 'Links', label: key(r) });
   frameScroll();
 }
@@ -6058,7 +6060,7 @@ async function logicMetric(v, name, ML, list, looks){
   }
   if (route.screen !== 'logic' || (route.arg && route.arg !== name)) return;
   const notes = frameAbout(`About ${esc(m.label || labelOf(m.name))}`, stamp(t, { big: true }), [['Owner', ownerPicker('metric', m.name, m.owner || '')], ['Basis', bases.length ? esc(bases.join(', ')) : '<span class="hint">not said</span>'], ['Grade', `${stamp(t, { small: true, oneLine: true })}${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}${checkable ? `<button class="small" onclick="openCheck('metric',${jq(m.name)})">Check again…</button>` : ''}`], m.retired ? ['Retired', retiredTag(m.retired)] : null]) + stepLooks(looks, 'Every metric has an owner.');
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Logic', 'Metric')} · <span class="mono">${esc(m.file || '')}</span>`, title: esc(m.label || labelOf(m.name)), desc: lead1, menu: ([counts[0] ? [`Open ${counts[0]} in the Graph`, `go('graph',${jq(counts[0])})`] : null, ['Open the YAML file', "frameTab('yaml')"]]) });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Logic', 'Metric')} · <span class="mono">${esc(m.file || '')}</span>`, title: esc(m.label || labelOf(m.name)), desc: lead1, menu: ([counts[0] ? [`Open ${counts[0]} in the Graph`, `go('graph',${jq(counts[0])})`] : null, ['Open the YAML file', "frameTab('yaml')"], flagItem('metric', m.name)]) });
   v.innerHTML = framePage({ list, listName: 'Logic', head, top: roBanner() + retiredHtml(d.retired) + fromHtml('metric', d.name, d) + nameBar(), tabs, tab, body, notes, about: 'About this metric', sum: (m.owner ? owner(m.owner) : 'no owner') + (bases[0] ? ' · ' + bases[0] : ''), back: 'Logic', label: m.name });
 }
 // one function: About, In and out, YAML
@@ -6075,7 +6077,7 @@ async function logicFunction(v, name, FL, list, looks){
   else body = await yamlTab(fn.file, fn.name, 'function');
   if (route.screen !== 'logic' || route.arg && route.arg !== FN + name) return;
   const notes = frameAbout(`About ${esc(labelOf(fn.name))}`, '', [['Owner', ownerPicker('function', fn.name, fn.owner || '')], ['Runs', esc((fn.runs || {}).kind || 'where? not said')], fn.retired ? ['Retired', retiredTag(fn.retired)] : null, fn.private ? ['Private', privateTag(fn.private)] : null]) + stepLooks(looks, 'Every metric has an owner.');
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Logic', 'Function')} · <span class="mono">${esc(fn.file || '')}</span>`, title: esc(labelOf(fn.name)), desc: `Takes ${esc(ioText(fn.inputs))}, gives ${esc(ioText(fn.outputs))}`, menu: ([['Open the YAML file', "frameTab('yaml')"]]) });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Logic', 'Function')} · <span class="mono">${esc(fn.file || '')}</span>`, title: esc(labelOf(fn.name)), desc: `Takes ${esc(ioText(fn.inputs))}, gives ${esc(ioText(fn.outputs))}`, menu: ([['Open the YAML file', "frameTab('yaml')"], flagItem('function', fn.name)]) });
   v.innerHTML = framePage({ list, listName: 'Logic', head, top: roBanner() + retiredHtml(fn.retired), tabs, tab, body, notes, about: 'About this function', sum: (fn.runs || {}).kind || 'runs where?', back: 'Logic', label: fn.name });
 }
 
@@ -6130,7 +6132,7 @@ async function renderWords(v){
   if (route.screen !== 'words' || (route.arg && route.arg !== term)) return;
   const t = TR('term', g.term);
   const notes = frameAbout(`About “${esc(g.term)}”`, stamp(t, { big: true }), [['Area', esc(g.area || 'none')], ['Grade', `${stamp(t, { small: true, oneLine: true })}`], g.comes_from ? ['Came from', fromTag(g) + fromActs('term', g.term, g)] : null, g.retired ? ['Retired', retiredTag(g.retired)] : null, g.private ? ['Private', privateTag(g.private)] : null]) + stepLooks(looks, 'No word has two meanings.');
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Words')}${g.file ? ` · <span class="mono">${esc(g.file)}</span>` : ''}`, title: `“${esc(g.term)}”`, desc: `means ${esc(mine.map(wordMeansText).join(' or '))}`, menu: ([['Open the YAML file', "frameTab('yaml')"]]) });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Words')}${g.file ? ` · <span class="mono">${esc(g.file)}</span>` : ''}`, title: `“${esc(g.term)}”`, desc: `means ${esc(mine.map(wordMeansText).join(' or '))}`, menu: ([['Open the YAML file', "frameTab('yaml')"], flagItem('word', g.term)]) });
   v.innerHTML = framePage({ list, listName: 'Words', head, top: roBanner() + nameBar(), tabs, tab, body, notes, about: 'About this word', sum: `means ${wordMeansText(g)}`, back: 'Words', label: g.term });
   frameScroll();
 }
@@ -7043,7 +7045,7 @@ async function renderRules(v){
   const looks = [f2.noOwner.length ? [`${esc(plural(f2.noOwner.length, 'guardrail'))} with no sign-off`, '<span class="hint">marked ! in the list</span>'] : null, unreached ? [`${esc(plural(unreached, 'guardrail'))} no action runs`, `<button class="small" onclick="ui.cov.tab='unreached';go('rules','coverage')">Coverage</button>`] : null];
   const t = TR('guardrail', c.id);
   const notes = frameAbout(`About ${esc(c.id)}`, stamp(t, { big: true }), [['Signs off', `${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}`], ['Severity', tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')], ['Grade', stamp(t, { small: true, oneLine: true })]]) + stepLooks(looks, 'Every guardrail is signed off, and some action runs each.');
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Guardrails')} · <span class="mono">${esc(c.id)}</span>`, title: esc(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, menu: ([ro() ? null : ['Edit in ' + c.file, `openEditor(${jq(c.file)},${jq(c.id)},'constraint')`], ['Open the YAML file', "frameTab('yaml')"]]) });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Guardrails')} · <span class="mono">${esc(c.id)}</span>`, title: esc(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, menu: ([ro() ? null : ['Edit in ' + c.file, `openEditor(${jq(c.file)},${jq(c.id)},'constraint')`], ['Open the YAML file', "frameTab('yaml')"], flagItem('guardrail', c.id)]) });
   v.innerHTML = framePage({ list, listName: 'Guardrails', at, head, top: roBanner(), lead: nameBar(), tabs, tab, body, notes, about: 'About this guardrail', sum: (c.owner ? owner(c.owner) : 'nobody signs off') + ' · ' + (sevLabel[c.severity] || c.severity), back: 'Guardrails', label: c.name });
   frameScroll();
 }
@@ -7135,7 +7137,7 @@ async function renderActions(v){
   const R = ui.tryResult && ui.tryResult.action === name ? ui.tryResult.rep : null;
   const result = R ? verdictHtml(R) : '';
   const tabs = [['about', 'About'], ['checks', `Checks ${(d.checks || []).length}`], ['try', 'Try it'], ['yaml', 'YAML']], tab = frameTabOf(tabs);
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Actions')} · <span class="mono">${esc(d.file)}</span>`, title: esc(human(d.name)), menu: ([ro() ? null : ['Edit the YAML file', `openEditor(${jq(d.file)},${jq(d.name)},'action')`], ['Open the YAML file', "frameTab('yaml')"]]) });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Actions')} · <span class="mono">${esc(d.file)}</span>`, title: esc(human(d.name)), menu: ([ro() ? null : ['Edit the YAML file', `openEditor(${jq(d.file)},${jq(d.name)},'action')`], ['Open the YAML file', "frameTab('yaml')"], flagItem('action', d.name)]) });
   const effects = (d.effects||[]).length ? d.effects.map(e => e.create ? `creates ${esc(e.create.relationship)}` : (e.remove ? `removes ${esc(e.remove.relationship)}` : '')).filter(Boolean).join(', ') : '';
   // the function that does it (format 4): Lorefile names it, an agent calls it with its own access
   const doneBy = (d.does || []).map(x => `<div><span class="mono">${esc(x.function)}</span>${x.when ? ` <span class="hint">when <span class="mono">${esc(x.when)}</span></span>` : ''}${x.contract && x.contract.how ? ` <span class="hint">· ${esc(x.contract.how)}</span>` : ''}</div>`).join('');
@@ -7363,22 +7365,26 @@ async function loadNeeds(){
     api(B + '/api/settle?part=questions&limit=' + SETTLE_FIRST).catch(() => ({})),
   ]);
   const ru = await api(B + '/api/settle?part=rules&limit=' + SETTLE_FIRST).catch(() => ({}));
+  // answers flagged as wrong (0.4.22): the open ones, and the person's own closed lately
+  await loadFlags();
   g.inUse = (iu && iu.total) || 0; g.unreached = (un && un.total) || 0; g.seen = (sn && sn.total) || 0;
   g.settle = (st && st.total) || 0; g.settleRows = (st && st.rows) || [];
   g.notq = (ru && ru.total) || 0; g.notqRows = (ru && ru.rows) || []; g.notqOne = g.notq ? 1 : 0;
   // My branch: your own branch counts once, however many saves it holds
   g.branch = DRAFT && DRAFT.draft && DRAFT.draft.saves ? 1 : 0;
+  g.flags = ((FLAGS && FLAGS.open) || []).length;
   // the server's sum (0.4.20), kind by kind: the same numbers MCP's needs_you and its card give
+  // (answers flagged as wrong are counted from /api/flags, read on every load: a flag sent from this page counts at once)
   const SK = { branch: 'branch', back: 'back', move: 'move', seen: 'seen', open_questions: 'settle', not_questions: 'notqOne', suggestions: 'proposals', in_use: 'inUse', metrics_no_owner: 'metrics', guardrails_no_sign_off: 'rules', rules_unreached: 'unreached', two_meanings: 'two', no_column: 'nocol', question_recheck: 'qre', question_past: 'qpast' };
   g.qre = 0; g.qpast = 0; g.qreRows = []; g.qpastRows = [];
   if (O.needs && Array.isArray(O.needs.groups)) { for (const k of Object.values(SK)) if (k !== 'back') g[k] = 0; for (const x of O.needs.groups) if (SK[x.kind] && SK[x.kind] !== 'back') g[SK[x.kind]] = x.total; }
-  g.total = g.branch + g.move + g.back + g.seen + g.proposals + g.settle + g.notqOne + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol + g.qre + g.qpast;
+  g.total = g.branch + g.flags + g.move + g.back + g.seen + g.proposals + g.settle + g.notqOne + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol + g.qre + g.qpast;
   NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
   const b = $('h-needs'); if (!b) return; const n = NEEDS && NEEDS.total;
   b.hidden = !n;
-  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: moving the space to the format this Lorefile writes, checks that answer differently since you last looked, open questions, agents’ suggestions, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
+  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: answers flagged as wrong, moving the space to the format this Lorefile writes, checks that answer differently since you last looked, open questions, agents’ suggestions, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
 }
 // one waiting suggestion on Needs you (0.4.14): the review's own title, who sent it and when, what it holds counted
 // the review's way (a change is one thing the review lists; rows written into an entity are named beside them), the
@@ -7456,7 +7462,7 @@ async function renderNeeds(v){
   const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && !p.mine), said = (p) => ((PR.cards || {})[p.id] || {}).headline;
   const back = cameBack();
   const mine = DRAFT && DRAFT.draft && DRAFT.draft.saves ? DRAFT.draft : null;
-  let h = (mine ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch</span></h3><div class="card need"><div class="row"><span class="grow"><b>${esc(plural(mine.saves, 'save'))} not published</b>${mine.by_ai ? ', from your AIs' : ''} · since ${esc(shortDate(mine.since))}</span><button class="primary small" onclick="go('publish')">Review and publish</button></div>${(mine.saves_said || []).length ? `<div class="hint">${esc(mine.saves_said.slice(0, 3).join(' · '))}${mine.saves_said.length > 3 ? ' · …' : ''}</div>` : ''}</div></section>` : '') + (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your branch is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('publish')">See your branch</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
+  let h = (mine ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch</span></h3><div class="card need"><div class="row"><span class="grow"><b>${esc(plural(mine.saves, 'save'))} not published</b>${mine.by_ai ? ', from your AIs' : ''} · since ${esc(shortDate(mine.since))}</span><button class="primary small" onclick="go('publish')">Review and publish</button></div>${(mine.saves_said || []).length ? `<div class="hint">${esc(mine.saves_said.slice(0, 3).join(' · '))}${mine.saves_said.length > 3 ? ' · …' : ''}</div>` : ''}</div></section>` : '') + (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your branch is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('publish')">See your branch</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + flagsSec() + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
   // open questions a person answers (0.4.19): they wait on the Review board's To settle too
   h += sec('Open questions', g.settle, `<div id="nd-settle">${(g.settleRows || []).map(settleRow).join('')}</div>`, g.settle > (g.settleRows || []).length ? `<button type="button" class="lnk" onclick="this.remove();settleAll()">Show all ${grouped(g.settle)}</button>` : link('areas', '', 'Review board'));
   // an AI's rules saved as questions (W184, 0.4.21): counted once in the total, listed here with how to fix them
@@ -7489,7 +7495,7 @@ async function renderNeeds(v){
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
   h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
   const body = h || `<div class="card"><b>Nothing waits for you${info('what shows here', `A move to a newer format, checks that answer differently since you last looked, open questions, agents’ suggestions, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.`)}</b></div>`;
-  v.innerHTML = main(pageHead({ eyebrow: crumb('Use'), title: 'Needs you', desc: 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total ? nameBar() : '') + body, '', 'reading');
+  v.innerHTML = main(pageHead({ eyebrow: crumb('Use'), title: 'Needs you', desc: 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total ? nameBar() : '') + body + flagsRecentSec(), '', 'reading');
 }
 
 // --- Needs you › Move to format 5 (format 5 spec, E8): the dry run's counts from GET /api/migrate, every change on
@@ -7554,6 +7560,162 @@ async function seenSec(n){
   return `<section class="hub-sec"><h3 class="hub-h"><span>Checks that answer differently · ${grouped(n)}</span></h3><div class="card need"><b>${n === 1 ? '1 check answers' : grouped(n) + ' checks answer'} differently since you last looked (Lorefile ${esc(O.version || '')})</b>${rows.map(d => `<div class="nt-look"><span>${ticks(d.message)}</span></div>`).join('')}${more}<div class="hint">${(x => x.lead + (x.rest ? info('Each line names the', x.rest) : ''))(splitLead(`Each line names the change and where the CHANGELOG says more. Saying you have seen them stops these lines until a later Lorefile announces another.`))}</div><div class="row"><span class="push"></span>${seenBtn()}</div></div></section>`;
 }
 async function seenGo(){ if (!decideName()) return; const r = await post(B + '/api/seen', {}); await afterWrite(r); }
+
+// --- "This answer is wrong" (0.4.22, specs/2026-12-16-usage-and-flags.md, Part 2): a person whose AI got an answer
+// wrong says so here, in a note, and ticks the definitions the answer used (a chat card's "This is wrong", an AI's
+// flag_at, or a definition's ⋯). It waits in Needs you for whoever may edit, and closes three ways. Lorefile keeps the
+// note and the names, never the chat ---
+let FLAGS = null;
+async function loadFlags(){ try { FLAGS = await api(B + '/api/flags'); } catch (e) { FLAGS = null; } if (FLAGS && FLAGS.error) FLAGS = null; return FLAGS; }
+// a search hit's kind in a flag's words
+const FLAG_KIND = { type: 'entity', entity: 'entity', relationship: 'link', link: 'link', constraint: 'guardrail', rule: 'guardrail', guardrail: 'guardrail', term: 'word', word: 'word', glossary: 'word', action: 'action', metric: 'metric', function: 'function', source: 'source' };
+// the ⋯ item every Build page's definition has
+const flagItem = (kind, name) => ['An AI got this wrong…', `go('flag',${jq(kind + ':' + name)})`];
+const clip = (t, n) => { const x = String(t || ''); return x.length > n ? x.slice(0, n - 1) + '…' : x; };
+function flagOnWords(f){ return (f.about || []).map(a => a.name).join(', '); }
+async function renderFlag(v){
+  const arg = route.arg || '';
+  if (!ui.fl || ui.fl.key !== arg) {
+    ui.fl = { key: arg, names: [], note: '', find: '', hits: [], sent: null, busy: false, err: '' };
+    if (arg) { let r = null; try { r = await api(B + '/api/flags?names=' + encodeURIComponent(arg)); } catch (e) { r = null; } ui.fl.names = ((r && r.names) || []).map(x => Object.assign(x, { on: true })); }
+  }
+  v.innerHTML = main(pageHead({ eyebrow: crumb('Use', 'Needs you'), title: 'This answer is wrong', desc: 'What did your AI get wrong? One or two sentences, in your own words.' }) + `<div id="fl-form">${flagFormHtml()}</div>`, '', 'reading');
+  const t = $('fl-note'); if (t && !ui.fl.sent) t.focus();
+}
+function flagFormHtml(){
+  const f = ui.fl;
+  if (f.sent) {
+    const owners = [...new Set((f.sent.about || []).map(a => a.owner).filter(Boolean))];
+    return `<div class="card fl-card"><b class="title-s">${f.joined ? 'Added to your flag' : 'Sent'}</b><div>${esc(owners.length ? owners.join(' and ') : 'Whoever looks after this space')} will see it in Needs you${f.joined ? ', under the flag you sent before on the same definitions' : ''}.</div><div class="nd-say">“${esc(f.sent.note)}”</div><div class="hint">on ${esc(flagOnWords(f.sent))}</div><div class="row end"><button type="button" onclick="go('needs')">Open Needs you</button>${(f.sent.about || [])[0] ? `<button type="button" class="primary" onclick="flagOpen(${jq(f.sent.about[0].kind)},${jq(f.sent.about[0].name)})">Open ${esc(f.sent.about[0].name)}</button>` : ''}</div></div>`;
+  }
+  const on = f.names.filter(x => x.on), owners = [...new Set(on.map(x => x.owner).filter(Boolean))];
+  const who = owners.length ? owners.join(' and ') : 'Whoever looks after this space';
+  const names = f.names.map((x, i) => `<label class="row fl-name" for="fl-n${i}"><input type="checkbox" id="fl-n${i}" ${x.on ? 'checked' : ''} onchange="ui.fl.names[${i}].on=this.checked;flagRedraw()"><span class="mono">${esc(x.name)}</span><span class="hint">${esc(x.kind)}${x.owner ? ' · owner ' + esc(x.owner) : ''}</span></label>`).join('');
+  const may = !FLAGS || FLAGS.may_flag !== false;
+  return `<div class="card fl-card"><label class="label" for="fl-note">What did your AI get wrong?</label><textarea id="fl-note" class="autogrow" rows="3" maxlength="${(FLAGS && FLAGS.note_max) || 500}" placeholder="e.g. It said Globex sends data daily. Globex sends it weekly, on Mondays." oninput="ui.fl.note=this.value;flagCount()">${esc(f.note)}</textarea><div class="hint" id="fl-count">${f.note.length} / ${(FLAGS && FLAGS.note_max) || 500}</div>`
+    + `<div class="label">Which definitions did the answer use?</div><div id="fl-names">${names || '<div class="hint">No definition was named. Add the ones the answer used.</div>'}</div>`
+    + `<div class="row"><input id="fl-find" value="${esc(f.find)}" placeholder="+ Add another…" aria-label="Find a definition to add" oninput="flagFind(this.value)"></div><div id="fl-hits">${flagHitsHtml()}</div>`
+    + `<div class="hint">${esc(who)} will see this in Needs you. Lorefile keeps your note and these names. It never sees or keeps the chat.</div>`
+    + (f.err ? `<div class="d error">✗ ${esc(f.err)}</div>` : '') + (may ? '' : `<div class="hint">This is a shipped example: copy it into a space of your own to flag its answers.</div>`)
+    + `<div class="row end"><button type="button" onclick="flagCancel()">Cancel</button><button type="button" class="primary" ${f.busy || !may ? 'disabled' : ''} onclick="flagSend()">${f.busy ? 'Sending…' : 'Send'}</button></div></div>`;
+}
+function flagRedraw(focus){ const el = $('fl-form'); if (!el) return; el.innerHTML = flagFormHtml(); const f = focus && $(focus); if (f) { f.focus(); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); } }
+function flagCount(){ const c = $('fl-count'); if (c) c.textContent = `${ui.fl.note.length} / ${(FLAGS && FLAGS.note_max) || 500}`; }
+function flagHitsHtml(){ return (ui.fl.hits || []).map((h, i) => `<button type="button" class="item fl-hit" onclick="flagAdd(${i})"><span class="mono">${esc(h.name)}</span> <span class="hint">${esc(h.kind)}</span></button>`).join(''); }
+let FLAG_FIND = 0;
+async function flagFind(q){
+  ui.fl.find = q; const mine = ++FLAG_FIND;
+  if (!q.trim()) { ui.fl.hits = []; const el = $('fl-hits'); if (el) el.innerHTML = ''; return; }
+  let r = null; try { r = await api(B + '/api/search?q=' + encodeURIComponent(q) + '&limit=12'); } catch (e) { r = null; }
+  if (mine !== FLAG_FIND || route.screen !== 'flag') return;
+  const hits = (Array.isArray(r) ? r : ((r && r.hits) || [])).map(h => ({ kind: FLAG_KIND[h.kind], name: h.name })).filter(h => h.kind && h.name && !ui.fl.names.some(x => x.kind === h.kind && x.name === h.name)).slice(0, 8);
+  ui.fl.hits = hits; const el = $('fl-hits'); if (el) el.innerHTML = flagHitsHtml();
+}
+async function flagAdd(i){
+  const h = ui.fl.hits[i]; if (!h) return;
+  let r = null; try { r = await api(B + '/api/flags?names=' + encodeURIComponent(h.kind + ':' + h.name)); } catch (e) { r = null; }
+  const got = ((r && r.names) || [])[0] || h;
+  if (!ui.fl.names.some(x => x.kind === got.kind && x.name === got.name)) ui.fl.names.push(Object.assign({}, got, { on: true }));
+  ui.fl.find = ''; ui.fl.hits = []; flagRedraw('fl-find');
+}
+function flagCancel(){ ui.fl = null; if (history.length > 1) history.back(); else go('home'); }
+async function flagSend(){
+  const f = ui.fl; f.note = (($('fl-note') || {}).value || f.note || '').trim();
+  const about = f.names.filter(x => x.on).map(x => x.kind + ':' + x.name);
+  if (!f.note) { f.err = 'Say what your AI got wrong, in a sentence or two.'; flagRedraw('fl-note'); return; }
+  if (!about.length) { f.err = 'Tick the definitions the answer used: a flag says which ones to look at.'; flagRedraw(); return; }
+  if (!ME() && !(await askName('write'))) return;
+  f.busy = true; f.err = ''; flagRedraw();
+  const r = await post(B + '/api/flags', { note: f.note, about });
+  f.busy = false;
+  if (r && r.ok && r.flag) { f.sent = r.flag; f.joined = !!r.joined; flagRedraw(); loadNeeds(); return; }
+  f.err = (r && r.error) || 'the server did not answer'; flagRedraw();
+}
+// open a flagged definition on its own page
+function flagOpen(kind, name){
+  FLAG_SHEET = null; drawFlagSheet();
+  openHit({ entity: 'type', guardrail: 'constraint', link: 'relationship', word: 'term' }[kind] || kind, name);
+}
+// Needs you: one row per open flag, the ones on what you answer for first
+function flagRowHtml(f){
+  const changed = (f.about || []).some(a => a.changed);
+  return `<div class="nt-look nd-q"><span><span class="nd-say">“${esc(clip(f.note, 240))}”</span><br><span class="hint">on ${esc(flagOnWords(f))} · ${esc(f.by)} · ${esc(localWhen(f.at))}${changed ? ' · changed since' : ''}${(f.answers || []).length ? ' · answered, not yet published' : ''}</span>${f.yours ? ' ' + tag('yours', 'warn', 'small') : ''}</span><button type="button" class="small" onclick="flagLook(${jq(f.id)})">Look</button></div>`;
+}
+function flagsSec(){
+  const fs = (FLAGS && FLAGS.open) || [];
+  if (!fs.length) return '';
+  return `<section class="hub-sec" id="nd-flags"><h3 class="hub-h"><span>Answers flagged as wrong · ${grouped(fs.length)}</span></h3>${fs.map(flagRowHtml).join('')}</section>`;
+}
+// what became of your own flags, for 14 days
+function flagsRecentSec(){
+  const rs = (FLAGS && FLAGS.recent) || [];
+  if (!rs.length) return '';
+  return `<section class="hub-sec"><h3 class="hub-h"><span>Recently closed</span></h3>${rs.map(f => `<div class="nt-look"><span>Your flag on ${esc(flagOnWords(f))}: ${esc(f.state_words)}${f.closed_by ? ' by ' + esc(f.closed_by) : ''}${f.closed_at ? ', ' + esc(shortDate(f.closed_at)) : ''}${f.why ? `<br><span class="hint">“${esc(f.why)}”</span>` : ''}</span><button type="button" class="small" onclick="flagLook(${jq(f.id)})">Look</button></div>`).join('')}</section>`;
+}
+// the flag's sheet, behind Look
+let FLAG_SHEET = null;
+async function flagLook(id){
+  let r = null; try { r = await api(B + '/api/flags?id=' + encodeURIComponent(id)); } catch (e) { r = null; }
+  const f = r && r.flag; if (!f) { note('That flag is not there any more.', true); return; }
+  FLAG_SHEET = { f, may: !!r.may_close, mode: null, why: '', pick: 0, busy: false, err: '' };
+  drawFlagSheet();
+}
+function flagSheetRows(f){
+  return (f.about || []).map(a => {
+    const said = a.private ? '' : a.gone ? 'deleted since the flag' : a.changed ? 'changed since the flag' + (a.changed_by ? ', by ' + a.changed_by + (a.changed_at ? ' ' + localWhen(a.changed_at) : '') : '') : 'not changed since the flag';
+    return `<div class="nt-look"><span><span class="mono">${esc(a.name)}</span> <span class="hint">${esc(a.kind)}${a.owner ? ' · owner ' + esc(a.owner) : ''}</span><br><span class="hint ${a.changed ? 'okc' : ''}">${esc(said)}</span></span>${a.gone || a.private ? '' : `<button type="button" class="small" onclick="flagOpen(${jq(a.kind)},${jq(a.name)})">Open</button>`}</div>`;
+  }).join('');
+}
+function drawFlagSheet(focus){
+  let el = document.getElementById('flag-sheet');
+  if (!FLAG_SHEET) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'flag-sheet'; el.className = 'sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'fs-title'); el.addEventListener('keydown', e => { if (e.key === 'Escape') { FLAG_SHEET = null; drawFlagSheet(); } }); document.body.appendChild(el); }
+  const s = FLAG_SHEET, f = s.f, live = (f.about || []).filter(a => !a.gone && !a.private), changed = live.some(a => a.changed);
+  const more = (f.more || []).map(m => `<div class="nd-say">“${esc(m.note)}” <span class="hint">${esc(localWhen(m.at))}</span></div>`).join('');
+  const answers = (f.answers || []).map(a => `<div class="hint">${a.says ? `Answered by ${esc(a.by)}, not yet published: “${esc(a.says)}”` : `A save by ${esc(a.by)}${a.save ? ' (' + esc(a.save) + ')' : ''}, not yet published, says it answers this`}</div>`).join('');
+  let acts;
+  if (f.state !== 'open') acts = `<div class="hint">${esc(cap(f.state_words))}${f.closed_by ? ' · ' + esc(f.closed_by) : ''}${f.closed_at ? ', ' + esc(shortDate(f.closed_at)) : ''}${f.why ? `: “${esc(f.why)}”` : ''}</div><div class="row end"><button type="button" onclick="FLAG_SHEET=null;drawFlagSheet()">Close</button></div>`;
+  else if (!s.may) acts = `<div class="hint">Somebody who may edit this space closes it.</div><div class="row end"><button type="button" onclick="FLAG_SHEET=null;drawFlagSheet()">Close</button></div>`;
+  else if (s.mode === 'right') {
+    const pick = live.length > 1 ? `<div class="label">Which definition does it belong on?</div>${live.map((a, i) => `<label class="row" for="fs-p${i}"><input type="radio" name="fs-pick" id="fs-p${i}" ${s.pick === i ? 'checked' : ''} onchange="FLAG_SHEET.pick=${i}"><span class="mono">${esc(a.name)}</span> <span class="hint">${esc(a.kind)}</span></label>`).join('')}` : '';
+    acts = `${pick}<label class="label" for="fs-why">Why is it right as it is? One sentence, saved as a decision on it, so the next AI reads it too.</label><textarea id="fs-why" class="autogrow" rows="2" placeholder="e.g. Globex moved to daily delivery on 9 Dec." oninput="FLAG_SHEET.why=this.value">${esc(s.why)}</textarea><div class="row end"><button type="button" onclick="FLAG_SHEET.mode=null;drawFlagSheet()">Back</button>${nameBtn('Save as a decision', 'Type your name to save it', 'flagRight()', 'primary', s.busy)}</div>`;
+  } else if (s.mode === 'aside') {
+    acts = `<label class="label" for="fs-why">Why is it not about a definition? The person who flagged it reads this.</label><textarea id="fs-why" class="autogrow" rows="2" placeholder="e.g. The AI misread a correct definition. / The warehouse rows were wrong." oninput="FLAG_SHEET.why=this.value">${esc(s.why)}</textarea><div class="row end"><button type="button" onclick="FLAG_SHEET.mode=null;drawFlagSheet()">Back</button>${nameBtn('Close the flag', 'Type your name to close it', "flagClose('aside')", 'primary', s.busy)}</div>`;
+  } else if (s.mode === 'fixed') {
+    acts = `<div class="hint warnc">Nothing it names has changed since the flag. Close it anyway?</div><div class="row end"><button type="button" onclick="FLAG_SHEET.mode=null;drawFlagSheet()">Back</button>${nameBtn('Close anyway', 'Type your name to close it', "flagClose('fixed')", 'primary', s.busy)}</div>`;
+  } else {
+    acts = `<div class="row"><button type="button" class="${changed ? 'primary' : ''}" onclick="${changed ? "flagClose('fixed')" : "FLAG_SHEET.mode='fixed';drawFlagSheet()"}">It’s fixed</button><button type="button" onclick="FLAG_SHEET.mode='right';drawFlagSheet('fs-why')">It’s right as it is…</button><button type="button" onclick="FLAG_SHEET.mode='aside';drawFlagSheet('fs-why')">Not about a definition…</button><span class="push"></span><button type="button" onclick="FLAG_SHEET=null;drawFlagSheet()">Close</button></div>`;
+  }
+  el.innerHTML = `<div class="card fs-card"><div class="row"><b class="title-s grow" id="fs-title">Flag ${esc(f.id)}</b></div><div>${esc(f.by)}, ${esc(shortDate(f.at))}:</div><div class="nd-say">“${esc(f.note)}”</div>${more}<div class="fs-rows">${flagSheetRows(f)}</div>${answers}${s.err ? `<div class="d error">✗ ${esc(s.err)}</div>` : ''}${acts}</div>`;
+  const t = $(focus || 'fs-why') || el.querySelector('button'); if (t) t.focus();
+}
+async function flagAfter(r){
+  if (FLAG_SHEET) FLAG_SHEET.busy = false;
+  if (r && r.ok && r.flag) { FLAG_SHEET = r.flag.state === 'open' ? Object.assign(FLAG_SHEET || {}, { f: r.flag, mode: null, why: '', err: '' }) : null; drawFlagSheet(); if (r.flag.state !== 'open') note(`Flag ${r.flag.id}: ${r.flag.state_words}.`); await loadNeeds(); if (route.screen === 'needs') render(); return; }
+  if (FLAG_SHEET) { FLAG_SHEET.err = (r && r.error) || 'the server did not answer'; drawFlagSheet(); }
+}
+async function flagClose(state){
+  const s = FLAG_SHEET; if (!s || s.busy || !decideName()) return;
+  const why = String(s.why || '').trim();
+  if (state === 'aside' && !why) { s.err = 'Say why it is not about a definition: the person who flagged it reads this.'; drawFlagSheet('fs-why'); return; }
+  s.busy = true; drawFlagSheet();
+  flagAfter(await post(B + '/api/flags/close', { id: s.f.id, state, why }));
+}
+// It's right as it is: the sentence is saved as a decision on the definition (an edit as any other: on your branch
+// when you keep one), with `extra: { answers_flag }`; the flag closes once it is on main
+async function flagRight(){
+  const s = FLAG_SHEET; if (!s || s.busy || !decideName()) return;
+  const why = String(s.why || '').trim(), live = (s.f.about || []).filter(a => !a.gone && !a.private), a = live[s.pick] || live[0];
+  if (!why) { s.err = 'Write one sentence of why: it is what the next AI reads.'; drawFlagSheet('fs-why'); return; }
+  if (!a) { s.err = 'Every definition it names is gone: close it as fixed.'; drawFlagSheet(); return; }
+  const k = { entity: 'entity', link: 'link', guardrail: 'guardrail', word: 'word', action: 'action', function: 'function', source: 'source', metric: 'metric' }[a.kind];
+  const dot = a.name.indexOf('.'), target = a.kind === 'link' ? { kind: 'link', name: a.name.slice(0, dot), link: a.name.slice(dot + 1) } : { kind: k, name: a.name };
+  s.busy = true; s.err = ''; drawFlagSheet();
+  const r = await post(B + '/api/patch', Object.assign({ op: 'add_decision', reason: `Answers flag ${s.f.id}` }, target, { decided: { by: ME(), at: new Date().toISOString().slice(0, 10), statement: why, status: 'decided', extra: { answers_flag: s.f.id } } }));
+  if (!r || !r.written) { s.busy = false; s.err = (r && (r.error || (r.diagnostics || []).filter(d => d.level === 'error').map(d => d.message).join(' '))) || 'the decision was not saved'; drawFlagSheet(); return; }
+  await loadSummary();
+  flagAfter(await post(B + '/api/flags/close', { id: s.f.id, state: 'right', why }));
+}
 
 // --- agents ---
 // a time in this browser's own time zone: "today 1:37 pm", "yesterday 9:02 am", "27 Nov, 1:37 pm"
