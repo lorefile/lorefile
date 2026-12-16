@@ -1119,7 +1119,7 @@ let NEEDS = null;
 async function loadDraft(){ try { DRAFT = await api(B + '/api/draft'); } catch (e) { DRAFT = null; } renderDraft(); }
 function renderDraft(){
   const el = $('h-draft'); if (!el) return;
-  if (READING) { el.hidden = false; el.innerHTML = `<span class="long">Reading ${esc(READING.name)} ·</span><span class="short">Release ·</span><button type="button" class="lnk" onclick="readRelease(null)" title="Leave the release and read main again">Back to main</button>`; el.title = 'You are reading a release: how things were then, read-only'; return; }
+  if (READING) { el.hidden = false; el.innerHTML = `<span class="long">Reading ${esc(relCalled(READING.name))} ·</span><span class="short">Release ·</span><button type="button" class="lnk" onclick="readRelease(null)" title="Leave the release and read main again">Back to main</button>`; el.title = 'You are reading a release: how things were then, read-only'; return; }
   const d = DRAFT && DRAFT.draft;
   if (!d) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
@@ -1577,7 +1577,7 @@ async function loadSummary(){
   const f = facts(); const s = O.stats;
   $('h-sp-name').textContent = (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
   const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? (O.space.downloaded ? 'downloaded ' : 'shipped ') + O.space.group + ' · read-only' : 'read-only');
-  setMode(modeLong, O.editable ? 'edit' : 'read-only');
+  setMode(READING ? 'reading a release · read-only' : modeLong, O.editable ? 'edit' : 'read-only');
   renderNav(); renderFooter();
 }
 async function reload(){ await post(B + '/api/reload', {}); await loadSummary(); render(); }
@@ -1640,7 +1640,7 @@ const older = () => !!(O && O.older_format);
 const olderBanner = () => !older() || route.screen === 'needs' ? '' : `<div class="banner">This space is format ${esc(O.older_format)}. Lorefile ${esc(O.version || '')} reads it and will not save to it until it is moved. <button type="button" class="lnk" onclick="go('needs')">Move it to format ${esc(O.format || 5)}</button></div>`;
 // the space's home is a bucket (issue 110): a line on every screen while nothing can be saved to it
 const storageBanner = () => O.storage && O.storage.problem ? `<div class="banner">${esc(O.storage.problem)} You can go on reading what this server has.</div>` : '';
-const roBanner = () => storageBanner() + olderBanner() + (!ro() ? '' : shipped()
+const roBanner = () => storageBanner() + olderBanner() + (!ro() || READING ? '' : shipped()
   ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only.${info('this example', 'Browse it to see how things are done.')} ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
   : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things here.${info('read-only', `Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.`)}</div>`);
 const canCopySpace = () => !!(SPACES && SPACES.can_create);
@@ -6910,6 +6910,8 @@ function hlKeyHtml(lanes){
 // History lists them newest first, each with What changed since, Read it, Go back… and (⋯) Remove; main's lane flags
 // the change each one marks. Marking, removing and going back are a person's clicks, never a token's.
 let RELS = null;
+// "the December release", "the release “v1.2”": as `releases::called` says it
+const relCalled = (name) => /(^|\s)release(\s|$)/i.test(name) ? 'the ' + name : `the release “${name}”`;
 async function loadReleases(){ try { RELS = await api(B + '/api/releases'); } catch (e) { RELS = null; } if (RELS && RELS.error) RELS = null; return RELS; }
 // the releases that mark this change of main, as flags on its row
 function relFlags(hash){
@@ -6948,7 +6950,7 @@ async function relSince(id){
 // Read it: the whole page as the release has it, read-only, until Back to main
 async function readRelease(id){
   const r = id ? ((RELS && RELS.releases) || []).find(x => x.id === id) : null;
-  READING = r ? { id: r.id, name: r.name, words: `${r.name} (${r.day}, by ${r.by})` } : null;
+  READING = r ? { id: r.id, name: r.name, words: `${relCalled(r.name)} (${r.day}, by ${r.by})` } : null;
   try { const k = 'lorefile-reading:' + location.pathname.split('/')[2]; if (READING) sessionStorage.setItem(k, JSON.stringify(READING)); else sessionStorage.removeItem(k); } catch (e) {}
   await loadSummary(); renderDraft();
   if (READING) go('home'); else render();
@@ -6984,7 +6986,7 @@ async function relBackOpen(id){
   const d = DRAFT && DRAFT.draft, saves = d ? (d.saves !== undefined ? d.saves : (d.changes || 0)) : 0;
   const until = AUTH && AUTH.review_required ? 'another person accepts it' : 'you publish it';
   const el = document.createElement('div'); el.className = 'sheet'; el.id = 'rel-sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'rb-title');
-  el.innerHTML = `<div class="card"><b class="title-s" id="rb-title">Go back to ${esc(r.name)}</b>
+  el.innerHTML = `<div class="card"><b class="title-s" id="rb-title">Go back to ${esc(relCalled(r.name))}</b>
     <div>${n ? `This puts ${esc(plural(n, 'definition'))} back as ${n === 1 ? 'it was' : 'they were'} on ${esc(r.day)}` : `This puts every definition back as it was on ${esc(r.day)}`}, as <b>one save on your branch</b>. Nothing changes for anyone else until ${esc(until)}.</div>
     ${saves ? `<div class="hint">Your branch already has ${esc(plural(saves, 'save'))}: this goes on top of them, and puts back what they changed too where the release has it otherwise.</div>` : ''}
     <div class="hint">Grades, People and private/ are left as they are. ${esc(main)} keeps every change in History, and Undo works after a Publish.</div>

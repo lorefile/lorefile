@@ -2314,7 +2314,9 @@ fn release_go_back(req: &Asked, ctx: &Ctx, (space_id, spaces_root): (&str, &Path
         // event: none (a save on the person's branch; Publish sends what any Publish sends)
         proposals::log(&view.dir, by, &format!("{} (in their draft, not published yet)", summary), "");
         forget_drafts(ctx, space_id);
-        j["summary"] = json!(format!("{}. It is one save on your branch: nothing changes for anyone else until you {}.", summary, if ctx.require_review || cfg.reviewed { "ask for a review and another person accepts it" } else { "publish it" }));
+        // the page's toast adds where it waits ("in your branch, until …"); an answer read elsewhere says it here
+        j["summary"] = json!(summary);
+        j["waits"] = json!(if ctx.require_review || cfg.reviewed { "On your branch until you ask for a review and another person accepts it." } else { "On your branch until you publish it: nothing changes for anyone else before." });
         match crate::branch::draft(repo, &id) {
             Ok(Some(nd)) => {
                 if let Some(kept) = out.state.take() {

@@ -182,7 +182,7 @@ fn with_a_required_review_going_back_waits_for_another_person() {
     commit_by_hand(&dir, "A word");
     let (st, j) = srv.page("/api/releases/go_back", "Priya Shah", json!({ "id": "december-release" }));
     assert_eq!(st, 200, "{}", j);
-    assert!(j["summary"].as_str().unwrap().contains("ask for a review"), "{}", j);
+    assert!(j["waits"].as_str().unwrap().contains("ask for a review"), "{}", j);
     let (st, j) = srv.page("/api/draft/publish", "Priya Shah", json!({}));
     assert_eq!(st, 403, "Publish waits for another person: {}", j);
     let (st, j) = srv.page("/api/draft/ask", "Priya Shah", json!({}));
