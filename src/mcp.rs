@@ -1414,6 +1414,10 @@ impl<'a> Server<'a> {
             }
         }
         around.flags = flags;
+        // definitions no AI has read in 30 days (0.4.23): the page's question, where a server counts
+        if let (Some(book), true) = (crate::usage::current(), self.history_root.is_some()) {
+            around.unread = book.counts(&self.main_ont().root).and_then(|c| crate::usage::unread(&c, self.usage_seen(), crate::usage::today()));
+        }
         let diags = match (&self.mine, self.report) {
             (Some(m), _) => m.view.report.diags.clone(),
             (None, Some(r)) => r.diags.clone(),
@@ -1454,6 +1458,29 @@ impl<'a> Server<'a> {
     /// main as everyone else reads it: what a flag's state is read against (a person's own branch is no answer yet).
     fn main_ont(&self) -> &Ontology {
         self.mine.as_ref().map(|m| &m.main.ont).unwrap_or(self.ont)
+    }
+
+    /// What AIs read (0.4.23): main as a caller who may not see private definitions reads it. Only what it holds is
+    /// counted, so never a private definition, nor one that is only on a person's branch (decision 4).
+    fn usage_seen(&self) -> &Ontology {
+        match &self.mine {
+            Some(m) => m.main.public().map(|p| &p.ont).unwrap_or(&m.main.ont),
+            None => self.private.as_ref().map(|p| &p.public.ont).unwrap_or(self.ont),
+        }
+    }
+
+    /// Count one answer to a connected AI (specs/2026-12-16-usage-and-flags.md, Part 1): only where a server counts
+    /// (`usage::counting`, its `/mcp`), on a space of the person's own (a shipped example has no history root),
+    /// never an error.
+    fn count_use(&self, name: &str, args: &Json, out: &Json) {
+        if !crate::usage::COUNTED.contains(&name) || out["isError"].as_bool() == Some(true) || self.history_root.is_none() {
+            return;
+        }
+        let Some(book) = crate::usage::current() else { return };
+        let text = out["content"][0]["text"].as_str().unwrap_or("");
+        let j = serde_json::from_str::<Json>(text).ok();
+        let (reads, shown) = crate::usage::names_in(self.usage_seen(), name, args, j.as_ref(), text);
+        book.count(&self.main_ont().root, &reads, &shown);
     }
 
     /// `flag_at` on the answers of `where_is`, `constraints_for` and `validate` (0.4.22), for the definition each is
@@ -2478,7 +2505,8 @@ impl<'a> Server<'a> {
         // decides nothing until it is published. The verdict comes from main; what the branch would say is beside it
         if let Some(m) = self.mine.as_ref().filter(|m| m.live() > 0 && matches!(name, "validate" | "check" | "constraints_for")) {
             let main = self.on(m.main).with_private(m.main).with_may_private(self.may_private);
-            let ours = main.call_tool_plain(name, args);
+            // one call is one read (0.4.23): main's answer, worked out beside the branch's, counts nothing
+            let ours = crate::usage::paused(|| main.call_tool_plain(name, args));
             let theirs = self.call_tool_plain(name, args);
             return Self::branch_says(name, ours, theirs);
         }
@@ -2663,6 +2691,8 @@ impl<'a> Server<'a> {
                 crate::events::emit(&self.ont.root, ev); // event: no activity line (a check writes none)
             }
         }
+        // what AIs read (0.4.23): counted from the answer this caller gets, after the private guard
+        self.count_use(name, args, &out);
         if self.whole {
             return out;
         }

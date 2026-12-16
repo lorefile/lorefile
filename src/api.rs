@@ -3626,6 +3626,8 @@ pub struct ServeOptions {
     no_mcp_streams: bool,
     max_upload_mb: Option<u32>,
     // lane D: host
+    /// What AIs read off ([`ServeOptions::usage`] `false`, 0.4.23): on by default, so kept as "off".
+    no_usage: bool,
 }
 
 #[cfg(feature = "bucket")]
@@ -3700,6 +3702,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("mcp_streams", &!self.no_mcp_streams)
             .field("max_upload_mb", &self.max_upload_mb)
             // lane D: host
+            .field("usage", &!self.no_usage)
             .finish()
     }
 }
@@ -3763,6 +3766,19 @@ impl ServeOptions {
     /// by their own sign-in ([`Team`]). It binds the server's page and `/mcp`, not your app's own calls.
     pub fn require_review(mut self, yes: bool) -> ServeOptions {
         self.require_review = yes;
+        self
+    }
+
+    /// \[experimental\] Count which definitions a connected AI asks for by name (specs/2026-12-16-usage-and-flags.md,
+    /// Part 1, default on), as `lorefile serve` does unless `--no-usage`: the page then says "AIs read this 14 times
+    /// this week" on a definition, and Needs you asks once about the ones no AI has read in 30 days. Each space keeps
+    /// the counts in `.lorefile/usage.json` (a bucket carries it): a definition's kind and name, a count per day for
+    /// 35 days, the last day and a total. Never a row, never what an AI sent, never who asked, never a private
+    /// definition. They are kept in memory and written at most every 10 minutes, with a save, and when a space
+    /// closes. A person turns them off for one space in Settings. `false`: nothing is counted or written, and the
+    /// page shows no usage lines.
+    pub fn usage(mut self, on: bool) -> ServeOptions {
+        self.no_usage = !on;
         self
     }
 
@@ -4859,6 +4875,7 @@ pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_
         mcp: crate::serve::McpHttp { sessions: !options.no_mcp_sessions, streams: !options.no_mcp_streams },
         uploads,
         // lane D: host
+        usage: !options.no_usage,
         ..crate::serve::Setup::new(reg, edit, login)
     })
 }
