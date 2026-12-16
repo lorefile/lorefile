@@ -281,6 +281,10 @@ impl PrivateSet {
         let mut hidden: Vec<&String> = self.hidden_bindings.iter().collect();
         hidden.sort();
         hidden.hash(&mut h);
+        // a private guardrail renamed on main: the last guard takes out its new name
+        let mut named: Vec<(&String, &String)> = self.guardrail_names.iter().collect();
+        named.sort();
+        named.hash(&mut h);
         h.finish()
     }
 
