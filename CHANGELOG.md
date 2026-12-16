@@ -17,7 +17,7 @@ Three things, built side by side and joined as one release, each experimental. *
 - **The flags' "yours"** (0.4.22) now asks the one rule: a flag is yours when you own what it is on, or, when nobody does, when you own or review its area. Before, the area's people saw it as theirs even when the definition had an owner.
 - **New page endpoints** (internal, like every `/api/*`): `GET /api/usage`, `POST /api/usage` and `/api/usage/keep`; `GET /api/releases`, `/api/releases/since`, `POST /api/releases/mark`, `/remove` and `/go_back`; `GET /api/needs?for=me`. While the page reads a release it sends `X-Lorefile-Release: <id>`, and every write and check it sends then is refused (403).
 
-### Fixed
+### Security
 
 - **`needs_you` said an open question as written to an AI that may not see private definitions** (since 0.4.20): a question on a public definition whose words named a private one reached it word for word, because the last guard took the groups' `rows` for a table's rows. Every row now goes through the guard and reads `(private)` there, as every other answer does.
 
