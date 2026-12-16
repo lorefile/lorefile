@@ -214,8 +214,11 @@ fn a_release_name_that_names_a_private_definition_is_never_told() {
 fn a_release_is_guarded_by_what_main_keeps_private_now() {
     let (s, dir) = space("guarded");
     fs::write(dir.join("types/perk.yaml"), "entity: Perk\ndescription: A perk for staff, paid on the golden handshake terms.\nproperties:\n  perk_id: { type: string, key: true, description: Its id. }\n").unwrap();
-    fs::write(dir.join("types/bonus.yaml"), "entity: Bonus\ndescription: A bonus for the head chef, agreed at the quokka review.\nproperties:\n  bonus_id: { type: string, key: true, description: Its id. }\n").unwrap();
-    commit_by_hand(&dir, "Perk and Bonus");
+    fs::write(dir.join("types/bonus.yaml"), "entity: Bonus\ndescription: A bonus for the head chef, agreed at the quokka review. See the Silver parachute rule before you pay one.\nproperties:\n  bonus_id: { type: string, key: true, description: Its id. }\n").unwrap();
+    // a guardrail kept only under private/, which no release holds (the security re-check's B1b): its name too
+    fs::write(dir.join("private/rules.yaml"), "constraints:\n  - id: PAY-009\n    name: Silver parachute rule\n    applies_to: Perk\n    rule: perk_id != ''\n    severity: warn\n    rationale: Kept between the partners.\n").unwrap();
+    fs::write(dir.join("types/tip.yaml"), "entity: Tip\ndescription: Tips for the floor staff. See the Silver parachute rule before you share them.\nproperties:\n  tip_id: { type: string, key: true, description: Its id. }\n").unwrap();
+    commit_by_hand(&dir, "Perk, Bonus and Tip");
     let srv = here(&dir, &[]);
     let (st, j) = srv.page("/api/releases/mark", "Priya Shah", json!({ "name": "December release" }));
     assert_eq!(st, 200, "{}", j);
@@ -237,6 +240,12 @@ fn a_release_is_guarded_by_what_main_keeps_private_now() {
         let (t, _) = at(tool, json!({ "kind": "entity" }));
         assert!(!t.to_lowercase().contains("golden handshake") && !t.contains("Bonus") && !t.contains("quokka"), "{} at the release: {}", tool, t);
     }
+    let (t, _) = ai(&srv, "describe", json!({ "name": "Tip" }));
+    assert!(t.contains("(private)") && !t.contains("Silver parachute"), "main: {}", t);
+    let (t, _) = at("describe", json!({ "name": "Tip" }));
+    assert!(t.contains("read_from") && !t.contains("Silver parachute"), "a private guardrail's name at the release: {}", t);
+    let (t, _) = at("search", json!({ "query": "Silver parachute" }));
+    assert!(!t.contains("Tip"), "search at the release: {}", t);
     let (t, _) = at("search", json!({ "query": "golden handshake" }));
     assert!(!t.contains("Perk") && t.contains("No matches"), "search at the release: {}", t);
     // a definition made private since is not there for this caller, at the release as on main
@@ -253,8 +262,8 @@ fn a_release_is_guarded_by_what_main_keeps_private_now() {
     let (st, j) = srv.page("/api/releases/mark", "Priya Shah", json!({ "name": "January release" }));
     assert_eq!(st, 200, "{}", j);
     let counts: Json = serde_json::from_str(&fs::read_to_string(dir.join(".lorefile/usage.json")).unwrap_or_default()).unwrap_or_default();
-    // two reads of main (Perk, Customer); Bonus's error and the five reads at the release count nothing
-    assert_eq!((counts["space"]["total"].as_u64(), counts["read"]["entity:Perk"]["total"].as_u64(), counts["read"]["entity:Customer"]["total"].as_u64()), (Some(2), Some(1), Some(1)), "{:#}", counts);
+    // three reads of main (Perk, Tip, Customer); Bonus's error and the reads at the release count nothing
+    assert_eq!((counts["space"]["total"].as_u64(), counts["read"]["entity:Perk"]["total"].as_u64(), counts["read"]["entity:Customer"]["total"].as_u64()), (Some(3), Some(1), Some(1)), "{:#}", counts);
     assert!(!counts.to_string().contains("Bonus"), "{:#}", counts);
     drop(srv);
     let _ = fs::remove_dir_all(&s);

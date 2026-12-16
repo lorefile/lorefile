@@ -187,6 +187,9 @@ pub struct PrivateSet {
     /// The entities whose binding or sample reads a private source, as `public_view` drops it: their decisions
     /// (`binding`, `sample`) are as private as the binding (0.4.21 review).
     hidden_bindings: HashSet<String>,
+    /// A private guardrail's name as people write it, by its id: the last guard takes it out of any text, also where
+    /// the space it guards no longer holds the guardrail (a named release keeps nothing of `private/`, 0.4.23 review).
+    guardrail_names: std::collections::HashMap<String, String>,
 }
 
 impl PrivateSet {
@@ -262,6 +265,9 @@ impl PrivateSet {
             }
         }
         self.hidden_bindings.extend(other.hidden_bindings.iter().cloned());
+        for (id, n) in &other.guardrail_names {
+            self.guardrail_names.entry(id.clone()).or_insert_with(|| n.clone());
+        }
     }
 
     /// A short print of what is private (kinds and names, words, hidden bindings), for a cache that must be read
@@ -572,6 +578,9 @@ impl PrivateSet {
                 }
             }
         }
+        // each private guardrail's name as people write it, for the last guard (`Scrub::new`)
+        let names: Vec<(String, String)> = s.items.keys().filter(|i| i.kind == Kind::Guardrail).filter_map(|i| ont.constraints.get(&i.name).map(|c| (i.name.clone(), c.name.clone()))).collect();
+        s.guardrail_names.extend(names);
         s
     }
 }
@@ -1284,8 +1293,8 @@ impl Scrub {
                 }
                 // a check's line carries a private guardrail's id and result (B4): its name goes
                 Kind::Guardrail => {
-                    if let Some(c) = ont.constraints.get(&item.name) {
-                        exact.push(c.name.clone());
+                    if let Some(n) = ont.constraints.get(&item.name).map(|c| c.name.clone()).or_else(|| set.guardrail_names.get(&item.name).cloned()) {
+                        exact.push(n);
                     }
                 }
                 // a field or link by its full name, and by its own name, as a message or a CEL

@@ -435,10 +435,9 @@ impl Book {
         }
         *p.space.entry(d.clone()).or_insert(0) += 1;
         p.first.get_or_insert(d);
-        let from = *p.from.get_or_insert_with(Instant::now);
-        if from.elapsed() >= self.every {
-            let _ = Self::flush_space(root, sp, today);
-        }
+        // never written here: a count comes inside a read, and on a bucket only a save writes the folder. The server
+        // writes what waited after a request and on its timer (`flush_due`), and with every save (`flush_for_save`)
+        p.from.get_or_insert_with(Instant::now);
     }
 
     /// Note the definitions main has, once a day (`Entry::first`): `names` is asked only then.
@@ -915,6 +914,12 @@ mod tests {
         read(p).unwrap().unwrap()
     }
 
+    /// What the server's timer does, on a given day.
+    fn flush_on(b: &Book, p: &Path, t: NaiveDate) -> bool {
+        let mut all = b.lock();
+        all.get_mut(p).is_some_and(|sp| Book::flush_space(p, sp, t).unwrap_or(false))
+    }
+
     #[test]
     fn reads_wait_in_memory_and_are_written_once_the_time_is_up() {
         let p = folder("wait");
@@ -925,6 +930,8 @@ mod tests {
         assert!(read(&p).unwrap().is_none(), "a thousand reads make no write before the limit");
         std::thread::sleep(Duration::from_millis(350));
         b.count_on(&p, &["entity:Partner".into()], &["metric:weekly".into()], d("2026-12-16"));
+        assert!(read(&p).unwrap().is_none(), "a count never writes by itself: the server does, after a request and on its timer");
+        assert_eq!(b.flush_due().len(), 1);
         let c = file(&p);
         assert_eq!(c.read["entity:Partner"].total, 1001);
         assert_eq!(c.read["entity:Partner"].days["2026-12-16"], 1001);
@@ -934,6 +941,7 @@ mod tests {
         assert_eq!(c.since, "2026-12-16");
         // and the next one waits again
         b.count_on(&p, &["entity:Partner".into()], &[], d("2026-12-16"));
+        assert!(b.flush_due().is_empty());
         assert_eq!(file(&p).read["entity:Partner"].total, 1001);
         assert!(b.flush(&p));
         assert_eq!(file(&p).read["entity:Partner"].total, 1002);
@@ -945,7 +953,9 @@ mod tests {
         let p = folder("trim");
         let b = Book::every(Duration::ZERO);
         b.count_on(&p, &["entity:Partner".into()], &[], d("2026-11-01"));
+        assert!(flush_on(&b, &p, d("2026-11-01")));
         b.count_on(&p, &["entity:Partner".into()], &[], d("2026-12-16"));
+        assert!(flush_on(&b, &p, d("2026-12-16")));
         let c = file(&p);
         assert_eq!(c.read["entity:Partner"].days.keys().collect::<Vec<_>>(), ["2026-12-16"]);
         assert_eq!((c.read["entity:Partner"].total, c.read["entity:Partner"].last.as_str()), (2, "2026-12-16"));
@@ -966,6 +976,7 @@ mod tests {
         assert!(!text.contains("Partner"), "{}", text);
         b.set_counting(&p, true).unwrap();
         b.count_on(&p, &["entity:Partner".into()], &[], d("2026-12-16"));
+        assert!(flush_on(&b, &p, d("2026-12-16")));
         assert_eq!(file(&p).read["entity:Partner"].total, 1);
         let _ = std::fs::remove_dir_all(&p);
     }

@@ -3451,9 +3451,9 @@ impl Opened {
     /// server's start would give.
     pub(crate) fn new(setup: Setup, cookie_end: String) -> std::result::Result<Opened, String> {
         let (reg, ctx, _) = prepare(setup, None, cookie_end).map_err(|e| format!("{:#}", e))?;
-        let ctx = Arc::new(ctx);
-        usage_timer(&ctx);
-        Ok(Opened { reg: Arc::new(Mutex::new(reg)), ctx })
+        let (reg, ctx) = (Arc::new(Mutex::new(reg)), Arc::new(ctx));
+        usage_timer(&ctx, &reg);
+        Ok(Opened { reg, ctx })
     }
 
     /// A request's first half, on one of the host's threads: who sends it, and whether they come in. `Begun::Done`
@@ -3675,7 +3675,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
     let (reg, ctx, facts) = prepare(setup, Some(host), bound.port().to_string())?;
     let reg = Arc::new(Mutex::new(reg));
     let ctx = Arc::new(ctx);
-    usage_timer(&ctx);
+    usage_timer(&ctx, &reg);
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
     let accept = {
@@ -4030,19 +4030,32 @@ struct Ctx {
 /// What AIs read (0.4.23): once a minute, the counts that waited 10 minutes are written (a bucket gets them with one
 /// save), so a server stopped without warning, or an instance recycled while nobody asks, loses at most about 10
 /// minutes of them. The thread ends with the server, or when a host closes the space.
-fn usage_timer(ctx: &Arc<Ctx>) {
+fn usage_timer(ctx: &Arc<Ctx>, reg: &Arc<Mutex<Registry>>) {
     if ctx.usage.is_none() {
         return;
     }
-    let weak = Arc::downgrade(ctx);
+    let (weak, reg) = (Arc::downgrade(ctx), Arc::downgrade(reg));
     let tick = ctx.usage.as_ref().map(|b| b.tick()).unwrap_or(std::time::Duration::from_secs(60));
     let _ = std::thread::Builder::new().name("lorefile-usage".into()).spawn(move || loop {
         std::thread::sleep(tick);
-        let Some(ctx) = weak.upgrade() else { return };
+        let (Some(ctx), Some(reg)) = (weak.upgrade(), reg.upgrade()) else { return };
         let Some(book) = ctx.usage.as_ref() else { return };
         match &ctx.home {
-            // in the bucket's own save, under its gate, only when something waited
-            Some(home) if book.due() => drop(home.write(&|_| {}, |_| drop(book.flush_due()))),
+            // in the bucket's own save, under its gate, only when something waited. What the save brings in from
+            // other servers (a sign-out, a connection removed) is taken in here as a request's look takes it in; a
+            // save that doesn't go in puts the folder back, and its counts are counted again.
+            Some(home) if book.due() => {
+                let taken: std::cell::RefCell<Vec<(PathBuf, crate::usage::Taken)>> = std::cell::RefCell::new(Vec::new());
+                let back = || taken.take().into_iter().for_each(|(root, t)| book.put_back(&root, t));
+                let told = |moved: crate::bucket::Moved| folder_moved(moved, &reg, &ctx);
+                let saved = home.write(&told, |_| {
+                    back();
+                    *taken.borrow_mut() = book.flush_for_save();
+                });
+                if saved.is_err() {
+                    back();
+                }
+            }
             Some(_) => {}
             None => drop(book.flush_due()),
         }
