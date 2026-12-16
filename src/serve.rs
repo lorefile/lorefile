@@ -3408,6 +3408,8 @@ impl Running {
         // the last handle: tiny_http closes the connections' reading side; a request already taken
         // is still answered
         self.server.take();
+        // people's views of its spaces go with it, as the page's did when they were its own (0.4.24)
+        crate::mine::forget_views(&self.ctx.root);
         if left == 0 { Ok(()) } else { Err(left) }
     }
 
