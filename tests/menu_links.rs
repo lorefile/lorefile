@@ -388,7 +388,7 @@ fn an_item_the_page_does_not_have_or_named_twice_is_refused_at_start() {
 /// bring the page's own back. Run in node when there is one.
 #[test]
 fn the_page_draws_inside_links_and_the_apps_items() {
-    for line in ["const ca = pageItem('connect_agent');", "${ca === undefined ? `<button type=\"button\" class=\"lnk\" id=\"ft-connect\"", "const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); return it === null || (k === 'data' && !SQL_BUILD()) ? '' : it ? menuRow(it, g) : row(", "if (O && pageItem('connect_agent') === undefined) out.push({ label: 'Copy the MCP command'", "app: renderApp }[route.screen]"] {
+    for line in ["const ca = pageItem('connect_agent');", "${ca === undefined ? `<button type=\"button\" class=\"lnk\" id=\"ft-connect\"", "const it = ITEM_OF[k] && pageItem(ITEM_OF[k]); return it === null || (k === 'data' && !SQL_BUILD()) || (k === 'usage' && !it) ? '' : it ? menuRow(it, g) : row(", "if (O && pageItem('connect_agent') === undefined) out.push({ label: 'Copy the MCP command'", "app: renderApp }[route.screen]"] {
         assert!(PAGE.contains(line), "the page has `{}`", line);
     }
     let app = page_snippet("function renderApp(v){", "\n}");

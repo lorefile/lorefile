@@ -400,7 +400,8 @@ pub fn can_answer(ont: &Ontology, ask: &Ask) -> Result<Json, String> {
         *o = m;
     }
     if ask.hidden > 0 {
-        out["private"] = json!({ "what": "private", "count": ask.hidden, "words": format!("{} known question{} this connection may not see", ask.hidden, if ask.hidden == 1 { "" } else { "s" }) });
+        // the space's count, the same whatever is asked (0.4.22 review): said so, so no AI reads it as about this question
+        out["private"] = json!({ "what": "private", "count": ask.hidden, "words": format!("{} known question{} in this space {} private to this connection (not necessarily about this question)", ask.hidden, if ask.hidden == 1 { "" } else { "s" }, if ask.hidden == 1 { "is" } else { "are" }) });
     }
     Ok(out)
 }

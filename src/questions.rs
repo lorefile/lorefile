@@ -269,8 +269,9 @@ pub fn graded_values(ont: &Ontology) -> IndexMap<String, Json> {
 fn part_of(ont: &Ontology, u: &Used) -> Option<(String, Json)> {
     match u {
         Used::Field(e, f) => {
-            let spec = ont.types.get(e)?.properties.get(f)?;
-            let mut j = serde_json::to_value(spec).ok()?;
+            // as one form: `status: string` and `status: { type: string, description: … }` are the same field
+            let spec = ont.types.get(e)?.properties.get(f)?.normalize();
+            let mut j = serde_json::to_value(&spec).ok()?;
             if let Some(o) = j.as_object_mut() {
                 o.retain(|k, _| matches!(k.as_str(), "type" | "key" | "required" | "values" | "unit"));
             }
@@ -493,7 +494,8 @@ fn bare_sql(sql: &str) -> (String, bool) {
                 }
                 out.push(' ');
             }
-            '/' if chars.get(i + 1) == Some(&'*') => {
+            // `/*! … */` is code to MySQL, never a comment (0.4.22 review)
+            '/' if chars.get(i + 1) == Some(&'*') && chars.get(i + 2) != Some(&'!') => {
                 i += 2;
                 while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
                     i += 1;
@@ -541,6 +543,10 @@ pub fn read_only(sql: &str) -> Result<(), String> {
     // `{{partner}}` reads as a word too; a placeholder is never a writing word
     if let Some(w) = words.iter().find(|w| WRITES.contains(&w.as_str())) {
         return Err(format!("it holds `{w}`, which writes"));
+    }
+    // `replace` reads as a function or `SELECT * REPLACE`; `REPLACE INTO` (SQLite, MySQL) writes (0.4.22 review)
+    if words.windows(2).any(|p| p[0] == "replace" && p[1] == "into") {
+        return Err("it holds `replace into`, which writes".into());
     }
     Ok(())
 }
@@ -976,7 +982,8 @@ pub fn no_column(ont: &Ontology, diags: &[Diag]) -> Vec<(String, String)> {
 /// The self-test's list (`list(kind="question", test=true)`): the checked questions, the words only, no
 /// recipes. Each in the words of its first `also_asked` when it has one, so the wording differs.
 pub fn test_list(ont: &Ontology) -> Json {
-    let qs: Vec<&QuestionDef> = ont.questions.values().filter(|q| state(ont, q) == State::Checked).collect();
+    // a retired one is no answer, so no test (0.4.22 review)
+    let qs: Vec<&QuestionDef> = ont.questions.values().filter(|q| q.retired.is_none() && state(ont, q) == State::Checked).collect();
     let items: Vec<Json> = qs.iter().enumerate().map(|(i, q)| json!({ "n": i + 1, "ask": q.also_asked.first().cloned().unwrap_or_else(|| q.asks.clone()) })).collect();
     let how = "For each: decide which definitions you would use, then call can_answer(question, uses=[…], test=true). Don't open the question first. At the end, say how many you got right and what you missed.";
     json!({ "test": true, "count": items.len(), "questions": items, "how": how, "note": "The words only: no recipes, no names. Nothing is kept: the result is in this chat." })

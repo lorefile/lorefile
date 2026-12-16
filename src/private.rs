@@ -1693,6 +1693,8 @@ pub fn hold_back_diags(j: &mut serde_json::Value, set: &PrivateSet, scrub: &Scru
                 match (k.as_str(), v) {
                     // the warnings still open in what a suggestion changed (0.4.15) are diagnostics too
                     ("diagnostics" | "still_open", J::Array(list)) => {
+                        // W189 exists only because two questions ask the same: held back, it would still say so
+                        list.retain(|d| !(d["code"] == "W189" && same_as_private(d, set)));
                         for d in list.iter_mut() {
                             hold_back_diag(d, set, scrub);
                         }
@@ -1704,6 +1706,11 @@ pub fn hold_back_diags(j: &mut serde_json::Value, set: &PrivateSet, scrub: &Scru
         J::Array(a) => a.iter_mut().for_each(|x| hold_back_diags(x, set, scrub)),
         _ => {}
     }
+}
+
+/// Whether a W189 ("known questions a and b ask the same thing") names a private question (0.4.22 review).
+fn same_as_private(d: &serde_json::Value, set: &PrivateSet) -> bool {
+    d["message"].as_str().and_then(|m| m.strip_prefix("known questions ")).and_then(|m| m.split_once(" ask the same thing")).and_then(|(two, _)| two.split_once(" and ")).is_some_and(|(a, b)| set.is_private(Kind::Question, a.trim()) || set.is_private(Kind::Question, b.trim()))
 }
 
 /// One diagnostic, as `hold_back_diags` says it.
@@ -1722,7 +1729,7 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
     };
     let name = d["subject"]["name"].as_str().unwrap_or("").to_string();
     // W189 names two known questions and quotes what both ask: held back whole when either is private (0.4.22 review)
-    let pair_private = d["message"].as_str().and_then(|m| m.strip_prefix("known questions ")).and_then(|m| m.split_once(" ask the same thing")).and_then(|(two, _)| two.split_once(" and ")).is_some_and(|(a, b)| set.is_private(Kind::Question, a.trim()) || set.is_private(Kind::Question, b.trim()));
+    let pair_private = same_as_private(d, set);
     // a diagnostic about a link (W135, W172: "link `Order.refunds` …") is the link's, whose subject is its
     // start: a private link's is held back whole, its two ends included (0.4.14 review)
     let link = d["message"].as_str().and_then(|m| m.strip_prefix("link `")).and_then(|m| m.split('`').next()).map(str::to_string);

@@ -639,7 +639,7 @@ fn a_private_decision_on_a_question_and_a_private_question_stay_private() {
     }
     // asking the same thing as the private question gets no echo of its words (W189 held back)
     let t = hidden(&sp, "propose_patch", json!({ "op": "add_question", "question": "probe_dup", "asks": "Which terms of the secret Globex takeover are still open?", "answer": "List every AgreementIssue on Globex's Agreement, oldest first, with its title.", "uses": ["Agreement"] }));
-    assert!(!t.contains("globex_takeover_terms") && !t.contains("ask the same thing"), "{t}");
+    assert!(!t.contains("globex_takeover_terms") && !t.contains("ask the same thing") && !t.contains("W189"), "{t}");
     // the count of private questions is the same whatever is asked
     let one: Json = serde_json::from_str(&hidden(&sp, "can_answer", json!({ "question": "which terms of the takeover are still open?" }))).unwrap();
     let two: Json = serde_json::from_str(&hidden(&sp, "can_answer", json!({ "question": "which terms of the merger are still open?" }))).unwrap();
@@ -663,6 +663,8 @@ fn a_read_only_query_may_use_replace_and_end_in_a_comment() {
     assert_eq!(read_only("select 1;\n-- the count"), Ok(()));
     assert!(read_only("select 1; delete from partners").is_err());
     assert!(read_only("insert into partners values (1)").is_err());
+    assert!(read_only("with x as (select 1) replace into partners select * from x").is_err());
+    assert!(read_only("select 1; /*! drop table partners */").is_err());
 }
 
 #[test]
@@ -670,11 +672,26 @@ fn a_known_question_never_hides_another_definition_of_its_name() {
     let sp = acme("shadow");
     sp.write("logic/questions.yaml", &format!("{QUESTIONS}  - question: agreement\n    asks: Which agreements do we have?\n    answer: List every Agreement with its partner's name.\n    uses: [Agreement, Partner.name]\n"));
     let ont = sp.load();
+    // written by hand, it is E002 (another definition has the name, in another case) and never loads
+    assert!(errors(&ont).iter().any(|e| e.starts_with("E002") && e.contains("agreement")), "{:?}", errors(&ont));
     let d: Json = serde_json::from_str(&mcp(&ont, "describe", json!({ "name": "Agreement" }))).unwrap();
     assert_eq!(d["kind"], "type", "{d}");
-    let q: Json = serde_json::from_str(&mcp(&ont, "describe", json!({ "name": "agreement" }))).unwrap();
-    assert_eq!(q["kind"], "question", "{q}");
     // and a new one may not take an entity's name in another case
     let e = crate::patch::plan(&ont, &json!({ "op": "add_question", "question": "partner", "asks": "Which partners do we have?", "answer": "List every Partner by name, A to Z.", "uses": ["Partner"] })).err().unwrap();
     assert!(e.contains("the name of another definition"), "{e}");
+}
+
+#[test]
+fn words_on_a_short_field_keep_the_check_and_a_hand_written_name_clash_is_e002() {
+    let sp = acme("short");
+    let short = ISSUE.replace("  title: { type: string, description: What is wrong. }\n", "  title: string\n");
+    sp.write("entities/agreement_issue.yaml", &short);
+    sp.write("logic/questions.yaml", &QUESTIONS.replace("AgreementIssue.status, AgreementIssue.raised_on", "AgreementIssue.status, AgreementIssue.title, AgreementIssue.raised_on"));
+    graded(&sp, Grade::Checked);
+    save(&sp, "entities/agreement_issue.yaml", &short.replace("  title: string\n", "  title: { type: string, description: What is wrong. }\n"), Who::Person, "Sam Lee via page");
+    let ont = sp.load();
+    assert_eq!(state(&ont, &ont.questions["open_issues_by_agreement"]), State::Checked);
+    // a question written by hand with a source's name, in another case, is E002
+    sp.write("logic/questions.yaml", &format!("{QUESTIONS}  - question: Acme_Warehouse\n    asks: What is in the warehouse?\n    answer: List every table the warehouse holds, with what each is for.\n    uses: [Agreement]\n"));
+    assert!(errors(&sp.load()).iter().any(|e| e.starts_with("E002") && e.contains("Acme_Warehouse")), "{:?}", errors(&sp.load()));
 }

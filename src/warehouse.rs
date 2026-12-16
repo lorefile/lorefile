@@ -187,7 +187,11 @@ pub const MAX_NAME: usize = 200;
 /// (`asia_pacific_orders`) is a name, never a key that starts the same way (0.4.22 review); anything else is
 /// checked as any text is.
 fn name_of(v: Option<&Json>, at: &str) -> Result<Option<String>, String> {
-    let plain = |s: &str| s.contains('_') && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    // `ASIA_PACIFIC_ORDERS` too (Snowflake's names are upper case); never one that starts as a key with `_` in it does
+    let plain = |s: &str| {
+        let low = s.to_ascii_lowercase();
+        s.contains('_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !["sk_live_", "sk_test_", "rk_live_", "rk_test_", "github_pat_"].iter().any(|p| low.starts_with(p))
+    };
     let s = match v {
         Some(Json::String(s)) if plain(s.trim()) => Some(s.trim().to_string()),
         _ => text(v, at)?,
@@ -1570,8 +1574,12 @@ fn words_of(statement: &str) -> String {
         "guessed from column names; no row was counted".to_string()
     } else if let Some(rest) = s.strip_prefix("Joined this way in ") {
         format!("seen in {}; no row was counted", rest.split(',').next().unwrap_or(rest).trim())
-    } else {
+    } else if s.split_whitespace().next().is_some_and(|w| w.replace(',', "").parse::<u64>().is_ok()) && s.contains(" of ") {
+        // "312 of 48,210 ad_stats_daily rows name an ad that is not in ads": a count somebody made
         format!("counted: {}", s.split(". ").next().unwrap_or(s).trim_end_matches('.'))
+    } else {
+        // a question asked by hand (W186's fix): nobody counted it (0.4.22 review)
+        format!("nobody has counted it: {}", s.trim_end_matches('.'))
     }
 }
 
@@ -1880,6 +1888,12 @@ mod tests {
         // a name that starts like a key is a name (0.4.22 review); a name past MAX_NAME is refused
         let ok = parse(&json!({ "source": { "kind": "bigquery" }, "tables": [{ "name": "asia_pacific_orders", "columns": [{ "name": "asian_market_share" }, { "name": "id" }] }] })).unwrap();
         assert_eq!(ok.tables[0].name, "asia_pacific_orders");
+        let ok = parse(&json!({ "source": { "kind": "snowflake" }, "tables": [{ "name": "ASIA_PACIFIC_ORDERS", "columns": [{ "name": "ID" }] }] })).unwrap();
+        assert_eq!(ok.tables[0].name, "ASIA_PACIFIC_ORDERS");
+        assert!(parse(&json!({ "source": { "kind": "snowflake" }, "tables": [{ "name": "sk_live_abcdefghijklmnop", "columns": [{ "name": "id" }] }] })).is_err());
+        // a join a person asked about by hand is not one somebody counted
+        assert_eq!(words_of("Does every Ad name a Campaign?"), "nobody has counted it: Does every Ad name a Campaign?");
+        assert_eq!(words_of("312 of 48,210 ad_stats_daily rows name an ad that is not in ads. Is that expected?"), "counted: 312 of 48,210 ad_stats_daily rows name an ad that is not in ads");
         let e = parse(&json!({ "source": { "kind": "bigquery" }, "tables": [{ "name": "a".repeat(MAX_NAME + 1), "columns": [{ "name": "id" }] }] })).unwrap_err();
         assert!(e.contains("longer than"), "{}", e);
         // a column named like personal data keeps no values, whatever they look like

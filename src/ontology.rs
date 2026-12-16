@@ -745,7 +745,9 @@ impl Ontology {
         // known questions: a name written twice, or the name of another definition, is E002 as a
         // metric's is (`describe` opens a question by its name)
         for q in raw.questions {
-            let clash = ont.metrics.contains_key(&q.name) || ont.functions.contains_key(&q.name) || ont.types.contains_key(&q.name) || ont.actions.contains_key(&q.name);
+            // any other definition `describe` opens by name, in any case (0.4.22 review)
+            let same = |k: &String| k.eq_ignore_ascii_case(&q.name);
+            let clash = ont.metrics.keys().any(same) || ont.functions.keys().any(same) || ont.types.keys().any(same) || ont.actions.keys().any(same) || ont.sources.keys().any(same) || ont.constraints.keys().any(same) || ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(&q.name));
             if let Some(prev) = ont.questions.get(&q.name) {
                 ont.duplicates.push((Kind::Question, q.name.clone(), format!("{} and {}", prev.file, q.file)));
                 continue;
