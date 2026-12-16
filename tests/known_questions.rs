@@ -94,7 +94,7 @@ fn any_ai_is_told_to_ask_first_and_can_answer_answers_over_stdio() {
     assert_eq!(tool["annotations"]["readOnlyHint"], true);
     let known: Json = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((known["verdict"].as_str(), known["known"][0]["match"].as_str()), (Some("known"), Some("same")), "{}", known);
-    assert_eq!(known["say"], "Known question, not reviewed. No person has looked at this recipe.");
+    assert_eq!(known["say"], "Known question, not reviewed. Nobody has accepted or checked this recipe.");
     let missing: Json = serde_json::from_str(replies[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(missing["verdict"], "partly", "{}", missing);
     assert_eq!(missing["missing"][0]["words"], json!(["churn"]));

@@ -180,6 +180,24 @@ fn text(v: Option<&Json>, at: &str) -> Result<Option<String>, String> {
     Ok(if s.is_empty() { None } else { Some(s) })
 }
 
+/// The longest table or column name taken (0.4.22 review): names become entity and field names.
+pub const MAX_NAME: usize = 200;
+
+/// A table's or a column's name: a text value, at most `MAX_NAME` characters. A plain snake_case name
+/// (`asia_pacific_orders`) is a name, never a key that starts the same way (0.4.22 review); anything else is
+/// checked as any text is.
+fn name_of(v: Option<&Json>, at: &str) -> Result<Option<String>, String> {
+    let plain = |s: &str| s.contains('_') && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    let s = match v {
+        Some(Json::String(s)) if plain(s.trim()) => Some(s.trim().to_string()),
+        _ => text(v, at)?,
+    };
+    if s.as_ref().is_some_and(|s| s.chars().count() > MAX_NAME) {
+        return Err(format!("{} is longer than {} characters", at, MAX_NAME));
+    }
+    Ok(s)
+}
+
 fn count(v: Option<&Json>, at: &str) -> Result<Option<u64>, String> {
     match v {
         None | Some(Json::Null) => Ok(None),
@@ -265,7 +283,7 @@ pub fn parse(args: &Json) -> Result<SchemaInput, String> {
         let at = format!("table {}", i + 1);
         let o = obj(t, &at)?;
         keys_ok(o, &["name", "comment", "description", "rows", "type", "view", "columns"], &at)?;
-        let name = text(o.get("name"), &format!("{}'s `name`", at))?.ok_or_else(|| format!("{} has no `name`", at))?;
+        let name = name_of(o.get("name"), &format!("{}'s `name`", at))?.ok_or_else(|| format!("{} has no `name`", at))?;
         let at = format!("table {}", name);
         if !seen_tables.insert(name.to_ascii_lowercase()) {
             return Err(format!("{} is sent twice", at));
@@ -289,7 +307,7 @@ pub fn parse(args: &Json) -> Result<SchemaInput, String> {
             let cat = format!("{}, column {}", at, j + 1);
             let co = obj(c, &cat)?;
             keys_ok(co, &["name", "type", "key", "comment", "description", "distinct", "empty", "values", "mode", "nullable"], &cat)?;
-            let cname = text(co.get("name"), &format!("{}'s `name`", cat))?.ok_or_else(|| format!("{} has no `name`", cat))?;
+            let cname = name_of(co.get("name"), &format!("{}'s `name`", cat))?.ok_or_else(|| format!("{} has no `name`", cat))?;
             let cat = format!("{}.{}", name, cname);
             if !col_names.insert(cname.to_ascii_lowercase()) {
                 return Err(format!("{} is sent twice", cat));
@@ -504,7 +522,8 @@ static DATE_LIKE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|
 /// characters at most, the column's `distinct` is the number sent, and none looks like an email, a
 /// number, a date or a secret. Otherwise `None`, and the values are dropped.
 fn enum_values(c: &ColumnIn) -> Option<Vec<String>> {
-    if c.values.is_empty() || c.values.len() > MAX_VALUES || c.distinct != Some(c.values.len() as u64) {
+    // a column named like personal data keeps no values, whatever they look like (0.4.22 review)
+    if c.values.is_empty() || c.values.len() > MAX_VALUES || c.distinct != Some(c.values.len() as u64) || personal_by_name(&c.name) {
         return None;
     }
     let ok = c.values.iter().all(|v| {
@@ -1858,5 +1877,12 @@ mod tests {
         let ok = parse(&json!({ "source": { "kind": "bigquery" }, "tables": [{ "name": "ads", "comment": long, "columns": [{ "name": "id" }] }] })).unwrap();
         assert_eq!(ok.tables[0].comment.as_ref().unwrap().chars().count(), MAX_TEXT);
         assert_eq!(ok.cut.len(), 1);
+        // a name that starts like a key is a name (0.4.22 review); a name past MAX_NAME is refused
+        let ok = parse(&json!({ "source": { "kind": "bigquery" }, "tables": [{ "name": "asia_pacific_orders", "columns": [{ "name": "asian_market_share" }, { "name": "id" }] }] })).unwrap();
+        assert_eq!(ok.tables[0].name, "asia_pacific_orders");
+        let e = parse(&json!({ "source": { "kind": "bigquery" }, "tables": [{ "name": "a".repeat(MAX_NAME + 1), "columns": [{ "name": "id" }] }] })).unwrap_err();
+        assert!(e.contains("longer than"), "{}", e);
+        // a column named like personal data keeps no values, whatever they look like
+        assert_eq!(enum_values(&col("address_line", &["North", "South"], 2)), None);
     }
 }

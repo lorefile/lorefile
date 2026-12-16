@@ -503,7 +503,7 @@ pub fn plan_check(ont: &Ontology, body: &Json) -> Result<crate::proposals::Check
         return Err("`note` says what was compared with what, e.g. \"412 paid orders for 16–22 Nov, the same as Shopify's own report\"".into());
     }
     let st = ont.grade_of(kind, &name);
-    if st.grade.is_none() || st.grade == Some(crate::schema::Grade::Proposed) {
+    if (st.grade.is_none() || st.grade == Some(crate::schema::Grade::Proposed)) && !st.lapsed_question(kind) {
         return Err(format!("{} is {}; a person has to accept it first, then a check can be recorded", kind.name_words(&name), if st.changed { "changed since it was graded".to_string() } else { st.word().to_string() }));
     }
     Ok(crate::proposals::CheckClaim { kind: kind.id().into(), of: crate::trust::things(ont, kind).get(&name).map(crate::trust::fingerprint).unwrap_or_default(), name, against: against.to_string(), note })

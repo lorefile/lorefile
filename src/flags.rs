@@ -24,10 +24,15 @@ pub const MOST_OPEN: usize = 20;
 pub const NOTE_MAX: usize = 500;
 /// The most definitions one flag names.
 pub const MOST_ABOUT: usize = 12;
+/// At most this many notes added to one open flag (0.4.22 review): each is read on every `describe` and Needs you.
+pub const MOST_MORE: usize = 10;
 /// The key of a decision's `extra:` that says which flag it answers ("It's right as it is").
 pub const ANSWERS: &str = "answers_flag";
 /// What a person who may not see a private definition reads in its place.
 pub const PRIVATE_NAME: &str = "a private definition";
+/// A flag's note, to a viewer who may not see a definition it names (0.4.22 review): the note is the person's own
+/// words about that definition, so it is held back whole, its added notes and its why too.
+pub const PRIVATE_NOTE: &str = "A note on a private definition: not shown here.";
 /// The refusal of the 21st open flag.
 pub const TOO_MANY: &str = "close or wait for one of your 20 open flags first";
 
@@ -300,6 +305,9 @@ pub fn file(root: &Path, ont: &Ontology, by: &str, person: Option<&str>, note: &
         k
     };
     if let Some(mut first) = mine.iter().find(|f| key(&f.about) == key(&named)).cloned() {
+        if first.more.len() >= MOST_MORE {
+            return Err(format!("your open flag {} on these already has {} more notes: wait until somebody closes it", first.id, MOST_MORE));
+        }
         first.more.push(More { at: crate::proposals::now(), note });
         keep(root, &first)?;
         return Ok(Filed { flag: first, joined: true });
@@ -483,21 +491,23 @@ pub fn shown(f: &Flag, ont: &Ontology, answered: &[(String, String, String, Stri
         j
     }).collect();
     let on: Vec<String> = about.iter().map(|a| a["name"].as_str().unwrap_or("").to_string()).collect();
+    let held = about.iter().any(|a| a["private"] == true);
     let mine = match (v.person_id, f.person.as_deref()) {
         (Some(a), Some(b)) => a == b,
         _ => v.person.is_some_and(|p| crate::people::fold(p) == crate::people::fold(&f.by)),
     };
-    let mut j = json!({ "id": f.id, "by": f.by, "at": f.at, "note": f.note, "about": about, "on": on.join(", "), "state": state, "state_words": state_words(&state), "yours": yours, "mine": mine });
-    if !f.more.is_empty() {
+    let note = if held { PRIVATE_NOTE } else { f.note.as_str() };
+    let mut j = json!({ "id": f.id, "by": f.by, "at": f.at, "note": note, "about": about, "on": on.join(", "), "state": state, "state_words": state_words(&state), "yours": yours, "mine": mine });
+    if !f.more.is_empty() && !held {
         j["more"] = json!(f.more);
     }
-    if !f.answers.is_empty() {
+    if !f.answers.is_empty() && !held {
         j["answers"] = json!(f.answers.iter().map(|a| json!({ "by": crate::trust::who_said(&a.by), "at": a.at, "save": a.save, "says": a.says })).collect::<Vec<_>>());
     }
     if state != "open" {
         j["closed_by"] = json!(closed_by.map(|b| crate::trust::who_said(&b)));
         j["closed_at"] = json!(closed_at);
-        if let Some(w) = why {
+        if let Some(w) = why.filter(|_| !held) {
             j["why"] = json!(w);
         }
     }
@@ -651,11 +661,13 @@ mod tests {
         let set = crate::private::PrivateSet::of(&ont);
         assert!(set.is_private(crate::private::Kind::Entity, "PayrollRun"));
         file(&d, &ont, "Priya Shah", None, "Pay runs are monthly.", &[(Listed::Entity, "PayrollRun".into())]).unwrap();
-        file(&d, &ont, "Priya Shah", None, "Both wrong.", &[(Listed::Entity, "PayrollRun".into()), (Listed::Entity, "Partner".into())]).unwrap();
+        file(&d, &ont, "Priya Shah", None, "Both wrong: PayrollRun pays NOTELEAK monthly.", &[(Listed::Entity, "PayrollRun".into()), (Listed::Entity, "Partner".into())]).unwrap();
         let hidden = Viewer { hide: Some(&set), ..Default::default() };
         let rows = needs_rows(&d, &ont, &hidden);
         assert_eq!(rows.len(), 1, "the flag only on a private definition is not shown at all");
         assert!(!rows[0].to_string().contains("PayrollRun") && rows[0]["on"].as_str().unwrap().contains(PRIVATE_NAME), "{}", rows[0]);
+        // the note of a flag that names a private definition is the person's words about it: held back whole (0.4.22 review)
+        assert!(!rows[0].to_string().contains("NOTELEAK") && rows[0]["note"] == PRIVATE_NOTE, "{}", rows[0]);
         assert_eq!(needs_rows(&d, &ont, &Viewer::default()).len(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }

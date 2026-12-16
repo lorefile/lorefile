@@ -54,7 +54,7 @@ const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key,
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 /// "This answer is wrong" (0.4.22): what an AI does when its person says an answer was wrong. A person files the
 /// flag on the page, in their own words; the AI only hands over the link.
-const FLAG_RULE: &str = "When the user says an answer you gave was wrong, give them the `flag_at` link of the definitions it used (`describe`, `where_is`, `constraints_for` and `validate` answer with one over HTTP); if it used several, join their `kind:name` parts with commas after `?flag=` in one link. They say what was wrong on Lorefile's page, and the definitions' owners see it. A definition with `flagged` in its answer had an answer flagged as wrong that nobody settled yet: say so when you rely on it.";
+const FLAG_RULE: &str = "When the user says an answer you gave was wrong, give them the `flag_at` link of the definitions it used (`describe`, `where_is`, `constraints_for`, `validate` and `can_answer` answer with one over HTTP); if it used several, join their `kind:name` parts with commas after `?flag=` in one link. They say what was wrong on Lorefile's page, and the definitions' owners see it. A definition with `flagged` in its answer had an answer flagged as wrong that nobody settled yet: say so when you rely on it.";
 const REFERENCES_RULE: &str = "A screenshot, an email, call notes or a PDF the user gives you as proof of something is a reference file, not data, and Lorefile never stores it (a file whose rows and columns are data goes to `match_file`; when unsure which, ask). When the user wants it kept (ask first if they haven't said so), call `where_is` with `file` (a few words about it): it names the places this space keeps files (a GitHub repo, a Google Drive folder, an Obsidian vault, a bucket), the default one and its saving rule. Save the file there with your own connector, following the rule, then link it with `propose_patch` op `add_decision` on the narrowest definition it settles (one client's fact on that client's row), its `decided.source` being {kind: \"file\", ref: its path there, link: its https address as your connector gave it back}, and `by` and `at` who decided what it shows and when, as for any decision. Never invent a link or a path. If you can't save it, tell the user where it goes (the place and the path) and link it once they say it is there. `describe` lists a definition's `references`; open one with your own connector: Lorefile never fetches it.";
 /// The references sentence for a connection that only reads (0.4.17).
 const REFERENCES_READ: &str = "Definitions may list `references` (in `describe`): screenshots, emails and call notes kept in the user's own storage, each with its link. Open one with your own connector: Lorefile never stores or fetches them. `where_is` with `file` says where this space keeps such files.";
@@ -1281,8 +1281,6 @@ impl<'a> Server<'a> {
         self.mine.as_ref().and_then(|m| m.draft.as_ref()).map(|d| d.pending()).unwrap_or_default()
     }
 
-    /// Needs you (chat cards, Part 3): the page's count and groups, worked out in Rust (`crate::needs`), the waiting
-    /// suggestions as this caller may see them (`waiting`), and for a person's own AI their branch first.
     /// `list(kind="question")`: every known question the filters let through, one row each, with its
     /// state; `test=true` gives the self-test's list instead (the checked ones, the words only).
     fn question_page(&self, args: &Json) -> Json {
@@ -1317,6 +1315,14 @@ impl<'a> Server<'a> {
             _ => None,
         });
         let test = args.get("test").is_some_and(|t| t.as_bool() == Some(true));
+        if question.chars().count() > crate::answer::MAX_QUESTION {
+            return Self::text(format!("The question is {} characters; at most {}. Ask it as a person would, in a sentence or two.", question.chars().count(), crate::answer::MAX_QUESTION), true);
+        }
+        if let Some(u) = &uses {
+            if u.len() > crate::answer::MAX_USES || u.iter().any(|x| x.chars().count() > crate::answer::MAX_USE) {
+                return Self::text(format!("`uses` names at most {} definitions, each at most {} characters.", crate::answer::MAX_USES, crate::answer::MAX_USE), true);
+            }
+        }
         // the fields no column feeds, from the check this server already made: never read here
         let no_column: Vec<(String, String)> = self.report.map(|r| crate::questions::no_column(self.ont, &r.diags)).unwrap_or_default();
         let ask = crate::answer::Ask { question: &question, uses, test, no_column: &no_column, hidden };
@@ -1327,12 +1333,53 @@ impl<'a> Server<'a> {
                 if let Some(l) = found.and_then(|n| self.open_link("question", &n)).or_else(|| self.link.as_ref().map(|l| format!("{}#questions", l))) {
                     j["open_at"] = json!(l);
                 }
+                self.put_flagged(&mut j);
                 Self::text(Self::pretty(&j), false)
             }
             Err(e) => Self::text(e, true),
         }
     }
 
+    /// A known question's recipe reads a definition somebody flagged as giving a wrong answer (0.4.22 review): the
+    /// AI hears it beside the recipe, as `describe` says it, and gets the link to say so again (`flag_at`).
+    fn put_flagged(&self, j: &mut Json) {
+        use crate::ontology::Listed;
+        let uses: Vec<String> = j["known"][0]["uses"].as_array().into_iter().flatten().filter_map(|u| u.as_str()).map(str::to_string).collect();
+        let mut on: Vec<(Listed, String)> = Vec::new();
+        for u in &uses {
+            let item = match crate::questions::resolve(self.ont, u) {
+                Some(crate::questions::Used::Entity(e)) | Some(crate::questions::Used::Field(e, _)) => (Listed::Entity, e),
+                Some(crate::questions::Used::Link(e, l)) => (Listed::Link, format!("{e}.{l}")),
+                Some(crate::questions::Used::Metric(m)) => (Listed::Metric, m),
+                Some(crate::questions::Used::Function(f)) => (Listed::Function, f),
+                None => continue,
+            };
+            if !on.contains(&item) {
+                on.push(item);
+            }
+        }
+        let mut said: Vec<Json> = Vec::new();
+        for (k, n) in &on {
+            if let Some(f) = crate::flags::flagged_words(&self.ont.root, self.main_ont(), *k, n) {
+                said.push(json!({ "on": format!("{} {}", k.word(), n), "words": f["words"] }));
+            }
+        }
+        if said.is_empty() {
+            return;
+        }
+        let names: Vec<String> = said.iter().filter_map(|x| x["on"].as_str()).map(str::to_string).collect();
+        let say = j["say"].as_str().unwrap_or("").to_string();
+        j["say"] = json!(format!("{} Not settled: a person flagged an answer that used {} as wrong. Say so.", say, names.join(" and ")).trim().to_string());
+        j["flagged"] = json!(said);
+        if let Some(l) = &self.link {
+            let enc = |s: &str| -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect() };
+            let parts: Vec<String> = on.iter().map(|(k, n)| format!("{}:{}", k.word(), enc(n))).collect();
+            j["flag_at"] = json!(format!("{}?flag={}", l, parts.join(",")));
+        }
+    }
+
+    /// Needs you (chat cards, Part 3): the page's count and groups, worked out in Rust (`crate::needs`), the waiting
+    /// suggestions as this caller may see them (`waiting`), and for a person's own AI their branch first.
     fn needs_you(&self) -> Json {
         // answers flagged as wrong (0.4.22), with their notes, as this caller may see them: a flag only on private
         // definitions is left out for a caller who may not read them, and a private name in one reads as such
@@ -2894,8 +2941,9 @@ impl<'a> Server<'a> {
             "constraints_for" | "neighbors" | "path" => view().call_tool_inner(name, args),
             // known questions this caller may not see: the ones that match are counted, never named
             "can_answer" => {
-                let q = Self::arg_str(args, &["question"]).unwrap_or_default();
-                let hidden = crate::answer::matches(self.ont, &q).iter().filter(|(x, _)| !p.public.ont.questions.contains_key(&x.name)).count();
+                // how many known questions this caller may not see, the same whatever is asked: a count that
+                // followed the question's words would let a caller rebuild a private question by guessing (0.4.22 review)
+                let hidden = self.ont.questions.keys().filter(|n| !p.public.ont.questions.contains_key(*n)).count();
                 view().can_answer(args, hidden)
             }
             "instances" => {
@@ -2945,7 +2993,19 @@ impl<'a> Server<'a> {
             // the rest of Needs you from the public view; the flags read against the whole space and masked (0.4.22):
             // on the public view a private definition isn't there, so a flag on one would read as on a deleted one
             // and keep its name
-            "needs_you" => Self::text(Self::pretty(&self.on(p.public).needs_you_with(self.flag_rows(Some(p.set)))), false),
+            "needs_you" => {
+                // a flag's note is a person's own words: a private name in it is scrubbed, as any text a hidden
+                // caller reads (0.4.22 review); one on a private definition is held back whole by `flags::shown`
+                let mut flags = self.flag_rows(Some(p.set));
+                for r in flags.iter_mut() {
+                    for k in ["note", "summary"] {
+                        if let Some(t) = r[k].as_str().map(|t| p.scrub.text(t)) {
+                            r[k] = json!(t);
+                        }
+                    }
+                }
+                Self::text(Self::pretty(&self.on(p.public).needs_you_with(flags)), false)
+            }
             _ => self.on(p.public).call_tool_inner(name, args),
         }
     }
@@ -3028,14 +3088,19 @@ impl<'a> Server<'a> {
             "describe" => {
                 let n = Self::arg_str(args, &["name", "type"]).unwrap_or_default();
                 let paged = Self::given(args, "offset") || Self::given(args, "limit");
-                // a known question (preview `known-questions@1`): the whole question, its grade and `say`
-                if let Some(mut j) = crate::questions::describe(ont, &n) {
-                    if let Some(l) = self.open_link("question", j["name"].as_str().unwrap_or(&n)) {
-                        j["open_at"] = json!(l);
+                // a known question (preview `known-questions@1`): the whole question, its grade and `say`. Its own
+                // name first; in another case only when nothing else has the name (0.4.22 review: a question
+                // `agreement` hid the entity Agreement)
+                let found = if ont.questions.contains_key(n.trim()) { None } else { ont.describe(&n) };
+                if found.is_none() {
+                    if let Some(mut j) = crate::questions::describe(ont, &n) {
+                        if let Some(l) = self.open_link("question", j["name"].as_str().unwrap_or(&n)) {
+                            j["open_at"] = json!(l);
+                        }
+                        return Self::text(Self::pretty(&j), false);
                     }
-                    return Self::text(Self::pretty(&j), false);
                 }
-                match ont.describe(&n) {
+                match found {
                     Some(mut j) => {
                         // a source's files loaded and recipe, an entity's waiting proposals (screen-gaps batch 3)
                         crate::sources::describe_more(ont, &self.data, &self.waiting(), &mut j);
@@ -3050,11 +3115,13 @@ impl<'a> Server<'a> {
                             j["open_at"] = json!(l);
                         }
                         // "This answer is wrong" (0.4.22): where the person says so, and whether somebody already did
-                        if let Some(l) = self.flag_link(j["kind"].as_str().unwrap_or(""), j["name"].as_str().unwrap_or(&n)) {
+                        // a link is flagged by its whole name, `Ad.campaign` (0.4.22 review)
+                        let flag_name = j["qualified"].as_str().filter(|_| j["kind"] == "relationship").or(j["name"].as_str()).unwrap_or(&n).to_string();
+                        if let Some(l) = self.flag_link(j["kind"].as_str().unwrap_or(""), &flag_name) {
                             j["flag_at"] = json!(l);
                         }
                         if let Some(k) = crate::flags::kind_of(j["kind"].as_str().unwrap_or("")) {
-                            if let Some(f) = crate::flags::flagged_words(&ont.root, self.main_ont(), k, j["name"].as_str().unwrap_or(&n)) {
+                            if let Some(f) = crate::flags::flagged_words(&ont.root, self.main_ont(), k, &flag_name) {
                                 j["flagged"] = f["words"].clone();
                             }
                         }
@@ -3857,6 +3924,14 @@ impl<'a> Server<'a> {
         if let Some(p) = hidden {
             if let Some(n) = d.ops.iter().find_map(|op| crate::private::touched_by_op(self.ont, p.set, op)) {
                 return Self::text(crate::private::not_shown(&n), true);
+            }
+            // the guards propose_patch has (0.4.22 review): a key that is a private field is never moved, and a binding
+            // that reads a private source is never written over, though the public view shows neither
+            if let Some(why) = d.ops.iter().find_map(|op| Self::set_key_private(self.ont, p.set, op)) {
+                return Self::text(format!("{} (nothing was saved)", why), true);
+            }
+            if let Some(t) = d.ops.iter().filter(|op| op["op"] == "set_source").filter_map(|op| op["type"].as_str()).find(|t| p.set.binding_hidden(self.ont.type_(t).map(|x| x.name.as_str()).unwrap_or(t))) {
+                return Self::text(format!("{}'s binding can't be set from this connection. Ask with include_private: true on a local connection. (nothing was saved)", t), true);
             }
         }
         let mut j = crate::warehouse::answer(&d);

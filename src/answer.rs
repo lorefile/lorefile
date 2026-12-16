@@ -27,15 +27,24 @@ const NUMBER_WORDS: [&str; 12] = ["total", "average", "avg", "mean", "median", "
 /// question wrote it (`Initech`), with its lower-case form.
 fn content_words(question: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
+    // seen words in a set: a long question costs its length, never its length squared (0.4.22 review)
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for w in question.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
         let low = w.to_lowercase();
-        if !crate::task::task_words(&low).contains(&low) || ASKING.contains(&low.as_str()) || out.iter().any(|(_, l)| *l == low) {
+        if !crate::task::task_words(&low).contains(&low) || ASKING.contains(&low.as_str()) || !seen.insert(low.clone()) {
             continue;
         }
         out.push((w.to_string(), low));
     }
     out
 }
+
+/// The longest question `can_answer` reads, in characters: a question a person asks is a sentence or two
+/// (0.4.22 review: an unbounded one cost seconds of work for every read-only caller).
+pub const MAX_QUESTION: usize = 1_000;
+/// The most names `uses` may give, each at most `MAX_USE` characters.
+pub const MAX_USES: usize = 50;
+pub const MAX_USE: usize = 200;
 
 // ---------------------------------------------------------------------------
 // Matching a known question
@@ -68,11 +77,36 @@ impl Match {
     }
 }
 
+/// The spans of time a text names (`year`, `quarter`, …), each once: two questions over different spans are
+/// two questions, however many words they share (0.4.22 review: "this year" matched "this quarter").
+fn time_words(text: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for w in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        let t = match w.to_lowercase().as_str() {
+            "year" | "years" | "yearly" | "annual" | "annually" | "ytd" => "year",
+            "quarter" | "quarters" | "quarterly" | "qtd" => "quarter",
+            "month" | "months" | "monthly" | "mtd" => "month",
+            "week" | "weeks" | "weekly" | "wtd" => "week",
+            "day" | "days" | "daily" | "today" | "yesterday" => "day",
+            _ => continue,
+        };
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// Whether one asked text matches the user's question.
 fn match_text(user: &str, text: &str) -> Option<Match> {
     let (pu, pt) = (questions::plain(user), questions::plain(text));
     if !pu.is_empty() && pu == pt {
         return Some(Match::Same);
+    }
+    let (tu, tt) = (time_words(user), time_words(text));
+    if !tu.is_empty() && !tt.is_empty() && tu != tt {
+        return None;
     }
     let words = crate::task::task_words(user);
     let theirs = crate::task::task_words(text);
@@ -91,7 +125,8 @@ fn match_text(user: &str, text: &str) -> Option<Match> {
 /// The known questions that match, best first: each with how.
 pub fn matches<'o>(ont: &'o Ontology, question: &str) -> Vec<(&'o QuestionDef, Match)> {
     let mut out: Vec<(&QuestionDef, Match)> = Vec::new();
-    for q in ont.questions.values() {
+    // a retired question is no answer (0.4.22 review): describe says what replaced it
+    for q in ont.questions.values().filter(|q| q.retired.is_none()) {
         let best = std::iter::once(q.asks.as_str()).chain(q.also_asked.iter().map(String::as_str)).filter_map(|t| match_text(question, t)).min_by_key(|m| m.rank());
         if let Some(m) = best {
             out.push((q, m));

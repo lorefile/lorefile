@@ -253,11 +253,35 @@ pub fn graded_values(ont: &Ontology) -> IndexMap<String, Json> {
                 }
             };
             reads.insert(key, json!(value.map(|v| crate::trust::fingerprint(&v)).unwrap_or_default()));
+            // a field or a link it names is part of what it reads (0.4.22 review): its type, key, values and unit,
+            // or a link's target, cardinality and the column it joins on. Their words are not.
+            if let Some((k, part)) = part_of(ont, &u) {
+                reads.insert(k, json!(crate::trust::fingerprint(&part)));
+            }
         }
         v[READS] = Json::Object(reads);
         out.insert(q.name.clone(), v);
     }
     out
+}
+
+/// What a check covers of a field or a link a question names, keyed `Entity.name`: never its words.
+fn part_of(ont: &Ontology, u: &Used) -> Option<(String, Json)> {
+    match u {
+        Used::Field(e, f) => {
+            let spec = ont.types.get(e)?.properties.get(f)?;
+            let mut j = serde_json::to_value(spec).ok()?;
+            if let Some(o) = j.as_object_mut() {
+                o.retain(|k, _| matches!(k.as_str(), "type" | "key" | "required" | "values" | "unit"));
+            }
+            Some((format!("{e}.{f}"), j))
+        }
+        Used::Link(e, l) => {
+            let r = ont.relationships.iter().find(|r| r.from == *e && r.name == *l)?;
+            Some((format!("{e}.{l}"), json!({ "to": r.to, "cardinality": r.cardinality, "via": r.via, "source": r.source, "resolved": r.resolved })))
+        }
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -355,7 +379,7 @@ pub fn lapse_cause(ont: &Ontology, q: &QuestionDef) -> Option<(String, String)> 
 pub fn say(ont: &Ontology, q: &QuestionDef) -> String {
     let st = status(ont, &q.name);
     let Some(r) = st.record.as_ref() else {
-        return "Known question, not reviewed. No person has looked at this recipe.".into();
+        return "Known question, not reviewed. Nobody has accepted or checked this recipe.".into();
     };
     let who = crate::trust::who_said(&r.by);
     let when = long_date(&r.at);
@@ -445,11 +469,12 @@ pub fn placeholders(text: &str) -> Vec<String> {
     out
 }
 
-/// A statement's text with its comments and quoted parts taken out, and whether a `;` sits in it.
+/// A statement's text with its comments and quoted parts taken out, and whether a `;` sits in it with more of the
+/// statement after it (a last `;`, or one followed only by comments, is the statement's end).
 fn bare_sql(sql: &str) -> (String, bool) {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::new();
-    let mut semicolon = false;
+    let mut semis: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -477,7 +502,7 @@ fn bare_sql(sql: &str) -> (String, bool) {
                 out.push(' ');
             }
             ';' => {
-                semicolon = true;
+                semis.push(out.len());
                 out.push(' ');
                 i += 1;
             }
@@ -487,21 +512,23 @@ fn bare_sql(sql: &str) -> (String, bool) {
             }
         }
     }
+    let semicolon = semis.iter().any(|&p| !out[p..].trim().is_empty());
     (out, semicolon)
 }
 
 /// Words that write, never inside a query that only reads.
-const WRITES: [&str; 16] = ["insert", "update", "delete", "merge", "drop", "create", "alter", "truncate", "grant", "revoke", "copy", "call", "execute", "exec", "attach", "replace"];
+/// Not `replace`: in a `select` it is a string function, or BigQuery's `SELECT * REPLACE` (0.4.22 review).
+const WRITES: [&str; 15] = ["insert", "update", "delete", "merge", "drop", "create", "alter", "truncate", "grant", "revoke", "copy", "call", "execute", "exec", "attach"];
 
 /// Whether a recipe's query is one statement that only reads: it starts with `select` or `with` (as the
 /// `query` tool asks), holds one statement (a `;` only at the end), and no word in it writes. `Err` says
 /// what is wrong.
 pub fn read_only(sql: &str) -> Result<(), String> {
-    let t = sql.trim().trim_end_matches(';').trim_end();
-    if t.is_empty() {
+    let t = sql.trim();
+    let (bare, semicolon) = bare_sql(t);
+    if bare.trim().is_empty() {
         return Err("it is empty".into());
     }
-    let (bare, semicolon) = bare_sql(t);
     if semicolon {
         return Err("it holds more than one statement".into());
     }
@@ -523,6 +550,14 @@ pub fn read_only(sql: &str) -> Result<(), String> {
 pub fn values_in_recipe(q: &QuestionDef) -> Vec<(String, &'static str)> {
     let mut out = Vec::new();
     let mut texts: Vec<(String, String)> = vec![("`answer`".into(), q.answer.clone())];
+    // how people ask is said back too (W187 quotes `asks`): an email or a key there is as wrong (0.4.22 review)
+    texts.push(("`asks`".into(), q.asks.clone()));
+    for (i, a) in q.also_asked.iter().enumerate() {
+        texts.push((format!("`also_asked` {}", i + 1), a.clone()));
+    }
+    if !q.caveats.trim().is_empty() {
+        texts.push(("`caveats`".into(), q.caveats.clone()));
+    }
     if let Some(r) = &q.run {
         if let Some(s) = &r.sql {
             texts.push(("`run.sql`".into(), s.clone()));
@@ -1036,7 +1071,10 @@ pub fn op_item(ont: &Ontology, body: &Json) -> Result<(Yaml, String), String> {
     if ont.questions.contains_key(&name) {
         return Err(format!("a known question named `{name}` already exists; change it with set_question"));
     }
-    if ont.metrics.contains_key(&name) || ont.functions.contains_key(&name) || ont.types.contains_key(&name) || ont.actions.contains_key(&name) {
+    // another definition's name, in any case (0.4.22 review): `describe` opens a question by its name
+    let same = |k: &String| k.eq_ignore_ascii_case(&name);
+    let taken = ont.metrics.keys().any(same) || ont.functions.keys().any(same) || ont.types.keys().any(same) || ont.actions.keys().any(same) || ont.sources.keys().any(same) || ont.constraints.keys().any(same) || ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(&name)) || ont.questions.keys().any(same);
+    if taken {
         return Err(format!("`{name}` is the name of another definition; give the known question a name of its own"));
     }
     let mut m = serde_yaml::Mapping::new();

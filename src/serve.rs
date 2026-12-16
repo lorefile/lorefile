@@ -520,7 +520,8 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
     match h.level {
         tokens::Level::Read => refuse(HOST_PAGE_READ_ONLY),
         tokens::Level::Propose => {
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/flags/close")
+            // closing a flag is not theirs (0.4.22 review): it takes a flag off the owner's Needs you, as a dismiss would
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
                 || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
             if open { None } else { refuse(HOST_PAGE_SUGGEST) }
@@ -1489,7 +1490,7 @@ fn flags_api(req: &Asked, st: &crate::spaces::Loaded, method: &Method, path: &st
         let open: Vec<Json> = crate::flags::needs_rows(&st.dir, ont, &viewer).iter().filter_map(|r| all.iter().find(|f| Some(f.id.as_str()) == r["id"].as_str())).filter_map(shown).collect();
         let since = (chrono::Utc::now() - chrono::Duration::days(FLAG_RECENT_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let recent: Vec<Json> = all.iter().filter_map(shown).filter(|j| j["state"] != "open" && j["mine"] == true && j["closed_at"].as_str().is_none_or(|t| t >= since.as_str())).take(20).collect();
-        let mut j = json!({ "open": open, "recent": recent, "may_flag": !builtin, "may_close": editable && req.me.host().is_none_or(|h| h.level != tokens::Level::Read), "most_open": crate::flags::MOST_OPEN, "note_max": crate::flags::NOTE_MAX });
+        let mut j = json!({ "open": open, "recent": recent, "may_flag": !builtin, "may_close": editable && req.me.host().is_none_or(|h| h.level == tokens::Level::Direct), "most_open": crate::flags::MOST_OPEN, "note_max": crate::flags::NOTE_MAX });
         if let Some(id) = params.get("id") {
             j["flag"] = all.iter().find(|f| &f.id == id).and_then(shown).unwrap_or(Json::Null);
         }

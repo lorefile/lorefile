@@ -605,6 +605,14 @@ pub struct Status {
     pub changed: bool,
 }
 
+impl Status {
+    /// A known question whose check lapsed (0.4.22 review): a person had accepted or checked it, then something it
+    /// uses changed. A person who runs it again may check it again in one step, as a re-check is.
+    pub fn lapsed_question(&self, kind: Kind) -> bool {
+        kind == Kind::Question && self.grade.is_none() && self.changed && self.record.as_ref().is_some_and(|r| matches!(r.grade, Grade::Checked | Grade::Accepted))
+    }
+}
+
 /// "24 Nov" from "2026-11-24"; anything else as it is.
 pub fn short_date(at: &str) -> String {
     chrono::NaiveDate::parse_from_str(at.trim(), "%Y-%m-%d").map(|d| d.format("%-d %b").to_string()).unwrap_or_else(|_| at.to_string())

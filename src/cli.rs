@@ -2304,6 +2304,15 @@ fn import_schema_json(file: &Path, into: &Path, o: &SchemaJson, spaces_root: Opt
     }
     let text = std::fs::read_to_string(file).map_err(|e| anyhow::anyhow!("{}: {}", file.display(), e))?;
     let mut args: Json = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{} is not JSON: {}", file.display(), e))?;
+    // a table list is one object; a column list from `bq show --schema` (an array) is not one (0.4.22 review: it panicked)
+    if !args.is_object() {
+        bail!("{} is not a table list: it holds {{\"source\": {{…}}, \"tables\": [{{\"name\", \"columns\": […]}}, …]}}, as `learn_schema` takes it. Nothing was queued", file.display());
+    }
+    for k in ["source", "answers"] {
+        if args.get(k).is_some_and(|v| !v.is_object() && !v.is_null()) {
+            bail!("{}: `{}` is not an object. Nothing was queued", file.display(), k);
+        }
+    }
     // the command line's words win over the file's
     if let Some(c) = o.connection {
         args["source"]["connection"] = json!(c);

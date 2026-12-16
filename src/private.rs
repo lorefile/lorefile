@@ -536,7 +536,11 @@ impl PrivateSet {
             });
             let by = by.or_else(|| q.run.as_ref().map(|r| Item::new(Kind::Source, r.connection.trim())).filter(|i| s.is_private(i.kind, &i.name)));
             if let Some(i) = by {
-                s.add(item, Why::With(i), &q.file, None);
+                s.add(item.clone(), Why::With(i), &q.file, None);
+                // its decisions are private with it, as step 8 makes a private definition's (0.4.22 review)
+                for n in 1..=q.decided.len() {
+                    s.add(Item::new(Kind::Decision, decision_name(Kind::Question, &q.name, n)), Why::With(item.clone()), &q.file, Some(item.clone()));
+                }
             }
         }
         s
@@ -772,6 +776,10 @@ fn decided_lists(ont: &Ontology) -> Vec<(Item, String, &[Decision])> {
     }
     for g in &ont.glossary {
         out.push((Item::new(Kind::Word, g.term.clone()), g.file_or_default().to_string(), &g.decided));
+    }
+    // a known question's decisions (preview `known-questions@1`, 0.4.22 review): private as any other's
+    for q in ont.questions.values() {
+        out.push((Item::new(Kind::Question, q.name.clone()), q.file.clone(), &q.decided));
     }
     out.retain(|(_, _, list)| !list.is_empty());
     out
@@ -1044,6 +1052,11 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
         }
         // functions: an input or output of a private entity reads `(private)`
         o.questions.retain(|n, _| !hid(Kind::Question, n));
+        // a kept question's private decisions are taken out, as every definition's are (0.4.22 review)
+        for q in o.questions.values_mut() {
+            let name = q.name.clone();
+            public_decisions(set, Kind::Question, &name, &mut q.decided);
+        }
         o.functions.retain(|n, _| !hid(Kind::Function, n));
         for f in o.functions.values_mut() {
             let name = f.name.clone();
@@ -1704,9 +1717,12 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         "function" => Some(Kind::Function),
         "source" => Some(Kind::Source),
         "term" | "word" => Some(Kind::Word),
+        "question" => Some(Kind::Question),
         _ => None,
     };
     let name = d["subject"]["name"].as_str().unwrap_or("").to_string();
+    // W189 names two known questions and quotes what both ask: held back whole when either is private (0.4.22 review)
+    let pair_private = d["message"].as_str().and_then(|m| m.strip_prefix("known questions ")).and_then(|m| m.split_once(" ask the same thing")).and_then(|(two, _)| two.split_once(" and ")).is_some_and(|(a, b)| set.is_private(Kind::Question, a.trim()) || set.is_private(Kind::Question, b.trim()));
     // a diagnostic about a link (W135, W172: "link `Order.refunds` …") is the link's, whose subject is its
     // start: a private link's is held back whole, its two ends included (0.4.14 review)
     let link = d["message"].as_str().and_then(|m| m.strip_prefix("link `")).and_then(|m| m.split('`').next()).map(str::to_string);
@@ -1720,7 +1736,7 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         Some(k) => set.is_private(k, &n),
         None => set.binding_hidden(&n),
     };
-    let private = kind.is_some_and(|k| set.is_private(k, &name)) || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || part.is_some_and(part_private) || d["file"].as_str().is_some_and(under_private);
+    let private = kind.is_some_and(|k| set.is_private(k, &name)) || pair_private || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || part.is_some_and(part_private) || d["file"].as_str().is_some_and(under_private);
     let Some(o) = d.as_object_mut() else { return };
     if private {
         let error = o.get("level").and_then(|l| l.as_str()) == Some("error");
@@ -1825,7 +1841,7 @@ pub fn names_private(ont: &Ontology, set: &PrivateSet, v: &str) -> Option<String
     if entity_private(ont, set, v) {
         return Some(v.trim_end_matches('?').trim().to_string());
     }
-    for k in [Kind::FieldSet, Kind::Action, Kind::Metric, Kind::Function, Kind::Source, Kind::Guardrail, Kind::Word, Kind::Link, Kind::Field] {
+    for k in [Kind::FieldSet, Kind::Action, Kind::Metric, Kind::Function, Kind::Source, Kind::Guardrail, Kind::Word, Kind::Link, Kind::Field, Kind::Question] {
         if set.is_private(k, v) {
             return Some(v.to_string());
         }

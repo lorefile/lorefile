@@ -1269,7 +1269,7 @@ const gradeMeaning = () => `<details class="meaning"><summary>What do the stamps
 function gradeButtons(kind, name){ return gradeActs(kind, name); }
 async function looksRight(kind, name){ if (!decideName()) return; const r = await post(B + '/api/trust', { op: 'accept', kind, name }); await afterWrite({ ...r, summary: r.written ? `Accepted ${kindName(kind, name)}` : undefined }); }
 async function signGrade(kind, name){ if (!decideName()) return; const r = await post(B + '/api/trust', { op: 'sign', kind, name }); await afterWrite(r); }
-function openCheck(kind, name){ const sources = (O.sources || []).map(s => s.connection); const three = new Date(); three.setMonth(three.getMonth() + 3); ui.check = { kind, name, against: (ui.check && ui.check.against) || sources[0] || '', note: '', recheck: kind === 'question' ? three.toISOString().slice(0, 10) : '' }; renderSheet(); }
+function openCheck(kind, name, hadDate){ const sources = (O.sources || []).map(s => s.connection); const three = new Date(); three.setMonth(three.getMonth() + 3); ui.check = { kind, name, against: (ui.check && ui.check.against) || sources[0] || '', note: '', recheck: kind === 'question' ? three.toISOString().slice(0, 10) : '', hadDate: !!hadDate }; renderSheet(); }
 function renderSheet(){
   let el = $('sheet'); if (!ui.check) { if (el) el.remove(); return; }
   if (!el) { el = document.createElement('div'); el.id = 'sheet'; el.className = 'sheet'; document.body.appendChild(el); }
@@ -1284,7 +1284,8 @@ async function saveCheck(){
   // a known question's re-check date (decision 6): saved after the check, in the person's name
   const recheck = c.kind === 'question' && $('ck-recheck') ? $('ck-recheck').value : '';
   ui.check = null; renderSheet(); await afterWrite({ ...r, summary: `Checked ${kindName(c.kind, c.name)} against ${against}` });
-  if (c.kind === 'question' && recheck) await patch({ op: 'set_review_by', kind: 'question', name: c.name, review_by: recheck });
+  // a date given is saved; a date cleared takes the old one out (0.4.22 review: an old past date stayed)
+  if (c.kind === 'question' && (recheck || c.hadDate)) await patch({ op: 'set_review_by', kind: 'question', name: c.name, review_by: recheck });
 }
 async function vouchAll(){
   const tc = (O.trust && O.trust.counts) || {}; const n = (tc.ungraded || 0) - (tc.changed || 0);
@@ -6265,7 +6266,7 @@ async function renderQuestions(v){
   const tab = frameTabOf(tabs);
   let body = '';
   const canCheck = !ro() && !shipped() && ['accepted', 'checked', 'past', 'lapsed'].includes(st);
-  const acts = ro() || shipped() ? '' : (['proposed', 'ungraded'].includes(st) ? nameBtn('Looks right', 'Add your name to accept it', `looksRight('question',${jq(d.name)})`) : '') + (canCheck ? `<button type="button" class="small" onclick="openCheck('question',${jq(d.name)})">I checked it…</button>` : '') + (d.file ? yamlBtn(d.file, d.name, 'question', 'Edit', 'View YAML') : '');
+  const acts = ro() || shipped() ? '' : (['proposed', 'ungraded', 'lapsed'].includes(st) ? nameBtn('Looks right', 'Add your name to accept it', `looksRight('question',${jq(d.name)})`) : '') + (canCheck ? `<button type="button" class="small" onclick="openCheck('question',${jq(d.name)},${d.review_by ? 1 : 0})">I checked it…</button>` : '') + (d.file ? yamlBtn(d.file, d.name, 'question', 'Edit', 'View YAML') : '');
   if (tab === 'recipe') {
     const params = Object.entries(d.params || {});
     const run = d.run || null;
@@ -6283,7 +6284,7 @@ async function renderQuestions(v){
     if (t.grade === 'checked' || st === 'lapsed') rows.push(`<div class="nt-look"><span>${st === 'lapsed' ? 'Was checked' : 'Checked'} by <b>${esc(String(t.by || t.was_by || 'someone').split(' via ')[0])}</b>${t.at ? ' on ' + esc(longDay(t.at)) : ''}${t.against ? ' against <span class="mono">' + esc(t.against) + '</span>' : ''}${t.note ? `<br><span class="hint">“${esc(t.note)}”</span>` : ''}</span></div>`);
     if (t.accepted_by) rows.push(`<div class="nt-look"><span>Accepted by ${esc(String(t.accepted_by).split(' via ')[0])}${t.accepted_at ? ' on ' + esc(longDay(t.accepted_at)) : ''}</span></div>`);
     body = rows.join('') || `<div class="empty-st"><p>Not checked yet. A person runs the recipe (or watches their AI run it), compares the result with something they trust, then presses I checked it…</p></div>`;
-    body += `<div class="hint">Every grade a person gives is in <button type="button" class="lnk" onclick="go('history')">History</button>.</div>` + (canCheck ? `<div class="row"><button type="button" class="small" onclick="openCheck('question',${jq(d.name)})">I checked it…</button></div>` : '');
+    body += `<div class="hint">Every grade a person gives is in <button type="button" class="lnk" onclick="go('history')">History</button>.</div>` + (canCheck ? `<div class="row"><button type="button" class="small" onclick="openCheck('question',${jq(d.name)},${d.review_by ? 1 : 0})">I checked it…</button></div>` : '');
   } else {
     body = await yamlTab(d.file, d.name, 'question');
     if (route.screen !== 'questions' || route.arg !== name) return;
@@ -8796,7 +8797,7 @@ async function takeBack(id){
 // an agent reporting a check: a person promotes it, or not
 function checkCard(p){
   const c = p.check || {};
-  const what = c.kind === 'binding' ? `the data binding of ${c.name}` : `${c.kind} ${c.name}`;
+  const what = c.kind === 'binding' ? `the data binding of ${c.name}` : c.kind === 'question' ? `known question ${c.name}` : `${c.kind} ${c.name}`;
   return `<div class="card ${p.status==='pending'?'need':''}"><div class="row"><b>An agent reports a check: ${esc(what)} against ${esc(c.against)}</b><span class="chip">check</span><span class="push hint">${esc(agentOf(p.via))} · ${esc(localWhen(p.created_at))}</span></div><div>“${esc(c.note)}”</div>${p.reason ? `<div class="hint">${esc(p.reason)}</div>` : ''}<div class="row">${p.status==='pending' ? `<span>Did you see this match yourself?</span><span class="push"></span>${ro() ? '' : nameBtn('Yes, mark as checked', 'Type your name to mark it', `decide(${jq(p.id)},'accept')`, 'primary small') + nameBtn('Not now', 'Type your name first', `decide(${jq(p.id)},'dismiss')`)}` : `<span class="push hint">${esc(decidedWords(p))} · ${esc(localWhen(p.resolved_at))}</span>`}</div></div>`;
 }
 function diffHtml(before, after){

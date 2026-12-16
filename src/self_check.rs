@@ -347,6 +347,7 @@ fn subject(r: &Row) -> (&'static str, String) {
         "action" | "skip" => ("action", r.open.clone()),
         "function" => ("function", r.open.clone()),
         "source" => ("source", r.open.clone()),
+        "question" => ("question", r.open.clone()),
         "link" => ("entity", r.open.split('.').next().unwrap_or("").to_string()),
         _ => ("entity", r.open.clone()),
     }

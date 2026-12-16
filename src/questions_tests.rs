@@ -560,3 +560,121 @@ fn with_the_preview_off_the_tools_answer_as_before() {
     assert!(!n.to_string().contains("question_recheck"));
     assert_eq!(mcp(&ont, "list", json!({ "kind": "question" })), "No known questions: this space doesn't turn on preview `known-questions`.");
 }
+
+// ---------------------------------------------------------------------------
+// The 0.4.22 reviews
+// ---------------------------------------------------------------------------
+
+/// A server for a caller who may not see private definitions (a read-only token, an OAuth connection without
+/// private access), and the text of one call.
+fn hidden(sp: &Tmp, tool: &str, args: Json) -> String {
+    let l = crate::spaces::Loaded::open(&sp.0, false).unwrap();
+    let s = crate::mcp::Server::with_data(&l.ont, l.data()).with_private(&l).with_may_private(false);
+    let out = s.call_tool(tool, &args);
+    out["content"][0]["text"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn a_lapsed_question_can_be_checked_again() {
+    let sp = acme("recheck");
+    graded(&sp, Grade::Checked);
+    save(&sp, "entities/agreement_issue.yaml", &ISSUE.replace("table: agreement_issues", "table: agreement_issues_v2"), Who::Person, "Sam Lee via page");
+    let ont = sp.load();
+    assert_eq!(state(&ont, &ont.questions["open_issues_by_agreement"]), State::Lapsed);
+    // W113's fix and the page's I checked it… both lead here: a person who ran it again checks it again
+    let claim = crate::patch::plan_check(&ont, &json!({ "op": "record_check", "kind": "question", "name": "open_issues_by_agreement", "against": "acme_warehouse", "note": "Ran it on the new table: the same 3 agreements" })).unwrap();
+    assert_eq!(claim.name, "open_issues_by_agreement");
+    assert!(ont.grade_of(TKind::Question, "open_issues_by_agreement").lapsed_question(TKind::Question));
+}
+
+#[test]
+fn a_change_to_a_field_it_uses_ends_the_check_and_its_words_do_not() {
+    let sp = acme("field");
+    graded(&sp, Grade::Checked);
+    let words = ISSUE.replace("\"Open, parked or closed.\"", "\"Open, parked or closed: open is the only one that waits.\"");
+    save(&sp, "entities/agreement_issue.yaml", &words, Who::Person, "Sam Lee via page");
+    let ont = sp.load();
+    assert_eq!(state(&ont, &ont.questions["open_issues_by_agreement"]), State::Checked);
+    save(&sp, "entities/agreement_issue.yaml", &words.replace("status: { type: string", "status: { type: integer"), Who::Person, "Sam Lee via page");
+    let ont = sp.load();
+    assert_eq!(state(&ont, &ont.questions["open_issues_by_agreement"]), State::Lapsed);
+}
+
+#[test]
+fn a_question_over_another_span_of_time_is_not_close_and_a_retired_one_is_not_matched() {
+    let sp = acme("span");
+    sp.write("logic/questions.yaml", &format!("{QUESTIONS}  - question: agreements_signed_by_partner\n    asks: How many agreements did each partner sign this quarter?\n    answer: Count every Agreement by its partner, for those whose signed_on falls in this quarter, most first.\n    uses: [Agreement.signed_on, Partner.name]\n"));
+    let ont = sp.load();
+    // the spec's Example 2, beside a question about the quarter: covered, not that question
+    let a = answer(&ont, "how many agreements did we sign with Initech this year?");
+    assert_eq!(a["verdict"], "covered", "{a}");
+    assert_eq!(a["known"], json!([]));
+    // the same span still matches
+    let a = answer(&ont, "how many agreements did each partner sign in the quarter?");
+    assert_eq!(a["known"][0]["name"], "agreements_signed_by_partner", "{a}");
+    // a retired question is no answer
+    sp.write("logic/questions.yaml", &QUESTIONS.replace("    owner: Priya Shah\n", "    owner: Priya Shah\n    retired: { since: 2026-12-10, why: The issues moved to the tracker. }\n"));
+    let a = answer(&sp.load(), "Which agreements have an open issue?");
+    assert_eq!(a["known"], json!([]), "{a}");
+}
+
+#[test]
+fn a_private_decision_on_a_question_and_a_private_question_stay_private() {
+    let sp = acme("privdec");
+    sp.write("logic/questions.yaml", &format!("{}\n    decided:\n      - {{ by: Priya Shah, at: 2026-12-01, status: open, private: true, statement: Should the TERMLEAK clause be used in January? }}\n  - question: globex_takeover_terms\n    asks: Which terms of the secret Globex takeover are still open?\n    answer: List every AgreementIssue on Globex's Agreement whose title names the takeover, oldest first.\n    uses: [AgreementIssue.title, Agreement]\n    private: true\n    decided:\n      - {{ by: Priya Shah, at: 2026-12-05, status: open, statement: Record the DECLEAK fee as 2 percent from January. }}\n", QUESTIONS.trim_end()));
+    assert_eq!(sp.load().questions.len(), 2);
+    // describe, list of decisions and needs_you: the private entry is not there
+    for (tool, args) in [("describe", json!({ "name": "open_issues_by_agreement" })), ("list", json!({ "kind": "decision" })), ("needs_you", json!({}))] {
+        let t = hidden(&sp, tool, args);
+        assert!(!t.contains("TERMLEAK") && !t.contains("DECLEAK") && !t.contains("takeover"), "{tool}: {t}");
+    }
+    // an op on the private question is refused before anything is planned, and quotes nothing
+    for op in [
+        json!({ "op": "set_question", "question": "globex_takeover_terms", "caveats": "Only signed agreements." }),
+        json!({ "op": "set_decision_status", "kind": "question", "name": "globex_takeover_terms", "decision": "2026-12-05", "status": "decided" }),
+        json!({ "op": "set_owner", "kind": "question", "name": "globex_takeover_terms", "owner": "Sam Lee" }),
+    ] {
+        let t = hidden(&sp, "propose_patch", op.clone());
+        assert!(t.contains("is private here") && !t.contains("DECLEAK"), "{op}: {t}");
+    }
+    // asking the same thing as the private question gets no echo of its words (W189 held back)
+    let t = hidden(&sp, "propose_patch", json!({ "op": "add_question", "question": "probe_dup", "asks": "Which terms of the secret Globex takeover are still open?", "answer": "List every AgreementIssue on Globex's Agreement, oldest first, with its title.", "uses": ["Agreement"] }));
+    assert!(!t.contains("globex_takeover_terms") && !t.contains("ask the same thing"), "{t}");
+    // the count of private questions is the same whatever is asked
+    let one: Json = serde_json::from_str(&hidden(&sp, "can_answer", json!({ "question": "which terms of the takeover are still open?" }))).unwrap();
+    let two: Json = serde_json::from_str(&hidden(&sp, "can_answer", json!({ "question": "which terms of the merger are still open?" }))).unwrap();
+    assert_eq!(one["private"], two["private"], "{one}\n{two}");
+}
+
+#[test]
+fn can_answer_refuses_a_question_no_person_would_ask() {
+    let sp = acme("long");
+    let ont = sp.load();
+    let long = "which agreements ".repeat(200);
+    assert!(mcp(&ont, "can_answer", json!({ "question": long })).contains("at most 1000"));
+    let many: Vec<String> = (0..60).map(|i| format!("Agreement{i}")).collect();
+    assert!(mcp(&ont, "can_answer", json!({ "question": "which agreements?", "uses": many })).contains("at most 50"));
+}
+
+#[test]
+fn a_read_only_query_may_use_replace_and_end_in_a_comment() {
+    assert_eq!(read_only("select replace(p.name, '-', ' ') as name from partners p order by 1"), Ok(()));
+    assert_eq!(read_only("SELECT * REPLACE (upper(name) AS name) FROM partners"), Ok(()));
+    assert_eq!(read_only("select 1;\n-- the count"), Ok(()));
+    assert!(read_only("select 1; delete from partners").is_err());
+    assert!(read_only("insert into partners values (1)").is_err());
+}
+
+#[test]
+fn a_known_question_never_hides_another_definition_of_its_name() {
+    let sp = acme("shadow");
+    sp.write("logic/questions.yaml", &format!("{QUESTIONS}  - question: agreement\n    asks: Which agreements do we have?\n    answer: List every Agreement with its partner's name.\n    uses: [Agreement, Partner.name]\n"));
+    let ont = sp.load();
+    let d: Json = serde_json::from_str(&mcp(&ont, "describe", json!({ "name": "Agreement" }))).unwrap();
+    assert_eq!(d["kind"], "type", "{d}");
+    let q: Json = serde_json::from_str(&mcp(&ont, "describe", json!({ "name": "agreement" }))).unwrap();
+    assert_eq!(q["kind"], "question", "{q}");
+    // and a new one may not take an entity's name in another case
+    let e = crate::patch::plan(&ont, &json!({ "op": "add_question", "question": "partner", "asks": "Which partners do we have?", "answer": "List every Partner by name, A to Z.", "uses": ["Partner"] })).err().unwrap();
+    assert!(e.contains("the name of another definition"), "{e}");
+}
