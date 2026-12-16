@@ -1540,7 +1540,8 @@ impl<'a> Server<'a> {
     /// (`usage::counting`, its `/mcp`), on a space of the person's own (a shipped example has no history root),
     /// never an error.
     fn count_use(&self, name: &str, args: &Json, out: &Json) {
-        if !crate::usage::COUNTED.contains(&name) || out["isError"].as_bool() == Some(true) || self.history_root.is_none() {
+        // a read at a release is not what AIs read now (and may name what main keeps private since): not counted
+        if !crate::usage::COUNTED.contains(&name) || out["isError"].as_bool() == Some(true) || self.history_root.is_none() || self.releases.read_from.is_some() {
             return;
         }
         let Some(book) = crate::usage::current() else { return };

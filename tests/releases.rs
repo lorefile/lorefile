@@ -206,3 +206,56 @@ fn a_release_name_that_names_a_private_definition_is_never_told() {
     drop(srv);
     let _ = fs::remove_dir_all(&s);
 }
+
+/// The security review's B1 (0.4.23): a release is guarded by what main keeps private now. A word under
+/// `private/` (which no release holds) named in a public description, and a definition made private after the
+/// release, are never told to an AI that may not see private definitions; a read at a release counts nothing.
+#[test]
+fn a_release_is_guarded_by_what_main_keeps_private_now() {
+    let (s, dir) = space("guarded");
+    fs::write(dir.join("types/perk.yaml"), "entity: Perk\ndescription: A perk for staff, paid on the golden handshake terms.\nproperties:\n  perk_id: { type: string, key: true, description: Its id. }\n").unwrap();
+    fs::write(dir.join("types/bonus.yaml"), "entity: Bonus\ndescription: A bonus for the head chef, agreed at the quokka review.\nproperties:\n  bonus_id: { type: string, key: true, description: Its id. }\n").unwrap();
+    commit_by_hand(&dir, "Perk and Bonus");
+    let srv = here(&dir, &[]);
+    let (st, j) = srv.page("/api/releases/mark", "Priya Shah", json!({ "name": "December release" }));
+    assert_eq!(st, 200, "{}", j);
+    // after the release, Bonus is made private: its file moves under private/, which history never holds
+    fs::create_dir_all(dir.join("private/types")).unwrap();
+    fs::rename(dir.join("types/bonus.yaml"), dir.join("private/types/bonus.yaml")).unwrap();
+    commit_by_hand(&dir, "Bonus is private now");
+    let at = |tool: &str, args: Json| {
+        let mut args = args;
+        args["release"] = json!("december-release");
+        ai(&srv, tool, args)
+    };
+    // main scrubs the private word; the release does too
+    let (t, _) = ai(&srv, "describe", json!({ "name": "Perk" }));
+    assert!(t.contains("(private)") && !t.to_lowercase().contains("golden handshake"), "main: {}", t);
+    let (t, _) = at("describe", json!({ "name": "Perk" }));
+    assert!(t.starts_with("{") && t.contains("read_from") && !t.to_lowercase().contains("golden handshake"), "at the release: {}", t);
+    for tool in ["summary", "list"] {
+        let (t, _) = at(tool, json!({ "kind": "entity" }));
+        assert!(!t.to_lowercase().contains("golden handshake") && !t.contains("Bonus") && !t.contains("quokka"), "{} at the release: {}", tool, t);
+    }
+    let (t, _) = at("search", json!({ "query": "golden handshake" }));
+    assert!(!t.contains("Perk") && t.contains("No matches"), "search at the release: {}", t);
+    // a definition made private since is not there for this caller, at the release as on main
+    let (t, err) = ai(&srv, "describe", json!({ "name": "Bonus" }));
+    assert!(err && !t.contains("quokka"), "main: {}", t);
+    let (t, _) = at("describe", json!({ "name": "Bonus" }));
+    assert!(!t.contains("quokka") && !t.contains("head chef"), "at the release: {}", t);
+    let (t, _) = at("search", json!({ "query": "quokka" }));
+    assert!(!t.contains("Bonus") && !t.contains("quokka review"), "search at the release: {}", t);
+    let (t, _) = ai(&srv, "releases", json!({ "name": "december-release" }));
+    assert!(!t.contains("Bonus") && !t.contains("(private)"), "what changed since: {}", t);
+    // reads at a release are not counted; a read of main is, and a save writes the counts
+    ai(&srv, "describe", json!({ "name": "Customer" }));
+    let (st, j) = srv.page("/api/releases/mark", "Priya Shah", json!({ "name": "January release" }));
+    assert_eq!(st, 200, "{}", j);
+    let counts: Json = serde_json::from_str(&fs::read_to_string(dir.join(".lorefile/usage.json")).unwrap_or_default()).unwrap_or_default();
+    // two reads of main (Perk, Customer); Bonus's error and the five reads at the release count nothing
+    assert_eq!((counts["space"]["total"].as_u64(), counts["read"]["entity:Perk"]["total"].as_u64(), counts["read"]["entity:Customer"]["total"].as_u64()), (Some(2), Some(1), Some(1)), "{:#}", counts);
+    assert!(!counts.to_string().contains("Bonus"), "{:#}", counts);
+    drop(srv);
+    let _ = fs::remove_dir_all(&s);
+}

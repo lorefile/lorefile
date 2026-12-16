@@ -345,38 +345,54 @@ pub fn files_at(repo: &Repo, r: &Release, dir: &Path) -> Result<Overrides, Strin
     Ok(ov)
 }
 
-/// The releases kept read, by (space folder, marker commit): a release never changes, so one is never stale.
-type Kept = Vec<(PathBuf, String, Arc<crate::spaces::Loaded>)>;
+/// The releases kept read, by (space folder, marker commit, main's private print): a release never changes, but
+/// what main keeps private does, and a release is guarded by main's private set too.
+type Kept = Vec<(PathBuf, String, u64, Arc<crate::spaces::Loaded>)>;
 static VIEWS: Mutex<Kept> = Mutex::new(Vec::new());
-/// How many are kept: reading one compiles the whole space once.
+/// How many are kept for one space (reading one compiles the whole space once), and for the whole server.
 const KEPT: usize = 2;
+const KEPT_IN_ALL: usize = 8;
 
-/// The space as the release has it, compiled once and kept (two at most), laid over `main`'s state for its
-/// data and settings. A release in an older format than this Lorefile writes, where `main` is not, is not read.
+/// The space as the release has it, compiled once and kept (two a space), laid over `main`'s state for its data
+/// and settings. What main keeps private now is private in it too: a release keeps nothing from `private/`, and
+/// holds the old, public text of a definition made private since. A release in an older format than this
+/// Lorefile writes, where `main` is not, is not read.
 pub fn view(main: &crate::spaces::Loaded, repo: &Repo, r: &Release) -> Result<Arc<crate::spaces::Loaded>, String> {
     let dir = crate::edit::canon(&main.dir);
+    let private = main.private_set();
+    let print = private.print();
     {
         let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = v.iter().position(|(d, c, _)| *d == dir && *c == r.commit) {
+        if let Some(i) = v.iter().position(|(d, c, p, _)| *d == dir && *c == r.commit && *p == print) {
             let hit = v.remove(i);
-            let out = hit.2.clone();
+            let out = hit.3.clone();
             v.insert(0, hit);
             return Ok(out);
         }
     }
+    // the error says the release as a caller reads its name: the space's last guard is not on this path
+    let unread = || format!("{} could not be read: it no longer compiles with this Lorefile.", cap(&r.shown(&|t: &str| main.scrub().generated(t)).called()));
     let ov = files_at(repo, r, &main.dir)?;
-    let (ont, report) = crate::edit::check_many(&main.dir, &ov).map_err(|e| format!("{} could not be read: {:#}", cap(&r.called()), e))?;
+    let (ont, report) = crate::edit::check_many(&main.dir, &ov).map_err(|_| unread())?;
     if let (Some(_), None) = (ont.older_refusal(), main.ont.older_refusal()) {
-        return Err(format!("{} is in an older format than this space is now: it can be listed and compared with main, not read.", cap(&r.called())));
+        return Err(format!("{} is in an older format than this space is now: it can be listed and compared with main, not read.", cap(&r.shown(&|t: &str| main.scrub().generated(t)).called())));
     }
     if let Some(sentence) = ont.newer_refusal() {
         return Err(sentence);
     }
-    let view = Arc::new(main.overlay(ont, report, crate::mine::fp_with(main.fp, &r.commit)));
+    let view = Arc::new(main.overlay(ont, report, crate::mine::fp_with(main.fp, &r.commit)).with_private_too(private));
     let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    v.retain(|(d, c, _)| !(*d == dir && *c == r.commit));
-    v.insert(0, (dir, r.commit.clone(), view.clone()));
-    v.truncate(KEPT);
+    v.retain(|(d, c, _, _)| !(*d == dir && *c == r.commit));
+    v.insert(0, (dir.clone(), r.commit.clone(), print, view.clone()));
+    let mut here = 0;
+    v.retain(|(d, _, _, _)| {
+        if *d != dir {
+            return true;
+        }
+        here += 1;
+        here <= KEPT
+    });
+    v.truncate(KEPT_IN_ALL);
     Ok(view)
 }
 

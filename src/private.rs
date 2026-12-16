@@ -249,6 +249,35 @@ impl PrivateSet {
         self.items.is_empty()
     }
 
+    /// Everything `other` holds private, added to this set (what is here keeps its reason). A named release is
+    /// read with main's set joined to its own (0.4.23): a release keeps nothing from `private/`, and it holds the
+    /// old, public text of a definition made private since, so main's set is what guards it.
+    pub fn join(&mut self, other: &PrivateSet) {
+        for (item, entry) in other.items.iter() {
+            if !self.items.contains_key(item) {
+                if item.kind == Kind::Word {
+                    self.words.insert(item.name.to_lowercase());
+                }
+                self.items.insert(item.clone(), entry.clone());
+            }
+        }
+        self.hidden_bindings.extend(other.hidden_bindings.iter().cloned());
+    }
+
+    /// A short print of what is private (kinds and names, words, hidden bindings), for a cache that must be read
+    /// again when it changes.
+    pub fn print(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut items: Vec<&Item> = self.items.keys().collect();
+        items.sort();
+        items.hash(&mut h);
+        let mut hidden: Vec<&String> = self.hidden_bindings.iter().collect();
+        hidden.sort();
+        hidden.hash(&mut h);
+        h.finish()
+    }
+
     /// Whether an entity's binding (or sample) reads a private source, so it is hidden with it (0.4.21 review).
     pub fn binding_hidden(&self, entity: &str) -> bool {
         self.hidden_bindings.contains(entity.trim())
