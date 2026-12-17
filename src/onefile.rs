@@ -468,7 +468,7 @@ fn names_private(scrubs: &[&Scrub], j: &Json) -> bool {
 fn waiting(now: &crate::spaces::Loaded, include_private: bool, limits: &Limits, notes: &mut Vec<String>) -> Vec<Carried> {
     let (mut private, mut stale, mut large, mut people) = (0, 0, 0, 0);
     let mut out = Vec::new();
-    for p in proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending") {
+    for p in proposals::waiting(&now.dir).into_iter().rev().filter(|p| p.status == "pending") {
         let Some((c, files)) = carried(now, &p) else {
             stale += 1;
             continue;

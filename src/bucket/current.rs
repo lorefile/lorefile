@@ -41,6 +41,28 @@ const FLAG: &str = "flag-";
 /// (`Mine::clashes`): the one that comes second lines the two up and saves again, so no count is lost.
 pub(super) const USAGE: &str = "usage.json";
 
+/// The settled suggestions (0.4.24, `proposals::settled`): the index and each piece, kept by a plain name as a flag
+/// is, so a Lorefile from before them keeps them in the bucket and leaves them alone. A piece never changes once it
+/// is written, and a new server fetches one only when something asks for a card of it (`Home::bring_settled`): until
+/// then it is in the bucket and not in the folder, and that is no deletion (`lazy`).
+pub(super) const SETTLED: &str = "settled.jsonl";
+const PIECE: &str = "settled-";
+
+/// The piece a plain name holds, `settled-20261217-101500-3fa9c2e01b7d.jsonl` → `20261217-101500-3fa9c2e01b7d`.
+fn piece(at: &str) -> Option<&str> {
+    at.strip_prefix(PIECE)?.strip_suffix(".jsonl").filter(|p| crate::proposals::settled::piece_ok(p))
+}
+
+/// The plain name a piece is kept by.
+pub(super) fn piece_at(piece: &str) -> String {
+    format!("{}{}.jsonl", PIECE, piece)
+}
+
+/// Whether `at` is fetched only when asked: a settled suggestions' piece.
+pub(super) fn lazy(at: &str) -> bool {
+    piece(at).is_some()
+}
+
 /// The flag's id a plain name holds, `flag-f-20261216-1.json` → `f-20261216-1`.
 fn flag_id(at: &str) -> Option<&str> {
     at.strip_prefix(FLAG)?.strip_suffix(".json").filter(|id| crate::flags::plain_id(id))
@@ -325,6 +347,8 @@ pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
     let found = match at {
         _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == USAGE || at == "sign-out" => crate::spaces::own_path(dir, at),
         _ if flag_id(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.json", crate::flags::FOLDER, flag_id(at).unwrap_or_default())),
+        SETTLED => crate::spaces::own_path(dir, &format!("{}/{}", crate::proposals::settled::DIR, crate::proposals::settled::INDEX)),
+        _ if piece(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.jsonl", crate::proposals::settled::DIR, piece(at).unwrap_or_default())),
         _ if at.starts_with("private/") => crate::spaces::way_in(dir.to_path_buf(), at),
         _ if ACCESS.contains(&at) => crate::signin::place(dir, at, true).to_write(),
         _ if is_seen(at).is_some() => crate::signin::place(dir, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
@@ -374,6 +398,25 @@ pub(super) fn here(dir: &Path) -> Result<Here, String> {
             out.extend(all.into_iter().filter_map(|e| {
                 let at = format!("{}{}", FLAG, e.file_name().to_str()?);
                 flag_id(&at).is_some().then(|| (at, e.path()))
+            }));
+        }
+    }
+    // the settled suggestions (0.4.24): the index, and each piece this folder has
+    let settled = own.join(crate::proposals::settled::DIR);
+    crate::spaces::no_link(&settled).map_err(|e| e.to_string())?;
+    match std::fs::read_dir(&settled) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        all => {
+            let all = all.and_then(|all| all.collect::<std::io::Result<Vec<_>>>()).map_err(|e| format!("{} can't be read ({})", settled.display(), e))?;
+            out.extend(all.into_iter().filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                let at = match name.strip_suffix(".jsonl") {
+                    _ if name == crate::proposals::settled::INDEX => SETTLED.to_string(),
+                    Some(p) if crate::proposals::settled::piece_ok(p) => piece_at(p),
+                    // a file on its way to its name, or one that isn't Lorefile's
+                    _ => return None,
+                };
+                Some((at, e.path()))
             }));
         }
     }
@@ -543,6 +586,36 @@ mod tests {
         let mut now = was.clone();
         now.files.insert(USAGE.into(), format!("state/{}", "e".repeat(32)));
         assert!(mine.clashes(&was, &now));
+    }
+
+    /// The settled suggestions (0.4.24) are kept by plain names, as a flag is: the index, and each piece, which an older
+    /// Lorefile keeps in the bucket and leaves alone. Nothing else is read as a piece.
+    #[test]
+    fn settled_suggestions_are_kept_by_plain_names_an_older_lorefile_leaves_alone() {
+        let tip = "a".repeat(40);
+        let piece = "settled-20261217-101500-3fa9c2e01b7d.jsonl";
+        let good = json!({ "layout": 1, "main": "main", "branches": { "main": { "tip": tip, "packs": [] } }, "files": { SETTLED: format!("state/{}", "c".repeat(32)), piece: format!("state/{}", "d".repeat(32)) }, "log": [], "saved": { "at": "", "by": "" }, "saves": [] });
+        Current::read(good.to_string().as_bytes()).unwrap();
+        for at in [SETTLED, piece] {
+            assert!(!at.contains('/') && place_ok(at), "{}", at);
+            assert_eq!(file_for(at, &"c".repeat(32)), format!("state/{}", "c".repeat(32)));
+        }
+        assert!(place(Path::new("/nowhere"), SETTLED).unwrap().unwrap().ends_with(".lorefile/settled/index.jsonl"));
+        assert!(place(Path::new("/nowhere"), piece).unwrap().unwrap().ends_with(".lorefile/settled/20261217-101500-3fa9c2e01b7d.jsonl"));
+        assert!(lazy(piece) && !lazy(SETTLED) && !lazy("proposals/p-1.json"));
+        for other in ["settled-notes.jsonl", "settled-20261217-101500-3FA9C2E01B7D.jsonl", "settled-20261217-101500-3fa9c2e01b7.jsonl"] {
+            assert_eq!(place(Path::new("/nowhere"), other).unwrap(), None, "{}", other);
+            assert!(!lazy(other));
+        }
+        let d = std::env::temp_dir().join(format!("lorefile-kept-settled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".lorefile/settled")).unwrap();
+        for f in ["index.jsonl", "20261217-101500-3fa9c2e01b7d.jsonl", ".lorefile-0123456789abcdef.tmp", "notes.jsonl"] {
+            std::fs::write(d.join(".lorefile/settled").join(f), "{}\n").unwrap();
+        }
+        let kept: Vec<String> = here(&d).unwrap().files.into_keys().filter(|k| k.starts_with("settled")).collect();
+        assert_eq!(kept, vec![piece.to_string(), SETTLED.to_string()]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Every file of the space's own that git doesn't hold, and none of the server's.

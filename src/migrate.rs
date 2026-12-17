@@ -1363,7 +1363,7 @@ pub fn plan_with(root: &std::path::Path, opts: &Options) -> Result<Plan, String>
             plan.trust = Some(crate::trust::render(&book));
         }
     }
-    plan.waiting = crate::proposals::list(&root).into_iter().filter(|p| p.status == "pending").map(|p| p.id).collect();
+    plan.waiting = crate::proposals::waiting(&root).into_iter().filter(|p| p.status == "pending").map(|p| p.id).collect();
     plan.drafts = drafts(&root);
     plan.may_change = crate::changes::dry_run_lines(&after);
     plan.no_history = !matches!(crate::edit::git_root(&root), Ok(Some(_)));

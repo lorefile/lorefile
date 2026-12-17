@@ -309,6 +309,9 @@ pub struct Ontology {
     /// People as `people::derive` names them from the space alone (no history), worked out the first time the
     /// sidebar's step 8, a plain name for who made a save, or History asks (0.4.21 review: every summary did it).
     people_seen: std::sync::OnceLock<crate::people::Derived>,
+    /// `people.yaml` by name and every owner spelling by its fold (`people::Lookups`, 0.4.24), worked out the first
+    /// time People looks a name up: no name is found by reading the whole people list again.
+    people_lookups: std::sync::OnceLock<crate::people::Lookups>,
 }
 
 /// What `from_raw` indexes (readiness spec, work package 2). Positions are into
@@ -849,6 +852,7 @@ impl Ontology {
             idx: Index::default(),
             answering: std::sync::OnceLock::new(),
             people_seen: std::sync::OnceLock::new(),
+            people_lookups: std::sync::OnceLock::new(),
         };
         edit(&mut o);
         o.reindex();
@@ -2279,6 +2283,11 @@ impl Ontology {
     /// `people::derive(self, &[])`, worked out once for this loaded space (0.4.21).
     pub fn people_seen(&self) -> &crate::people::Derived {
         self.people_seen.get_or_init(|| crate::people::derive(self, &[]))
+    }
+
+    /// `people::Lookups` for this loaded space, worked out once (0.4.24).
+    pub fn people_lookups(&self) -> &crate::people::Lookups {
+        self.people_lookups.get_or_init(|| crate::people::Lookups::of(self))
     }
 
     /// Areas and sub-areas, field sets and owners as hits (screen-gaps batch 5, Find #5): "reclaim"

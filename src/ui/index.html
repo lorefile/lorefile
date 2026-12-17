@@ -2029,7 +2029,9 @@ const menuHref = (h) => plainAddr(h) && (/^\/(?!\/)/.test(h) || /^https:\/\/[^\/
 const insideKey = (l) => l && typeof l.inside === 'string' && /^[a-z0-9-]{1,48}$/.test(l.inside) && plainAddr(l.href) && /^\/(?!\/)/.test(l.href) && !l.href.split(/[?#]/)[0].split('/').some(x => /^(\.|%2e){1,2}$/i.test(x)) ? l.inside : '';
 const linkOk = (l) => !!l && (l.inside === undefined ? !!menuHref(l.href) : !!insideKey(l));
 const linkHref = (l) => insideKey(l) ? '#app/' + l.inside : esc(menuHref(l.href));
-const menuRow = (l, g) => { const k = insideKey(l), on = !!k && route.screen === 'app' && route.arg === k; return `<a class="step${on ? ' active' : ''}"${on ? ' aria-current="page"' : ''} href="${linkHref(l)}" title="${esc(l.label)}"><span class="lead">${icon(g || 'globe', 'ng')}</span><span class="t">${esc(l.label)}</span><span class="st"></span></a>`; };
+// a link's own icon (0.4.24): a name the server took, drawn only when it is one of the page's glyphs; else the globe
+const menuIcon = (l) => l && typeof l.icon === 'string' && /^[a-z][a-z-]{0,23}$/.test(l.icon) && Object.prototype.hasOwnProperty.call(GLYPHS, l.icon) ? l.icon : 'globe';
+const menuRow = (l, g) => { const k = insideKey(l), on = !!k && route.screen === 'app' && route.arg === k; return `<a class="step${on ? ' active' : ''}"${on ? ' aria-current="page"' : ''} href="${linkHref(l)}" title="${esc(l.label)}"><span class="lead">${icon(g || menuIcon(l), 'ng')}</span><span class="t">${esc(l.label)}</span><span class="st"></span></a>`; };
 const menuHtml = () => MENU.map(g => { const links = (Array.isArray(g.links) ? g.links : []).filter(linkOk); return !links.length ? '' : `<h4>${esc(g.name)}</h4>` + links.map(l => menuRow(l)).join(''); }).join('');
 // the page's own items by name (issue 137): undefined when the app left one as it is, null when it hid it, else the app's link
 const ITEMS = MENU_BLOCK.items && typeof MENU_BLOCK.items === 'object' ? MENU_BLOCK.items : {};

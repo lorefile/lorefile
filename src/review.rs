@@ -2316,6 +2316,9 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     }
     // replaced: what this one does differently from the version it replaced (while it waits: after, today's files say it)
     if let Some(old) = ctx.all.iter().find(|o| o.replaced_by.as_deref() == Some(p.id.as_str())).filter(|_| p.status == "pending") {
+        // one that moved out of the way is listed without its texts (0.4.24): read whole
+        let whole = old.slim.then(|| crate::proposals::get(&ont.root, &old.id)).flatten();
+        let old = whole.as_ref().unwrap_or(old);
         let mine = overlay(&ont.root, &after_files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect::<Vec<_>>());
         let theirs = overlay(&ont.root, &old.parts().into_iter().map(|(f, t, _)| (f, Some(t))).collect::<Vec<_>>());
         if let (Some((m, _)), Some((o, _))) = (mine, theirs) {
@@ -2400,10 +2403,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 140] = [
+const CODES: [&str; 141] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044", "E045", "E046", "E047",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183", "W184", "W185", "W186", "W187", "W188", "W189", "W190", "W191", "W192", "W193",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183", "W184", "W185", "W186", "W187", "W188", "W189", "W190", "W191", "W192", "W193", "W194",
 ];
 
 /// Is this one of the codes the validator gives?
@@ -2548,7 +2551,7 @@ pub fn waiting_on(all: &[Proposal], entity: &str) -> Vec<Json> {
         }
         let mut what: Vec<String> = Vec::new();
         for (_, after, before) in p.parts() {
-            let items = |text: &str| -> Vec<(String, Json)> { about_items(text, entity) };
+            let items = |text: &str| -> Vec<(String, (u64, usize))> { about_items(text, entity) };
             let (a, b) = (items(&after), items(&before));
             for (id, v) in &a {
                 if b.iter().find(|(x, _)| x == id).map(|(_, w)| w != v).unwrap_or(true) && !what.contains(id) {
@@ -2571,8 +2574,80 @@ pub fn waiting_on(all: &[Proposal], entity: &str) -> Vec<Json> {
 
 /// The items of one YAML text that are about an entity, each by an id that is the same before and
 /// after: `entity:Bag`, `guardrail:BAG-001`, `link:Bag.departs_on`, `action:load_bag`, `word:bag`.
-/// Shown by their names.
-fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
+/// Shown by their names. Each comes with a print of what it says (a hash and a length), enough to tell a
+/// changed one: never the item itself, so what is remembered stays small (0.4.24's security review: a
+/// 100,000-row entity kept whole was 89 MB an entry).
+fn about_items(text: &str, entity: &str) -> Vec<(String, (u64, usize))> {
+    // each item about it names it whole, as one word of the text (YAML folds a line break into a space), unless a quoted
+    // text spells it with escapes: a text with neither has none, and isn't read as YAML (0.4.24)
+    if !entity.contains(char::is_whitespace) && !text.contains(entity) && !text.contains('\\') {
+        return vec![];
+    }
+    // the same text asked about the same entity again (describe, asked often, over what waits): as it was answered
+    type Asked = std::collections::HashMap<(u64, usize, String), Vec<(String, (u64, usize))>>;
+    static ASKED: std::sync::LazyLock<std::sync::Mutex<Asked>> = std::sync::LazyLock::new(Default::default);
+    static SEED: std::sync::LazyLock<std::collections::hash_map::RandomState> = std::sync::LazyLock::new(Default::default);
+    let print = |t: &str| {
+        use std::hash::BuildHasher;
+        (SEED.hash_one(t), t.len())
+    };
+    let key = {
+        let (h, n) = print(text);
+        (h, n, entity.to_string())
+    };
+    if let Some(found) = ASKED.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found.clone();
+    }
+    let out: Vec<(String, (u64, usize))> = items_about(text, entity)
+        .into_iter()
+        .map(|(id, item)| {
+            let mut said = String::new();
+            sorted_text(&item, &mut said);
+            (id, print(&said))
+        })
+        .collect();
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.len() >= 2048 {
+        asked.clear();
+    }
+    asked.insert(key, out.clone());
+    out
+}
+
+/// A JSON value written with every map's keys in order, so two items that differ only in the order of their
+/// keys read the same, as they compare equal (`about_items`' print).
+fn sorted_text(v: &Json, out: &mut String) {
+    match v {
+        Json::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Json::String(k.clone()).to_string());
+                out.push(':');
+                sorted_text(&m[k], out);
+            }
+            out.push('}');
+        }
+        Json::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                sorted_text(x, out);
+            }
+            out.push(']');
+        }
+        x => out.push_str(&x.to_string()),
+    }
+}
+
+/// `about_items`, read.
+fn items_about(text: &str, entity: &str) -> Vec<(String, Json)> {
     let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(text) else { return vec![] };
     let doc = serde_json::to_value(&doc).unwrap_or(Json::Null);
     let mut items: Vec<&Json> = vec![&doc];
@@ -2606,7 +2681,7 @@ fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
 /// space keeps private today (`private::waits_private`).
 pub fn waiting_hint(ont: &Ontology, text: &str, private: bool, scrub: Option<&crate::private::Scrub>) -> Option<String> {
     let said = |p: &Proposal| private || !crate::private::waits_private(p, scrub);
-    for p in crate::proposals::list(&ont.root).into_iter().filter(|p| p.status == "pending" && p.check.is_none()) {
+    for p in crate::proposals::waiting(&ont.root).into_iter().filter(|p| p.status == "pending" && p.check.is_none()) {
         // a large one is never compiled again for a hint: the names it was queued with, if any
         if big::large_by_shape(&p) {
             let new = |n: &&String| ont.type_(n).is_none() && !ont.metrics.contains_key(*n) && !ont.sources.contains_key(*n) && !ont.relationships.iter().any(|r| &r.name == *n);
@@ -2980,5 +3055,24 @@ mod tests {
         let b = vec![("b".to_string(), "2".to_string()), ("a".to_string(), "1".to_string())];
         assert_eq!(fingerprint(&a), fingerprint(&b));
         assert_ne!(fingerprint(&a), fingerprint(&[("a".to_string(), "1 ".to_string())]));
+    }
+}
+
+#[cfg(test)]
+mod about_items_tests {
+    use super::about_items;
+
+    /// 0.4.24's security review: an item is told changed by its print, never kept whole, and an item whose keys are
+    /// only in another order reads as the same, as it compared equal before.
+    #[test]
+    fn an_item_is_told_changed_by_its_print_and_key_order_does_not_count() {
+        let before = "entity: Gate\ndescription: A gate at Harbor & Pine.\nproperties:\n  code: { type: string, key: true }\n";
+        let reordered = "description: A gate at Harbor & Pine.\nentity: Gate\nproperties:\n  code: { key: true, type: string }\n";
+        let changed = "entity: Gate\ndescription: A door at Harbor & Pine.\nproperties:\n  code: { type: string, key: true }\n";
+        let (a, b, c) = (about_items(before, "Gate"), about_items(reordered, "Gate"), about_items(changed, "Gate"));
+        assert_eq!(a.len(), 1);
+        assert_eq!(a, b, "the same item, its keys in another order");
+        assert_ne!(a, c, "a changed description");
+        assert_eq!(a, about_items(before, "Gate"), "asked again, answered as before");
     }
 }

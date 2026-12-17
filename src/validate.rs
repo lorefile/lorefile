@@ -206,6 +206,87 @@ impl FieldsOf {
     }
 }
 
+/// W194 (0.4.24): each description longer than `patch::MAX_DESCRIPTION` (2,000 characters), which every op
+/// refuses: written by hand, it is kept and read, and every `describe` of it carries it whole. A warning
+/// only, so a space that validates today still does (format 5 is frozen). The words that say what a
+/// definition is: a description, a guardrail's rationale, a known question's answer; those of the space, an
+/// area, an entity and its own fields, a link and its fields, a field set and its fields, a guardrail, an
+/// action, a source, a word, a metric and its variants, a function and a known question.
+fn long_descriptions(ont: &Ontology, r: &mut Report) {
+    let mut check = |file: &str, on: Option<(&'static str, &str)>, what: String, text: &str| {
+        let n = text.trim().chars().count();
+        if n > crate::patch::MAX_DESCRIPTION {
+            let message = crate::patch::description_words(&what, n);
+            match on {
+                Some(on) => r.warn_on("W194", file, on, message),
+                None => r.warn("W194", file, message),
+            }
+        }
+    };
+    fn field(p: &crate::schema::PropertySpec) -> &str {
+        match p {
+            crate::schema::PropertySpec::Full(p) => p.description.as_str(),
+            _ => "",
+        }
+    }
+    check("ontology.yaml", None, "the space's description".into(), &ont.manifest.description);
+    for d in &ont.manifest.domains {
+        check("ontology.yaml", Some(("area", &d.name)), format!("the area {}'s description", d.name), &d.description);
+        for s in &d.areas {
+            let path = crate::ontology::area_path(&d.name, &s.name);
+            check("ontology.yaml", Some(("area", &path)), format!("the area {}'s description", path), &s.description);
+        }
+    }
+    for t in ont.types.values() {
+        let on = Some(("entity", t.name.as_str()));
+        check(&t.file, on, format!("{}'s description", t.name), &t.description);
+        for (n, p) in t.own_properties() {
+            check(&t.file, on, format!("{}.{}'s description", t.name, n), field(p));
+        }
+    }
+    for l in &ont.relationships {
+        let on = Some(("entity", l.from.as_str()));
+        // said as other warnings about a link are ("link `Order.refunds` …"), so a private link's is held back whole
+        check(&l.file, on, format!("link `{}.{}`'s description", l.from, l.name), &l.description);
+        for (n, p) in &l.properties {
+            check(&l.file, on, format!("link `{}.{}`'s field {}'s description", l.from, l.name, n), &p.description);
+        }
+    }
+    for s in ont.field_sets.values() {
+        check(&s.file, None, format!("the field set {}'s description", s.name), &s.description);
+        for (n, p) in &s.properties {
+            check(&s.file, None, format!("{}.{}'s description", s.name, n), field(p));
+        }
+    }
+    for c in ont.constraints.values() {
+        let on = Some(("guardrail", c.id.as_str()));
+        check(&c.file, on, format!("the guardrail {}'s description", c.id), &c.description);
+        check(&c.file, on, format!("the guardrail {}'s rationale", c.id), &c.rationale);
+    }
+    for a in ont.actions.values() {
+        check(&a.file, Some(("action", a.name.as_str())), format!("the action {}'s description", a.name), &a.description);
+    }
+    for s in ont.sources.values() {
+        check(&s.file, Some(("source", s.connection.as_str())), format!("the source {}'s description", s.connection), &s.description);
+    }
+    for g in &ont.glossary {
+        check(g.file_or_default(), Some(("term", g.term.as_str())), format!("the word {}'s description", g.term), &g.description);
+    }
+    for m in ont.metrics.values() {
+        let on = Some(("metric", m.name.as_str()));
+        check(&m.file, on, format!("the metric {}'s description", m.name), &m.description);
+        for v in &m.variants {
+            check(&m.file, on, format!("the variant {} of {}'s description", v.when, m.name), &v.description);
+        }
+    }
+    for f in ont.functions.values() {
+        check(&f.file, Some(("function", f.name.as_str())), format!("the function {}'s description", f.name), &f.description);
+    }
+    for q in ont.questions.values() {
+        check(&q.file, Some((crate::questions::KIND, q.name.as_str())), format!("the known question {}'s answer", q.name), &q.answer);
+    }
+}
+
 /// E042: in a format 5 space a link's `cardinality` is one of four words (or nothing) and a field's
 /// `sensitivity` one of four, exactly as written: a typo is an error, never a silent "no mask".
 fn closed_words(ont: &Ontology, r: &mut Report) {
@@ -368,6 +449,8 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
             r.diags.push(Diag { level: Level::Warning, code: "W155", message: m, file: o.file.clone(), subject: subject.clone(), pair: None });
         }
     }
+    // W194 (0.4.24): a description written by hand longer than any op takes (2,000 characters)
+    long_descriptions(ont, &mut r);
     // W164: a rule that compares a field with "" where a missing value (null) passes; format 5's
     // `filled()` says what was meant. Not for an older space, which can't use `filled()` until moved
     if ont.older_format.is_none() {
@@ -1907,7 +1990,7 @@ pub fn warnings_fixed_and_left(before: &Report, after: &Report) -> (Vec<&'static
 }
 
 pub fn agent_fixes(d: &Diag) -> bool {
-    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176" | "W181" | "W182" | "W183" | "W184" | "W187" | "W188" | "W189" | "W190" | "W192" | "W193") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
+    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176" | "W181" | "W182" | "W183" | "W184" | "W187" | "W188" | "W189" | "W190" | "W192" | "W193" | "W194") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
 }
 
 /// How to fix a warning, in plain words for an agent (0.4.15): the change in the file first, then the
@@ -1935,6 +2018,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W180" if d.message.starts_with("link ") => "Use the link already there, or change it (`set_relationship_via`, `set_relationship_description`). Add a second one only when its rows meet through another field (its own `via:`), and say each one's role in its description.".to_string(),
         "W180" => "Read the one already there (`describe`). If it is the same thing, add to it instead: fields with `add_property`, rows with `set_row`, a link with `add_relationship`, and leave the new one out. If it is a kind of it, say `extends`. If it is different, say how in its description.".to_string(),
         "W179" => "Check each fact is in what the link shows. A fact you learned in an email, a call or a chat cites that (`source: {kind: gmail, ref}`), or both (`source: [{…}, {…}]`): never a link that doesn't say it. If you can't open the link, ask the user where each fact came from; never guess.".to_string(),
+        "W194" => "If you wrote this description in this suggestion, shorten it. If a person wrote it, leave it as it is unless you were asked to change it, and tell the user it is long. Either way, when you change it: say what it is in a paragraph (propose_patch `set_type_description`, `set_property_description` or `set_relationship_description`, 2,000 characters at most), keep the thread or the document behind a link in it, and save what was decided as a decision (`add_decision`). Never cut a person's words short to make it fit.".to_string(),
         "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),
         "W101" => "Say what it is: a `description:` in its file.".to_string(),
         _ => return None,
@@ -2384,10 +2468,10 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
             // a document, a page, a file or a contract named as who said it; never a call, a meeting or a message,
             // whose `ref` may be a person's name (a direct message from Priya Shah), and never a name People has
             let thing = |k: &str| matches!(k.trim().to_ascii_lowercase().as_str(), "document" | "url" | "file" | "contract" | "");
-            let known = crate::people::owners(ont).iter().any(|(_, _, o, _)| crate::people::fold(o) == by)
-                || ont.people.as_ref().is_some_and(|f| f.people.iter().any(|p| !crate::people::holds_not_people(p) && (crate::people::fold(&p.name) == by || p.also.iter().any(|a| crate::people::fold(a) == by))));
+            // an owner, a reviewer or a person in people.yaml: looked up, not read through for each decision (0.4.24)
+            let known = crate::people::knows(ont, &by);
             let as_source = !known && row.sources.iter().filter(|s| thing(&s.kind)).filter_map(|s| s.reference.as_deref()).any(|r| !r.trim().is_empty() && crate::people::fold(r) == by);
-            let not_person = ont.people.as_ref().is_some_and(|f| f.people.iter().any(|p| crate::people::holds_not_people(p) && p.also.iter().any(|a| crate::people::fold(a) == by)));
+            let not_person = crate::people::marked_not_person(ont, &by);
             // a space and a source are never people (0.4.21): `by: Acme` in the space `acme`, `by: globex_weekly`
             let squashed = squash(&row.by);
             let as_space = !known && !squashed.is_empty() && squashed == space_name;
@@ -3266,6 +3350,30 @@ instances:
             std::fs::write(p, text).unwrap();
         }
         d
+    }
+
+    #[test]
+    fn a_hand_written_description_past_2000_characters_is_a_warning_only() {
+        // W194 (0.4.24): every op refuses one; written by hand it is kept, said once per description
+        let long = "Globex asked about the November invoices again. ".repeat(50);
+        let n = crate::ontology::grouped(long.trim().chars().count());
+        let at = "y".repeat(2000);
+        let d = space(&[
+            ("ontology.yaml", "name: acme\nformat: 5\nareas:\n  - name: Partners\n    description: Who we work with.\n"),
+            ("types/partner.yaml", &format!("entity: Partner\ndescription: {long}\nproperties:\n  code: {{ type: string, key: true, description: {at} }}\n  terms: {{ type: string, description: {long} }}\nrelationships:\n  billed_by: {{ to: Partner, cardinality: many-to-one, description: {long} }}\n")),
+            ("glossary.yaml", &format!("terms:\n  - term: supplier\n    means: Partner\n    description: {long}\n")),
+            ("constraints/partners.yaml", &format!("constraints:\n  - {{ id: P-1, name: coded, applies_to: Partner, rule: 'self.code != \"\"', severity: warn, rationale: {long} }}\n")),
+        ]);
+        let ont = crate::load_ontology(&d).unwrap().0;
+        let diags = super::validate(&ont).diags;
+        let w194: Vec<(&str, Option<&super::Subject>, &str)> = diags.iter().filter(|x| x.code == "W194").map(|x| (x.file.as_str(), x.subject.as_ref(), x.message.as_str())).collect();
+        assert!(w194.iter().all(|(_, _, m)| m.contains(&format!(" is {n} characters; a description says what it is in a paragraph (2,000 characters at most)"))), "{:?}", w194);
+        let said: Vec<&str> = w194.iter().map(|(_, _, m)| m.split(" is ").next().unwrap()).collect();
+        assert_eq!(said, ["Partner's description", "Partner.terms's description", "link `Partner.billed_by`'s description", "the guardrail P-1's rationale", "the word supplier's description"]);
+        assert!(w194.iter().all(|(_, s, _)| s.is_some()), "each on what it is about");
+        assert!(diags.iter().filter(|x| x.code == "W194").all(|x| x.level == super::Level::Warning));
+        assert!(!diags.iter().any(|x| x.level == super::Level::Error), "a warning only (format 5 is frozen): {:?}", diags.iter().filter(|x| x.level == super::Level::Error).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

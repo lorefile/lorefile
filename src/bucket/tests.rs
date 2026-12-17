@@ -658,3 +658,62 @@ fn a_space_in_a_bucket_uses_nothing_beside_it() {
     drop(home);
     let _ = std::fs::remove_dir_all(&at);
 }
+
+/// Settled suggestions (0.4.24). A bucket that a Lorefile before 0.4.24 filled keeps a card for each suggestion ever
+/// made: a server reads it as before, and its next save moves the decided ones into a piece and the index. A new
+/// server then fetches the index and what waits, and a piece only when a card of it is asked for; every list says
+/// the same on each server, and a save of a server without the piece keeps it in the bucket.
+#[test]
+fn decided_suggestions_go_into_a_piece_a_new_server_fetches_when_asked() {
+    let at = scratch("settled");
+    let a = at.join("a");
+    std::fs::create_dir_all(a.join(".lorefile/proposals")).unwrap();
+    std::fs::write(a.join("ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+    crate::spaces::lorefile_dir(&a).unwrap();
+    let id = |i: usize| format!("p-20261201-1000{:02}-{}", i % 60, i);
+    for i in 0..60 {
+        let status = if i % 12 == 0 { "pending" } else { "accepted" };
+        let text = format!("terms:\n  - term: tronc {}\n    means: Shift\n", i);
+        let card = json!({ "id": id(i), "file": "glossary.yaml", "content": text, "before": "", "via": "agent via MCP (token \"claude\")", "created_at": format!("2026-12-01T10:00:{:02}Z", i), "status": status, "ok": true, "summary": format!("added word tronc {}", i), "accepted_by": "Priya via page", "files": [{ "file": "glossary.yaml", "content": text, "before": "", "summary": format!("added word tronc {}", i) }] });
+        std::fs::write(a.join(format!(".lorefile/proposals/{}.json", id(i))), serde_json::to_string_pretty(&card).unwrap()).unwrap();
+    }
+    let bucket = StandIn::start();
+    let first = open(&bucket, &a).unwrap();
+    let current = || serde_json::from_slice::<Json>(&bucket.files()["hr/current.json"]).unwrap();
+    let names = |c: &Json, start: &str| c["files"].as_object().unwrap().keys().filter(|k| k.starts_with(start)).count();
+    let shown = |dir: &Path| crate::proposals::list(dir).iter().map(|p| format!("{} {} {} {}", p.id, p.status, p.summary, p.state_words())).collect::<Vec<_>>();
+    // as 0.4.23 keeps them: a card each, read as before by another server, and a read moves none
+    assert_eq!(names(&current(), "proposals/"), 60);
+    let b = at.join("b");
+    let second = open(&bucket, &b).unwrap();
+    assert_eq!(shown(&b), shown(&a));
+    assert_eq!(crate::proposals::waiting(&b).len(), 5);
+    assert_eq!(std::fs::read_dir(b.join(".lorefile/proposals")).unwrap().count(), 60);
+    let was = bucket.files()["hr/current.json"].len();
+    // the first save moves them
+    first.write(&nothing, |_| ()).unwrap();
+    let c = current();
+    assert_eq!((names(&c, "proposals/"), names(&c, "settled.jsonl"), names(&c, "settled-")), (5, 1, 1), "{}", c);
+    assert!(bucket.files()["hr/current.json"].len() < was / 3);
+    // a new server: the index and what waits, no piece
+    let cold = at.join("c");
+    let third = open(&bucket, &cold).unwrap();
+    let piece = |dir: &Path| std::fs::read_dir(dir.join(".lorefile/settled")).map(|d| d.flatten().filter(|e| e.file_name() != "index.jsonl").count()).unwrap_or(0);
+    assert!(cold.join(".lorefile/settled/index.jsonl").exists());
+    assert_eq!((piece(&cold), std::fs::read_dir(cold.join(".lorefile/proposals")).unwrap().count()), (0, 5));
+    assert_eq!(shown(&cold), shown(&a));
+    // a card's own page: its piece comes from the bucket, whole
+    let whole = crate::proposals::get(&cold, &id(7)).unwrap();
+    assert!(whole.content.contains("tronc 7") && !whole.slim, "{:?}", whole);
+    assert_eq!(piece(&cold), 1);
+    // the second server takes the news: the cards go, the index comes, the piece stays in the bucket
+    second.write(&nothing, |_| ()).unwrap();
+    assert_eq!((piece(&b), std::fs::read_dir(b.join(".lorefile/proposals")).unwrap().count()), (0, 5));
+    assert_eq!(shown(&b), shown(&a));
+    // a save on it, without the piece, keeps the piece in the bucket
+    second.write(&nothing, |_| std::fs::write(b.join(".lorefile/earlier.jsonl"), "{}\n").unwrap()).unwrap();
+    assert_eq!(names(&current(), "settled-"), 1);
+    assert_eq!(crate::proposals::get(&b, &id(11)).unwrap().summary, "added word tronc 11");
+    drop((first, second, third));
+    let _ = std::fs::remove_dir_all(&at);
+}

@@ -572,6 +572,27 @@ pub struct MenuLink {
     /// The address, without `inside:`.
     pub href: String,
     pub inside: bool,
+    /// The icon drawn before it (0.4.24), one of `MENU_ICONS`; `None` draws the globe, as before.
+    pub icon: Option<String>,
+}
+
+/// The icons a menu link may name (0.4.24), each one of the page's own glyphs (`GLYPHS` in
+/// `ui/index.html`, drawn as `<use href="#g-NAME">`). A name not in this list is refused, so only these
+/// words ever reach the page.
+pub const MENU_ICONS: [&str; 38] = [
+    "bolt", "book", "box", "bucket", "building", "calendar", "chart", "chat", "check", "clock", "close", "cube", "cylinder", "document", "flag", "gear", "globe", "home", "info", "layers", "link", "megaphone", "paperclip", "pencil", "people", "person", "pin", "plug", "plus", "receipt", "repeat", "search", "sheet", "shield", "star", "tag", "target", "truck",
+];
+
+/// A menu link's icon (0.4.24), checked: `None` or an empty name is no icon (the globe); anything else is
+/// one of `MENU_ICONS`, or why it can't be.
+fn menu_icon(whose: &str, icon: Option<&str>) -> Result<Option<String>, String> {
+    let Some(name) = icon.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if MENU_ICONS.contains(&name) {
+        return Ok(Some(name.to_string()));
+    }
+    Err(format!("{} names the icon `{}`, which the page doesn't have: a menu link's icon is one of {}", whose, name.chars().take(40).collect::<String>(), MENU_ICONS.join(", ")))
 }
 
 /// The most links the page's menu takes, in all its groups.
@@ -673,19 +694,27 @@ fn checked_link(whose: &str, label: &str, href: &str) -> Result<(String, String,
 /// `inside:/account/billing` opens inside the page, in a frame in its main area (#136); an `https://`
 /// address can't, nor a path with a `.` or `..` part.
 pub fn menu_link(group: &str, label: &str, href: &str) -> Result<MenuLink, String> {
-    let group = if group.trim().is_empty() { MENU_GROUP } else { group.trim() };
-    menu_words("group's name", group, href.trim())?;
-    let (label, href, inside) = checked_link(&format!("the menu link \"{}\"", label.trim()), label, href)?;
-    Ok(MenuLink { group: group.to_string(), label, href, inside })
+    menu_link_with_icon(group, label, href, None)
 }
 
-/// The links an app gave for the page's menu (#112), as (group, label, address), each checked
-/// (`menu_link`), and no more than `MENU_MAX`.
-pub fn menu_links(given: &[(String, String, String)]) -> Result<Vec<MenuLink>, String> {
+/// A menu link (`menu_link`) with the icon drawn before it (0.4.24): one of `MENU_ICONS`, or none (the
+/// globe). An icon the page doesn't have is refused by name.
+pub fn menu_link_with_icon(group: &str, label: &str, href: &str, icon: Option<&str>) -> Result<MenuLink, String> {
+    let group = if group.trim().is_empty() { MENU_GROUP } else { group.trim() };
+    menu_words("group's name", group, href.trim())?;
+    let whose = format!("the menu link \"{}\"", label.trim());
+    let (label, href, inside) = checked_link(&whose, label, href)?;
+    let icon = menu_icon(&whose, icon)?;
+    Ok(MenuLink { group: group.to_string(), label, href, inside, icon })
+}
+
+/// The links an app gave for the page's menu (#112), as (group, label, address, icon), each checked
+/// (`menu_link_with_icon`), and no more than `MENU_MAX`.
+pub fn menu_links(given: &[(String, String, String, Option<String>)]) -> Result<Vec<MenuLink>, String> {
     if given.len() > MENU_MAX {
         return Err(format!("the page's menu takes {} links at most, and {} were given", MENU_MAX, given.len()));
     }
-    given.iter().map(|(group, label, href)| menu_link(group, label, href)).collect()
+    given.iter().map(|(group, label, href, icon)| menu_link_with_icon(group, label, href, icon.as_deref())).collect()
 }
 
 /// `lorefile serve --menu` (#112): `Help=https://wiki.example.com/lorefile`, or with its group first,
@@ -709,7 +738,7 @@ pub fn page_item(name: &str, link: Option<(&str, &str)>) -> Result<PageItem, Str
     let link = match link {
         Some((label, href)) => {
             let (label, href, inside) = checked_link(&format!("the link \"{}\" for the page's {}", label.trim(), name), label, href)?;
-            Some(MenuLink { group: String::new(), label, href, inside })
+            Some(MenuLink { group: String::new(), label, href, inside, icon: None })
         }
         None => None,
     };
@@ -794,8 +823,11 @@ pub fn menu_page(links: &[MenuLink], items: &[PageItem]) -> Result<Option<String
     };
     let mut groups: Vec<(String, Vec<Json>)> = Vec::new();
     for l in links {
-        let l = menu_link(&l.group, &l.label, &format!("{}{}", if l.inside { INSIDE } else { "" }, l.href))?;
-        let link = written(l.label, l.href, l.inside);
+        let l = menu_link_with_icon(&l.group, &l.label, &format!("{}{}", if l.inside { INSIDE } else { "" }, l.href), l.icon.as_deref())?;
+        let mut link = written(l.label, l.href, l.inside);
+        if let Some(icon) = l.icon {
+            link["icon"] = json!(icon);
+        }
         match groups.iter_mut().find(|(name, _)| *name == l.group) {
             Some((_, list)) => list.push(link),
             None => groups.push((l.group, vec![link])),
@@ -1154,7 +1186,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
     let ont = &st.ont;
     // a large space: a small first answer, and every list in pages from /api/list (readiness WP 5)
     if crate::page::paged(ont) {
-        let pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending").count();
+        let pending = proposals::waiting_count(&st.dir);
         let mut j = crate::page::first_answer(st, pending);
         for (k, v) in [
             ("version", json!(env!("CARGO_PKG_VERSION"))),
@@ -1213,7 +1245,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
     constraint_files.sort();
     constraint_files.dedup();
     let types: Vec<Json> = ont.types.values().map(|t| crate::page::type_row(ont, t)).collect();
-    let pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending").count();
+    let pending = proposals::waiting_count(&st.dir);
     let trust = trust_json(ont);
     let mut j = json!({
         "trust": trust,
@@ -1964,8 +1996,7 @@ struct SpaceDrafts {
     repo: Option<crate::branch::Repo>,
     /// draft id (`vinay`) → its tip
     tips: HashMap<String, String>,
-    /// draft id → (its tip, main's fingerprint, the view)
-    views: HashMap<String, (String, crate::spaces::Fingerprint, Arc<Loaded>)>,
+    // each person's view is kept with their AI's, within one memory budget (`mine::keep_page_view`, 0.4.24)
 }
 
 /// How long a look at a space's draft tips stands before git is asked again.
@@ -1983,7 +2014,7 @@ fn space_drafts(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path) -> (O
     let repo = crate::branch::Repo::of(dir, spaces_root).ok().flatten();
     let tips: HashMap<String, String> = repo.as_ref().and_then(|r| r.list().ok()).unwrap_or_default().into_iter().filter(|b| b.kind == crate::branch::Kind::Draft).map(|b| (b.id, b.tip)).collect();
     let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
-    let sd = d.spaces.entry(space_id.to_string()).or_insert_with(|| SpaceDrafts { at: None, repo: None, tips: HashMap::new(), views: HashMap::new() });
+    let sd = d.spaces.entry(space_id.to_string()).or_insert_with(|| SpaceDrafts { at: None, repo: None, tips: HashMap::new() });
     sd.at = Some(std::time::Instant::now());
     sd.repo = repo.clone();
     sd.tips = tips.clone();
@@ -2005,14 +2036,15 @@ fn draft_fp(fp: crate::spaces::Fingerprint, tip: &str) -> crate::spaces::Fingerp
 }
 
 /// Keep a person's draft view (after their save, so the next page load needs no compile).
-fn keep_view(ctx: &Ctx, space_id: &str, id: &str, tip: &str, main: &Loaded, kept: crate::edit::Kept) -> Arc<Loaded> {
+fn keep_view(ctx: &Ctx, space_id: &str, id: &str, draft: &crate::branch::Draft, main: &Loaded, kept: crate::edit::Kept) -> Arc<Loaded> {
     let (ont, report) = *kept.0;
-    let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, tip)));
+    let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &draft.tip)));
     let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(sd) = d.spaces.get_mut(space_id) {
-        sd.tips.insert(id.to_string(), tip.to_string());
-        sd.views.insert(id.to_string(), (tip.to_string(), main.fp, view.clone()));
+        sd.tips.insert(id.to_string(), draft.tip.clone());
     }
+    drop(d);
+    crate::mine::keep_page_view(&main.dir, &draft.branch, main.fp, &draft.tip, view.clone());
     view
 }
 
@@ -2021,22 +2053,15 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
     let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
     let id = draft.to_string();
     let (Some(repo), Some(tip)) = (repo, tips.get(&id)) else { return main };
-    {
-        let d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((t, fp, v)) = d.spaces.get(space_id).and_then(|sd| sd.views.get(&id)) {
-            if t == tip && *fp == main.fp {
-                return v.clone();
-            }
-        }
+    let branch = repo.refname(crate::branch::Kind::Draft, &id).map(|r| crate::branch::Repo::short(&r));
+    if let Some(v) = branch.as_ref().ok().and_then(|b| crate::mine::kept_view(&main.dir, b, main.fp, tip)) {
+        return v;
     }
     let built = crate::branch::draft(&repo, &id).and_then(|d| d.ok_or_else(|| "the draft is gone".to_string())).and_then(|d| edit::check_many(&main.dir, &d.overrides()).map(|x| (d, x)).map_err(|e| format!("{:#}", e)));
     match built {
         Ok((d, (ont, report))) => {
             let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &d.tip)));
-            let mut g = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(sd) = g.spaces.get_mut(space_id) {
-                sd.views.insert(id, (d.tip.clone(), main.fp, view.clone()));
-            }
+            crate::mine::keep_page_view(&main.dir, &d.branch, main.fp, &d.tip, view.clone());
             view
         }
         Err(e) => {
@@ -2185,7 +2210,7 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
         match crate::branch::draft(repo, &id) {
             Ok(Some(d)) => {
                 if let Some(kept) = out.state.take() {
-                    let v = keep_view(ctx, space_id, &id, &d.tip, main, kept);
+                    let v = keep_view(ctx, space_id, &id, &d, main, kept);
                     j["stats"] = json!(v.ont.stats());
                     j["trust"] = trust_json(&v.ont);
                 }
@@ -2381,7 +2406,7 @@ fn release_go_back(req: &Asked, ctx: &Ctx, (space_id, spaces_root): (&str, &Path
         match crate::branch::draft(repo, &id) {
             Ok(Some(nd)) => {
                 if let Some(kept) = out.state.take() {
-                    let v = keep_view(ctx, space_id, &id, &nd.tip, main, kept);
+                    let v = keep_view(ctx, space_id, &id, &nd, main, kept);
                     j["stats"] = json!(v.ont.stats());
                 }
                 j["draft"] = crate::branch::draft_json(repo, &nd);
@@ -2594,7 +2619,7 @@ fn needs_for_me(req: &Asked, ctx: &Ctx, st: &Loaded, space: &Space, spaces_root:
     let set = (params.get("private").map(String::as_str) != Some("show")).then(|| crate::private::PrivateSet::of(&st.ont));
     let mut around = crate::needs::Around::default();
     if !space.builtin {
-        around.pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_none()).collect();
+        around.pending = proposals::waiting(&st.dir).into_iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_none()).collect();
         if let Ok(Some(repo)) = crate::branch::Repo::of(&space.dir, spaces_root) {
             let mine = draft_key(req, &me);
             // the branches other people asked a review of, when this person may accept them
@@ -3415,6 +3440,8 @@ impl Running {
         // the last handle: tiny_http closes the connections' reading side; a request already taken
         // is still answered
         self.server.take();
+        // people's views of its spaces go with it, as the page's did when they were its own (0.4.24)
+        drop(crate::mine::forget_views(&self.ctx.root));
         if left == 0 { Ok(()) } else { Err(left) }
     }
 
@@ -4940,6 +4967,10 @@ enum Does {
     Write,
 }
 
+/// How many decided suggestions `/api/proposals` lists, newest first, after every one that waits: the Agents screen
+/// shows the last 10 (0.4.24).
+const RECENTLY_DECIDED: usize = 50;
+
 /// Every request that isn't known to read may write.
 fn does(req: &Asked) -> Does {
     if matches!(req.method, Method::Get | Method::Head) {
@@ -5846,8 +5877,9 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             },
             Ok(st) => {
                 let d = people_derived(&st, history_on);
-                let here: Vec<String> = d.people.iter().map(|p| crate::people::fold(&p.name)).collect();
-                other.retain(|n| !here.contains(&crate::people::fold(n)) && !d.people.iter().any(|p| p.also.iter().any(|a| crate::people::fold(a) == crate::people::fold(n))));
+                // names other spaces have that this one has by no name or other spelling, looked up (0.4.24)
+                let here: std::collections::HashSet<String> = d.people.iter().flat_map(|p| std::iter::once(&p.name).chain(p.also.iter())).map(|n| crate::people::fold(n)).collect();
+                other.retain(|n| !here.contains(&crate::people::fold(n)));
                 let mut j = d.to_json();
                 j["other_spaces"] = json!(other);
                 j["editable"] = json!(editable);
@@ -6081,7 +6113,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             }
             // what one's own AI app suggested waits for somebody else (a required review)
             if ctx.require_review && req.me.person().is_some() {
-                let own = proposals::list(&st.dir).iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_some()).count();
+                let own = proposals::waiting(&st.dir).iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_some()).count();
                 j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0).saturating_sub(own as u64));
             }
             // the sidebar's seven Build counts and the Needs you sum, worked out in Rust (chat cards): the page, the
@@ -6144,7 +6176,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             match ont.describe(&name) {
                 Some(mut j) => {
                     // what only the rows and the proposals know, as MCP `describe` adds it (screen-gaps batch 3)
-                    crate::sources::describe_more(ont, &st.data(), &crate::proposals::list(&st.dir), &mut j);
+                    crate::sources::describe_more(ont, &st.data(), &crate::proposals::waiting(&st.dir), &mut j);
                     // the page shows everything, a private definition tagged (format 5 spec, B5)
                     crate::private::tag_described(&mut j, ont, st.private_set());
                     // a join a draft from a warehouse made and nobody checked (0.4.22): the Links tab's "Not checked"
@@ -6496,9 +6528,15 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 j["own"] = json!(own_draft(req, server, s, &by));
                 waiting.push(j);
             }
+            // what waits, and the newest decided ones: the screen shows the last 10 (0.4.24: never every one ever made)
+            let mut decided = 0;
+            let shown = all.iter().filter(|p| {
+                decided += usize::from(p.status != "pending");
+                p.status == "pending" || decided <= RECENTLY_DECIDED
+            });
             let listed: Vec<Json> = waiting
                 .into_iter()
-                .chain(all.iter().map(|p| {
+                .chain(shown.map(|p| {
                     let mut j = if review::big::large_by_shape(p) { review::big::slim(p) } else { serde_json::to_value(p).unwrap_or(Json::Null) };
                     // suggested by one's own AI app: somebody else accepts it
                     if p.status == "pending" && req.me.person().is_some() && own_suggestion(req, server, p).is_some() {

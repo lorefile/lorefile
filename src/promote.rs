@@ -342,7 +342,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
     // one promote at a time into a space, as one Accept at a time
     let _lock = edit::SpaceLock::take(to.dir, edit::DECIDE_LOCK)?;
     // the same promote waiting already: one card, not two (the 0.4.4 review, notes)
-    if let Some(w) = proposals::list(to.dir).into_iter().find(|p| p.status == "pending" && p.promote.is_some() && p.parts().iter().map(|(f, t, _)| (f.clone(), t.clone())).collect::<Vec<_>>() == plan.files) {
+    if let Some(w) = proposals::waiting(to.dir).into_iter().find(|p| p.status == "pending" && p.promote.is_some() && p.parts().iter().map(|(f, t, _)| (f.clone(), t.clone())).collect::<Vec<_>>() == plan.files) {
         return Err(format!("the same promote already waits in {} as {}, so nothing new was queued", to.id, w.id));
     }
     let before = crate::validate::validate(&target);

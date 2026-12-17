@@ -1534,7 +1534,7 @@ pub fn main() -> Result<()> {
             (Some(mut j), Some(mut md)) => {
                 // a source's recipe and an entity's waiting proposals, as MCP `describe` adds them; whether a
                 // source's files loaded is `lorefile tables` here, so describe says what the files define
-                let waiting: Vec<_> = proposals::list(&ont.root).into_iter().filter(|p| cli.include_private || !private::waits_private(p, Some(loaded.scrub()))).collect();
+                let waiting: Vec<_> = proposals::waiting(&ont.root).into_iter().filter(|p| cli.include_private || !private::waits_private(p, Some(loaded.scrub()))).collect();
                 sources::describe_more(ont, &DataLayer::new(ont), &waiting, &mut j);
                 if let Some(o) = j.as_object_mut() {
                     o.remove("loaded");
@@ -2377,7 +2377,7 @@ fn import_schema_json(file: &Path, into: &Path, o: &SchemaJson, spaces_root: Opt
     let files = plan.files;
     let mut mine: Vec<(String, String)> = files.clone();
     mine.sort();
-    let waiting = proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && {
+    let waiting = proposals::waiting(&ont.root).into_iter().find(|p| p.status == "pending" && {
         let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
         theirs.sort();
         theirs == mine
@@ -2491,7 +2491,7 @@ fn import_markdown(folder: &Path, into: &Path, by: Option<&str>, reason: Option<
     // the same changes already waiting: nothing new
     let mut mine: Vec<(String, String)> = files.clone();
     mine.sort();
-    let waiting = proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
+    let waiting = proposals::waiting(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
         let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
         theirs.sort();
         theirs == mine

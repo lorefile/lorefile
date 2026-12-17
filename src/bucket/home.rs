@@ -6,7 +6,7 @@
 //! A server that starts and finds `trying.json` puts the folder back to what `known.json` says, then
 //! brings in the bucket as always: a save whose swap went in is there, one whose swap didn't never was.
 
-use super::current::{file_for, file_ok, here, emptied, is_whole, line_up, new_people, one_name, only_here, place, print, taken_off, without, Branch, Current, Mine, Piece, Saved, Who, ACCESS, SEEN, USAGE};
+use super::current::{file_for, file_ok, here, emptied, is_whole, lazy, line_up, new_people, one_name, only_here, piece_at, place, print, taken_off, without, Branch, Current, Mine, Piece, Saved, Who, ACCESS, SEEN, USAGE};
 mod meet;
 
 use super::{google, most, time_for, Bucket, Fail, Got, Moved, KNOWN, TRYING};
@@ -17,7 +17,7 @@ use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 const CURRENT: &str = "current.json";
@@ -145,7 +145,10 @@ type Print = (u64, Option<SystemTime>, SystemTime, String);
 
 pub struct Home {
     shown: String,
-    bucket: Box<dyn Bucket>,
+    bucket: Arc<dyn Bucket>,
+    /// What brings a settled suggestions' piece when something asks for it (0.4.24), on the list `ASKED` while
+    /// this Home lives.
+    asked: Arc<Asked>,
     dir: PathBuf,
     /// Reads share it. Whoever changes the folder has it alone: a save, bringing in news, putting a try back.
     /// Always taken before `known`.
@@ -335,6 +338,55 @@ fn keep(path: &Path, bytes: &[u8]) -> Result<(), String> {
     done.map_err(|e| format!("writing {}: {}", path.display(), e))
 }
 
+/// What brings a settled suggestions' piece (0.4.24) into the folder of one Home, without the Home itself: a read or
+/// a write may ask while the Home holds its own locks.
+struct Asked {
+    bucket: Arc<dyn Bucket>,
+    dir: PathBuf,
+    shown: String,
+}
+
+/// Each folder a Home of this process keeps, by the folder's real name.
+static ASKED: LazyLock<Mutex<HashMap<PathBuf, Weak<Asked>>>> = LazyLock::new(Default::default);
+
+/// `crate::bucket::bring_settled`.
+pub(super) fn bring_settled(dir: &Path, piece: &str) -> Option<Result<(), String>> {
+    let asked = {
+        let mut all = locked(&ASKED);
+        all.retain(|_, a| a.strong_count() > 0);
+        all.get(&edit::canon(dir)).and_then(Weak::upgrade)?
+    };
+    Some(asked.bring(piece))
+}
+
+impl Asked {
+    /// The piece's file, as `current.json` named it when this folder last heard from the bucket, written into the
+    /// folder once it is what its name says.
+    fn bring(&self, piece: &str) -> Result<(), String> {
+        let at = piece_at(piece);
+        let known = std::fs::read(self.dir.join(".lorefile").join(KNOWN)).map_err(|e| format!("reading what this folder knows of {}: {}", self.shown, e))?;
+        let known: Json = serde_json::from_slice(&known).map_err(|e| format!("reading what this folder knows of {}: {}", self.shown, e))?;
+        let Some(file) = known["current"]["files"][at.as_str()].as_str().filter(|f| file_ok(f)).map(str::to_string) else {
+            return Err(format!("{} names no {}", self.shown, at));
+        };
+        let began = Instant::now();
+        let mut wait = Duration::from_millis(150);
+        let bytes = loop {
+            match self.bucket.get(&file, None, DOWN) {
+                Ok(Got::File { bytes, .. }) if is_whole(&file, &bytes) => break bytes,
+                Ok(Got::File { .. }) => return Err(format!("{}/{} is not the file Lorefile saved there", self.shown, file)),
+                Ok(_) => return Err(format!("{}/{} is gone", self.shown, file)),
+                Err(Fail::Busy(_) | Fail::Unreachable(_)) if began.elapsed() + wait < DOWN => pause(wait),
+                Err(Fail::Busy(e) | Fail::Unreachable(e) | Fail::Refused(e)) => return Err(format!("{} didn't give {} ({})", self.shown, file, e)),
+                Err(Fail::Moved) => return Err(format!("{} didn't give {}", self.shown, file)),
+            }
+            wait = (wait * 2).min(Duration::from_secs(1));
+        };
+        let path = place(&self.dir, &at)?.ok_or_else(|| format!("{} has no place here", at))?;
+        keep(&path, &bytes)
+    }
+}
+
 impl Home {
     /// The folder `dir` and the bucket at `address` (`gs://restaurant/hr`), made one: an empty bucket is
     /// filled from the folder, an empty folder from the bucket, and the same space goes on where it was.
@@ -369,7 +421,9 @@ impl Home {
         stands_alone(&dir, &shown)?;
         let mine = take_folder(&dir)?;
         old_locks(&dir, super::kept_in(&dir).is_some());
-        let home = Home { _mine: mine, known: Mutex::new(Known::new(&shown)), shown, bucket, dir, gate: RwLock::new(()), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default(), faults };
+        let bucket: Arc<dyn Bucket> = Arc::from(bucket);
+        let asked = Arc::new(Asked { bucket: bucket.clone(), dir: dir.clone(), shown: shown.clone() });
+        let home = Home { _mine: mine, known: Mutex::new(Known::new(&shown)), shown, bucket, asked, dir, gate: RwLock::new(()), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default(), faults };
         {
             let mut k = locked(&home.known);
             match home.recall()? {
@@ -391,6 +445,7 @@ impl Home {
             return Err(format!("{} has no ontology.yaml any more. Put it back (git checkout -- . there), or give --dir an empty folder, and {} is brought into it", home.dir.display(), home.shown));
         }
         home.started.store(true, Relaxed);
+        locked(&ASKED).insert(home.dir.clone(), Arc::downgrade(&home.asked));
         // what is beside the folder is not the space's, and may be somebody else's: no rule reads it. Added
         // once the space is open, so a start that fails leaves nothing on the list; dropping the Home takes
         // it off again
@@ -474,7 +529,12 @@ impl Home {
             seen |= self.settle_and_tell(&mut k, moved)?;
             self.begins(&k.current, Step::All)?;
             let told = crate::events::mark();
-            let out = super::inside(|| run(seen));
+            // decided suggestions move out of the way with a save, once there are enough of them (0.4.24)
+            let out = super::inside(|| {
+                let out = run(seen);
+                crate::proposals::settled::tidy(&self.dir);
+                out
+            });
             let stop = match self.save(&mut k, How::Request { pack: again == 0 }) {
                 Ok(swept) => {
                     self.try_ends();
@@ -770,7 +830,8 @@ impl Home {
                 out.files.insert(at.clone(), Some(path.clone()));
             }
         }
-        for at in c.files.keys().filter(|at| !files.contains_key(*at)) {
+        // a settled suggestions' piece that was never fetched is still the bucket's (0.4.24)
+        for at in c.files.keys().filter(|at| !files.contains_key(*at) && !lazy(at)) {
             if place(&self.dir, at)?.is_some() {
                 out.files.insert(at.clone(), None);
             }
@@ -1070,7 +1131,8 @@ impl Home {
         }
         let mut seen = Moved::default();
         let mut files: Vec<(&String, PathBuf, Option<&String>)> = Vec::new();
-        for at in was.files.keys().chain(theirs.files.keys().filter(|f| !was.files.contains_key(*f))).filter(|f| was.files.get(*f) != theirs.files.get(*f)) {
+        // a settled suggestions' piece is fetched when something asks for it, not now (0.4.24)
+        for at in was.files.keys().chain(theirs.files.keys().filter(|f| !was.files.contains_key(*f))).filter(|f| was.files.get(*f) != theirs.files.get(*f) && !lazy(f)) {
             let (Some(path), file) = (place(&self.dir, at)?, theirs.files.get(at)) else { continue };
             // a file nobody knew of is in the way
             let there = std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir());
@@ -1278,7 +1340,11 @@ impl Home {
                 let before = was.files.get(&at).and_then(|f| self.read_copy(f).ok()).unwrap_or_default();
                 mine.gone.extend(taken_off(&before, bytes.as_deref().unwrap_or_default()));
             }
-            copies.extend(file.clone().zip(bytes));
+            // a piece never changes, so no save of it is ever put back: it needs no copy here (0.4.24)
+            match lazy(&at) {
+                true => up.extend(file.clone().zip(bytes)),
+                false => copies.extend(file.clone().zip(bytes)),
+            }
             mine.files.insert(at, file);
         }
         up.extend(copies.iter().cloned());

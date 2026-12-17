@@ -239,7 +239,7 @@ impl Space {
         }
         // what still waits, oldest first, without a branch the new store doesn't hold. Read before
         // anything is written: a read that fails after it would leave them behind without a word
-        let waiting: Vec<crate::proposals::Proposal> = crate::proposals::list(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
+        let waiting: Vec<crate::proposals::Proposal> = crate::proposals::waiting(&now.dir).into_iter().rev().filter(|p| p.status == "pending").map(|p| crate::proposals::Proposal { branch: None, ..p }).collect();
         let mut earlier = match &now.store {
             Some((b, _)) => b.store.state().earlier()?,
             None => crate::store::folder::earlier(&now.dir)?,
@@ -1127,7 +1127,7 @@ impl Space {
         // the same changes already waiting: nothing new
         let mut mine: Vec<(String, String)> = files.clone();
         mine.sort();
-        let waiting = crate::proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
+        let waiting = crate::proposals::waiting(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
             let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
             theirs.sort();
             theirs == mine
@@ -3722,8 +3722,8 @@ pub struct ServeOptions {
     /// My branch off ([`ServeOptions::person_branches`] `false`).
     suggestions_wait: bool,
     // lane A: page
-    /// The page's menu links (#112), as given: (group, label, address), checked by [`Server::start`].
-    menu: Vec<(String, String, String)>,
+    /// The page's menu links (#112), as given: (group, label, address, icon), checked by [`Server::start`].
+    menu: Vec<(String, String, String, Option<String>)>,
     /// The page's own items replaced (label, address) or hidden (#137), as given, checked by
     /// [`Server::start`].
     items: Vec<(String, Option<(String, String)>)>,
@@ -3738,6 +3738,8 @@ pub struct ServeOptions {
     // lane D: host
     /// What AIs read off ([`ServeOptions::usage`] `false`, 0.4.23): on by default, so kept as "off".
     no_usage: bool,
+    /// The memory people's own views may take together ([`ServeOptions::view_memory_mb`], 0.4.24).
+    view_memory_mb: Option<u32>,
 }
 
 #[cfg(feature = "bucket")]
@@ -3813,6 +3815,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("max_upload_mb", &self.max_upload_mb)
             // lane D: host
             .field("usage", &!self.no_usage)
+            .field("view_memory_mb", &self.view_memory_mb)
             .finish()
     }
 }
@@ -4057,6 +4060,23 @@ impl ServeOptions {
     }
 }
 
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] The memory people's own views may take together, in megabytes (0.4.24): 300 without
+    /// it. A person (on the page) and their AIs read the space with their branch laid over it, and that view is
+    /// a whole compiled copy of the space, about 30 MB for 1,000 entities, kept so the next answer is quick.
+    /// Views are kept for every server and host in the process together, the one read longest ago going
+    /// first, by an estimate of their size from what they hold (definitions, decisions, row values), and 64 at
+    /// most however small. 300 keeps about 10 views of a 1,000-entity space and 64 of a 100-entity one, and
+    /// leaves a 2 GB instance room for the spaces themselves. A view larger than all of it is worked out for
+    /// its request and not kept; 0 keeps none. As views are the process's, the last server or host started
+    /// with this sets it.
+    pub fn view_memory_mb(mut self, mb: u32) -> ServeOptions {
+        self.view_memory_mb = Some(mb);
+        self
+    }
+}
+
 // lane A: page
 #[cfg(feature = "serve")]
 impl ServeOptions {
@@ -4101,7 +4121,31 @@ impl ServeOptions {
     /// ```
     pub fn menu(mut self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions {
         for (label, address) in links {
-            self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string()));
+            self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string(), None));
+        }
+        self
+    }
+
+    /// \[experimental\] [`ServeOptions::menu`], with an icon for each link (0.4.24): (label, address,
+    /// icon). Without one, every link of the app's draws the same globe; with one, each draws its own
+    /// (Members as people, Billing as a receipt). `icon` names one of the page's own glyphs:
+    /// `bolt`, `book`, `box`, `bucket`, `building`, `calendar`, `chart`, `chat`, `check`, `clock`,
+    /// `close`, `cube`, `cylinder`, `document`, `flag`, `gear`, `globe`, `home`, `info`, `layers`,
+    /// `link`, `megaphone`, `paperclip`, `pencil`, `people`, `person`, `pin`, `plug`, `plus`,
+    /// `receipt`, `repeat`, `search`, `sheet`, `shield`, `star`, `tag`, `target` or `truck`; an empty
+    /// one is the globe. [`Server::start`] refuses any other name, with a sentence that lists these.
+    /// The label and the address are taken as [`ServeOptions::menu`] takes them, and both calls add
+    /// to one menu. `lorefile serve --menu` and [`ServeOptions::replace_item`] take no icon: a
+    /// replaced item keeps the page's own.
+    ///
+    /// ```no_run
+    /// use lorefile::ServeOptions;
+    /// let options = ServeOptions::new().menu_with_icons("Your account", [("Members", "inside:/account/members", "people"), ("Billing", "/account/billing", "receipt")]);
+    /// # let _ = options;
+    /// ```
+    pub fn menu_with_icons(mut self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions {
+        for (label, address, icon) in links {
+            self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string(), Some(icon.as_ref().to_string())));
         }
         self
     }
@@ -4932,6 +4976,10 @@ pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_
     let items = crate::serve::page_items(&options.items).map_err(refused)?;
     // lane E: the largest upload (#128), refused before anything is opened
     let uploads = crate::serve::Uploads::of_mb(options.max_upload_mb).map_err(|e| refused(e.replace("the largest upload", "max_upload_mb")))?;
+    // the memory people's views may take, the process's (0.4.24)
+    if let Some(mb) = options.view_memory_mb {
+        crate::mine::set_view_memory_mb(mb);
+    }
     // the folder and its bucket made one, before anything looks at the folder (#110)
     let home = match &options.bucket {
         Some(address) => Some(open_home(dir, address).map_err(refused)?),
