@@ -660,7 +660,8 @@ jobs:
         if: env.MODE == 'dry-run'
         run: |
           for name in $(for p in $PLATFORMS; do echo "lorefile-$p"; done) lorefile; do
-            npm publish --dry-run --tag dev "packed/$name-$VERSION.tgz"
+            # ./ first: npm reads `packed/x.tgz` as GitHub's user/repo shorthand
+            npm publish --dry-run --tag dev "./packed/$name-$VERSION.tgz"
           done
           echo "::notice title=npm dry run::A release publishes these six packages to npm. Nothing was published."
           {
@@ -728,7 +729,8 @@ jobs:
           dist_tag=latest
           case $VERSION in *-*) dist_tag=next ;; esac
           for p in $PLATFORMS ""; do
-            if [ -n "$p" ]; then name="@lorefile/$p"; file="packed/lorefile-$p-$VERSION.tgz"; else name=lorefile; file="packed/lorefile-$VERSION.tgz"; fi
+            # ./ first: npm reads `packed/x.tgz` as GitHub's user/repo shorthand
+            if [ -n "$p" ]; then name="@lorefile/$p"; file="./packed/lorefile-$p-$VERSION.tgz"; else name=lorefile; file="./packed/lorefile-$VERSION.tgz"; fi
             if npm view "$name@$VERSION" version >/dev/null 2>&1; then
               echo "::notice title=Already on npm::$name@$VERSION is already published; nothing to do."
             elif ! npm publish "$file" --access public --provenance --tag "$dist_tag"; then
