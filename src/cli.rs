@@ -1112,14 +1112,18 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) 
     Ok(())
 }
 
-pub fn main() -> Result<()> {
+/// The program, run with `args` as its command line, the program's name first: `std::env::args_os()`
+/// for `src/main.rs`, and the arguments Python was given for the `lorefile` the Python package puts on
+/// the PATH (0.4.25), where the process's own are Python's.
+pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
     // `lorefile` with nothing after it: on a terminal, in a folder with no space, one question and
     // then the page. Anywhere else (an agent, a script, a pipe) clap prints today's help.
-    if std::env::args_os().len() == 1 && interactive() && !space_here() {
+    if args.len() == 1 && interactive() && !space_here() {
         return first_run();
     }
+    let words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     // `lorefile --version` says the file format it reads and writes: "lorefile 0.3.5 (file format 4)"
-    let cli = Cli::from_arg_matches(&Cli::command().version(version_line()).get_matches()).unwrap_or_else(|e| e.exit());
+    let cli = Cli::from_arg_matches(&Cli::command().version(version_line()).get_matches_from(args)).unwrap_or_else(|e| e.exit());
     // the folders outside a space that its file sources may read: the person who runs Lorefile
     // says so here, never a file in the space (which an agent could propose)
     sources::set_data_dirs(&cli.data_dir).map_err(|e| anyhow::anyhow!(e))?;
@@ -1149,7 +1153,7 @@ pub fn main() -> Result<()> {
     if let Cmd::Token { op } = &cli.cmd {
         // the global `-s` names the space other commands work on; it never limits a token (0.4.5
         // review, engineer 4): clap hands it to `token add --space`, so it is refused here
-        if matches!(op, Some(TokenCmd::Add { .. })) && global_space_before_add(&std::env::args().collect::<Vec<_>>()) {
+        if matches!(op, Some(TokenCmd::Add { .. })) && global_space_before_add(&words) {
             bail!("{}", GLOBAL_SPACE_ON_TOKEN_ADD);
         }
         let dir = resolve_dir(cli.dir.clone());

@@ -1573,11 +1573,11 @@ mod api_tests {
         assert!(found.iter().any(|f| f.contains("Check.verdict")) && found.iter().any(|f| f.contains("Space::dir")) && found.iter().any(|f| f.contains("no longer derives")) && found.iter().any(|f| f.contains("closed enum Verdict")), "{:?}", found);
     }
 
-    /// `src/lib.rs` makes public only the API (`pub use api::*`) and the hidden door for
-    /// `src/main.rs`; every module is private.
+    /// `src/lib.rs` makes public only the API (`pub use api::*`) and the hidden doors for
+    /// `src/main.rs` and the Python package's `lorefile` command; every module is private.
     #[test]
     fn api_exports_only_the_api() {
-        assert_eq!(lib_public(include_str!("lib.rs")), ["api::*", "fn __cli_main"]);
+        assert_eq!(lib_public(include_str!("lib.rs")), ["api::*", "fn __cli_main", "fn __cli_main_from"]);
         // what it calls public, whatever the kind of item
         for (text, said) in [
             ("pub mod areas;", "mod areas"),

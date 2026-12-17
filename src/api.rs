@@ -1341,6 +1341,47 @@ impl Space {
     }
 }
 
+// 0.4.25: the MCP read tools from an app (decision 10 of the Python and Node libraries' plan)
+impl Space {
+    /// \[experimental\] Ask one of MCP's tools that only read, by name, with the arguments MCP
+    /// takes (`search`, `list`, `describe`, `neighbors`, `path`, `constraints_for`, `validate`,
+    /// `check`, `where_is`, `instances`, `summary`, `query`, `tables`, `match_file`, `needs_you`,
+    /// `can_answer`, `releases`): the answer an agent gets, for the tools [`Space::check`],
+    /// [`Space::summary`] and the rest don't wrap. It is the path those take (a local caller, edits
+    /// off, never cut to MCP's size ceiling, private definitions left out unless
+    /// [`Space::include_private`]). An answer that is JSON comes back as JSON; one in words (a
+    /// `summary`'s Markdown) as a JSON string. Its fields are the tool's, as `stability/answers.txt`
+    /// pins them for the stable tools.
+    ///
+    /// ```
+    /// let space = lorefile::Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
+    /// let found = space.tool("describe", serde_json::json!({ "name": "Order" }))?;
+    /// assert_eq!(found["name"], "Order");
+    /// assert!(space.tool("propose_patch", serde_json::json!({ "ops": [] })).is_err()); // writes: Space::propose
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a tool that writes (`propose_patch` and the other propose tools: use
+    /// [`Space::propose`] or [`Space::learn_run`]) or isn't one, and for an answer MCP marks as an
+    /// error, in MCP's words: an unknown name, a private one asked without
+    /// [`Space::include_private`].
+    pub fn tool(&self, name: &str, args: serde_json::Value) -> Result<serde_json::Value, Error> {
+        let reads: Vec<&str> = crate::mcp::READ_TOOLS.iter().copied().filter(|t| *t != "spaces").collect();
+        if !reads.contains(&name) {
+            return Err(Error::Refused { message: format!("`{}` is not a tool that only reads, so Space::tool doesn't call it: it answers {}. A change goes through Space::plan, Space::propose or Space::learn_run.", name, reads.join(", ")) });
+        }
+        let args = match args {
+            Json::Null => json!({}),
+            Json::Object(o) => Json::Object(o),
+            other => return Err(Error::Refused { message: format!("a tool's arguments are a JSON object, not {}", other) }),
+        };
+        let text = self.call(name, args, crate::mcp::LIBRARY_VIA)?;
+        Ok(serde_json::from_str(&text).unwrap_or(Json::String(text)))
+    }
+}
+
 // lane B: rule functions
 impl Space {
     /// The same space, with `f` as the function a guardrail reads by `name` (#114): a rule calls it

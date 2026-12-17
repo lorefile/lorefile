@@ -2087,3 +2087,41 @@ fn a_waiting_change_shows_no_private_value_to_a_caller_who_did_not_ask() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A `Space`, the proposals it lists and a decider cross threads and are shared between them: the
+/// Python package (0.4.25) lets go of Python's lock while Lorefile works, so another Python thread
+/// may use the same space at once.
+#[test]
+fn a_space_and_what_it_lists_are_send_and_sync() {
+    fn shared<T: Send + Sync + 'static>() {}
+    shared::<Space>();
+    shared::<lorefile::Waiting>();
+    shared::<Decider>();
+    shared::<Inputs>();
+    shared::<Error>();
+}
+
+/// `Space::tool` (0.4.25, experimental) answers MCP's read tools as an agent gets them, and refuses
+/// every tool that writes: a proposal goes through `Space::propose`, never around it.
+#[test]
+fn tool_answers_the_read_tools_and_refuses_the_ones_that_write() {
+    let space = Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce")).unwrap();
+    let order = space.tool("describe", json!({ "name": "Order" })).unwrap();
+    assert_eq!(order["name"], "Order", "{}", order);
+    let hits = space.tool("search", json!({ "query": "refund" })).unwrap();
+    assert!(hits.to_string().contains("refund_order"), "{}", hits);
+    // an answer in words comes back as a JSON string: the same Markdown `summary()` gives
+    let said = space.tool("summary", Json::Null).unwrap();
+    assert_eq!(said.as_str(), Some(space.summary(&SummaryAsk::new()).unwrap().as_str()));
+    for writes in ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle", "learn_schema", "spaces", "no_such_tool"] {
+        match space.tool(writes, json!({})) {
+            Err(Error::Refused { message }) => assert!(message.contains("only reads") && message.contains("Space::propose"), "{}: {}", writes, message),
+            other => panic!("{}: {:?}", writes, other),
+        }
+    }
+    assert!(matches!(space.tool("describe", json!(["Order"])), Err(Error::Refused { .. })));
+    // an unknown name is MCP's own refusal
+    assert!(matches!(space.tool("describe", json!({ "name": "NoSuchThing" })), Err(Error::Refused { .. })));
+    // nothing was written: no `.lorefile/` appeared beside the example
+    assert!(!std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce/.lorefile/proposals")).exists());
+}
