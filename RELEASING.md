@@ -102,7 +102,10 @@ environment `npm`, as PyPI's runs in `pypi`: npm's trusted publisher names no br
 environment is what keeps a run by hand on a branch from publishing. npm takes a trusted publisher
 only for a package that exists, and creates one without a token only through staged publishing. So
 before the first release with them, the owner, on a computer of their own (npm 11.15 or newer, Node
-22.14 or newer, two-factor sign-in on):
+22.14 or newer, two-factor sign-in on). An older npm says `Unknown command: "stage"`; without
+upgrading, run a newer npm for these steps alone, `npx -y 'npm@^11.15' …` in place of `npm …`
+(not `npm@11`: npx may reuse an older 11 it has cached; npm 12 needs Node 22.22.2 or 24.15 or
+newer). Done for lorefile/lorefile on 2026-12-17 (0.4.26):
 
 1. **The organization.** npmjs.com › your picture › Add an Organization › Name `lorefile` ›
    Unlimited public packages (free) › Create. The `@lorefile/` names belong to it. Do this first:
@@ -124,13 +127,17 @@ before the first release with them, the owner, on a computer of their own (npm 1
    done
    ```
 
-   Then reject the five staged `0.0.1`s on npmjs.com › account settings › Staged Packages › Reject
-   (each asks for a two-factor code): they were only there to create the packages.
+   **Leave the five staged `0.0.1`s alone: never reject them, never approve them.** Rejecting a
+   package's only version deletes the whole package, its trusted publisher with it (in 0.4.26 that
+   took `@lorefile/darwin-arm64` away an hour before its first publish, and the tag's npm job
+   failed with `ENEEDAUTH`). Approving one publishes the placeholder as `latest`. Left alone they
+   do nothing: `npm stage list` shows them, and nothing installs them.
 4. **Their trusted publisher.** For each of the five, on npmjs.com › the package › Settings ›
    Trusted publishing › GitHub Actions: organization or user `lorefile`, repository `lorefile`,
    workflow filename `release.yml`, environment `npm`, `npm publish` allowed. Or from the command
    line: `npm trust github @lorefile/<p> --file release.yml --repo lorefile/lorefile --env npm
-   --allow-publish`.
+   --allow-publish --yes`. Each asks for a two-factor sign-in in the browser; its page offers to
+   skip the question for `npm publish` and `npm trust` for five minutes, which saves the next four.
 5. **`lorefile`'s own.** Its trusted publisher (from before 0.4.26) names no environment. npm doesn't
    let one be edited: delete it and add it again as in step 4, with environment `npm`, so `lorefile`
    too can be published only from a tag's run.
@@ -142,7 +149,9 @@ npm's pages, to check on the day: <https://docs.npmjs.com/trusted-publishers>,
 
 A package npm doesn't trust fails the npm job with a sentence saying which; the platform packages
 go first, so `lorefile` is never published without them. Fix the trust and re-run the tag's
-workflow: what is already published is skipped.
+workflow (`gh run rerun <run> --failed` re-runs only the npm job): what is already published is
+skipped. If `npm view @lorefile/<p>` says the package doesn't exist, it was deleted (step 3): stage
+its placeholder again, add its trusted publisher again (step 4), then re-run.
 
 ## The tag
 
