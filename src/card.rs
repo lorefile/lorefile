@@ -318,6 +318,21 @@ fn strip(text: &str, args: &Json, page: Option<&str>) -> Option<Json> {
     Some(Json::Object(c))
 }
 
+/// One inline row (`instances:`), as the space holds it.
+type Row = indexmap::IndexMap<String, serde_yaml::Value>;
+
+/// A hash of a row that two equal rows share: each field with its value hashed on its own, and added up, so
+/// the order of the fields doesn't count, as it doesn't for `==` on a map.
+fn row_hash(r: &Row) -> u64 {
+    use std::hash::{Hash, Hasher};
+    r.iter().fold(0u64, |sum, (f, v)| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        f.hash(&mut h);
+        v.hash(&mut h);
+        sum.wrapping_add(h.finish())
+    })
+}
+
 /// What a save adds that its card draws, worked out by the save from the space before and after it (the card
 /// itself reads only the answer): the inline rows it writes, masked as a review masks them (a personal or
 /// restricted field left out, a password in an address masked), five at most, and how many more; and the open
@@ -331,12 +346,23 @@ pub fn save_extras(before: &crate::ontology::Ontology, after: &crate::ontology::
         }
     };
     let mut rows: Vec<Json> = Vec::new();
+    // every new row is counted, and only the five drawn are written out (0.4.24)
+    let mut new_rows = 0usize;
     for (name, t) in &after.types {
         let Some(key) = t.key_property() else { continue };
         let masked: Vec<String> = t.masked_fields().iter().map(|f| f.to_ascii_lowercase()).collect();
-        let had: Vec<&indexmap::IndexMap<String, serde_yaml::Value>> = before.types.get(name).map(|b| b.instances.iter().collect()).unwrap_or_default();
+        // the rows it had, by a hash of each, so a new row is looked up, not compared with every old one
+        // (0.4.24: 100,000 rows made one AI save take 194 s); a match is still `==`, as before
+        let mut had: std::collections::HashMap<u64, Vec<&Row>> = std::collections::HashMap::new();
+        for r in before.types.get(name).map(|b| b.instances.as_slice()).unwrap_or_default() {
+            had.entry(row_hash(r)).or_default().push(r);
+        }
         for r in &t.instances {
-            if had.contains(&r) {
+            if had.get(&row_hash(r)).is_some_and(|same| same.contains(&r)) {
+                continue;
+            }
+            new_rows += 1;
+            if rows.len() == 5 {
                 continue;
             }
             let k = r.get(&key).map(plain).unwrap_or_default();
@@ -350,8 +376,7 @@ pub fn save_extras(before: &crate::ontology::Ontology, after: &crate::ontology::
             rows.push(json!({ "entity": name, "key": k, "row": row }));
         }
     }
-    let more = rows.len().saturating_sub(5);
-    rows.truncate(5);
+    let more = new_rows.saturating_sub(5);
     let was: std::collections::HashSet<(String, String)> = crate::decisions::to_settle(before).into_iter().map(|d| (d.name, d.statement)).collect();
     let asks: Vec<Json> = crate::decisions::to_settle(after)
         .into_iter()
@@ -435,6 +460,74 @@ mod tests {
         }
         assert!(HTML.contains("ui/open-link") && HTML.contains("ui/initialize") && HTML.contains("ui/notifications/size-changed"));
         assert!(HTML.len() < 40 * 1024, "{} bytes", HTML.len());
+    }
+
+    fn space(tag: &str, gate: &str) -> crate::ontology::Ontology {
+        let dir = std::env::temp_dir().join(format!("lorefile-card-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/gate.yaml"), gate).unwrap();
+        let ont = crate::load_ontology(&dir).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        ont
+    }
+
+    const GATE: &str = "entity: Gate\ndescription: A gate at Harbor & Pine.\nproperties:\n  code: { type: string, key: true }\n  name: { type: string }\n  contact: { type: string, sensitivity: personal }\n  floor: { type: number }\ninstances:\n";
+
+    /// `save_extras`'s rows as 0.4.23 found them: each new row compared with every old one.
+    fn rows_by_scan(before: &crate::ontology::Ontology, after: &crate::ontology::Ontology) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (name, t) in &after.types {
+            let Some(key) = t.key_property() else { continue };
+            let had: Vec<&Row> = before.types.get(name).map(|b| b.instances.iter().collect()).unwrap_or_default();
+            for r in &t.instances {
+                if !had.contains(&r) {
+                    out.push((name.clone(), r.get(&key).and_then(|v| v.as_str()).unwrap_or_default().to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_save_finds_the_rows_it_adds_as_a_scan_does() {
+        // the same row with its fields in another order is not new; a changed value, a float, a row written twice
+        let old = format!("{GATE}  - {{ code: G1, name: North, contact: priya@acme.example, floor: 1.5 }}\n  - {{ code: G2, name: South }}\n  - {{ code: G3, name: East }}\n  - {{ code: G3, name: East }}\n");
+        let mut new = format!("{GATE}  - {{ floor: 1.5, contact: priya@acme.example, name: North, code: G1 }}\n  - {{ code: G2, name: South side }}\n  - {{ code: G3, name: East }}\n");
+        for i in 4..=11 {
+            new.push_str(&format!("  - {{ code: G{i}, name: Gate {i}, contact: sam{i}@globex.example, floor: {i}.0 }}\n"));
+        }
+        new.push_str("  - { code: G3, name: East }\n");
+        let (before, after) = (space("scan-before", &old), space("scan-after", &new));
+        let (rows, more, asks) = save_extras(&before, &after);
+        let scanned = rows_by_scan(&before, &after);
+        assert_eq!(scanned.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["G2", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"]);
+        assert_eq!(rows.iter().map(|r| (r["entity"].as_str().unwrap().to_string(), r["key"].as_str().unwrap().to_string())).collect::<Vec<_>>(), scanned[..5]);
+        assert_eq!(more, scanned.len() - 5);
+        assert!(asks.is_empty());
+        // the row as drawn: no key, no personal field, the rest as text
+        assert_eq!(rows[1]["row"], json!({ "name": "Gate 4", "floor": "4.0" }));
+        // nothing before: every row is new
+        let (rows, more, _) = save_extras(&space("scan-none", "entity: Dock\ndescription: A dock.\nproperties:\n  code: { type: string, key: true }\n"), &after);
+        assert_eq!((rows.len(), more), (5, 12 - 5));
+        // nothing changed: nothing new
+        assert_eq!(save_extras(&after, &after).0.len(), 0);
+    }
+
+    #[test]
+    fn a_save_on_many_rows_is_not_quadratic() {
+        // 0.4.24: 100,000 rows made one AI save take 194 s; 20,000 compared row by row take seconds even optimised
+        let mut old = GATE.to_string();
+        for i in 0..20_000 {
+            old.push_str(&format!("  - {{ code: G{i}, name: Gate {i}, floor: {} }}\n", i % 7));
+        }
+        let new = format!("{old}  - {{ code: N1, name: New one }}\n");
+        let (before, after) = (space("many-before", &old), space("many-after", &new));
+        let began = std::time::Instant::now();
+        let (rows, more, _) = save_extras(&before, &after);
+        assert_eq!((rows.len(), more, rows[0]["key"].as_str()), (1, 0, Some("N1")));
+        assert!(began.elapsed() < std::time::Duration::from_secs(2), "{:?}", began.elapsed());
     }
 
     #[test]

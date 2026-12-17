@@ -3738,6 +3738,8 @@ pub struct ServeOptions {
     // lane D: host
     /// What AIs read off ([`ServeOptions::usage`] `false`, 0.4.23): on by default, so kept as "off".
     no_usage: bool,
+    /// The memory people's own views may take together ([`ServeOptions::view_memory_mb`], 0.4.24).
+    view_memory_mb: Option<u32>,
 }
 
 #[cfg(feature = "bucket")]
@@ -3813,6 +3815,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("max_upload_mb", &self.max_upload_mb)
             // lane D: host
             .field("usage", &!self.no_usage)
+            .field("view_memory_mb", &self.view_memory_mb)
             .finish()
     }
 }
@@ -4053,6 +4056,23 @@ impl ServeOptions {
     /// that, a body is refused, 503 while others hold it and 413 when it could never fit.
     pub fn max_upload_mb(mut self, mb: u32) -> ServeOptions {
         self.max_upload_mb = Some(mb);
+        self
+    }
+}
+
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] The memory people's own views may take together, in megabytes (0.4.24): 300 without
+    /// it. A person (on the page) and their AIs read the space with their branch laid over it, and that view is
+    /// a whole compiled copy of the space, about 30 MB for 1,000 entities, kept so the next answer is quick.
+    /// Views are kept for every server and host in the process together, the one read longest ago going
+    /// first, by an estimate of their size from what they hold (definitions, decisions, row values), and 64 at
+    /// most however small. 300 keeps about 10 views of a 1,000-entity space and 64 of a 100-entity one, and
+    /// leaves a 2 GB instance room for the spaces themselves. A view larger than all of it is worked out for
+    /// its request and not kept; 0 keeps none. As views are the process's, the last server or host started
+    /// with this sets it.
+    pub fn view_memory_mb(mut self, mb: u32) -> ServeOptions {
+        self.view_memory_mb = Some(mb);
         self
     }
 }
@@ -4932,6 +4952,10 @@ pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_
     let items = crate::serve::page_items(&options.items).map_err(refused)?;
     // lane E: the largest upload (#128), refused before anything is opened
     let uploads = crate::serve::Uploads::of_mb(options.max_upload_mb).map_err(|e| refused(e.replace("the largest upload", "max_upload_mb")))?;
+    // the memory people's views may take, the process's (0.4.24)
+    if let Some(mb) = options.view_memory_mb {
+        crate::mine::set_view_memory_mb(mb);
+    }
     // the folder and its bucket made one, before anything looks at the folder (#110)
     let home = match &options.bucket {
         Some(address) => Some(open_home(dir, address).map_err(refused)?),
