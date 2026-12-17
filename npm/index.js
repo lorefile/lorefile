@@ -49,9 +49,10 @@ const AT_ONCE = 256;
 let running = 0;
 const queue = [];
 
-// Set while an app's function runs for a guardrail: a call it makes (a lookup, a check of its own)
-// goes straight through, since the check waiting for it holds a turn already, and queueing behind
-// such checks would wait on itself.
+// Set while an app's function runs for a guardrail, to `{ live: true }` until the function settles:
+// a call it makes meanwhile (a lookup, a check of its own) goes straight through, since the check
+// waiting for it holds a turn already, and queueing behind such checks would wait on itself. Work
+// the function leaves running after it settled (a timer, a listener) queues as any call does.
 const insideAppFunction = new AsyncLocalStorage();
 
 // How a native call failed, as its JSON said it: read in `call`, where the error is made, so its
@@ -65,7 +66,8 @@ class Failed {
 // A native call, `start(done)`, made when its turn comes; it answers through `done(failed, value)`.
 // Its answer as a Promise: a refusal from Rust becomes a LorefileError.
 async function call(start) {
-  const queued = insideAppFunction.getStore() !== true;
+  const mark = insideAppFunction.getStore();
+  const queued = !(mark && mark.live);
   if (queued) {
     if (running < AT_ONCE) running++;
     else await new Promise((resolve) => queue.push(resolve)); // the turn is handed over below
@@ -106,7 +108,7 @@ function className(value) {
     name = '';
   }
   if (!/^[A-Za-z_$][\w$]{0,63}$/.test(name)) return 'an object';
-  return `${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name}`;
+  return `${/^[AEIO]/.test(name) ? 'an' : 'a'} ${name}`;
 }
 
 function describe(value) {
@@ -318,10 +320,14 @@ function trampoline(name, f) {
         // the check stopped waiting: nothing is listening
       }
     };
-    // a call the function makes goes straight through (insideAppFunction, above)
-    insideAppFunction.run(true, () =>
+    // a call the function makes goes straight through while it runs (insideAppFunction, above)
+    const mark = { live: true };
+    insideAppFunction.run(mark, () =>
       Promise.resolve()
         .then(() => f(...JSON.parse(given)))
+        .finally(() => {
+          mark.live = false;
+        })
         .then(
           (value) => {
             let json;

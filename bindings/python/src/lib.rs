@@ -309,7 +309,7 @@ impl Space {
                 depythonize::<Json>(&out).map_err(|e| {
                     let raised = PyErr::from(e).get_type(py).name().map(|n| n.to_string()).unwrap_or_else(|_| "an exception".into());
                     let kind = out.get_type().name().map(|n| n.to_string()).unwrap_or_else(|_| "value".into());
-                    format!("the app function {} returned a {} that is not JSON-like (a dict, list, str, int, float, bool or None): reading it raised {}", label, kind, raised)
+                    format!("the app function {} returned a value that is not JSON-like (a {} at the top; JSON takes dicts with str keys, lists, str, int, float, bool and None): reading it raised {}", label, kind, raised)
                 })
             })
         });
