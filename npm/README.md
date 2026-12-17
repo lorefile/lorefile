@@ -10,7 +10,7 @@ Pick one. Each gives you the same `lorefile` command.
 
 | Way | Command | Needs |
 |---|---|---|
-| npx | `npx lorefile serve` | Node.js 18 or newer, on macOS (Apple silicon or Intel, 11 or newer), Linux (x86_64 or arm64, glibc 2.35 or newer) or Windows (x86_64) |
+| npx | `npx lorefile serve` | Node.js 18 or newer, on macOS (Apple silicon or Intel, 11 or newer), Linux (x86_64 or arm64, glibc 2.28 or newer) or Windows (x86_64) |
 | Docker | `docker run -p 7070:7070 -v lorefile-spaces:/spaces ghcr.io/lorefile/lorefile` | Docker |
 | cargo | `cargo install lorefile --locked` | Rust 1.87 or newer |
 | Install script | `curl -fsSL https://raw.githubusercontent.com/lorefile/lorefile/main/scripts/install.sh \| sh` | macOS or Linux |
@@ -98,7 +98,7 @@ There is one build per platform, about 70 MB once unpacked. It includes DuckDB, 
 \[experimental, 0.4.26\] The same install is the library. It asks a space what an agent would ask over MCP, as a call in your own process: the Rust code `lorefile check` runs, compiled into the native file, not written again in JavaScript, so a check answers in Node as the command line does for the same inputs.
 
 ```js
-const { Space, Decider } = require("lorefile");          // or: import { Space } from "lorefile";
+import { Space, Decider } from "lorefile";   // an ES module; in CommonJS, require("lorefile") in an async function
 
 const space = await Space.load("shop/");                   // the folder holding ontology.yaml
 // the card's row, as your app fetched it from the payments warehouse: Lorefile never reads it
@@ -111,7 +111,7 @@ c.results.filter((r) => !r.passed).map((r) => r.id)   // ["RT-005"]: CUS-0103 di
 c.requires_approval_from                     // "": nobody has to say yes first
 ```
 
-Every call that reads or writes a space returns a Promise and runs off Node's JavaScript thread: `Space.load`, `Space.fromFiles`, `check`, `summary`, `whereIs`, `validate`, `plan`, `propose`, `proposals`, `accept` (with `Decider.person("Sam")`), `isStale`, `refresh` and `tool` (MCP's other read tools). `function("fraud_score", f)` gives a guardrail's `app("fraud_score", …)` your JavaScript function, plain or async. Answers are plain objects with the Rust answer's field names (MCP's: `requires_approval_from`, not `requiresApprovalFrom`), so `JSON.stringify(answer)` is the answer's JSON; their TypeScript types come with the package. A refusal is a `LorefileError` with `kind`, `code` and `diagnostics`. The project README has the whole list: <https://github.com/lorefile/lorefile#use-lorefile-from-node>.
+Every call that reads or writes a space returns a Promise and runs off Node's JavaScript thread: `Space.load`, `Space.fromFiles`, `check`, `summary`, `whereIs`, `validate`, `plan`, `propose`, `proposals`, `accept` (with `Decider.person("Sam")`), `isStale`, `refresh` and `tool` (MCP's other read tools). `function("fraud_score", f)` gives a guardrail's `app("fraud_score", …)` your JavaScript function, plain or async. Answers are plain objects with the Rust answer's field names (a check's are MCP's: `requires_approval_from`, not `requiresApprovalFrom`), so `JSON.stringify(answer)` is the answer's JSON; their TypeScript types come with the package. Values go in as JavaScript's own; what JSON can't say (NaN, BigInt, a `Date`, …) is refused, and a whole number is an integer, so a rule that divides one can answer otherwise than the command line (the project README says when). A refusal is a `LorefileError` with `kind`, `code` and `diagnostics`. The project README has the whole list: <https://github.com/lorefile/lorefile#use-lorefile-from-node>.
 
 ## First run: the login token
 

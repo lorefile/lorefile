@@ -62,7 +62,9 @@ def main():
         app = pathlib.Path(tmp) / "app"
         app.mkdir()
         (app / "package.json").write_text('{ "name": "smoke", "private": true }\n')
-        run([npm, "install", "--no-audit", "--no-fund", "--loglevel=error", main_tgz, native_tgz], app)
+        # --ignore-scripts: npm asks the registry about the other four platform packages, and nothing
+        # it finds there may run here (no Lorefile package has a script)
+        run([npm, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error", main_tgz, native_tgz], app)
         version = json.loads((app / "node_modules" / "lorefile" / "package.json").read_text())["version"]
         # the command npm put in node_modules/.bin, as `npx lorefile` runs it: the program in the
         # native file, with no download (an address that answers nothing would fail one)

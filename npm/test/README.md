@@ -6,7 +6,7 @@ package supports (18). From the repository's root:
 ```bash
 cargo build --locked --manifest-path bindings/node/Cargo.toml --no-default-features
 cp bindings/node/target/debug/liblorefile_node.dylib npm/lorefile.darwin-arm64.node   # .so on Linux, .dll on Windows; the name is npm/native.js's
-npm install --no-save --prefix /tmp/lorefile-test-tools yaml@2.9.1 typescript@5.9.3
+npm install --no-save --ignore-scripts --prefix /tmp/lorefile-test-tools yaml@2.9.1 typescript@5.9.3
 NODE_PATH=/tmp/lorefile-test-tools/node_modules node --test npm/test/*.test.js
 /tmp/lorefile-test-tools/node_modules/.bin/tsc -p npm/test
 ```

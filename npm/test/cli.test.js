@@ -6,11 +6,12 @@
 
 const assert = require('assert');
 const childProcess = require('child_process');
+const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const test = require('node:test');
 const lorefile = require('..');
-const { REPO, program, run, shop, freePort } = require('./helpers');
+const { PACKAGE, REPO, program, run, scratch, shop, freePort } = require('./helpers');
 
 test('lorefile --version says the package version', () => {
   const out = run(['--version']);
@@ -42,6 +43,47 @@ test('mcp starts over stdio, answers, and stops when its client hangs up', () =>
   const answer = JSON.parse(out.stdout.split('\n')[0]); // stdout is the server's alone
   assert.strictEqual(answer.id, 1);
   assert.ok(answer.result.serverInfo, out.stdout);
+});
+
+// A copy of the package in a folder of its own, at `version`, with this computer's native file beside
+// it or none.
+function copy(version, withNative) {
+  const dir = path.join(scratch(), 'lorefile');
+  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  for (const f of ['index.js', 'native.js', 'bin/lorefile.js']) fs.copyFileSync(path.join(PACKAGE, f), path.join(dir, f));
+  const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE, 'package.json'), 'utf8'));
+  pkg.version = version;
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg));
+  if (withNative) {
+    const name = require('../native').platform();
+    fs.copyFileSync(path.join(PACKAGE, `lorefile.${name}.node`), path.join(dir, `lorefile.${name}.node`));
+  }
+  return dir;
+}
+
+test('with no platform package, the command downloads the binary, as before 0.4.26', () => {
+  const dir = copy(lorefile.VERSION, false);
+  const out = childProcess.spawnSync(process.execPath, [path.join(dir, 'bin', 'lorefile.js'), '--version'], {
+    encoding: 'utf8',
+    env: { ...process.env, LOREFILE_DOWNLOAD_URL: 'http://127.0.0.1:9/nowhere', XDG_CACHE_HOME: scratch() },
+  });
+  assert.strictEqual(out.status, 1);
+  assert.match(out.stderr, /127\.0\.0\.1:9/, out.stderr); // it went to download
+});
+
+test("a platform package of another version is said, and nothing is downloaded in its place", () => {
+  const dir = copy('9.9.9', true);
+  const out = childProcess.spawnSync(process.execPath, [path.join(dir, 'bin', 'lorefile.js'), '--version'], {
+    encoding: 'utf8',
+    env: { ...process.env, LOREFILE_DOWNLOAD_URL: 'http://127.0.0.1:9/nowhere', XDG_CACHE_HOME: scratch() },
+  });
+  assert.strictEqual(out.status, 1);
+  assert.ok(out.stderr.includes(`native package is ${lorefile.VERSION} but this package is 9.9.9`), out.stderr);
+  assert.ok(!out.stderr.includes('127.0.0.1:9'), out.stderr);
+  // and the library says the same
+  const lib = childProcess.spawnSync(process.execPath, ['-e', `require(${JSON.stringify(dir)})`], { encoding: 'utf8' });
+  assert.notStrictEqual(lib.status, 0);
+  assert.ok(lib.stderr.includes('LOREFILE_VERSION'), lib.stderr);
 });
 
 function get(port) {

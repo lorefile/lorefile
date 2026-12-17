@@ -6,8 +6,8 @@
 // program. This script runs the program from it, in this process, with your arguments, and exits
 // with its exit code. Nothing is downloaded and nothing runs at install time.
 //
-// When that native package is not there (npm was told --omit=optional, or this computer has none),
-// the script falls back to what it did before 0.4.26: the first time it runs, it downloads the
+// When that native package is not there (npm was told --omit=optional, or none is built for this
+// computer), the script falls back to what it did before 0.4.26: the first time it runs, it downloads the
 // Lorefile binary built for this computer from the project's GitHub Releases (the release whose
 // version matches this package), checks its SHA-256 checksum, and keeps it in a cache folder. From
 // then on it just starts that binary with your arguments and exits with its exit code.
@@ -300,12 +300,15 @@ function run(binary, args) {
   });
 }
 
-// The program in the native package, if it is installed and loads; null when it is not.
+// The program in the native package; null when npm left that package out or none is built for this
+// computer, so the binary is downloaded instead. A package that is there and can't be loaded (another
+// version, a file this computer can't load) is said, and nothing is downloaded in its place.
 function nativeProgram() {
   try {
     return require('../native').load().native;
-  } catch (_) {
-    return null;
+  } catch (err) {
+    if (err && (err.code === 'LOREFILE_NOT_INSTALLED' || err.code === 'LOREFILE_NO_BUILD')) return null;
+    fail(err && err.message ? err.message : String(err));
   }
 }
 

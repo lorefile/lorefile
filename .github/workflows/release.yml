@@ -15,10 +15,11 @@
 #     and PyPI trust this repository's release.yml, and each job swaps the run's
 #     GitHub identity (OIDC) for a token that lasts minutes. No secrets, nothing to
 #     renew. The trust is set up once on each site: on npmjs.com each of the six
-#     packages > Settings > Trusted publisher, crates.io > lorefile > Settings >
-#     Trusted Publishing, both with repository lorefile/lorefile and workflow
-#     release.yml; and pypi.org > Publishing > a (pending) publisher with owner
-#     lorefile, repository lorefile, workflow release.yml, environment pypi.
+#     packages > Settings > Trusted publishing (repository lorefile/lorefile,
+#     workflow release.yml, environment npm), crates.io > lorefile > Settings >
+#     Trusted Publishing (repository lorefile/lorefile, workflow release.yml), and
+#     pypi.org > Publishing > a (pending) publisher with owner lorefile, repository
+#     lorefile, workflow release.yml, environment pypi.
 #     A tag pushed in another repository (a fork) skips all three, with a notice.
 #
 # Running it by hand (Actions > release > Run workflow) is the dry run: the same
@@ -352,8 +353,9 @@ jobs:
 
   # The Node package's native file (bindings/node, #64): the library and the program in one `.node`
   # file per computer, built with napi-rs from the tag with the program's default features (DuckDB
-  # compiled from source, the built-in git), as the binaries are built, and on the same runners, so it
-  # needs what they need (glibc 2.35 on Linux). Each is put in its platform package
+  # compiled from source, the built-in git), as the binaries are built. On Linux it is built in the
+  # manylinux_2_28 container the Python wheels use, so it loads with glibc 2.28 or newer (AWS Lambda's
+  # Node runtimes, RHEL 8, Debian 11), not only the binaries' 2.35. Each is put in its platform package
   # (npm/platforms/<platform>), packed with the `lorefile` package, installed into a fresh folder on
   # its own runner and used (scripts/smoke-npm.py): `npx lorefile`, a check, an import, MCP. The Intel
   # Mac's is cross-built on Apple silicon, as its binary is, so it is not run there.
@@ -376,14 +378,17 @@ jobs:
             platform: darwin-x64
             built: liblorefile_node.dylib
             cross: true
+          # In the manylinux_2_28 container (AlmaLinux 8): the native file needs glibc 2.28 or newer.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-22.04
+            os: ubuntu-24.04
             platform: linux-x64-gnu
             built: liblorefile_node.so
+            manylinux: "2_28"
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-22.04-arm
+            os: ubuntu-24.04-arm
             platform: linux-arm64-gnu
             built: liblorefile_node.so
+            manylinux: "2_28"
           # crt-static, as the binary: no Visual C++ runtime needed (DuckDB is C++)
           - target: x86_64-pc-windows-msvc
             os: windows-2022
@@ -394,6 +399,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
       RUSTFLAGS: ${{ matrix.rustflags }}
+      MANYLINUX: ${{ matrix.manylinux }}
       # DuckDB is C++17; macOS 11 is the oldest release its build supports cleanly.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -416,7 +422,21 @@ jobs:
       - name: build the native file (DuckDB is compiled from source; 5 to 15 minutes)
         shell: bash
         run: |
-          cargo build --release --locked --target "$TARGET" --manifest-path bindings/node/Cargo.toml
+          if [ -n "$MANYLINUX" ]; then
+            # the runner's own Rust (rustc runs on glibc 2.17 and up), used inside the container; perl's
+            # IPC::Cmd and Time::Piece for the OpenSSL libgit2 compiles in, as for the wheels
+            image="quay.io/pypa/manylinux_${MANYLINUX}_$(uname -m)"
+            docker run --rm -v "$PWD:/io" -w /io \
+              -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup" -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup \
+              -e TARGET -e CARGO_TERM_COLOR "$image" bash -euc '
+                yum install -y -q perl-IPC-Cmd perl-Time-Piece
+                export PATH="/cargo/bin:$PATH"
+                cargo build --release --locked --target "$TARGET" --manifest-path bindings/node/Cargo.toml
+              '
+            sudo chown -R "$(id -u):$(id -g)" bindings/node/target "$HOME/.cargo"
+          else
+            cargo build --release --locked --target "$TARGET" --manifest-path bindings/node/Cargo.toml
+          fi
           mkdir -p out
           cp "bindings/node/target/$TARGET/release/${{ matrix.built }}" "out/lorefile.$PLATFORM.node"
           ls -l out
@@ -431,6 +451,22 @@ jobs:
           else
             sh scripts/check-links.sh "out/lorefile.$PLATFORM.node"
           fi
+          # and on Linux, nothing newer than the glibc 2.28 the docs promise
+          if [ -n "$MANYLINUX" ]; then
+            newest=$(objdump -T "out/lorefile.$PLATFORM.node" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)
+            echo "newest glibc symbol: $newest"
+            if [ "$(printf '%s\n2.28\n' "$newest" | sort -V | tail -n 1)" != 2.28 ]; then
+              echo "::error title=glibc::out/lorefile.$PLATFORM.node needs glibc $newest, newer than the 2.28 promised"; exit 1
+            fi
+          fi
+
+      # Uploaded before the smoke test below, which installs packages into a folder of its own: what
+      # the npm job publishes is the file built here, whatever that install does.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ matrix.platform }}
+          path: out/lorefile.${{ matrix.platform }}.node
+          if-no-files-found: error
 
       - name: pack it with the lorefile package, install both in a fresh folder and use them
         if: matrix.cross != true
@@ -447,11 +483,6 @@ jobs:
           ls -l "$RUNNER_TEMP/packed"
           python scripts/smoke-npm.py "$RUNNER_TEMP"/packed/lorefile-[0-9]*.tgz "$RUNNER_TEMP"/packed/lorefile-"$PLATFORM"-*.tgz --release
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: node-${{ matrix.platform }}
-          path: out/lorefile.${{ matrix.platform }}.node
-          if-no-files-found: error
 
   release:
     name: release assets
@@ -541,34 +572,29 @@ jobs:
   # The six npm packages: the five @lorefile/<platform> packages, each holding the native file napi
   # built for one computer, and `lorefile` (the API, the `lorefile` command and the download fallback
   # for a computer whose platform package npm left out), which names the five as optional dependencies.
-  # The platform packages go first, so `lorefile` is never on npm without them; re-running a tag
-  # publishes only what is missing. A dry run publishes nothing and keeps the six tarballs as the
-  # artifact npm-packages, for the walk by hand (RELEASING.md).
-  npm:
-    name: npm (${{ needs.plan.outputs.publish }})
+  # This job makes and checks the six tarballs, with no way to publish (no id-token), and keeps them
+  # as the artifact npm-packages; the npm job below publishes exactly those, on a tag only. A dry run
+  # stops here: `npm publish --dry-run` on each, nothing published, the tarballs kept for the walk by
+  # hand (RELEASING.md).
+  npm-check:
+    name: npm packages (${{ needs.plan.outputs.publish }})
     needs: [plan, release, napi]
     if: needs.plan.outputs.publish != 'skip'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Trusted publishing (npm signs in as this run, no token) and provenance
-      # (the package page links back to this run).
-      id-token: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       MODE: ${{ needs.plan.outputs.publish }}
       PLATFORMS: darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc
     steps:
       - uses: actions/checkout@v4
-      # No registry-url on purpose: it writes an .npmrc holding a placeholder token.
-      # Without one, `npm view` asks anonymously and `npm publish` signs in through
-      # trusted publishing, or says plainly that it could not.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: upgrade npm (trusted publishing needs 11.5.1 or newer; Node 22 ships 10)
+      - name: npm, the version the npm job publishes with
         run: |
-          npm install -g npm@11
+          npm install -g npm@11.21.3
           npm --version
       - uses: actions/download-artifact@v4
         with:
@@ -619,34 +645,93 @@ jobs:
           done
           (cd npm && npm pack --pack-destination ../packed)
           ls -l packed
+          for name in $(for p in $PLATFORMS; do echo "lorefile-$p"; done) lorefile; do
+            if [ ! -f "packed/$name-$VERSION.tgz" ]; then echo "::error title=npm packages::no $name-$VERSION.tgz"; exit 1; fi
+          done
           if [ "$(ls packed | wc -l)" -ne 6 ]; then
             echo "::error title=npm packages::expected six tarballs"; exit 1
           fi
 
-      - name: publish (the platform packages first, then lorefile)
-        run: |
-          dist_tag=latest
-          case $VERSION in *-dev.*) dist_tag=dev ;; *-*) dist_tag=next ;; esac
-          refused="::error title=npm did not accept the publish::If the log above says ENEEDAUTH, 401 or 404, npm does not trust this run for that package: on npmjs.com, open it > Settings > Trusted publisher and check it is GitHub Actions, organization lorefile, repository lorefile, workflow release.yml, no environment, with npm publish allowed (RELEASING.md, npm once). Then re-run this workflow: what is already published is skipped."
-          for dir in $(for p in $PLATFORMS; do echo "npm/platforms/$p"; done) npm; do
-            name=$(node -p "require('./$dir/package.json').name")
-            if [ "$MODE" = dry-run ]; then
-              (cd "$dir" && npm publish --dry-run --tag "$dist_tag")
-            elif npm view "$name@$VERSION" version >/dev/null 2>&1; then
-              echo "::notice title=Already on npm::$name@$VERSION is already published; nothing to do."
-            elif ! (cd "$dir" && npm publish --access public --provenance --tag "$dist_tag"); then
-              echo "$refused"
-              exit 1
-            fi
-          done
-
-      - name: keep the tarballs (a dry run's walk by hand, RELEASING.md)
+      - name: what a release would publish (npm publish --dry-run)
         if: env.MODE == 'dry-run'
-        uses: actions/upload-artifact@v4
+        run: |
+          for name in $(for p in $PLATFORMS; do echo "lorefile-$p"; done) lorefile; do
+            npm publish --dry-run --tag dev "packed/$name-$VERSION.tgz"
+          done
+          echo "::notice title=npm dry run::A release publishes these six packages to npm. Nothing was published."
+          {
+            echo "### npm (dry run): nothing published"
+            echo '```'
+            ls -lh packed | awk 'NR > 1 { print $5 "\t" $9 }'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
         with:
           name: npm-packages
           path: packed/*.tgz
           if-no-files-found: error
+
+  # Publishes the six tarballs npm-check made, on a tag in LOREFILE_REPO only, in the `npm`
+  # environment: the five platform packages first, so `lorefile` is never on npm without them, then
+  # `lorefile`. npm trusts this workflow (trusted publishing, no token stored) and the job swaps this
+  # run's GitHub identity for a token that lasts minutes. Re-running a tag publishes only what is
+  # missing.
+  npm:
+    name: npm (publish)
+    needs: [plan, npm-check]
+    if: needs.plan.outputs.publish == 'publish'
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/lorefile
+    permissions:
+      contents: read
+      # Trusted publishing (npm signs in as this run, no token) and provenance
+      # (the package page links back to this run).
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PLATFORMS: darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc
+    steps:
+      # No registry-url on purpose: it writes an .npmrc holding a placeholder token.
+      # Without one, `npm view` asks anonymously and `npm publish` signs in through
+      # trusted publishing, or says plainly that it could not.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm with trusted publishing (11.5.1 or newer; Node 22 ships 10), at a version of its own
+        run: |
+          npm install -g npm@11.21.3
+          npm --version
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: packed
+      # what is published is checked here, on this download, as npm-check checked its own: the six
+      # tarballs of this version and nothing else
+      - name: exactly the six tarballs, of this version
+        run: |
+          ls -l packed
+          for name in $(for p in $PLATFORMS; do echo "lorefile-$p"; done) lorefile; do
+            if [ ! -f "packed/$name-$VERSION.tgz" ]; then echo "::error title=npm packages::no $name-$VERSION.tgz"; exit 1; fi
+          done
+          if [ "$(ls packed | wc -l)" -ne 6 ]; then
+            echo "::error title=npm packages::expected six tarballs and nothing else"; exit 1
+          fi
+      - name: publish (the platform packages first, then lorefile)
+        run: |
+          dist_tag=latest
+          case $VERSION in *-*) dist_tag=next ;; esac
+          for p in $PLATFORMS ""; do
+            if [ -n "$p" ]; then name="@lorefile/$p"; file="packed/lorefile-$p-$VERSION.tgz"; else name=lorefile; file="packed/lorefile-$VERSION.tgz"; fi
+            if npm view "$name@$VERSION" version >/dev/null 2>&1; then
+              echo "::notice title=Already on npm::$name@$VERSION is already published; nothing to do."
+            elif ! npm publish "$file" --access public --provenance --tag "$dist_tag"; then
+              echo "::error title=npm did not accept the publish::$name was not published. If the log above says ENEEDAUTH, 401, 403 or 404, npm does not trust this run for it: on npmjs.com, open $name > Settings > Trusted publishing and check it is GitHub Actions, organization or user lorefile, repository lorefile, workflow release.yml, environment npm, with npm publish allowed (RELEASING.md, npm once). Then re-run this workflow: what is already published is skipped."
+              exit 1
+            fi
+          done
 
   crate:
     name: crates.io (${{ needs.plan.outputs.publish }})

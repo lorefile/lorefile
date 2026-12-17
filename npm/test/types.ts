@@ -19,6 +19,7 @@ async function main(): Promise<void> {
   const table: string | null = where.table;
   const report: Report = await space.validate();
   const ok: boolean = report.ok && report.errors().length === 0;
+  const pair: string[] | undefined = report.warnings()[0]?.pair;
   const ops = [{ op: 'add_term', term: 'purchase', means: 'Order', description: 'What Support calls an order.' }];
   const plan: Plan = await space.plan(ops);
   const queued: Queued = await space.propose(ops, { reason: 'Support says purchase', agent: 'support-agent' });
@@ -45,7 +46,7 @@ async function main(): Promise<void> {
   c.requiresApprovalFrom;
   // @ts-expect-error propose needs its reason
   await space.propose(ops, {});
-  console.log(VERSION, FEATURES, verdict, failed, who, skipped, record, text, table, ok, plan.ok, queued.id, id, done.written, scored.dir, owner.includesPrivate, stale, fresh.dir, described);
+  console.log(VERSION, FEATURES, pair, verdict, failed, who, skipped, record, text, table, ok, plan.ok, queued.id, id, done.written, scored.dir, owner.includesPrivate, stale, fresh.dir, described);
 }
 
 main();

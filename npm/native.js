@@ -19,14 +19,20 @@ const PLATFORMS = {
 
 const VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version;
 
-// glibc builds do not load on musl Linux (Alpine). Node's report says which libc it runs on.
+// glibc builds do not load on musl Linux (Alpine). Node's report says which libc it runs on; asked
+// once, and without its list of network interfaces, which is the slow part.
+let musl = null;
 function isMusl() {
   if (process.platform !== 'linux') return false;
-  try {
-    return !process.report.getReport().header.glibcVersionRuntime;
-  } catch (_) {
-    return false;
+  if (musl === null) {
+    try {
+      process.report.excludeNetwork = true;
+      musl = !process.report.getReport().header.glibcVersionRuntime;
+    } catch (_) {
+      musl = false;
+    }
   }
+  return musl;
 }
 
 // The platform package's name for this computer, or null when none is built for it.
@@ -37,36 +43,49 @@ function platform() {
 
 let loaded = null;
 
-// The native module, loaded once. Throws an Error saying what is missing and what to do.
+// An Error saying what is wrong, with `code` saying which of four things: LOREFILE_NO_BUILD (none is
+// built for this computer), LOREFILE_NOT_INSTALLED (npm left the platform package out),
+// LOREFILE_LOAD_FAILED (it is there but this computer can't load it) or LOREFILE_VERSION (it is
+// another version's). bin/lorefile.js downloads the binary for the first two only.
+function failure(code, message, cause) {
+  const e = new Error(message);
+  e.code = code;
+  if (cause) e.cause = cause;
+  return e;
+}
+
+// The native module, loaded once. Throws a `failure` saying what is wrong and what to do.
 function load() {
   if (loaded) return loaded;
   const name = platform();
   if (!name) {
     const what = isMusl() ? 'musl Linux (Alpine)' : `${process.platform} on ${process.arch}`;
-    throw new Error(
-      `Lorefile has no build for ${what}. Builds exist for macOS (arm64, x64), Linux with glibc (x64, arm64) and Windows (x64).`
+    throw failure(
+      'LOREFILE_NO_BUILD',
+      `Lorefile has no build for ${what}. Builds exist for macOS (arm64, x64), Linux with glibc 2.28 or newer (x64, arm64) and Windows (x64).`
     );
   }
   // a build beside this file first (a checkout, after `cargo build`), then the platform package
   const local = path.join(__dirname, `lorefile.${name}.node`);
+  const pkg = `@lorefile/${name}`;
   let native;
-  if (fs.existsSync(local)) {
-    native = require(local);
-  } else {
-    try {
-      native = require(`@lorefile/${name}`);
-    } catch (err) {
-      const e = new Error(
-        `Lorefile's native package @lorefile/${name} could not be loaded (${err.message}). ` +
-          'npm installs it with lorefile, as an optional dependency: install again without --omit=optional (or --no-optional).'
+  try {
+    native = require(fs.existsSync(local) ? local : pkg);
+  } catch (err) {
+    if (err && err.code === 'MODULE_NOT_FOUND' && String(err.message).includes(pkg)) {
+      throw failure(
+        'LOREFILE_NOT_INSTALLED',
+        `Lorefile's native package ${pkg} is not installed. npm installs it with lorefile, as an optional dependency: install again without --omit=optional (or --no-optional).`,
+        err
       );
-      e.cause = err;
-      throw e;
     }
+    throw failure('LOREFILE_LOAD_FAILED', `Lorefile's native package ${pkg} is installed but this computer could not load it: ${err && err.message}`, err);
   }
   const about = JSON.parse(native.about());
-  if (about.version !== VERSION.replace(/-.*$/, '')) {
-    throw new Error(
+  // a dry run's package is 0.4.26-dev.<commit> and its native file 0.4.26
+  if (about.version !== VERSION && !VERSION.startsWith(`${about.version}-dev.`)) {
+    throw failure(
+      'LOREFILE_VERSION',
       `Lorefile's native package is ${about.version} but this package is ${VERSION}: install them together (npm install lorefile@${VERSION}).`
     );
   }

@@ -105,6 +105,7 @@ export interface Diagnostic {
   file: string;
   level: Level;
   message: string;
+  pair?: string[];
   subject?: Subject;
 }
 

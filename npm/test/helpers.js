@@ -17,10 +17,14 @@ const CARD = { payment_method_id: 'PM-88213', customer_id: 'CUS-0107', kind: 'ca
 // the pins' clock: `today()` in a rule reads it
 const NOW = '2026-12-02T12:00:00Z';
 
-// A fresh folder of the test's own, removed when the process ends.
+// Fresh folders of the tests' own, removed when the process ends.
+const made = [];
+process.on('exit', () => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
 function scratch(name = 'lorefile-test-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), name));
-  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+  made.push(dir);
   return dir;
 }
 

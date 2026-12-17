@@ -10,7 +10,7 @@ const path = require('path');
 const test = require('node:test');
 const lorefile = require('..');
 const { Space, Decider, Proposal, LorefileError } = lorefile;
-const { PACKAGE, SHOP, CARD, NOW, scratch, shop, write, at } = require('./helpers');
+const { PACKAGE, SHOP, CARD, NOW, scratch, shop, write, run, at } = require('./helpers');
 
 async function refused(promise, kind, match) {
   await assert.rejects(promise, (e) => {
@@ -41,9 +41,15 @@ test('refund_order fails for a customer who did not place the order', async () =
 
 test('inputs, kinds and metrics are refused when JSON cannot say them', async () => {
   const space = await Space.load(SHOP);
-  for (const bad of [NaN, Infinity, { total_usd: -Infinity }, [1, NaN], 10n, () => 1, Symbol('x'), new Map(), new Set()]) {
+  const loop = {};
+  loop.self = loop;
+  for (const bad of [NaN, Infinity, { total_usd: -Infinity }, [1, NaN], 10n, () => 1, Symbol('x'), new Map(), new Set(), [1, undefined], loop, Buffer.from('x')]) {
     await assert.rejects(space.check('refund_order', { order: bad }), TypeError);
   }
+  // a Date would become a UTC timestamp, which can be the day before where the app runs: refused
+  await assert.rejects(space.check('refund_order', { order: { placed_on: new Date(2026, 11, 1) } }), /holds a Date, which JSON would turn into something else/);
+  // `{ inputs: { … } }`, as an MCP call is written, would be one input called `inputs`
+  await assert.rejects(space.check('refund_order', { inputs: { order: 'ORD-1007' } }), /give check the inputs themselves/);
   await assert.rejects(space.check('refund_order', { order: 'ORD-1007' }, { metrics: { refund_rate: NaN } }), /JSON can't say/);
   for (const notAnObject of ['ORD-1007', ['ORD-1007'], 12, new Map([['order', 'ORD-1007']])]) {
     await assert.rejects(space.check('refund_order', notAnObject), /inputs must be an object/);
@@ -198,9 +204,21 @@ test('a guardrail calls a JavaScript function the app gives, plain or async', as
     assert.ok((c.results[0].error || '').includes('ConnectionError'), c.results[0].error);
     assert.ok(!JSON.stringify(c).includes('sk_live'));
   }
-  const thrownString = await space.function('fraud_score', () => { throw secret; }).check('refund', { order: 'O-2' });
-  assert.strictEqual(thrownString.verdict, 'unknown');
-  assert.ok(!JSON.stringify(thrownString).includes('sk_live'));
+  // nor what reading its value threw (a getter, a toJSON, a Proxy), nor a thrown object's own fields
+  const leaks = [
+    () => { throw secret; },
+    () => { throw { constructor: { name: 'sk_live_GLOBEX123' } }; },
+    () => ({ get score() { throw new ConnectionError(secret); } }),
+    async () => ({ toJSON() { throw new ConnectionError(secret); } }),
+    () => new Proxy({}, { ownKeys() { throw new ConnectionError(secret); } }),
+  ];
+  for (const leaky of leaks) {
+    const c = await space.function('fraud_score', leaky).check('refund', { order: 'O-2' });
+    assert.strictEqual(c.verdict, 'unknown');
+    assert.ok(!JSON.stringify(c).includes('sk_live'), c.results[0].error);
+  }
+  const nothing = await space.function('fraud_score', () => { throw null; }).check('refund', { order: 'O-2' });
+  assert.ok(nothing.results[0].error.includes('threw null'), nothing.results[0].error);
   // a value JSON can't say makes it unknown too, never read as null
   for (const bad of [NaN, undefined, 10n]) {
     const c = await space.function('fraud_score', () => bad).check('refund', { order: 'O-2' });
@@ -221,12 +239,18 @@ test('a function slower than the core allows makes its guardrail unknown', async
 
 test('checks run on several threads at once, while their functions run on the JavaScript thread', async () => {
   await at(NOW, async () => {
+    let now = 0;
+    let most = 0;
     const space = (await Space.load(write(scratch(), SHOP_WITH_A_MODEL))).function('fraud_score', async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      most = Math.max(most, ++now);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      now--;
       return 10;
     });
     const verdicts = await Promise.all(Array.from({ length: 8 }, (_, n) => space.check('refund', { order: `O-${1 + (n % 2)}` }).then((c) => c.verdict)));
     assert.deepStrictEqual(verdicts, Array(8).fill('pass'));
+    // the checks waited for their functions at the same time, not one after another
+    assert.ok(most > 1, `at most ${most} function ran at once`);
   });
 });
 
@@ -242,6 +266,35 @@ test('Node ends when the work is done, with a function given and a space kept', 
   const out = childProcess.spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 60000 });
   assert.strictEqual(out.status, 0, out.stderr);
   assert.strictEqual(out.stdout.trim(), 'pass');
+});
+
+// JavaScript has one kind of number, and Lorefile reads a whole one as an integer, as it reads an MCP
+// agent's `7`; the command line reads `share=7` as text, and so as a decimal. A rule that divides two
+// whole numbers can answer differently: this test pins what CHANGELOG 0.4.26's Known issues says.
+test('a whole number is an integer: a rule that divides it can answer otherwise than the command line', async () => {
+  const dir = write(scratch(), {
+    'ontology.yaml': 'name: credits\nformat: 5\n',
+    'actions/credit.yaml': 'action: credit\ndescription: Give a credit.\ninputs:\n  share: number\n',
+    'constraints/credits.yaml': "constraints:\n  - id: CR-001\n    name: Half a share at most three\n    applies_to: credit\n    rule: 'share / 2 <= 3'\n    severity: block\n    rationale: A test.\n",
+  });
+  const space = await Space.load(dir);
+  assert.strictEqual((await space.check('credit', { share: 7 })).verdict, 'pass'); // 7 / 2 is 3
+  assert.strictEqual((await space.check('credit', { share: 7.5 })).verdict, 'fail');
+  // the way round it the Known issue gives: the number as text, read as the command line reads it
+  assert.strictEqual((await space.check('credit', { share: '7' })).verdict, 'fail'); // 7.0 / 2 is 3.5
+  const cli = run(['check', 'credit', 'share=7', '--json', '--no-examples', '--dir', dir]);
+  assert.strictEqual(JSON.parse(cli.stdout).verdict, 'fail', cli.stderr);
+});
+
+test("a warning that names two definitions says both in `pair`", async () => {
+  const space = await Space.fromFiles({
+    'ontology.yaml': 'name: p\nformat: 5\n',
+    'types/sale.yaml': 'entity: Sale\ndescription: A sale.\nproperties:\n  sale_id: { type: string, key: true, description: Its number. }\n',
+    'types/customer.yaml': 'entity: Customer\ndescription: A customer.\nproperties:\n  customer_id: { type: string, key: true, description: Its number. }\n',
+    'glossary.yaml': 'terms:\n  - term: promo\n    means: Sale\n    description: A promo sale.\n  - term: promo\n    means: Customer\n    description: A promo customer.\n',
+  });
+  const w117 = (await space.validate()).warnings().find((d) => d.code === 'W117');
+  assert.deepStrictEqual(w117.pair, ['term:promo=Customer', 'term:promo=Sale']);
 });
 
 const PRIVATE = {
@@ -319,6 +372,7 @@ test('dir, the classes no one else makes, and how they print', async () => {
   assert.ok(Object.isFrozen(space) && Object.isFrozen(Decider.person('Sam')));
 });
 
+// By the file's URL: the package's own name needs an install, which scripts/smoke-npm.py makes.
 test('an ES module imports the same names', () => {
   const url = require('url').pathToFileURL(path.join(PACKAGE, 'index.js')).href;
   const script = `import { Space, Decider, LorefileError, VERSION, FORMAT, FEATURES } from ${JSON.stringify(url)};

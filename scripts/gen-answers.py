@@ -113,13 +113,16 @@ def parse(text):
             kind, name, rest = m.groups()
             types[name] = {"kind": kind, "head": rest, "experimental": experimental, "items": [], "public_note": "[serialized, not public]" in line}
             continue
-        m = re.match(r"^struct ([A-Za-z0-9_]+)\.([a-z_0-9]+): ([^;]+?)(?:; (serde\(.*\)))?$", body)
+        # a field's type may hold `;` inside brackets (`Option<[String; 2]>`)
+        m = re.match(r"^struct ([A-Za-z0-9_]+)\.([a-z_0-9]+): ((?:\[[^\]]*\]|[^;\[])+?)(?:; (serde\(.*\)))?$", body)
         if m:
             owner, field, ty, attrs = m.groups()
             if attrs and re.search(r"serde\((?:[^)]*, )?skip\)|serde\(skip\)", attrs):
                 continue  # never in the JSON
             types[owner]["items"].append(Field(field, ty.strip(), attrs or "", experimental))
             continue
+        if re.match(r"^struct [A-Za-z0-9_]+\.", body):
+            sys.exit(f"gen-answers: a field line this script can't read: {line!r}: teach it, so no field is left out of the answers")
         m = re.match(r"^enum ([A-Za-z0-9_]+)::([A-Za-z0-9_]+)(.*)$", body)
         if m:
             owner, variant, rest = m.groups()

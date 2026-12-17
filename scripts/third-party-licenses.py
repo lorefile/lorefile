@@ -85,5 +85,8 @@ for p in crates:
             seen[key] = f"{f.name} of {p['name']} {p['version']}"
             out += ["", f"--- {f.name}", text]
     out.append("")
+if for_node:
+    # what the Node package holds is a native file per computer, not a binary
+    out = [line.replace("The binaries also contain", "The native files also contain") for line in out]
 pathlib.Path(args[1]).write_text("\n".join(out) + "\n", encoding="utf-8")
 print(f"{len(crates)} crates listed")

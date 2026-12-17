@@ -83,7 +83,7 @@ Every way gives you the same `lorefile` command: one file, no runtime to install
 
 | Way | Command | Needs |
 |---|---|---|
-| npx | `npx lorefile serve --dir spaces` | Node.js 18 or newer, on macOS (Apple silicon or Intel), Linux (x86_64 or arm64, glibc 2.35 or newer) or Windows (x86_64). `npm install lorefile` brings the Node library too ([Use Lorefile from Node](#use-lorefile-from-node)) |
+| npx | `npx lorefile serve --dir spaces` | Node.js 18 or newer, on macOS (Apple silicon or Intel), Linux (x86_64 or arm64, glibc 2.28 or newer) or Windows (x86_64). `npm install lorefile` brings the Node library too ([Use Lorefile from Node](#use-lorefile-from-node)) |
 | Docker | `docker run -p 7070:7070 -v lorefile-spaces:/spaces -e LOREFILE_TOKEN=… ghcr.io/lorefile/lorefile` | Docker |
 | cargo | `cargo install lorefile --locked` | Rust 1.87 or newer, `perl` and `make` (it compiles libgit2 and OpenSSL in) |
 | Install script | the `curl` line below | macOS or Linux |
@@ -2973,7 +2973,7 @@ A function that raises makes that guardrail `unknown`, never a pass, and the rul
 
 ## Use Lorefile from Node
 
-\[experimental, 0.4.26\] `npm install lorefile` gives a Node agent the library: it asks a space what an agent would ask over MCP, as a call in its own process, with typed answers. It is the same Rust code the `lorefile` program runs, compiled into a native file, not written again in JavaScript, so a check answers in Node as `lorefile check` does for the same inputs. The same install is the `lorefile` command (`npx lorefile serve`), which runs the program from that native file.
+\[experimental, 0.4.26\] `npm install lorefile` gives a Node agent the library: it asks a space what an agent would ask over MCP, as a call in its own process, with typed answers. It is the same Rust code the `lorefile` program runs, compiled into a native file, not written again in JavaScript, so a check answers in Node as MCP and the Python package answer it for the same values (the command line reads one kind of number otherwise: **Numbers**, below). The same install is the `lorefile` command (`npx lorefile serve`), which runs the program from that native file.
 
 **Before.** A Node agent ran the program for each check and read its text:
 
@@ -2988,7 +2988,7 @@ const c = JSON.parse(out.stdout);           // a process per check, and its text
 **After.** It calls the check itself:
 
 ```js
-const { Space } = require("lorefile");      // or: import { Space } from "lorefile";
+import { Space } from "lorefile";           // an ES module; in CommonJS, require("lorefile") in an async function
 
 const space = await Space.load("shop/");     // the folder holding ontology.yaml
 // the card's row, as your app fetched it from the payments warehouse: Lorefile never reads it
@@ -2998,7 +2998,7 @@ const c = await space.check("refund_order",
 c.verdict                                    // "fail"
 c.results.filter((r) => !r.passed).map((r) => r.id)   // ["RT-005"]: CUS-0103 did not place ORD-1007
 c.requires_approval_from                     // "": nobody has to say yes first
-JSON.stringify(c)                            // the answer as JSON, field for field `lorefile check --json`'s
+JSON.stringify(c)                            // the answer as JSON: the fields `lorefile check --json` prints
 ```
 
 What happens inside:
@@ -3029,9 +3029,11 @@ Then do what the verdict says, as in Rust: `pass` or `warn` with nobody in `c.re
 | `space.includePrivate()`, `await space.isStale()`, `await space.refresh()` | as in Rust |
 | `await space.tool("search", { query: "refund" })` | any of MCP's tools that only read (`search`, `list`, `describe`, `neighbors`, …), as an object, or a string for an answer in words; one that writes is refused, and so is `include_private: true` (ask with `space.includePrivate()`) |
 
-Every call that reads or writes a space returns a Promise and runs on a thread of its own, never on Node's JavaScript thread; `function` and `includePrivate` only make another space and return it at once. Methods and options are camelCase (`whereIs`, `maxWords`); answers keep the Rust answer's field names, which are MCP's (`requires_approval_from`), so `JSON.stringify(answer)` is exactly the answer's JSON. Values go in as JavaScript's own: an object is a row, `true` is `true`; NaN, the infinities, BigInt, functions, Map and Set are refused rather than written as `null`, and a key whose value is `undefined` is left out, as `JSON.stringify` leaves it out. `ops` are the ops MCP `propose_patch` takes: `[{ op: "add_term", term: "purchase", means: "Order", description: "What Support calls an order." }]`. A space is never changed by a call: `includePrivate()`, `function()` and `refresh()` give another one (`space = space.function("fraud_score", score)`).
+Every call that reads or writes a space returns a Promise and runs on a thread of its own, never on Node's JavaScript thread (at most 64 at once; the rest wait their turn); `function` and `includePrivate` only make another space and return it at once. Methods and options are camelCase (`whereIs`, `maxWords`); answers keep the Rust answer's field names (a check's are MCP's: `requires_approval_from`), so `JSON.stringify(answer)` is the answer's JSON. Values go in as JavaScript's own: an object is a row, `true` is `true`. What JSON can't say is refused rather than written as `null`, left out or changed: NaN, the infinities, BigInt, functions, Map and Set, `undefined` inside an array, and a `Date`, which JSON would make a UTC timestamp, possibly the day before where your app runs (give a date as text, `"2026-12-01"`). A key whose value is `undefined` is left out, as `JSON.stringify` leaves it out. Give an id bigger than 2^53 as text: as a number it has lost digits already. `check(action, { inputs: { … } })`, as an MCP call is written, is refused: give the inputs themselves. `ops` are the ops MCP `propose_patch` takes: `[{ op: "add_term", term: "purchase", means: "Order", description: "What Support calls an order." }]`. A space is never changed by a call: `includePrivate()`, `function()` and `refresh()` give another one (`space = space.function("fraud_score", score)`).
 
-Answers are plain objects. Their TypeScript types (`Check`, `RuleResult`, `WhereIs`, `Plan`, `Queued`, `Accepted`, `Waiting`, …, and `Verdict = "fail" | "pass" | "unknown" | "warn"`) come with the package in `answers.d.ts`, generated from `stability/api.txt`, so a field added in Rust reaches TypeScript in the same change; a field the answer leaves out when it is empty is optional there. A refusal is a `LorefileError` with `kind` (`not_found`, `io`, `newer_format`, `refused`, `invalid`, `conflict`), `message` (the program's sentence), `code` (`"E019"`, or an `invalid` change's first error code) and `diagnostics`.
+Answers are plain objects. Their TypeScript types (`Check`, `RuleResult`, `WhereIs`, `Plan`, `Queued`, `Accepted`, `Waiting`, …, and `Verdict = "fail" | "pass" | "unknown" | "warn"`) come with the package in `answers.d.ts`, generated from `stability/api.txt`, so a field added in Rust reaches TypeScript in the same change; a field the answer leaves out when it is empty is optional there. A refusal is a `LorefileError` with `kind` (`not_found`, `io`, `newer_format`, `refused`, `invalid`, `conflict`), `message` (the program's sentence), `code` (`"E019"`, or an `invalid` change's first error code), `diagnostics`, and for `not_found` the folder asked for, `dir`.
+
+**Numbers.** JavaScript has one kind of number, and Lorefile reads a whole one as an integer, as it reads an MCP agent's `7` or a Python `7`: `100.0` reaches it as `100`. The command line reads `share=7` as text, and so as the decimal 7.0. Comparisons don't mind, but a rule or an approval's `when:` that divides two whole numbers, or uses `%`, can answer otherwise: `share / 2 <= 3` blocks `share=7` on the command line (3.5) and passes `{ share: 7 }` in Node (3). Write such a rule `double(share) / 2 <= 3`, or give the number as text (`{ share: "7" }`), which Lorefile reads as the command line does.
 
 **A rule that calls your code.** A guardrail can read a JavaScript function of your app's, plain or async:
 
@@ -3041,11 +3043,11 @@ const space = (await Space.load("shop/")).function("fraud_score",
 await space.check("refund", { order: "O-1" });     // rule: app("fraud_score", order.order_id) <= 80
 ```
 
-The check runs on its own thread and asks Node's JavaScript thread to call your function, then waits for its value (a Promise is waited for). A function that throws, or rejects, makes that guardrail `unknown`, never a pass, and the rule's error names what was thrown by its class only (its words may carry what it was reading); so does one that takes longer than 2 seconds, or returns a value JSON can't say. It works a value out and does nothing else: the space's rules decide when it runs and with what, as for a Rust app's function (STABILITY.md, rule 11).
+The check runs on its own thread and asks Node's JavaScript thread to call your function, then waits for its value (a Promise is waited for). A function that throws, or rejects, makes that guardrail `unknown`, never a pass, and the rule's error names what was thrown by its class only (its words may carry what it was reading); so does one that takes longer than 2 seconds, or returns a value JSON can't say (a `Date`, NaN, `undefined`), or one whose getter or `toJSON` throws while it is read. It works a value out and does nothing else: the space's rules decide when it runs and with what, as for a Rust app's function (STABILITY.md, rule 11).
 
 **The program in the same install.** `npx lorefile --version`, `npx lorefile serve --dir spaces` and `npx lorefile mcp --dir spaces` run the program from the package's native file, in the process `npx` starts: nothing is downloaded. Ctrl+C stops it, as it stops the binary. An AI app that starts Lorefile over stdio takes `npx -y lorefile mcp --dir /path/to/spaces` as before.
 
-**What you get.** One package for your computer beside `lorefile`, which npm picks: macOS (Apple silicon and Intel, 11 or newer), Linux (x86_64 and arm64, glibc 2.35 or newer) and Windows (x86_64), each for Node 18 or newer. Each holds one native file with the library and the program, built with the release binaries' features (DuckDB, so a check reads parquet and duckdb rows; the built-in git), and `THIRD-PARTY-LICENSES.txt`. On another computer `require("lorefile")` says it has no build there: use `cargo install lorefile` for the program. The names of this package are experimental for all of 0.4.x; answer fields follow the Rust library's levels ([STABILITY.md](STABILITY.md), rule 11). No WebAssembly build (for a browser or a phone) is planned for now.
+**What you get.** One package for your computer beside `lorefile`, which npm picks: macOS (Apple silicon and Intel, 11 or newer), Linux (x86_64 and arm64, glibc 2.28 or newer: AWS Lambda's Node runtimes, RHEL 8, Debian 11 and newer) and Windows (x86_64), each for Node 18 or newer. Each holds one native file with the library and the program, built with the release binaries' features (DuckDB, so a check reads parquet and duckdb rows; the built-in git), and `THIRD-PARTY-LICENSES.txt`. On another computer `require("lorefile")` says it has no build there: use `cargo install lorefile` for the program. The names of this package are experimental for all of 0.4.x; answer fields follow the Rust library's levels ([STABILITY.md](STABILITY.md), rule 11). No WebAssembly build (for a browser or a phone) is planned for now.
 
 ## Use it from Rust
 

@@ -97,15 +97,23 @@ to click a yes for each upload, Required reviewers › yourself. Then a run by h
 
 npm trusts `release.yml` (trusted publishing, no token) for `lorefile`, and from 0.4.26 for the five
 platform packages too: `@lorefile/darwin-arm64`, `@lorefile/darwin-x64`, `@lorefile/linux-x64-gnu`,
-`@lorefile/linux-arm64-gnu` and `@lorefile/win32-x64-msvc`. npm takes a trusted publisher only for a
-package that exists, and creates one without a token only through staged publishing. So before the
-first release with them, the owner, on a computer of their own (npm 11.15 or newer, Node 22.14 or
-newer, two-factor sign-in on):
+`@lorefile/linux-arm64-gnu` and `@lorefile/win32-x64-msvc`. The publishing job runs in the GitHub
+environment `npm`, as PyPI's runs in `pypi`: npm's trusted publisher names no branch or tag, so the
+environment is what keeps a run by hand on a branch from publishing. npm takes a trusted publisher
+only for a package that exists, and creates one without a token only through staged publishing. So
+before the first release with them, the owner, on a computer of their own (npm 11.15 or newer, Node
+22.14 or newer, two-factor sign-in on):
 
 1. **The organization.** npmjs.com › your picture › Add an Organization › Name `lorefile` ›
-   Unlimited public packages (free) › Create. The `@lorefile/` names belong to it.
-2. **The five packages.** For each name, stage a placeholder from an empty folder: npm then creates
-   the package, with a placeholder version of its own (`0.0.0-stage`, which nothing installs):
+   Unlimited public packages (free) › Create. The `@lorefile/` names belong to it. Do this first:
+   until then anyone could take the names.
+2. **The GitHub environment.** github.com › lorefile/lorefile › Settings › Environments › New
+   environment `npm` › Deployment branches and tags › Selected branches and tags › add the tag rule
+   `v*`; and Required reviewers › yourself, so each publish waits for your click. (The tag rule alone
+   doesn't stop someone who can push a `v*` tag; the reviewer does.)
+3. **The five packages.** For each name, stage a placeholder from an empty folder. npm then creates
+   the package, with a placeholder version of its own (`0.0.0-stage`, which npm shows publicly and
+   Lorefile never installs):
 
    ```bash
    npm login
@@ -116,15 +124,18 @@ newer, two-factor sign-in on):
    done
    ```
 
-   Then reject the five staged `0.0.1`s (npmjs.com › account settings › Staged Packages › Reject,
-   or `npm stage list` and `npm stage reject <stage-id>`, each with a two-factor code): they were
-   only there to create the packages.
-3. **Their trusted publisher.** For each of the five, on npmjs.com › the package › Settings ›
+   Then reject the five staged `0.0.1`s on npmjs.com › account settings › Staged Packages › Reject
+   (each asks for a two-factor code): they were only there to create the packages.
+4. **Their trusted publisher.** For each of the five, on npmjs.com › the package › Settings ›
    Trusted publishing › GitHub Actions: organization or user `lorefile`, repository `lorefile`,
-   workflow filename `release.yml`, no environment, `npm publish` allowed. Or from the command line:
-   `npm trust github @lorefile/<p> --file release.yml --repo lorefile/lorefile --allow-publish`.
-4. **Tag within two days.** npm drops a new trusted publisher that hasn't published within two days
-   of being set up. `lorefile`'s own trusted publisher already exists and stays as it is.
+   workflow filename `release.yml`, environment `npm`, `npm publish` allowed. Or from the command
+   line: `npm trust github @lorefile/<p> --file release.yml --repo lorefile/lorefile --env npm
+   --allow-publish`.
+5. **`lorefile`'s own.** Its trusted publisher (from before 0.4.26) names no environment. npm doesn't
+   let one be edited: delete it and add it again as in step 4, with environment `npm`, so `lorefile`
+   too can be published only from a tag's run.
+6. **Tag within two days** of step 4: npm drops a new trusted publisher that hasn't published within
+   two days of being set up. One that lapsed can't be used or edited: delete it and add it again.
 
 npm's pages, to check on the day: <https://docs.npmjs.com/trusted-publishers>,
 <https://docs.npmjs.com/staged-publishing>, <https://docs.npmjs.com/cli/v11/commands/npm-trust>.

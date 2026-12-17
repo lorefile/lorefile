@@ -342,6 +342,7 @@ class Diagnostic:
     file: str
     level: Level
     message: str
+    pair: Optional[List[str]] = None
     subject: Optional[Subject] = None
 
     @classmethod
@@ -352,6 +353,7 @@ class Diagnostic:
             file=d["file"],
             level=Level(d["level"]),
             message=d["message"],
+            pair=(None if d.get("pair") is None else list(d.get("pair"))),
             subject=(None if d.get("subject") is None else Subject.from_dict(d.get("subject"))),
         )
 
@@ -362,6 +364,8 @@ class Diagnostic:
         out["file"] = self.file
         out["level"] = self.level.value
         out["message"] = self.message
+        if not (self.pair is None):
+            out["pair"] = (None if self.pair is None else list(self.pair))
         if not (self.subject is None):
             out["subject"] = (None if self.subject is None else self.subject.to_dict())
         return out
