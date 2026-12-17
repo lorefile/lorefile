@@ -192,9 +192,11 @@ fn may_sweep(root: &Path) -> bool {
     hidden && std::fs::symlink_metadata(own.join(".git")).is_err()
 }
 
-/// When 50 or more decided cards are in `proposals/`, move them all into one new piece (or a few), now, when this
-/// process may (`may_sweep`), and nobody is deciding anything just now. Never fails loudly: what could not move
-/// stays where it was, and counts as it did. How many moved.
+/// When 50 or more decided cards are in `proposals/`, move them into pieces (`sweep`: a piece at a time, at most
+/// `SWEEP_PIECES` now), when this process may (`may_sweep`), and nobody is deciding anything just now. Never fails
+/// loudly: what could not move stays where it was, and counts as it did. How many moved. A bucket's save calls it; a
+/// build without buckets moves cards only as a read finds them (`tidy_at`).
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
 pub(crate) fn tidy(root: &Path) -> usize {
     tidy_at(root, loose(root, Want::Count).decided)
 }
