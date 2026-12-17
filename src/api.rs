@@ -3722,8 +3722,8 @@ pub struct ServeOptions {
     /// My branch off ([`ServeOptions::person_branches`] `false`).
     suggestions_wait: bool,
     // lane A: page
-    /// The page's menu links (#112), as given: (group, label, address), checked by [`Server::start`].
-    menu: Vec<(String, String, String)>,
+    /// The page's menu links (#112), as given: (group, label, address, icon), checked by [`Server::start`].
+    menu: Vec<(String, String, String, Option<String>)>,
     /// The page's own items replaced (label, address) or hidden (#137), as given, checked by
     /// [`Server::start`].
     items: Vec<(String, Option<(String, String)>)>,
@@ -4121,7 +4121,31 @@ impl ServeOptions {
     /// ```
     pub fn menu(mut self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions {
         for (label, address) in links {
-            self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string()));
+            self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string(), None));
+        }
+        self
+    }
+
+    /// \[experimental\] [`ServeOptions::menu`], with an icon for each link (0.4.24): (label, address,
+    /// icon). Without one, every link of the app's draws the same globe; with one, each draws its own
+    /// (Members as people, Billing as a receipt). `icon` names one of the page's own glyphs:
+    /// `book`, `bolt`, `box`, `bucket`, `building`, `calendar`, `chart`, `chat`, `check`, `clock`,
+    /// `close`, `cube`, `cylinder`, `document`, `flag`, `gear`, `globe`, `home`, `info`, `layers`,
+    /// `link`, `megaphone`, `paperclip`, `pencil`, `people`, `person`, `pin`, `plug`, `plus`,
+    /// `receipt`, `repeat`, `search`, `sheet`, `shield`, `star`, `tag`, `target` or `truck`; an empty
+    /// one is the globe. [`Server::start`] refuses any other name, with a sentence that lists these.
+    /// The label and the address are taken as [`ServeOptions::menu`] takes them, and both calls add
+    /// to one menu. `lorefile serve --menu` and [`ServeOptions::replace_item`] take no icon: a
+    /// replaced item keeps the page's own.
+    ///
+    /// ```no_run
+    /// use lorefile::ServeOptions;
+    /// let options = ServeOptions::new().menu_with_icons("Your account", [("Members", "inside:/account/members", "people"), ("Billing", "/account/billing", "receipt")]);
+    /// # let _ = options;
+    /// ```
+    pub fn menu_with_icons(mut self, group: &str, links: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>, impl AsRef<str>)>) -> ServeOptions {
+        for (label, address, icon) in links {
+            self.menu.push((group.to_string(), label.as_ref().to_string(), address.as_ref().to_string(), Some(icon.as_ref().to_string())));
         }
         self
     }

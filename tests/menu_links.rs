@@ -211,9 +211,9 @@ fn menu_script(block: Option<&Json>, route: (&str, &str), expr: &str) -> String 
         Some(b) => format!("const document = {{ getElementById: (id) => id === 'lf-menu' ? {{ textContent: {} }} : null }};", serde_json::to_string(&b.to_string()).unwrap()),
         None => "const document = { getElementById: () => null };".to_string(),
     };
-    let lines = ["const esc = (s)", "const MENU_BLOCK = ", "const MENU = ", "const plainAddr = ", "const menuHref = ", "const insideKey = ", "const linkOk = ", "const linkHref = ", "const menuRow = ", "const menuHtml = ", "const ITEMS = ", "const pageItem = ", "const connectTo = ", "const connectLink = ", "const appConnectCard = "].map(page_line).join("\n");
+    let lines = ["const esc = (s)", "const MENU_BLOCK = ", "const MENU = ", "const plainAddr = ", "const menuHref = ", "const insideKey = ", "const linkOk = ", "const linkHref = ", "const menuIcon = ", "const menuRow = ", "const menuHtml = ", "const ITEMS = ", "const pageItem = ", "const connectTo = ", "const connectLink = ", "const appConnectCard = "].map(page_line).join("\n");
     format!(
-        "{}\nconst icon = (g) => '<svg>' + g + '</svg>';\nlet route = {{ screen: {:?}, arg: {:?} }};\n{}\nconst show = (x) => x === undefined ? 'as it is' : x === null ? 'hidden' : x;\nconsole.log(JSON.stringify({}));\n",
+        "{}\nconst icon = (g) => '<svg>' + g + '</svg>';\nconst GLYPHS = {{ globe: 1, people: 1, receipt: 1, gear: 1 }};\nlet route = {{ screen: {:?}, arg: {:?} }};\n{}\nconst show = (x) => x === undefined ? 'as it is' : x === null ? 'hidden' : x;\nconsole.log(JSON.stringify({}));\n",
         doc, route.0, route.1, lines, expr
     )
 }
@@ -526,4 +526,78 @@ fn the_team_item_links_people_to_the_apps_members_and_data_can_be_hidden() {
     assert!(own[0].as_str().unwrap().contains("go('settings')") && own[0].as_str().unwrap().contains("Settings › Team"), "{}", own);
     let hidden = node(&script(Some(&json!({ "groups": [], "items": { "team": null } })))).unwrap();
     assert_eq!(hidden[0], "");
+}
+
+/// A menu link may name its icon (0.4.24, `ServeOptions::menu_with_icons`): one of the page's own glyphs,
+/// carried in the block beside its label. A link without one (`menu`, or an empty name) has no `icon`, so
+/// the page draws the globe as before, and both calls add to one menu.
+#[test]
+fn a_menu_link_may_name_its_icon() {
+    let s = shop();
+    let opts = options()
+        .menu_with_icons("Your account", [("Members", "inside:/account/members", "people"), ("Billing", "/account/billing", " receipt "), ("Workspaces", "/account/workspaces", "")])
+        .menu("Your account", [("Sign out", "/account/sign-out")]);
+    let server = Server::start(&s.0, &opts).unwrap();
+    let (block, without) = block_of(&page_of(&server));
+    assert!(without == PAGE, "nothing else in the page changed");
+    let menu: Json = serde_json::from_str(&block).unwrap();
+    assert_eq!(
+        menu,
+        json!({ "groups": [{ "name": "Your account", "links": [
+            { "label": "Members", "href": "/account/members", "inside": "members", "icon": "people" },
+            { "label": "Billing", "href": "/account/billing", "icon": "receipt" },
+            { "label": "Workspaces", "href": "/account/workspaces" },
+            { "label": "Sign out", "href": "/account/sign-out" }
+        ] }] })
+    );
+    server.stop().unwrap();
+}
+
+/// An icon the page doesn't have is refused at start, with a sentence that names the link and lists the
+/// icons it may have; each of those is one of the page's glyphs. So only those words reach the page's
+/// `<use href="#g-…">`.
+#[test]
+fn an_icon_the_page_does_not_have_is_refused_at_start() {
+    let s = shop();
+    let mut listed = String::new();
+    for bad in ["recept", "Receipt", "g-people", "people\"", "<script>", "people receipt", "../people", "panel", "__proto__", "constructor", "globe\u{200B}"] {
+        let m = refused(Server::start(&s.0, &options().menu_with_icons("Your account", [("Billing", "/account/billing", bad)])));
+        assert!(m.contains("the menu link \"Billing\"") && m.contains("which the page doesn't have"), "{:?}: {}", bad, m);
+        listed = m.split_once("a menu link's icon is one of ").map(|(_, l)| l.to_string()).unwrap_or_default();
+    }
+    let names: Vec<&str> = listed.split(", ").collect();
+    assert!(names.len() > 30 && names.contains(&"people") && names.contains(&"receipt") && names.contains(&"gear") && names.contains(&"home") && names.contains(&"close") && names.contains(&"globe"), "{}", listed);
+    let glyphs = page_snippet("const GLYPHS = {", "\n};");
+    for name in names {
+        assert!(glyphs.contains(&format!("\n  {}: '", name)) || glyphs.contains(&format!("\n  '{}': '", name)), "`{}` is one of the page's glyphs", name);
+        assert!(name.chars().all(|c| c.is_ascii_lowercase() || c == '-'), "{}", name);
+    }
+    // the label and the address are still checked first, as `menu` checks them
+    let m = refused(Server::start(&s.0, &options().menu_with_icons("", [("Help", "javascript:alert(1)", "people")])));
+    assert!(m.contains("path on this site"), "{}", m);
+}
+
+/// The page draws a link's own icon when it is one of its glyphs, and the globe for any other word, even
+/// if the block somehow held one. Run in node when there is one.
+#[test]
+fn the_page_draws_a_links_own_icon_or_the_globe() {
+    let block = json!({ "groups": [{ "name": "Your account", "links": [
+        { "label": "Members", "href": "/account/members", "icon": "people" },
+        { "label": "Billing", "href": "/account/billing", "icon": "receipt" },
+        { "label": "None", "href": "/a" },
+        { "label": "Unknown", "href": "/b", "icon": "nope" },
+        { "label": "Proto", "href": "/c", "icon": "constructor" },
+        { "label": "Quote", "href": "/d", "icon": "people\"><script>" },
+        { "label": "Number", "href": "/e", "icon": 7 }
+    ] }] });
+    let Some(Json::String(html)) = node(&menu_script(Some(&block), ("home", ""), "menuHtml()")) else {
+        return;
+    };
+    let lead = |label: &str| html.split(&format!("title=\"{}\"><span class=\"lead\">", label)).nth(1).and_then(|r| r.split("</span>").next()).unwrap_or_default().to_string();
+    assert_eq!(lead("Members"), "<svg>people</svg>", "{}", html);
+    assert_eq!(lead("Billing"), "<svg>receipt</svg>", "{}", html);
+    for other in ["None", "Unknown", "Proto", "Quote", "Number"] {
+        assert_eq!(lead(other), "<svg>globe</svg>", "{}: {}", other, html);
+    }
+    assert!(!html.contains("<script"), "{}", html);
 }

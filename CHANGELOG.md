@@ -2,7 +2,7 @@
 
 ## 0.4.24 (2026-12-17)
 
-Faster and lighter at scale. Four things that broke past about 1,000 rows, people or suggestions are fixed, each measured with the context-at-scale report's harness: an AI's save on an entity with 100,000 rows, a new instance's first answer with 10,000 old suggestions, People with 10,000 names, and people's own branch views, which could fill an instance's memory. A description is now at most 2,000 characters, so one pasted email thread no longer rides along with every `describe`. Every page and answer shows what it showed before. The file format is still 5, no check's verdict changes, and one warning is added (W194).
+Faster and lighter at scale. Four things that broke past about 1,000 rows, people or suggestions are fixed, each measured with the context-at-scale report's harness: an AI's save on an entity with 100,000 rows, a new instance's first answer with 10,000 old suggestions, People with 10,000 names, and people's own branch views, which could fill an instance's memory. A description is now at most 2,000 characters, so one pasted email thread no longer rides along with every `describe`. An app's menu links can each have their own icon. Every page and answer shows what it showed before. The file format is still 5, no check's verdict changes, and one warning is added (W194).
 
 ```
                                                     0.4.23      0.4.24
@@ -20,6 +20,23 @@ First answer, a space naming 10,000 people           115 s   →   0.6 s
 - **A description is at most 2,000 characters.** Every op that writes what a definition is (an entity, a field, a link, a guardrail's rationale, an action, a word, a metric and its variants, a function, a field set, a known question's answer) refuses more, for the page and agents alike, and says what to do instead: say it in a paragraph, keep the thread behind a link, save what was decided as a decision. The same as `extra:`, a source's description and `learn_run`. In a batch the refusal says which op (`op 2 (set_type_description): Order's description is 2,001 characters; …`). `add_area` refuses more than 600, as `describe_area` always did. Written by hand, it is **W194**, a warning (format 5 is frozen); an AI's `propose_change` with one gets W194 back as a warning it adds.
 - **People's branch views are kept by memory, not by count.** A person on the page and their AIs read the space with their branch laid over it, a whole compiled copy (about 30 MB for 1,000 entities). Lorefile kept 64 of them for AIs and, for the page, one more for every person with no limit. Now one copy serves both, and they are kept within 300 MB for the whole process, the one read longest ago going first: about 10 of a 1,000-entity space, 64 of a 100-entity one. A person whose view was pushed out waits for one compile (about 1 s at 1,000 entities) on their next page load or AI read. A host's `close` (and its close of the least used) and `Server::stop` let go of their spaces' views.
 - **A new library call, `ServeOptions::view_memory_mb`** (experimental, one new line in `stability/api.txt`): the views' budget, for the whole process (the last server or host started with it sets it; 0 keeps none).
+
+### New: an icon for each menu link
+
+An app's links in the page's side menu all drew the same globe. Now each can have its own.
+
+```
+BEFORE (0.4.23)                 AFTER (0.4.24, lorefile-app on 0.4.24)
+YOUR ACCOUNT                    YOUR ACCOUNT
+🌐 Members                      👥 Members
+🌐 Billing                      🧾 Billing
+🌐 Workspace settings           ⚙  Workspace settings
+🌐 Workspaces                   🏠 Workspaces
+🌐 Sign out                     ✕  Sign out
+```
+
+- **`ServeOptions::menu_with_icons(group, [(label, address, icon)])`** (experimental, one new line in `stability/api.txt`): `menu` with an icon for each link, one of 38 of the page's own glyphs (`people`, `receipt`, `gear`, `home`, `close`, …; README lists them). `Server::start` refuses any other name with a sentence that lists them, so only those words reach the page; the page draws a name only when it is one of its glyphs. A link without one draws the globe, as before. `ServeOptions::menu` is unchanged.
+- `lorefile serve --menu` and `ServeOptions::replace_item` take no icon: a replaced item keeps the page's own.
 
 ### Faster
 

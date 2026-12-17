@@ -572,6 +572,27 @@ pub struct MenuLink {
     /// The address, without `inside:`.
     pub href: String,
     pub inside: bool,
+    /// The icon drawn before it (0.4.24), one of `MENU_ICONS`; `None` draws the globe, as before.
+    pub icon: Option<String>,
+}
+
+/// The icons a menu link may name (0.4.24), each one of the page's own glyphs (`GLYPHS` in
+/// `ui/index.html`, drawn as `<use href="#g-NAME">`). A name not in this list is refused, so only these
+/// words ever reach the page.
+pub const MENU_ICONS: [&str; 38] = [
+    "book", "bolt", "box", "bucket", "building", "calendar", "chart", "chat", "check", "clock", "close", "cube", "cylinder", "document", "flag", "gear", "globe", "home", "info", "layers", "link", "megaphone", "paperclip", "pencil", "people", "person", "pin", "plug", "plus", "receipt", "repeat", "search", "sheet", "shield", "star", "tag", "target", "truck",
+];
+
+/// A menu link's icon (0.4.24), checked: `None` or an empty name is no icon (the globe); anything else is
+/// one of `MENU_ICONS`, or why it can't be.
+fn menu_icon(whose: &str, icon: Option<&str>) -> Result<Option<String>, String> {
+    let Some(name) = icon.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if MENU_ICONS.contains(&name) {
+        return Ok(Some(name.to_string()));
+    }
+    Err(format!("{} names the icon `{}`, which the page doesn't have: a menu link's icon is one of {}", whose, name.chars().take(40).collect::<String>(), MENU_ICONS.join(", ")))
 }
 
 /// The most links the page's menu takes, in all its groups.
@@ -673,19 +694,27 @@ fn checked_link(whose: &str, label: &str, href: &str) -> Result<(String, String,
 /// `inside:/account/billing` opens inside the page, in a frame in its main area (#136); an `https://`
 /// address can't, nor a path with a `.` or `..` part.
 pub fn menu_link(group: &str, label: &str, href: &str) -> Result<MenuLink, String> {
-    let group = if group.trim().is_empty() { MENU_GROUP } else { group.trim() };
-    menu_words("group's name", group, href.trim())?;
-    let (label, href, inside) = checked_link(&format!("the menu link \"{}\"", label.trim()), label, href)?;
-    Ok(MenuLink { group: group.to_string(), label, href, inside })
+    menu_link_with_icon(group, label, href, None)
 }
 
-/// The links an app gave for the page's menu (#112), as (group, label, address), each checked
-/// (`menu_link`), and no more than `MENU_MAX`.
-pub fn menu_links(given: &[(String, String, String)]) -> Result<Vec<MenuLink>, String> {
+/// A menu link (`menu_link`) with the icon drawn before it (0.4.24): one of `MENU_ICONS`, or none (the
+/// globe). An icon the page doesn't have is refused by name.
+pub fn menu_link_with_icon(group: &str, label: &str, href: &str, icon: Option<&str>) -> Result<MenuLink, String> {
+    let group = if group.trim().is_empty() { MENU_GROUP } else { group.trim() };
+    menu_words("group's name", group, href.trim())?;
+    let whose = format!("the menu link \"{}\"", label.trim());
+    let (label, href, inside) = checked_link(&whose, label, href)?;
+    let icon = menu_icon(&whose, icon)?;
+    Ok(MenuLink { group: group.to_string(), label, href, inside, icon })
+}
+
+/// The links an app gave for the page's menu (#112), as (group, label, address, icon), each checked
+/// (`menu_link_with_icon`), and no more than `MENU_MAX`.
+pub fn menu_links(given: &[(String, String, String, Option<String>)]) -> Result<Vec<MenuLink>, String> {
     if given.len() > MENU_MAX {
         return Err(format!("the page's menu takes {} links at most, and {} were given", MENU_MAX, given.len()));
     }
-    given.iter().map(|(group, label, href)| menu_link(group, label, href)).collect()
+    given.iter().map(|(group, label, href, icon)| menu_link_with_icon(group, label, href, icon.as_deref())).collect()
 }
 
 /// `lorefile serve --menu` (#112): `Help=https://wiki.example.com/lorefile`, or with its group first,
@@ -709,7 +738,7 @@ pub fn page_item(name: &str, link: Option<(&str, &str)>) -> Result<PageItem, Str
     let link = match link {
         Some((label, href)) => {
             let (label, href, inside) = checked_link(&format!("the link \"{}\" for the page's {}", label.trim(), name), label, href)?;
-            Some(MenuLink { group: String::new(), label, href, inside })
+            Some(MenuLink { group: String::new(), label, href, inside, icon: None })
         }
         None => None,
     };
@@ -794,8 +823,11 @@ pub fn menu_page(links: &[MenuLink], items: &[PageItem]) -> Result<Option<String
     };
     let mut groups: Vec<(String, Vec<Json>)> = Vec::new();
     for l in links {
-        let l = menu_link(&l.group, &l.label, &format!("{}{}", if l.inside { INSIDE } else { "" }, l.href))?;
-        let link = written(l.label, l.href, l.inside);
+        let l = menu_link_with_icon(&l.group, &l.label, &format!("{}{}", if l.inside { INSIDE } else { "" }, l.href), l.icon.as_deref())?;
+        let mut link = written(l.label, l.href, l.inside);
+        if let Some(icon) = l.icon {
+            link["icon"] = json!(icon);
+        }
         match groups.iter_mut().find(|(name, _)| *name == l.group) {
             Some((_, list)) => list.push(link),
             None => groups.push((l.group, vec![link])),
