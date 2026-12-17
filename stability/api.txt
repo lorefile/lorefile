@@ -198,6 +198,7 @@ fn Space::set_share_address(&self, address: &str) -> Result<String, Error> cfg(f
 fn Space::share_address(&self) -> Option<String> cfg(feature = "git-builtin")   [experimental]
 fn Space::summary(&self, ask: &SummaryAsk) -> Result<String, Error>
 fn Space::sync(&self, options: &SyncOptions) -> Result<Synced, Error> cfg(feature = "git-builtin")   [experimental]
+fn Space::tool(&self, name: &str, args: serde_json::Value) -> Result<serde_json::Value, Error>   [experimental]
 fn Space::validate(&self) -> Report
 fn Space::where_is(&self, entity: &str) -> Result<WhereIs, Error>
 fn StateStore::activity(&self, limit: usize) -> Result<Vec<String>, Error>   [experimental]

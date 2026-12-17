@@ -245,7 +245,7 @@ fn instructions_without_sql(text: String) -> String {
 }
 
 /// The tools that only read. A new tool is a write until it is added here.
-const READ_TOOLS: [&str; 18] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check", "needs_you", "can_answer", "releases"];
+pub(crate) const READ_TOOLS: [&str; 18] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check", "needs_you", "can_answer", "releases"];
 
 /// The tools that are stable for every 0.4.x release (STABILITY.md; format freeze spec 1d, decision 2):
 /// not removed or renamed, their arguments and answer fields only added to. Every other tool is

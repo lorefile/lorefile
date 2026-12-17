@@ -264,7 +264,16 @@ pub(crate) fn load_ontology(dir: &std::path::Path) -> anyhow::Result<(ontology::
 #[cfg(feature = "cli")]
 #[doc(hidden)]
 pub fn __cli_main() -> anyhow::Result<()> {
+    __cli_main_from(std::env::args_os().collect())
+}
+
+/// The program's `main` with its command line given, the program's name first: for the `lorefile`
+/// command the Python package carries in its native file (bindings/python), where the process's
+/// own arguments are Python's. Not part of the library's API.
+#[cfg(feature = "cli")]
+#[doc(hidden)]
+pub fn __cli_main_from(args: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     // the program speaks to the person who started it
     NOTICES.store(true, std::sync::atomic::Ordering::Relaxed);
-    cli::main()
+    cli::main(args)
 }

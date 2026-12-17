@@ -319,3 +319,41 @@ jobs:
       # `cargo test --locked --no-default-features --features rdf --no-fail-fast` (tests/README.md).
       - name: the tests of a build with RDF and no DuckDB compile
         run: cargo test --locked --no-default-features --features rdf --no-run
+
+  # The Python package (bindings/python, #65), built here without DuckDB so it compiles in minutes:
+  # the generated answer types are current (scripts/gen-answers.py), the adapter lints clean, and its
+  # tests pass on the oldest Python it supports. They check every pinned verdict through Python, from
+  # the same list tests/library_pins.rs reads, with each whole answer equal to `lorefile check --json`
+  # from the program the same package carries; the API; and the program itself (`lorefile` on the
+  # PATH, `python -m lorefile`, MCP over stdio, Ctrl+C stopping `lorefile serve`). The release builds
+  # the five full wheels and uses each one (release.yml, wheels).
+  python:
+    name: python package (3.10, no DuckDB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/python
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: the generated answer types are current
+        run: python scripts/gen-answers.py --check
+      - name: a virtual environment with maturin and pytest
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "maturin==1.16.0" pytest pyyaml
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: the adapter lints clean
+        run: cargo clippy --locked --manifest-path bindings/python/Cargo.toml --no-default-features -- -D warnings
+      - name: build and install the package (maturin develop, no DuckDB)
+        working-directory: bindings/python
+        run: maturin develop --locked --no-default-features
+      - name: pytest
+        run: python -m pytest -q bindings/python/tests

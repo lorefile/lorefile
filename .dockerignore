@@ -42,3 +42,4 @@ specs/
 fly.toml
 vercel.json
 .vercelignore
+bindings/
