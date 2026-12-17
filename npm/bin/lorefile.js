@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // The `lorefile` command for npm and npx.
 //
-// This package holds no binary. The first time it runs, this script downloads
-// the Lorefile binary built for this computer from the project's GitHub
-// Releases (the release whose version matches this package), checks its SHA-256
-// checksum, and keeps it in a cache folder. From then on it just starts that
-// binary with your arguments and exits with its exit code. Nothing runs at
-// install time.
+// The program comes with the package: npm installs, beside it, the one small package built for
+// this computer (@lorefile/darwin-arm64, …), whose native file holds the Rust library and the
+// program. This script runs the program from it, in this process, with your arguments, and exits
+// with its exit code. Nothing is downloaded and nothing runs at install time.
+//
+// When that native package is not there (npm was told --omit=optional, or this computer has none),
+// the script falls back to what it did before 0.4.26: the first time it runs, it downloads the
+// Lorefile binary built for this computer from the project's GitHub Releases (the release whose
+// version matches this package), checks its SHA-256 checksum, and keeps it in a cache folder. From
+// then on it just starts that binary with your arguments and exits with its exit code.
 //
 // Environment, all optional:
 //   LOREFILE_BINARY        run this binary instead (say, a local build); nothing is downloaded
@@ -296,15 +300,34 @@ function run(binary, args) {
   });
 }
 
+// The program in the native package, if it is installed and loads; null when it is not.
+function nativeProgram() {
+  try {
+    return require('../native').load().native;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Run the program inside this process. Node's own handling of Ctrl+C (and of SIGTERM) ends the
+// process as it ends the binary: nothing here listens for them.
+function runHere(native, args) {
+  const code = native.cliMain(['lorefile', ...args]);
+  process.exit(code);
+}
+
 async function main() {
+  const args = process.argv.slice(2);
   let binary;
   if (process.env.LOREFILE_BINARY) {
     binary = path.resolve(process.env.LOREFILE_BINARY);
     if (!fs.existsSync(binary)) fail(`LOREFILE_BINARY points at ${binary}, which does not exist.`);
   } else {
+    const native = nativeProgram();
+    if (native) return runHere(native, args);
     binary = await cachedBinary();
   }
-  run(binary, process.argv.slice(2));
+  run(binary, args);
 }
 
 main().catch((err) => {

@@ -1,0 +1,51 @@
+# The Node package `lorefile` (#64): Lorefile's own Rust, compiled into one native file (a `.node`)
+# through a thin napi-rs adapter (src/lib.rs). Nothing is written again in JavaScript: npm/index.js
+# only carries values across. Built with cargo; release.yml puts each computer's file in its
+# platform package (npm/platforms/<platform>). Never published to crates.io.
+#
+# A crate of its own with its own Cargo.lock, not a workspace member, as bindings/python is: the core
+# crate's lockfile, its `rust-version = 1.87` floor and `cargo publish` stay as they are.
+[package]
+name = "lorefile-node"
+# Kept equal to the core crate's version and to the npm packages': npm/test/package.test.js checks them.
+version = "0.4.26"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+# the core crate's floor; resolver 3 picks dependency versions that compile on it (napi 3.4: napi
+# 3.5 and later need Rust 1.88)
+rust-version = "1.87"
+resolver = "3"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The program rides in the same native file (`npx lorefile`), so `cli` is always on.
+lorefile = { path = "../..", default-features = false, features = ["cli"] }
+# napi4: Node-API 4 (thread-safe functions), in every Node from 10.6 up
+napi = { version = "3", default-features = false, features = ["napi4", "serde-json"] }
+napi-derive = "3"
+serde = "1"
+serde_json = "1"
+
+[build-dependencies]
+napi-build = "2"
+
+[features]
+# The program's own defaults, as the Python package's: a check reads parquet and duckdb rows, history
+# needs no git program, and every command is there, so a space answers in Node as it does on the
+# command line. CI's quick build turns them off (`--no-default-features`): no DuckDB to compile.
+default = ["duckdb", "rdf", "xlsx", "git-builtin", "bucket"]
+duckdb = ["lorefile/duckdb"]
+rdf = ["lorefile/rdf"]
+xlsx = ["lorefile/xlsx"]
+git-builtin = ["lorefile/git-builtin"]
+bucket = ["lorefile/bucket"]
+
+[profile.release]
+# the release binaries' own settings: one native file holds the library and the program
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

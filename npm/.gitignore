@@ -1,0 +1,5 @@
+# a native file copied here for the tests (npm/test/README.md); the release puts each in its platform package
+/*.node
+/platforms/*/*.node
+node_modules/
+/*.tgz
