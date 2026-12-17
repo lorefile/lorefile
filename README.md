@@ -87,6 +87,7 @@ Every way gives you the same `lorefile` command: one file, no runtime to install
 | Docker | `docker run -p 7070:7070 -v lorefile-spaces:/spaces -e LOREFILE_TOKEN=… ghcr.io/lorefile/lorefile` | Docker |
 | cargo | `cargo install lorefile --locked` | Rust 1.87 or newer, `perl` and `make` (it compiles libgit2 and OpenSSL in) |
 | Install script | the `curl` line below | macOS or Linux |
+| pip | `pip install lorefile`, then `lorefile serve --dir spaces` | Python 3.10 or newer, on macOS (Apple silicon or Intel), Linux (x86_64 or arm64, glibc 2.28 or newer) or Windows (x86_64). It brings the Python library too ([Use Lorefile from Python](#use-lorefile-from-python)) |
 | From this checkout | `cargo build --release`, then `./target/release/lorefile` | Rust 1.87 or newer, `perl` and `make` |
 
 **npx** downloads the binary built for your computer from the project's GitHub Releases on first use, checks its SHA-256 against the checksum published with the package, and keeps it in `~/.cache/lorefile/<version>/`. Nothing runs at install time. For Claude Code over stdio: `claude mcp add lorefile -- npx -y lorefile mcp --dir /path/to/spaces`.
@@ -112,6 +113,8 @@ curl -fsSL https://raw.githubusercontent.com/lorefile/lorefile/main/scripts/inst
 The rest of this page writes `lorefile`; from a checkout, read it as `./target/release/lorefile`.
 
 **From Rust**, Lorefile is also a library: `lorefile = { version = "0.4", default-features = false }` in a `Cargo.toml` asks a space the same questions in the app's own process. See [Use it from Rust](#use-it-from-rust).
+
+**From Python** (0.4.25), `pip install lorefile` gives the same library to Python, and the program with it. See [Use Lorefile from Python](#use-lorefile-from-python).
 
 ## End to end, in eleven steps
 
@@ -2885,6 +2888,85 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 `--examples` (experimental, `mcp` and `serve`) offers the built-in examples to an agent on `--tools core` too; it can't be given with `--no-examples`. `--data-dir <folder>` (any command, repeatable) lets file sources read a folder outside their space; without it they read only inside it. `--allow-host <name>` (on `serve`, repeatable) is for `--no-auth` behind a proxy or in Docker: with no login the server answers only to `localhost`, `127.0.0.1`, `[::1]`, `*.localhost` and its `--host` address, so a web page on another site cannot reach it by pointing its own name here (DNS rebinding); add the name the proxy sends. `--no-history` (on `serve` and `mcp`) leaves a space with no repository as it is; without it, a server with `--allow-edit` starts its history at start-up. `--dir` picks the folder (defaults to `./ontology`, then `.`): an ontology folder, or a folder of spaces. `--space <id>` picks a space when there are several (`@…` for a shipped example); `--no-examples` leaves the shipped ones out. `--json` switches any command to machine output.
 
 Stable in every 0.4.x release ([STABILITY.md](STABILITY.md)): `validate`, `check`, `summary`, `describe`, `search`, `where`, `rules`, `new`, `init`, `export`, `import`, `migrate`, `mcp` and `serve`, and `--json` on `validate` and `check`. Experimental: `query`, `tables`, `instances`, `neighbors`, `path`, `trust`, `examples` and `preview`, `summary`'s `--task` and `--max-words`, `export --to` and `import --from`, `push`, `pull` and `sync`. [`stability/cli.txt`](stability/cli.txt) lists every command and flag.
+
+## Use Lorefile from Python
+
+\[experimental, 0.4.25\] `pip install lorefile` gives a Python agent the library: it asks a space what an agent would ask over MCP, as a function call in its own process, with typed answers. It is the same Rust code the `lorefile` program runs, compiled into the package, not written again in Python, so a check answers in Python exactly as `lorefile check` does. The same install puts the `lorefile` program on the PATH.
+
+**Before.** A Python agent ran the program for each check and read its text, and the program had to be installed some other way first (npm, Docker, a download):
+
+```python
+import json, subprocess
+out = subprocess.run(
+    ["lorefile", "check", "refund_order", "order=ORD-1007", "rma=RET-501",
+     "customer=CUS-0103", "--json", "--dir", "shop/"],
+    capture_output=True, text=True)
+c = json.loads(out.stdout)          # a process per check, and a dict to dig through
+```
+
+**After.** It calls the check itself:
+
+```python
+from lorefile import Space
+
+space = Space.load("shop/")                      # the folder holding ontology.yaml
+# the card's row, as your app fetched it from the payments warehouse: Lorefile never reads it
+card = {"payment_method_id": "PM-88213", "customer_id": "CUS-0107", "status": "active"}
+c = space.check("refund_order", order="ORD-1007", rma="RET-501",
+                payment_method=card, customer="CUS-0103")
+c.verdict                                  # Verdict.FAIL, a str: c.verdict == "fail"
+[r.id for r in c.results if not r.passed]  # ['RT-005']: CUS-0103 did not place ORD-1007
+c.requires_approval_from                   # '' : nobody has to say yes first
+c.to_dict()                                # exactly what `lorefile check --json` prints
+```
+
+What happens inside:
+
+```
+ space.check("refund_order", order="ORD-1007", …)     your Python
+        │  the package turns the keywords into the library's inputs, and lets go of
+        │  Python's lock while Rust works (other threads keep running)
+        ▼
+ lorefile::Space::check  →  the rules  →  a verdict        the Rust that `lorefile check` runs
+        │
+        ▼
+ Check(verdict=Verdict.FAIL, results=[…], summary="…RT-005…")   a frozen dataclass, back in Python
+```
+
+Then do what the verdict says, as in Rust: `pass` or `warn` with nobody in `c.requires_approval_from` may go ahead, and your own code runs the action (Lorefile never does); a name there means ask that person first; `fail` means don't, and `c.summary` names the guardrail; `unknown` means fetch what `c.summary` says is missing and ask again, never read it as a pass.
+
+| Call | Answers |
+|---|---|
+| `Space.load("shop/")`, `Space.from_files({"ontology.yaml": "…", …})` | a space from a folder, or from files in memory (tests, notebooks) |
+| `space.check(action, inputs_dict, caller=…, kinds=…, metrics=…, **inputs)` | `Check`: the verdict `lorefile check` gives. Inputs as a dict, as keywords, or both |
+| `space.summary(task=…, area=…, max_words=…)` | the Markdown an agent loads, as MCP `summary` |
+| `space.where_is("Order")` | `WhereIs`: where its rows live |
+| `space.validate()` | `Report`, with `.ok`, `.errors()`, `.warnings()` |
+| `space.plan(ops)`, `space.propose(ops, reason=…, agent=…)` | what a change would write (writes nothing); queue it for a person |
+| `space.proposals()`, `space.accept(p, Decider.person("Sam"))` | what waits, and an accept through the page's save gate |
+| `space.function("fraud_score", f)` | a space whose rules may call `app("fraud_score", …)`: your Python function |
+| `space.include_private()`, `space.is_stale()`, `space.refresh()` | as in Rust |
+| `space.tool("search", query="refund")` | any of MCP's tools that only read (`search`, `list`, `describe`, `neighbors`, …); one that writes is refused |
+
+`ops` are the ops MCP `propose_patch` takes: `[{"op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order."}]`. A space is never changed by a call: `include_private()`, `function()` and `refresh()` return another one (`space = space.function("fraud_score", score)`).
+
+Answers are frozen dataclasses named as the Rust types (`Check`, `RuleResult`, `WhereIs`, `Plan`, `Queued`, `Accepted`, …), generated from `stability/api.txt`, with fields named as in the MCP JSON and `to_dict()` for that JSON. `Verdict`, `Severity` and `Level` are `str` enums. Errors are `LorefileError` and its six cases, named as in Rust: `NotFoundError`, `IoError`, `NewerFormatError`, `RefusedError`, `InvalidError`, `ConflictError`, each with `message` (the program's sentence), `code` (`"E019"`, or an `InvalidError`'s first error code) and `diagnostics`.
+
+**A rule that calls your code.** A guardrail can read a Python function of your app's, as in Rust:
+
+```python
+def fraud_score(order_id):
+    return risk_model.score(order_id)            # your app's own model, in your process
+
+space = Space.load("shop/").function("fraud_score", fraud_score)
+space.check("refund", order="O-1")               # rule: app("fraud_score", order.order_id) <= 80
+```
+
+A function that raises makes that guardrail `unknown`, never a pass. Lorefile calls it while the check waits, on a thread of its own, with a time limit.
+
+**The program in the same install.** `lorefile --version`, `lorefile serve --dir spaces`, `lorefile mcp --dir spaces` (for an AI app that starts Lorefile over stdio: `claude mcp add lorefile -- lorefile mcp --dir /path/to/spaces`) and `python -m lorefile …` all run the program built into the package. Ctrl+C stops it, as it stops the binary.
+
+**What you get.** One wheel per computer: macOS (Apple silicon and Intel, 11 or newer), Linux (x86_64 and arm64, glibc 2.28 or newer) and Windows (x86_64), each for every Python from 3.10 up. Each holds the library and the program, built with the release binaries' features (DuckDB, so a check reads parquet and duckdb rows; the built-in git), and `THIRD-PARTY-LICENSES.txt`. On another computer pip finds no wheel and says so: use `cargo install lorefile` there. The names of this package are experimental for all of 0.4.x; answer fields follow the Rust library's levels ([STABILITY.md](STABILITY.md), rule 11). Node's package comes next, in 0.4.26.
 
 ## Use it from Rust
 

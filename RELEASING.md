@@ -6,7 +6,11 @@ CHANGELOG section.
 
 ## Before the tag
 
-1. **The version** in `Cargo.toml`, `Cargo.lock` and `npm/package.json`.
+1. **The version** in `Cargo.toml`, `Cargo.lock` and `npm/package.json`, and for the Python package
+   (0.4.25) in `bindings/python/pyproject.toml`, `bindings/python/Cargo.toml` and
+   `bindings/python/Cargo.lock` (`cargo update -p lorefile -p lorefile-python --manifest-path
+   bindings/python/Cargo.toml` writes the lock's two lines). `bindings/python/tests/test_package.py`
+   and release.yml's plan job fail when they don't agree.
 2. **The CHANGELOG section**, dated, in this shape:
 
    ```markdown
@@ -53,8 +57,22 @@ CHANGELOG section.
      are `Space::accept` (through `decide::accept`, with its edit settings built in one place,
      `accept_edit`), and the page and the agents of a `Server` the library starts with
      `allow_edit(true)`, which are `lorefile serve`'s own code.
-4. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch.
+4. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch. It builds the
+   five Python wheels, installs and uses each on its runner and runs `twine check`, and uploads
+   nothing. Take one wheel from its artifacts (`wheel-aarch64-apple-darwin` on an Apple-silicon Mac)
+   and walk it by hand: `python3 scripts/smoke-wheel.py <the .whl> --release` from the repository's
+   root installs it in a fresh virtual environment and runs `lorefile --version`, `python -m lorefile
+   validate`, a check and MCP; then `lorefile serve` from that environment, stopped with Ctrl+C.
 5. **The owner's yes**, then a rebase merge into `main`: no merge commits.
+
+## PyPI, once
+
+PyPI trusts `release.yml` (trusted publishing, no token), as npm and crates.io do. Before the first
+release with the Python package (0.4.25), the owner adds a publisher on pypi.org: Your account ›
+Publishing › Add a new pending publisher › GitHub, with PyPI project name `lorefile`, owner
+`lorefile`, repository name `lorefile`, workflow name `release.yml` and environment name `pypi`.
+A pending publisher does not hold the name: the first upload does, so publish soon after. Once the
+project exists, the publisher shows under the project's own Settings › Publishing.
 
 ## The tag
 

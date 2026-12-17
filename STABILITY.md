@@ -354,6 +354,13 @@ Three levels:
    sign-in's files, without the login and agent tokens, are kept in the bucket
    too. One of those files that git holds, could
    commit, or can't be asked about, is not used: its successor is kept in the repository's git folder, under `lorefile/` (0.4.8).
+   The Python package `lorefile` (0.4.25, #65) is this library called from
+   Python through a thin adapter (`bindings/python`): the same calls, with
+   the same answers, refusals and writes and nothing more (its `Space.accept`
+   is `Space::accept`, its `Space.check` is `Space::check`), and
+   `Space::tool` (0.4.25, experimental) answers only MCP's tools that read.
+   The same install carries the program, whose `lorefile` command does what
+   the program does.
 
 ## Stable
 
@@ -597,11 +604,20 @@ Releases    (0.4.23) named releases: the branches `releases/<id>` and
              their marker commit's last lines, the `releases` tool and
              its answer, `release` on describe, search, list, summary,
              neighbors and path and the `read_from` they answer with,
+             `Space::tool` (0.4.25);
              summary's release line, the page's `/api/releases*` and
              `X-Lorefile-Release`, and the events `release_marked` and
              `release_removed` (`Event::ReleaseMarked`,
              `Event::ReleaseRemoved`). Push, Pull and Sync don't carry a
              release in 0.4.23.
+Python      (0.4.25, #65) every name of the Python package `lorefile`:
+             `Space` and its methods, `Proposal`, `Decider`, the exception
+             classes and their attributes, `FEATURES`, the answer
+             dataclasses' names and their `from_dict` and `to_dict`, the
+             `str` enums, and which wheels are built. An answer's fields
+             follow the Rust library's levels, since `to_dict()` is the
+             Rust answer's JSON: a field stable in Rust (`Check.verdict`)
+             keeps its name and meaning in Python. Reviewed for 0.5.
 Who waits   (0.4.23) who each thing waits for: the events `review_asked`
              and `review_answered` (`Event::ReviewAsked`,
              `Event::ReviewAnswered`), `for` (`waits_for`) and `page` on
@@ -615,7 +631,10 @@ Who waits   (0.4.23) who each thing waits for: the events `review_asked`
 Everything under `.lorefile/`, `.lorefile/migrate-backup/` included. The
 web page and its `/api/*`. The SQL names behind the data
 door's views. The wording of every message and every tool description.
-`lorefile::__cli_main`, hidden from the library's docs (the program's door).
+`lorefile::__cli_main` and `lorefile::__cli_main_from` (0.4.25), hidden from
+the library's docs (the program's doors, the second for the Python
+package's `lorefile` command). The Python package's native module
+`lorefile._lorefile` and its `lorefile._cli`.
 
 ## Not covered
 
