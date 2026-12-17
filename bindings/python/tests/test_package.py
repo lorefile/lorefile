@@ -46,8 +46,10 @@ def test_the_wheel_compiles_the_versions_the_program_does():
     # bindings/python/Cargo.lock is its own: a fix to a dependency in the crate's lock (DuckDB,
     # OpenSSL) reaches the wheel only if this one moves too (`cargo update -p <crate>
     # --manifest-path bindings/python/Cargo.toml`)
+    # (every version the wheel compiles of a crate the program also uses is one the program's lock has;
+    # a second version only the crate's dev-dependencies bring in may stay out of the wheel's)
     crate, wheel = locked(REPO / "Cargo.lock"), locked(HERE / "Cargo.lock")
-    differ = {n: (sorted(crate[n]), sorted(wheel[n])) for n in crate.keys() & wheel.keys() if crate[n] != wheel[n] and n != "lorefile"}
+    differ = {n: (sorted(crate[n]), sorted(wheel[n])) for n in crate.keys() & wheel.keys() if not wheel[n] <= crate[n] and n != "lorefile"}
     assert not differ, f"bindings/python/Cargo.lock compiles other versions than Cargo.lock: {differ}"
 
 

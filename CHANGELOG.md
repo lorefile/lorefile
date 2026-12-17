@@ -19,7 +19,7 @@ BEFORE (0.4.24)                                         AFTER (0.4.25)
 npm i -g lorefile        # the program, another way      pip install lorefile     # library + program
 out = subprocess.run(["lorefile", "check",               from lorefile import Space
   "refund_order", "order=ORD-1007", "rma=RET-501",        space = Space.load("shop/")
-  f"payment_method={card}", "customer=CUS-0103",          c = space.check("refund_order", order="ORD-1007",
+  "payment_method=" + json.dumps(card),                   c = space.check("refund_order", order="ORD-1007",
   "--json", "--dir", "shop/"],                                rma="RET-501", payment_method=card,
   capture_output=True, text=True)                             customer="CUS-0103")
 c = json.loads(out.stdout)                               c.verdict                # Verdict.FAIL == "fail"

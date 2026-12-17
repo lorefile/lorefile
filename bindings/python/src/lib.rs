@@ -192,7 +192,7 @@ impl Space {
     ) -> PyResult<Py<PyAny>> {
         // `inputs` is given by position: `inputs={…}` would be one input called `inputs`, which a check
         // ignores when the action doesn't take it, so a check could pass on nothing it was meant to read
-        if inputs.is_none() && more.map(|m| m.get_item("inputs")).transpose()?.flatten().is_some_and(|v| v.cast::<PyDict>().is_ok()) {
+        if more.map(|m| m.get_item("inputs")).transpose()?.flatten().is_some_and(|v| v.cast::<PyDict>().is_ok() || v.is_instance_of::<pyo3::types::PyMapping>()) {
             return Err(PyTypeError::new_err("give the inputs dict by position: check(action, {\"order\": …}). `inputs={…}` reads as one input called `inputs`"));
         }
         let mut ask = lorefile::Inputs::new();

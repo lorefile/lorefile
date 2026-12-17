@@ -56,6 +56,8 @@ def test_inputs_come_as_a_dict_as_keywords_or_both_but_not_twice(clock):
     # `inputs=` would be one input called `inputs`, which a check ignores: refused
     with pytest.raises(TypeError, match="by position"):
         space.check("refund_order", inputs={"order": "ORD-1007"})
+    with pytest.raises(TypeError, match="by position"):
+        space.check("refund_order", {"rma": "RET-501"}, inputs={"order": "ORD-1007"})
     # JSON has no NaN or infinity: refused rather than read as null
     for bad in (float("nan"), float("inf"), {"total_usd": float("-inf")}, [1.0, float("nan")]):
         with pytest.raises(TypeError, match="JSON can't say"):
