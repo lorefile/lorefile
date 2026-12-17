@@ -6,11 +6,15 @@ CHANGELOG section.
 
 ## Before the tag
 
-1. **The version** in `Cargo.toml`, `Cargo.lock` and `npm/package.json`, and for the Python package
-   (0.4.25) in `bindings/python/pyproject.toml`, `bindings/python/Cargo.toml` and
-   `bindings/python/Cargo.lock` (`cargo update -p lorefile -p lorefile-python --manifest-path
-   bindings/python/Cargo.toml` writes the lock's two lines). `bindings/python/tests/test_package.py`
-   and release.yml's plan job fail when they don't agree.
+1. **The version** in `Cargo.toml` and `Cargo.lock`; for the Python package (0.4.25) in
+   `bindings/python/pyproject.toml`, `bindings/python/Cargo.toml` and `bindings/python/Cargo.lock`
+   (`cargo update -p lorefile -p lorefile-python --manifest-path bindings/python/Cargo.toml` writes
+   the lock's two lines); and for the Node package (0.4.26) in `bindings/node/Cargo.toml` and
+   `bindings/node/Cargo.lock` (`cargo update -p lorefile -p lorefile-node --manifest-path
+   bindings/node/Cargo.toml`) and in the six npm packages (`python3 scripts/npm-stamp.py X.Y.Z`
+   writes `npm/package.json`, its optional dependencies and `npm/platforms/*/package.json`).
+   `bindings/python/tests/test_package.py`, `npm/test/package.test.js` and release.yml's plan job
+   fail when they don't agree.
 2. **The CHANGELOG section**, dated, in this shape:
 
    ```markdown
@@ -63,6 +67,14 @@ CHANGELOG section.
    and walk it by hand: `python3 scripts/smoke-wheel.py <the .whl> --release` from the repository's
    root installs it in a fresh virtual environment and runs `lorefile --version`, `python -m lorefile
    validate`, a check and MCP; then `lorefile serve` from that environment, stopped with Ctrl+C.
+   The same dry run builds the Node package's five native files, packs each with `lorefile` and
+   installs and uses it on its runner, runs `npm publish --dry-run` on the six packages, and keeps
+   their tarballs as the artifact `npm-packages`. Walk the Mac's by hand too: `python3
+   scripts/smoke-npm.py <lorefile-X.Y.Z-dev.….tgz> <lorefile-darwin-arm64-X.Y.Z-dev.….tgz> --release`
+   from the repository's root installs both in a fresh folder and runs `npx lorefile --version`,
+   `npx lorefile validate`, a check (`require` and `import`) and MCP; then `npm install` the two
+   tarballs in a folder of your own and run the README's check, `npx lorefile mcp`, and `npx
+   lorefile serve`, stopped with Ctrl+C.
 5. **The owner's yes**, then a rebase merge into `main`: no merge commits.
 
 ## PyPI, once
@@ -80,6 +92,46 @@ So also, on GitHub: Settings › Environments › `pypi` (New environment, if it
 Deployment branches and tags › Selected branches and tags › add the tag rule `v*`; and, if you want
 to click a yes for each upload, Required reviewers › yourself. Then a run by hand on a branch, or a
 `release.yml` changed on one, can't upload to PyPI.
+
+## npm, once
+
+npm trusts `release.yml` (trusted publishing, no token) for `lorefile`, and from 0.4.26 for the five
+platform packages too: `@lorefile/darwin-arm64`, `@lorefile/darwin-x64`, `@lorefile/linux-x64-gnu`,
+`@lorefile/linux-arm64-gnu` and `@lorefile/win32-x64-msvc`. npm takes a trusted publisher only for a
+package that exists, and creates one without a token only through staged publishing. So before the
+first release with them, the owner, on a computer of their own (npm 11.15 or newer, Node 22.14 or
+newer, two-factor sign-in on):
+
+1. **The organization.** npmjs.com › your picture › Add an Organization › Name `lorefile` ›
+   Unlimited public packages (free) › Create. The `@lorefile/` names belong to it.
+2. **The five packages.** For each name, stage a placeholder from an empty folder: npm then creates
+   the package, with a placeholder version of its own (`0.0.0-stage`, which nothing installs):
+
+   ```bash
+   npm login
+   for p in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc; do
+     d=$(mktemp -d)
+     printf '{"name":"@lorefile/%s","version":"0.0.1","description":"Placeholder: Lorefile publishes this package from its release workflow.","license":"Apache-2.0","repository":{"type":"git","url":"git+https://github.com/lorefile/lorefile.git"}}\n' "$p" > "$d/package.json"
+     (cd "$d" && npm stage publish --access public)
+   done
+   ```
+
+   Then reject the five staged `0.0.1`s (npmjs.com › account settings › Staged Packages › Reject,
+   or `npm stage list` and `npm stage reject <stage-id>`, each with a two-factor code): they were
+   only there to create the packages.
+3. **Their trusted publisher.** For each of the five, on npmjs.com › the package › Settings ›
+   Trusted publishing › GitHub Actions: organization or user `lorefile`, repository `lorefile`,
+   workflow filename `release.yml`, no environment, `npm publish` allowed. Or from the command line:
+   `npm trust github @lorefile/<p> --file release.yml --repo lorefile/lorefile --allow-publish`.
+4. **Tag within two days.** npm drops a new trusted publisher that hasn't published within two days
+   of being set up. `lorefile`'s own trusted publisher already exists and stays as it is.
+
+npm's pages, to check on the day: <https://docs.npmjs.com/trusted-publishers>,
+<https://docs.npmjs.com/staged-publishing>, <https://docs.npmjs.com/cli/v11/commands/npm-trust>.
+
+A package npm doesn't trust fails the npm job with a sentence saying which; the platform packages
+go first, so `lorefile` is never published without them. Fix the trust and re-run the tag's
+workflow: what is already published is skipped.
 
 ## The tag
 
