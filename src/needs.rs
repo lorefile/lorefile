@@ -240,7 +240,7 @@ pub struct Waiter {
 /// A name as one person: not a team, not somebody People marks as left. People's main name for it.
 fn a_person(ont: &Ontology, name: &str) -> Option<String> {
     let name = name.trim();
-    if name.is_empty() || crate::people::entry_for(ont.people.as_ref(), name).is_some_and(|p| p.left.is_some()) {
+    if name.is_empty() || crate::people::entry_in(ont, name).is_some_and(|p| p.left.is_some()) {
         return None;
     }
     let (main, team) = crate::people::person_of(ont, name);
@@ -300,7 +300,7 @@ fn owner_of(ont: &Ontology, kind: Listed, name: &str) -> Option<String> {
 /// particular), and so is a person People marks as left; an owner who left hands it to the area.
 pub fn waits_for(ont: &Ontology, kind: Listed, name: &str) -> Vec<Waiter> {
     if let Some(o) = owner_of(ont, kind, name) {
-        let left = crate::people::entry_for(ont.people.as_ref(), &o).is_some_and(|p| p.left.is_some());
+        let left = crate::people::entry_in(ont, &o).is_some_and(|p| p.left.is_some());
         if !left {
             return a_person(ont, &o).map(|n| vec![Waiter { name: n, why: "you own it".into() }]).unwrap_or_default();
         }

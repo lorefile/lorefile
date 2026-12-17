@@ -5845,8 +5845,9 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             },
             Ok(st) => {
                 let d = people_derived(&st, history_on);
-                let here: Vec<String> = d.people.iter().map(|p| crate::people::fold(&p.name)).collect();
-                other.retain(|n| !here.contains(&crate::people::fold(n)) && !d.people.iter().any(|p| p.also.iter().any(|a| crate::people::fold(a) == crate::people::fold(n))));
+                // names other spaces have that this one has by no name or other spelling, looked up (0.4.24)
+                let here: std::collections::HashSet<String> = d.people.iter().flat_map(|p| std::iter::once(&p.name).chain(p.also.iter())).map(|n| crate::people::fold(n)).collect();
+                other.retain(|n| !here.contains(&crate::people::fold(n)));
                 let mut j = d.to_json();
                 j["other_spaces"] = json!(other);
                 j["editable"] = json!(editable);

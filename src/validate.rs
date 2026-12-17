@@ -2467,10 +2467,10 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
             // a document, a page, a file or a contract named as who said it; never a call, a meeting or a message,
             // whose `ref` may be a person's name (a direct message from Priya Shah), and never a name People has
             let thing = |k: &str| matches!(k.trim().to_ascii_lowercase().as_str(), "document" | "url" | "file" | "contract" | "");
-            let known = crate::people::owners(ont).iter().any(|(_, _, o, _)| crate::people::fold(o) == by)
-                || ont.people.as_ref().is_some_and(|f| f.people.iter().any(|p| !crate::people::holds_not_people(p) && (crate::people::fold(&p.name) == by || p.also.iter().any(|a| crate::people::fold(a) == by))));
+            // an owner, a reviewer or a person in people.yaml: looked up, not read through for each decision (0.4.24)
+            let known = crate::people::knows(ont, &by);
             let as_source = !known && row.sources.iter().filter(|s| thing(&s.kind)).filter_map(|s| s.reference.as_deref()).any(|r| !r.trim().is_empty() && crate::people::fold(r) == by);
-            let not_person = ont.people.as_ref().is_some_and(|f| f.people.iter().any(|p| crate::people::holds_not_people(p) && p.also.iter().any(|a| crate::people::fold(a) == by)));
+            let not_person = crate::people::marked_not_person(ont, &by);
             // a space and a source are never people (0.4.21): `by: Acme` in the space `acme`, `by: globex_weekly`
             let squashed = squash(&row.by);
             let as_space = !known && !squashed.is_empty() && squashed == space_name;
