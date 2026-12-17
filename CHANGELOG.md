@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.4.24 (2026-12-17)
+
+Faster and lighter at scale. Four things that broke past about 1,000 rows, people or suggestions are fixed, each measured with the context-at-scale report's harness: an AI's save on an entity with 100,000 rows, a new instance's first answer with 10,000 old suggestions, People with 10,000 names, and people's own branch views, which could fill an instance's memory. A description is now at most 2,000 characters, so one pasted email thread no longer rides along with every `describe`. Every page and answer shows what it showed before. The file format is still 5, no check's verdict changes, and one warning is added (W194).
+
+```
+                                                    0.4.23      0.4.24
+An AI saves on an entity with 100,000 rows           194 s   →   3.9 s
+A new instance's first answer, 10,000 suggestions    115 s   →   2.3 s
+First answer, a space naming 10,000 people           115 s   →   0.6 s
+64 people's branch views, 1,000 entities            3.8 GB   →   328 MB of live memory
+```
+
+### Upgrading from 0.4.23
+
+- **Decided suggestions move out of the way** (`.lorefile/settled/`). Once 50 decided suggestions (accepted, set aside, replaced) are in `.lorefile/proposals/`, they move together into a piece (`settled/<stamp>-<print>.jsonl`, up to 200 whole cards) and a slim index (`settled/index.jsonl`). Every screen shows them as before; a decided one's own page reads its piece. A suggestion written again (Look again, Take it back) is in `proposals/` again, and that copy wins. Like `proposals/`, the folder is Lorefile's own and not part of the format. A space with a backlog moves it on its first read in a folder (about 3 s once at 10,000), or in its first save in a bucket.
+- **A bucket keeps them by plain names** (`settled.jsonl`, `settled-<piece>.jsonl`), which 0.4.23 leaves alone. A new server fetches the index and what waits, and a piece only when one of its suggestions is opened. **Move every server on one bucket to 0.4.24 together**: while 0.4.23 and 0.4.24 servers share a bucket, a 0.4.23 server doesn't list the decided suggestions a 0.4.24 server moved (Known issues). Nothing breaks and nothing is lost.
+- **`/api/proposals` lists what waits and the newest 50 decided**, not every suggestion ever made (the Agents screen shows 10). At 10,000 suggestions that answer was about 100 MB.
+- **A description is at most 2,000 characters.** Every op that writes what a definition is (an entity, a field, a link, a guardrail's rationale, an action, a word, a metric and its variants, a function, a field set, a known question's answer) refuses more, for the page and agents alike, and says what to do instead: say it in a paragraph, keep the thread behind a link, save what was decided as a decision. The same as `extra:`, a source's description and `learn_run`. In a batch the refusal says which op (`op 2 (set_type_description): Order's description is 2,001 characters; …`). `add_area` refuses more than 600, as `describe_area` always did. Written by hand, it is **W194**, a warning (format 5 is frozen); an AI's `propose_change` with one gets W194 back as a warning it adds.
+- **People's branch views are kept by memory, not by count.** A person on the page and their AIs read the space with their branch laid over it, a whole compiled copy (about 30 MB for 1,000 entities). Lorefile kept 64 of them for AIs and, for the page, one more for every person with no limit. Now one copy serves both, and they are kept within 300 MB for the whole process, the one read longest ago going first: about 10 of a 1,000-entity space, 64 of a 100-entity one. A person whose view was pushed out waits for one compile (about 1 s at 1,000 entities) on their next page load or AI read. A host's `close` (and its close of the least used) and `Server::stop` let go of their spaces' views.
+- **A new library call, `ServeOptions::view_memory_mb`** (experimental, one new line in `stability/api.txt`): the views' budget, for the whole process (the last server or host started with it sets it; 0 keeps none).
+
+### Faster
+
+- **AI saves on long lists of rows are fast again.** The chat card found the rows a save adds by comparing every new row with every old one; it now looks each up by a hash. On an entity with 100,000 rows, an AI save took 194 s and a shared-token row edit 222 s; now 3.9 s and 7.4 s. At 10,000 rows, 1.5 s and 2.0 s; now 0.56 s and 0.96 s. The card shows the same rows.
+- **What waits is read alone.** The page's first answer, Needs you, MCP `summary`, `describe` and `needs_you` read only the suggestions that wait. With 10,000 suggestions (200 waiting): a new lorefile.dev instance answers in 2.3 s instead of 115 s, MCP answers take 14–24 ms instead of 2 s, `/api/summary` 37 ms instead of 382 ms, and `current.json` is 22 KB instead of 848 KB. The activity log is read from its end.
+- **People is linear.** A space whose owners and decisions name thousands of people answers about as fast as one that names a few. Names are looked up in an index of `people.yaml`, not found by reading the whole list for each name. "Same person?" compares only names that share their first words, their letters or all but one letter; it finds exactly the pairs it found before, in the same order. On a 1,000-entity space naming 10,000 people: the first answer went from 115 s to 0.6 s, an AI's save from 85 s to 1.8 s, the People screen from 90 s to 0.17 s, every page load from 9.8 s to 0.03 s. With 1,000 people, a page load and a save cost what they cost with no people named. W119, W121 and W181 look names up instead of reading `people.yaml` for each owner, spelling or decision.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds. W194 is a new warning from `validate`, never an error: a space that validated on 0.4.23 validates on 0.4.24. No YAML in the repository (packs, examples, the starter, fixtures) has a description over 2,000 characters.
+
+### Known issues
+
+- While 0.4.23 and 0.4.24 servers share a bucket, a 0.4.23 server doesn't show the decided suggestions a 0.4.24 server moved (Agents' "Recently decided", their own page, Take it back on them). Waiting suggestions never move, so review and Accept work on both. Once every server is on 0.4.24 they all show again.
+- Release views (named releases, 8 kept a process) are kept by count, not under the views' memory budget: about 30 MB each at 1,000 entities, 240 MB at most.
+- Matching a sign-in name to a person is still one pass over the names per call; History lanes and a few lists call it per row.
+- Settled pieces are never merged or deleted: a busy space adds about one name (~90 bytes) to a bucket's `current.json` per 50 decided suggestions.
+- `caveats` (on metrics, functions and known questions) has no length cap.
+
 ## 0.4.23 (2026-12-16)
 
 Three things, built side by side and joined as one release, each experimental. **What AIs read**: a server counts which definitions a connected AI asks for by name, each definition's page says so, and Needs you asks about the ones no AI has read in 30 days. **Named releases**: a person puts a name on `main` as it is now ("December release"); AIs go on reading `main`, say how it stands to the latest release, and read a release when asked; the way back is one save on your branch, published like any other. **Who waits for what**: one answer to "who does this wait for?", read by the page, MCP and the events, so Needs you splits into For you and Everyone and an app can tell owners by mail. Open-source Lorefile still sends no mail. The file format is still 5, no check's verdict changes, and no W or E code is added.

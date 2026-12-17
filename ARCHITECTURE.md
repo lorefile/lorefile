@@ -806,6 +806,13 @@ The spec's Part 2, on the machine above. Each is an ignored test in `tests/scale
 
 Not done, on purpose: re-parsing only the files that changed (the budgets hold without it), and `spaces::fingerprint` still reads every file's date on each request (inside the search times above).
 
+0.4.24 (the 16 Dec context-at-scale report, §23.13 and §23.14 too):
+
+- `card::save_extras` finds the rows a save adds by a hash of each old row (`row_hash`: each field and its value hashed alone and added up, so field order doesn't count, as it doesn't for `==` on a map), and a match is still checked with `==`. An AI save on an entity with 100,000 rows: 194 s → 3.9 s.
+- `people::Index` is `people.yaml` by fold, built once per loaded space (`Ontology::people_lookups`, a `OnceLock` beside `people_seen`; a new `Ontology` starts empty, so a private view never reads another's). `same_person` compares only names that share their first words, their squashed letters or all but one letter (`alike_candidates`), then decides each pair with the old test, in the old loop's order. W119, W121 and W181 look names up. 10,000 names: first answer 115 s → 0.6 s.
+- What waits is read alone (`proposals::waiting`, §23.13), and the activity log is read from its end (`log_tail`).
+- `validate`'s W194 and every op's 2,000-character cap on a description (`patch::check_descriptions`, in `plan_in`) keep one hand-written text from riding along with every `describe`.
+
 ### 23.4 How a request avoids the registry lock
 
 Before, every page request and every `POST /mcp` held the one registry lock until it had answered, git included: one slow plane or one hung `git`, and the whole server waited. Now the lock is held only to find a space.
@@ -885,6 +892,16 @@ A space's files can change outside the server (an editor, `git pull`, a sync too
 - **The note.** The request's `Hub` gets the session's map (`Hub::seen`) and pending flag (`Hub::changed`). `with_space` compares the fingerprint of the state it reads with the one the session last read; a space it never read is no change, and its own save is recorded as read. A caller who may not read private definitions compares `Loaded::shown`, the fingerprint without each folder's `private/` files (`spaces::fingerprints` makes both in one walk), so a change only there tells it nothing. The note is `mcp::CHANGED_OUTSIDE`, the stdio sentence, and the map and the flag go back to the session once the answer is built.
 - **The wake.** `Registry::on_change` is told, with the space's id, each time a slot keeps a new state of a space (a reread that found changed files, or a save; never a first read). The server raises that space's count in `Ctx::changes` (`Changes`: a count per space and one for the rest under a `Mutex`, and a `Condvar`). Nothing watches files and no thread polls: on a quiet server a stream hears nothing until a request reads the changed files.
 - **The stream.** `GET /mcp` with `Accept: text/event-stream` runs on its request's thread: it writes its own head (chunked on HTTP/1.1) through tiny_http's raw writer and flushes each event. It waits on `Changes` for at most one keep-alive tick (15 s): woken by a count of one of its spaces, it compares the kept fingerprints (no file is read) with what it said last, or with what the session read, and sends `notifications/resources/list_changed` when one moved. On the other count or a tick it checks its session is still there and its holder still let in (`tokens.json` read again when it changed; the connection not disconnected). At most 32 streams, 4 for one named token or OAuth connection (`Ctx::streams`, `open_stream`); one ends when a write fails (the client went), on `DELETE /mcp`, a revoke or a disconnect, after 24 hours, or when the server stops (`Running::begin_stop` stops `Changes`, so `stop` does not wait on a stream). A host's events (#74) can wait on the same counts.
+
+### 23.13 Settled suggestions (0.4.24)
+
+Every suggestion used to stay in `.lorefile/proposals/` as a card of its own, with the whole text of every file it touched before and after, and every request read all of them. Now a card waits in `proposals/` while it waits, and a while after it is decided. Once 50 decided ones are there (`settled::SWEEP_AT`), they move together into `settled/`: pieces first (`settled/<stamp>-<print>.jsonl`, up to 200 whole cards, never changed again), then the index (`settled/index.jsonl`, the cards without the files' texts, newest first, rewritten whole), then each card leaves `proposals/`, only if it is still what was read. The move takes the decision lock (`SpaceLock::try_take(DECIDE_LOCK)`) and never runs in a store's space, where git could see `.lorefile/`, or in a bucket's working copy outside a request that saves (`bucket::writing()`).
+
+`proposals::waiting` and `waiting_count` read `proposals/` alone; `list` adds the settled ones from the index, marked `slim`; `get`, `lookup` and `list_whole` read a piece for a whole card. A card written again after it moved (Look again, Take it back) is in `proposals/` again and wins. A bucket keeps the index and pieces by plain names (`settled.jsonl`, `settled-<piece>.jsonl`), which 0.4.23 leaves alone; `bring` doesn't fetch pieces, and `bucket::bring_settled` fetches one when one of its cards is asked for. Pieces are never merged or deleted yet.
+
+### 23.14 People's views, by memory (0.4.24)
+
+A person's view (main with their branch laid over it) is a whole compiled copy of the space. `mine::VIEWS` keeps one per (space folder, branch), shared by the page and the person's AIs, within a memory budget (`VIEW_MEMORY_MB = 300`, `ServeOptions::view_memory_mb`), with 64 at most. `view_bytes` estimates a view's live memory from what it holds (320 KB + 1,200 bytes a definition + 540 a decision + 165 a row value, counted with a counting allocator); before one is kept, the views read longest ago go until it fits, and one larger than the budget is not kept. A host's `close` (and its close of the least used) and `Server::stop` call `forget_views`. Release views (`releases.rs`, 8 kept by count) are not under the budget yet.
 
 ## 24. The library and the program (0.4.1)
 
