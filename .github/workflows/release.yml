@@ -303,9 +303,10 @@ jobs:
           # the maturin this was tested with, not whatever is newest on the day
           maturin-version: v1.16.0
           args: --release --locked --out dist
-          # inside the manylinux container: libgit2's OpenSSL is compiled from source, and its
-          # build needs perl's IPC::Cmd, which the image leaves out
-          before-script-linux: yum install -y perl-IPC-Cmd
+          # inside the manylinux container (AlmaLinux 8): libgit2's OpenSSL is compiled from
+          # source, and its build needs two perl modules the image leaves out: IPC::Cmd
+          # (Configure) and Time::Piece (OpenSSL 3.6's Makefile template)
+          before-script-linux: yum install -y perl-IPC-Cmd perl-Time-Piece
 
       # As for the binaries (#54): a native file that loads a library the runner happens to have
       # passes here and fails on a computer without it.
