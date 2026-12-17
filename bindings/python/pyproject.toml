@@ -1,0 +1,48 @@
+# The Python package `lorefile` (#65): the library and the `lorefile` program in one wheel per kind of
+# computer, built from the Rust crate by maturin (Cargo.toml beside this file). No sdist: on a computer
+# with no wheel, pip says so rather than starting a long compile that would fail.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "lorefile"
+# The same version as the crate and the npm package (Cargo.toml, npm/package.json); RELEASING.md
+# changes them together, and tests/test_package.py checks they agree.
+version = "0.4.23"
+description = "A team's business knowledge in plain YAML files, for AI agents: check an action against its guardrails from Python, and the lorefile program (MCP server, command line, web page) in the same install."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+keywords = ["ontology", "mcp", "ai-agents", "semantic-layer", "yaml", "guardrails"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/lorefile/lorefile"
+Documentation = "https://github.com/lorefile/lorefile#use-lorefile-from-python"
+Repository = "https://github.com/lorefile/lorefile"
+Issues = "https://github.com/lorefile/lorefile/issues"
+Changelog = "https://github.com/lorefile/lorefile/blob/main/CHANGELOG.md"
+
+[project.scripts]
+lorefile = "lorefile._cli:main"
+
+[tool.maturin]
+bindings = "pyo3"
+python-source = "python"
+module-name = "lorefile._lorefile"
+features = ["pyo3/extension-module"]
+# THIRD-PARTY-LICENSES.txt is written into python/lorefile/ by release.yml before a wheel is built
+exclude = ["python/lorefile/__pycache__/**"]

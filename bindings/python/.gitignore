@@ -1,0 +1,7 @@
+/target
+__pycache__/
+*.so
+*.pyd
+/python/lorefile/THIRD-PARTY-LICENSES.txt
+/.venv
+/dist

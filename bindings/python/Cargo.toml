@@ -1,0 +1,48 @@
+# The Python package `lorefile` (#65): Lorefile's own Rust, compiled into one native file through a
+# thin PyO3 adapter (src/lib.rs). Nothing is written again in Python. Built with maturin
+# (pyproject.toml); never published to crates.io.
+#
+# A crate of its own with its own Cargo.lock, not a workspace member: the core crate's lockfile, its
+# `rust-version = 1.87` floor and `cargo publish` stay as they are (decision 11).
+[package]
+name = "lorefile-python"
+# Kept equal to the core crate's version and to pyproject.toml's (the package's version on PyPI):
+# bindings/python/tests/test_package.py checks all of them.
+version = "0.4.23"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+# PyO3 0.30's floor; resolver 3 picks dependency versions that compile on it
+rust-version = "1.85"
+resolver = "3"
+
+[lib]
+name = "_lorefile"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The program rides in the same native file (`lorefile`, `python -m lorefile`), so `cli` is always on.
+lorefile = { path = "../..", default-features = false, features = ["cli"] }
+# abi3: one wheel per computer for every Python from 3.10 up.
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+pythonize = "0.30"
+serde = "1"
+serde_json = "1"
+
+[features]
+# The program's own defaults (decision 8): a check reads parquet and duckdb rows, history needs no git
+# program, and every command is there, so a space answers in Python as it does on the command line.
+# CI's quick build turns them off (`--no-default-features`): no DuckDB to compile.
+default = ["duckdb", "rdf", "xlsx", "git-builtin", "bucket"]
+duckdb = ["lorefile/duckdb"]
+rdf = ["lorefile/rdf"]
+xlsx = ["lorefile/xlsx"]
+git-builtin = ["lorefile/git-builtin"]
+bucket = ["lorefile/bucket"]
+
+[profile.release]
+# the release binaries' own settings: one native file holds the library and the program
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
