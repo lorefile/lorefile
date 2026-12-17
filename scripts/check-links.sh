@@ -3,7 +3,7 @@
 # libraries, so the binary starts on a computer that has nothing installed. On macOS every library
 # must be under /usr/lib or /System/Library (not Homebrew's /opt/homebrew or /usr/local); on Linux
 # no OpenSSL or libgit2 may be linked (both are compiled in) and every library must come from the
-# system's own folders. Windows is not checked here. Usage: sh scripts/check-links.sh <binary>...
+# system's own folders. Windows is not checked here. Usage: sh scripts/check-links.sh <binary or library>...
 set -eu
 
 if [ "$#" -eq 0 ]; then
@@ -19,9 +19,14 @@ for bin in "$@"; do
   fi
   case "$(uname -s)" in
     Darwin)
-      # the first line names the file itself; each other line is one library and its versions
+      # the first line names the file itself; each other line is one library and its versions. A
+      # library (the Python package's native file) also lists its own name, its install id: not a link
+      own=$(otool -D "$bin" | tail -n +2)
       libs=$(otool -L "$bin" | tail -n +2 | sed -e 's/^[[:space:]]*//' -e 's/ (.*$//')
       for lib in $libs; do
+        if [ -n "$own" ] && [ "$lib" = "$own" ]; then
+          continue
+        fi
         case "$lib" in
           /usr/lib/* | /System/Library/*) ;;
           *)

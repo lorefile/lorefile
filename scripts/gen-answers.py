@@ -12,7 +12,8 @@ Run it after `LOREFILE_BLESS=1 cargo test surface` rewrote stability/api.txt. CI
 bindings/python/tests/test_package.py does too.
 
 A field is named as in the answer's JSON (a `serde(rename)` is followed), and `to_dict()` leaves out
-what serde leaves out (`skip_serializing_if`), so `to_dict()` equals the Rust answer's JSON.
+what serde leaves out (`skip_serializing_if`), so `to_dict()` equals the Rust answer's JSON as a value.
+A serde attribute it doesn't model (`rename_all`, `flatten`, `serialize_with`, …) stops it.
 Fields that carry rows or free JSON (`serde_json::Value`: `record`, `detail`, `value`) stay plain
 dicts. A type this script can't map stops it, so a new kind of field is mapped on purpose.
 """
@@ -72,8 +73,14 @@ PLAIN = {
 }
 
 
+# The serde attributes a field may carry for this script to say its JSON truly; any other stops it.
+FIELD_ATTRS = re.compile(r'^serde\((?:rename = "[^"]+"|skip_serializing_if = "[^"]+"|skip)(?:, (?:rename = "[^"]+"|skip_serializing_if = "[^"]+"))*\)$')
+
+
 class Field:
     def __init__(self, rust, ty, attrs, experimental):
+        if attrs and not FIELD_ATTRS.match(attrs):
+            sys.exit(f"gen-answers: {rust}: {attrs} is a serde attribute this script doesn't model (it knows rename, skip and skip_serializing_if): teach it, so to_dict() stays the Rust JSON")
         self.rust = rust
         self.ty = ty
         rename = re.search(r'rename = "([^"]+)"', attrs)
@@ -116,6 +123,9 @@ def parse(text):
 def wanted(types):
     """The answer types: serialized structs, and the enums they name."""
     structs = {n: t for n, t in types.items() if t["kind"] == "struct" and "Serialize" in t["head"]}
+    for n, t in structs.items():
+        if "serde(" in t["head"]:
+            sys.exit(f"gen-answers: struct {n} carries {t['head']}: a serde attribute on a struct (rename_all, …) is one this script doesn't model")
     enums = {}
     for n, t in types.items():
         if t["kind"] != "enum" or "Serialize" not in t["head"]:
@@ -180,10 +190,11 @@ def generate(text):
         "# Rust answers (`LOREFILE_BLESS=1 cargo test surface`), run `python3 scripts/gen-answers.py`.",
         '"""The answers Lorefile gives, as frozen dataclasses (one for each answer type of the Rust library).',
         "",
-        "Each field is named as in the answer's JSON, the MCP and `--json` names. `to_dict()` gives that",
-        "JSON exactly (keys in alphabetical order), and `from_dict()` reads it. Rows and free JSON (`record`,",
-        "`detail`, `value`) stay plain dicts. A type or field marked [experimental] may change in any 0.4.x",
-        "release, as in Rust (STABILITY.md, rule 11); every name of this package is experimental in 0.4.x.",
+        "Each field is named as the Rust answer serializes it (for a check, MCP `validate`'s and `--json`'s",
+        "names). `to_dict()` gives the Rust answer's JSON as a value (its keys in alphabetical order), and",
+        "`from_dict()` reads it. Rows and free JSON (`record`, `detail`, `value`) stay plain dicts. A type or",
+        "field marked [experimental] may change in any 0.4.x release, as in Rust (STABILITY.md, rule 11);",
+        "every name of this package is experimental in 0.4.x.",
         '"""',
         "",
         "from __future__ import annotations",

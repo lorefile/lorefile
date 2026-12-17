@@ -2,10 +2,11 @@
 # Rust answers (`LOREFILE_BLESS=1 cargo test surface`), run `python3 scripts/gen-answers.py`.
 """The answers Lorefile gives, as frozen dataclasses (one for each answer type of the Rust library).
 
-Each field is named as in the answer's JSON, the MCP and `--json` names. `to_dict()` gives that
-JSON exactly (keys in alphabetical order), and `from_dict()` reads it. Rows and free JSON (`record`,
-`detail`, `value`) stay plain dicts. A type or field marked [experimental] may change in any 0.4.x
-release, as in Rust (STABILITY.md, rule 11); every name of this package is experimental in 0.4.x.
+Each field is named as the Rust answer serializes it (for a check, MCP `validate`'s and `--json`'s
+names). `to_dict()` gives the Rust answer's JSON as a value (its keys in alphabetical order), and
+`from_dict()` reads it. Rows and free JSON (`record`, `detail`, `value`) stay plain dicts. A type or
+field marked [experimental] may change in any 0.4.x release, as in Rust (STABILITY.md, rule 11);
+every name of this package is experimental in 0.4.x.
 """
 
 from __future__ import annotations

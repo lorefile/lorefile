@@ -4,7 +4,8 @@ The same Rust code as the `lorefile` program, MCP and the page, called in your o
 
     >>> from lorefile import Space
     >>> space = Space.load("shop/")
-    >>> c = space.check("refund_order", order="ORD-1007", rma="RET-501", customer="CUS-0103")
+    >>> card = {"payment_method_id": "PM-88213", "customer_id": "CUS-0107", "status": "active"}
+    >>> c = space.check("refund_order", order="ORD-1007", rma="RET-501", payment_method=card, customer="CUS-0103")
     >>> c.verdict                     # Verdict.FAIL, a str: c.verdict == "fail"
     >>> c.requires_approval_from      # who must say yes first; '' when nobody
 

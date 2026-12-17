@@ -507,7 +507,7 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `Space::learn_run`, `Run`, `Learned`, `LearnedClaim`,
              `RefusedClaim`; `Space::proposals`, `Space::accept`,
              `Space::dismiss`, `Decider`, `Waiting`, `WaitingArea`,
-             `Accepted`; `Space::export_markdown`,
+             `Accepted`; `Space::tool` (0.4.25); `Space::export_markdown`,
              `Space::markdown_notes`, `Space::import_markdown`,
              `MarkdownOptions`, `Exported`, `MarkdownNote`, `Import`
              (0.4.4); `Server`,
@@ -604,7 +604,6 @@ Releases    (0.4.23) named releases: the branches `releases/<id>` and
              their marker commit's last lines, the `releases` tool and
              its answer, `release` on describe, search, list, summary,
              neighbors and path and the `read_from` they answer with,
-             `Space::tool` (0.4.25);
              summary's release line, the page's `/api/releases*` and
              `X-Lorefile-Release`, and the events `release_marked` and
              `release_removed` (`Event::ReleaseMarked`,

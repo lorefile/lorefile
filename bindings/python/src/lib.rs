@@ -17,7 +17,7 @@
 
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PyList, PyTuple};
 use pythonize::{depythonize, pythonize};
 use serde_json::{Map, Value as Json};
 use std::collections::BTreeMap;
@@ -84,9 +84,30 @@ fn dataclass(py: Python<'_>, name: &str, json: &Json) -> PyResult<Py<PyAny>> {
     Ok(class.call_method1("from_dict", (dict,))?.unbind())
 }
 
-/// A Python value as JSON: a dict, a list or tuple, a str, an int, a float, a bool or None.
+/// A Python value as JSON: a dict, a list or tuple, a str, an int, a float, a bool or None. A NaN
+/// or an infinity is refused: JSON has none, and read as null it would quietly change what a rule
+/// reads.
 fn json_of(what: &str, value: &Bound<'_, PyAny>) -> PyResult<Json> {
+    finite(what, value)?;
     depythonize::<Json>(value).map_err(|e| PyTypeError::new_err(format!("{} must be JSON-like (a dict, list, str, number, bool or None): {}", what, e)))
+}
+
+/// Refuse a float that is NaN or infinite, anywhere inside a value.
+fn finite(what: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    if let Ok(f) = value.cast::<PyFloat>() {
+        if !f.value().is_finite() {
+            return Err(PyTypeError::new_err(format!("{} holds {}, which JSON can't say: give a number or None", what, f.value())));
+        }
+    } else if let Ok(d) = value.cast::<PyDict>() {
+        for (_, v) in d.iter() {
+            finite(what, &v)?;
+        }
+    } else if value.cast::<PyList>().is_ok() || value.cast::<PyTuple>().is_ok() {
+        for v in value.try_iter()? {
+            finite(what, &v?)?;
+        }
+    }
+    Ok(())
 }
 
 /// A dict's entries as (name, JSON), in the dict's order.
@@ -169,6 +190,11 @@ impl Space {
         metrics: Option<&Bound<'_, PyDict>>,
         more: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
+        // `inputs` is given by position: `inputs={…}` would be one input called `inputs`, which a check
+        // ignores when the action doesn't take it, so a check could pass on nothing it was meant to read
+        if inputs.is_none() && more.map(|m| m.get_item("inputs")).transpose()?.flatten().is_some_and(|v| v.cast::<PyDict>().is_ok()) {
+            return Err(PyTypeError::new_err("give the inputs dict by position: check(action, {\"order\": …}). `inputs={…}` reads as one input called `inputs`"));
+        }
         let mut ask = lorefile::Inputs::new();
         let mut given = std::collections::BTreeSet::new();
         for (name, value) in entries("input", inputs)?.into_iter().chain(entries("input", more)?) {
@@ -250,8 +276,9 @@ impl Space {
     }
 
     /// [experimental] Accept a proposal for a named person, through the page's save gate: compiled
-    /// again on today's files, refused if the space would have an error or changed since it was
-    /// listed, written, committed when the space has its own history, recorded with who accepted.
+    /// again on today's files, refused if the space would have an error or if the files it writes
+    /// changed since it was listed, written, committed when the space has its own history, recorded
+    /// with who accepted. This space keeps answering from the files it read: `refresh()` after.
     fn accept(&self, py: Python<'_>, proposal: &Bound<'_, PyAny>, decider: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let proposal = proposal.cast::<Proposal>().map_err(|_| PyTypeError::new_err("accept takes a Proposal from space.proposals(), which keeps what the person was shown"))?.get();
         let decider = decider.cast::<Decider>().map_err(|_| PyTypeError::new_err("accept takes a Decider: Decider.person(\"Sam\")"))?.get();
@@ -261,8 +288,10 @@ impl Space {
 
     /// The same space, with `f` as the function a guardrail reads by `name`: a rule calls it as
     /// `app("fraud_score", order.order_id)` and `f` gets the values after the name. It returns a
-    /// JSON-like value; one that raises makes that guardrail unknown, never a pass. The space you
-    /// call this on is not changed: use the one it returns.
+    /// JSON-like value and only works one out: rules decide when it runs and with what, so it must
+    /// not act. One that raises, or takes longer than the core allows, makes that guardrail unknown,
+    /// never a pass; the rule's error names the exception's class only. The space you call this on
+    /// is not changed: use the one it returns.
     fn function(&self, py: Python<'_>, name: &str, f: Py<PyAny>) -> PyResult<Space> {
         if !f.bind(py).is_callable() {
             return Err(PyTypeError::new_err(format!("function({:?}, …) takes a callable, such as a def or a lambda", name)));
@@ -272,7 +301,9 @@ impl Space {
             Python::attach(|py| {
                 let args = args.iter().map(|a| pythonize(py, a)).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
                 let args = PyTuple::new(py, args).map_err(|e| e.to_string())?;
-                let out = f.bind(py).call1(args).map_err(|e| format!("the app function {} raised {}", label, e))?;
+                // only the exception's class: its words may carry what it was reading (an address with a
+                // key in it), and a rule's error reaches answers and agents
+                let out = f.bind(py).call1(args).map_err(|e| format!("the app function {} raised {}", label, e.get_type(py).name().map(|n| n.to_string()).unwrap_or_else(|_| "an exception".into())))?;
                 depythonize::<Json>(&out).map_err(|e| format!("the app function {} returned a value that is not JSON-like: {}", label, e))
             })
         });
@@ -363,8 +394,7 @@ impl Proposal {
 }
 
 /// [experimental] Who decides on a proposal: a person or a team, by name, never an agent.
-/// `Decider.person("Sam")`, optionally `.app("assistant")` (your app's name in the record) and
-/// `.reason("…")`.
+/// `Decider.person("Sam")`, optionally `.app("assistant")` (your app's name in the record).
 #[pyclass(module = "lorefile", name = "Decider", frozen)]
 struct Decider {
     inner: lorefile::Decider,
@@ -385,11 +415,6 @@ impl Decider {
         Decider { inner: self.inner.clone().app(name), said: format!("{}.app({:?})", self.said, name) }
     }
 
-    /// Why, in the person's words.
-    fn reason(&self, why: &str) -> Decider {
-        Decider { inner: self.inner.clone().reason(why), said: format!("{}.reason({:?})", self.said, why) }
-    }
-
     fn __repr__(&self) -> String {
         self.said.clone()
     }
@@ -399,14 +424,17 @@ impl Decider {
 /// exit code. For `lorefile._cli.main`: the `lorefile` command and `python -m lorefile`.
 #[pyfunction]
 fn cli_main(py: Python<'_>, args: Vec<OsString>) -> i32 {
-    let result = py.detach(|| lorefile::__cli_main_from(args));
+    // a panic was already told on stderr by Rust's hook: end as the binary does (101), not with a
+    // Python traceback
+    let result = py.detach(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lorefile::__cli_main_from(args))));
     let code = match result {
-        Ok(()) => 0,
+        Ok(Ok(())) => 0,
         // as a Rust `main` returning an error says it
-        Err(e) => {
+        Ok(Err(e)) => {
             eprintln!("Error: {:?}", e);
             1
         }
+        Err(_) => 101,
     };
     // Python, not Rust, ends this process: what the program printed is written out now
     let _ = std::io::Write::flush(&mut std::io::stdout());

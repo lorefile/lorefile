@@ -12,8 +12,8 @@ version = "0.4.23"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
-# PyO3 0.30's floor; resolver 3 picks dependency versions that compile on it
-rust-version = "1.85"
+# the core crate's floor (PyO3 0.30 needs 1.85); resolver 3 picks dependency versions that compile on it
+rust-version = "1.87"
 resolver = "3"
 
 [lib]

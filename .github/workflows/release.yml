@@ -270,12 +270,15 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             manylinux: "2_28"
-          # No crt-static: Python ships the C runtime the wheel needs.
+          # crt-static, as the binary: Python ships the C runtime but not the C++ one (MSVCP140.dll)
+          # DuckDB needs, so it is compiled in
           - target: x86_64-pc-windows-msvc
             os: windows-2022
+            rustflags: -C target-feature=+crt-static
     env:
       # DuckDB is C++17; macOS 11 is the oldest release its build supports cleanly.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v4
       # the oldest Python the wheels support: the smoke test below runs on it
@@ -297,6 +300,8 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
           rust-toolchain: stable
+          # the maturin this was tested with, not whatever is newest on the day
+          maturin-version: v1.16.0
           args: --release --locked --out dist
           # inside the manylinux container: libgit2's OpenSSL is compiled from source, and its
           # build needs perl's IPC::Cmd, which the image leaves out
@@ -305,18 +310,15 @@ jobs:
       # As for the binaries (#54): a native file that loads a library the runner happens to have
       # passes here and fails on a computer without it.
       - name: check the native file links only the system's libraries
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           python -m zipfile -e bindings/python/dist/*.whl "$RUNNER_TEMP/unpacked"
           ls -l "$RUNNER_TEMP/unpacked/lorefile"
-          sh scripts/check-links.sh "$RUNNER_TEMP"/unpacked/lorefile/_lorefile*.so
-
-      - name: check the wheel's metadata (twine check)
-        shell: bash
-        run: |
-          python -m pip install --quiet twine
-          python -m twine check --strict bindings/python/dist/*.whl
+          if [ "$RUNNER_OS" = Windows ]; then
+            python scripts/check-dll-imports.py "$RUNNER_TEMP"/unpacked/lorefile/_lorefile*.pyd
+          else
+            sh scripts/check-links.sh "$RUNNER_TEMP"/unpacked/lorefile/_lorefile*.so
+          fi
 
       - name: install the wheel in a fresh virtual environment and use it
         if: matrix.cross != true
@@ -387,7 +389,7 @@ jobs:
           cat >> notes.md <<EOF
 
           ---
-          **Install:** \`npx lorefile@$VERSION serve\` ·\`docker run -p 7070:7070 -v lorefile-spaces:/spaces $IMAGE:$VERSION\` · \`cargo install lorefile --version $VERSION --locked\` · or a binary below.
+          **Install:** \`npx lorefile@$VERSION serve\` · \`pip install lorefile==$VERSION\` (the Python library and the program) · \`docker run -p 7070:7070 -v lorefile-spaces:/spaces $IMAGE:$VERSION\` · \`cargo install lorefile --version $VERSION --locked\` · or a binary below.
 
           Each archive has a \`.sha256\` next to it and \`checksums.txt\` lists them all. Third-party licences are in each archive.
           EOF
@@ -563,7 +565,7 @@ jobs:
           exit "$missing"
       - name: check the wheels' metadata (twine check)
         run: |
-          python -m pip install --quiet twine
+          python -m pip install --quiet "twine==7.0.0"
           python -m twine check --strict dist/*.whl
       - name: what a release would upload
         if: env.MODE == 'dry-run'
@@ -597,6 +599,25 @@ jobs:
           pattern: wheel-*
           path: dist
           merge-multiple: true
+      # what is uploaded is checked here, on this download, as pypi-check checked its own: five
+      # wheels of this version, one per computer, and nothing else
+      - name: exactly the five wheels, of this version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          ls -l dist
+          missing=0
+          for platform in macosx_11_0_arm64 macosx_11_0_x86_64 manylinux_2_28_x86_64 manylinux_2_28_aarch64 win_amd64; do
+            if ! ls dist/lorefile-"$VERSION"-cp310-abi3-*"$platform"*.whl >/dev/null 2>&1; then
+              echo "::error title=Missing wheel::no $platform wheel of lorefile $VERSION"
+              missing=1
+            fi
+          done
+          if [ "$(ls dist | wc -l)" -ne 5 ]; then
+            echo "::error title=Wheels::expected five wheels in dist, one per computer, and nothing else"
+            missing=1
+          fi
+          exit "$missing"
       - name: upload the wheels (trusted publishing)
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

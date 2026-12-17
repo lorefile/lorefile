@@ -19,17 +19,19 @@ BEFORE (0.4.24)                                         AFTER (0.4.25)
 npm i -g lorefile        # the program, another way      pip install lorefile     # library + program
 out = subprocess.run(["lorefile", "check",               from lorefile import Space
   "refund_order", "order=ORD-1007", "rma=RET-501",        space = Space.load("shop/")
-  "customer=CUS-0103", "--json", "--dir", "shop/"],       c = space.check("refund_order", order="ORD-1007",
-  capture_output=True, text=True)                             rma="RET-501", payment_method=card,
-c = json.loads(out.stdout)                                    customer="CUS-0103")
-c["verdict"]             # 'fail', one process a check    c.verdict                # Verdict.FAIL == "fail"
+  f"payment_method={card}", "customer=CUS-0103",          c = space.check("refund_order", order="ORD-1007",
+  "--json", "--dir", "shop/"],                                rma="RET-501", payment_method=card,
+  capture_output=True, text=True)                             customer="CUS-0103")
+c = json.loads(out.stdout)                               c.verdict                # Verdict.FAIL == "fail"
+c["verdict"]             # 'fail', one process a check
                                                           [r.id for r in c.results if not r.passed]   # ['RT-005']
 ```
 
 - **The calls.** `Space.load` and `Space.from_files`; `check` (inputs as a dict, as keywords or both, with `caller`, `kinds` and `metrics`), `summary`, `where_is`, `validate`, `plan`, `propose`, `proposals`, `accept` with `Decider.person("Sam")`, `function` (a rule's `app("name", …)` calls a Python function), `include_private`, `is_stale`, `refresh`, and `tool` for MCP's other read tools. Each is the Rust library's call: the same answers, refusals and writes. A proposal listed by `proposals()` keeps what the person was shown, so `accept` is refused when the space changed since, as on the page.
-- **Answers** are frozen dataclasses named as the Rust types (`Check`, `RuleResult`, `WhereIs`, `Report`, `Plan`, `Queued`, `Accepted`, …), with fields named as in the MCP JSON and `to_dict()` for that JSON; `Verdict`, `Severity` and `Level` are `str` enums. They are generated from `stability/api.txt` by `scripts/gen-answers.py`, and CI fails when the generated file is out of date, so a field added in Rust reaches Python in the same change.
+- **Answers** are frozen dataclasses named as the Rust types (`Check`, `RuleResult`, `WhereIs`, `Report`, `Plan`, `Queued`, `Accepted`, …), with fields named as the Rust answer serializes them (a check's are MCP `validate`'s) and `to_dict()` for that JSON; `Verdict`, `Severity` and `Level` are `str` enums. They are generated from `stability/api.txt` by `scripts/gen-answers.py`, and CI fails when the generated file is out of date, so a field added in Rust reaches Python in the same change.
 - **Errors** are `LorefileError` and its six cases, named as in Rust: `NotFoundError`, `IoError`, `NewerFormatError`, `RefusedError`, `InvalidError`, `ConflictError`, each with `message`, `code` and `diagnostics`.
-- **Threads.** Every call lets go of Python's lock while Rust works, so other threads run, and a guardrail's Python function is called while its check waits. A function that raises makes its guardrail unknown, never a pass.
+- **Threads.** Every call lets go of Python's lock while Rust works, so other threads run, and a guardrail's Python function is called while its check waits. A function that raises makes its guardrail unknown, never a pass; the rule's error names the exception's class, never its words.
+- **`Space::tool` and private definitions.** Whether private definitions show is the space's own switch: `tool(…, include_private=True)` on a space not asked with `include_private()` is refused, though MCP's own refusal tells a local caller to ask that way.
 - **The program in the same install.** `lorefile --version`, `lorefile serve`, `lorefile mcp` and `python -m lorefile …` run the program built into the package, with the release binaries' features (DuckDB, the built-in git). Ctrl+C stops it, as it stops the binary.
 - **Tested** on each pull request without DuckDB: every pinned verdict through Python, from the same list `tests/library_pins.rs` reads, with each whole answer equal to `lorefile check --json` from the program in the same package; the API; and the program (on the PATH, `python -m`, MCP over stdio, Ctrl+C). The release builds the five wheels and installs and uses each on its own runner (the Intel Mac's is cross-built and not run). Not yet tried by anyone outside.
 
@@ -41,7 +43,9 @@ None. Every pinned verdict holds.
 
 - **No wheel for other computers yet**: musl Linux (Alpine), Linux older than glibc 2.28, 32-bit Windows, Windows on Arm, and the free-threaded Python builds (3.13t, 3.14t). pip says it finds no wheel; `cargo install lorefile` works there. No source package either, on purpose: it would start a long compile that needs Rust, `perl` and `make`.
 - **No `asyncio` calls**: the calls are plain functions. `await asyncio.to_thread(space.check, …)` runs one off the event loop, since a call lets go of Python's lock.
-- **Not in Python yet**: `Server` and `Host` (the program's `lorefile serve` serves the page and MCP), `on_event`, `learn_run`, the Markdown export and import, Push, Pull and Sync, `dismiss`, `Verified`, and stores of your own (`Space.from_files` keeps files in memory only). Ask if you need one.
+- **Not in Python yet**: `Server` and `Host` (the program's `lorefile serve` serves the page and MCP), `on_event`, `learn_run`, the Markdown export and import, Push, Pull and Sync, `dismiss` (and so `Decider.reason`), `Verified`, and stores of your own (`Space.from_files` keeps files in memory only). Ask if you need one.
+- **Values are Python's own**: the command line trims `order= ORD-1007` and Python passes `" ORD-1007"` as given, and a str that looks like JSON stays a str. A check gives the program's verdict for the same values.
+- **Ctrl+C in your own Python** reaches Python when a call returns: a long check (an app function given up on, a big parquet read) finishes first.
 - **The Intel Mac wheel is built on Apple silicon and not run there**, as the Intel Mac binary isn't.
 - **Every name of the package is experimental in 0.4.x**, so a name may change in a 0.4.x release; answer fields follow the Rust library's levels.
 

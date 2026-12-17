@@ -13,7 +13,7 @@ import urllib.request
 
 import lorefile
 import pytest
-from conftest import REPO, SHOP, free_port, program
+from conftest import REPO, free_port, program
 
 
 def test_python_m_lorefile_says_its_version():
@@ -38,23 +38,13 @@ def test_validate_and_exit_codes_pass_through():
     assert gone.returncode != 0
 
 
-def test_mcp_starts_over_stdio_and_answers():
-    p = subprocess.Popen(program("mcp", "--dir", str(SHOP)), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pytest", "version": "1"}}}
-        p.stdin.write(json.dumps(hello) + "\n")
-        p.stdin.flush()
-        line = p.stdout.readline()
-        answer = json.loads(line)
-        assert answer["id"] == 1 and "serverInfo" in answer["result"], line
-    finally:
-        p.stdin.close()
-        try:
-            p.wait(20)
-        except subprocess.TimeoutExpired:  # pragma: no cover
-            p.kill()
-            raise
-    assert p.returncode == 0, p.stderr.read()
+def test_mcp_starts_over_stdio_answers_and_stops_when_its_client_hangs_up(shop):
+    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pytest", "version": "1"}}}
+    # one line in, then stdin closes: the server answers and ends; never waits longer than a minute
+    out = subprocess.run(program("mcp", "--no-examples", "--dir", str(shop)), input=json.dumps(hello) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0, out.stderr
+    answer = json.loads(out.stdout.splitlines()[0])
+    assert answer["id"] == 1 and "serverInfo" in answer["result"], out.stdout
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Ctrl+C is a console event on Windows, not a signal a test can send")

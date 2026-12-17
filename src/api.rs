@@ -1350,8 +1350,11 @@ impl Space {
     /// [`Space::summary`] and the rest don't wrap. It is the path those take (a local caller, edits
     /// off, never cut to MCP's size ceiling, private definitions left out unless
     /// [`Space::include_private`]). An answer that is JSON comes back as JSON; one in words (a
-    /// `summary`'s Markdown) as a JSON string. Its fields are the tool's, as `stability/answers.txt`
-    /// pins them for the stable tools.
+    /// `summary`'s Markdown, `search`'s "No matches for …") as a JSON string. Its fields are the
+    /// tool's, as `stability/answers.txt` pins them for the stable tools. The arguments are taken
+    /// as a local caller's: a `caller` is taken as said, as `lorefile check --caller` takes it,
+    /// so an app that passes on an agent's arguments sets `caller` itself (or checks with
+    /// [`Inputs::verified`]).
     ///
     /// ```
     /// let space = lorefile::Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
@@ -1364,9 +1367,10 @@ impl Space {
     /// # Errors
     ///
     /// [`Error::Refused`] for a tool that writes (`propose_patch` and the other propose tools: use
-    /// [`Space::propose`] or [`Space::learn_run`]) or isn't one, and for an answer MCP marks as an
-    /// error, in MCP's words: an unknown name, a private one asked without
-    /// [`Space::include_private`].
+    /// [`Space::propose`] or [`Space::learn_run`]) or isn't one; for an `include_private` argument
+    /// on a space not asked with [`Space::include_private`] (whether private definitions show is
+    /// the space's own switch, never an argument's); and for an answer MCP marks as an error, in
+    /// MCP's words: an unknown name, a private one asked without [`Space::include_private`].
     pub fn tool(&self, name: &str, args: serde_json::Value) -> Result<serde_json::Value, Error> {
         let reads: Vec<&str> = crate::mcp::READ_TOOLS.iter().copied().filter(|t| *t != "spaces").collect();
         if !reads.contains(&name) {
@@ -1377,6 +1381,11 @@ impl Space {
             Json::Object(o) => Json::Object(o),
             other => return Err(Error::Refused { message: format!("a tool's arguments are a JSON object, not {}", other) }),
         };
+        // MCP lets a local caller ask for private definitions with `include_private: true`; here the
+        // space decides, so an argument (which an app may pass on from an agent) never turns them on
+        if !self.private && args.get("include_private").is_some_and(|v| !matches!(v, Json::Null | Json::Bool(false))) {
+            return Err(Error::Refused { message: "`include_private` is not an argument here: private definitions show only on a space asked with Space::include_private()".to_string() });
+        }
         let text = self.call(name, args, crate::mcp::LIBRARY_VIA)?;
         Ok(serde_json::from_str(&text).unwrap_or(Json::String(text)))
     }

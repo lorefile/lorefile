@@ -53,6 +53,13 @@ def test_inputs_come_as_a_dict_as_keywords_or_both_but_not_twice(clock):
         space.check("refund_order", {"order": "ORD-1007"}, order="ORD-1008")
     with pytest.raises(TypeError, match="JSON-like"):
         space.check("refund_order", order=object())
+    # `inputs=` would be one input called `inputs`, which a check ignores: refused
+    with pytest.raises(TypeError, match="by position"):
+        space.check("refund_order", inputs={"order": "ORD-1007"})
+    # JSON has no NaN or infinity: refused rather than read as null
+    for bad in (float("nan"), float("inf"), {"total_usd": float("-inf")}, [1.0, float("nan")]):
+        with pytest.raises(TypeError, match="JSON can't say"):
+            space.check("refund_order", order=bad)
 
 
 def test_an_unknown_action_is_refused_in_the_programs_words():
@@ -154,10 +161,14 @@ def test_a_guardrail_calls_a_python_function_the_app_gives(tmp_path):
     assert asked == ["O-1", "O-2"]
     # the space it was called on is unchanged: without the function the guardrail can't be worked out
     assert space.check("refund", order="O-1").verdict == "unknown"
-    # a function that raises makes the guardrail unknown, never a pass
-    broken = space.function("fraud_score", lambda order_id: 1 / 0)
-    c = broken.check("refund", order="O-2")
-    assert c.verdict == "unknown" and "ZeroDivisionError" in (c.results[0].error or "")
+    # a function that raises makes the guardrail unknown, never a pass; the rule's error names the
+    # exception's class only, never its words (they may carry what it was reading)
+    def leaky(order_id):
+        raise ConnectionError("https://risk.globex.example/score?api_key=sk_live_GLOBEX123")
+
+    c = space.function("fraud_score", leaky).check("refund", order="O-2")
+    assert c.verdict == "unknown" and "ConnectionError" in (c.results[0].error or "")
+    assert "sk_live" not in json.dumps(c.to_dict())
     with pytest.raises(TypeError, match="callable"):
         space.function("fraud_score", 12)
 
@@ -215,6 +226,17 @@ def test_a_space_from_files_in_memory():
         Space.from_files({"types/shift.yaml": PRIVATE["types/shift.yaml"]})
 
 
+def test_tool_never_shows_private_definitions_because_an_argument_asked(tmp_path):
+    space = Space.load(write(tmp_path, PRIVATE))
+    for asked in (True, "true", 1):
+        with pytest.raises(RefusedError, match="include_private"):
+            space.tool("describe", name="Pay", include_private=asked)
+        with pytest.raises(RefusedError, match="include_private"):
+            space.tool("summary", {"include_private": asked})
+    assert "What somebody earns." not in space.tool("summary", include_private=False)
+    assert space.include_private().tool("describe", name="Pay")["name"] == "Pay"
+
+
 def test_tool_answers_mcps_read_tools_and_refuses_the_ones_that_write():
     space = Space.load(SHOP)
     order = space.tool("describe", name="Order")
@@ -230,3 +252,5 @@ def test_dir_and_repr():
     assert str(space.dir) == str(SHOP)
     assert "Space.load(" in repr(space) and "include_private" in repr(space.include_private())
     assert repr(Decider.person("Sam").app("desk")) == 'Decider.person("Sam").app("desk")'
+    # `reason` is for a dismiss, which the package doesn't have yet: not offered, so never dropped
+    assert not hasattr(Decider.person("Sam"), "reason")

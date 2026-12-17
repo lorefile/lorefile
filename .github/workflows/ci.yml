@@ -330,6 +330,7 @@ jobs:
   python:
     name: python package (3.10, no DuckDB)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -346,7 +347,7 @@ jobs:
       - name: a virtual environment with maturin and pytest
         run: |
           python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "maturin>=1.9,<2" pytest pyyaml
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "maturin==1.16.0" pytest pyyaml
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: the adapter lints clean

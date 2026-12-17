@@ -44,5 +44,7 @@ bindings = "pyo3"
 python-source = "python"
 module-name = "lorefile._lorefile"
 features = ["pyo3/extension-module"]
-# THIRD-PARTY-LICENSES.txt is written into python/lorefile/ by release.yml before a wheel is built
+# THIRD-PARTY-LICENSES.txt is written into python/lorefile/ by release.yml before a wheel is built.
+# maturin leaves out what .gitignore names (a stale native file from `maturin develop`, *.so), so that
+# file must never be ignored there.
 exclude = ["python/lorefile/__pycache__/**"]

@@ -34,6 +34,23 @@ def test_one_version_everywhere():
         assert locked_version(lock, "lorefile") == crate, f"{lock}: run cargo update -p lorefile there"
 
 
+def locked(lock):
+    """Every package of a Cargo.lock: name → its versions."""
+    out = {}
+    for name, version in re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', lock.read_text()):
+        out.setdefault(name, set()).add(version)
+    return out
+
+
+def test_the_wheel_compiles_the_versions_the_program_does():
+    # bindings/python/Cargo.lock is its own: a fix to a dependency in the crate's lock (DuckDB,
+    # OpenSSL) reaches the wheel only if this one moves too (`cargo update -p <crate>
+    # --manifest-path bindings/python/Cargo.toml`)
+    crate, wheel = locked(REPO / "Cargo.lock"), locked(HERE / "Cargo.lock")
+    differ = {n: (sorted(crate[n]), sorted(wheel[n])) for n in crate.keys() & wheel.keys() if crate[n] != wheel[n] and n != "lorefile"}
+    assert not differ, f"bindings/python/Cargo.lock compiles other versions than Cargo.lock: {differ}"
+
+
 def test_the_generated_answers_are_current():
     out = subprocess.run([sys.executable, str(REPO / "scripts" / "gen-answers.py"), "--check"], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr + out.stdout

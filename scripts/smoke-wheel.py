@@ -28,7 +28,7 @@ print(json.dumps({"verdict": c.verdict.value, "failed": [r.id for r in c.results
 """
 LICENCES = """
 import importlib.resources
-text = importlib.resources.files("lorefile").joinpath("THIRD-PARTY-LICENSES.txt").read_text()
+text = importlib.resources.files("lorefile").joinpath("THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
 assert "pyo3" in text and "duckdb" in text.lower(), "THIRD-PARTY-LICENSES.txt lacks pyo3 or DuckDB"
 print(len(text.splitlines()), "lines")
 """
@@ -36,7 +36,8 @@ print(len(text.splitlines()), "lines")
 
 def run(cmd, **kw):
     print("$", " ".join(str(c) for c in cmd), flush=True)
-    out = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, **kw)
+    # UTF-8 on every runner: Windows would read the program's output as cp1252
+    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", cwd=ROOT, **kw)
     if out.returncode != 0:
         sys.exit(f"failed ({out.returncode}):\n{out.stdout}\n{out.stderr}")
     print(out.stdout.strip())
@@ -65,7 +66,7 @@ def main():
         assert got["verdict"] == "fail" and got["failed"] == ["RT-005"] and got["version"] == version, got
         # MCP over stdio: it starts, answers, and stops when its client hangs up
         hello = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}}})
-        mcp = subprocess.run([python, "-m", "lorefile", "mcp", "--dir", "examples/ecommerce"], input=hello + "\n", capture_output=True, text=True, cwd=ROOT, timeout=60)
+        mcp = subprocess.run([python, "-m", "lorefile", "mcp", "--no-examples", "--dir", "examples/ecommerce"], input=hello + "\n", capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=60)
         assert mcp.returncode == 0 and json.loads(mcp.stdout.splitlines()[0])["result"]["serverInfo"], mcp.stdout + mcp.stderr
         print("mcp: answered initialize")
         if release:

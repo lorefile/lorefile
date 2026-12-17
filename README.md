@@ -2891,15 +2891,16 @@ Stable in every 0.4.x release ([STABILITY.md](STABILITY.md)): `validate`, `check
 
 ## Use Lorefile from Python
 
-\[experimental, 0.4.25\] `pip install lorefile` gives a Python agent the library: it asks a space what an agent would ask over MCP, as a function call in its own process, with typed answers. It is the same Rust code the `lorefile` program runs, compiled into the package, not written again in Python, so a check answers in Python exactly as `lorefile check` does. The same install puts the `lorefile` program on the PATH.
+\[experimental, 0.4.25\] `pip install lorefile` gives a Python agent the library: it asks a space what an agent would ask over MCP, as a function call in its own process, with typed answers. It is the same Rust code the `lorefile` program runs, compiled into the package, not written again in Python, so a check answers in Python as `lorefile check` does for the same inputs. The same install puts the `lorefile` program on the PATH.
 
 **Before.** A Python agent ran the program for each check and read its text, and the program had to be installed some other way first (npm, Docker, a download):
 
 ```python
 import json, subprocess
+card = '{"payment_method_id": "PM-88213", "customer_id": "CUS-0107", "status": "active"}'
 out = subprocess.run(
     ["lorefile", "check", "refund_order", "order=ORD-1007", "rma=RET-501",
-     "customer=CUS-0103", "--json", "--dir", "shop/"],
+     f"payment_method={card}", "customer=CUS-0103", "--json", "--dir", "shop/"],
     capture_output=True, text=True)
 c = json.loads(out.stdout)          # a process per check, and a dict to dig through
 ```
@@ -2917,7 +2918,7 @@ c = space.check("refund_order", order="ORD-1007", rma="RET-501",
 c.verdict                                  # Verdict.FAIL, a str: c.verdict == "fail"
 [r.id for r in c.results if not r.passed]  # ['RT-005']: CUS-0103 did not place ORD-1007
 c.requires_approval_from                   # '' : nobody has to say yes first
-c.to_dict()                                # exactly what `lorefile check --json` prints
+c.to_dict()                                # the answer as JSON, field for field `lorefile check --json`'s
 ```
 
 What happens inside:
@@ -2943,14 +2944,14 @@ Then do what the verdict says, as in Rust: `pass` or `warn` with nobody in `c.re
 | `space.where_is("Order")` | `WhereIs`: where its rows live |
 | `space.validate()` | `Report`, with `.ok`, `.errors()`, `.warnings()` |
 | `space.plan(ops)`, `space.propose(ops, reason=…, agent=…)` | what a change would write (writes nothing); queue it for a person |
-| `space.proposals()`, `space.accept(p, Decider.person("Sam"))` | what waits, and an accept through the page's save gate |
+| `space.proposals()`, `space.accept(p, Decider.person("Sam"))` | what waits, and an accept through the page's save gate (refused if the files it writes changed since it was listed; then `space = space.refresh()`) |
 | `space.function("fraud_score", f)` | a space whose rules may call `app("fraud_score", …)`: your Python function |
 | `space.include_private()`, `space.is_stale()`, `space.refresh()` | as in Rust |
-| `space.tool("search", query="refund")` | any of MCP's tools that only read (`search`, `list`, `describe`, `neighbors`, …); one that writes is refused |
+| `space.tool("search", query="refund")` | any of MCP's tools that only read (`search`, `list`, `describe`, `neighbors`, …), as a dict, or a str for an answer in words (`search` with no hit says "No matches for …"); one that writes is refused, and so is `include_private=True` (ask with `space.include_private()`) |
 
-`ops` are the ops MCP `propose_patch` takes: `[{"op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order."}]`. A space is never changed by a call: `include_private()`, `function()` and `refresh()` return another one (`space = space.function("fraud_score", score)`).
+Give `check` its inputs dict by position (`space.check("refund_order", {"order": "ORD-1007"})`) or as keywords; `inputs={…}` is refused, since it would be one input called `inputs`. Values go in as Python's own: a dict is a row, `True` is `true`; a NaN or an infinity is refused. `ops` are the ops MCP `propose_patch` takes: `[{"op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order."}]`. A space is never changed by a call: `include_private()`, `function()` and `refresh()` return another one (`space = space.function("fraud_score", score)`).
 
-Answers are frozen dataclasses named as the Rust types (`Check`, `RuleResult`, `WhereIs`, `Plan`, `Queued`, `Accepted`, …), generated from `stability/api.txt`, with fields named as in the MCP JSON and `to_dict()` for that JSON. `Verdict`, `Severity` and `Level` are `str` enums. Errors are `LorefileError` and its six cases, named as in Rust: `NotFoundError`, `IoError`, `NewerFormatError`, `RefusedError`, `InvalidError`, `ConflictError`, each with `message` (the program's sentence), `code` (`"E019"`, or an `InvalidError`'s first error code) and `diagnostics`.
+Answers are frozen dataclasses named as the Rust types (`Check`, `RuleResult`, `WhereIs`, `Plan`, `Queued`, `Accepted`, …), generated from `stability/api.txt`, with fields named as the Rust answer serializes them (a `Check`'s are MCP `validate`'s) and `to_dict()` for that JSON. `Verdict`, `Severity` and `Level` are `str` enums. Errors are `LorefileError` and its six cases, named as in Rust: `NotFoundError`, `IoError`, `NewerFormatError`, `RefusedError`, `InvalidError`, `ConflictError`, each with `message` (the program's sentence), `code` (`"E019"`, or an `InvalidError`'s first error code) and `diagnostics`.
 
 **A rule that calls your code.** A guardrail can read a Python function of your app's, as in Rust:
 
@@ -2962,11 +2963,11 @@ space = Space.load("shop/").function("fraud_score", fraud_score)
 space.check("refund", order="O-1")               # rule: app("fraud_score", order.order_id) <= 80
 ```
 
-A function that raises makes that guardrail `unknown`, never a pass. Lorefile calls it while the check waits, on a thread of its own, with a time limit.
+A function that raises makes that guardrail `unknown`, never a pass, and the rule's error names the exception's class only (its words may carry what it was reading). Lorefile calls it while the check waits, on a thread of its own, with a time limit. It works a value out and does nothing else: the space's rules decide when it runs and with what, as for a Rust app's function (STABILITY.md, rule 11).
 
-**The program in the same install.** `lorefile --version`, `lorefile serve --dir spaces`, `lorefile mcp --dir spaces` (for an AI app that starts Lorefile over stdio: `claude mcp add lorefile -- lorefile mcp --dir /path/to/spaces`) and `python -m lorefile …` all run the program built into the package. Ctrl+C stops it, as it stops the binary.
+**The program in the same install.** `lorefile --version`, `lorefile serve --dir spaces`, `lorefile mcp --dir spaces` (for an AI app that starts Lorefile over stdio, give the command's whole path, since the app may not see your virtual environment: `claude mcp add lorefile -- /path/to/venv/bin/lorefile mcp --dir /path/to/spaces`) and `python -m lorefile …` all run the program built into the package. Ctrl+C stops it, as it stops the binary. In your own Python, Ctrl+C during a call reaches Python when the call returns (Lorefile's work is Rust's).
 
-**What you get.** One wheel per computer: macOS (Apple silicon and Intel, 11 or newer), Linux (x86_64 and arm64, glibc 2.28 or newer) and Windows (x86_64), each for every Python from 3.10 up. Each holds the library and the program, built with the release binaries' features (DuckDB, so a check reads parquet and duckdb rows; the built-in git), and `THIRD-PARTY-LICENSES.txt`. On another computer pip finds no wheel and says so: use `cargo install lorefile` there. The names of this package are experimental for all of 0.4.x; answer fields follow the Rust library's levels ([STABILITY.md](STABILITY.md), rule 11). Node's package comes next, in 0.4.26.
+**What you get.** One wheel per computer: macOS (Apple silicon and Intel, 11 or newer), Linux (x86_64 and arm64, glibc 2.28 or newer) and Windows (x86_64), each for every Python from 3.10 up. Each holds the library and the program, built with the release binaries' features (DuckDB, so a check reads parquet and duckdb rows; the built-in git), and `THIRD-PARTY-LICENSES.txt`. On another computer pip finds no wheel and says so: use `cargo install lorefile` there. The names of this package are experimental for all of 0.4.x; answer fields follow the Rust library's levels ([STABILITY.md](STABILITY.md), rule 11). A Node package is planned next.
 
 ## Use it from Rust
 

@@ -2125,3 +2125,32 @@ fn tool_answers_the_read_tools_and_refuses_the_ones_that_write() {
     // nothing was written: no `.lorefile/` appeared beside the example
     assert!(!std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce/.lorefile/proposals")).exists());
 }
+
+/// Whether private definitions show is the space's own switch (`Space::include_private`): an
+/// `include_private` argument to `Space::tool`, which an app may pass on from an agent, never turns
+/// them on (0.4.25 review: MCP's own refusal tells a caller to ask with it).
+#[test]
+fn tool_never_shows_private_definitions_because_an_argument_asked() {
+    let dir = std::env::temp_dir().join(format!("lorefile-alone-tool-private-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
+    fs::write(dir.join("types/shift.yaml"), "entity: Shift\ndescription: Hours on one day.\nproperties:\n  shift_id: { type: string, key: true, description: Its number. }\n").unwrap();
+    fs::write(dir.join("types/pay.yaml"), "entity: Pay\nprivate: true\ndescription: What somebody earns.\nproperties:\n  pay_id: { type: string, key: true, description: Its number. }\n").unwrap();
+    let space = Space::load(&dir).unwrap();
+    assert!(matches!(space.tool("describe", json!({ "name": "Pay" })), Err(Error::Refused { .. })));
+    for asked in [json!(true), json!("true"), json!(1)] {
+        for (tool, args) in [("describe", json!({ "name": "Pay", "include_private": asked })), ("summary", json!({ "include_private": asked })), ("search", json!({ "query": "earns", "include_private": asked }))] {
+            match space.tool(tool, args) {
+                Err(Error::Refused { message }) => assert!(message.contains("Space::include_private()"), "{}: {}", tool, message),
+                other => panic!("{} with include_private {}: {:?}", tool, asked, other),
+            }
+        }
+    }
+    // false asks for nothing more, and the space that was asked shows it
+    assert!(!space.tool("summary", json!({ "include_private": false })).unwrap().to_string().contains("What somebody earns."));
+    let owner = space.include_private();
+    assert_eq!(owner.tool("describe", json!({ "name": "Pay" })).unwrap()["name"], "Pay");
+    assert!(owner.tool("summary", json!({ "include_private": true })).unwrap().to_string().contains("What somebody earns."));
+    let _ = fs::remove_dir_all(&dir);
+}

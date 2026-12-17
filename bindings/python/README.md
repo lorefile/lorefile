@@ -18,7 +18,7 @@ c = space.check("refund_order", order="ORD-1007", rma="RET-501",
 c.verdict                   # Verdict.FAIL  (a str: c.verdict == "fail")
 [r.id for r in c.results if not r.passed]        # ['RT-005']
 c.summary                   # names the guardrail that stops it
-c.to_dict()                 # exactly `lorefile check --json`
+c.to_dict()                 # the answer as JSON, as `lorefile check --json` gives it
 ```
 
 Lorefile never runs the action: your code does, after a check says it may (`pass` or `warn`, and
@@ -36,7 +36,8 @@ python -m lorefile mcp    # MCP over stdio, for an AI app
 Also: `space.summary(task=…)`, `space.where_is("Order")`, `space.validate().ok`, `space.plan(ops)`,
 `space.propose(ops, reason=…)`, `space.proposals()` and `space.accept(p, Decider.person("Sam"))`,
 `space.function("fraud_score", f)` for a rule's `app("fraud_score", …)`, and `space.tool("search",
-query=…)` for MCP's other read tools. Every name is experimental in 0.4.x.
+query=…)` for MCP's other read tools. A guardrail's function only works a value out; one that
+raises makes its guardrail unknown. Every name is experimental in 0.4.x.
 
 Documentation: https://github.com/lorefile/lorefile#use-lorefile-from-python · Licence: Apache-2.0
 (the wheel's THIRD-PARTY-LICENSES.txt lists what is compiled in).

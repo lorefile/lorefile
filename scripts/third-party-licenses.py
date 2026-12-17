@@ -75,7 +75,7 @@ for p in crates:
             sys.exit(f"{p['name']} {p['version']} has no {rel}: the archives would lack its bundled code's licence")
         files.append(folder / rel)
     for f in files:
-        text = f.read_text(errors="replace").strip()
+        text = f.read_text(encoding="utf-8", errors="replace").strip()
         key = hashlib.sha256(text.encode()).hexdigest()
         if key in seen:
             out += ["", f"{f.name}: the same text as {seen[key]}."]
@@ -83,5 +83,5 @@ for p in crates:
             seen[key] = f"{f.name} of {p['name']} {p['version']}"
             out += ["", f"--- {f.name}", text]
     out.append("")
-pathlib.Path(args[1]).write_text("\n".join(out) + "\n")
+pathlib.Path(args[1]).write_text("\n".join(out) + "\n", encoding="utf-8")
 print(f"{len(crates)} crates listed")

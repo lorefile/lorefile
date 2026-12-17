@@ -74,6 +74,13 @@ Publishing › Add a new pending publisher › GitHub, with PyPI project name `l
 A pending publisher does not hold the name: the first upload does, so publish soon after. Once the
 project exists, the publisher shows under the project's own Settings › Publishing.
 
+PyPI trusts the repository, the workflow's file name and the environment, not the branch or tag a
+run starts from, and GitHub makes the `pypi` environment, unprotected, the first time a job uses it.
+So also, on GitHub: Settings › Environments › `pypi` (New environment, if it isn't there yet) ›
+Deployment branches and tags › Selected branches and tags › add the tag rule `v*`; and, if you want
+to click a yes for each upload, Required reviewers › yourself. Then a run by hand on a branch, or a
+`release.yml` changed on one, can't upload to PyPI.
+
 ## The tag
 
 Tag `main`'s commit, after the merge and a `git pull`, never a branch's: the format guard refuses a

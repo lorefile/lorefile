@@ -92,14 +92,25 @@ def test_every_pinned_verdict_holds_through_the_python_package(pinned, pin, monk
             if r.id not in want["unknown"]
         )
         assert needs_duckdb, f"{pin['pin']}: pinned {want}, the package answers {got}"
-    # the whole answer, every field, is the program's `--json` (the program in this same package)
+    # the whole answer, every field, is the program's `--json` (the program in this same package),
+    # compared as JSON text: in Python True == 1 == 1.0, in JSON they differ
     out = subprocess.run(
-        program("check", pin["action"], *[str(i) for i in pin["inputs"]], "--json", "--dir", str(REPO / pinned["space"])),
+        program("check", pin["action"], *[str(i) for i in pin["inputs"]], "--json", "--no-examples", "--dir", str(REPO / pinned["space"])),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=dict(os.environ, LOREFILE_NOW=pinned["now"]),
     )
-    assert check.to_dict() == json.loads(out.stdout), f"{pin['pin']}: {out.stderr}"
+    assert out.stdout.strip(), f"{pin['pin']}: the program printed nothing: {out.stderr}"
+    assert strict(check.to_dict()) == strict(json.loads(out.stdout)), f"{pin['pin']}: {out.stderr}"
+    # an input the command line reads as `true`/`false` gives the same answer given as a Python bool
+    if any(isinstance(v, str) and v in ("true", "false") for v in inputs.values()):
+        native = {k: (v == "true") if v in ("true", "false") else v for k, v in inputs.items()}
+        assert summary(space.check(pin["action"], native, **more)) == got, f"{pin['pin']}: True/False read differently from true/false"
+
+
+def strict(answer) -> str:
+    return json.dumps(answer, sort_keys=True)
 
 
 def test_the_pins_are_all_there():
