@@ -255,3 +255,54 @@ fn a_damaged_index_or_a_lost_piece_is_said() {
     assert!(list_whole(&root).is_err(), "Sync says it can't read it");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A backlog bigger than one call moves (0.4.24's review): a piece at a time, at most `SWEEP_PIECES` a call, each
+/// piece named by the index before its cards leave, and the rest on a later call. Every list reads the same
+/// throughout, and nothing is left that no index names.
+#[test]
+fn a_big_backlog_moves_a_few_pieces_at_a_time() {
+    let root = space("backlog");
+    let total = SWEEP_PIECES * PIECE_CARDS + 250;
+    let light = |i: usize, status: &str| Proposal {
+        id: format!("p-20261201-090000-{}", i),
+        file: "glossary.yaml".into(),
+        content: format!("terms:\n  - term: dock {}\n", i),
+        reason: "the ops lead said so".into(),
+        created_at: format!("2026-12-01T{:02}:{:02}:{:02}Z", i / 3600, (i / 60) % 60, i % 60),
+        status: status.into(),
+        ok: true,
+        kind: "term".into(),
+        summary: format!("added word dock {}", i),
+        accepted_by: (status == "accepted").then(|| "Priya Shah via page".to_string()),
+        ..Default::default()
+    };
+    for i in 0..total {
+        let p = light(i, if i % 500 == 0 { "pending" } else { "accepted" });
+        std::fs::write(root.join(format!(".lorefile/proposals/{}.json", p.id)), serde_json::to_string(&p).unwrap()).unwrap();
+    }
+    let waits = total.div_ceil(500);
+    let before = shown(&list_now(&root));
+    // the first call moves ten pieces of 200, and the index names each of them
+    let moved = tidy(&root);
+    assert_eq!(moved, SWEEP_PIECES * PIECE_CARDS);
+    let named: HashSet<String> = std::fs::read_to_string(root.join(".lorefile/settled/index.jsonl")).unwrap().lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["piece"].as_str().unwrap().to_string()).collect();
+    let pieces: HashSet<String> = std::fs::read_dir(root.join(".lorefile/settled")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != INDEX).map(|n| n.trim_end_matches(".jsonl").to_string()).collect();
+    assert_eq!((pieces.len(), &pieces), (SWEEP_PIECES, &named), "every piece written is named by the index");
+    assert_eq!(loose_files(&root), total - moved);
+    assert_eq!(shown(&list_now(&root)), before, "every list reads the same halfway");
+    // the next call moves the rest
+    tidy(&root);
+    assert_eq!(loose_files(&root), waits);
+    assert_eq!(shown(&list_now(&root)), before);
+    assert_eq!(waiting(&root).len(), waits);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `list`, read without moving anything first (the test's own calls to `tidy` do the moving).
+fn list_now(root: &Path) -> Vec<Proposal> {
+    let mut out: Vec<Proposal> = loose(root, Want::All).cards.into_iter().map(|(_, _, p)| p).collect();
+    let ids: HashSet<String> = out.iter().map(|p| p.id.clone()).collect();
+    out.extend(slims(root).into_iter().filter(|p| !ids.contains(&p.id)));
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    out
+}

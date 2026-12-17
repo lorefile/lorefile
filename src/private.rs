@@ -1775,6 +1775,9 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
     // a diagnostic about a link (W135, W172: "link `Order.refunds` …") is the link's, whose subject is its
     // start: a private link's is held back whole, its two ends included (0.4.14 review)
     let link = d["message"].as_str().and_then(|m| m.strip_prefix("link `")).and_then(|m| m.split('`').next()).map(str::to_string);
+    // W194 on a link's field ("link `Order.refunds`'s field reason's description …", 0.4.24) is that field's: held back
+    // whole when the field is private, though the link is shown (0.4.24 review, B1)
+    let link_field = d["message"].as_str().and_then(|m| m.strip_prefix("link `")).and_then(|m| m.split_once("`'s field ")).map(|(l, rest)| format!("{}.{}", l, rest.split("'s ").next().unwrap_or("")));
     // a warning about a decision on a field or a link (W139, W181, W184: "the open entry on field Client.fee …") has the
     // entity as its subject and quotes the entry: held back whole when that field or link is private (0.4.21 review)
     let part = d["message"].as_str().and_then(|m| m.strip_prefix("the open entry on ").or_else(|| m.strip_prefix("the decision on "))).and_then(|rest| {
@@ -1785,7 +1788,7 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         Some(k) => set.is_private(k, &n),
         None => set.binding_hidden(&n),
     };
-    let private = kind.is_some_and(|k| set.is_private(k, &name)) || pair_private || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || part.is_some_and(part_private) || d["file"].as_str().is_some_and(under_private);
+    let private = kind.is_some_and(|k| set.is_private(k, &name)) || pair_private || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || link_field.is_some_and(|f| set.is_private(Kind::Field, &f)) || part.is_some_and(part_private) || d["file"].as_str().is_some_and(under_private);
     let Some(o) = d.as_object_mut() else { return };
     if private {
         let error = o.get("level").and_then(|l| l.as_str()) == Some("error");
@@ -3419,6 +3422,24 @@ mod tests {
         hold_back_diags(&mut j, &s, &Scrub::new(&ont, &s));
         let text = j.to_string();
         assert!(!text.contains("FEELEAK") && !text.contains("LINKLEAK") && !text.contains("BINDLEAK"), "{}", text);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 0.4.24 review, B1: W194 on a private field of a shown link names the field only to a caller who may see it.
+    #[test]
+    fn a_long_description_on_a_private_field_of_a_shown_link_is_held_back_whole() {
+        let long = "x".repeat(2_100);
+        let order = format!("entity: Order\ndescription: o\nproperties:\n  order_id: {{ type: string, key: true, description: id }}\n  quokka_margin: {{ type: number, private: true, description: {} }}\nrelationships:\n  refunds:\n    to: Order\n    cardinality: one-to-many\n    description: r\n    properties:\n      wombat_reason: {{ type: string, private: true, description: {} }}\n      shown_note: {{ type: string, description: {} }}\n", long, long, long);
+        let d = space(&[("ontology.yaml", MANIFEST), ("types/order.yaml", order.as_str())]);
+        let ont = compile(&d);
+        let s = PrivateSet::of(&ont);
+        let mut j = serde_json::json!({ "diagnostics": crate::validate::validate(&ont).diags.iter().filter(|x| x.code == "W194").map(|x| serde_json::to_value(x).unwrap()).collect::<Vec<_>>() });
+        assert_eq!(j["diagnostics"].as_array().map(|a| a.len()), Some(3), "{}", j);
+        assert!(j.to_string().contains("wombat_reason") && j.to_string().contains("quokka_margin"), "the owner reads both: {}", j);
+        hold_back_diags(&mut j, &s, &Scrub::new(&ont, &s));
+        let text = j.to_string();
+        assert!(!text.contains("wombat_reason") && !text.contains("quokka_margin"), "{}", text);
+        assert!(text.contains("link `Order.refunds`'s field shown_note's description"), "a shown field of a shown link is still said: {}", text);
         let _ = std::fs::remove_dir_all(&d);
     }
 

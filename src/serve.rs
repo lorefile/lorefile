@@ -580,7 +580,7 @@ pub struct MenuLink {
 /// `ui/index.html`, drawn as `<use href="#g-NAME">`). A name not in this list is refused, so only these
 /// words ever reach the page.
 pub const MENU_ICONS: [&str; 38] = [
-    "book", "bolt", "box", "bucket", "building", "calendar", "chart", "chat", "check", "clock", "close", "cube", "cylinder", "document", "flag", "gear", "globe", "home", "info", "layers", "link", "megaphone", "paperclip", "pencil", "people", "person", "pin", "plug", "plus", "receipt", "repeat", "search", "sheet", "shield", "star", "tag", "target", "truck",
+    "bolt", "book", "box", "bucket", "building", "calendar", "chart", "chat", "check", "clock", "close", "cube", "cylinder", "document", "flag", "gear", "globe", "home", "info", "layers", "link", "megaphone", "paperclip", "pencil", "people", "person", "pin", "plug", "plus", "receipt", "repeat", "search", "sheet", "shield", "star", "tag", "target", "truck",
 ];
 
 /// A menu link's icon (0.4.24), checked: `None` or an empty name is no icon (the globe); anything else is
@@ -3441,7 +3441,7 @@ impl Running {
         // is still answered
         self.server.take();
         // people's views of its spaces go with it, as the page's did when they were its own (0.4.24)
-        crate::mine::forget_views(&self.ctx.root);
+        drop(crate::mine::forget_views(&self.ctx.root));
         if left == 0 { Ok(()) } else { Err(left) }
     }
 

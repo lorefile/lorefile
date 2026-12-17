@@ -952,7 +952,8 @@ pub fn activity(root: &Path, limit: usize) -> Vec<Json> {
 
 /// A folder's last `limit` entries of the activity log that read, newest first, as reading it all gives them: read from
 /// its end, a piece at a time, never the whole log for its last lines (0.4.24: each suggestion ever made left a line
-/// there, and Needs you reads the last 500 on each answer). A line that doesn't read is left out, as before.
+/// there, and Needs you reads the last 500 on each answer). A line that doesn't read is left out, as before, and so is
+/// one longer than `LONGEST_LINE`, which Lorefile never writes: it is passed over, not gathered a piece at a time.
 fn log_tail(root: &Path, limit: usize) -> Vec<Json> {
     use std::io::{Read, Seek, SeekFrom};
     // where `read_own` reads it, and only a plain file: never through a link
@@ -967,13 +968,29 @@ fn log_tail(root: &Path, limit: usize) -> Vec<Json> {
     let mut rows: Vec<Json> = Vec::new();
     // how much of the file is still to read, and the start of a line whose end was read already
     let (mut at, mut rest): (u64, Vec<u8>) = (len, Vec::new());
+    // passing over a line longer than `LONGEST_LINE`, back to where it begins (0.4.24's security review)
+    let mut passing = false;
     while at > 0 && rows.len() < limit {
         let from = at.saturating_sub(PIECE);
         let mut piece = vec![0u8; (at - from) as usize];
         if f.seek(SeekFrom::Start(from)).is_err() || f.read_exact(&mut piece).is_err() {
             break;
         }
-        piece.extend_from_slice(&rest);
+        if passing {
+            // what follows this piece's last line break is still the long line
+            match piece.iter().rposition(|b| *b == b'\n') {
+                Some(i) => {
+                    piece.truncate(i + 1);
+                    passing = false;
+                }
+                None => {
+                    at = from;
+                    continue;
+                }
+            }
+        } else {
+            piece.extend_from_slice(&rest);
+        }
         // the piece's first line may begin before it: it waits for the piece before
         let whole = if from == 0 { 0 } else { piece.iter().position(|b| *b == b'\n').map_or(piece.len(), |i| i + 1) };
         for line in piece[whole..].split(|b| *b == b'\n').rev() {
@@ -986,10 +1003,17 @@ fn log_tail(root: &Path, limit: usize) -> Vec<Json> {
         }
         piece.truncate(whole);
         rest = piece;
+        if rest.len() > LONGEST_LINE {
+            rest = Vec::new();
+            passing = true;
+        }
         at = from;
     }
     rows
 }
+
+/// The longest activity line `log_tail` reads: Lorefile's own lines are a few hundred bytes.
+const LONGEST_LINE: usize = 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -1024,6 +1048,11 @@ mod tests {
             if i % 97 == 0 {
                 text.push_str("not a line of the log\n");
                 continue;
+            }
+            // a line far past the longest the log reads (3 MB, no line break): passed over, as one that doesn't read
+            if i == 1500 || i == 2995 {
+                text.push_str(&"y".repeat(3_000_000));
+                text.push('\n');
             }
             let pad = "x".repeat(if i == 2990 { 200_000 } else { i % 300 });
             text.push_str(&json!({ "at": "2026-12-17T10:00:00Z", "who": "Priya Shah via page", "text": format!("accepted p-{} {}", i, pad), "file": "glossary.yaml" }).to_string());

@@ -4129,7 +4129,7 @@ impl ServeOptions {
     /// \[experimental\] [`ServeOptions::menu`], with an icon for each link (0.4.24): (label, address,
     /// icon). Without one, every link of the app's draws the same globe; with one, each draws its own
     /// (Members as people, Billing as a receipt). `icon` names one of the page's own glyphs:
-    /// `book`, `bolt`, `box`, `bucket`, `building`, `calendar`, `chart`, `chat`, `check`, `clock`,
+    /// `bolt`, `book`, `box`, `bucket`, `building`, `calendar`, `chart`, `chat`, `check`, `clock`,
     /// `close`, `cube`, `cylinder`, `document`, `flag`, `gear`, `globe`, `home`, `info`, `layers`,
     /// `link`, `megaphone`, `paperclip`, `pencil`, `people`, `person`, `pin`, `plug`, `plus`,
     /// `receipt`, `repeat`, `search`, `sheet`, `shield`, `star`, `tag`, `target` or `truck`; an empty

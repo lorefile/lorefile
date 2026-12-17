@@ -648,12 +648,18 @@ pub fn keep_page_view(dir: &std::path::Path, branch: &str, fp: crate::spaces::Fi
     put(dir, branch, fp, tip, view, None);
 }
 
+/// The views `forget_views` let go of, for the caller to drop: a host drops them on a thread with a request's
+/// stack, as it drops a space, and nobody waits on the views' lock while they go.
+pub struct Forgotten(#[allow(dead_code)] Vec<Kept>);
+
 /// Lets go of every view kept of the space at `dir` (a host closing it, 0.4.24): the page's views were its
 /// server's before 0.4.24, gone with the space, and its AIs' would otherwise wait for the budget to push them out.
-pub fn forget_views(dir: &std::path::Path) {
+/// They are taken out under the lock and dropped after it, where the caller drops what this gives back.
+pub fn forget_views(dir: &std::path::Path) -> Forgotten {
     let real = dir.canonicalize().ok();
     let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    v.retain(|(d, _), _| !(d.starts_with(dir) || real.as_ref().is_some_and(|r| d.starts_with(r))));
+    let gone: Vec<(std::path::PathBuf, String)> = v.keys().filter(|(d, _)| d.starts_with(dir) || real.as_ref().is_some_and(|r| d.starts_with(r))).cloned().collect();
+    Forgotten(gone.iter().filter_map(|k| v.remove(k)).collect())
 }
 
 /// Keeps one view (`keep`), its marks kept when it already had them for this tip.
@@ -662,25 +668,34 @@ fn put(dir: &std::path::Path, branch: &str, fp: crate::spaces::Fingerprint, tip:
     let key = (dir.to_path_buf(), branch.to_string());
     let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
     let marks = marks.or_else(|| v.get(&key).filter(|k| k.0 == fp && k.1 == tip).and_then(|k| k.3.clone()));
-    v.remove(&key);
+    let was = v.remove(&key);
     let budget = VIEW_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
-    keep(&mut v, key, (fp, tip.to_string(), view, marks, std::time::Instant::now(), bytes), budget, |k| (k.4, k.5));
+    let gone = keep(&mut v, key, (fp, tip.to_string(), view, marks, std::time::Instant::now(), bytes), budget, |k| (k.4, k.5));
+    // the views that went are dropped after the lock, so nobody waits on it while a whole space is freed
+    drop(v);
+    drop((was, gone));
 }
 
 /// Keeps `new` among `kept` within `budget` bytes and `MOST_VIEWS` views (0.4.24; 64 views and no budget
 /// before), `of` giving each one's last read and size: the view read longest ago goes first, as many as it
 /// takes. A view larger than the whole budget is not kept: its request has it, and the next one works it out
-/// again.
-fn keep<K: Clone + Eq + std::hash::Hash, V>(kept: &mut HashMap<K, V>, key: K, new: V, budget: usize, of: impl Fn(&V) -> (std::time::Instant, usize)) {
+/// again. A budget lowered since (`set_view_memory_mb`, 0 included) pushes out what no longer fits, at the next
+/// view worked out. Gives back what went, for the caller to drop after its lock.
+fn keep<K: Clone + Eq + std::hash::Hash, V>(kept: &mut HashMap<K, V>, key: K, new: V, budget: usize, of: impl Fn(&V) -> (std::time::Instant, usize)) -> Vec<V> {
     let size = of(&new).1;
-    if size > budget {
-        return;
-    }
-    while kept.len() >= MOST_VIEWS || kept.values().map(|k| of(k).1).sum::<usize>() + size > budget {
+    // what has to fit besides what is kept: the new view, unless it is larger than the whole budget
+    let (count, bytes) = if size > budget { (0, 0) } else { (1, size) };
+    let mut gone = Vec::new();
+    while !kept.is_empty() && (kept.len() + count > MOST_VIEWS || kept.values().map(|k| of(k).1).sum::<usize>() + bytes > budget) {
         let Some(oldest) = kept.iter().min_by_key(|(_, k)| of(k).0).map(|(k, _)| k.clone()) else { break };
-        kept.remove(&oldest);
+        gone.extend(kept.remove(&oldest));
     }
-    kept.insert(key, new);
+    if count == 1 {
+        kept.insert(key, new);
+    } else {
+        gone.push(new);
+    }
+    gone
 }
 
 /// What the agent is told when its save lined the branch up with main first, or could not.
@@ -744,11 +759,16 @@ mod tests {
         let mut names: Vec<&str> = kept.keys().copied().collect();
         names.sort();
         assert_eq!(names, ["ana", "priya"]);
-        // one larger than all of it is not kept, and takes none of the others with it; 0 keeps none
-        keep(&mut kept, "huge", (at(5), budget + 1), budget, |k| *k);
-        assert_eq!(kept.len(), 2);
-        keep(&mut kept, "lee", (at(6), MB), 0, |k| *k);
-        assert!(!kept.contains_key("lee"));
+        // one larger than all of it is not kept, and takes none of the others with it
+        let gone = keep(&mut kept, "huge", (at(5), budget + 1), budget, |k| *k);
+        assert_eq!((kept.len(), gone.len()), (2, 1));
+        // a budget lowered since pushes out what no longer fits, the one read longest ago first; 0 keeps none
+        let gone = keep(&mut kept, "lee", (at(6), MB), 130 * MB, |k| *k);
+        let mut names: Vec<&str> = kept.keys().copied().collect();
+        names.sort();
+        assert_eq!((names, gone.len()), (vec!["ana", "lee"], 1), "priya (read at 3) went, ana (at 4) stays");
+        let gone = keep(&mut kept, "kim", (at(7), MB), 0, |k| *k);
+        assert!(kept.is_empty() && gone.len() == 3, "0 keeps none: {:?}", kept);
     }
 
     #[test]

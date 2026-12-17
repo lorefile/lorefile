@@ -2551,7 +2551,7 @@ pub fn waiting_on(all: &[Proposal], entity: &str) -> Vec<Json> {
         }
         let mut what: Vec<String> = Vec::new();
         for (_, after, before) in p.parts() {
-            let items = |text: &str| -> Vec<(String, Json)> { about_items(text, entity) };
+            let items = |text: &str| -> Vec<(String, (u64, usize))> { about_items(text, entity) };
             let (a, b) = (items(&after), items(&before));
             for (id, v) in &a {
                 if b.iter().find(|(x, _)| x == id).map(|(_, w)| w != v).unwrap_or(true) && !what.contains(id) {
@@ -2574,31 +2574,76 @@ pub fn waiting_on(all: &[Proposal], entity: &str) -> Vec<Json> {
 
 /// The items of one YAML text that are about an entity, each by an id that is the same before and
 /// after: `entity:Bag`, `guardrail:BAG-001`, `link:Bag.departs_on`, `action:load_bag`, `word:bag`.
-/// Shown by their names.
-fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
+/// Shown by their names. Each comes with a print of what it says (a hash and a length), enough to tell a
+/// changed one: never the item itself, so what is remembered stays small (0.4.24's security review: a
+/// 100,000-row entity kept whole was 89 MB an entry).
+fn about_items(text: &str, entity: &str) -> Vec<(String, (u64, usize))> {
     // each item about it names it whole, as one word of the text (YAML folds a line break into a space), unless a quoted
     // text spells it with escapes: a text with neither has none, and isn't read as YAML (0.4.24)
     if !entity.contains(char::is_whitespace) && !text.contains(entity) && !text.contains('\\') {
         return vec![];
     }
     // the same text asked about the same entity again (describe, asked often, over what waits): as it was answered
-    type Asked = std::collections::HashMap<(u64, usize, String), Vec<(String, Json)>>;
+    type Asked = std::collections::HashMap<(u64, usize, String), Vec<(String, (u64, usize))>>;
     static ASKED: std::sync::LazyLock<std::sync::Mutex<Asked>> = std::sync::LazyLock::new(Default::default);
-    let key = {
+    static SEED: std::sync::LazyLock<std::collections::hash_map::RandomState> = std::sync::LazyLock::new(Default::default);
+    let print = |t: &str| {
         use std::hash::BuildHasher;
-        static SEED: std::sync::LazyLock<std::collections::hash_map::RandomState> = std::sync::LazyLock::new(Default::default);
-        (SEED.hash_one(text), text.len(), entity.to_string())
+        (SEED.hash_one(t), t.len())
+    };
+    let key = {
+        let (h, n) = print(text);
+        (h, n, entity.to_string())
     };
     if let Some(found) = ASKED.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return found.clone();
     }
-    let out = items_about(text, entity);
+    let out: Vec<(String, (u64, usize))> = items_about(text, entity)
+        .into_iter()
+        .map(|(id, item)| {
+            let mut said = String::new();
+            sorted_text(&item, &mut said);
+            (id, print(&said))
+        })
+        .collect();
     let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     if asked.len() >= 2048 {
         asked.clear();
     }
     asked.insert(key, out.clone());
     out
+}
+
+/// A JSON value written with every map's keys in order, so two items that differ only in the order of their
+/// keys read the same, as they compare equal (`about_items`' print).
+fn sorted_text(v: &Json, out: &mut String) {
+    match v {
+        Json::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Json::String(k.clone()).to_string());
+                out.push(':');
+                sorted_text(&m[k], out);
+            }
+            out.push('}');
+        }
+        Json::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                sorted_text(x, out);
+            }
+            out.push(']');
+        }
+        x => out.push_str(&x.to_string()),
+    }
 }
 
 /// `about_items`, read.
@@ -3010,5 +3055,24 @@ mod tests {
         let b = vec![("b".to_string(), "2".to_string()), ("a".to_string(), "1".to_string())];
         assert_eq!(fingerprint(&a), fingerprint(&b));
         assert_ne!(fingerprint(&a), fingerprint(&[("a".to_string(), "1 ".to_string())]));
+    }
+}
+
+#[cfg(test)]
+mod about_items_tests {
+    use super::about_items;
+
+    /// 0.4.24's security review: an item is told changed by its print, never kept whole, and an item whose keys are
+    /// only in another order reads as the same, as it compared equal before.
+    #[test]
+    fn an_item_is_told_changed_by_its_print_and_key_order_does_not_count() {
+        let before = "entity: Gate\ndescription: A gate at Harbor & Pine.\nproperties:\n  code: { type: string, key: true }\n";
+        let reordered = "description: A gate at Harbor & Pine.\nentity: Gate\nproperties:\n  code: { key: true, type: string }\n";
+        let changed = "entity: Gate\ndescription: A door at Harbor & Pine.\nproperties:\n  code: { type: string, key: true }\n";
+        let (a, b, c) = (about_items(before, "Gate"), about_items(reordered, "Gate"), about_items(changed, "Gate"));
+        assert_eq!(a.len(), 1);
+        assert_eq!(a, b, "the same item, its keys in another order");
+        assert_ne!(a, c, "a changed description");
+        assert_eq!(a, about_items(before, "Gate"), "asked again, answered as before");
     }
 }

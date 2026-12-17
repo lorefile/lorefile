@@ -239,7 +239,7 @@ impl Spaces {
                 }
                 if let Some((d, _)) = st.from.take() {
                     crate::rules::forget_alone(&d);
-                    crate::mine::forget_views(&d);
+                    drop_deep(crate::mine::forget_views(&d));
                 }
                 count -= 1;
             }
@@ -260,7 +260,7 @@ impl Spaces {
                     drop_deep(o);
                     if let Some((d, _)) = st.from.take() {
                         crate::rules::forget_alone(&d);
-                        crate::mine::forget_views(&d);
+                        drop_deep(crate::mine::forget_views(&d));
                     }
                     return Ok(());
                 }
@@ -281,7 +281,7 @@ impl Spaces {
 
 /// Drop a space on a thread with a request's stack (`REQUEST_STACK`), as its rules are dropped as deep as
 /// they were read, and wait for it; on this thread when no thread can be made.
-fn drop_deep(o: Opened) {
+fn drop_deep<T: Send + 'static>(o: T) {
     if let Ok(t) = std::thread::Builder::new().name("lorefile-close".into()).stack_size(REQUEST_STACK).spawn(move || drop(o)) {
         let _ = t.join();
     }
