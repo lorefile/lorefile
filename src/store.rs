@@ -604,14 +604,27 @@ pub(crate) mod folder {
     }
 
     pub(crate) fn proposals(dir: &Path) -> Result<Vec<String>, Error> {
-        Ok(match std::fs::read_dir(proposals_dir(dir)) {
+        let mut all: Vec<String> = match std::fs::read_dir(proposals_dir(dir)) {
             Ok(rd) => rd.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| crate::spaces::read_own(dir, &format!("proposals/{}", e.file_name().to_string_lossy())).ok()).collect(),
             Err(_) => Vec::new(),
-        })
+        };
+        // the settled ones that moved out of the way (0.4.24), each whole; a card in proposals/ counts first
+        let moved = crate::proposals::settled::texts(dir);
+        if !moved.is_empty() {
+            let here: std::collections::HashSet<String> = all.iter().filter_map(|t| serde_json::from_str::<serde_json::Value>(t).ok()).filter_map(|j| j["id"].as_str().map(str::to_string)).collect();
+            all.extend(moved.into_iter().filter(|(id, _)| !here.contains(id)).map(|(_, t)| t));
+        }
+        Ok(all)
     }
 
     pub(crate) fn proposal(dir: &Path, id: &str) -> Result<Option<String>, Error> {
-        Ok(crate::spaces::read_own(dir, &format!("proposals/{}.json", id_ok(id)?)).ok())
+        let rel = format!("proposals/{}.json", id_ok(id)?);
+        Ok(match crate::spaces::read_own(dir, &rel) {
+            Ok(t) => Some(t),
+            // settled and moved out of the way (0.4.24)
+            Err(e) if e.kind() == io::ErrorKind::NotFound && crate::proposals::plain_id(id) => crate::proposals::settled::text(dir, id),
+            Err(_) => None,
+        })
     }
 
     pub(crate) fn put_proposal(dir: &Path, id: &str, json: &str, new: bool) -> Result<(), Error> {
@@ -619,6 +632,10 @@ pub(crate) mod folder {
         let d = proposals_dir(dir);
         std::fs::create_dir_all(&d).map_err(|e| Error::Io { message: format!("creating {}: {}", d.display(), e) })?;
         if new {
+            // a settled one keeps its id (0.4.24)
+            if crate::proposals::plain_id(id) && crate::proposals::settled::names(dir, id) {
+                return Err(Error::Conflict { message: format!("there is a proposal {} already", id) });
+            }
             return match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut f) => std::io::Write::write_all(&mut f, json.as_bytes()).map_err(|e| Error::Io { message: format!("writing {}: {}", path.display(), e) }),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(Error::Conflict { message: format!("there is a proposal {} already", id) }),

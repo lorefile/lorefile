@@ -1,6 +1,9 @@
 //! Changes proposed by agents over MCP that were not written straight away,
 //! waiting for a person to accept them in the web page, plus a small activity
 //! log. Both live under `<ontology>/.lorefile/`, which the loader ignores.
+//! Decided ones move out of the way once there are enough of them (`settled`, 0.4.24).
+
+pub(crate) mod settled;
 
 use crate::edit::Outcome;
 use crate::history::Unasked;
@@ -137,6 +140,10 @@ pub struct Proposal {
     /// oldest first, each once; the Nth Accept writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<PolicyApproval>,
+    /// Listed from the index of settled suggestions, without the texts of its files (`settled::slim`, 0.4.24):
+    /// `get` reads it whole. Never written anywhere.
+    #[serde(skip)]
+    pub slim: bool,
 }
 
 /// What the space's policy asked of a proposal when it was queued (preview `origin-policy@1`).
@@ -383,7 +390,8 @@ fn count(root: &Path) -> Result<usize, String> {
     // made with the line that hides it from git: the first proposal may come before any server or save
     let dir = crate::spaces::own_path(root, "proposals").map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {}", dir.display(), e))?;
-    Ok(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0))
+    // with the settled ones (0.4.24): the number goes on from where it was
+    Ok(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0) + settled::count(root))
 }
 
 /// Queue one proposal, kept in one write: `fill` adds what the caller knows of it (its other files,
@@ -489,6 +497,10 @@ fn write_new(root: &Path, p: &mut Proposal) -> Result<(), String> {
                 None => {}
             }
         }
+        // a settled one keeps its id (0.4.24)
+        if settled::has(root, &id) {
+            continue;
+        }
         let path = dir.join(format!("{}.json", id));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
@@ -503,26 +515,55 @@ fn write_new(root: &Path, p: &mut Proposal) -> Result<(), String> {
     Err("could not find a free proposal id".into())
 }
 
-/// Every proposal, newest first.
+/// Every proposal, newest first. A settled one that moved out of the way (`settled`, 0.4.24) is listed without
+/// the texts of its files (`settled::slim`): `get` reads it whole.
 ///
 /// Approvals in a proposal git holds don't count (`approvals_given_here`).
 pub fn list(root: &Path) -> Vec<Proposal> {
-    let dir = proposals_dir(root);
     let mut out: Vec<Proposal> = match crate::store::proposal_texts(root) {
         // a space kept in a store (#72)
         Some(all) => all.iter().filter_map(|t| serde_json::from_str::<Proposal>(t).ok()).map(Proposal::normalize).collect(),
-        None => match std::fs::read_dir(&dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
-            .filter_map(|e| crate::spaces::read_own(root, &format!("proposals/{}", e.file_name().to_string_lossy())).ok().map(|t| (e.path(), t)))
-            .filter_map(|(at, t)| serde_json::from_str::<Proposal>(&t).ok().map(|p| approvals_given_here(root, &at.file_name().unwrap_or_default().to_string_lossy(), p.normalize())))
-            .collect(),
-        Err(_) => vec![],
-        },
+        None => {
+            let mut loose = settled::loose(root, settled::Want::All);
+            // a backlog that moves now: what was read of it goes first, and what is left is read again
+            if settled::due(root, loose.decided) {
+                let decided = loose.decided;
+                drop(loose);
+                settled::tidy_at(root, decided);
+                loose = settled::loose(root, settled::Want::All);
+            }
+            let here: Vec<Proposal> = loose.cards.into_iter().map(|(name, _, p)| approvals_given_here(root, &format!(".lorefile/proposals/{}", name), p)).collect();
+            let ids: std::collections::HashSet<String> = here.iter().map(|p| p.id.clone()).collect();
+            let gone = settled::slims(root).into_iter().filter(|p| !ids.contains(&p.id));
+            here.into_iter().chain(gone).collect()
+        }
     };
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
     out
+}
+
+/// The proposals still waiting, newest first, each whole: what a page load, Needs you, `describe` and every
+/// check of what waits read. Never a settled one, and in a folder never a settled card's file (0.4.24): this
+/// process knows which of `proposals/` are decided and reads only the others.
+pub fn waiting(root: &Path) -> Vec<Proposal> {
+    if crate::store::is_bound(root) {
+        return list(root).into_iter().filter(|p| p.status == "pending").collect();
+    }
+    let loose = settled::loose(root, settled::Want::Waiting);
+    settled::tidy_at(root, loose.decided);
+    let mut out: Vec<Proposal> = loose.cards.into_iter().map(|(name, _, p)| approvals_given_here(root, &format!(".lorefile/proposals/{}", name), p)).collect();
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    out
+}
+
+/// How many proposals wait: `waiting(root).len()`, mostly without reading a card.
+pub fn waiting_count(root: &Path) -> usize {
+    if crate::store::is_bound(root) {
+        return waiting(root).len();
+    }
+    let loose = settled::loose(root, settled::Want::Count);
+    settled::tidy_at(root, loose.decided);
+    loose.waiting
 }
 
 /// `list` of a space's folder, for a caller to whom a record that can't be read is not one that isn't there
@@ -548,6 +589,9 @@ pub(crate) fn list_whole(root: &Path) -> Result<Vec<Proposal>, (String, String)>
             Err(e) => return Err(said(&path, e)),
         }
     }
+    // and the settled ones that moved out of the way (0.4.24), whole: a card in proposals/ counts first
+    let ids: std::collections::HashSet<String> = out.iter().map(|p| p.id.clone()).collect();
+    out.extend(settled::every(root)?.into_iter().filter(|p| !ids.contains(&p.id)));
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
     Ok(out)
 }
@@ -561,7 +605,12 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
         Some(t) => t.and_then(read),
         None => {
             let file = format!("{}.json", id);
-            crate::spaces::read_own(root, &format!("proposals/{}", file)).ok().and_then(read).map(|p| approvals_given_here(root, &file, p))
+            match crate::spaces::read_own(root, &format!("proposals/{}", file)) {
+                Ok(t) => read(t).map(|p| approvals_given_here(root, &format!(".lorefile/proposals/{}", file), p)),
+                // settled and moved out of the way (0.4.24)
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => settled::card(root, id).ok().flatten(),
+                Err(_) => None,
+            }
         }
     }
 }
@@ -592,8 +641,9 @@ pub fn lookup(root: &Path, id: &str) -> Result<Option<Proposal>, Unread> {
     }
     let file = format!("{}.json", id);
     match crate::spaces::read_own(root, &format!("proposals/{}", file)) {
-        Ok(t) => read(t).map(|p| Some(approvals_given_here(root, &file, p))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(t) => read(t).map(|p| Some(approvals_given_here(root, &format!(".lorefile/proposals/{}", file), p))),
+        // settled and moved out of the way (0.4.24)
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => settled::card(root, id),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(Unread::Damaged(e.to_string())),
         Err(e) => Err(Unread::NoAnswer(e.to_string())),
     }
@@ -603,14 +653,21 @@ pub fn lookup(root: &Path, id: &str) -> Result<Option<Proposal>, Unread> {
 /// space's policy may want several people's Accept (#76), and each is kept in the proposal's file. In a
 /// file git holds they may have come with the repository, so none of them counts; the proposal itself
 /// still waits. One that was accepted keeps its record.
-/// A repository that can't be asked, or gave no answer, is not a no: then none counts either.
-fn approvals_given_here(root: &Path, file: &str, mut p: Proposal) -> Proposal {
-    if !p.approvals.is_empty() && p.status != "accepted" && !matches!(crate::history::held(root, &format!(".lorefile/proposals/{}", file)), Ok(false)) {
+/// A repository that can't be asked, or gave no answer, is not a no: then none counts either. `rel` is the file in
+/// the space's folder that held it: `.lorefile/proposals/p-1.json`, or a settled one's piece or the index (0.4.24).
+fn approvals_given_here(root: &Path, rel: &str, p: Proposal) -> Proposal {
+    given_here(p, || matches!(crate::history::held(root, rel), Ok(false)))
+}
+
+/// `approvals_given_here`, with `mine` saying whether this computer wrote the file that held it: asked only when it
+/// matters, and so once for many cards of one file (the settled ones', 0.4.24).
+fn given_here(mut p: Proposal, mut mine: impl FnMut() -> bool) -> Proposal {
+    if !p.approvals.is_empty() && p.status != "accepted" && !mine() {
         p.approvals.clear();
     }
     // the title and counts a bundle kept when it was sent (0.4.16) count only when this computer wrote them: one
     // that came with the repository is shown as an older one is, its review working them out again
-    if (p.headline.is_some() || p.tally.is_some()) && !matches!(crate::history::held(root, &format!(".lorefile/proposals/{}", file)), Ok(false)) {
+    if (p.headline.is_some() || p.tally.is_some()) && !mine() {
         p.headline = None;
         p.tally = None;
     }
@@ -885,11 +942,52 @@ pub fn activity(root: &Path, limit: usize) -> Vec<Json> {
     let text = match crate::store::activity_lines(root, limit) {
         // a space kept in a store (#72)
         Some(lines) => lines.join("\n"),
-        None => crate::spaces::read_own(root, "activity.jsonl").unwrap_or_default(),
+        None => return log_tail(root, limit),
     };
     let mut rows: Vec<Json> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     rows.reverse();
     rows.truncate(limit);
+    rows
+}
+
+/// A folder's last `limit` entries of the activity log that read, newest first, as reading it all gives them: read from
+/// its end, a piece at a time, never the whole log for its last lines (0.4.24: each suggestion ever made left a line
+/// there, and Needs you reads the last 500 on each answer). A line that doesn't read is left out, as before.
+fn log_tail(root: &Path, limit: usize) -> Vec<Json> {
+    use std::io::{Read, Seek, SeekFrom};
+    // where `read_own` reads it, and only a plain file: never through a link
+    let dir = root.join(".lorefile");
+    let Some(path) = crate::spaces::no_link(&dir).ok().and_then(|_| crate::spaces::way_in(dir, "activity.jsonl").ok()) else { return Vec::new() };
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Vec::new();
+    }
+    let Ok(mut f) = std::fs::File::open(&path) else { return Vec::new() };
+    let Ok(len) = f.seek(SeekFrom::End(0)) else { return Vec::new() };
+    const PIECE: u64 = 64 * 1024;
+    let mut rows: Vec<Json> = Vec::new();
+    // how much of the file is still to read, and the start of a line whose end was read already
+    let (mut at, mut rest): (u64, Vec<u8>) = (len, Vec::new());
+    while at > 0 && rows.len() < limit {
+        let from = at.saturating_sub(PIECE);
+        let mut piece = vec![0u8; (at - from) as usize];
+        if f.seek(SeekFrom::Start(from)).is_err() || f.read_exact(&mut piece).is_err() {
+            break;
+        }
+        piece.extend_from_slice(&rest);
+        // the piece's first line may begin before it: it waits for the piece before
+        let whole = if from == 0 { 0 } else { piece.iter().position(|b| *b == b'\n').map_or(piece.len(), |i| i + 1) };
+        for line in piece[whole..].split(|b| *b == b'\n').rev() {
+            if rows.len() == limit {
+                break;
+            }
+            if let Some(j) = std::str::from_utf8(line).ok().and_then(|l| serde_json::from_str::<Json>(l).ok()) {
+                rows.push(j);
+            }
+        }
+        piece.truncate(whole);
+        rest = piece;
+        at = from;
+    }
     rows
 }
 
@@ -910,6 +1008,38 @@ mod tests {
         assert_eq!(b.id, "p-x-1-2");
         assert_eq!(list(&root).len(), 2);
         assert_eq!(get(&root, "p-x-1").unwrap().file, "a.yaml", "the first proposal is intact");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 0.4.24: the log is read from its end, and gives what reading it whole gave: the newest lines that read, newest
+    /// first, across pieces, with a line longer than a piece, lines that don't read, and a last line with no end.
+    #[test]
+    fn the_end_of_the_activity_log_reads_as_the_whole_log() {
+        let root = std::env::temp_dir().join(format!("lorefile-proposals-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        crate::spaces::lorefile_dir(&root).unwrap();
+        assert!(activity(&root, 10).is_empty(), "no log yet");
+        let mut text = String::new();
+        for i in 0..3000 {
+            if i % 97 == 0 {
+                text.push_str("not a line of the log\n");
+                continue;
+            }
+            let pad = "x".repeat(if i == 2990 { 200_000 } else { i % 300 });
+            text.push_str(&json!({ "at": "2026-12-17T10:00:00Z", "who": "Priya Shah via page", "text": format!("accepted p-{} {}", i, pad), "file": "glossary.yaml" }).to_string());
+            text.push_str(if i % 5 == 0 { "\r\n" } else { "\n" });
+        }
+        text.push_str("{\"at\":\"2026-12-17T10:01:00Z\",\"who\":\"Sam Lee\",\"text\":\"last\",\"file\":\"\"}");
+        std::fs::write(root.join(".lorefile/activity.jsonl"), &text).unwrap();
+        let whole = |limit: usize| {
+            let mut rows: Vec<Json> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            rows.reverse();
+            rows.truncate(limit);
+            rows
+        };
+        for limit in [0, 1, 2, 5, 50, 500, 2000, 2968, 5000] {
+            assert_eq!(activity(&root, limit), whole(limit), "the last {}", limit);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

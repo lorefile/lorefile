@@ -1154,7 +1154,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
     let ont = &st.ont;
     // a large space: a small first answer, and every list in pages from /api/list (readiness WP 5)
     if crate::page::paged(ont) {
-        let pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending").count();
+        let pending = proposals::waiting_count(&st.dir);
         let mut j = crate::page::first_answer(st, pending);
         for (k, v) in [
             ("version", json!(env!("CARGO_PKG_VERSION"))),
@@ -1213,7 +1213,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
     constraint_files.sort();
     constraint_files.dedup();
     let types: Vec<Json> = ont.types.values().map(|t| crate::page::type_row(ont, t)).collect();
-    let pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending").count();
+    let pending = proposals::waiting_count(&st.dir);
     let trust = trust_json(ont);
     let mut j = json!({
         "trust": trust,
@@ -2587,7 +2587,7 @@ fn needs_for_me(req: &Asked, ctx: &Ctx, st: &Loaded, space: &Space, spaces_root:
     let set = (params.get("private").map(String::as_str) != Some("show")).then(|| crate::private::PrivateSet::of(&st.ont));
     let mut around = crate::needs::Around::default();
     if !space.builtin {
-        around.pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_none()).collect();
+        around.pending = proposals::waiting(&st.dir).into_iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_none()).collect();
         if let Ok(Some(repo)) = crate::branch::Repo::of(&space.dir, spaces_root) {
             let mine = draft_key(req, &me);
             // the branches other people asked a review of, when this person may accept them
@@ -4935,6 +4935,10 @@ enum Does {
     Write,
 }
 
+/// How many decided suggestions `/api/proposals` lists, newest first, after every one that waits: the Agents screen
+/// shows the last 10 (0.4.24).
+const RECENTLY_DECIDED: usize = 50;
+
 /// Every request that isn't known to read may write.
 fn does(req: &Asked) -> Does {
     if matches!(req.method, Method::Get | Method::Head) {
@@ -6076,7 +6080,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             }
             // what one's own AI app suggested waits for somebody else (a required review)
             if ctx.require_review && req.me.person().is_some() {
-                let own = proposals::list(&st.dir).iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_some()).count();
+                let own = proposals::waiting(&st.dir).iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_some()).count();
                 j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0).saturating_sub(own as u64));
             }
             // the sidebar's seven Build counts and the Needs you sum, worked out in Rust (chat cards): the page, the
@@ -6139,7 +6143,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             match ont.describe(&name) {
                 Some(mut j) => {
                     // what only the rows and the proposals know, as MCP `describe` adds it (screen-gaps batch 3)
-                    crate::sources::describe_more(ont, &st.data(), &crate::proposals::list(&st.dir), &mut j);
+                    crate::sources::describe_more(ont, &st.data(), &crate::proposals::waiting(&st.dir), &mut j);
                     // the page shows everything, a private definition tagged (format 5 spec, B5)
                     crate::private::tag_described(&mut j, ont, st.private_set());
                     // a join a draft from a warehouse made and nobody checked (0.4.22): the Links tab's "Not checked"
@@ -6491,9 +6495,15 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 j["own"] = json!(own_draft(req, server, s, &by));
                 waiting.push(j);
             }
+            // what waits, and the newest decided ones: the screen shows the last 10 (0.4.24: never every one ever made)
+            let mut decided = 0;
+            let shown = all.iter().filter(|p| {
+                decided += usize::from(p.status != "pending");
+                p.status == "pending" || decided <= RECENTLY_DECIDED
+            });
             let listed: Vec<Json> = waiting
                 .into_iter()
-                .chain(all.iter().map(|p| {
+                .chain(shown.map(|p| {
                     let mut j = if review::big::large_by_shape(p) { review::big::slim(p) } else { serde_json::to_value(p).unwrap_or(Json::Null) };
                     // suggested by one's own AI app: somebody else accepts it
                     if p.status == "pending" && req.me.person().is_some() && own_suggestion(req, server, p).is_some() {
