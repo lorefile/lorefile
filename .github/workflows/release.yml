@@ -1,4 +1,4 @@
-# Release: the binaries, the Docker image, the npm launcher, the crate and the Python package.
+# Release: the binaries, the Docker image, the npm packages, the crate and the Python package.
 #
 # A tag like v0.3.0 makes a real release. Bump `version` in Cargo.toml first,
 # commit, then: git tag -a v0.3.0 -m "What changed" && git push origin v0.3.0
@@ -8,20 +8,23 @@
 #   - pushes ghcr.io/<owner>/lorefile:<version> and :latest (linux/amd64, linux/arm64);
 #   - builds the Python package (bindings/python, #65) as one wheel per computer
 #     in the wheels matrix, each installed and used on its own runner;
-#   - publishes the npm launcher, the crate and the wheels with trusted publishing:
-#     npm, crates.io and PyPI trust this repository's release.yml, and each job
-#     swaps the run's GitHub identity (OIDC) for a token that lasts minutes. No
-#     secrets, nothing to renew. The trust is set up once on each site:
-#     npmjs.com > lorefile > Settings > Trusted publisher, crates.io > lorefile >
-#     Settings > Trusted Publishing, both with repository lorefile/lorefile and
-#     workflow release.yml; and pypi.org > Publishing > a (pending) publisher with
-#     owner lorefile, repository lorefile, workflow release.yml, environment pypi.
+#   - builds the Node package's native file (bindings/node, #64) for each computer
+#     in the napi matrix, each packed, installed and used on its own runner;
+#   - publishes the npm packages (lorefile and its five @lorefile/<platform>
+#     packages), the crate and the wheels with trusted publishing: npm, crates.io
+#     and PyPI trust this repository's release.yml, and each job swaps the run's
+#     GitHub identity (OIDC) for a token that lasts minutes. No secrets, nothing to
+#     renew. The trust is set up once on each site: on npmjs.com each of the six
+#     packages > Settings > Trusted publisher, crates.io > lorefile > Settings >
+#     Trusted Publishing, both with repository lorefile/lorefile and workflow
+#     release.yml; and pypi.org > Publishing > a (pending) publisher with owner
+#     lorefile, repository lorefile, workflow release.yml, environment pypi.
 #     A tag pushed in another repository (a fork) skips all three, with a notice.
 #
 # Running it by hand (Actions > release > Run workflow) is the dry run: the same
-# builds, the assets and wheels kept as workflow artifacts instead of a release,
-# `npm publish --dry-run`, `cargo publish --dry-run`, `twine check` on the wheels
-# (nothing uploaded), and the image pushed as :edge. It needs no trusted
+# builds, the assets, wheels and npm tarballs kept as workflow artifacts instead of
+# a release, `npm publish --dry-run`, `cargo publish --dry-run`, `twine check` on
+# the wheels (nothing uploaded), and the image pushed as :edge. It needs no trusted
 # publisher. Do one on a branch after changing this file.
 #
 # Re-running a tag's run is safe: an existing release keeps its assets, and a
@@ -79,6 +82,16 @@ jobs:
             echo "::error title=Version mismatch::bindings/python/pyproject.toml says $python_version but Cargo.toml says $crate_version. Change them together (RELEASING.md)."
             exit 1
           fi
+          # and the Node package's: its native crate and the six npm packages (npm/test/package.test.js checks them on each PR)
+          node_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' bindings/node/Cargo.toml | head -n 1)
+          if [ "$node_version" != "$crate_version" ]; then
+            echo "::error title=Version mismatch::bindings/node/Cargo.toml says $node_version but Cargo.toml says $crate_version. Change them together (RELEASING.md)."
+            exit 1
+          fi
+          if ! python3 scripts/npm-stamp.py --check "$crate_version"; then
+            echo "::error title=Version mismatch::The npm packages are not all $crate_version: python3 scripts/npm-stamp.py $crate_version (RELEASING.md)."
+            exit 1
+          fi
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             tag=$GITHUB_REF_NAME
             version=${tag#v}
@@ -128,7 +141,8 @@ jobs:
 
       # Every archive carries the licences of the crates compiled into it, and
       # DuckDB's (MIT). Collected once here for all targets; and the same for the
-      # Python wheels, whose native file also has PyO3 and pythonize in it.
+      # Python wheels, whose native file also has PyO3 and pythonize in it, and for
+      # the Node package's native files, which also have napi-rs in them.
       - name: collect third-party licences
         shell: bash
         run: |
@@ -138,12 +152,16 @@ jobs:
           cargo fetch --locked --manifest-path bindings/python/Cargo.toml
           cargo metadata --locked --format-version 1 --manifest-path bindings/python/Cargo.toml > "$RUNNER_TEMP/metadata-python.json"
           python3 scripts/third-party-licenses.py "$RUNNER_TEMP/metadata-python.json" THIRD-PARTY-LICENSES-python.txt --python
+          cargo fetch --locked --manifest-path bindings/node/Cargo.toml
+          cargo metadata --locked --format-version 1 --manifest-path bindings/node/Cargo.toml > "$RUNNER_TEMP/metadata-node.json"
+          python3 scripts/third-party-licenses.py "$RUNNER_TEMP/metadata-node.json" THIRD-PARTY-LICENSES-node.txt --node
       - uses: actions/upload-artifact@v4
         with:
           name: third-party-licences
           path: |
             THIRD-PARTY-LICENSES.txt
             THIRD-PARTY-LICENSES-python.txt
+            THIRD-PARTY-LICENSES-node.txt
           if-no-files-found: error
 
   build:
@@ -332,6 +350,109 @@ jobs:
           path: bindings/python/dist/*.whl
           if-no-files-found: error
 
+  # The Node package's native file (bindings/node, #64): the library and the program in one `.node`
+  # file per computer, built with napi-rs from the tag with the program's default features (DuckDB
+  # compiled from source, the built-in git), as the binaries are built, and on the same runners, so it
+  # needs what they need (glibc 2.35 on Linux). Each is put in its platform package
+  # (npm/platforms/<platform>), packed with the `lorefile` package, installed into a fresh folder on
+  # its own runner and used (scripts/smoke-npm.py): `npx lorefile`, a check, an import, MCP. The Intel
+  # Mac's is cross-built on Apple silicon, as its binary is, so it is not run there.
+  napi:
+    name: node ${{ matrix.target }}
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # Keep this list in step with npm/native.js's PLATFORMS, npm/platforms/ and the npm job's check.
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+            platform: darwin-arm64
+            built: liblorefile_node.dylib
+          - target: x86_64-apple-darwin
+            os: macos-15
+            platform: darwin-x64
+            built: liblorefile_node.dylib
+            cross: true
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            platform: linux-x64-gnu
+            built: liblorefile_node.so
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            platform: linux-arm64-gnu
+            built: liblorefile_node.so
+          # crt-static, as the binary: no Visual C++ runtime needed (DuckDB is C++)
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+            platform: win32-x64-msvc
+            built: lorefile_node.dll
+            rustflags: -C target-feature=+crt-static
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      # DuckDB is C++17; macOS 11 is the oldest release its build supports cleanly.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      # the oldest Node the package supports: the smoke test below runs on it
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: third-party-licences
+
+      # No build cache on purpose: release files come from a clean build.
+      - name: build the native file (DuckDB is compiled from source; 5 to 15 minutes)
+        shell: bash
+        run: |
+          cargo build --release --locked --target "$TARGET" --manifest-path bindings/node/Cargo.toml
+          mkdir -p out
+          cp "bindings/node/target/$TARGET/release/${{ matrix.built }}" "out/lorefile.$PLATFORM.node"
+          ls -l out
+
+      # As for the binaries (#54): a native file that loads a library the runner happens to have
+      # passes here and fails on a computer without it.
+      - name: check the native file links only the system's libraries
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python scripts/check-dll-imports.py "out/lorefile.$PLATFORM.node"
+          else
+            sh scripts/check-links.sh "out/lorefile.$PLATFORM.node"
+          fi
+
+      - name: pack it with the lorefile package, install both in a fresh folder and use them
+        if: matrix.cross != true
+        shell: bash
+        run: |
+          cp LICENSE NOTICE npm/
+          dir="npm/platforms/$PLATFORM"
+          cp LICENSE NOTICE "$dir/"
+          cp THIRD-PARTY-LICENSES-node.txt "$dir/THIRD-PARTY-LICENSES.txt"
+          cp "out/lorefile.$PLATFORM.node" "$dir/"
+          mkdir -p "$RUNNER_TEMP/packed"
+          (cd npm && npm pack --pack-destination "$RUNNER_TEMP/packed")
+          (cd "$dir" && npm pack --pack-destination "$RUNNER_TEMP/packed")
+          ls -l "$RUNNER_TEMP/packed"
+          python scripts/smoke-npm.py "$RUNNER_TEMP"/packed/lorefile-[0-9]*.tgz "$RUNNER_TEMP"/packed/lorefile-"$PLATFORM"-*.tgz --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ matrix.platform }}
+          path: out/lorefile.${{ matrix.platform }}.node
+          if-no-files-found: error
+
   release:
     name: release assets
     needs: [plan, build]
@@ -390,7 +511,7 @@ jobs:
           cat >> notes.md <<EOF
 
           ---
-          **Install:** \`npx lorefile@$VERSION serve\` · \`pip install lorefile==$VERSION\` (the Python library and the program) · \`docker run -p 7070:7070 -v lorefile-spaces:/spaces $IMAGE:$VERSION\` · \`cargo install lorefile --version $VERSION --locked\` · or a binary below.
+          **Install:** \`npx lorefile@$VERSION serve\` (\`npm install lorefile@$VERSION\`: the Node library and the program) · \`pip install lorefile==$VERSION\` (the Python library and the program) · \`docker run -p 7070:7070 -v lorefile-spaces:/spaces $IMAGE:$VERSION\` · \`cargo install lorefile --version $VERSION --locked\` · or a binary below.
 
           Each archive has a \`.sha256\` next to it and \`checksums.txt\` lists them all. Third-party licences are in each archive.
           EOF
@@ -417,9 +538,15 @@ jobs:
           path: dist/checksums.txt
           if-no-files-found: error
 
+  # The six npm packages: the five @lorefile/<platform> packages, each holding the native file napi
+  # built for one computer, and `lorefile` (the API, the `lorefile` command and the download fallback
+  # for a computer whose platform package npm left out), which names the five as optional dependencies.
+  # The platform packages go first, so `lorefile` is never on npm without them; re-running a tag
+  # publishes only what is missing. A dry run publishes nothing and keeps the six tarballs as the
+  # artifact npm-packages, for the walk by hand (RELEASING.md).
   npm:
     name: npm (${{ needs.plan.outputs.publish }})
-    needs: [plan, release]
+    needs: [plan, release, napi]
     if: needs.plan.outputs.publish != 'skip'
     runs-on: ubuntu-latest
     permissions:
@@ -430,6 +557,7 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       MODE: ${{ needs.plan.outputs.publish }}
+      PLATFORMS: darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc
     steps:
       - uses: actions/checkout@v4
       # No registry-url on purpose: it writes an .npmrc holding a placeholder token.
@@ -446,6 +574,14 @@ jobs:
         with:
           name: checksums
           path: npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: third-party-licences
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          path: native
+          merge-multiple: true
 
       - name: check the launcher downloads from this repository
         run: |
@@ -460,25 +596,57 @@ jobs:
             echo "::warning title=Launcher points elsewhere::$problem"
           fi
 
-      - name: stamp the version and add the licence files
-        working-directory: npm
+      - name: put each native file in its platform package, stamp the version, add the licence files
         run: |
-          npm version "$VERSION" --no-git-tag-version --allow-same-version
-          cp ../LICENSE ../NOTICE .
+          ls -l native
+          if [ "$(ls native | wc -l)" -ne 5 ]; then
+            echo "::error title=Native files::expected five native files, one per computer"; exit 1
+          fi
+          for platform in $PLATFORMS; do
+            dir="npm/platforms/$platform"
+            mv "native/lorefile.$platform.node" "$dir/"
+            cp LICENSE NOTICE "$dir/"
+            cp THIRD-PARTY-LICENSES-node.txt "$dir/THIRD-PARTY-LICENSES.txt"
+          done
+          cp LICENSE NOTICE npm/
+          python3 scripts/npm-stamp.py "$VERSION"
 
-      - name: publish
-        working-directory: npm
+      - name: pack the six packages
+        run: |
+          mkdir -p packed
+          for platform in $PLATFORMS; do
+            (cd "npm/platforms/$platform" && npm pack --pack-destination ../../../packed)
+          done
+          (cd npm && npm pack --pack-destination ../packed)
+          ls -l packed
+          if [ "$(ls packed | wc -l)" -ne 6 ]; then
+            echo "::error title=npm packages::expected six tarballs"; exit 1
+          fi
+
+      - name: publish (the platform packages first, then lorefile)
         run: |
           dist_tag=latest
           case $VERSION in *-dev.*) dist_tag=dev ;; *-*) dist_tag=next ;; esac
-          if [ "$MODE" = dry-run ]; then
-            npm publish --dry-run --tag "$dist_tag"
-          elif npm view "lorefile@$VERSION" version >/dev/null 2>&1; then
-            echo "::notice title=Already on npm::lorefile@$VERSION is already published; nothing to do."
-          elif ! npm publish --access public --provenance --tag "$dist_tag"; then
-            echo "::error title=npm did not accept the publish::If the log above says ENEEDAUTH, 401 or 404, npm does not trust this run: on npmjs.com, open the lorefile package > Settings > Trusted publisher and check it is GitHub Actions, organization lorefile, repository lorefile, workflow release.yml, no environment, with npm publish allowed. Then re-run this workflow."
-            exit 1
-          fi
+          refused="::error title=npm did not accept the publish::If the log above says ENEEDAUTH, 401 or 404, npm does not trust this run for that package: on npmjs.com, open it > Settings > Trusted publisher and check it is GitHub Actions, organization lorefile, repository lorefile, workflow release.yml, no environment, with npm publish allowed (RELEASING.md, npm once). Then re-run this workflow: what is already published is skipped."
+          for dir in $(for p in $PLATFORMS; do echo "npm/platforms/$p"; done) npm; do
+            name=$(node -p "require('./$dir/package.json').name")
+            if [ "$MODE" = dry-run ]; then
+              (cd "$dir" && npm publish --dry-run --tag "$dist_tag")
+            elif npm view "$name@$VERSION" version >/dev/null 2>&1; then
+              echo "::notice title=Already on npm::$name@$VERSION is already published; nothing to do."
+            elif ! (cd "$dir" && npm publish --access public --provenance --tag "$dist_tag"); then
+              echo "$refused"
+              exit 1
+            fi
+          done
+
+      - name: keep the tarballs (a dry run's walk by hand, RELEASING.md)
+        if: env.MODE == 'dry-run'
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: packed/*.tgz
+          if-no-files-found: error
 
   crate:
     name: crates.io (${{ needs.plan.outputs.publish }})

@@ -1,29 +1,31 @@
 #!/usr/bin/env python3
 """Write THIRD-PARTY-LICENSES.txt: the licences of the crates compiled into a Lorefile download, and
 DuckDB's, libgit2's and OpenSSL's, which those crates compile in. release.yml's plan job runs it once
-for the binaries (the crate's own `cargo metadata`) and once for the Python wheels (bindings/python's,
-which add PyO3 and pythonize).
+for the binaries (the crate's own `cargo metadata`), once for the Python wheels (bindings/python's,
+which add PyO3 and pythonize) and once for the Node package's native files (bindings/node's, which add
+napi-rs).
 
-    python3 scripts/third-party-licenses.py <cargo metadata JSON> <file to write> [--python]
+    python3 scripts/third-party-licenses.py <cargo metadata JSON> <file to write> [--python | --node]
 
-Lorefile's own crates (path packages: the crate, and the Python adapter) are not third-party and are
-left out.
+Lorefile's own crates (path packages: the crate, and the Python and Node adapters) are not
+third-party and are left out.
 """
 
 import hashlib, json, pathlib, sys
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 python = "--python" in sys.argv[1:]
+for_node = "--node" in sys.argv[1:]
 if len(args) != 2:
     sys.exit(__doc__)
 
 meta = json.load(open(args[0]))
 root = meta["resolve"]["root"]
 used = {node["id"] for node in meta["resolve"]["nodes"]} - {root}
-# a path package is one of Lorefile's own (the crate, the Python adapter), not third-party
+# a path package is one of Lorefile's own (the crate, the Python and Node adapters), not third-party
 crates = sorted((p for p in meta["packages"] if p["id"] in used and p.get("source") is not None), key=lambda p: (p["name"], p["version"]))
 out = [
-    "Third-party software in the Lorefile Python package" if python else "Third-party software in the Lorefile binaries",
+    "Third-party software in the Lorefile Python package" if python else "Third-party software in the Lorefile Node package" if for_node else "Third-party software in the Lorefile binaries",
     "",
     "Lorefile itself is Apache-2.0: see LICENSE and NOTICE. It is built from the Rust",
     "crates below (a few are build-time tools that do not end up in the binary); each",
