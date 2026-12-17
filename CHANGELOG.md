@@ -55,7 +55,8 @@ None. Every pinned verdict holds. W194 is a new warning from `validate`, never a
 - Release views (named releases, 8 kept a process) are kept by count, not under the views' memory budget: about 30 MB each at 1,000 entities, 240 MB at most.
 - Matching a sign-in name to a person is still one pass over the names per call; History lanes and a few lists call it per row.
 - Settled pieces are never merged or deleted: a busy space adds about one name (~90 bytes) to a bucket's `current.json` per 50 decided suggestions.
-- A process killed between writing a piece and the index that names it leaves that piece in `settled/` (and a bucket keeps it); nothing reads it, and its cards are still in `proposals/`.
+- A process killed between writing a piece and the index that names it leaves that piece in a plain folder's `settled/` (a bucket's working copy drops it when it is put back); nothing reads it, and its cards are still in `proposals/`.
+- Each step of the move reads every decided card in `proposals/` once before moving its 2,000. A backlog near 100,000 decided suggestions takes about 50 saves to move, each about 25 s, and an Accept meanwhile may be told another save is still running. No workspace on lorefile.dev has such a backlog.
 - `caveats` (on metrics, functions and known questions) has no length cap.
 
 ## 0.4.23 (2026-12-16)

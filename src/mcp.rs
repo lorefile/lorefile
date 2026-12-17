@@ -387,7 +387,7 @@ pub fn core_tool_definitions() -> Json {
         }),
         json!({
             "name": "propose_patch",
-            "description": "Save one thing you learned, for a person to review. Ops: add_term {term, means (an entity), description}: a word people use. set_type_description {type, text}: what an entity is. set_property_description {type, property, text}: what a field is. add_site_note {connection, note}: one quirk of a website source. Always add reason.",
+            "description": "Save one thing you learned, for a person to review. Ops: add_term {term, means (an entity), description}: a word people use. set_type_description {type, text}: what an entity is. set_property_description {type, property, text}: what a field is. add_site_note {connection, note}: one quirk of a website source. Descriptions: 2,000 characters at most. Always add reason.",
             "inputSchema": { "type": "object", "properties": {
                 "op": { "type": "string", "enum": CORE_OPS },
                 "reason": { "type": "string", "description": "One sentence on why" }
