@@ -357,3 +357,46 @@ jobs:
         run: maturin develop --locked --no-default-features
       - name: pytest
         run: python -m pytest -q bindings/python/tests
+
+  # The Node package (npm/ and bindings/node, #64), its native file built here without DuckDB so it
+  # compiles in minutes: the generated answer types are current (scripts/gen-answers.py), the adapter
+  # lints clean, its tests pass on the oldest Node it supports, and the README's calls type-check
+  # against its types. The tests check every pinned verdict through Node, from the same list
+  # tests/library_pins.rs reads, with each whole answer equal to `lorefile check --json` from the
+  # program the same package carries; the API (JavaScript app functions called while their check
+  # waits, Node ending when the work is done); and the program itself (`npx lorefile`, MCP over
+  # stdio, Ctrl+C stopping `lorefile serve`). The release builds the five full native files and
+  # installs and uses each one (release.yml, napi).
+  node:
+    name: node package (18, no DuckDB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/node
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18 # the oldest Node the package supports
+      - name: the generated answer types are current
+        run: python3 scripts/gen-answers.py --check
+      - name: the adapter lints clean
+        run: cargo clippy --locked --manifest-path bindings/node/Cargo.toml --no-default-features -- -D warnings
+      - name: build the native file (no DuckDB) and put it beside the package
+        run: |
+          cargo build --locked --manifest-path bindings/node/Cargo.toml --no-default-features
+          cp bindings/node/target/debug/liblorefile_node.so npm/lorefile.linux-x64-gnu.node
+      # the tests' two tools, at the versions they were written with, outside the package: it has
+      # no dependency, and needs none of these to run
+      - name: the test tools (yaml, typescript)
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/tools" yaml@2.9.1 typescript@5.9.3
+          echo "NODE_PATH=$RUNNER_TEMP/tools/node_modules" >> "$GITHUB_ENV"
+      - name: node --test
+        run: node --test npm/test/*.test.js
+      - name: the README's calls type-check (tsc --strict)
+        run: '"$RUNNER_TEMP/tools/node_modules/.bin/tsc" -p npm/test'

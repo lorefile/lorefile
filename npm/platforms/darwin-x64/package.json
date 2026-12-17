@@ -1,0 +1,29 @@
+{
+  "name": "@lorefile/darwin-x64",
+  "version": "0.4.26",
+  "description": "Lorefile's native file for macOS on Intel: the Rust library and the lorefile program. The lorefile package installs it; use that one.",
+  "homepage": "https://github.com/lorefile/lorefile#readme",
+  "bugs": "https://github.com/lorefile/lorefile/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lorefile/lorefile.git",
+    "directory": "npm/platforms/darwin-x64"
+  },
+  "license": "Apache-2.0",
+  "main": "lorefile.darwin-x64.node",
+  "files": [
+    "lorefile.darwin-x64.node",
+    "LICENSE",
+    "NOTICE",
+    "THIRD-PARTY-LICENSES.txt"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ]
+}

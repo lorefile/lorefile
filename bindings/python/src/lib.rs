@@ -304,7 +304,13 @@ impl Space {
                 // only the exception's class: its words may carry what it was reading (an address with a
                 // key in it), and a rule's error reaches answers and agents
                 let out = f.bind(py).call1(args).map_err(|e| format!("the app function {} raised {}", label, e.get_type(py).name().map(|n| n.to_string()).unwrap_or_else(|_| "an exception".into())))?;
-                depythonize::<Json>(&out).map_err(|e| format!("the app function {} returned a value that is not JSON-like: {}", label, e))
+                // only the class of what went wrong: reading the value (a Mapping's own `__getitem__`) may
+                // have raised an exception whose words carry what it was reading
+                depythonize::<Json>(&out).map_err(|e| {
+                    let raised = PyErr::from(e).get_type(py).name().map(|n| n.to_string()).unwrap_or_else(|_| "an exception".into());
+                    let kind = out.get_type().name().map(|n| n.to_string()).unwrap_or_else(|_| "value".into());
+                    format!("the app function {} returned a value that is not JSON-like (a {} at the top; JSON takes dicts with str keys, lists, str, int, float, bool and None): reading it raised {}", label, kind, raised)
+                })
             })
         });
         Ok(Space { inner })

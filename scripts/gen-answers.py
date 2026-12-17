@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Write bindings/python/python/lorefile/_answers.py from stability/api.txt (#65, section 4 of the
-Python and Node libraries' plan): one frozen dataclass for each answer type the Rust library
-serializes, with `from_dict()` and `to_dict()`, and a `str` enum for each of its unit enums
-(`Verdict.FAIL == "fail"`). So a field added in Rust reaches Python in the same pull request, and
-nobody copies the answer types by hand.
+"""Write the answer types of the Python and Node packages from stability/api.txt (#65 and #64,
+section 4 of the Python and Node libraries' plan), so a field added in Rust reaches both in the same
+pull request, and nobody copies the answer types by hand:
 
-    python3 scripts/gen-answers.py           # write the file
-    python3 scripts/gen-answers.py --check   # fail when the file is not what api.txt makes
+- bindings/python/python/lorefile/_answers.py: one frozen dataclass for each answer type the Rust
+  library serializes, with `from_dict()` and `to_dict()`, and a `str` enum for each of its unit enums
+  (`Verdict.FAIL == "fail"`);
+- npm/answers.d.ts: one TypeScript interface for each, its fields as the answer's JSON has them (a
+  field serde may leave out is optional), and a union of strings for each unit enum
+  (`type Verdict = "fail" | "pass" | â€¦`).
+
+    python3 scripts/gen-answers.py           # write the files
+    python3 scripts/gen-answers.py --check   # fail when a file is not what api.txt makes
 
 Run it after `LOREFILE_BLESS=1 cargo test surface` rewrote stability/api.txt. CI runs `--check`, and
-bindings/python/tests/test_package.py does too.
+bindings/python/tests/test_package.py and npm/test/package.test.js do too.
 
 A field is named as in the answer's JSON (a `serde(rename)` is followed), and `to_dict()` leaves out
 what serde leaves out (`skip_serializing_if`), so `to_dict()` equals the Rust answer's JSON as a value.
@@ -17,6 +22,7 @@ A serde attribute it doesn't model (`rename_all`, `flatten`, `serialize_with`, â
 Fields that carry rows or free JSON (`serde_json::Value`: `record`, `detail`, `value`) stay plain
 dicts. A type this script can't map stops it, so a new kind of field is mapped on purpose.
 """
+import json
 import keyword
 import pathlib
 import re
@@ -25,6 +31,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 API = ROOT / "stability" / "api.txt"
 OUT = ROOT / "bindings" / "python" / "python" / "lorefile" / "_answers.py"
+OUT_TS = ROOT / "npm" / "answers.d.ts"
 
 # Methods a Rust answer type has, in Python: the generated class inherits them. Keep them to what the
 # Rust type's own public methods do (stability/api.txt lists those as `fn Type::name`).
@@ -106,13 +113,16 @@ def parse(text):
             kind, name, rest = m.groups()
             types[name] = {"kind": kind, "head": rest, "experimental": experimental, "items": [], "public_note": "[serialized, not public]" in line}
             continue
-        m = re.match(r"^struct ([A-Za-z0-9_]+)\.([a-z_0-9]+): ([^;]+?)(?:; (serde\(.*\)))?$", body)
+        # a field's type may hold `;` inside brackets (`Option<[String; 2]>`)
+        m = re.match(r"^struct ([A-Za-z0-9_]+)\.([a-z_0-9]+): ((?:\[[^\]]*\]|[^;\[])+?)(?:; (serde\(.*\)))?$", body)
         if m:
             owner, field, ty, attrs = m.groups()
             if attrs and re.search(r"serde\((?:[^)]*, )?skip\)|serde\(skip\)", attrs):
                 continue  # never in the JSON
             types[owner]["items"].append(Field(field, ty.strip(), attrs or "", experimental))
             continue
+        if re.match(r"^struct [A-Za-z0-9_]+\.", body):
+            sys.exit(f"gen-answers: a field line this script can't read: {line!r}: teach it, so no field is left out of the answers")
         m = re.match(r"^enum ([A-Za-z0-9_]+)::([A-Za-z0-9_]+)(.*)$", body)
         if m:
             owner, variant, rest = m.groups()
@@ -272,16 +282,121 @@ def convert_get(f, structs, enums, strs):
     return f'({inner} if "{f.json}" in d else {default_value(f)})'
 
 
+# The TypeScript of a Rust type, as its JSON has it.
+TS_PLAIN = {
+    "String": "string",
+    "bool": "boolean",
+    "usize": "number",
+    "u64": "number",
+    "u32": "number",
+    "u16": "number",
+    "i64": "number",
+    "f64": "number",
+    "std::path::PathBuf": "string",
+    "serde_json::Value": "Json",
+}
+
+# Members a Rust answer type has in Node besides its fields: npm/index.js gives the object them, on
+# its prototype, so JSON.stringify leaves them out. Keep them to what the Rust type's own public
+# methods do, as EXTRAS does for Python.
+TS_EXTRAS = {
+    "Report": [
+        "/** No diagnostic is an error (Rust `Report::ok`). */",
+        "readonly ok: boolean;",
+        "/** The diagnostics that are errors (Rust `Report::errors`). */",
+        "errors(): Diagnostic[];",
+        "/** The diagnostics that are warnings (Rust `Report::warnings`). */",
+        "warnings(): Diagnostic[];",
+    ],
+}
+
+
+def ts_type(ty, structs, enums, strs):
+    ty = ty.strip()
+    if ty in TS_PLAIN:
+        return TS_PLAIN[ty]
+    if ty in strs:
+        return "string"
+    if ty in structs or ty in enums:
+        return ty
+    m = re.match(r"^Option<(.*)>$", ty)
+    if m:
+        return f"{ts_type(m.group(1), structs, enums, strs)} | null"
+    m = re.match(r"^(?:Vec<(.*)>|\[(.*); \d+\])$", ty)
+    if m:
+        inner = ts_type(m.group(1) or m.group(2), structs, enums, strs)
+        return f"({inner})[]" if "|" in inner else f"{inner}[]"
+    sys.exit(f"gen-answers: no TypeScript type for the Rust type {ty!r}: add it to this script")
+
+
+def ts_field(f, structs, enums, strs):
+    """A field's line: one serde may leave out is optional, and then never null."""
+    name = f.json if re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", f.json) else json_string(f.json)
+    if f.skip == "Option::is_none":
+        inner = re.match(r"^Option<(.*)>$", f.ty.strip()).group(1)
+        return f"{name}?: {ts_type(inner, structs, enums, strs)};"
+    if f.skip:
+        return f"{name}?: {ts_type(f.ty, structs, enums, strs)};"
+    return f"{name}: {ts_type(f.ty, structs, enums, strs)};"
+
+
+def json_string(s):
+    return json.dumps(s)
+
+
+def generate_ts(text):
+    types = parse(text)
+    structs, enums = wanted(types)
+    strs = {n for n, t in types.items() if t["kind"] == "enum" and 'serde(into = "String")' in t["head"]}
+    lines = [
+        "// GENERATED by scripts/gen-answers.py from stability/api.txt: do not edit. After a change to the",
+        "// Rust answers (`LOREFILE_BLESS=1 cargo test surface`), run `python3 scripts/gen-answers.py`.",
+        "//",
+        "// The answers Lorefile gives in Node: one interface for each answer type of the Rust library. Each",
+        "// field is named as the Rust answer serializes it (for a check, MCP `validate`'s and `--json`'s",
+        "// names), so an answer is that JSON as a plain object, and JSON.stringify(answer) gives it back. A",
+        "// field the answer leaves out when it is empty is optional here. Rows and free JSON (`record`,",
+        "// `detail`, `value`) are `Json`. A type or field marked [experimental] may change in any 0.4.x",
+        "// release, as in Rust (STABILITY.md, rule 11); every name of this package is experimental in 0.4.x.",
+        "",
+        "/** Any JSON value: rows and free JSON in an answer. */",
+        "export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };",
+    ]
+    for name in sorted(enums):
+        t = enums[name]
+        tag = " [experimental]" if t["experimental"] else ""
+        lines += [
+            "",
+            f"/** Rust `lorefile::{name}`{tag}, as its JSON says it. */",
+            f"export type {name} = " + " | ".join(f'"{v.lower()}"' for v, _ in t["items"]) + ";",
+        ]
+    for name in sorted(structs):
+        t = structs[name]
+        tag = " [experimental]" if t["experimental"] else ""
+        lines += ["", f"/** Rust `lorefile::{name}`{tag}: https://docs.rs/lorefile/latest/lorefile/struct.{name}.html */", f"export interface {name} {{"]
+        for f in t["items"]:
+            if f.experimental and not t["experimental"]:
+                lines.append("  /** [experimental] */")
+            lines.append("  " + ts_field(f, structs, enums, strs))
+        for extra in TS_EXTRAS.get(name, []):
+            lines.append("  " + extra)
+        lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
 def main():
-    text = generate(API.read_text())
+    api = API.read_text()
+    made = {OUT: generate(api), OUT_TS: generate_ts(api)}
     if "--check" in sys.argv[1:]:
-        have = OUT.read_text() if OUT.exists() else ""
-        if have != text:
-            sys.exit(f"{OUT.relative_to(ROOT)} is not what stability/api.txt makes: run `python3 scripts/gen-answers.py` and commit it")
-        print(f"{OUT.relative_to(ROOT)} is current")
+        stale = [out for out, text in made.items() if (out.read_text(encoding="utf-8") if out.exists() else "") != text]
+        if stale:
+            sys.exit(" and ".join(str(out.relative_to(ROOT)) for out in stale) + " not what stability/api.txt makes: run `python3 scripts/gen-answers.py` and commit it")
+        for out in made:
+            print(f"{out.relative_to(ROOT)} is current")
         return
-    OUT.write_text(text)
-    print(f"wrote {OUT.relative_to(ROOT)}")
+    for out, text in made.items():
+        out.write_text(text, encoding="utf-8")
+        print(f"wrote {out.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

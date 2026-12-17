@@ -360,7 +360,10 @@ Three levels:
    is `Space::accept`, its `Space.check` is `Space::check`), and
    `Space::tool` (0.4.25, experimental) answers only MCP's tools that read.
    The same install carries the program, whose `lorefile` command does what
-   the program does.
+   the program does. The Node package `lorefile` (0.4.26, #64) is the same:
+   this library called from Node through a thin adapter (`bindings/node`),
+   with the same calls, answers, refusals and writes and nothing more, and the
+   program in the same install (`npx lorefile`).
 
 ## Stable
 
@@ -617,6 +620,15 @@ Python      (0.4.25, #65) every name of the Python package `lorefile`:
              follow the Rust library's levels, since `to_dict()` is the
              Rust answer's JSON: a field stable in Rust (`Check.verdict`)
              keeps its name and meaning in Python. Reviewed for 0.5.
+Node        (0.4.26, #64) every name of the Node package `lorefile`:
+             `Space` and its methods and their options, `Proposal`,
+             `Decider`, `LorefileError` and its `kind`s, `VERSION`,
+             `FORMAT`, `FEATURES`, the TypeScript types of `index.d.ts`
+             and `answers.d.ts`, the five `@lorefile/<platform>` packages
+             and which computers they cover. An answer is the Rust answer's
+             JSON, so its fields follow the Rust library's levels: a field
+             stable in Rust (`verdict`, `requires_approval_from`) keeps its
+             name and meaning in Node. Reviewed for 0.5.
 Who waits   (0.4.23) who each thing waits for: the events `review_asked`
              and `review_answered` (`Event::ReviewAsked`,
              `Event::ReviewAnswered`), `for` (`waits_for`) and `page` on
@@ -633,7 +645,11 @@ door's views. The wording of every message and every tool description.
 `lorefile::__cli_main` and `lorefile::__cli_main_from` (0.4.25), hidden from
 the library's docs (the program's doors, the second for the Python
 package's `lorefile` command). The Python package's native module
-`lorefile._lorefile` and its `lorefile._cli`.
+`lorefile._lorefile` and its `lorefile._cli`. The Node package's native
+files (each `@lorefile/<platform>` package's `.node` and what it exports,
+such as `NativeSpace` and `cliMain`; they check no caller, as code in the
+same process is trusted: use `require("lorefile")`), its `native.js`, and
+how its `lorefile` command finds the program.
 
 ## Not covered
 

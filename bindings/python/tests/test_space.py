@@ -1,6 +1,7 @@
 """The package's API: each call answers as the Rust library does (the same code), values go in as
 Python's own, answers come out as the generated dataclasses, and errors as LorefileError's six cases."""
 
+import collections.abc
 import dataclasses
 import json
 import os
@@ -171,6 +172,20 @@ def test_a_guardrail_calls_a_python_function_the_app_gives(tmp_path):
     c = space.function("fraud_score", leaky).check("refund", order="O-2")
     assert c.verdict == "unknown" and "ConnectionError" in (c.results[0].error or "")
     assert "sk_live" not in json.dumps(c.to_dict())
+    # nor what reading its value raised (a Mapping of its own), 0.4.26
+
+    class Lazy(collections.abc.Mapping):
+        def __getitem__(self, key):
+            raise ConnectionError("https://risk.globex.example/score?api_key=sk_live_GLOBEX123")
+
+        def __iter__(self):
+            return iter(["score"])
+
+        def __len__(self):
+            return 1
+
+    c = space.function("fraud_score", lambda order_id: Lazy()).check("refund", order="O-2")
+    assert c.verdict == "unknown" and "sk_live" not in json.dumps(c.to_dict()), c.results[0].error
     with pytest.raises(TypeError, match="callable"):
         space.function("fraud_score", 12)
 
@@ -210,6 +225,19 @@ def test_private_definitions_are_left_out_unless_asked_for(tmp_path):
     owner = space.include_private()
     assert owner.includes_private and owner.where_is("Pay").entity == "Pay"
     assert "What somebody earns." not in space.summary() and "What somebody earns." in owner.summary()
+
+
+def test_a_warning_that_names_two_definitions_keeps_both_in_pair():
+    # 0.4.26: the generated Diagnostic had no `pair` (W115 to W117), so to_dict() dropped it
+    space = Space.from_files({
+        "ontology.yaml": "name: p\nformat: 5\n",
+        "types/sale.yaml": "entity: Sale\ndescription: A sale.\nproperties:\n  sale_id: { type: string, key: true, description: Its number. }\n",
+        "types/customer.yaml": "entity: Customer\ndescription: A customer.\nproperties:\n  customer_id: { type: string, key: true, description: Its number. }\n",
+        "glossary.yaml": "terms:\n  - term: promo\n    means: Sale\n    description: A promo sale.\n  - term: promo\n    means: Customer\n    description: A promo customer.\n",
+    })
+    (w117,) = [d for d in space.validate().warnings() if d.code == "W117"]
+    assert w117.pair == ["term:promo=Customer", "term:promo=Sale"]
+    assert w117.to_dict()["pair"] == w117.pair
 
 
 def test_is_stale_and_refresh(shop):

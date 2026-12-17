@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.4.26 (2026-12-17)
+
+Lorefile from Node (#64), experimental. `npm install lorefile` gives a Node agent the library, the same Rust code the program runs, compiled into a native file through a thin adapter and not written again in JavaScript, so a check answers in Node as MCP and the Python package answer it for the same values (one case where the command line reads a number otherwise is under Known issues). The same install is the `lorefile` command, and `npx lorefile` now runs the program from that native file instead of downloading it on first use. One small package per computer, which npm picks: macOS Apple silicon and Intel, Linux x86_64 and arm64 (glibc 2.28 or newer), Windows x86_64, each for Node 18 or newer. No WebAssembly build for a browser or a phone: left out by decision. Two fixes reach the Python package too (Fixed and Security, below). The file format is still 5, no check's verdict changes, and no W or E code is added.
+
+### Upgrading from 0.4.25
+
+- **The npm package `lorefile` is now the library and the program.** It gains `index.js` (`require("lorefile")` and `import … from "lorefile"`), TypeScript types (`index.d.ts`, `answers.d.ts`) and five optional dependencies, `@lorefile/darwin-arm64`, `@lorefile/darwin-x64`, `@lorefile/linux-x64-gnu`, `@lorefile/linux-arm64-gnu` and `@lorefile/win32-x64-msvc`, of which npm installs the one for your computer: one native file, about 26 MB to download and 63 MB on disk on a Mac with Apple silicon (up to 80 MB on Linux), about what the binary is.
+- **`npx lorefile …` runs the program from that native file**, in the process `npx` starts: nothing is downloaded on first use, and nothing is kept in `~/.cache/lorefile/` any more. Its output, exit codes, Ctrl+C and MCP over stdio are the binary's. `claude mcp add lorefile -- npx -y lorefile mcp …` works as before.
+- **When npm left the platform package out** (`--omit=optional`, `--no-optional`), the command does what it did before: it downloads the binary from GitHub Releases on first use, checks it against `checksums.txt` and keeps it in the cache. A platform package that is there but can't be loaded (another version, a computer too old for it) is said, and nothing is downloaded in its place. `LOREFILE_BINARY` still runs a binary of your own first.
+- **The crate and the program are unchanged**, at the same version. No library call is added and `stability/api.txt` doesn't change. The Python package gains the two fixes below.
+
+### New: Lorefile from Node
+
+A Node agent that guards a refund used to start the program for every check and dig through its text:
+
+```
+BEFORE (0.4.25)                                          AFTER (0.4.26)
+const out = spawnSync("npx", ["lorefile", "check",        const { Space } = require("lorefile");
+  "refund_order", "order=ORD-1007", "rma=RET-501",         const space = await Space.load("shop/");
+  `payment_method=${JSON.stringify(card)}`,                const c = await space.check("refund_order",
+  "customer=CUS-0103", "--json", "--dir", "shop/"],          { order: "ORD-1007", rma: "RET-501",
+  { encoding: "utf8" });                                       payment_method: card, customer: "CUS-0103" });
+const c = JSON.parse(out.stdout);                         c.verdict                // "fail"
+c.verdict              // "fail", one process a check     c.results.filter((r) => !r.passed).map((r) => r.id)
+                                                                                   // ["RT-005"]
+```
+
+- **The calls**, the Python package's: `Space.load` and `Space.fromFiles`; `check` (inputs as an object, with `caller`, `kinds` and `metrics`), `summary`, `whereIs`, `validate`, `plan`, `propose`, `proposals`, `accept` with `Decider.person("Sam")`, `function` (a rule's `app("name", …)` calls a JavaScript function, plain or async), `includePrivate`, `isStale`, `refresh`, and `tool` for MCP's other read tools. Each is the Rust library's call: the same answers, refusals and writes. A proposal listed by `proposals()` keeps what the person was shown, so `accept` is refused when the space changed since, as on the page.
+- **Promises everywhere.** Every call that reads or writes a space returns a Promise and runs on a thread of its own, so Node's JavaScript thread never waits on Rust; at most 256 run at once, and the rest wait their turn (a call an app function makes of its own goes straight through). A guardrail's JavaScript function runs on that thread while its check waits; one that throws or rejects, or returns a value that can't be read as JSON, makes its guardrail unknown, never a pass, and the rule's error names what was thrown by its class, never its words.
+- **Answers are plain objects with the Rust answer's field names** (a check's are MCP's: `c.requires_approval_from`, not `requiresApprovalFrom`), so `JSON.stringify(answer)` is the answer's JSON; methods and options are camelCase. Their TypeScript interfaces are generated from `stability/api.txt` by `scripts/gen-answers.py`, beside the Python dataclasses, and CI fails when either file is out of date. `validate()` gives `.ok`, `.errors()` and `.warnings()`, as in Rust.
+- **Errors** are one `LorefileError`, with `kind` (`not_found`, `io`, `newer_format`, `refused`, `invalid`, `conflict`), `message`, `code`, `diagnostics` and, for `not_found`, `dir`.
+- **Values are JavaScript's own**: an object is a row, `true` is `true`. What JSON can't say is refused rather than written as `null`, left out or turned into something else: NaN, the infinities, BigInt, functions, Map and Set, `undefined` or an empty slot inside an array, an object that holds itself, and any object with a `toJSON` of its own: a `Date` (JSON would make it a UTC timestamp, which can be the day before where your app runs: give a date as text, `"2026-12-01"`), a Buffer, a URL, a Decimal or ObjectId from a database client, a Moment or Luxon date. A String, Number or Boolean object is its value. A key whose value is `undefined` is left out, as `JSON.stringify` leaves it out. `check(action, { inputs: { … } })`, as an MCP call is written, is refused: it would be one input called `inputs`.
+- **Tested** on each pull request on Node 18 without DuckDB: every pinned verdict through Node, from the same list `tests/library_pins.rs` reads, with each whole answer equal to `lorefile check --json` from the program in the same package; the API, Node ending when its work is done; the program (`npx lorefile`, MCP over stdio, Ctrl+C); the TypeScript types against the README's calls (`tsc --strict`). The release builds the five native files (Linux's in the manylinux_2_28 container the Python wheels use, checked for nothing newer than glibc 2.28) and packs, installs and uses each on its own runner (the Intel Mac's is cross-built and not run). Not yet tried by anyone outside.
+
+### Fixed
+
+- **A warning that names two definitions lost them in Python** (since 0.4.25): W115 to W117 say both in `pair` (`["term:promo=Customer", "term:promo=Sale"]`), and the generated `Diagnostic` had no `pair`, so `to_dict()` left it out. `scripts/gen-answers.py` read no field whose type holds a `;` (`Option<[String; 2]>`); it now does, and stops on any field line it can't read. Node's `Diagnostic` has it from the start.
+
+### Security
+
+- **A rule's error could carry what a Python app function's value raised** (since 0.4.25): a value that raised while it was read (a Mapping of its own whose `__getitem__` failed on a request with a key in its address) put the exception's words into the rule's error, which reaches answers and agents. It now names the exception's class only, as a function that raises always did. Node's package is built this way from the start: a value's `toJSON`, getter or Proxy that throws is named by its class only.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- **A whole number is an integer, so a rule that divides it can answer otherwise than the command line.** JavaScript has one kind of number, and Lorefile reads `7` (and `100.0`, which JavaScript writes as `100`) as an integer, as it reads an MCP agent's `7` or a Python `7`; the command line reads `share=7` as text, and so as the decimal 7.0. A rule or an approval's `when:` that divides two whole numbers or uses `%` can then differ: `share / 2 <= 3` blocks `share=7` on the command line (3.5) and passes `{ share: 7 }` in Node (3). Write the rule `double(share) / 2 <= 3` (over a row, `double(invoice.credit_usd) / invoice.total_usd`), or give a `number` input as text (`{ share: "7" }`), which is read as the command line reads it. Not a row's field: a row isn't typed, so a field given as text stays text, and a rule that compares it with a number then answers wrongly. Comparisons of numbers are not affected. A fix in the core, reading every number as a decimal everywhere, would change verdicts for MCP and the libraries, so it waits for its own release.
+- **The command line trims a value and Node doesn't**: `order= ORD-1007` is `ORD-1007` there, and `{ order: " ORD-1007" }` stays as given. A string that looks like JSON stays a string. A whole number bigger than 2^53 has lost digits before Lorefile sees it: give such an id as text.
+- **A refusal says `include_private`** (MCP's word); Node's is `includePrivate()`. A private rule held back from a check shows its `rule` and `rationale` as empty strings, where `lorefile check --json` leaves them out (the Rust answer's shape, as in Python).
+- **No native package for other computers**: musl Linux (Alpine), Linux older than glibc 2.28, 32-bit or Arm Windows, and FreeBSD. `require("lorefile")` says there is no build; `cargo install lorefile` gives the program there. Nor for a browser or a phone: no WebAssembly build (#64's other half), left out by decision.
+- **Not in Node yet**: `Server` and `Host` (`npx lorefile serve` serves the page and MCP), `onEvent`, `learnRun`, the Markdown export and import, Push, Pull and Sync, `dismiss` (and so `Decider.reason`), `Verified`, and stores of your own (`Space.fromFiles` keeps files in memory only). Ask if you need one.
+- **A guardrail's JavaScript function runs on Node's JavaScript thread**: while that thread is busy (a long loop of your own), the function waits, and past 2 seconds its guardrail is unknown. A function whose Promise never settles ties up one thread for 30 seconds. At most 256 calls run at once, so with app functions that take half a second a process answers about 500 checks a second; more wait their turn. A call the function makes while it runs goes straight through when it is awaited in the function; one made from a callback a library fires elsewhere (a pool, a listener set up outside it) waits its turn like any call, and with 256 checks waiting on such functions its guardrail is unknown after 2 seconds.
+- **`npx lorefile` runs inside Node**, so `ps` shows `node`, and a start takes Node's own (about 40 ms on an Apple-silicon Mac) besides npx's.
+- **The Intel Mac native file is built on Apple silicon and not run there**, as the Intel Mac binary isn't.
+- **Every name of the package is experimental in 0.4.x**, so a name may change in a 0.4.x release; answer fields follow the Rust library's levels.
+
 ## 0.4.25 (2026-12-17)
 
 Lorefile from Python (#65), experimental. `pip install lorefile` gives a Python agent the library, the same Rust code the program runs, compiled into the package through a thin adapter and not written again in Python, so a check answers in Python as `lorefile check` does. The same install puts the `lorefile` program on the PATH. One wheel per computer (macOS Apple silicon and Intel, Linux x86_64 and arm64, Windows x86_64), each for every Python from 3.10 up. The file format is still 5, no check's verdict changes, and no W or E code is added.

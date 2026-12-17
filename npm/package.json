@@ -1,13 +1,14 @@
 {
   "name": "lorefile",
-  "version": "0.4.25",
-  "description": "A team's business knowledge in plain YAML files, for AI agents: an MCP server, a CLI and a web page in one binary. This package downloads and runs it.",
+  "version": "0.4.26",
+  "description": "A team's business knowledge in plain YAML files, for AI agents: check an action against its guardrails from Node, and the lorefile program (MCP server, command line, web page) in the same install.",
   "keywords": [
     "ontology",
     "mcp",
     "ai-agents",
     "semantic-layer",
     "yaml",
+    "guardrails",
     "cli"
   ],
   "homepage": "https://github.com/lorefile/lorefile#readme",
@@ -18,15 +19,35 @@
     "directory": "npm"
   },
   "license": "Apache-2.0",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "bin": {
     "lorefile": "bin/lorefile.js"
   },
   "files": [
+    "index.js",
+    "index.d.ts",
+    "answers.d.ts",
+    "native.js",
     "bin/lorefile.js",
     "checksums.txt",
     "LICENSE",
     "NOTICE"
   ],
+  "optionalDependencies": {
+    "@lorefile/darwin-arm64": "0.4.26",
+    "@lorefile/darwin-x64": "0.4.26",
+    "@lorefile/linux-x64-gnu": "0.4.26",
+    "@lorefile/linux-arm64-gnu": "0.4.26",
+    "@lorefile/win32-x64-msvc": "0.4.26"
+  },
   "engines": {
     "node": ">=18"
   },
