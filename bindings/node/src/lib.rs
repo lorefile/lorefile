@@ -5,11 +5,14 @@
 //! - Values in and answers out are JSON text: `npm/index.js` writes the inputs (refusing what JSON
 //!   can't say, such as NaN) and reads each answer back, so `JSON.stringify(answer)` is the Rust
 //!   answer's JSON.
-//! - Waiting: every call that reads or writes a space runs on a thread of its own and answers through
-//!   a Promise, so Node's one JavaScript thread never waits on Rust, and a guardrail's
-//!   `app("…")` function, a JavaScript function, can run while its check waits for it.
-//! - Errors: a `lorefile::Error` rejects with an Error carrying its case, code and diagnostics as
-//!   JSON (`lorefile`), which `npm/index.js` turns into a `LorefileError`.
+//! - Waiting: every call that reads or writes a space runs on a thread of its own and answers
+//!   through the callback it was given, `done(failed, value)`, which `npm/index.js` turns into a
+//!   Promise. So Node's one JavaScript thread never waits on Rust, and a guardrail's `app("…")`
+//!   function, a JavaScript function, can run while its check waits for it. The callback is a
+//!   thread-safe function, whose answer Node drops when it is ending (a worker thread terminated,
+//!   the process exiting) instead of answering into a JavaScript that is gone.
+//! - Errors: `failed` is JSON, the sentence and, for a `lorefile::Error`, its case, code, diagnostics
+//!   and folder (`lorefile`), which `npm/index.js` turns into a `LorefileError`.
 //! - The program: `cliMain(args)` runs `lorefile` in this process, for the `lorefile` command the
 //!   package puts on the PATH (`npx lorefile …`).
 //!
@@ -17,11 +20,10 @@
 //! objects in private fields. The native exports themselves trust their caller, as any code in the
 //! same process is trusted: napi-rs checks neither `this` nor a class argument's class, and `reply`
 //! answers whichever call holds the ticket. Every function catches a panic (`catch_unwind`), which
-//! becomes a JavaScript error instead of ending Node.
+//! becomes a JavaScript error instead of ending Node; so does the work on a call's own thread.
 
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
-use napi::JsValue;
 use napi_derive::napi;
 use serde_json::{Map, Value as Json};
 use std::collections::HashMap;
@@ -53,11 +55,11 @@ impl From<lorefile::Error> for Fail {
     }
 }
 
-/// The JavaScript error for a failed call. A `lorefile::Error` carries `lorefile`, its case, code,
-/// diagnostics and folder as JSON, which `npm/index.js` reads.
-fn js_error(env: &Env, fail: Fail) -> Error {
-    let (message, info) = match fail {
-        Fail::Other(message) => (message, None),
+/// How a call failed, as the JSON `npm/index.js` reads: `{"message": …}`, and for a `lorefile::Error`
+/// `"lorefile": {"kind", "code", "diagnostics", "dir"}`.
+fn failed(fail: Fail) -> String {
+    match fail {
+        Fail::Other(message) => serde_json::json!({ "message": message }).to_string(),
         Fail::Lorefile(e) => {
             let (kind, diagnostics, dir) = match &e {
                 lorefile::Error::NotFound { dir } => ("not_found", Vec::new(), Some(dir.to_string_lossy().into_owned())),
@@ -69,36 +71,37 @@ fn js_error(env: &Env, fail: Fail) -> Error {
                 // a case a later crate adds: still a LorefileError, with its sentence
                 _ => ("other", Vec::new(), None),
             };
-            let info = serde_json::json!({ "kind": kind, "code": e.code(), "diagnostics": diagnostics, "dir": dir });
-            (e.to_string(), Some(info.to_string()))
+            serde_json::json!({ "message": e.to_string(), "lorefile": { "kind": kind, "code": e.code(), "diagnostics": diagnostics, "dir": dir } }).to_string()
         }
-    };
-    let made = || -> Result<Error> {
-        let mut error = env.create_error(Error::new(Status::GenericFailure, message.clone()))?;
-        if let Some(info) = &info {
-            error.set_named_property("lorefile", info.as_str())?;
-        }
-        Ok(Error::from(error.to_unknown()))
-    };
-    made().unwrap_or_else(|e| e)
+    }
 }
 
 /// The answer of a call that ran: a value, or how it failed.
 type Answer<T> = std::result::Result<T, Fail>;
 
-/// Run `work` on a thread of its own and answer through a Promise: resolved with its value, or
-/// rejected with its error. A panic rejects too (Rust's hook already told it on stderr), so the
-/// Promise always settles and never keeps Node waiting.
-fn promise<'env, T, F>(env: &'env Env, work: F) -> Result<Object<'env>>
+/// The callback a call answers through: `done(failed, value)`, `failed` null or the JSON of
+/// `failed()`, `value` the answer or null. Not weak: Node waits for it.
+type Done<T> = ThreadsafeFunction<FnArgs<(Option<String>, Option<T>)>, Unknown<'static>, FnArgs<(Option<String>, Option<T>)>, Status, false>;
+
+/// Answer through `done`. When Node is ending (`Closing`), nobody waits for the answer: it is dropped.
+fn say<T: ToNapiValue + 'static>(done: &Done<T>, answer: Answer<T>) {
+    let args = match answer {
+        Ok(value) => (None, Some(value)),
+        Err(fail) => (Some(failed(fail)), None),
+    };
+    let _ = done.call(FnArgs::from(args), ThreadsafeFunctionCallMode::NonBlocking);
+}
+
+/// Run `work` on a thread of its own and answer through `done`: its value, or how it failed. A panic
+/// answers too (Rust's hook already told it on stderr), as does a thread that can't start, so the
+/// answer always comes and never keeps Node waiting.
+fn run<T, F>(done: Done<T>, work: F) -> Result<()>
 where
     T: ToNapiValue + Send + 'static,
     F: FnOnce() -> Answer<T> + Send + 'static,
 {
-    type Settle<T> = Box<dyn FnOnce(Env) -> Result<T>>;
-    let (deferred, promise) = env.create_deferred::<T, Settle<T>>()?;
-    // the thread takes it; if no thread starts, it is still here to reject
-    let slot = Arc::new(Mutex::new(Some(deferred)));
-    let taken = slot.clone();
+    let done = Arc::new(done);
+    let answer_to = done.clone();
     let started = std::thread::Builder::new().name("lorefile".into()).stack_size(STACK).spawn(move || {
         let answer = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
             Ok(answer) => answer,
@@ -107,15 +110,12 @@ where
                 Err(Fail::Other(format!("Lorefile stopped on an internal error (a Rust panic): {}", said)))
             }
         };
-        let Some(deferred) = taken.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        deferred.resolve(Box::new(move |env: Env| answer.map_err(|fail| js_error(&env, fail))));
+        say(&answer_to, answer);
     });
     if let Err(e) = started {
-        if let Some(deferred) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            deferred.reject(Error::new(Status::GenericFailure, format!("Lorefile could not start a thread for this call: {}", e)));
-        }
+        say(&done, Err(Fail::Other(format!("Lorefile could not start a thread for this call: {}", e))));
     }
-    Ok(promise)
+    Ok(())
 }
 
 /// A Rust answer as JSON text, for `npm/index.js` to read.
@@ -148,15 +148,15 @@ pub struct NativeSpace {
 #[napi]
 impl NativeSpace {
     /// Read and compile the space in `dir`.
-    #[napi(ts_return_type = "Promise<NativeSpace>", catch_unwind)]
-    pub fn load<'env>(env: &'env Env, dir: String) -> Result<Object<'env>> {
-        promise(env, move || Ok(NativeSpace { inner: lorefile::Space::load(PathBuf::from(dir))? }))
+    #[napi(catch_unwind)]
+    pub fn load(dir: String, done: Done<NativeSpace>) -> Result<()> {
+        run(done, move || Ok(NativeSpace { inner: lorefile::Space::load(PathBuf::from(dir))? }))
     }
 
     /// A space from files held in memory (`{"ontology.yaml": "…"}` as JSON), and a folder whose
     /// `data/` rows checks may read.
-    #[napi(js_name = "fromFiles", ts_return_type = "Promise<NativeSpace>", catch_unwind)]
-    pub fn from_files<'env>(env: &'env Env, files: String, rows: Option<String>) -> Result<Object<'env>> {
+    #[napi(js_name = "fromFiles", catch_unwind)]
+    pub fn from_files(files: String, rows: Option<String>, done: Done<NativeSpace>) -> Result<()> {
         let files: Map<String, Json> = read("files", &files)?;
         let mut texts = Vec::new();
         for (path, text) in files {
@@ -165,7 +165,7 @@ impl NativeSpace {
                 _ => return Err(Error::new(Status::InvalidArg, format!("files[{:?}] is not a string", path))),
             }
         }
-        promise(env, move || {
+        run(done, move || {
             let mut store = lorefile::MemoryStore::new();
             for (path, text) in &texts {
                 store = store.with_file(path, text);
@@ -178,8 +178,8 @@ impl NativeSpace {
     }
 
     /// May this action run with these inputs? `inputs`, `kinds` and `metrics` are JSON objects.
-    #[napi(ts_return_type = "Promise<string>", catch_unwind)]
-    pub fn check<'env>(&self, env: &'env Env, action: String, inputs: String, kinds: String, metrics: String, caller: Option<String>) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn check(&self, action: String, inputs: String, kinds: String, metrics: String, caller: Option<String>, done: Done<String>) -> Result<()> {
         let mut ask = lorefile::Inputs::new();
         for (name, value) in read::<Map<String, Json>>("inputs", &inputs)? {
             ask = ask.set(&name, value);
@@ -197,12 +197,12 @@ impl NativeSpace {
             ask = ask.caller(c);
         }
         let space = self.inner.clone();
-        promise(env, move || json("check", &space.check(&action, &ask)?))
+        run(done, move || json("check", &space.check(&action, &ask)?))
     }
 
     /// The Markdown an agent loads into its context, as MCP `summary` answers.
-    #[napi(ts_return_type = "Promise<string>", catch_unwind)]
-    pub fn summary<'env>(&self, env: &'env Env, area: Option<String>, task: Option<String>, max_words: Option<u32>) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn summary(&self, area: Option<String>, task: Option<String>, max_words: Option<u32>, done: Done<String>) -> Result<()> {
         let mut ask = lorefile::SummaryAsk::new();
         if let Some(a) = &area {
             ask = ask.area(a);
@@ -214,48 +214,48 @@ impl NativeSpace {
             ask = ask.max_words(n as usize);
         }
         let space = self.inner.clone();
-        promise(env, move || Ok(space.summary(&ask)?))
+        run(done, move || Ok(space.summary(&ask)?))
     }
 
     /// Where an entity's rows live, as JSON.
-    #[napi(js_name = "whereIs", ts_return_type = "Promise<string>", catch_unwind)]
-    pub fn where_is<'env>(&self, env: &'env Env, entity: String) -> Result<Object<'env>> {
+    #[napi(js_name = "whereIs", catch_unwind)]
+    pub fn where_is(&self, entity: String, done: Done<String>) -> Result<()> {
         let space = self.inner.clone();
-        promise(env, move || json("where_is", &space.where_is(&entity)?))
+        run(done, move || json("where_is", &space.where_is(&entity)?))
     }
 
     /// Every E and W code, as JSON.
-    #[napi(ts_return_type = "Promise<string>", catch_unwind)]
-    pub fn validate<'env>(&self, env: &'env Env) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn validate(&self, done: Done<String>) -> Result<()> {
         let space = self.inner.clone();
-        promise(env, move || json("validate", &space.validate()))
+        run(done, move || json("validate", &space.validate()))
     }
 
     /// What a change (a JSON array of ops) would write. Writes nothing.
-    #[napi(ts_return_type = "Promise<string>", catch_unwind)]
-    pub fn plan<'env>(&self, env: &'env Env, ops: String) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn plan(&self, ops: String, done: Done<String>) -> Result<()> {
         let change = ops_of(&ops)?;
         let space = self.inner.clone();
-        promise(env, move || json("plan", &space.plan(&change)?))
+        run(done, move || json("plan", &space.plan(&change)?))
     }
 
     /// Queue a change for a person to accept.
-    #[napi(ts_return_type = "Promise<string>", catch_unwind)]
-    pub fn propose<'env>(&self, env: &'env Env, ops: String, reason: String, agent: Option<String>) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn propose(&self, ops: String, reason: String, agent: Option<String>, done: Done<String>) -> Result<()> {
         let change = ops_of(&ops)?;
         let mut note = lorefile::Note::new(&reason);
         if let Some(a) = &agent {
             note = note.from_agent(a);
         }
         let space = self.inner.clone();
-        promise(env, move || json("propose", &space.propose(&change, &note)?))
+        run(done, move || json("propose", &space.propose(&change, &note)?))
     }
 
     /// The proposals waiting for a person, each with what the person was shown.
-    #[napi(ts_return_type = "Promise<NativeProposal[]>", catch_unwind)]
-    pub fn proposals<'env>(&self, env: &'env Env) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn proposals(&self, done: Done<Vec<NativeProposal>>) -> Result<()> {
         let space = self.inner.clone();
-        promise(env, move || {
+        run(done, move || {
             let mut out = Vec::new();
             for waiting in space.proposals()? {
                 out.push(NativeProposal { json: json("proposals", &waiting)?, waiting });
@@ -265,15 +265,15 @@ impl NativeSpace {
     }
 
     /// Accept a proposal for a named person, through the page's save gate.
-    #[napi(ts_return_type = "Promise<string>", catch_unwind)]
-    pub fn accept<'env>(&self, env: &'env Env, proposal: &NativeProposal, person: String, app: Option<String>) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn accept(&self, proposal: &NativeProposal, person: String, app: Option<String>, done: Done<String>) -> Result<()> {
         let waiting = proposal.waiting.clone();
         let mut decider = lorefile::Decider::person(&person);
         if let Some(a) = &app {
             decider = decider.app(a);
         }
         let space = self.inner.clone();
-        promise(env, move || json("accept", &space.accept(&waiting, &decider)?))
+        run(done, move || json("accept", &space.accept(&waiting, &decider)?))
     }
 
     /// The same space, with the JavaScript function behind `call` as the function a guardrail reads
@@ -315,25 +315,25 @@ impl NativeSpace {
     }
 
     /// Whether a file this space was read from looks different on disk now.
-    #[napi(js_name = "isStale", ts_return_type = "Promise<boolean>", catch_unwind)]
-    pub fn is_stale<'env>(&self, env: &'env Env) -> Result<Object<'env>> {
+    #[napi(js_name = "isStale", catch_unwind)]
+    pub fn is_stale(&self, done: Done<bool>) -> Result<()> {
         let space = self.inner.clone();
-        promise(env, move || Ok(space.is_stale()))
+        run(done, move || Ok(space.is_stale()))
     }
 
     /// This space as its files are now.
-    #[napi(ts_return_type = "Promise<NativeSpace>", catch_unwind)]
-    pub fn refresh<'env>(&self, env: &'env Env) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn refresh(&self, done: Done<NativeSpace>) -> Result<()> {
         let space = self.inner.clone();
-        promise(env, move || Ok(NativeSpace { inner: space.refresh()? }))
+        run(done, move || Ok(NativeSpace { inner: space.refresh()? }))
     }
 
     /// One of MCP's tools that only read, with its arguments as a JSON object; the answer as JSON.
-    #[napi(ts_return_type = "Promise<string>", catch_unwind)]
-    pub fn tool<'env>(&self, env: &'env Env, name: String, args: String) -> Result<Object<'env>> {
+    #[napi(catch_unwind)]
+    pub fn tool(&self, name: String, args: String, done: Done<String>) -> Result<()> {
         let args: Map<String, Json> = read("args", &args)?;
         let space = self.inner.clone();
-        promise(env, move || json("tool", &space.tool(&name, Json::Object(args))?))
+        run(done, move || json("tool", &space.tool(&name, Json::Object(args))?))
     }
 
     /// The folder it was read from (for a space from files, a name Lorefile gives it).

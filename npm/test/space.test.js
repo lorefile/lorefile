@@ -43,11 +43,18 @@ test('inputs, kinds and metrics are refused when JSON cannot say them', async ()
   const space = await Space.load(SHOP);
   const loop = {};
   loop.self = loop;
-  for (const bad of [NaN, Infinity, { total_usd: -Infinity }, [1, NaN], 10n, () => 1, Symbol('x'), new Map(), new Set(), [1, undefined], loop, Buffer.from('x')]) {
+  // eslint-disable-next-line no-sparse-arrays
+  for (const bad of [NaN, Infinity, { total_usd: -Infinity }, [1, NaN], 10n, () => 1, Symbol('x'), new Map(), new Set(), [1, undefined], [1, , 3], loop, Buffer.from('x'), new URL('https://shop.example/'), new Number(NaN)]) {
     await assert.rejects(space.check('refund_order', { order: bad }), TypeError);
   }
   // a Date would become a UTC timestamp, which can be the day before where the app runs: refused
   await assert.rejects(space.check('refund_order', { order: { placed_on: new Date(2026, 11, 1) } }), /holds a Date, which JSON would turn into something else/);
+  // a String, Number or Boolean object is its value, as JSON.stringify reads it
+  await at(NOW, async () => {
+    const given = { order: 'ORD-1007', rma: 'RET-501', payment_method: CARD, customer: 'CUS-0103' };
+    const boxed = { ...given, order: new String('ORD-1007'), customer: new String('CUS-0103') };
+    assert.deepStrictEqual(await space.check('refund_order', boxed), await space.check('refund_order', given));
+  });
   // `{ inputs: { … } }`, as an MCP call is written, would be one input called `inputs`
   await assert.rejects(space.check('refund_order', { inputs: { order: 'ORD-1007' } }), /give check the inputs themselves/);
   await assert.rejects(space.check('refund_order', { order: 'ORD-1007' }, { metrics: { refund_rate: NaN } }), /JSON can't say/);
@@ -219,6 +226,17 @@ test('a guardrail calls a JavaScript function the app gives, plain or async', as
   }
   const nothing = await space.function('fraud_score', () => { throw null; }).check('refund', { order: 'O-2' });
   assert.ok(nothing.results[0].error.includes('threw null'), nothing.results[0].error);
+  // even what can't be named: a thrown Proxy whose prototype can't be read, a value whose getter throws
+  // one; and a value's keys, which may be data, are not named either
+  const evil = new Proxy({}, { getPrototypeOf() { throw new ConnectionError(secret); } });
+  for (const leaky of [() => { throw evil; }, () => ({ get score() { throw evil; } }), () => ({ 'jane@example.com': new Date() })]) {
+    const c = await space.function('fraud_score', leaky).check('refund', { order: 'O-2' });
+    assert.strictEqual(c.verdict, 'unknown');
+    assert.ok(!/sk_live|jane@/.test(JSON.stringify(c)), c.results[0].error);
+  }
+  // a boxed true is true
+  const boxedTrue = await space.function('fraud_score', () => new Number(95)).check('refund', { order: 'O-1' });
+  assert.strictEqual(boxedTrue.verdict, 'fail');
   // a value JSON can't say makes it unknown too, never read as null
   for (const bad of [NaN, undefined, 10n]) {
     const c = await space.function('fraud_score', () => bad).check('refund', { order: 'O-2' });
@@ -252,6 +270,43 @@ test('checks run on several threads at once, while their functions run on the Ja
     // the checks waited for their functions at the same time, not one after another
     assert.ok(most > 1, `at most ${most} function ran at once`);
   });
+});
+
+test('a call an app function makes of its own goes through, however many checks wait for it', async () => {
+  // more checks at once than run at once (256): each waits for a function that asks Lorefile again
+  const base = await Space.load(write(scratch(), SHOP_WITH_A_MODEL));
+  const space = base.function('fraud_score', async () => {
+    await base.whereIs('Order');
+    return 10;
+  });
+  const verdicts = await Promise.all(Array.from({ length: 300 }, () => space.check('refund', { order: 'O-2' }).then((c) => c.verdict)));
+  assert.deepStrictEqual([...new Set(verdicts)], ['pass']);
+});
+
+test('a worker thread ended while its checks run ends alone, never the process', () => {
+  const script = `
+    const { Worker, isMainThread, parentPort } = require('worker_threads');
+    if (isMainThread) {
+      let left = 6;
+      const next = () => {
+        const w = new Worker(__filename);
+        w.on('message', () => setTimeout(() => w.terminate(), 5 * left));
+        w.on('exit', () => (--left > 0 ? next() : console.log('all ended')));
+      };
+      next();
+    } else {
+      const { Space } = require(${JSON.stringify(PACKAGE)});
+      (async () => {
+        const space = (await Space.load(${JSON.stringify(write(scratch(), SHOP_WITH_A_MODEL))})).function('fraud_score', () => new Promise((r) => setTimeout(() => r(10), 100)));
+        parentPort.postMessage('started');
+        await Promise.all(Array.from({ length: 10 }, () => space.check('refund', { order: 'O-1' })));
+      })();
+    }`;
+  const file = path.join(scratch(), 'workers.js');
+  fs.writeFileSync(file, script);
+  const out = childProcess.spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 120000 });
+  assert.strictEqual(out.status, 0, `${out.signal || ''} ${out.stderr}`);
+  assert.strictEqual(out.stdout.trim(), 'all ended');
 });
 
 test('Node ends when the work is done, with a function given and a space kept', () => {

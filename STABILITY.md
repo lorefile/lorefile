@@ -647,8 +647,9 @@ the library's docs (the program's doors, the second for the Python
 package's `lorefile` command). The Python package's native module
 `lorefile._lorefile` and its `lorefile._cli`. The Node package's native
 files (each `@lorefile/<platform>` package's `.node` and what it exports,
-such as `NativeSpace` and `cliMain`), its `native.js`, and how its `lorefile`
-command finds the program.
+such as `NativeSpace` and `cliMain`; they check no caller, as code in the
+same process is trusted: use `require("lorefile")`), its `native.js`, and
+how its `lorefile` command finds the program.
 
 ## Not covered
 

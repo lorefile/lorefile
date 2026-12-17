@@ -20,6 +20,7 @@
 // (STABILITY.md, rule 11).
 'use strict';
 
+const { AsyncLocalStorage } = require('async_hooks');
 const { load } = require('./native');
 
 const { native, about } = load();
@@ -42,27 +43,48 @@ class LorefileError extends Error {
 
 // How many native calls run at once, each on a thread of its own; the rest wait their turn, in the
 // order they were made. So a burst of checks never asks the system for more threads than it gives
-// (a container's limit is often a few thousand), and a call never fails for want of one.
-const AT_ONCE = 64;
+// (a container's limit is often a few thousand), and a call never fails for want of one. Most of
+// these threads wait (for an app function, a file), so the number is generous.
+const AT_ONCE = 256;
 let running = 0;
 const queue = [];
 
-// A native call, `start()`, made when its turn comes, and its answer read: a refusal from Rust
-// becomes a LorefileError.
+// Set while an app's function runs for a guardrail: a call it makes (a lookup, a check of its own)
+// goes straight through, since the check waiting for it holds a turn already, and queueing behind
+// such checks would wait on itself.
+const insideAppFunction = new AsyncLocalStorage();
+
+// How a native call failed, as its JSON said it: read in `call`, where the error is made, so its
+// stack shows the caller's code.
+class Failed {
+  constructor(json) {
+    this.said = JSON.parse(json);
+  }
+}
+
+// A native call, `start(done)`, made when its turn comes; it answers through `done(failed, value)`.
+// Its answer as a Promise: a refusal from Rust becomes a LorefileError.
 async function call(start) {
-  if (running < AT_ONCE) running++;
-  else await new Promise((resolve) => queue.push(resolve)); // the slot is handed over below
+  const queued = insideAppFunction.getStore() !== true;
+  if (queued) {
+    if (running < AT_ONCE) running++;
+    else await new Promise((resolve) => queue.push(resolve)); // the turn is handed over below
+  }
   try {
-    return await start();
+    return await new Promise((resolve, reject) => {
+      start((failed, value) => (failed === null || failed === undefined ? resolve(value) : reject(new Failed(failed))));
+    });
   } catch (err) {
-    if (err && typeof err.lorefile === 'string') {
-      throw new LorefileError(err.message, JSON.parse(err.lorefile));
+    if (err instanceof Failed) {
+      throw err.said.lorefile ? new LorefileError(err.said.message, err.said.lorefile) : new Error(err.said.message);
     }
     throw err;
   } finally {
-    const next = queue.shift();
-    if (next) next();
-    else running--;
+    if (queued) {
+      const next = queue.shift();
+      if (next) next();
+      else running--;
+    }
   }
 }
 
@@ -72,23 +94,37 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null;
 }
 
-// The name of a value's class, from its prototype (never from the value's own fields).
+// The name of a value's class, from its prototype (never from the value's own fields), with "a" or
+// "an" before it. A value whose prototype can't be read (a Proxy that throws) is "an object".
 function className(value) {
-  const proto = Object.getPrototypeOf(value);
-  const name = proto && proto.constructor && typeof proto.constructor.name === 'string' ? proto.constructor.name : '';
-  return /^[A-Za-z_$][\w$]{0,63}$/.test(name) ? name : 'object';
+  let name = '';
+  try {
+    const proto = Object.getPrototypeOf(value);
+    const made = proto && proto.constructor;
+    name = made && typeof made.name === 'string' ? made.name : '';
+  } catch (_) {
+    name = '';
+  }
+  if (!/^[A-Za-z_$][\w$]{0,63}$/.test(name)) return 'an object';
+  return `${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name}`;
 }
 
 function describe(value) {
   if (value === null) return 'null';
   if (Array.isArray(value)) return 'an array';
-  if (typeof value === 'object') return `a ${className(value)}`;
+  if (typeof value === 'object') return className(value);
   return typeof value === 'string' ? `the string ${JSON.stringify(value)}` : `${typeof value} ${String(value)}`;
 }
 
 // A value JSON can't say, refused by `toJson`: its own class, so a caller can tell this refusal
-// from an error the value itself threw while it was read (a getter, a Proxy).
-class NotJson extends TypeError {}
+// from an error the value itself threw while it was read (a getter, a Proxy). `holds` says what it
+// was without where (an app function's value is named without its keys, which may be data).
+class NotJson extends TypeError {
+  constructor(where, holds, advice) {
+    super(`${where} holds ${holds}, which ${advice}`);
+    this.holds = `${holds}, which ${advice}`;
+  }
+}
 
 // A copy of a value with only what JSON says: null, booleans, finite numbers, strings, arrays and
 // objects. Anything else is refused rather than written as null, left out or turned into something
@@ -98,32 +134,42 @@ class NotJson extends TypeError {}
 // value is undefined is left out, as JSON.stringify leaves it out. Copying first means JSON.stringify
 // never runs the value's own code.
 function plain(where, value, holding) {
+  // a String, Number or Boolean object is its value, as JSON.stringify reads it
+  if (value instanceof String || value instanceof Number || value instanceof Boolean) value = value.valueOf();
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new NotJson(`${where} holds ${value}, which JSON can't say: give a number or null`);
+    if (!Number.isFinite(value)) throw new NotJson(where, String(value), "JSON can't say: give a number or null");
     return value;
   }
-  if (typeof value === 'bigint') throw new NotJson(`${where} holds a BigInt, which JSON can't say: give a number or a string`);
-  if (typeof value !== 'object') throw new NotJson(`${where} holds ${value === undefined ? 'undefined' : `a ${typeof value}`}, which JSON can't say`);
-  if (holding.includes(value)) throw new NotJson(`${where} holds itself, which JSON can't say`);
-  if (value instanceof Map || value instanceof Set) throw new NotJson(`${where} holds a ${className(value)}, which JSON can't say: give an object or an array`);
+  if (typeof value === 'bigint') throw new NotJson(where, 'a BigInt', "JSON can't say: give a number or a string");
+  if (typeof value !== 'object') throw new NotJson(where, value === undefined ? 'undefined' : `a ${typeof value}`, "JSON can't say");
+  if (holding.includes(value)) throw new NotJson(where, 'itself', "JSON can't say");
+  if (value instanceof Map || value instanceof Set) throw new NotJson(where, className(value), "JSON can't say: give an object or an array");
   if (typeof value.toJSON === 'function') {
-    const what = value instanceof Date ? 'a Date' : `a ${className(value)}`;
-    throw new NotJson(`${where} holds ${what}, which JSON would turn into something else: give it as text (a date as "2026-12-01") or as a plain object`);
+    const what = value instanceof Date ? 'a Date' : className(value);
+    throw new NotJson(where, what, 'JSON would turn into something else: give it as text (a date as "2026-12-01") or as a plain object');
   }
   const inside = holding.concat([value]);
-  if (Array.isArray(value)) return value.map((v, i) => plain(`${where}[${i}]`, v, inside));
+  if (Array.isArray(value)) {
+    const out = [];
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value)) throw new NotJson(`${where}[${i}]`, 'an empty slot', "JSON can't say");
+      out.push(plain(`${where}[${i}]`, value[i], inside));
+    }
+    return out;
+  }
   const out = {};
   for (const key of Object.keys(value)) {
     const v = value[key];
-    if (v !== undefined) out[key] = plain(`${where}.${key}`, v, inside);
+    // defined, not assigned: a key named __proto__ is a key like any other
+    if (v !== undefined) Object.defineProperty(out, key, { value: plain(`${where}.${key}`, v, inside), enumerable: true, writable: true, configurable: true });
   }
   return out;
 }
 
 // A value as JSON text: `plain`'s copy, written out.
 function toJson(what, value) {
-  if (value === undefined) throw new NotJson(`${what} must be JSON-like (an object, array, string, number, boolean or null), not undefined`);
+  if (value === undefined) throw new NotJson(what, 'undefined', 'JSON can\'t say: give an object, array, string, number, boolean or null');
   return JSON.stringify(plain(what, value, []));
 }
 
@@ -257,7 +303,7 @@ function isDecider(value) {
 // (an address with a key in it), and a rule's error reaches answers and agents.
 function thrown(err) {
   if (err === null) return 'null';
-  if (typeof err === 'object') return className(err);
+  if (typeof err === 'object' || typeof err === 'function') return className(err);
   return err === undefined ? 'undefined' : `a ${typeof err}`;
 }
 
@@ -272,23 +318,28 @@ function trampoline(name, f) {
         // the check stopped waiting: nothing is listening
       }
     };
-    Promise.resolve()
-      .then(() => f(...JSON.parse(given)))
-      .then(
-        (value) => {
-          let json;
-          try {
-            json = toJson('its value', value);
-          } catch (err) {
-            // only this package's own sentence: reading the value (a getter, a Proxy) may have thrown
-            // an error whose words carry what it was reading
-            const why = err instanceof NotJson ? err.message : `reading it threw ${thrown(err)}`;
-            return answer(false, `the app function ${name} returned a value that is not JSON-like: ${why}`);
-          }
-          answer(true, json);
-        },
-        (err) => answer(false, `the app function ${name} threw ${thrown(err)}`)
-      );
+    // a call the function makes goes straight through (insideAppFunction, above)
+    insideAppFunction.run(true, () =>
+      Promise.resolve()
+        .then(() => f(...JSON.parse(given)))
+        .then(
+          (value) => {
+            let json;
+            try {
+              json = toJson('its value', value);
+            } catch (err) {
+              // only this package's own words: reading the value (a getter, a Proxy) may have thrown
+              // an error whose words carry what it was reading, and a key may be data
+              const why = err instanceof NotJson ? `it holds ${err.holds}` : `reading it threw ${thrown(err)}`;
+              return answer(false, `the app function ${name} returned a value that is not JSON-like: ${why}`);
+            }
+            answer(true, json);
+          },
+          (err) => answer(false, `the app function ${name} threw ${thrown(err)}`)
+        )
+        // never an unhandled rejection: whatever went wrong above, the guardrail is unknown
+        .catch(() => answer(false, `the app function ${name} could not be answered`))
+    );
   };
 }
 
@@ -306,7 +357,7 @@ class Space {
   /** Read and compile the space in `dir` (the folder holding ontology.yaml). */
   static async load(dir) {
     const at = text('dir', dir);
-    return new Space(MINE, await call(() => native.NativeSpace.load(at)));
+    return new Space(MINE, await call((done) => native.NativeSpace.load(at, done)));
   }
 
   /** [experimental] A space from files held in memory, `{ "ontology.yaml": "…", "types/order.yaml": "…" }`,
@@ -317,7 +368,7 @@ class Space {
     if (!isPlainObject(files)) throw new TypeError(`files must be an object of paths and texts, such as { "ontology.yaml": "name: shop\\nformat: 5\\n" }, not ${describe(files)}`);
     for (const [p, t] of Object.entries(files)) text(`files[${JSON.stringify(p)}]`, t);
     const said = [JSON.stringify(files), maybeText('rows', rows)];
-    return new Space(MINE, await call(() => native.NativeSpace.fromFiles(...said)));
+    return new Space(MINE, await call((done) => native.NativeSpace.fromFiles(...said, done)));
   }
 
   /** May this action run with these inputs? The verdict `lorefile check` gives. `inputs` names each
@@ -333,7 +384,7 @@ class Space {
       for (const [input, entity] of Object.entries(kinds)) text(`kinds[${JSON.stringify(input)}]`, entity);
     }
     const said = [text('action', action), asked, namedJson('kinds', kinds), namedJson('metrics', metrics), maybeText('caller', caller)];
-    return JSON.parse(await call(() => this.#native.check(...said)));
+    return JSON.parse(await call((done) => this.#native.check(...said, done)));
   }
 
   /** The Markdown an agent loads into its context, as MCP `summary` answers: for one `area`, cut
@@ -344,25 +395,25 @@ class Space {
       throw new TypeError(`maxWords must be a whole number of words, not ${describe(maxWords)}`);
     }
     const said = [maybeText('area', area), maybeText('task', task), maxWords === undefined ? null : maxWords];
-    return call(() => this.#native.summary(...said));
+    return call((done) => this.#native.summary(...said, done));
   }
 
   /** Where an entity's rows live, as `lorefile where` and MCP `where_is` answer. */
   async whereIs(entity) {
     const name = text('entity', entity);
-    return JSON.parse(await call(() => this.#native.whereIs(name)));
+    return JSON.parse(await call((done) => this.#native.whereIs(name, done)));
   }
 
   /** Every E and W code, as `lorefile validate` gives them. `.ok` is true with no error. */
   async validate() {
-    return new Report(JSON.parse(await call(() => this.#native.validate())));
+    return new Report(JSON.parse(await call((done) => this.#native.validate(done))));
   }
 
   /** What a change would write, compiled and checked with the space. Writes nothing. `ops` are the
    * ops MCP `propose_patch` takes: [{ op: "add_term", term: …, means: … }]. */
   async plan(ops) {
     const change = opsJson(ops);
-    return JSON.parse(await call(() => this.#native.plan(change)));
+    return JSON.parse(await call((done) => this.#native.plan(change, done)));
   }
 
   /** Queue the change for a person to accept (on the page, or with `accept`): writes one proposal
@@ -371,14 +422,14 @@ class Space {
   async propose(ops, opts) {
     const { reason, agent } = options('propose options', opts, ['reason', 'agent']);
     const said = [opsJson(ops), text('reason', reason), maybeText('agent', agent)];
-    return JSON.parse(await call(() => this.#native.propose(...said)));
+    return JSON.parse(await call((done) => this.#native.propose(...said, done)));
   }
 
   /** [experimental] The proposals waiting for a person, oldest first, as the page shows them. Each
    * is a Proposal that `accept` takes: it keeps what was shown, so an accept is refused when the
    * space changed since. */
   async proposals() {
-    return (await call(() => this.#native.proposals())).map((handle) => new Proposal(MINE, handle));
+    return (await call((done) => this.#native.proposals(done))).map((handle) => new Proposal(MINE, handle));
   }
 
   /** [experimental] Accept a proposal for a named person, through the page's save gate: compiled
@@ -389,7 +440,8 @@ class Space {
     if (!isProposal(proposal)) throw new TypeError('accept takes a Proposal from space.proposals(), which keeps what the person was shown');
     if (!isDecider(decider)) throw new TypeError('accept takes a Decider: Decider.person("Sam")');
     const [person, app] = Decider.said(decider);
-    return JSON.parse(await call(() => this.#native.accept(Proposal.handle(proposal), person, app)));
+    const handle = Proposal.handle(proposal);
+    return JSON.parse(await call((done) => this.#native.accept(handle, person, app, done)));
   }
 
   /** The same space, with `f` as the function a guardrail reads by `name`: a rule calls it as
@@ -417,12 +469,12 @@ class Space {
 
   /** Whether a file this space was read from looks different on disk now. */
   async isStale() {
-    return call(() => this.#native.isStale());
+    return call((done) => this.#native.isStale(done));
   }
 
   /** This space as its files are now: read again (an unchanged space gives the same answers). */
   async refresh() {
-    return new Space(MINE, await call(() => this.#native.refresh()));
+    return new Space(MINE, await call((done) => this.#native.refresh(done)));
   }
 
   /** [experimental] Ask one of MCP's tools that only read (`search`, `list`, `describe`,
@@ -431,7 +483,7 @@ class Space {
    * `propose`. */
   async tool(name, args) {
     const said = [text('name', name), namedJson('args', args)];
-    return JSON.parse(await call(() => this.#native.tool(...said)));
+    return JSON.parse(await call((done) => this.#native.tool(...said, done)));
   }
 
   /** The folder it was read from (for a space from files, a name Lorefile gives it). */

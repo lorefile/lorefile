@@ -134,8 +134,8 @@ before the first release with them, the owner, on a computer of their own (npm 1
 5. **`lorefile`'s own.** Its trusted publisher (from before 0.4.26) names no environment. npm doesn't
    let one be edited: delete it and add it again as in step 4, with environment `npm`, so `lorefile`
    too can be published only from a tag's run.
-6. **Tag within two days** of step 4: npm drops a new trusted publisher that hasn't published within
-   two days of being set up. One that lapsed can't be used or edited: delete it and add it again.
+6. **Tag within two days** of steps 4 and 5: npm drops a new trusted publisher that hasn't published
+   within two days of being set up. One that lapsed can't be used or edited: delete it and add it again.
 
 npm's pages, to check on the day: <https://docs.npmjs.com/trusted-publishers>,
 <https://docs.npmjs.com/staged-publishing>, <https://docs.npmjs.com/cli/v11/commands/npm-trust>.

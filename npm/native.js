@@ -20,16 +20,25 @@ const PLATFORMS = {
 const VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version;
 
 // glibc builds do not load on musl Linux (Alpine). Node's report says which libc it runs on; asked
-// once, and without its list of network interfaces, which is the slow part.
+// once, and without its list of network interfaces, which is the slow part (the app's own setting is
+// put back after).
 let musl = null;
 function isMusl() {
   if (process.platform !== 'linux') return false;
   if (musl === null) {
+    const report = process.report;
+    const was = report && report.excludeNetwork;
     try {
-      process.report.excludeNetwork = true;
-      musl = !process.report.getReport().header.glibcVersionRuntime;
+      report.excludeNetwork = true;
+      musl = !report.getReport().header.glibcVersionRuntime;
     } catch (_) {
       musl = false;
+    } finally {
+      try {
+        if (report) report.excludeNetwork = was;
+      } catch (_) {
+        // an older Node without the setting
+      }
     }
   }
   return musl;
