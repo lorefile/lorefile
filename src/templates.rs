@@ -673,6 +673,32 @@ pub(crate) fn kept_sentence(summaries: &[String]) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// What `build.rs` compiled in is the folder, file for file and byte for byte.
+    #[test]
+    fn the_embedded_templates_are_the_folder() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+        let mut on_disk: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if e.file_name().to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    on_disk.push((p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        on_disk.sort();
+        let mut embedded: Vec<(String, Vec<u8>)> = embedded::FILES.iter().map(|(_, rel, b)| (rel.to_string(), b.to_vec())).collect();
+        embedded.sort();
+        assert_eq!(embedded.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(), on_disk.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>());
+        assert!(embedded == on_disk, "a file's bytes differ from the folder's");
+    }
+
     #[test]
     fn every_template_file_splits_into_its_items() {
         for m in all() {

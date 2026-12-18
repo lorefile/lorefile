@@ -52,6 +52,7 @@ lorefile import --reason                     a value
 lorefile import --report                     flag
 lorefile import --template                   a value
 lorefile init                                command
+lorefile init --template                     a value
 lorefile init <path>                         a value
 lorefile instances                           command
 lorefile instances --limit                   a value
@@ -156,6 +157,7 @@ lorefile team add <name>                     a value, required
 lorefile team list                           command
 lorefile team remove                         command
 lorefile team remove <name>                  a value, required
+lorefile templates                           command
 lorefile token                               command
 lorefile token add                           command
 lorefile token add --as                      a value

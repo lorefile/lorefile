@@ -5164,7 +5164,7 @@ function drawTemplatesHome(){
   const el = $('tpl-home'); if (!el || !PL || !O || !O.manifest) return;
   if (!SPACE_TEMPLATES) { loadSpaceTemplates(drawTemplatesHome); return; }
   const started = ((O.manifest.extra || {}).started_from || []).map(String);
-  const editable = PL.space.editable && !O.space.builtin;
+  const editable = PL.space.editable && !(O.space && O.space.builtin);
   let h = '';
   if (PL.space.empty && editable && SPACE_TEMPLATES.length) {
     ui.tplHome = ui.tplHome || [];
@@ -5177,7 +5177,7 @@ function drawTemplatesHome(){
     const names = started.map(s => s.split('@')[0]);
     const ts = SPACE_TEMPLATES.filter(t => names.includes(t.name));
     const packs = [...new Set(ts.flatMap(t => t.suggested_packs || []))].filter(p => !used.includes(p));
-    const agency = names.includes('agency') && !SPACES.single && SPACES.editable;
+    const agency = names.includes('agency') && !!SPACES && !SPACES.single && SPACES.editable;
     if (packs.length || agency) h += `<div class="card"><b>Started from the ${esc(ts.map(t => t.title).join(' and ') || started.join(', '))} template${ts.length === 1 ? '' : 's'}</b> <span class="hint">${esc(started.join(', '))}</span>${packs.length && editable ? `<div>Suggested packs, if you use the tool: ${packs.map(p => `<button class="small" onclick="usePack(${jq(p)})">Use ${esc(p)}</button>`).join(' ')}</div><div class="hint">A pack says what one tool's rows mean, and is linked, not copied: its updates reach you.${packs.some(packPrefix) ? ` Where its names would meet yours it is added with a prefix (<span class="mono">${esc(packPrefix(packs.find(packPrefix)))}</span>…).` : ''}</div>` : ''}${agency ? `<div class="row"><button class="small" onclick="addClientSpace()">Add a client space</button><span class="hint">A space of its own for one client brand, from the D2C template, so one client's data never sits beside another's.</span></div>` : ''}</div>`;
   }
   el.innerHTML = h;

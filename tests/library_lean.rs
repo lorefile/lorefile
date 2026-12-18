@@ -123,3 +123,14 @@ fn a_server_refuses_to_start_on_a_space_whose_pack_was_left_out() {
     let me = space_using(&s.0, "me", "  - pack: personal\n");
     lorefile::Server::start(&me, &lorefile::ServeOptions::new()).unwrap().stop().unwrap();
 }
+
+/// Business templates (experimental) are compiled into every build, `choose-packs` too: a template
+/// suggests packs and never uses one, so a space made from one loads with no pack carried.
+#[test]
+fn a_build_with_chosen_packs_still_has_the_templates() {
+    let names: Vec<String> = lorefile::Template::list().into_iter().map(|t| t.name).collect();
+    assert_eq!(names, ["d2c", "saas", "services", "agency"]);
+    let s = Scratch::new("templates");
+    let space = Space::create_from_templates(s.0.join("sam-co"), "sam-co", &["saas", "services", "agency", "d2c"]).unwrap();
+    assert!(space.validate().ok() && space.validate().diagnostics().is_empty(), "{:?}", space.validate().diagnostics());
+}
