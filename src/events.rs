@@ -446,6 +446,22 @@ pub fn access_changed(person: &str, by: &str, spaces: &[String], said: &str) -> 
     Event::AccessChanged { person: person.to_string(), by: actor(by), spaces: spaces.to_vec(), said: said.to_string(), at: now() }
 }
 
+/// A space archived, or restored (Part 14), by `by` (`Dana via page`); its space is named when it is told.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn space_archived(by: &str, restored: bool) -> Event {
+    if restored {
+        Event::SpaceRestored { space: String::new(), by: actor(by), at: now() }
+    } else {
+        Event::SpaceArchived { space: String::new(), by: actor(by), at: now() }
+    }
+}
+
+/// A space deleted for good (Part 14), by `by`; named by its id, as its folder is gone.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn space_deleted(id: &str, by: &str) -> Event {
+    Event::SpaceDeleted { space: id.to_string(), by: actor(by), at: now() }
+}
+
 /// The webhook dropped `count` events.
 #[cfg_attr(not(feature = "webhook"), allow(dead_code))]
 pub fn dropped(count: u64) -> Event {

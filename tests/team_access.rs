@@ -1121,3 +1121,193 @@ fn an_id_still_on_somebodys_list_is_not_reused_quietly() {
     assert_eq!(rows.iter().find(|r| r.name == "Priya").unwrap().access.role_in("client-older"), Some(Role::Editor));
     server.stop().unwrap();
 }
+
+// ---- Part 14: rename and archive a space ----------------------------------------------------------------------
+
+#[test]
+fn a_rename_is_an_edit_on_the_persons_branch_and_its_address_tokens_and_iris_stay() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("rename", true);
+    let team = Team::open(&f.0).unwrap();
+    let lee = team.add_with("Lee", &Access::only([("client-globex", Role::Owner)])).unwrap();
+    let priya = team.add_with("Priya", &Access::only([("client-globex", Role::Suggester)])).unwrap();
+    let nightly = lorefile::Tokens::open(&f.0).unwrap().add("nightly", &lorefile::TokenSpec::read().spaces(["client-globex"])).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let addr = server.addr();
+    let (lee, priya, dana) = (Browser::open(addr, &lee), Browser::open(addr, &priya), Browser::owner(&server));
+    let manifest = || fs::read_to_string(f.0.join("client-globex/ontology.yaml")).unwrap();
+    // a Suggester can't rename; an Owner of the space can
+    assert_eq!(priya.post("/s/client-globex/api/space/rename", json!({ "name": "Priya's name" })).0, 403);
+    let r = lee.ok("/s/client-globex/api/space/rename", json!({ "name": "Globex (EU)" }));
+    // on Lee's branch: everybody else reads the old name until Lee publishes
+    assert_eq!(r["draft"]["branch"].as_str(), Some("drafts/lee"), "{}", r);
+    assert!(manifest().starts_with("name: client-globex\n"), "{}", manifest());
+    assert_eq!(dana.get("/s/client-globex/api/summary")["manifest"]["name"].as_str(), Some("client-globex"));
+    lee.ok("/s/client-globex/api/draft/publish", json!({}));
+    // published: the new name, the same address, the IRIs as they were
+    let text = manifest();
+    assert!(text.contains("name: Globex (EU)") || text.contains("name: \"Globex (EU)\""), "{}", text);
+    assert!(text.contains("namespace: https://lorefile.dev/ns/client-globex#"), "the old namespace is kept: {}", text);
+    let s = dana.get("/s/client-globex/api/summary");
+    assert_eq!((s["manifest"]["name"].as_str(), s["space"]["id"].as_str(), s["namespace"].as_str()), (Some("Globex (EU)"), Some("client-globex"), Some("https://lorefile.dev/ns/client-globex#")));
+    assert!(dana.get("/api/spaces")["spaces"].as_array().unwrap().iter().any(|s| s["id"] == "client-globex" && s["title"] == "Globex (EU)"));
+    // a token's list, by id, still reaches it
+    assert!(!Ai::bearer(addr, &nightly).text("/mcp", "summary", json!({})).1);
+    // with a review required, a rename waits for another person like any edit
+    server.stop().unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true).require_review(true)).unwrap();
+    let lee = Browser::open(server.addr(), &team_link(&f.0, "Lee"));
+    let r = lee.ok("/s/client-globex/api/space/rename", json!({ "name": "Globex Europe" }));
+    assert_eq!(r["draft"]["branch"].as_str(), Some("drafts/lee"), "{}", r);
+    assert_eq!(lee.post("/s/client-globex/api/draft/publish", json!({})).0, 403, "never past a review");
+    assert!(!manifest().contains("Globex Europe"));
+    server.stop().unwrap();
+}
+
+/// A person's sign-in link made again (the first is shown once): remove and add them with the same access.
+fn team_link(root: &Path, name: &str) -> String {
+    let team = Team::open(root).unwrap();
+    let access = team.list().unwrap().into_iter().find(|r| r.name == name).unwrap().access;
+    team.remove(name).unwrap();
+    team.add_with(name, &access).unwrap()
+}
+
+#[test]
+fn delete_for_good_from_archived_only_with_the_name_typed_and_the_id_free_again() {
+    let f = acme("delete", false);
+    with_empty(&f, "client-old");
+    put(&f.0, "client-older/ontology.yaml", "name: client-older\nformat: 5\ndescription: Built on the old one.\nuses:\n  - { space: client-old }\n");
+    lorefile::Tokens::open(&f.0).unwrap().add("nightly", &lorefile::TokenSpec::read().spaces(["client-old", "acme-dev"])).unwrap();
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let got = Arc::clone(&events);
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true).on_event(Arc::new(move |e: &Event| got.lock().unwrap().push(e.clone())))).unwrap();
+    let dana = Browser::owner(&server);
+    // not archived: refused
+    let (s, r) = dana.post("/api/workspace/spaces/client-old/delete", json!({ "confirm": "client-old" }));
+    assert!(s == 400 && r["error"].as_str().unwrap().contains("is not archived"), "{}", r);
+    // a space built on it, archived too, still stops it
+    dana.ok("/api/workspace/spaces/client-older/archive", json!({}));
+    dana.ok("/api/workspace/spaces/client-old/archive", json!({}));
+    let (s, r) = dana.post("/api/workspace/spaces/client-old/delete", json!({ "confirm": "client-old" }));
+    assert_eq!((s, r["error"].as_str()), (400, Some("client-old can't be deleted: client-older builds on it.")), "{}", r);
+    dana.ok("/api/workspace/spaces/client-older/delete", json!({ "confirm": "client-older" }));
+    // the name typed wrong: nothing
+    let (s, _) = dana.post("/api/workspace/spaces/client-old/delete", json!({ "confirm": "client-ol" }));
+    assert_eq!(s, 400);
+    assert!(f.0.join("client-old").exists());
+    let r = dana.ok("/api/workspace/spaces/client-old/delete", json!({ "confirm": "client-old" }));
+    assert_eq!(r["said"].as_str(), Some("deleted client-old for good"));
+    assert!(!f.0.join("client-old").exists() && !r["archived"].to_string().contains("client-old"));
+    assert_eq!(dana.send("GET", "/s/client-old/api/summary", &[], None).status, 404);
+    // a token's list that named it shows it gone, and keeps the others
+    let t = lorefile::Tokens::open(&f.0).unwrap().list().unwrap();
+    assert_eq!(t[0].spaces, Some(vec!["client-old".to_string(), "acme-dev".to_string()]));
+    // the log, the events
+    let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap();
+    assert!(log.contains("\"said\":\"deleted client-old for good\""), "{}", log);
+    std::thread::sleep(Duration::from_millis(200));
+    let deleted: Vec<Option<String>> = events.lock().unwrap().iter().filter(|e| e.kind() == "space_deleted").map(|e| e.space().map(str::to_string)).collect();
+    assert_eq!(deleted, [Some("client-older".to_string()), Some("client-old".to_string())]);
+    // its id may be used again: the token that still lists it asks first, as for any id still listed
+    let (s, r) = dana.post("/api/spaces", json!({ "name": "client-old" }));
+    assert_eq!((s, r["ask"].as_str()), (409, Some("listed")), "{}", r);
+    dana.ok("/api/spaces", json!({ "name": "client-old", "listed": "clear" }));
+    assert!(f.0.join("client-old/ontology.yaml").exists());
+    server.stop().unwrap();
+}
+
+#[test]
+fn an_archived_space_is_hidden_from_everybody_but_the_owner_read_only_and_restore_brings_it_back() {
+    let f = acme("archive", false);
+    with_empty(&f, "client-old");
+    let team = Team::open(&f.0).unwrap();
+    let kit = team.add("Kit").unwrap();
+    let lee = team.add_with("Lee", &Access::only([("client-old", Role::Owner), ("client-globex", Role::Owner)])).unwrap();
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let got = Arc::clone(&events);
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true).on_event(Arc::new(move |e: &Event| got.lock().unwrap().push(e.clone())))).unwrap();
+    let addr = server.addr();
+    let (kit, lee, dana) = (Browser::open(addr, &kit), Browser::open(addr, &lee), Browser::owner(&server));
+    let kits_ai = Ai::bearer(addr, kit.ok("/api/tokens", json!({ "app": "Claude", "level": "propose" }))["made"]["token"].as_str().unwrap());
+    let file = f.0.join(".lorefile/team.json");
+    let version = || serde_json::from_str::<Json>(&fs::read_to_string(&file).unwrap()).unwrap()["version"].as_u64();
+    let v_before = version();
+    // only the workspace's owner archives, not an Owner of the space
+    assert_eq!(lee.post("/api/workspace/spaces/client-old/archive", json!({})).0, 403);
+    // a space another builds on can't be archived: the refusal names them
+    let (s, r) = dana.post("/api/workspace/spaces/acme-base/archive", json!({}));
+    assert_eq!((s, r["error"].as_str()), (400, Some("acme-base can't be archived: acme-dev and client-globex build on it. Archive them first, or take `uses:` out of them.")), "{}", r);
+    let r = dana.ok("/api/workspace/spaces/client-old/archive", json!({}));
+    assert!(r["archived"].as_array().unwrap().iter().any(|a| a["id"] == "client-old" && a["by"] == "Dana"), "{}", r);
+    assert_eq!(version(), Some(2), "while a space is archived, a Lorefile before this release signs nobody in but the owner");
+    // everybody else: as a space that isn't there, on the page and in /mcp, the owner's agent token too
+    for b in [&kit, &lee] {
+        assert!(!b.get("/api/spaces").to_string().contains("client-old"));
+        let (a, z) = (b.send("GET", "/s/client-old/api/summary", &[], None), b.send("GET", "/s/client-nosuch/api/summary", &[], None));
+        assert_eq!(a.as_if("client-old"), z.as_if("client-old"));
+    }
+    for ai in [&kits_ai, &Ai::bearer(addr, AGENT)] {
+        let (text, err) = ai.text("/mcp", "summary", json!({ "space": "client-old" }));
+        assert!(err && text == "no space named 'client-old'", "{}", text);
+        assert!(!ai.text("/mcp", "spaces", json!({})).0.contains("client-old"));
+    }
+    // the owner: under Archived, opened read-only, never written to
+    let spaces = dana.get("/api/spaces");
+    assert!(!spaces["spaces"].to_string().contains("client-old") && spaces["archived"].to_string().contains("client-old"), "{}", spaces);
+    let s = dana.get("/s/client-old/api/summary");
+    assert_eq!((s["archived"].as_bool(), s["editable"].as_bool()), (Some(true), Some(false)));
+    let (st, r) = dana.post("/s/client-old/api/patch", json!({ "op": "add_term", "term": "x", "means": "Nothing" }));
+    assert!(st == 403 && r["archived"] == true, "{}", r);
+    assert_eq!(dana.post("/s/client-old/api/space/rename", json!({ "name": "Old" })).0, 403);
+    // a new space with its id asks first
+    let (st, r) = dana.post("/api/spaces", json!({ "name": "client-old" }));
+    assert_eq!((st, r["ask"].as_str()), (409, Some("archived")), "{}", r);
+    // Restore: as before
+    dana.ok("/api/workspace/spaces/client-old/restore", json!({}));
+    assert!(kit.get("/api/spaces").to_string().contains("client-old"));
+    assert!(!kits_ai.text("/mcp", "summary", json!({ "space": "client-old" })).1);
+    assert_eq!(version(), v_before, "back to what it was");
+    // the log, and the events
+    let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap();
+    assert!(log.contains("\"said\":\"archived client-old\"") && log.contains("\"said\":\"restored client-old\""), "{}", log);
+    std::thread::sleep(Duration::from_millis(200));
+    let kinds: Vec<(String, Option<String>)> = events.lock().unwrap().iter().filter(|e| e.kind().starts_with("space_")).map(|e| (e.kind().to_string(), e.space().map(str::to_string))).collect();
+    assert_eq!(kinds, [("space_archived".to_string(), Some("client-old".to_string())), ("space_restored".into(), Some("client-old".into()))]);
+    server.stop().unwrap();
+}
+
+#[test]
+fn a_workspace_from_the_library_renames_archives_and_restores_and_a_name_in_uses_is_kept() {
+    let f = acme("ws-lib", false);
+    // client-globex names acme-base by its `name:`, which differs from its folder here
+    put(&f.0, "acme-base/ontology.yaml", "name: acme-shared\nformat: 5\ndescription: What every acme client space shares.\n");
+    put(&f.0, "client-globex/ontology.yaml", "name: client-globex\nformat: 5\ndescription: Globex's brand.\nuses:\n  - { space: acme-shared }\n");
+    let ws = Workspace::open(&f.0).unwrap();
+    match ws.rename("acme-base", "Acme shared words", "Dana") {
+        Err(lorefile::Error::Refused { message }) => assert!(message.contains("client-globex") && message.contains("by its name"), "{}", message),
+        other => panic!("{:?}", other),
+    }
+    // from an app, a rename is a suggestion a person accepts: nothing is written yet
+    let q = ws.rename("acme-dev", "Acme developers", "Dana").unwrap().expect("queued");
+    assert!(q.starts_with("p-"), "{}", q);
+    assert!(fs::read_to_string(f.0.join("acme-dev/ontology.yaml")).unwrap().starts_with("name: acme-dev"));
+    assert!(f.0.join("acme-dev/.lorefile/proposals").join(format!("{}.json", q)).exists());
+    assert_eq!(ws.rename("acme-dev", "acme-dev", "Dana").unwrap(), None, "called that already");
+    ws.archive(HIDDEN, "Dana").unwrap();
+    assert_eq!(ws.archived().unwrap(), [HIDDEN]);
+    assert!(ws.archive(HIDDEN, "Dana").is_err(), "archived already");
+    ws.restore(HIDDEN, "Dana").unwrap();
+    assert!(ws.archived().unwrap().is_empty());
+    assert!(ws.restore(HIDDEN, "Dana").is_err(), "not archived");
+    // a list this Lorefile can't read hides every space from everybody but the owner
+    fs::write(f.0.join(".lorefile/spaces.json"), "{\"version\": 1, \"archived\": [], \"deleted\": []}").unwrap();
+    assert!(matches!(ws.archived(), Err(lorefile::Error::Io { .. })));
+    let link = Team::open(&f.0).unwrap().add("Kit").unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT)).unwrap();
+    let kit = Browser::open(server.addr(), &link);
+    assert!(kit.get("/api/spaces")["spaces"].as_array().unwrap().iter().all(|s| s["builtin"] == true), "fail closed");
+    assert_eq!(Browser::owner(&server).get("/api/spaces")["spaces"].as_array().unwrap().iter().filter(|s| s["builtin"] != true).count(), 4);
+    server.stop().unwrap();
+}

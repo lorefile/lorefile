@@ -147,3 +147,276 @@ fn check(to: &Path, from: &Path, id: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+// ---- Part 14: a space's name, and which spaces are archived ----------------------------------------------
+//
+// The name is the manifest's `name:`; the archived spaces are a list in the workspace's `.lorefile/spaces.json`,
+// beside the sign-in files, never in a space's YAML. A workspace kept in a bucket answers the same questions
+// from its own list of spaces: `space_name`, `is_archived` and `archived` are the ones to call.
+
+use serde::{Deserialize, Serialize};
+
+/// The list of archived spaces, beside `team.json`.
+const SPACES: &str = "spaces.json";
+const SPACES_LOCK: &str = "spaces.lock";
+const SPACES_VERSION: u32 = 1;
+
+/// One archived space: its id, when and by whom.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Archived {
+    pub id: String,
+    pub at: String,
+    pub by: String,
+}
+
+/// `spaces.json`. A key this Lorefile doesn't know makes it unreadable: then everybody but the owner is refused
+/// every space (fail closed). A later `deleted` list has room here.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpacesFile {
+    version: u32,
+    #[serde(default)]
+    archived: Vec<Archived>,
+}
+
+fn spaces_file(root: &Path) -> PathBuf {
+    crate::team::file_of(root).with_file_name(SPACES)
+}
+
+/// The archived spaces of the workspace at `root`, oldest first. `Err` with why when the list can't be read:
+/// callers then treat every space as archived for everybody but the owner.
+pub fn archived(root: &Path) -> Result<Vec<Archived>, String> {
+    let path = spaces_file(root);
+    let text = match crate::spaces::read_plain(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{} could not be read: {}", path.display(), e)),
+    };
+    let f: SpacesFile = serde_json::from_str(&text).map_err(|e| format!("{} could not be read: {}", path.display(), e))?;
+    if f.version != SPACES_VERSION {
+        return Err(format!("{} is version {}, and this Lorefile reads version {}", path.display(), f.version, SPACES_VERSION));
+    }
+    Ok(f.archived)
+}
+
+/// Whether the space `id` is archived; a list that can't be read says yes (fail closed).
+pub fn is_archived(root: &Path, id: &str) -> bool {
+    archived(root).map(|l| l.iter().any(|a| a.id == id)).unwrap_or(true)
+}
+
+/// A space's name: its manifest's `name:`, else its folder's.
+pub fn space_name(dir: &Path) -> String {
+    manifest(dir).ok().and_then(|y| y.get("name").and_then(|n| n.as_str()).map(|n| n.trim().to_string())).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::events::folder_name(dir))
+}
+
+fn manifest_path(dir: &Path) -> PathBuf {
+    if dir.join("ontology.yaml").exists() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") }
+}
+
+fn manifest(dir: &Path) -> Result<serde_yaml::Value, String> {
+    let text = crate::spaces::read_plain(&manifest_path(dir)).map_err(|e| e.to_string())?;
+    serde_yaml::from_str(&text).map_err(|e| e.to_string())
+}
+
+/// The spaces a manifest's `uses:` names (`{ space: … }`).
+fn uses_spaces(dir: &Path) -> Vec<String> {
+    let Ok(y) = manifest(dir) else { return Vec::new() };
+    y.get("uses").and_then(|u| u.as_sequence()).into_iter().flatten().filter_map(|u| u.get("space").and_then(|s| s.as_str()).map(|s| s.trim().to_string())).collect()
+}
+
+/// The workspace's own spaces, by id, with their folders; `one`: a folder that is one space too.
+fn spaces_of(root: &Path, one: bool) -> Result<Vec<(String, PathBuf)>, String> {
+    let reg = crate::spaces::Registry::discover(root, false, false).map_err(|e| format!("{:#}", e))?;
+    if reg.single && !one {
+        return Err(format!("{} is one space, not a workspace: make it one first (lorefile workspace make)", root.display()));
+    }
+    Ok(reg.user_spaces().iter().map(|s| (s.id.clone(), s.dir.clone())).collect())
+}
+
+/// The spaces that build on `id` (`uses: [{ space: … }]`, by its folder or its `name:`), archived ones left out.
+pub fn built_on(root: &Path, id: &str) -> Vec<String> {
+    let Ok(all) = spaces_of(root, false) else { return Vec::new() };
+    let Some((_, dir)) = all.iter().find(|(k, _)| k == id) else { return Vec::new() };
+    let name = space_name(dir);
+    let gone = archived(root).unwrap_or_default();
+    all.iter().filter(|(k, _)| k != id && !gone.iter().any(|a| &a.id == k)).filter(|(_, d)| uses_spaces(d).iter().any(|u| u == id || *u == name)).map(|(k, _)| k.clone()).collect()
+}
+
+fn write_spaces(root: &Path, archived: &[Archived]) -> Result<(), String> {
+    let path = spaces_file(root);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("could not save {}: {}", path.display(), e))?;
+    }
+    let text = serde_json::to_string_pretty(&SpacesFile { version: SPACES_VERSION, archived: archived.to_vec() }).map_err(|e| e.to_string())? + "\n";
+    crate::oauth::write_private(&path, &text).map_err(|e| format!("could not save {}: {}", path.display(), e))
+}
+
+/// Archive the space `id`, by `by`: hidden from everybody but the workspace's owner, read-only, nothing deleted.
+/// Refused for a space another space builds on (naming them), one that is archived already, or one the folder
+/// doesn't hold. A line in the team's log; `team.json` is written again, as version 2, so a Lorefile before this
+/// release signs nobody in but the owner. What happened, in words.
+pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
+    let all = spaces_of(root, false)?;
+    let id = all.iter().find(|(k, _)| k == id.trim()).map(|(k, _)| k.clone()).ok_or_else(|| format!("no space named '{}'", id.trim()))?;
+    let on = built_on(root, &id);
+    if !on.is_empty() {
+        return Err(format!("{} can't be archived: {} build{} on it. Archive {} first, or take `uses:` out of {}.", id, words(&on), if on.len() == 1 { "s" } else { "" }, if on.len() == 1 { "it" } else { "them" }, if on.len() == 1 { "it" } else { "them" }));
+    }
+    {
+        let _lock = crate::bucket::list_lock(root, SPACES_LOCK)?;
+        let mut list = archived(root)?;
+        if list.iter().any(|a| a.id == id) {
+            return Err(format!("{} is archived already", id));
+        }
+        list.push(Archived { id: id.clone(), at: crate::oauth::stamp(chrono::Utc::now().timestamp()), by: by.to_string() });
+        write_spaces(root, &list)?;
+    }
+    let said = format!("archived {}", id);
+    crate::team::log_line(root, by, "", &[id.clone()], &said);
+    crate::team::write_again(root);
+    Ok(said)
+}
+
+/// Restore an archived space, by `by`: everybody who opens it sees it again, as before.
+pub fn restore(root: &Path, id: &str, by: &str) -> Result<String, String> {
+    let id = id.trim().to_string();
+    {
+        let _lock = crate::bucket::list_lock(root, SPACES_LOCK)?;
+        let mut list = archived(root)?;
+        let before = list.len();
+        list.retain(|a| a.id != id);
+        if list.len() == before {
+            return Err(format!("{} is not archived", id));
+        }
+        write_spaces(root, &list)?;
+    }
+    let said = format!("restored {}", id);
+    crate::team::log_line(root, by, "", &[id.clone()], &said);
+    crate::team::write_again(root);
+    Ok(said)
+}
+
+/// A name as YAML writes it: plain when it reads back as itself, else quoted.
+fn yaml_text(name: &str) -> String {
+    let plain = serde_yaml::from_str::<serde_yaml::Value>(name).is_ok_and(|v| v.as_str() == Some(name)) && !name.contains(": ") && !name.starts_with(['"', '\'', '#', '&', '*', '!', '|', '>', '%', '@', '`']);
+    if plain { name.to_string() } else { serde_json::to_string(name).unwrap_or_else(|_| format!("\"{}\"", name)) }
+}
+
+/// The manifest with `name:` set to `name`, and, when it declares no `namespace:`, the namespace its old name gave
+/// it: its IRIs stay as they were.
+fn renamed_text(text: &str, old: &str, name: &str) -> String {
+    let declares = text.lines().any(|l| l.starts_with("namespace:"));
+    let mut out = String::new();
+    let mut done = false;
+    for line in text.lines() {
+        if !done && line.starts_with("name:") {
+            out.push_str(&format!("name: {}\n", yaml_text(name)));
+            if !declares {
+                out.push_str(&format!("namespace: {}\n", yaml_text(&crate::iri::default_namespace(old))));
+            }
+            done = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !done {
+        let ns = if declares { String::new() } else { format!("namespace: {}\n", yaml_text(&crate::iri::default_namespace(old))) };
+        out = format!("name: {}\n{}{}", yaml_text(name), ns, out);
+    }
+    crate::edit::keep_line_ends(Some(text), &out)
+}
+
+/// The manifest a rename of the space `id` to `name` writes (Part 14): its file and its new text, `name:` changed
+/// and, for a space that declares no `namespace:`, the one its old name gave it, so its IRIs stay. `None` when it is
+/// called that already. Refused for a name that is not one line of 1 to 60 characters, an archived space, and when
+/// another space names this one in `uses:` by its old name. Nothing is written: a rename is an edit like any other,
+/// saved where the person's edits go (their branch, then Publish, and a review where one is required), or queued
+/// as a suggestion (`rename`).
+pub fn renamed_manifest(root: &Path, id: &str, name: &str) -> Result<Option<(String, String)>, String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() || name.chars().count() > 60 || name.chars().any(|c| c.is_control()) {
+        return Err("a space's name is one line of 1 to 60 characters".into());
+    }
+    let all = spaces_of(root, true)?;
+    let (id, dir) = all.iter().find(|(k, _)| k == id.trim()).cloned().ok_or_else(|| format!("no space named '{}'", id.trim()))?;
+    // an archived space is read-only: restore it to rename it
+    if is_archived(root, &id) {
+        return Err(format!("{} is archived, so it is read-only: restore it to rename it", id));
+    }
+    let old = space_name(&dir);
+    if old == name {
+        return Ok(None);
+    }
+    if old != id {
+        let by_name: Vec<String> = all.iter().filter(|(k, d)| *k != id && uses_spaces(d).iter().any(|u| *u == old)).map(|(k, _)| k.clone()).collect();
+        if !by_name.is_empty() {
+            return Err(format!("{} build{} on {} by its name, {}: a new name would break that. Write `uses: [{{ space: {} }}]` there first.", words(&by_name), if by_name.len() == 1 { "s" } else { "" }, id, old, id));
+        }
+    }
+    let path = manifest_path(&dir);
+    let text = crate::spaces::read_plain(&path).map_err(|e| format!("could not read {}: {}", path.display(), e))?;
+    let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "ontology.yaml".into());
+    Ok(Some((file, renamed_text(&text, &old, &name))))
+}
+
+/// Rename the space `id` to `name` from the command line or an app (Part 14): queued as one suggestion, by `via`
+/// (`Dana via CLI`), that a person accepts on the page, so it goes past no review. Its id and address stay. The
+/// suggestion's id; `None` when it is called that already.
+pub fn rename(root: &Path, id: &str, name: &str, via: &str) -> Result<Option<String>, String> {
+    let Some((file, text)) = renamed_manifest(root, id, name)? else { return Ok(None) };
+    let dir = spaces_of(root, true)?.into_iter().find(|(k, _)| k == id.trim()).map(|(_, d)| d).ok_or_else(|| format!("no space named '{}'", id.trim()))?;
+    let l = crate::spaces::Loaded::open(&dir, false).map_err(|e| format!("{:#}", e))?;
+    let edit = crate::edit::EditConfig { allow: false, commit: false, reviewed: true, ..Default::default() };
+    let reason = format!("Rename the space to {}: its id and address stay.", name.split_whitespace().collect::<Vec<_>>().join(" "));
+    let reply = crate::mcp::Server::with_data(&l.ont, l.data()).with_edit(edit).with_via(via).with_private(&l).call_tool("propose_change", &serde_json::json!({ "file": file, "content": text, "reason": reason }));
+    let said = reply["content"][0]["text"].as_str().unwrap_or("").to_string();
+    let j: serde_json::Value = serde_json::from_str(&said).unwrap_or(serde_json::Value::Null);
+    match j.get("queued").and_then(|q| q.as_str()).filter(|q| !q.is_empty()) {
+        Some(q) if reply["isError"].as_bool() != Some(true) => Ok(Some(q.to_string())),
+        _ => Err(if said.is_empty() { "the rename was not queued".into() } else { said }),
+    }
+}
+
+/// Delete an archived space for good, by `by` (Part 14): its folder, and the history in it, leave the workspace,
+/// and its id may be used again. The workspace's owner only, from Archived only, and `confirm` must be its id or its
+/// name, typed. Refused for a space another space builds on, archived ones too. A line in the team's log. A token's
+/// or a grant's list that named it shows it as gone from then on (#78, decision 3). A workspace kept in a bucket
+/// takes the entry off its own list instead. What happened, in words.
+pub fn delete(root: &Path, id: &str, confirm: &str, by: &str) -> Result<String, String> {
+    let all = spaces_of(root, false)?;
+    let (id, dir) = all.iter().find(|(k, _)| k == id.trim()).cloned().ok_or_else(|| format!("no space named '{}'", id.trim()))?;
+    if !archived(root)?.iter().any(|a| a.id == id) {
+        return Err(format!("{} is not archived: archive it first, then delete it from Archived", id));
+    }
+    let name = space_name(&dir);
+    if confirm.trim() != id && confirm.trim() != name {
+        return Err(format!("type {}'s name to delete it for good", id));
+    }
+    // a space that builds on it, archived or not, would break
+    let on: Vec<String> = all.iter().filter(|(k, _)| *k != id).filter(|(_, d)| uses_spaces(d).iter().any(|u| *u == id || *u == name)).map(|(k, _)| k.clone()).collect();
+    if !on.is_empty() {
+        return Err(format!("{} can't be deleted: {} build{} on it.", id, words(&on), if on.len() == 1 { "s" } else { "" }));
+    }
+    {
+        let _lock = crate::bucket::list_lock(root, SPACES_LOCK)?;
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete {}: {}", dir.display(), e))?;
+        let mut list = archived(root)?;
+        list.retain(|a| a.id != id);
+        write_spaces(root, &list)?;
+    }
+    let said = format!("deleted {} for good", id);
+    crate::team::log_line(root, by, "", &[id.clone()], &said);
+    crate::team::write_again(root);
+    Ok(said)
+}
+
+/// "acme-dev and client-globex".
+fn words(list: &[String]) -> String {
+    match list {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {}", first.join(", "), last),
+    }
+}

@@ -28,7 +28,10 @@ enum Event::ReleaseMarked { space: String, name: String, id: String, commit: Str
 enum Event::ReleaseRemoved { space: String, name: String, id: String, by: Actor, at: String }   [experimental]
 enum Event::ReviewAnswered { space: String, id: String, person: String, by: Actor, answer: String, left: usize, why: String, waits_for: Vec<String>; serde(rename = "for"), page: String, at: String }   [experimental]
 enum Event::ReviewAsked { space: String, id: String, person: String, by: Actor, saves: usize, says: String, waits_for: Vec<String>; serde(rename = "for"), page: String, at: String }   [experimental]
+enum Event::SpaceArchived { space: String, by: Actor, at: String }   [experimental]
 enum Event::SpaceChanged { space: String, files: Vec<String>, by: Option<Actor>, summary: Option<String>, commit: Option<String>, outside: bool, at: String }   [experimental]
+enum Event::SpaceDeleted { space: String, by: Actor, at: String }   [experimental]
+enum Event::SpaceRestored { space: String, by: Actor, at: String }   [experimental]
 enum Event::TokenUsed { token: String, via: String, level: String, at: String }   [experimental]
 enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Level::Error
@@ -265,8 +268,14 @@ fn Verified::person_of(self, sign_in: &str) -> Result<Verified, Error>   [experi
 fn Verified::person_of_sign_in(&self) -> Option<&str>   [experimental]
 fn Verified::verified_at(&self) -> &str   [experimental]
 fn Verified::verified_by(&self) -> &str   [experimental]
+fn Workspace::archive(&self, id: &str, by: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn Workspace::archived(&self) -> Result<Vec<String>, Error> cfg(feature = "serve")   [experimental]
+fn Workspace::delete(&self, id: &str, confirm: &str, by: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
 fn Workspace::dir(&self) -> &std::path::Path cfg(feature = "serve")   [experimental]
 fn Workspace::make(to: impl AsRef<std::path::Path>, from: impl AsRef<std::path::Path>) -> Result<Workspace, Error> cfg(feature = "serve")   [experimental]
+fn Workspace::open(dir: impl AsRef<std::path::Path>) -> Result<Workspace, Error> cfg(feature = "serve")   [experimental]
+fn Workspace::rename(&self, id: &str, name: &str, by: &str) -> Result<Option<String>, Error> cfg(feature = "serve")   [experimental]
+fn Workspace::restore(&self, id: &str, by: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
 fn Workspace::space(&self) -> &str cfg(feature = "serve")   [experimental]
 impl Drop for LockGuard
 impl From<ToolSet> for String

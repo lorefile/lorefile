@@ -145,8 +145,10 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
 fn write(root: &Path, people: &[Stored]) -> Result<(), String> {
     let at = crate::signin::place(root, NAME, true);
     let path = at.to_write().map_err(|e| format!("could not save {}: {}", at.path.display(), e))?;
-    // version 2 once anybody carries a list, back to 1 when the last one goes
-    let version = if people.iter().any(|p| p.access.is_some()) { VERSION_ACCESS } else { VERSION };
+    // version 2 once anybody carries a list, or a space is archived (an older Lorefile would show it), back to 1
+    // when the last of both goes
+    let archived = crate::workspace::archived(root).map(|a| !a.is_empty()).unwrap_or(true);
+    let version = if archived || people.iter().any(|p| p.access.is_some()) { VERSION_ACCESS } else { VERSION };
     let text = serde_json::to_string_pretty(&File { version, people: people.to_vec() }).map_err(|e| e.to_string())? + "\n";
     write_private(&path, &text).map_err(|e| format!("could not save {}: {}", path.display(), e))
 }
@@ -401,6 +403,19 @@ fn log(root: &Path, by: &str, person: &str, spaces: &[String], said: &str) {
 }
 
 const LOG_LOCK: &str = "team-log.lock";
+
+/// A line in the team's log about something else than one person (a space archived or restored, Part 14).
+pub fn log_line(root: &Path, by: &str, person: &str, spaces: &[String], said: &str) {
+    log(root, by, person, spaces, said);
+}
+
+/// Write `team.json` again, unchanged but for its version: after a space is archived or restored, so a Lorefile
+/// before this release refuses it while any space is archived. No file, nothing to write.
+pub fn write_again(root: &Path) {
+    if read_at(&crate::signin::place(root, NAME, false)).is_ok_and(|p| !p.is_empty()) {
+        let _ = change(root, |_| Ok(()));
+    }
+}
 
 /// The log, newest first: each line `{at, by, person, spaces, said}`. `only`: the lines that touch this space.
 pub fn read_log(root: &Path, only: Option<&str>) -> Vec<Json> {

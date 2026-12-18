@@ -427,6 +427,13 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<TeamCmd>,
     },
+    /// [experimental] The workspace's spaces: their names, and which are archived (`list`, the default),
+    /// `rename`, `archive` and `restore`.
+    #[command(name = "space")]
+    Spaces {
+        #[command(subcommand)]
+        op: Option<SpaceCmd>,
+    },
     /// [experimental] A workspace: one company's folder of spaces, which share one team, one login and one
     /// set of tokens and connections.
     Workspace {
@@ -632,6 +639,47 @@ enum TeamCmd {
     /// Remove a person: a server running on this folder refuses their sign-in, their AI apps' tokens
     /// and their connections from its next request. Their draft stays.
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum SpaceCmd {
+    /// Every space: its id, its name, what builds on it; and the archived ones (the default).
+    List,
+    /// Give a space another name: queued as one suggestion a person accepts on the page, as every change to a
+    /// space's files is. Its id and address (/s/<id>/) stay, so links, tokens and connected AIs keep working.
+    Rename {
+        /// The space's id.
+        id: String,
+        /// Its new name: one line of 1 to 60 characters.
+        name: String,
+        /// Who renames it, as its history says it.
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+    /// Archive a space: hidden from everybody but the workspace's owner, read-only. Nothing is deleted.
+    /// A space another space builds on can't be archived.
+    Archive {
+        id: String,
+        /// Who archives it, as the team's log says it.
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+    /// Restore an archived space: everybody who opens it sees it again.
+    Restore {
+        id: String,
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+    /// Delete an archived space for good: its folder and its history leave the workspace, and its id may be used
+    /// again. A space another space builds on can't be deleted.
+    Delete {
+        id: String,
+        /// The space's id again, to say you mean it.
+        #[arg(long)]
+        confirm: String,
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1237,6 +1285,13 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
     }
     if let Cmd::Workspace { op: WorkspaceCmd::Make { to, from } } = &cli.cmd {
         return workspace_make(to, from, cli.json);
+    }
+    if let Cmd::Spaces { op } = &cli.cmd {
+        let dir = resolve_dir(cli.dir.clone());
+        if !dir.exists() {
+            bail!("folder not found: {}", dir.display());
+        }
+        return space_cmd(op.as_ref().unwrap_or(&SpaceCmd::List), &dir, cli.json);
     }
     if let Cmd::Import { from: Some(file), into: Some(into), keep_grades, .. } = &cli.cmd {
         return import_one_file(file, into, *keep_grades, cli.json);
@@ -1865,7 +1920,7 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Templates | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Team { .. } | Cmd::Workspace { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Templates | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Team { .. } | Cmd::Workspace { .. } | Cmd::Spaces { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -2917,6 +2972,52 @@ fn space_role(text: &str) -> Result<(String, crate::api::Role), String> {
         return Err("a space is named by its id, like acme-dev=editor".into());
     }
     Ok((id.trim().to_string(), role_arg(role)?))
+}
+
+/// `lorefile space list | rename | archive | restore` (access per space, Part 14, experimental).
+fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
+    let done = |said: String| {
+        if json_out {
+            print_json(&json!({ "ok": true, "said": said }));
+        } else {
+            println!("{}. A running server takes it from its next request.", cap_first(&said));
+        }
+    };
+    match op {
+        SpaceCmd::Rename { id, name, by } => match crate::workspace::rename(dir, id, name, &format!("{} via CLI", by)).map_err(|e| anyhow::anyhow!(e))? {
+            Some(q) if json_out => print_json(&json!({ "ok": true, "queued": q })),
+            Some(q) => println!("Queued the rename of {} as {}: a person accepts it on the page (Needs you), and until then everybody reads the old name. Its id and address stay.", id, q),
+            None => done(format!("{} is called that already", id)),
+        },
+        SpaceCmd::Delete { id, confirm, by } => done(crate::workspace::delete(dir, id, confirm, by).map_err(|e| anyhow::anyhow!(e))?),
+        SpaceCmd::Archive { id, by } => done(crate::workspace::archive(dir, id, by).map_err(|e| anyhow::anyhow!(e))?),
+        SpaceCmd::Restore { id, by } => done(crate::workspace::restore(dir, id, by).map_err(|e| anyhow::anyhow!(e))?),
+        SpaceCmd::List => {
+            let reg = Registry::discover(dir, false, false)?;
+            let gone = crate::workspace::archived(dir).map_err(|e| anyhow::anyhow!(e))?;
+            let rows: Vec<(String, String, Vec<String>, Option<&crate::workspace::Archived>)> = reg
+                .user_spaces()
+                .iter()
+                .map(|s| (s.id.clone(), crate::workspace::space_name(&s.dir), if reg.single { Vec::new() } else { crate::workspace::built_on(dir, &s.id) }, gone.iter().find(|a| a.id == s.id)))
+                .collect();
+            if json_out {
+                print_json(&json!({ "spaces": rows.iter().map(|(id, name, on, a)| json!({ "id": id, "name": name, "built_on_by": on, "archived": a })).collect::<Vec<_>>() }));
+                return Ok(());
+            }
+            let w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0).max(2);
+            for (id, name, on, a) in &rows {
+                let mut line = format!("{:<w$}  {}", id, name, w = w);
+                if !on.is_empty() {
+                    line.push_str(&format!("   built on by {}", on.join(", ")));
+                }
+                if let Some(a) = a {
+                    line.push_str(&format!("   archived {} by {}", token_day(Some(&a.at), false), a.by));
+                }
+                println!("{}", line);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `lorefile workspace make <to> --from <one space>` (access per space, Part 11, experimental).
