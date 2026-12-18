@@ -1,0 +1,369 @@
+# Spec: Changing a workspace's spaces on your branch
+
+Written 2026-12-18. **Status: the rules are decided** (the parent session's design, shown to Vinay on 2026-12-18; Vinay asked for it in this release, not later). Where the code forces another choice, the decision says so and why. Being built on `claude/lane-structure-90f55b`, cut from `claude/release-next`.
+
+**Builds on:**
+- [My branch](2026-12-15-my-branch.md): a person's AI saves to that person's branch (`drafts/<id>`), and one Publish takes it to `main`.
+- [Access per space in a workspace](2026-12-18-access-per-space-in-workspace.md): one workspace, many spaces, a role per person per space.
+- [A workspace in a bucket](2026-12-18-workspace-in-a-bucket.md) (slice B, the bucket lane): one request saves one space.
+- [#75, layers and promote](2026-12-07-issue-75-layers-and-promote.md): moving one definition between spaces, with what belongs to it.
+
+**What Vinay asked for:** changing the structure of spaces (move, merge, split, new spaces) ships in this release, done on a person's branch and published like any change.
+
+**In one line:** you make a space, move definitions between spaces, merge one space into another or split one, all on your branch; your own AIs work in the new shape at once; everyone else keeps reading `main` until one Publish puts it all live, in an order that never loses a definition.
+
+**Standing rules, unchanged:**
+- Lorefile keeps the ontology. It never executes and never holds credentials.
+- `main` changes only when a person says so: Publish, or an Accept.
+- Every save runs every check. Errors are refused.
+- Format 5 stays frozen: no new keys outside a preview.
+- Who opens what is kept beside the sign-in files, never in a space's YAML.
+
+Examples are made up: the agency **acme**, with Dana (the workspace's owner), Lee (an account lead), Sam (a developer) and Priya (an analyst who opens every space as an Editor, so she may make a space: access decision 14).
+
+---
+
+## The idea in one picture
+
+```
+MAIN (what everyone reads)                  PRIYA'S BRANCH (what Priya and her AIs read)
+
+  client-globex                               globex-us  (client-globex, renamed)
+    Order  Campaign  Customer                   Campaign  Customer  Order (retired stub → globex-eu)
+    Region  Refund  … (14 definitions)          … 2 definitions
+                                              globex-eu  (new, on Priya's branch only)
+                                                Order  Region  Refund  … 12 definitions, moved
+                                                who opens it: Lee (Owner)
+
+  Sam keeps editing client-globex on main.    One Publish:
+  Lee, Dana and Sam see no globex-eu.           1 globex-eu goes live   2 adds the 12
+                                                3 removes them from client-globex
+                                                4 renames it globex-us   5 (nothing to archive)
+```
+
+---
+
+## What is true today
+
+Checked on `claude/release-next` at `df54bce`:
+
+| Question | Today |
+|---|---|
+| Where does a person's change go? | To their branch in that space, `drafts/<id>` (`branch::draft_id`; an app's person `host_draft_id`). Each space is its own git repository (`branch::Repo::of`): a branch never spans two spaces. |
+| What does Publish do? | One merge commit on that space's `main` (`edit::publish_branch`, `publish_draft`), then the branch goes. One space at a time. |
+| Can a definition change spaces? | Only up into a base, by promote (#75): a copy queued in the base's inbox; the lower space's copy stays until a person removes it (W168). Nothing moves sideways, and nothing is ever removed by it. |
+| Can a space be made? | Yes, straight away, by the owner or a person who opens every space as Editor or Owner (`Registry::plan_space`, access decision 14). It is live for everybody it opens for at once. |
+| Rename, archive, restore, delete for good? | Being built by the access lane, straight away (Part 14 of the access work): `workspace::rename`, `archive`, `restore`. An archived space is hidden from everybody but the owner (`Reach::archived`). |
+| Can a rule name another space's definition? | Yes: `defined("client-globex:entity:Order")` and `accepted(...)` (`rules::resolve_ref`, format 4). A link, a metric or a field can name only definitions its own space has (its own or from its bases). |
+| `retired: use:` | Names a definition of the same space; anything else is W163 "names nothing" (`retired::use_problem`). |
+
+---
+
+## Priya's week, before and after
+
+**Before (today).** Globex opens a European arm with its own rules. Priya wants `client-globex` split in two. Today she would: make `globex-eu` (live at once, empty, in everybody's picker); copy 12 files by hand; delete them from `client-globex` on her branch and publish there; publish the copies in `globex-eu`; and find, by reading, every guardrail in other spaces that says `client-globex:Order`. For a day the definitions are in both places or in neither, depending on which Publish went first. Sam's edit to `Order` on Tuesday is lost in the copy.
+
+**After.**
+
+```
+Mon  Priya   New space on my branch: "globex-eu" · who opens it: Lee (Owner)
+             → seen by Priya, Dana, and whoever could accept her branch. Not in Sam's picker.
+     Priya   Split client-globex… → globex-eu, ticks 12 definitions
+             → one change: 12 moves. Her ChatGPT, asked "where is Refund defined?",
+               answers "globex-eu (on your branch, not yet published)".
+Tue  Sam     edits Order's description in client-globex, on main.
+Wed  Priya   Update my branch
+             → "Sam's change to Order followed it to globex-eu.
+                3 new things in client-globex since you started: Coupon, Voucher, Gift card. Move any?"
+     Priya   renames client-globex "Globex US" (the manifest's name:, an edit on her branch)
+Thu  Priya   Ask for review
+             → one card in Lee's Needs you:
+               "Priya: new space globex-eu, 12 definitions moved from client-globex,
+                client-globex renamed Globex US"
+Fri  Lee     Accept → Publishing… 1 of 4 steps · 2 of 4 · 3 of 4 · 4 of 4 · Published
+             → globex-eu is in Lee's, Sam's and Dana's pickers, with its 12 definitions;
+               client-globex has 2 plus 1 retired stub (Campaign still links to Order).
+```
+
+---
+
+## Part 1 · What goes on your branch, and what is straight away
+
+| On your branch (reviewed, then one Publish) | Straight away (not on a branch) |
+|---|---|
+| Make a space | Who opens what (the owner; a space's Owners) |
+| Move a definition to another space | Archive and restore (the owner) |
+| Merge one space into another | Delete for good (the owner, from Archived) |
+| Split a space (a new space plus moves) | |
+| Rename a space (its manifest's `name:`) | |
+
+- **Your own AIs work in your branch's structure at once.** My branch already lays a person's branch over `main` in each space for their AIs and their page; a new space on the branch is a space like any other to them, and a moved definition is in its new home.
+- **Everyone else keeps reading `main`** until Publish.
+- **Rename is a branch edit** of the manifest's `name:`, made like any edit of `ontology.yaml`. The card names it ("client-globex renamed Globex US"). The space's id, its folder, stays: tokens, people's access, `uses:` and rules name the id. The access lane builds rename (and archive, restore, delete for good) straight away; on a branch it is this edit.
+
+---
+
+## Part 2 · A new space on your branch
+
+```
+New space                                                    on your branch · nobody else sees it yet
+ Name          [ globex-eu                  ]
+ Start from    (•) Blank   ( ) A template
+ Who opens it  Priya     Owner     you made it
+               Dana      Owner     the workspace's owner, always
+               Lee       [ Owner ▾ ]                          [Take away]
+               + Add someone from the team  [ Sam ▾ ] as [ Reader ▾ ]   [Add]
+ ⓘ It goes live at Publish, for these people. Until then: you, Dana, and whoever could accept your branch.
+ [ Make it on my branch ]
+```
+
+- **Who may make one is unchanged** (access decision 14): the workspace's owner, or somebody who opens every space as Editor or Owner.
+- **Seen by:** you, the workspace's owner, and whoever could accept your branch (Part 7). Nobody else: it is not in their picker, their AIs' `spaces`, or any list, and `/s/globex-eu/` answers "no space named 'globex-eu'" (access Part 4's sentence).
+- **At Publish it goes live** with its "who opens it": each person added gets that role there (`team::set_role`, one line in the team's log each).
+- **Its folder is made at once** (decision 2): a blank `ontology.yaml` named as typed, its own history begun, and listed as "on a branch" in the workspace's record (Part 9). What you move into it is on your branch there.
+- **Discard** takes it away again: nobody else ever saw it, so the folder goes.
+
+---
+
+## Part 3 · A move
+
+**A move is one change that keeps its identity**, never an unrelated remove plus add.
+
+```
+Order                                                      client-globex › Order
+ [ Move to… ▾ ]   globex-eu (on your branch)  ·  acme-base  ·  client-northwind
+```
+
+```
+Move Order to globex-eu
+ Goes with it      Region (Order links to it)                            [x]
+ Stays, and links  Campaign → Order: Order stays here as a retired stub,
+                   "use globex-eu:entity:Order", so the link still holds
+ Pointed at its    client-northwind › guardrail NW-3: defined("client-globex:entity:Order")
+ new home          → defined("globex-eu:entity:Order")
+ [ Move on my branch ]
+```
+
+- **One move id** (`m-…`), one entry in the record, and one commit on your branch in each space: "Moved out: entity Order to globex-eu" and "Moved in: entity Order from client-globex", each ending `Lorefile-Move: m-…`. History on both sides says where it went or came from.
+- **Several at once:** a move takes a list. Definitions that link to each other move together, and the links go with them.
+- **Who may:** Suggester or better in both spaces, as promote (access decision 8). A new space on your own branch counts as yours.
+- **What moves:** an entity, a word, a metric, an action, a guardrail or a function (promote's six kinds), the whole of its text: fields, links it holds, decided facts, inline rows.
+- **Checked like any save,** in both spaces, with your branch laid over `main`. An error refuses the whole move, nothing written, with a sentence: "Order links to Customer, which stays in client-globex: move Customer too, or let globex-eu build on client-globex."
+- **Left behind** (decision 5): nothing when nothing in the old space names it. A retired stub when something there still does (a link, a metric, a word's `means`, a guardrail), or a space builds on the old space:
+  ```yaml
+  entity: Order
+  retired:
+    since: 2026-12-15
+    use: globex-eu:entity:Order
+    reason: Moved to globex-eu.
+  ```
+  `use:` names the new home the way a rule names another space's definition (`space:kind:name`). No new key. W163 takes such a `use:` as written.
+- **Pointed at its new home:** every rule in any space that names it by reference (`defined("client-globex:entity:Order")`, `accepted(...)`) is changed on your branch to the new home, and the card lists each. A link or a metric in the old space can't name another space's definition (format 5 has no such link): that is what the stub is for.
+- **Its grade** is given again at Publish by whoever publishes it, as for any publish. Its decided facts travel in its text.
+- **Refused:** a definition that comes from a base (`uses:`), one kept in `private/`, a private one asked by an AI without `include_private`, a shipped space, a target that already has the name (outside a merge, Part 4), a target archived or gone, and a space that would both gain and lose definitions on one branch (decision 7).
+
+---
+
+## Part 4 · Merge "A-EU" into "A"
+
+```
+Merge client-globex-eu into client-globex
+ Moves            14 definitions
+ Same name        Order: [ Keep client-globex's ▾ | Take client-globex-eu's | Keep both, renamed [ OrderEu ] ]
+ Stays in the     2 sources, 1 area (a merge moves the six kinds; these stay in the archived space)
+ archived space
+ People           Kim opens client-globex-eu and not client-globex.
+                  Give Kim the same role in client-globex?   ( ) Yes   ( ) No
+ At Publish       client-globex-eu is archived, never deleted. Restore gives it back whole.
+ [ Merge on my branch ]
+```
+
+- **Moves everything** of the space's own (the six kinds), as moves: identity kept, History says "moved from client-globex-eu".
+- **Then archives A-EU at Publish** (archived, never deleted). A-EU's files are left as they were (decision 6), so Restore gives it back whole.
+- **A-EU's people are not added to A by themselves:** the review asks, per merge, yes or no. Publish waits for the answer.
+- **Clashes** (the same name on both sides) are shown, with three choices each: keep A's (A-EU's stays in the archive), take A-EU's (it replaces A's on your branch), or keep both with A-EU's renamed (the new name you type; the definitions that move with it follow the new name). Publish waits for every choice.
+- **Things added to A-EU on `main` later** are moved too, at Update my branch; Publish refuses a merge whose space gained something since the last Update ("client-globex-eu has 2 new things since your last Update my branch: update first, so they move too").
+- **Who accepts:** archiving is the workspace's owner's, so a branch with a merge is published by the workspace's owner (decision 8).
+
+---
+
+## Part 5 · Split
+
+A split is a new space on your branch plus moves of the definitions you tick. Its "who opens it" is set in the draft (Part 2).
+
+```
+Split client-globex…
+ New space   [ globex-eu ]    who opens it: Lee (Owner)  [change]
+ Move        [x] Order  [x] Region  [x] Refund  [ ] Campaign  [ ] Customer  …   12 ticked
+ [ Split on my branch ]
+```
+
+---
+
+## Part 6 · Publish, in an order that never loses anything
+
+1. **New spaces go live** (with their "who opens it").
+2. **Moved definitions are added at their new homes:** each space that gains publishes your branch there.
+3. **They are removed from their old homes:** each space that loses publishes your branch there.
+4. **Renames, and the rest:** each other space your branch's structure touches (a rename, a rule pointed at a new home) publishes.
+5. **Merged-away spaces are archived.**
+
+- **Each step is one space's save** (the bucket lane's rule: one request, one space).
+- **A "publish in progress" record** is kept at the workspace's level (Part 9), written before step 1 and after each step. Any server can finish an interrupted publish: it reads the record, checks each step against what is there, and goes on.
+- **Until it's finished,** a moved definition may exist in both places, never in neither: every add comes before any remove.
+- **The page shows** "Publishing… 2 of 4 steps · Finish" on every page of the workspace, for everybody who could accept the branch.
+- **A step that is refused** (an error, the space's policy, a change on `main` that overlaps) stops the publish there, with the sentence. Nothing before it is undone, nothing after it runs, and Finish tries again once the cause is fixed.
+- **Refused before step 1:** a space your branch moves things into that was archived or deleted after your branch began ("globex-apac was archived on 16 Dec, after your branch began: restore it, or move Order somewhere else"); a definition another branch already moved away (Part 8); a merge question unanswered.
+- **The per-space Publish, Discard and Take out** of a branch whose structure touches that space are refused, with "Your branch changes spaces: publish it as one, from the banner" (decision 9).
+
+---
+
+## Part 7 · One review card for the whole branch
+
+```
+Needs you › asked of you
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│ Priya: new space globex-eu, 12 definitions moved from client-globex,                  │
+│ client-globex renamed Globex US                                    asked 18 Dec 10:30 │
+│                                                                                       │
+│  New space    globex-eu · opens for Lee (Owner)                                       │
+│  Moves        client-globex → globex-eu: Order, Region, Refund, … (12)                │
+│  Left behind  Order, as a retired stub (Campaign links to it)                         │
+│  Pointed      client-northwind › NW-3 now names globex-eu:entity:Order                │
+│  Rename       client-globex → "Globex US"                                             │
+│  Other saves  client-globex: 1 · globex-eu: 0                                         │
+│  After this   0 errors · 1 warning (W163: Campaign's link goes to a retired stub)     │
+│                                                                                       │
+│  [ Accept and publish ]     Not now, with a reason                                    │
+└───────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Accepted by** an Editor or Owner in every space it touches, or the workspace's owner. A new space on the branch counts as touched; the person must open it (an "every space" Editor or Owner does). A merge needs the workspace's owner (decision 8).
+- **With `--require-review`,** never your own: the banner says Ask for review where Publish was.
+- **The banner** on every page of the workspace, for its person:
+  ```
+  Your branch changes spaces · new globex-eu · 12 moves · 1 rename   Publish   Update my branch   Undo…
+  ```
+
+---
+
+## Part 8 · Others keep working while you restructure
+
+**Update my branch** (it exists) also follows moves:
+
+| On `main`, since your branch began | Update my branch |
+|---|---|
+| Sam changed `Order` in client-globex; your branch moved `Order` to globex-eu | His change follows it to globex-eu by itself. |
+| …and you also changed `Order` in globex-eu | A clash, named, with both sides shown: "Order was changed on main in client-globex (description) and on your branch in globex-eu (description): keep yours, or take main's." |
+| Somebody added Coupon to client-globex, which your branch splits | It stays where it is. The update says "3 new things in client-globex since you started: Coupon, Voucher, Gift card. Move any?" |
+| Somebody added something to client-globex-eu, which your branch merges away | It is moved too (Part 4). |
+| Sam's branch moved `Order` to globex-apac and was published | Your move of `Order` is a clash: "Order was moved to globex-apac by Sam's branch (published 16 Dec). Undo your move, or move it on from globex-apac." The second branch to publish gets it, whichever began first. |
+| Something in client-globex now links to `Order` | Your branch leaves a retired stub instead of removing it (Part 3). |
+
+---
+
+## Part 9 · Where it is kept
+
+**At the workspace's level, beside `team.json`**, in `.lorefile/structure/`, never in a space's YAML and never in git:
+
+| Record | What it holds |
+|---|---|
+| `branch-<id>.json` | One person's structure changes: their new spaces (with "who opens it"), moves, merges (with their clash choices and the people question), the ask for review. |
+| `publishing.json` | The publish in progress: whose branch, who publishes, each step and whether it is done. One at a time per workspace. |
+| `suggested-<id>.json` | An AI's suggested move, merge or split, waiting for a person (Part 10). |
+
+```json
+{ "version": 1, "draft": "priya", "person": "Priya", "began": "2026-12-15T09:02:11Z",
+  "spaces": [ { "id": "globex-eu", "name": "globex-eu", "open": [ { "name": "Lee", "role": "owner" } ] } ],
+  "moves": [ { "id": "m-3f2a91c0", "kind": "entity", "name": "Order", "from": "client-globex", "to": "globex-eu",
+               "stub": true, "pointed": [ "client-northwind:NW-3" ], "by": "Priya via page", "at": "…" } ],
+  "merges": [] }
+```
+
+- A record is read and written whole, "only if it is still the version I read", so two servers never both change it.
+- **One interface for the bucket** (`structure::Records`): read, write-if-unchanged, remove, list. This release fills it for a plain folder; the bucket lane fills it for a bucket (`spaces.json`'s "on a branch" entries and a workspace-level "publish in progress" record, beside the lists). Nothing else in this work reads a path.
+- **The definitions themselves** stay where My branch keeps them: on `drafts/<id>` in each space. The record only ties them together.
+
+---
+
+## Part 10 · AIs
+
+An AI may suggest a move, a merge or a split through `/mcp`, with `propose_patch`:
+
+```
+propose_patch  op: move         { names: [{kind, name}], to, reason }
+propose_patch  op: merge_space  { into, reason }                (space: the one merged away)
+propose_patch  op: split_space  { new_space, names: [{kind, name}], reason }
+```
+
+- **It always waits for a person,** like `add_template`, whatever the connection may write. The answer says so: "Suggested: split client-globex into globex-eu with 12 definitions. It waits for Priya on the page; nothing changed."
+- **Accepting it is when any new space is made,** on the branch of whoever accepts it.
+- **Who may suggest:** Suggester or better in every space it names, as a move needs. A Reader is refused with access Part 5's sentence.
+- The tool's description says each op, and that it waits for a person.
+
+---
+
+## Decisions
+
+1. **What "on your branch" means across spaces.** Chosen: your branch in each space it touches (`drafts/<id>`, as My branch) plus one record at the workspace's level that ties them together. Alternative: one git history for the whole workspace. Reason: each space has its own history, its own bucket file and its own Publish today (code-forced); the record is the one thing that spans spaces, and it holds no definition.
+
+2. **A new space on a branch.** Chosen: its folder is made at once with a blank manifest on its `main` and its history begun, and the record marks it "on a branch"; only its person, the owner and whoever could accept the branch see it. Alternative: keep it inside the record until Publish. Reason: the maker's AIs and page then read it through the same per-space machinery as every space (code-forced: My branch lays a branch over a space that exists); Discard removes the folder, which nobody else saw.
+
+3. **Rename.** Chosen: an edit of the manifest's `name:` on the branch; the id stays. Alternative: change the id (the folder). Reason: tokens, people's access, `uses:` and rules name the id; the access lane's rename keeps it too.
+
+4. **A move keeps its identity.** Chosen: a move id, one record entry, a commit on each side naming it, History on both sides. Its grade is given again at Publish. Alternative: a remove and an add. Reason: a reviewer sees one move, and Update can follow a change to it.
+
+5. **What a move leaves behind.** Chosen: nothing when nothing names it; a retired stub, `use: <space>:<kind>:<name>`, when something in the old space still names it or a space builds on the old one. W163 reads a `space:kind:name` in `use:` as written. Alternative: always a stub; or never, refusing the move. Reason: nothing built on it breaks; format 5 already has `retired:` and the reference form, so no new key (code-forced: a link can't name another space's definition). An older Lorefile shows W163 on the stub: a warning, never a refusal.
+
+6. **What a merge leaves in the merged-away space.** Chosen: its files as they were; it is archived whole at Publish. Alternative: remove what moved, then archive. Reason: Restore gives it back whole, and a remove there would be a save nobody reads (it is archived next).
+
+7. **A space that both gains and loses on one branch.** Chosen: refused, with "publish the first, then make the other". Alternative: split that space's Publish in two. Reason: one save per space per step can't add before it removes inside one space (code-forced by "one request, one space"); it is rare (a swap).
+
+8. **Who accepts a merge.** Chosen: the workspace's owner, since a merge archives a space and archive is the owner's. Alternative: an Owner of the merged-away space. Reason: one rule for archive, straight away or at Publish.
+
+9. **Per-space Publish of a branch that changes structure.** Chosen: refused there, with a sentence pointing at the banner's one Publish; plain edits in a space the structure doesn't touch keep their own Publish. Alternative: publish that space alone. Reason: publishing the old home before the new one would leave a definition in neither.
+
+10. **Publish order and resume.** Chosen: the five steps, each one space's save, a workspace-level "publish in progress" record any server finishes; each step is checked against what is there before it runs again. Alternative: one save across spaces. Reason: a bucket can't swap two files together (#110, slice B decision 12).
+
+11. **Update my branch follows moves.** Chosen: a change on `main` to a moved definition follows it unless you changed it too (then a clash, both sides shown); new things in a split space stay and are named; new things in a merged-away space move; a definition another branch moved away first is a clash for the second to publish. Alternative: refuse the update. Reason: others keep working; nothing is lost and nothing is decided silently.
+
+12. **One card.** Chosen: one card for the whole branch, accepted by an Editor or Owner in every space it touches or the workspace's owner; `--require-review` never your own. Alternative: a card per space. Reason: a split is one decision; accepting half of it would leave definitions in neither place.
+
+13. **Archived or deleted after the branch began.** Chosen: Publish refused, with the sentence to restore it or pick another space. Alternative: publish into it anyway. Reason: an archived space is hidden from everybody but the owner; moving definitions into it hides them.
+
+14. **AIs.** Chosen: `move`, `merge_space` and `split_space` ops of `propose_patch`, always waiting for a person; Accept puts it on the accepter's branch and makes any new space then. Alternative: straight onto the AI's person's branch. Reason: a new space and a change of structure are a person's to make (rule 11); the AI suggests.
+
+15. **The bucket.** Chosen: every workspace-level read and write goes through one interface (`structure::Records`) this release fills for a plain folder. Alternative: read the files by path. Reason: the bucket lane fills the same interface; nothing else changes.
+
+---
+
+## Tests
+
+- **Priya's week, end to end** (`tests/structure.rs`, over HTTP): new space on her branch, unseen by Sam and listed for Dana; a split of 12 definitions with one stub; Sam's change to `Order` on `main` followed by Update; the rename; Ask for review; Lee accepts; five steps; every definition in exactly one live place; Sam's picker shows globex-eu.
+- **An interrupted publish finished by another server:** step 2 done, the server stopped; a second server on the same folder shows "Publishing… 2 of 4" and Finish completes it; nothing in neither place at any step.
+- **Each clash:** a change on `main` to a moved definition you also changed; new things in a split space ("Move any?"); new things in a merged-away space moved at Update; two branches moving one definition (the second refused); merge name clashes, each of the three choices.
+- **Access in both spaces:** a move needs Suggester or better in both; a Reader is refused with the sentence, nothing written; a new space on a branch is hidden from a person who couldn't accept it.
+- **`--require-review`:** Priya can't publish her own; Lee accepts.
+- **AIs:** `move`, `merge_space` and `split_space` are queued and change nothing until a person accepts; a Reader's AI is refused.
+- Unit tests: the record's write-if-unchanged; the step plan's order; a stub's text; the rule pointer.
+
+---
+
+## Build steps
+
+1. The record and its interface (`src/structure/records.rs`), the plan types, and hiding a space on a branch (`Reach`).
+2. A move: plan both sides, stub, pointers, commit on both branches (`src/structure/moves.rs`).
+3. New space, split, merge (with clashes and the people question).
+4. Publish: the step plan, the publish-in-progress record, resume (`src/structure/publish.rs`).
+5. Update my branch following moves (`src/structure/update.rs`).
+6. The card, the HTTP routes (`/api/structure/*`), the per-space guards.
+7. The page: Move to…, Merge into…, Split…, the banner, "Publishing… · Finish".
+8. `/mcp`: the three ops, queued for a person.
+9. Tests, docs.
+
+## Not in this spec
+
+- Moving sources, areas, field sets, questions and bindings (a merge lists them as staying in the archived space).
+- Changing a space's id.
+- A move up into a base: that stays promote (#75).
+- An MCP tool to publish or undo a branch's structure: the page does those.
