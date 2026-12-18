@@ -919,7 +919,7 @@ Fri  Lee     Accept → Publishing… 1 of 4 · 2 of 4 · 3 of 4 · 4 of 4 · Pu
 - **One card for the whole branch,** accepted by an Editor or an Owner in every space it touches, or the workspace's owner (a merge: the workspace's owner, who archives). With `--require-review`, never your own. The per-space Publish of a space the branch's structure touches says to publish it as one.
 - **AIs suggest, people decide:** `propose_patch` with `op: move`, `merge_space` or `split_space` is kept for a person and never written; accepting it puts it on that person's branch.
 
-Where it is kept: `.lorefile/structure/` beside `team.json`, never in a space's YAML and never in git. The definitions themselves stay on each space's `drafts/<you>`.
+Where it is kept: the workspace's own files beside `team.json` (`.lorefile/workspace-branch-<you>.json`, `workspace-publishing.json`, `workspace-suggested-<id>.json`), never in a space's YAML and never in git. The definitions themselves stay on each space's `drafts/<you>`. On a workspace kept in a bucket it isn't ready yet and says so.
 
 ## Modelling a large space
 

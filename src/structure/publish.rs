@@ -77,60 +77,19 @@ fn save(ws: &Ws, p: &Publishing, was: Option<&str>) -> Result<String, Swap> {
 }
 
 // ---- archive: the access lane's (Part 14) --------------------------------------------------------------------
-//
-// The archived spaces are a list in the workspace's `.lorefile/spaces.json` (the access lane's layout: version 1,
-// `archived: [{id, at, by}]`). On the release stack these two are `crate::workspace::is_archived` and
-// `crate::workspace::archive`; this branch reads and writes the same file, so either finds the other's.
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SpacesFile {
-    version: u32,
-    #[serde(default)]
-    archived: Vec<ArchivedRow>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ArchivedRow {
-    id: String,
-    at: String,
-    by: String,
-}
-
-fn spaces_file(root: &Path) -> std::path::PathBuf {
-    crate::team::file_of(root).with_file_name("spaces.json")
-}
-
-fn archived_list(root: &Path) -> Result<Vec<ArchivedRow>, String> {
-    let path = spaces_file(root);
-    match crate::spaces::read_plain(&path) {
-        Ok(t) => serde_json::from_str::<SpacesFile>(&t).map(|f| f.archived).map_err(|e| format!("{} could not be read: {}", path.display(), e)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("{} could not be read: {}", path.display(), e)),
-    }
-}
 
 /// Whether the space `id` is archived; a list that can't be read says yes (fail closed).
 pub fn archived(root: &Path, id: &str) -> bool {
-    archived_list(root).map(|l| l.iter().any(|a| a.id == id)).unwrap_or(true)
+    crate::workspace::is_archived(root, id)
 }
 
-/// Archive the space `id`: hidden from everybody but the owner, nothing deleted.
+/// Archive the space `id`: hidden from everybody but the owner, nothing deleted (the access lane's, with its log
+/// line); refused for a space another builds on, which `problems` says before the first step.
 pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
-    let _lock = crate::bucket::list_lock(root, "spaces.lock")?;
-    let mut list = archived_list(root)?;
-    if list.iter().any(|a| a.id == id) {
+    if archived(root, id) {
         return Ok(format!("{} is archived already", id));
     }
-    list.push(ArchivedRow { id: id.to_string(), at: crate::proposals::now(), by: by.to_string() });
-    let path = spaces_file(root);
-    if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-    }
-    let text = serde_json::to_string_pretty(&SpacesFile { version: 1, archived: list }).map_err(|e| e.to_string())? + "\n";
-    crate::oauth::write_private(&path, &text).map_err(|e| format!("could not save {}: {}", path.display(), e))?;
-    Ok(format!("archived {}", id))
+    crate::workspace::archive(root, id, by)
 }
 
 // ---- before the first step --------------------------------------------------------------------------------------
@@ -144,6 +103,10 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
     for m in &r.merges {
         for s in m.same.iter().filter(|s| s.choice.is_none()) {
             out.push(format!("{} has a {} {} too: keep {}'s, take {}'s, or keep both", m.into, super::kind_words(&s.kind), s.name, m.into, m.from));
+        }
+        let on = crate::workspace::built_on(ws.root, &m.from);
+        if !on.is_empty() {
+            out.push(format!("{} build{} on {}, which the merge archives: take `uses:` out of {} first, or merge {} too", on.join(", "), if on.len() == 1 { "s" } else { "" }, m.from, if on.len() == 1 { "it" } else { "them" }, if on.len() == 1 { "it" } else { "them" }));
         }
         if !m.people.is_empty() && m.add_people.is_none() {
             out.push(format!("{} open{} {} and not {}: give them the same role in {}, or not?", m.people.join(", "), if m.people.len() == 1 { "s" } else { "" }, m.from, m.into, m.into));

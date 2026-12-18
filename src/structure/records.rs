@@ -1,7 +1,8 @@
 //! Where the workspace-level records of a branch's structure live (specs/2026-12-18-changing-spaces-on-your-branch.md,
 //! Part 9, decision 15): one interface, [`Records`], that every read and write of them goes through. This file
-//! fills it for a plain folder (`.lorefile/structure/` beside `team.json`); the bucket lane fills it for a
-//! workspace kept in a bucket, beside its lists. Nothing else in `crate::structure` reads a path of them.
+//! fills it for a plain folder: each record is a workspace file beside `team.json`, `.lorefile/workspace-<name>`
+//! (`workspace-branch-priya.json`, `workspace-publishing.json`, `workspace-suggested-<id>.json`), the names a workspace
+//! kept in a bucket saves with its lists (slice B). Nothing else in `crate::structure` reads a path of them.
 //!
 //! A record is read and written whole, "only if it is still the version I read", so two servers in front of one
 //! workspace never both change it: the version a write is given must be the one there now (`None`: no record yet).
@@ -38,20 +39,23 @@ pub trait Records: Send + Sync {
     fn list(&self, prefix: &str) -> Result<Vec<String>, String>;
 }
 
-/// The records of a workspace on a plain folder: `.lorefile/structure/<name>`, one lock for their writes.
+/// The records of a workspace on a plain folder: `workspace-<name>` beside `team.json`, one lock for their writes.
 pub struct Folder {
     root: PathBuf,
 }
+
+/// What every record's file name starts with: a workspace's own file (slice B saves these with the lists).
+pub const PREFIX: &str = "workspace-";
 
 impl Folder {
     pub fn new(root: &Path) -> Folder {
         Folder { root: root.to_path_buf() }
     }
 
-    /// The folder of the records; made (with `.lorefile/` and its `.gitignore`) only by a write.
+    /// The folder of the records: where `team.json` is (`.lorefile/`, or its successor in the git folder); made
+    /// only by a write.
     fn dir(&self) -> Result<PathBuf, String> {
-        let d = self.root.join(".lorefile").join("structure");
-        crate::spaces::no_link(&self.root.join(".lorefile")).map_err(|e| e.to_string())?;
+        let d = crate::team::file_of(&self.root).parent().map(Path::to_path_buf).ok_or("the workspace has no folder for its own files")?;
         crate::spaces::no_link(&d).map_err(|e| e.to_string())?;
         Ok(d)
     }
@@ -60,7 +64,7 @@ impl Folder {
         if !ok_name(name) {
             return Err(format!("`{}` can't be the name of a record", name));
         }
-        Ok(self.dir()?.join(name))
+        Ok(self.dir()?.join(format!("{}{}", PREFIX, name)))
     }
 }
 
@@ -95,10 +99,12 @@ impl Records for Folder {
         if now.as_deref() != was {
             return Err(Swap::Moved);
         }
-        crate::spaces::lorefile_dir(&self.root).map_err(|e| Swap::Failed(format!("the workspace's .lorefile folder can't be used: {}", e)))?;
         let dir = self.dir().map_err(Swap::Failed)?;
+        if dir == self.root.join(".lorefile") {
+            crate::spaces::lorefile_dir(&self.root).map_err(|e| Swap::Failed(format!("the workspace's .lorefile folder can't be used: {}", e)))?;
+        }
         std::fs::create_dir_all(&dir).map_err(|e| Swap::Failed(format!("could not save {}: {}", name, e)))?;
-        let tmp = dir.join(format!(".{}.{}.tmp", name, std::process::id()));
+        let tmp = dir.join(format!(".{}{}.{}.tmp", PREFIX, name, std::process::id()));
         std::fs::write(&tmp, text).map_err(|e| Swap::Failed(format!("could not save {}: {}", name, e)))?;
         std::fs::rename(&tmp, &p).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
@@ -124,7 +130,7 @@ impl Records for Folder {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(format!("the structure records could not be listed: {}", e)),
         };
-        let mut out: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| ok_name(n) && n.starts_with(prefix)).collect();
+        let mut out: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter_map(|n| n.strip_prefix(PREFIX).map(str::to_string)).filter(|n| ok_name(n) && n.starts_with(prefix)).collect();
         out.sort();
         Ok(out)
     }

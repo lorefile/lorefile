@@ -675,8 +675,9 @@ spaces      (specs/2026-12-18-changing-spaces-on-your-branch.md): a new
              space, a move, a merge and a split on a person's branch, the
              page's `/api/structure…` routes and their answers (the card,
              `publishing`, `suggested`), the records in
-             `.lorefile/structure/` (`branch-<id>.json`, `publishing.json`,
-             `suggested-<id>.json`) and their layout, the `Lorefile-Move:`
+             the workspace's files (`workspace-branch-<id>.json`,
+             `workspace-publishing.json`, `workspace-suggested-<id>.json`)
+             and their layout, the `Lorefile-Move:`
              line on a move's commits, the order of Publish's steps, a
              retired stub's `use: <space>:<kind>:<name>`, and
              `propose_patch`'s `move`, `merge_space` and `split_space`.

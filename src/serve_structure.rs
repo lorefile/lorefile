@@ -5,8 +5,8 @@
 use super::*;
 use crate::structure::{self, moves::Who, records::Folder, Viewer, Ws};
 
-/// The workspace's records of branches' structure. On a plain folder, `.lorefile/structure/`; a workspace kept in
-/// a bucket fills the same interface (`structure::records::Records`).
+/// The workspace's records of branches' structure: its own files beside `team.json` (`workspace-*.json`), which a
+/// workspace kept in a bucket saves with its lists. Another store fills the same interface (`structure::records::Records`).
 pub(super) fn records(ctx: &Ctx) -> Folder {
     Folder::new(&ctx.root)
 }
@@ -107,6 +107,11 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
     }
     if !json_body {
         return fail(415, "send the body as application/json");
+    }
+    // a workspace kept in a bucket saves one space per request (slice B, its decision 12), and a move writes two
+    // spaces' branches: refused there until each part is one save (the spec's decision 16), never half saved
+    if ctx.home.is_some() {
+        return fail(409, "Changing spaces on a branch isn't ready for a workspace kept in a bucket yet: a move writes two spaces at once, and a bucket saves one space per request. Move definitions by hand on each space's branch for now.");
     }
     if !on {
         return fail(403, if ctx.single { "this server serves one space: changing spaces needs a workspace of several (lorefile workspace make)" } else { "edit mode is off, or edits aren't committed: changing spaces needs a branch in each space" });

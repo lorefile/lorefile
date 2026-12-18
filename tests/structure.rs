@@ -220,8 +220,10 @@ fn sam_publishes(a: &Acme, op: Json) {
     a.sam.ok("/s/client-globex/api/draft/publish", json!({}));
 }
 
+/// The workspace's records of branches' structure: `.lorefile/workspace-branch-*.json`, `workspace-publishing.json`,
+/// `workspace-suggested-*.json`.
 fn records(top: &Path) -> Vec<String> {
-    fs::read_dir(top.join(".lorefile/structure")).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".json")).collect()).unwrap_or_default()
+    fs::read_dir(top.join(".lorefile")).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| ["workspace-branch-", "workspace-publishing", "workspace-suggested-"].iter().any(|p| n.starts_with(p))).collect()).unwrap_or_default()
 }
 
 #[test]

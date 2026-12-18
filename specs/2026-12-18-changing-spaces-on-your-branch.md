@@ -261,13 +261,13 @@ Needs you › asked of you
 
 ## Part 9 · Where it is kept
 
-**At the workspace's level, beside `team.json`**, in `.lorefile/structure/`, never in a space's YAML and never in git:
+**At the workspace's level, beside `team.json`**, as the workspace's own files (`.lorefile/workspace-<what>.json`, the names a workspace kept in a bucket saves with its lists), never in a space's YAML and never in git:
 
 | Record | What it holds |
 |---|---|
-| `branch-<id>.json` | One person's structure changes: their new spaces (with "who opens it"), moves, merges (with their clash choices and the people question), the ask for review. |
-| `publishing.json` | The publish in progress: whose branch, who publishes, each step and whether it is done. One at a time per workspace. |
-| `suggested-<id>.json` | An AI's suggested move, merge or split, waiting for a person (Part 10). |
+| `workspace-branch-<id>.json` | One person's structure changes: their new spaces (with "who opens it"), moves, merges (with their clash choices and the people question), the ask for review. |
+| `workspace-publishing.json` | The publish in progress: whose branch, who publishes, each step and whether it is done. One at a time per workspace. |
+| `workspace-suggested-<id>.json` | An AI's suggested move, merge or split, waiting for a person (Part 10). |
 
 ```json
 { "version": 1, "draft": "priya", "person": "Priya", "began": "2026-12-15T09:02:11Z",
@@ -278,7 +278,8 @@ Needs you › asked of you
 ```
 
 - A record is read and written whole, "only if it is still the version I read", so two servers never both change it.
-- **One interface for the bucket** (`structure::Records`): read, write-if-unchanged, remove, list. This release fills it for a plain folder; the bucket lane fills it for a bucket (`spaces.json`'s "on a branch" entries and a workspace-level "publish in progress" record, beside the lists). Nothing else in this work reads a path.
+- **One interface for the bucket** (`structure::Records`): read, write-if-unchanged, remove, list. This release fills it for a plain folder; a bucket saves the same files with its lists (slice B). Nothing else in this work reads a path.
+- **A workspace kept in a bucket** (slice B) saves one space per request, and a move writes two spaces' branches. Until a move and each Publish step are run as one save each there (slice B's way: the plan in `workspace-publishing.json`, then each step its own save, and the list entry of a space made on a branch marked `branch`), changing spaces on a branch is refused on a bucket with a sentence, never half saved (decision 16).
 - **The definitions themselves** stay where My branch keeps them: on `drafts/<id>` in each space. The record only ties them together.
 
 ---
@@ -330,7 +331,9 @@ propose_patch  op: split_space  { new_space, names: [{kind, name}], reason }
 
 14. **AIs.** Chosen: `move`, `merge_space` and `split_space` ops of `propose_patch`, always waiting for a person; Accept puts it on the accepter's branch and makes any new space then. Alternative: straight onto the AI's person's branch. Reason: a new space and a change of structure are a person's to make (rule 11); the AI suggests.
 
-15. **The bucket.** Chosen: every workspace-level read and write goes through one interface (`structure::Records`) this release fills for a plain folder. Alternative: read the files by path. Reason: the bucket lane fills the same interface; nothing else changes.
+15. **The bucket.** Chosen: every workspace-level read and write goes through one interface (`structure::Records`) this release fills for a plain folder, with the records named as a workspace's own files (`workspace-*.json`), which slice B saves with the lists. Alternative: read the files by path. Reason: the bucket keeps the same files with no bucket code; nothing else changes.
+
+16. **On a workspace kept in a bucket, for now.** Chosen: refused with a sentence ("Changing spaces on a branch isn't ready for a workspace kept in a bucket yet: …"), nothing written. Alternative: run it as on a plain folder. Reason: slice B saves one space per request (its decision 12), and a move writes two spaces' branches in one request; a half-saved move is the one thing this work must never leave. Wiring it is slice B's pattern: a record of the steps, then one save per step.
 
 ---
 
