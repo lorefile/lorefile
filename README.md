@@ -831,6 +831,20 @@ server lost                         server lost
 
 The page says "saved" only once the bucket has the change, and while the bucket can't be reached people can read but not save. Several servers can share one bucket. [PRODUCTION.md](PRODUCTION.md#2-where-the-files-live-disk-git-or-a-bucket) says what is kept there, what isn't, and where the key goes.
 
+**A workspace in a bucket** (0.4.27, experimental). A bucket keeps a whole workspace: the company base, the dev space, a space per client, with one team. Start the server on a folder of spaces, or on an empty folder, which it fills with every space of the bucket:
+
+```
+lorefile serve --dir ./acme-co --bucket gs://restaurant/acme --allow-edit
+
+gs://restaurant/acme/
+  current.json                   the first space (acme), where a bucket of one space keeps it,
+                                 with the team, the tokens and the apps that signed in
+  spaces/5d2f0a…/current.json    client-globex, which saves by itself
+  spaces/a8137c…/current.json    acme-dev
+```
+
+Each space saves by itself, so two people in two spaces never wait for each other on two servers. New space makes one, and the other servers show it within seconds. Spaces of the workspace may build on each other (`uses: [{ space: acme }]`) and on nothing outside it. A bucket of one space from before is a workspace of one space as it is: nothing in it moves, and its first space keeps its id. A server started on a folder that is one space, as before, serves that space alone and says how to serve the rest: start it on an empty folder. A request that would change two spaces at once is refused. The design is [specs/2026-12-18-workspace-in-a-bucket.md](specs/2026-12-18-workspace-in-a-bucket.md).
+
 **A bucket with no key** (0.4.11, experimental). A host that signs in to Google with no key file (workload identity: serverless functions, other clouds, CI) can lend Lorefile a short-lived pass instead: an app that starts the server gives `ServeOptions::bucket_pass`. Lorefile asks for a pass when it has none or its pass ends within a minute, keeps it in memory only, sends it to Cloud Storage only, and never writes, logs or shows it. A `STORAGE_EMULATOR_HOST` left set never gets it: the pass goes to a stand-in only on this computer. Your app's function gets the call's own time, one call at a time for all the spaces that share it. With it, no key file is read and no Google server is asked for its own account.
 
 ### Who opens which space
@@ -2922,7 +2936,7 @@ lorefile serve --port 7070 [--host H] [--allow-edit [--require-review]] [--no-hi
                [--menu LINK]... [--replace-item ITEM: LINK]... [--hide-item ITEM]... [--no-mcp-sessions] [--no-mcp-streams] [--max-upload-mb MB] [--no-usage]
                                web page and JSON API behind the login token, MCP over HTTP at /mcp behind the agent token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address;
-                               --bucket keeps one space in a Google Cloud Storage bucket (experimental);
+                               --bucket keeps a workspace of spaces in a Google Cloud Storage bucket (experimental);
                                --menu "Help=https://…" or "Your account: Billing=/account/billing" adds a link to the page's
                                side menu, after Use (a path on this site or https:// only; experimental); inside:/account/billing
                                opens it inside the page; --replace-item "how_to_use: Connect AI=inside:/account/connect-ai" and

@@ -150,8 +150,8 @@ fn edit_ask_accept_and_not_now_on_three_servers() {
     let at = now(&b);
     assert!(at["branches"].get("drafts/sam").is_none() && waiting(&b).is_empty(), "main, the draft and the list moved in the one save: {}", at);
     assert!(srv[0].entities().contains("Rota"));
-    let top = git(&srv[0].dir, &["log", "-1", "--format=%an|%cn", "--", "types/rota.yaml"]);
-    assert!(top.starts_with("Sam") && git(&srv[0].dir, &["log", "-1", "--format=%cn%b"]).contains("Priya"), "History names both: {}", top);
+    let top = git(&srv[0].space(), &["log", "-1", "--format=%an|%cn", "--", "types/rota.yaml"]);
+    assert!(top.starts_with("Sam") && git(&srv[0].space(), &["log", "-1", "--format=%cn%b"]).contains("Priya"), "History names both: {}", top);
 
     // Dana gives the next one back on her server, and Sam reads why on his
     assert_eq!(t.sam.ask(&srv[1], "Tips").0, 200);
@@ -194,7 +194,7 @@ fn edit_ask_accept_and_not_now_on_three_servers() {
         assert!(waiting(&b).is_empty(), "nothing decided waits again");
     }
     println!("accepted {} of 6", accepted);
-    srv.iter().for_each(|x| whole(&x.dir));
+    srv.iter().for_each(|x| whole(&x.space()));
     let _ = fs::remove_dir_all(&s);
 }
 
@@ -365,7 +365,7 @@ fn a_server_that_is_stuck_or_cut_off_lets_in_nobody_who_was_removed() {
     let app = t.sam.ok(&srv[1], "/api/tokens", json!({ "app": "Claude", "level": "propose" }));
     let token = app.to_string().split("lft_").nth(1).map(|r| format!("lft_{}", r.split('"').next().unwrap())).unwrap();
     let asks = |x: &Server| x.tool(&token, "summary", json!({})).0;
-    fs::write(srv[1].dir.join("glossary.yaml"), "terms: [] # by hand\n").unwrap();
+    fs::write(srv[1].space().join("glossary.yaml"), "terms: [] # by hand\n").unwrap();
     assert_eq!(asks(&srv[1]), 200);
     // a stranger who can write to the bucket would be named in each server's log
     let log = |i: usize| fs::read_to_string(srv[i].dir.with_extension("log")).unwrap();
@@ -376,7 +376,7 @@ fn a_server_that_is_stuck_or_cut_off_lets_in_nobody_who_was_removed() {
     t.priya.get(&srv[1], "/api/draft");
     assert_eq!((t.sam.get(&srv[1], "/api/draft").0, asks(&srv[1])), (401, 401), "and no reading, two seconds later");
     assert!(t.priya.get(&srv[1], "/api/storage").1["problem"].as_str().unwrap().contains("glossary.yaml was changed"));
-    assert!(fs::read_to_string(srv[1].dir.join("glossary.yaml")).unwrap().contains("by hand"));
+    assert!(fs::read_to_string(srv[1].space().join("glossary.yaml")).unwrap().contains("by hand"));
 
     // the bucket is gone: Priya, who is in, reads; her link signs in no other browser, and says why
     let link = t.dana.ok(&srv[0], "/api/team", json!({ "name": "Zoe" }))["added"]["token"].as_str().unwrap().to_string();
@@ -428,9 +428,9 @@ fn sixty_quick_changes_with_a_review_each() {
     for x in &srv {
         let here = x.entities();
         assert!(said.is_subset(&here), "accepted and not in main: {:?}", said.difference(&here).collect::<Vec<_>>());
-        whole(&x.dir);
+        whole(&x.space());
     }
-    assert!(srv.iter().all(|x| git(&x.dir, &["rev-parse", "main"]) == git(&srv[0].dir, &["rev-parse", "main"])));
+    assert!(srv.iter().all(|x| git(&x.space(), &["rev-parse", "main"]) == git(&srv[0].space(), &["rev-parse", "main"])));
     for (id, _) in who {
         assert!(!waiting(&b).iter().any(|(d, _)| d == id), "{}'s last one was accepted and waits still", id);
     }

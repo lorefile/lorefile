@@ -27,13 +27,85 @@ mod home;
 pub use google::Opening;
 #[cfg(feature = "bucket")]
 pub use home::Home;
+#[cfg(feature = "bucket")]
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use home::{listed, relist, unlist};
 #[cfg(all(test, feature = "bucket"))]
 #[path = "../../tests/support/bucket.rs"]
 mod stand_in;
 #[cfg(all(test, feature = "bucket"))]
 mod tests;
+/// TRIAL for the slice B spec (specs/2026-12-18-workspace-in-a-bucket.md): a workspace of several spaces in one
+/// bucket, tried with today's `Home` on the stand-in. Not the feature; its tests are ignored unless asked for.
+#[cfg(all(test, feature = "bucket"))]
+mod trial_workspace;
+#[cfg(all(test, feature = "bucket"))]
+mod tests_workspace;
 
 use std::path::Path;
+
+/// Who sees a space of a workspace kept in a bucket (slice B): what its list says, for the access rules to read. The
+/// bucket keeps every listed space alike.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+pub(crate) enum State {
+    #[default]
+    Live,
+    /// Made on somebody's branch, not published yet: its maker, the owner and reviewers see it.
+    Branch,
+    /// Hidden from everybody but the owner, and read-only; nothing of it is deleted.
+    Archived,
+}
+
+impl State {
+    #[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+    pub(crate) fn is_live(&self) -> bool {
+        *self == State::Live
+    }
+}
+
+/// A space as a workspace kept in a bucket lists it (`listed`).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Listed {
+    pub id: String,
+    /// The name it is shown by, when it isn't its id.
+    pub name: Option<String>,
+    pub state: State,
+    /// Whose branch it is on, in `State::Branch`.
+    pub by: Option<String>,
+    /// The workspace's first space, which keeps the people, tokens and connections.
+    pub first: bool,
+}
+
+/// What a request may change of how a space is listed (`relist`): never its folder.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Listing {
+    pub name: Option<String>,
+    pub state: State,
+    pub by: Option<String>,
+}
+
+/// A build without the `bucket` feature: no folder is a workspace kept in a bucket.
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn listed(_root: &Path) -> Option<Vec<Listed>> {
+    None
+}
+
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn relist(root: &Path, _id: &str, _change: impl FnOnce(&mut Listing)) -> Result<(), String> {
+    Err(format!("{} is no workspace kept in a bucket", root.display()))
+}
+
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn unlist(root: &Path, _id: &str) -> Result<(), String> {
+    Err(format!("{} is no workspace kept in a bucket", root.display()))
+}
 
 /// Where a working copy keeps what it knows of its bucket, in `.lorefile/`.
 const KNOWN: &str = "bucket/known.json";
@@ -231,7 +303,7 @@ impl Home {
         Err("this Lorefile was built without the `bucket` feature, so it can't keep a space in a bucket".into())
     }
 
-    pub fn read<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
+    pub fn read_in<T>(&self, _space: Option<&str>, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
         match *self {}
     }
 

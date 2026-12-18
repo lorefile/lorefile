@@ -5508,6 +5508,7 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         return resp;
     };
     let does = does(req);
+    let space = bucket_space(req);
     if req.path == "/api/login" {
         if !can_sign_in(req, ctx) {
             home.look_soon(&|moved| folder_moved(moved, reg, ctx));
@@ -5541,7 +5542,7 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     };
     // counts that waited 10 minutes reach the bucket with the next save, or the timer's (`usage_timer`)
     match does {
-        Does::Read => home.read(&told, run),
+        Does::Read => home.read_in(space.as_deref(), &told, run),
         Does::SignIn => home.access(&told, run),
         Does::Write => match home.write(&told, &mut saved) {
             Ok(resp) => resp,
@@ -5578,6 +5579,13 @@ fn reached_space(req: &Asked, reg: &Mutex<Registry>, reach: &Reach) -> Option<St
         // the first of their own spaces, then of every space (a shipped example, for somebody with every space)
         _ => r.user_spaces().iter().map(|s| s.id.clone()).find(|id| reach.lists(id)).or_else(|| r.spaces.keys().find(|id| reach.lists(id)).cloned()),
     }
+}
+
+/// The space a request to a workspace kept in a bucket reads (slice B): the one its address or its body names. `None`:
+/// it names none, and every space's news is brought in.
+fn bucket_space(req: &Asked) -> Option<String> {
+    let named = req.space.clone().or_else(|| req.params.get("space").cloned());
+    named.or_else(|| (req.path == "/mcp").then(|| serde_json::from_str::<Json>(&req.body).ok()).flatten().and_then(|b| b["params"]["arguments"]["space"].as_str().map(str::to_string)))
 }
 
 /// The request from the door on, with whoever sends it looked up again.
@@ -5622,6 +5630,10 @@ fn folder_moved(moved: crate::bucket::Moved, reg: &Mutex<Registry>, ctx: &Ctx) {
         ctx.changes.other();
     }
     if moved.space {
+        // a workspace kept in a bucket may have a space more, or one less, than a moment ago (slice B)
+        if ctx.home.is_some() {
+            lock(reg).rescan();
+        }
         let ids: Vec<String> = lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect();
         for id in ids {
             forget_drafts(ctx, &id);

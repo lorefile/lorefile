@@ -6,8 +6,11 @@
 //! A server that starts and finds `trying.json` puts the folder back to what `known.json` says, then
 //! brings in the bucket as always: a save whose swap went in is there, one whose swap didn't never was.
 
-use super::current::{file_for, file_ok, here, emptied, is_whole, lazy, line_up, new_people, one_name, only_here, piece_at, place, print, taken_off, without, Branch, Current, Mine, Piece, Saved, Who, ACCESS, SEEN, USAGE};
+use super::current::{file_for, file_ok, here, emptied, is_whole, lazy, line_up, new_people, of_workspace, one_name, only_here, piece_at, place, print, taken_off, without, Branch, Current, Mine, Piece, Saved, Who, ACCESS, SEEN, SPACES, USAGE};
 mod meet;
+mod workspace;
+pub use workspace::Home;
+pub(crate) use workspace::{listed, relist, unlist};
 
 use super::{google, most, time_for, Bucket, Fail, Got, Moved, KNOWN, TRYING};
 use crate::edit;
@@ -77,18 +80,22 @@ struct Known {
     /// When the lists of who may come in were last the bucket's own, whatever became of the rest.
     #[serde(skip)]
     sure: Option<Instant>,
+    /// This folder is a space of a workspace (slice B): its lists, if it keeps them, are in the workspace's folder,
+    /// so a server started on this folder alone would take them for deleted.
+    #[serde(default)]
+    workspace: bool,
 }
 
 impl Known {
     fn new(bucket: &str) -> Known {
-        Known { bucket: bucket.to_string(), generation: None, current: Current::default(), first: false, perhaps: BTreeMap::new(), turn: 0, sure: None }
+        Known { bucket: bucket.to_string(), generation: None, current: Current::default(), first: false, perhaps: BTreeMap::new(), turn: 0, sure: None, workspace: false }
     }
 }
 
 /// What is being done to the folder, for as long as it is (`trying.json`).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 enum Step {
-    /// It was empty and is being filled (`Home::fill`).
+    /// It was empty and is being filled (`Book::fill`).
     Fill,
     /// Only the lists of who may come in, and what is known of them, change.
     Lists,
@@ -143,16 +150,46 @@ impl Changes {
 /// A file's size and time, when its print was taken, and the print.
 type Print = (u64, Option<SystemTime>, SystemTime, String);
 
-pub struct Home {
+/// Where a space's lists of who may come in are kept (slice B).
+pub(super) enum Lists {
+    /// In its own folder: a space alone, as before workspaces.
+    Own,
+    /// In the workspace's folder: the first space of a workspace.
+    At(PathBuf),
+    /// Nowhere: any other space of a workspace, which keeps none of them.
+    None,
+}
+
+/// How a space sits on its server.
+pub(super) struct Shape {
+    pub lists: Lists,
+    /// The lock of the working copy: one for every space of a workspace, as reads of one space read the spaces
+    /// it builds on (decision 11).
+    pub gate: Arc<RwLock<()>>,
+}
+
+impl Shape {
+    /// A space alone, with a lock of its own.
+    pub fn alone() -> Shape {
+        Shape { lists: Lists::Own, gate: Arc::default() }
+    }
+}
+
+pub struct Book {
     shown: String,
     bucket: Arc<dyn Bucket>,
     /// What brings a settled suggestions' piece when something asks for it (0.4.24), on the list `ASKED` while
-    /// this Home lives.
+    /// this Book lives.
     asked: Arc<Asked>,
     dir: PathBuf,
     /// Reads share it. Whoever changes the folder has it alone: a save, bringing in news, putting a try back.
-    /// Always taken before `known`.
-    gate: RwLock<()>,
+    /// Always taken before `known`. Every space of a workspace has the same one.
+    gate: Arc<RwLock<()>>,
+    /// The folder whose `.lorefile/` holds the lists of who may come in, and the list of spaces; `None` for a space
+    /// of a workspace other than the first.
+    lists: Option<PathBuf>,
+    /// The space is alone on its server, as before workspaces: nothing beside its folder is read.
+    alone: bool,
     known: Mutex<Known>,
     /// When the bucket was last asked by a read, and whether it answered. Held while one read asks; the
     /// others go on with what is here.
@@ -238,9 +275,11 @@ pub(super) fn out_of_files_said() -> String {
     out_of_files().to_string()
 }
 
-impl Drop for Home {
+impl Drop for Book {
     fn drop(&mut self) {
-        crate::rules::forget_alone(&self.dir);
+        if self.alone {
+            crate::rules::forget_alone(&self.dir);
+        }
     }
 }
 
@@ -338,15 +377,15 @@ fn keep(path: &Path, bytes: &[u8]) -> Result<(), String> {
     done.map_err(|e| format!("writing {}: {}", path.display(), e))
 }
 
-/// What brings a settled suggestions' piece (0.4.24) into the folder of one Home, without the Home itself: a read or
-/// a write may ask while the Home holds its own locks.
+/// What brings a settled suggestions' piece (0.4.24) into the folder of one Book, without the Book itself: a read or
+/// a write may ask while the Book holds its own locks.
 struct Asked {
     bucket: Arc<dyn Bucket>,
     dir: PathBuf,
     shown: String,
 }
 
-/// Each folder a Home of this process keeps, by the folder's real name.
+/// Each folder a Book of this process keeps, by the folder's real name.
 static ASKED: LazyLock<Mutex<HashMap<PathBuf, Weak<Asked>>>> = LazyLock::new(Default::default);
 
 /// `crate::bucket::bring_settled`.
@@ -382,51 +421,57 @@ impl Asked {
             }
             wait = (wait * 2).min(Duration::from_secs(1));
         };
-        let path = place(&self.dir, &at)?.ok_or_else(|| format!("{} has no place here", at))?;
+        let path = place(&self.dir, None, &at)?.ok_or_else(|| format!("{} has no place here", at))?;
         keep(&path, &bytes)
     }
 }
 
-impl Home {
-    /// The folder `dir` and the bucket at `address` (`gs://restaurant/hr`), made one: an empty bucket is
-    /// filled from the folder, an empty folder from the bucket, and the same space goes on where it was.
-    /// Two different spaces are an error in words, with nothing changed.
-    pub fn open(dir: &Path, address: &str) -> Result<Home, String> {
-        Home::open_with(dir, address, &google::Opening::new(None))
+impl Book {
+    /// A space alone: the folder `dir` and the bucket, made one, as #110 has it.
+    #[cfg(test)]
+    pub(super) fn with(dir: &Path, shown: String, bucket: Box<dyn Bucket>) -> Result<Book, String> {
+        Book::with_faults(dir, shown, bucket, Faults::from_env())
     }
 
-    /// [`Home::open`], for one of the many spaces a server opens (#115): the spaces opened with one `opening`
-    /// share its connections to Google, and the pass the app lends, if it lends one. Dropping the `Home`
-    /// closes the one file it keeps open, the folder's lock, and the folder is free for another.
-    pub fn open_with(dir: &Path, address: &str, opening: &google::Opening) -> Result<Home, String> {
-        let (bucket, folder) = google::address(address)?;
-        // with a pass the app lends, there is no key file to look for
-        if !opening.lends() {
-            google::key_is_elsewhere(dir)?;
-        }
-        let shown = format!("gs://{}/{}", bucket, folder).trim_end_matches('/').to_string();
-        Home::with(dir, shown, Box::new(google::Google::open(&bucket, &folder, opening)))
+    #[cfg(test)]
+    pub(super) fn with_faults(dir: &Path, shown: String, bucket: Box<dyn Bucket>, faults: Faults) -> Result<Book, String> {
+        Book::shaped(dir, shown, bucket, faults, Shape::alone())
     }
 
-    pub(super) fn with(dir: &Path, shown: String, bucket: Box<dyn Bucket>) -> Result<Home, String> {
-        Home::with_faults(dir, shown, bucket, Faults::from_env())
-    }
-
-    pub(super) fn with_faults(dir: &Path, shown: String, bucket: Box<dyn Bucket>, faults: Faults) -> Result<Home, String> {
+    /// One space of a server, as `shape` says it sits: an empty bucket is filled from the folder, an empty folder
+    /// from the bucket, and the same space goes on where it was. Two different spaces are an error in words, with
+    /// nothing changed.
+    pub(super) fn shaped(dir: &Path, shown: String, bucket: Box<dyn Bucket>, faults: Faults, shape: Shape) -> Result<Book, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {}", dir.display(), e))?;
         let dir = edit::canon(dir);
-        if !crate::spaces::has_manifest(&dir) && std::fs::read_dir(&dir).into_iter().flatten().flatten().any(|e| crate::spaces::has_manifest(&e.path()) && !e.file_name().to_string_lossy().starts_with('.')) {
+        let alone = matches!(shape.lists, Lists::Own);
+        let lists = match shape.lists {
+            Lists::Own => Some(dir.clone()),
+            Lists::At(root) => Some(edit::canon(&root)),
+            Lists::None => None,
+        };
+        if alone && !crate::spaces::has_manifest(&dir) && std::fs::read_dir(&dir).into_iter().flatten().flatten().any(|e| crate::spaces::has_manifest(&e.path()) && !e.file_name().to_string_lossy().starts_with('.')) {
             return Err(format!("{} holds several spaces, and --bucket keeps one: start a server for each, with a folder of its own (gs://restaurant/hr, gs://restaurant/kitchen)", dir.display()));
         }
-        stands_alone(&dir, &shown)?;
+        // a space of a workspace reads the spaces of its workspace, and only those (the workspace's folder stands alone)
+        if alone {
+            stands_alone(&dir, &shown)?;
+        }
         let mine = take_folder(&dir)?;
         old_locks(&dir, super::kept_in(&dir).is_some());
+        if let Some(root) = lists.as_ref().filter(|r| **r != dir) {
+            old_locks(root, false);
+        }
         let bucket: Arc<dyn Bucket> = Arc::from(bucket);
         let asked = Arc::new(Asked { bucket: bucket.clone(), dir: dir.clone(), shown: shown.clone() });
-        let home = Home { _mine: mine, known: Mutex::new(Known::new(&shown)), shown, bucket, asked, dir, gate: RwLock::new(()), looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default(), faults };
+        let home = Book { _mine: mine, known: Mutex::new(Known::new(&shown)), shown, bucket, asked, dir, gate: shape.gate, lists, alone, looked: Mutex::new((None, true)), problem: Mutex::new(None), prints: Mutex::default(), started: Default::default(), apart: Default::default(), faults };
         {
             let mut k = locked(&home.known);
             match home.recall()? {
+                // a space of a workspace whose lists are elsewhere: alone, it would take them for deleted
+                Some(was) if alone && was.workspace => {
+                    return Err(format!("{} is one space of a workspace's working copy, whose people, tokens and connections are in the folder above it. Start the server on that folder: lorefile serve --dir {} --bucket …", home.dir.display(), home.dir.parent().unwrap_or(&home.dir).display()));
+                }
                 Some(was) => *k = was,
                 None => home.meet(&mut k)?,
             }
@@ -447,10 +492,33 @@ impl Home {
         home.started.store(true, Relaxed);
         locked(&ASKED).insert(home.dir.clone(), Arc::downgrade(&home.asked));
         // what is beside the folder is not the space's, and may be somebody else's: no rule reads it. Added
-        // once the space is open, so a start that fails leaves nothing on the list; dropping the Home takes
-        // it off again
-        crate::rules::alone(&home.dir);
+        // once the space is open, so a start that fails leaves nothing on the list; dropping the Book takes
+        // it off again. (A workspace's folder stands alone instead, as a whole.)
+        if home.alone {
+            crate::rules::alone(&home.dir);
+        }
         Ok(home)
+    }
+
+    /// Where the file kept at `at` is here (`current::place`), with this space's lists where they are.
+    fn at(&self, at: &str) -> Result<Option<PathBuf>, String> {
+        place(&self.dir, self.lists.as_deref(), at)
+    }
+
+    /// What the folder has beside the history (`current::here`).
+    fn here(&self) -> Result<super::current::Here, String> {
+        here(&self.dir, self.lists.as_deref())
+    }
+
+    /// The workspace's lists are in another folder than this space's: that folder says, while a step is going on,
+    /// that it is (`list_lock` looks there). `true`: it begins; `false`: it is over.
+    fn lists_step(&self, on: bool) {
+        let Some(root) = self.lists.as_ref().filter(|r| **r != self.dir) else { return };
+        let Ok(path) = crate::spaces::own_path(root, TRYING) else { return };
+        let _ = match on {
+            true => path.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&path, "")),
+            false => std::fs::remove_file(&path),
+        };
     }
 
     /// A new folder for what is moved aside now: never one that another try in the same second has used.
@@ -565,7 +633,7 @@ impl Home {
     /// answer leaves; a change the bucket can't take now waits in the folder for the next look.
     pub fn access<T>(&self, moved: &dyn Fn(Moved), run: impl FnOnce(Moved) -> T) -> T {
         let seen = self.look(LOOK_SOON, moved);
-        let list = || ACCESS.map(|at| place(&self.dir, at).ok().flatten().and_then(|p| std::fs::metadata(p).ok()).map(|m| (m.len(), m.modified().ok())));
+        let list = || ACCESS.map(|at| self.at(at).ok().flatten().and_then(|p| std::fs::metadata(p).ok()).map(|m| (m.len(), m.modified().ok())));
         let (out, changed) = {
             let _shared = self.gate.read().unwrap_or_else(|e| e.into_inner());
             let was = list();
@@ -734,6 +802,7 @@ impl Home {
 
     fn remember(&self, k: &mut Known) -> Result<(), String> {
         k.turn += 1;
+        k.workspace = !self.alone;
         keep(&self.own(KNOWN)?, &serde_json::to_vec(k).map_err(|e| e.to_string())?)?;
         // copies nothing names any more
         let used: HashSet<String> = k.current.files.values().chain(k.perhaps.values().flatten()).map(|f| f.replace('/', "~")).collect();
@@ -772,6 +841,10 @@ impl Home {
         }
         let mut t = Trying { step, had: if step == Step::All { packs::uncommitted(&self.dir)?.1 } else { BTreeSet::new() }, left: BTreeMap::new() };
         let begins = path.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&path, ""));
+        // (its own note first: a note where the lists are without one here would hold the lists up for good)
+        if begins.is_ok() {
+            self.lists_step(true);
+        }
         let done = begins.map_err(|e| format!("writing {}: {}", path.display(), e)).and_then(|_| {
             // the file is there, and empty: nothing is changed yet. From here on nobody outside changes a list
             // of who may come in (`list_lock`); whoever was at it is done once its lock is free, and what they
@@ -793,6 +866,7 @@ impl Home {
     }
 
     fn try_ends(&self) {
+        self.lists_step(false);
         if let Ok(p) = self.own(TRYING) {
             let _ = std::fs::remove_file(p);
         }
@@ -822,7 +896,7 @@ impl Home {
                 out.branches.insert(name.clone(), heads.get(name).cloned());
             }
         }
-        let super::current::Here { files, cant } = here(&self.dir).map_err(|e| format!("{}, so nothing is saved to {}: what is in there would count as deleted. Let the user this server runs as read it.", e, self.shown))?;
+        let super::current::Here { files, cant } = self.here().map_err(|e| format!("{}, so nothing is saved to {}: what is in there would count as deleted. Let the user this server runs as read it.", e, self.shown))?;
         out.cant = cant;
         for (at, path) in &files {
             let now = file_for(at, &self.print(path).map_err(|e| format!("reading {}: {}", path.display(), e))?);
@@ -832,7 +906,7 @@ impl Home {
         }
         // a settled suggestions' piece that was never fetched is still the bucket's (0.4.24)
         for at in c.files.keys().filter(|at| !files.contains_key(*at) && !lazy(at)) {
-            if place(&self.dir, at)?.is_some() {
+            if self.at(at)?.is_some() {
                 out.files.insert(at.clone(), None);
             }
         }
@@ -958,10 +1032,11 @@ impl Home {
     /// A list somebody deleted is an empty one: whoever was on it was taken off, here and on every server.
     /// (One that is only looked for in another place now is not deleted.)
     fn deleted_lists(&self, k: &Known, seen: &mut Moved) -> Result<(), String> {
+        let Some(root) = self.lists.as_deref() else { return Ok(()) };
         for at in LISTED {
             let gone = |p: &Path| std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-            let Some(file) = k.current.files.get(at).filter(|_| gone(&self.dir.join(".lorefile").join(at))) else { continue };
-            if place(&self.dir, at)?.is_some_and(|p| gone(&p)) {
+            let Some(file) = k.current.files.get(at).filter(|_| gone(&root.join(".lorefile").join(at))) else { continue };
+            if self.at(at)?.is_some_and(|p| gone(&p)) {
                 self.fetch_copies(&[file])?;
                 let empty = emptied(&self.read_copy(file)?);
                 seen.access |= self.access_file(at, |here| Ok(here.map(<[u8]>::to_vec).or(empty)))?;
@@ -1016,8 +1091,9 @@ impl Home {
     /// somebody was last here, are this server's alone.) `change` gets what is there and says what is to be;
     /// `None` is no file. Returns whether it changed.
     fn access_file(&self, at: &str, change: impl FnOnce(Option<&[u8]>) -> Result<Option<Vec<u8>>, String>) -> Result<bool, String> {
-        let _mine = LISTS.iter().find(|(list, _)| *list == at).map(|(_, lock)| edit::SpaceLock::take(&self.dir, lock)).transpose()?;
-        let Some(path) = place(&self.dir, at)? else { return Ok(false) };
+        let Some(root) = self.lists.as_deref() else { return Ok(false) };
+        let _mine = LISTS.iter().find(|(list, _)| *list == at).map(|(_, lock)| edit::SpaceLock::take(root, lock)).transpose()?;
+        let Some(path) = self.at(at)? else { return Ok(false) };
         let here = match std::fs::read(&path) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1133,7 +1209,7 @@ impl Home {
         let mut files: Vec<(&String, PathBuf, Option<&String>)> = Vec::new();
         // a settled suggestions' piece is fetched when something asks for it, not now (0.4.24)
         for at in was.files.keys().chain(theirs.files.keys().filter(|f| !was.files.contains_key(*f))).filter(|f| was.files.get(*f) != theirs.files.get(*f) && !lazy(f)) {
-            let (Some(path), file) = (place(&self.dir, at)?, theirs.files.get(at)) else { continue };
+            let (Some(path), file) = (self.at(at)?, theirs.files.get(at)) else { continue };
             // a file nobody knew of is in the way
             let there = std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir());
             if !meet::is_who(at) && !was.files.contains_key(at) && there && self.print(&path).ok().map(|p| file_for(at, &p)).as_ref() != file {
@@ -1279,7 +1355,7 @@ impl Home {
         // nothing goes out that a server that starts with an empty folder would refuse: what `bring` asks of
         // the bucket is asked here, of the folder
         let moves = c.branches.contains_key(&was.main);
-        if moves {
+        if moves && self.alone {
             stands_alone(&self.dir, &self.shown).map_err(|e| Stop::Said(format!("This was not saved: {}.", e)))?;
         }
         if moves || c.files.keys().any(|f| f.starts_with("private/")) {
@@ -1288,7 +1364,7 @@ impl Home {
                 true => packs::fits(&self.dir, was.main_tip(), main).map_err(|e| format!("{}. (A server that takes this one's place could not read the space back from {}.)", e.trim_end_matches('.'), self.shown)),
                 false => crate::history::plain_files(crate::history::current(), &self.dir, main),
             };
-            tree.and_then(|t| names_fit(&t, &here(&self.dir)?.files)).map_err(|e| Stop::Said(format!("This was not saved: {}.", e)))?;
+            tree.and_then(|t| names_fit(&t, &self.here()?.files)).map_err(|e| Stop::Said(format!("This was not saved: {}.", e)))?;
         }
         for (name, tip) in c.branches {
             let Some(tip) = tip else {
@@ -1527,7 +1603,7 @@ impl Home {
         let (back, gone): (Vec<&String>, Vec<&String>) = now.files.keys().filter(|at| !ACCESS.contains(&at.as_str())).partition(|at| c.files.contains_key(*at));
         self.fetch_copies(&back.iter().filter_map(|at| c.files.get(*at)).collect::<Vec<_>>())?;
         for at in gone.into_iter().chain(back) {
-            let Some(path) = place(&self.dir, at)? else { continue };
+            let Some(path) = self.at(at)? else { continue };
             self.put_file(at, &path, c.files.get(at).map(|f| self.read_copy(f)).transpose()?)?;
         }
         if now.log {
@@ -1581,7 +1657,7 @@ mod tests {
         std::fs::write(at.join("a/ontology.yaml"), "name: hr\nformat: 5\n").unwrap();
         std::fs::write(at.join("a/types/shift.yaml"), "entity: Shift\n").unwrap();
         let b = StandIn::start();
-        let open = |dir: &str| Home::with(&at.join(dir), "gs://restaurant/hr".into(), Box::new(google::Google::at(&b.url, "hr/")));
+        let open = |dir: &str| Book::with(&at.join(dir), "gs://restaurant/hr".into(), Box::new(google::Google::at(&b.url, "hr/")));
         let a = open("a").map_err(|e| panic!("{}", e)).unwrap();
         let dir = edit::canon(&at.join("a"));
         let current = || serde_json::from_slice::<Json>(&b.files()["hr/current.json"]).unwrap();

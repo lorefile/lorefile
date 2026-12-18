@@ -111,7 +111,8 @@ fn a_space_in_a_bucket_closes_opens_again_and_two_hosts_keep_every_save() {
     assert!(!cut.join("ontology.yaml").exists() && !cut.join("types.yaml").exists(), "the folder is empty again");
     assert_eq!(three.open_spaces(), 0);
     assert_eq!(three.answer("hr", &cut, address, Ask::new("GET", "/healthz")).unwrap().status, 200);
-    assert!(cut.join("ontology.yaml").exists());
+    // (an empty folder is a workspace's working copy: the space is in a folder of its own, named by the address)
+    assert!(cut.join("hr/ontology.yaml").exists());
 
     // a close while a request is still answered holds the name until it is done (engineer review): a
     // request for the space meanwhile waits, then opens it anew, never a second copy on the same folder
