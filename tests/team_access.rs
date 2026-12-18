@@ -912,3 +912,65 @@ fn a_host_on_a_folder_of_spaces_opens_one_that_builds_on_another_and_follows_the
     let (s, body) = ask("/api/spaces");
     assert!(s == 200 && !body.contains(HIDDEN) && !body.contains("client-globex"), "{}", body);
 }
+
+#[test]
+fn a_policys_two_approvers_come_from_the_spaces_editors_and_a_reader_cant_press_accept() {
+    let f = acme("approvers", false);
+    let sup = "entity: Supplier\ndescription: Someone acme buys from.\nproperties:\n  supplier_id: { type: string, key: true, description: The id. }\n  bank_account: { type: string, description: Where acme pays them. }\n";
+    put(&f.0, "vendors/ontology.yaml", "name: vendors\nformat: 5\npreview: [origin-policy]\npolicy:\n  - when: { entity: Supplier, fields: [bank_account] }\n    approvers: 2\n");
+    put(&f.0, "vendors/types/supplier.yaml", sup);
+    let team = Team::open(&f.0).unwrap();
+    let lee = team.add_with("Lee", &Access::only([("vendors", Role::Editor)])).unwrap();
+    let priya = team.add_with("Priya", &Access::only([("vendors", Role::Owner)])).unwrap();
+    let sam = team.add_with("Sam", &Access::only([("vendors", Role::Reader)])).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let addr = server.addr();
+    let (lee, priya, sam) = (Browser::open(addr, &lee), Browser::open(addr, &priya), Browser::open(addr, &sam));
+    let change = json!({ "space": "vendors", "op": "set_property_description", "type": "Supplier", "property": "bank_account", "text": "Where acme pays them: the account on their bank page.", "reason": "their page", "decided": { "by": "Sam", "at": "2026-12-07", "source": { "kind": "url", "link": "https://supplier.example/bank" }, "statement": "Blue Supplies changed their bank account." } });
+    let (text, err) = Ai::bearer(addr, AGENT).text("/mcp", "propose_patch", change);
+    assert!(!err, "{}", text);
+    let id = priya.get("/s/vendors/api/proposals")["proposals"][0]["id"].as_str().unwrap().to_string();
+    let accept = |b: &Browser| {
+        let seen = b.get(&format!("/s/vendors/api/proposals/{}/review", id))["fingerprint"].clone();
+        b.post("/s/vendors/api/proposals/accept", json!({ "id": id, "seen": seen }))
+    };
+    // a Reader can't press Accept: the first approval comes from an Editor, the second from an Owner
+    assert_eq!(accept(&sam).0, 403);
+    let (s, r) = accept(&lee);
+    assert!(s == 200 && !r["written"].as_bool().unwrap_or(false), "{}", r);
+    let (s, r) = accept(&priya);
+    assert!(s == 200 && r["written"].as_bool() == Some(true), "{}", r);
+    assert!(fs::read_to_string(f.0.join("vendors/types/supplier.yaml")).unwrap().contains("bank page"));
+    // the space's people card says who can accept there
+    let card = Browser::owner(&server).get("/s/vendors/api/access");
+    assert!(card["hints"].to_string().contains("This space's policy asks for 2 approvers. 3 can accept here: the workspace's owner, Lee, Priya."), "{}", card);
+    server.stop().unwrap();
+}
+
+#[test]
+fn a_new_space_reaches_a_connection_with_no_list_and_never_one_with_a_list() {
+    let f = acme("newspace", false);
+    let team = Team::open(&f.0).unwrap();
+    let link = team.add_with("Kit", &Access::every(Role::Reader)).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true).oauth(true)).unwrap();
+    let addr = server.addr();
+    let kit = Browser::open(addr, &link);
+    // every box ticked: no list of its own
+    let all = connect(addr, &kit, &format!("https://{}/mcp", OTTER), "");
+    // client-globex unticked: a list
+    let (page, _, _) = allow_page(addr, &kit, &format!("https://{}/mcp", OTTER));
+    let mut form: Vec<String> = Vec::new();
+    for b in page.body.split("name=\"shown_").skip(1) {
+        let (i, v) = (b.split('"').next().unwrap(), b.split("value=\"").nth(1).unwrap().split('"').next().unwrap());
+        form.push(format!("shown_{}={}", i, enc(v)));
+        if v != "client-globex" {
+            form.push(format!("space_{}={}", i, enc(v)));
+        }
+    }
+    let listed = connect(addr, &kit, &format!("https://{}/mcp", OTTER), &form.join("&"));
+    put(&f.0, "client-initech/ontology.yaml", "name: client-initech\nformat: 5\ndescription: Initech's brand.\n");
+    assert!(!Ai::connection(addr, &all).text("/mcp", "summary", json!({ "space": "client-initech" })).1);
+    let (text, err) = Ai::connection(addr, &listed).text("/mcp", "summary", json!({ "space": "client-initech" }));
+    assert!(err && text == "no space named 'client-initech'", "{}", text);
+    server.stop().unwrap();
+}
