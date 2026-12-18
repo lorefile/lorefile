@@ -37,6 +37,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
+// changing a workspace's spaces on a branch: its routes and who sees a space on a branch
+#[path = "serve_structure.rs"]
+mod structure_routes;
+
 /// An answer, whole in memory.
 type Resp = Response<std::io::Cursor<Vec<u8>>>;
 
@@ -441,12 +445,15 @@ impl Me {
 /// one); somebody the app signed in what the app passed (#113), with the spaces it named (#78), capped by the
 /// level it gave them. A bearer that reads the page is the owner's.
 fn page_reach(req: &Asked, ctx: &Ctx) -> Reach {
-    match &req.me {
+    let r = match &req.me {
         Me::Owner | Me::Nobody => Reach::owner(),
         // a person no longer on the team opens nothing (their sign-in is refused at the door anyway)
-        Me::Person(p) => Reach { access: ctx.team.access_of(&p.id).unwrap_or_else(|| Access::only([])), cap: None, list: None, person: Some(p.name.clone()) },
-        Me::Host(h) => Reach { access: h.access.clone().unwrap_or_else(|| Access::every(Role::Owner)), cap: Some(h.level), list: h.spaces.clone(), person: Some(h.person.name.clone()) },
-    }
+        Me::Person(p) => Reach { access: ctx.team.access_of(&p.id).unwrap_or_else(|| Access::only([])), cap: None, list: None, person: Some(p.name.clone()), hidden: Vec::new() },
+        Me::Host(h) => Reach { access: h.access.clone().unwrap_or_else(|| Access::every(Role::Owner)), cap: Some(h.level), list: h.spaces.clone(), person: Some(h.person.name.clone()), hidden: Vec::new() },
+    };
+    // a space on somebody else's branch isn't there until it is published (changing spaces on a branch, Part 2)
+    let hidden = structure_routes::hidden_on_page(req, ctx, &r);
+    r.with_hidden(hidden)
 }
 
 /// What a caller of `/mcp` reaches (access per space, Part 5): a person's token or connection follows its
@@ -455,11 +462,11 @@ fn page_reach(req: &Asked, ctx: &Ctx) -> Reach {
 /// made on the command line has no person and keeps its own list and level; an app's caller what the app passed.
 fn caller_reach(who: &Caller, ctx: &Ctx) -> Reach {
     let follows = |p: &Person| ctx.team.access_of(&p.id).unwrap_or_else(|| Access::only([]));
-    match who {
+    let r = match who {
         Caller::Owner => Reach::owner(),
         Caller::Token(g) => match &g.person {
-            Some((p, _)) => Reach { access: follows(p), cap: Some(g.level), list: g.spaces.clone(), person: Some(p.name.clone()) },
-            None => Reach { access: Access::every(Role::Owner), cap: Some(g.level), list: g.spaces.clone(), person: None },
+            Some((p, _)) => Reach { access: follows(p), cap: Some(g.level), list: g.spaces.clone(), person: Some(p.name.clone()), hidden: Vec::new() },
+            None => Reach { access: Access::every(Role::Owner), cap: Some(g.level), list: g.spaces.clone(), person: None, hidden: Vec::new() },
         },
         Caller::Connection(g) => {
             let level = if !g.can_propose() {
@@ -470,12 +477,15 @@ fn caller_reach(who: &Caller, ctx: &Ctx) -> Reach {
                 tokens::Level::Propose
             };
             match &g.person {
-                Some(p) => Reach { access: follows(p), cap: Some(level), list: g.spaces.clone(), person: Some(p.name.clone()) },
-                None => Reach { access: Access::every(Role::Owner), cap: Some(level), list: g.spaces.clone(), person: None },
+                Some(p) => Reach { access: follows(p), cap: Some(level), list: g.spaces.clone(), person: Some(p.name.clone()), hidden: Vec::new() },
+                None => Reach { access: Access::every(Role::Owner), cap: Some(level), list: g.spaces.clone(), person: None, hidden: Vec::new() },
             }
         }
-        Caller::Host(g) => Reach { access: g.access.clone().unwrap_or_else(|| Access::every(Role::Owner)), cap: Some(g.level), list: g.spaces.clone(), person: Some(g.name.clone()) },
-    }
+        Caller::Host(g) => Reach { access: g.access.clone().unwrap_or_else(|| Access::every(Role::Owner)), cap: Some(g.level), list: g.spaces.clone(), person: Some(g.name.clone()), hidden: Vec::new() },
+    };
+    // a space on a branch is seen by its own person's AIs only (changing spaces on a branch, Part 2)
+    let hidden = structure_routes::hidden_for_ai(who, ctx);
+    r.with_hidden(hidden)
 }
 
 /// What the app's own sign-in said about a page request (#113), asked once for each request.
@@ -539,6 +549,10 @@ const HOST_NO_NEW_SPACE: &str = "The app you signed in with gave you some spaces
 fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
     let h = req.me.host()?;
     let (method, path) = (&req.method, req.path.as_str());
+    // changing spaces on a branch asks the role in each space it names itself
+    if path.starts_with("/api/structure") {
+        return None;
+    }
     if !matches!(method, Method::Post | Method::Put | Method::Delete) || reads_by_post(path, body) {
         return None;
     }
@@ -578,6 +592,10 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
 /// tokens, the connections, signing in and out, a new space and an example have rules of their own, and a flag
 /// is anybody's who opens the space.
 fn space_write(path: &str) -> bool {
+    // changing spaces on a branch asks the role in each space it names itself (Suggester or better in both)
+    if path.starts_with("/api/structure") {
+        return false;
+    }
     let own = ["/api/tokens", "/api/team", "/api/oauth/connections", "/api/oauth/callers"];
     !(own.iter().any(|p| path == *p || path.starts_with(&format!("{}/", p))) || matches!(path, "/api/login" | "/api/logout" | "/api/auth/reveal" | "/api/spaces" | "/api/examples/add" | "/mcp" | "/api/flags"))
 }
@@ -2594,6 +2612,12 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
         Err(e) => return json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
     };
     let who = edit::sentence(&crate::trust::who_said(&by));
+    // a branch that changes spaces is published, discarded and taken out as one, from the banner (decision 9)
+    if matches!(path, "/api/draft/publish" | "/api/draft/discard" | "/api/draft/take_out") {
+        if let Some(no) = structure_routes::guard(ctx, &id, &space.id) {
+            return no;
+        }
+    }
     let resp = match path {
         // Ask for review (#108): the draft waits in everybody else's Needs you, on its own branch
         "/api/draft/ask" => {
@@ -6006,6 +6030,12 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             _ => json_response(405, &json!({ "error": "method not allowed" })).with_header(header("Allow", ctx.mcp.allow())),
         };
         return resp;
+    }
+
+    // changing a workspace's spaces on a branch: on the person's branch in each space, so a required review
+    // holds at its Publish, which the route refuses
+    if path == "/api/structure" || path.starts_with("/api/structure/") {
+        return structure_routes::api(req, reg, ctx, &method, &path, &body, json_body, prefix_space.as_deref());
     }
 
     // a required review (#108): what would write past it stops here, whatever the route does

@@ -285,6 +285,11 @@ pub fn w163(ont: &Ontology) -> Vec<Warning> {
 /// What is wrong with a retired definition's `use:`, in words.
 fn use_problem(ont: &Ontology, r: &Retiree) -> Option<String> {
     let wanted = successor(r.retired)?;
+    // a definition moved to another space of the workspace leaves a stub that names its new home there, the way a
+    // rule names another space's definition (`globex-eu:entity:Order`): taken as written, never read from there
+    if wanted.contains(':') && crate::rules::parse_ref(wanted).is_some() {
+        return None;
+    }
     let head = format!("`use: {}` on retired {} {}", wanted, r.what.word(), r.name);
     let found = match r.what {
         What::Entity => entity(ont, wanted),
@@ -494,6 +499,18 @@ pub fn tag(r: &Retired) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stub_may_name_its_new_home_in_another_space() {
+        let dir = std::env::temp_dir().join(format!("lorefile-retired-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: client-globex\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One order.\nretired:\n  since: 2026-12-15\n  use: globex-eu:entity:Order\n  reason: Moved to globex-eu.\nproperties:\n  order_id: { type: string, key: true }\n").unwrap();
+        let ont = Ontology::from_raw(crate::loader::load(&dir).unwrap());
+        assert!(w163(&ont).is_empty(), "{:?}", w163(&ont).iter().map(|w| w.message.clone()).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn space(tag: &str, files: &[(&str, &str)]) -> Ontology {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

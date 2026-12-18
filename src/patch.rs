@@ -695,13 +695,18 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         // 0.4.4 (#75): a definition (or one decided fact) moved up into a space this one builds on,
         // queued in that space's inbox (`promote::promote`, called by the MCP hub)
         "promote" => (&["kind", "name", "to"], &["decision", "include_private"]),
+        // changing a workspace's spaces on a branch (experimental): kept for a person, who accepts it onto their
+        // own branch (`structure`, called by the MCP hub)
+        "move" => (&["names", "to"], &[]),
+        "merge_space" => (&["into"], &[]),
+        "split_space" => (&["new_space", "names"], &[]),
         _ => return None,
     })
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 51] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template",
+pub const OPS: [&str; 54] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template", "move", "merge_space", "split_space",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -709,7 +714,7 @@ pub const OPS: [&str; 51] = [
 /// starts here until the promise lists it: `promote` (0.4.4, #75) and `set_review_by` (preview
 /// review-by@1, #77).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 6] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template"];
+pub const EXPERIMENTAL_OPS: [&str; 9] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space"];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
@@ -3059,6 +3064,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
     match op {
         // queued in another space by the MCP hub or `lorefile propose promote`, never planned here
         "promote" => Err("promote is queued in the space it goes up into: send it on its own through `propose_patch` (not in a batch), or use `lorefile propose promote`".into()),
+        "move" | "merge_space" | "split_space" => Err(format!("{} changes which space definitions live in, and waits for a person: send it on its own through `propose_patch` (not in a batch)", op)),
         "set_type_description" => {
             let t = field(body, "type").to_string();
             let text = field(body, "text").to_string();

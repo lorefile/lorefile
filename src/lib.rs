@@ -226,6 +226,8 @@ mod surface;
 mod sync;
 mod task;
 #[cfg(feature = "serve")]
+mod structure;
+#[cfg(feature = "serve")]
 mod team;
 mod templates;
 #[cfg(feature = "serve")]

@@ -108,7 +108,7 @@ Fri  Lee     Accept → Publishing… 1 of 4 steps · 2 of 4 · 3 of 4 · 4 of 4
 ```
 New space                                                    on your branch · nobody else sees it yet
  Name          [ globex-eu                  ]
- Start from    (•) Blank   ( ) A template
+ Start from    Blank (a template goes on your branch after, from the empty space's card)
  Who opens it  Priya     Owner     you made it
                Dana      Owner     the workspace's owner, always
                Lee       [ Owner ▾ ]                          [Take away]

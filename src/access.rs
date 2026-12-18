@@ -23,6 +23,9 @@ pub struct Reach {
     pub list: Option<Vec<String>>,
     /// The person it is, by name, for the sentences; `None` for the owner and a caller of nobody's.
     pub person: Option<String>,
+    /// Spaces made on somebody else's branch that it must not see (changing spaces on a branch, Part 2): they
+    /// aren't there, to it, until that branch is published.
+    pub hidden: Vec<String>,
 }
 
 /// The most a level lets do in any space: `read` reads, `propose` suggests, `direct` does what the role says.
@@ -37,12 +40,21 @@ pub fn cap_of(level: Level) -> Role {
 impl Reach {
     /// The workspace's owner: every space, as Owner.
     pub fn owner() -> Reach {
-        Reach { access: Access::every(Role::Owner), cap: None, list: None, person: None }
+        Reach { access: Access::every(Role::Owner), cap: None, list: None, person: None, hidden: Vec::new() }
+    }
+
+    /// The same, with these spaces on somebody else's branch hidden (`crate::structure::hidden`).
+    pub fn with_hidden(mut self, hidden: Vec<String>) -> Reach {
+        self.hidden = hidden;
+        self
     }
 
     /// May this caller open the space `id`, and as what? `None`: it isn't there, to this caller.
     pub fn open_as(&self, id: &str) -> Option<Role> {
         if self.list.as_ref().is_some_and(|l| !l.iter().any(|s| s == id)) {
+            return None;
+        }
+        if self.hidden.iter().any(|h| h == id) {
             return None;
         }
         let role = self.access.role_in(id)?;
@@ -95,7 +107,7 @@ mod tests {
     use super::*;
 
     fn person(a: Access) -> Reach {
-        Reach { access: a, cap: None, list: None, person: Some("Priya".into()) }
+        Reach { access: a, cap: None, list: None, person: Some("Priya".into()), hidden: Vec::new() }
     }
 
     #[test]

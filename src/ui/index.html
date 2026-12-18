@@ -414,6 +414,8 @@ button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:dis
 .verdict{padding:var(--sp-3) var(--sp-4);border-radius:var(--r-card);font-weight:var(--fw-strong)}.verdict.pass{background:var(--tint);color:var(--ok)}.verdict.warn{background:var(--warn-soft);color:var(--warn)}.verdict.fail{background:var(--stop-soft);color:var(--stop)}.verdict.unknown{background:var(--tint);color:var(--ink-2)}
 .res{display:flex;gap:var(--sp-3);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}
 .banner{background:var(--warn-soft);color:var(--warn);border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4)}.banner.bad{background:var(--stop-soft);color:var(--stop)}
+/* changing spaces on a branch: the banner over every screen, the card's lists, the move/split/merge sheet */
+.st-banner{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:baseline;background:var(--accent-soft, var(--warn-soft));border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-3)}.st-banner .st-sp{flex:1}.st-card{margin-bottom:var(--sp-3)}.st-card ul{margin:var(--sp-1) 0 0;padding-left:var(--sp-4)}.st-sheet{position:fixed;inset:10% 15% auto 15%;max-height:75vh;overflow:auto;z-index:60;background:var(--bg, #fff);box-shadow:0 8px 40px rgba(0,0,0,.25);border-radius:var(--r-card);padding:var(--sp-4)}.st-sheet label{display:block}
 /* format 5 (format 5 spec D6, E8; format freeze 3a, 3b): a retired definition, extra values no check reads, previews, the move */
 .banner.retired{background:var(--tint);color:var(--ink);display:flex;flex-direction:column;gap:var(--sp-1)}
 .is-retired,.is-retired .title-s,.is-retired .f-name,.is-retired .say-ro,.is-retired .say-text{color:var(--ink-2)}
@@ -2172,6 +2174,7 @@ async function render(){
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
   const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, flag: renderFlag, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
   await fn(v);
+  structureBanner(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
   if (itop) { const i2 = v.querySelector('.list .panel-scroll'); if (i2) i2.scrollTop = itop; }
@@ -9354,6 +9357,74 @@ function cancelEdit(){ ui.editor = null; render(); }
 async function deleteFile(){ const file = ui.editor.file; if (!confirm(`Delete ${file}?\n\nThe ontology is compiled without it first: anything that still refers to what it declares blocks the delete.`)) return; const r = await api(B + '/api/file?file=' + encodeURIComponent(file), { method: 'DELETE', headers: { 'X-Lorefile': 'page' } }); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite({ ...r, summary: 'Deleted ' + file }); go(route.screen); }
 
 boot();
+
+// ---------- changing a workspace's spaces on your branch (specs/2026-12-18-changing-spaces-on-your-branch.md) ----------
+// A banner over every screen: your branch's changes of structure (Publish or Ask for review, Update my branch, the
+// card with Undo, each clash and merge choice), the cards asked of you, an AI's suggestions, and a publish in
+// progress ("Publishing… 2 of 4 steps · Finish"). On a definition's page, Move to…; on Home, New space on my
+// branch, Split… and Merge into…. Everything is a call to /api/structure…, which decides who may.
+let STRUCT = null, STRUCT_AT = -1, STRUCT_OPEN = false;
+const ST_KIND = { entities: 'entity', words: 'term', rules: 'guardrail', actions: 'action', logic: 'function' };
+async function loadStructure(){ try { STRUCT = await api(B + '/api/structure'); } catch (e) { STRUCT = null; } STRUCT_AT = LOADED_AT; }
+async function structureBanner(v){
+  if (!O || O.error || !SPACES || SPACES.single || READING) return;
+  if (STRUCT_AT !== LOADED_AT) await loadStructure();
+  const S = STRUCT; if (!S || (!S.on && !S.mine && !S.publishing)) return;
+  const m = v.querySelector('.main'); if (!m) return;
+  const old = m.querySelector('.st-wrap'); if (old) old.remove();
+  let h = '';
+  const p = S.publishing;
+  if (p) h += `<div class="st-banner" role="status"><span class="st-sp"><b>${esc(p.words)}</b>${p.stopped ? ` · ${esc(p.stopped)}` : ''}</span><button type="button" class="small" onclick="stDo('finish',{draft:${jq(p.draft)}})">Finish</button></div>`;
+  const mine = S.mine;
+  if (mine) {
+    const btn = mine.button === 'Ask for review' ? `<button type="button" class="small" onclick="stDo('ask',{})">Ask for review</button>` : `<button type="button" class="small" onclick="stPublish()">Publish</button>`;
+    const waits = mine.asked ? ' · waiting for a review' : (mine.not_now ? ` · ${esc(mine.not_now.by)} said not now${mine.not_now.says ? ': “' + esc(mine.not_now.says) + '”' : ''}` : '');
+    h += `<div class="st-banner"><span class="st-sp"><b>Your branch changes spaces</b> · ${esc(mine.short)}${waits}</span>${p ? '' : btn}<button type="button" class="lnk" onclick="stDo('update',{})">Update my branch</button><button type="button" class="lnk" onclick="STRUCT_OPEN=!STRUCT_OPEN;render()">${STRUCT_OPEN ? 'Hide' : 'Details'}</button></div>`;
+    if (STRUCT_OPEN) h += stCard(mine, true);
+  }
+  for (const c of (S.asked_of_me || [])) h += `<div class="st-banner"><span class="st-sp"><b>${esc(c.headline)}</b>${c.asked && c.asked.says ? ' · “' + esc(c.asked.says) + '”' : ''}</span><button type="button" class="small" onclick="stDo('accept',{draft:${jq(c.draft)}})">Accept and publish</button><button type="button" class="lnk" onclick="stNotNow(${jq(c.draft)})">Not now</button></div>` + (STRUCT_OPEN ? stCard(c, false) : '');
+  for (const g of (S.suggested || [])) h += `<div class="st-banner"><span class="st-sp">${esc(g.words)}${g.reason ? ' · “' + esc(g.reason) + '”' : ''}</span><button type="button" class="small" onclick="stDo('suggested/accept',{id:${jq(g.id)}})">Accept onto my branch</button><button type="button" class="lnk" onclick="stDo('suggested/not_now',{id:${jq(g.id)}})">Set aside</button></div>`;
+  // what this screen offers: Move to… on a definition, the space's own changes on Home
+  const kind = ST_KIND[route.screen], here = (S.spaces || []).find(x => x.id === SPACE);
+  if (S.on && !ro() && here && here.may_move) {
+    if (kind && route.arg && route.arg !== 'new') {
+      const to = (S.spaces || []).filter(x => x.id !== SPACE && x.may_move);
+      if (to.length) h += `<div class="st-banner"><span class="st-sp">Move this ${esc(kind === 'term' ? 'word' : kind)} to another space, on your branch</span><select id="st-to" aria-label="Move it to">${to.map(x => `<option value="${esc(x.id)}">${esc(x.id)}</option>`).join('')}</select><button type="button" class="small" onclick="stMove(${jq(kind)},${jq(route.arg)})">Move to…</button></div>`;
+    }
+    if (route.screen === 'home' || route.screen === '') h += `<div class="st-banner"><span class="st-sp">Change spaces, on your branch</span>${S.may_make_space ? `<button type="button" class="lnk" onclick="stNewSpace()">New space on my branch</button><button type="button" class="lnk" onclick="stSplit()">Split…</button>` : ''}<button type="button" class="lnk" onclick="stMerge()">Merge into…</button></div>`;
+  }
+  if (h) m.insertAdjacentHTML('afterbegin', `<div class="st-wrap">${h}</div>`);
+}
+function stCard(c, own){
+  const li = (xs) => xs.length ? `<ul>${xs.join('')}</ul>` : '';
+  const moves = (c.moves || []).map(mv => `<li>${esc(mv.words)}${mv.merge ? ' (merge)' : ''}${own && !mv.merge ? ` <button type="button" class="lnk" onclick="stDo('undo',{move:${jq(mv.id)}})">Undo</button>` : ''}</li>`);
+  const spaces = (c.spaces || []).map(s => `<li>New space ${esc(s.id)}${s.open.length ? ' · opens for ' + esc(s.open.map(o => o.name + ' (' + o.role + ')').join(', ')) : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{new_space:${jq(s.id)}})">Take it away</button>` : ''}</li>`);
+  const merges = (c.merges || []).map(mg => `<li>${esc(mg.from)} merged into ${esc(mg.into)}${mg.stays.length ? ' · stays in the archive: ' + esc(mg.stays.join(', ')) : ''}${(mg.same || []).map(s => `<div>${esc(s.name)} is in both: ${s.choice ? esc(s.choice === 'both' ? 'kept both, theirs as ' + s.rename : s.choice === 'take' ? 'takes ' + mg.from + '’s' : 'keeps ' + mg.into + '’s') : own ? `<button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'keep')">Keep ${esc(mg.into)}’s</button> · <button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'take')">Take ${esc(mg.from)}’s</button> · <button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'both')">Keep both…</button>` : 'waits for a choice'}</div>`).join('')}${(mg.people || []).length ? `<div>${esc(mg.people.join(', '))} open ${esc(mg.from)}, not ${esc(mg.into)}: ${mg.add_people === true ? 'they get the same role there' : mg.add_people === false ? 'not added' : own ? `<button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:true})">Give them the same role</button> · <button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:false})">Don’t</button>` : 'waits for an answer'}</div>` : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{merge:${jq(mg.from)}})">Undo the merge</button>` : ''}</li>`);
+  const clashes = (c.clashes || []).map(x => `<li>${esc(x.name)} changed on main in ${esc(x.from)} and on your branch in ${esc(x.to)}<pre class="mono">main:\n${esc(x.main)}\nyours:\n${esc(x.mine)}</pre>${own ? `<button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'mine'})">Keep yours</button> · <button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'main'})">Take main’s</button>` : ''}</li>`);
+  return `<div class="card st-card"><b>${esc(c.headline)}</b>${li(spaces)}${li(moves)}${c.stubs.length ? '<div class="hint">Left behind: ' + esc(c.stubs.join('; ')) + '</div>' : ''}${c.pointed.length ? '<div class="hint">Pointed at the new home: ' + esc(c.pointed.join('; ')) + '</div>' : ''}${(c.renames || []).map(r => `<div class="hint">${esc(r.space)} renamed “${esc(r.now)}”</div>`).join('')}${li(merges)}${li(clashes)}${(c.problems || []).length ? `<div class="banner bad">${esc(c.problems.join(' · '))}</div>` : ''}<div class="hint">${esc(c.who_accepts)}. Publish goes in steps: new spaces go live, what moves is added at its new home, then taken out of its old one, then renames, then merged spaces are archived; nothing is ever in neither place.${own ? ` <button type="button" class="lnk" onclick="stDiscard()">Undo every change of structure…</button>` : ''}</div></div>`;
+}
+async function stDo(what, body){
+  if (!decideName()) return;
+  const r = await post(B + '/api/structure/' + what, body || {});
+  if (r.error) { toast({ error: r.error }); if (r.publishing) STRUCT_AT = -1; render(); return; }
+  STRUCT_AT = -1; await afterWrite(r);
+  try { const sp = await api(B + '/api/spaces'); if (sp && sp.spaces) { SPACES = asApp(sp); renderSpacePicker(); } } catch (e) {}
+}
+function stPublish(){ if (confirm('Publish your branch’s changes of structure, and every change on your branch in the spaces they touch? It goes in steps; everybody reads the new shape after.')) stDo('publish', {}); }
+function stNotNow(draft){ const says = prompt('Not now: say why (it stays on their branch, with your reason)'); if (says !== null) stDo('not_now', { draft, says }); }
+function stDiscard(){ if (confirm('Undo every move, merge and new space on your branch? Your other edits stay.')) stDo('discard', {}); }
+function stMove(kind, name){ const to = ($('st-to') || {}).value; if (to && confirm(`Move ${name} to ${to} on your branch? Your AIs read it there at once; everyone else reads main until you publish.`)) stDo('move', { space: SPACE, to, names: [{ kind, name }] }); }
+function stChoose(from, kind, name, choice){ const body = { space: from, kind, name, choice }; if (choice === 'both') { const n = prompt(`Keep both: the new name for ${from}’s ${name}`, name + 'Eu'); if (!n) return; body.rename = n; } stDo('choose', body); }
+function stNewSpace(){ const name = prompt('New space on your branch: its name'); if (name) stDo('space', { name }); }
+function stMerge(){ const to = (STRUCT && STRUCT.spaces || []).filter(x => x.id !== SPACE && x.may_move).map(x => x.id); const into = prompt(`Merge ${SPACE} into which space? (${to.join(', ')})\nEverything of its own moves; ${SPACE} is archived at Publish, never deleted.`); if (into) stDo('merge', { space: SPACE, into: into.trim() }); }
+function stSplit(){
+  const all = [].concat((O.types || []).filter(t => !t.comes_from).map(t => ['entity', t.name]), (O.glossary || []).filter(g => !g.comes_from).map(g => ['term', g.term]), (O.metrics || []).filter(x => !x.comes_from).map(x => ['metric', x.name]));
+  const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
+  el.innerHTML = `<b>Split ${esc(SPACE)}</b><div class="hint">A new space on your branch, with the definitions you tick moved into it. It goes live at Publish.</div><label>New space <input id="st-new" type="text"></label>${all.map(([k, n], i) => `<label><input type="checkbox" id="st-x${i}" data-k="${esc(k)}" data-n="${esc(n)}"> ${esc(n)} <span class="hint">${esc(k === 'term' ? 'word' : k)}</span></label>`).join('')}<div><button type="button" class="small" id="st-go">Split on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  document.body.appendChild(el);
+  el.querySelector('#st-no').onclick = () => el.remove();
+  el.querySelector('#st-go').onclick = () => { const names = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); const name = el.querySelector('#st-new').value.trim(); el.remove(); if (name && names.length) stDo('split', { space: SPACE, name, names }); };
+}
 </script>
 </body>
 </html>

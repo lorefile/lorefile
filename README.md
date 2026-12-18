@@ -872,6 +872,31 @@ lorefile team list
 
 Who opens what is kept in `.lorefile/team.json`, beside the sign-in, never in a space's files: what is in a space may only make things stricter (a policy, `--require-review`, a guardrail), never let anybody in, so the people of a space can't let themselves in, and the list never leaves with an export or a push. `team.json` is written as version 2 once anybody opens less than every space as an Editor, and as version 1 again when the last list goes; Lorefile 0.4.26 and older refuse version 2 and sign nobody in but the owner, never everybody everywhere. Each space's entry is an object (`{ "role": "editor" }`), and a key or a role word this Lorefile doesn't know makes the file unreadable in the same way. With `--no-auth` everybody is the owner of every space, and the start-up lines say so. **Access is the server's, not the folder's:** whoever holds the folder, runs `lorefile mcp` on it over stdio, or reads a git host a space is pushed to, reads all of it.
 
+### Changing spaces on your branch
+
+Experimental since 0.4.27 ([the spec](specs/2026-12-18-changing-spaces-on-your-branch.md)). Making a space, moving definitions between spaces, merging one space into another and splitting one are changes like any other: they go on your branch, your own AIs work in the new shape at once, and everyone else reads `main` until one Publish puts it all live.
+
+```
+Mon  Priya   New space on my branch: globex-eu · who opens it: Lee (Owner)   (nobody else sees it yet)
+     Priya   Split client-globex… → globex-eu, 12 definitions                (her ChatGPT reads them there now)
+Tue  Sam     changes Order in client-globex, on main
+Wed  Priya   Update my branch → "Sam's change to Order followed it to globex-eu.
+                                 3 new things in client-globex since you started: Coupon, … Move any?"
+Thu  Priya   Ask for review → one card: "Priya: new space globex-eu, 12 definitions moved from client-globex,
+                                         client-globex renamed Globex US"
+Fri  Lee     Accept → Publishing… 1 of 4 · 2 of 4 · 3 of 4 · 4 of 4 · Published
+```
+
+- **On your branch:** a new space (seen only by you, the workspace's owner and whoever could accept your branch; it goes live at Publish, opened by the people its "who opens it" names), **Move to…** on a definition, **Merge into…** and **Split…**, and a rename (the manifest's `name:`). Who opens what, archive, restore and delete for good happen straight away instead.
+- **A move keeps its identity:** one id, a commit on each side naming it (`Lorefile-Move: m-…`), History on both sides. It needs Suggester or better in both spaces. Where something in the old space still names it, a retired stub stays there, `use: globex-eu:entity:Order`, so nothing built on it breaks; a guardrail elsewhere that names it by reference (`defined("client-globex:entity:Order")`) is pointed at its new home on your branch.
+- **Merge** moves everything of the space's own, asks about each name both spaces have (keep, take theirs, or keep both with one renamed) and about the people who open only the merged one, then archives it at Publish. It is never deleted.
+- **Publish never loses anything.** New spaces go live; moved definitions are added at their new homes; then taken out of their old ones; then renames; then merged spaces are archived. Each step is one space's save, and a "publish in progress" record lets any server finish one that was interrupted ("Publishing… 2 of 4 steps · Finish"). Until then a definition may be in both places, never in neither.
+- **Others keep working.** Update my branch follows moves: a change on `main` to a moved definition follows it to its new home, or is named as a clash with both sides shown; new things in a space you split are named; a definition another branch moved away first is a clash for whichever publishes second.
+- **One card for the whole branch,** accepted by an Editor or an Owner in every space it touches, or the workspace's owner (a merge: the workspace's owner, who archives). With `--require-review`, never your own. The per-space Publish of a space the branch's structure touches says to publish it as one.
+- **AIs suggest, people decide:** `propose_patch` with `op: move`, `merge_space` or `split_space` is kept for a person and never written; accepting it puts it on that person's branch.
+
+Where it is kept: `.lorefile/structure/` beside `team.json`, never in a space's YAML and never in git. The definitions themselves stay on each space's `drafts/<you>`.
+
 ## Modelling a large space
 
 The eleven steps above build a space of about ten entities. This part is for one of thousands: an airport, a hospital, a bank.

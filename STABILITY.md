@@ -656,6 +656,19 @@ per space    (specs/2026-12-18-access-per-space-in-workspace.md): the
              '<id>'`), and nothing in a space's own files ever lets anybody
              in. Access is the server's: stdio and the folder are not
              limited.
+Changing    (0.4.27) changing a workspace's spaces on your branch
+spaces      (specs/2026-12-18-changing-spaces-on-your-branch.md): a new
+             space, a move, a merge and a split on a person's branch, the
+             page's `/api/structure…` routes and their answers (the card,
+             `publishing`, `suggested`), the records in
+             `.lorefile/structure/` (`branch-<id>.json`, `publishing.json`,
+             `suggested-<id>.json`) and their layout, the `Lorefile-Move:`
+             line on a move's commits, the order of Publish's steps, a
+             retired stub's `use: <space>:<kind>:<name>`, and
+             `propose_patch`'s `move`, `merge_space` and `split_space`.
+             What stays: a move or a merge never leaves a definition in
+             neither place, and an AI's change of structure always waits
+             for a person.
 Who waits   (0.4.23) who each thing waits for: the events `review_asked`
              and `review_answered` (`Event::ReviewAsked`,
              `Event::ReviewAnswered`), `for` (`waits_for`) and `page` on
