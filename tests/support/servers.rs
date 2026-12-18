@@ -33,7 +33,7 @@ pub fn copy_dir(src: &Path, dst: &Path) {
 /// The restaurant's space, with rows and a private definition, and no history yet.
 pub fn restaurant(dir: &Path) {
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), dir);
-    let _ = fs::remove_dir_all(dir.join("templates"));
+    let _ = fs::remove_dir_all(dir.join("skeletons"));
     // (the starter's skeletons for new definitions, src/starter/skeletons since 0.4.27, are no definitions)
     let _ = fs::remove_dir_all(dir.join("skeletons"));
     fs::create_dir_all(dir.join("private")).unwrap();

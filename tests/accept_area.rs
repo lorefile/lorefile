@@ -230,7 +230,7 @@ fn an_area_takes_what_the_big_review_puts_in_it_and_nothing_outside_changes() {
     // the same sheets onto the starter: one import waiting, whose big review cuts it by area
     let review = root.join("review");
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), &review);
-    let _ = fs::remove_dir_all(review.join("templates"));
+    let _ = fs::remove_dir_all(review.join("skeletons"));
     let srv = serve(&root, 7940, &["--no-examples", "--allow-edit"]);
     let port = srv.port;
     assert!(fresh.join(".git").exists() && review.join(".git").exists(), "history started at start-up");

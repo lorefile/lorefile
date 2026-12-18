@@ -148,7 +148,7 @@ fn history_draws_each_suggestion_draft_and_set_aside_as_a_lane_beside_main() {
     let root = s.join("spaces");
     let dir = root.join("shop");
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), &dir);
-    let _ = fs::remove_dir_all(dir.join("templates"));
+    let _ = fs::remove_dir_all(dir.join("skeletons"));
     let srv = serve(&root, 7881);
     let port = 7881;
     assert!(dir.join(".git").exists(), "history started");
@@ -267,7 +267,7 @@ fn an_agents_bundle_is_counted_on_its_card_a_suggestion_in_history_and_taken_bac
     let root = s.join("spaces");
     let dir = root.join("shop");
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), &dir);
-    let _ = fs::remove_dir_all(dir.join("templates"));
+    let _ = fs::remove_dir_all(dir.join("skeletons"));
     let srv = serve(&root, 7883);
     let port = 7883;
     let files = json!([

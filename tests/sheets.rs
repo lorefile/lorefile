@@ -39,7 +39,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 
 fn starter(dir: &Path) {
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), dir);
-    let _ = fs::remove_dir_all(dir.join("templates"));
+    let _ = fs::remove_dir_all(dir.join("skeletons"));
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
