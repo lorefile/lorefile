@@ -6,7 +6,8 @@
 //! over a week, while Sam keeps editing `client-globex` on main.
 #![cfg(feature = "serve")]
 
-use lorefile::{Access, Role, ServeOptions, Server, Team};
+use lorefile::{Access, Event, Role, ServeOptions, Server, Team};
+use std::sync::{Arc, Mutex};
 use serde_json::{json, Value as Json};
 use std::fs;
 use std::io::{Read, Write};
@@ -200,6 +201,11 @@ struct Acme {
 }
 
 fn start(tag: &str, review: bool) -> Acme {
+    start_with(tag, review, None)
+}
+
+/// `start`, with the server's events told to `events`.
+fn start_with(tag: &str, review: bool, events: Option<Arc<Mutex<Vec<Event>>>>) -> Acme {
     let f = acme(tag);
     let team = Team::open(&f.0).unwrap();
     let priya = team.add_with("Priya", &Access::every(Role::Editor)).unwrap();
@@ -207,7 +213,11 @@ fn start(tag: &str, review: bool) -> Acme {
     let sam = team.add_with("Sam", &Access::only([("client-globex", Role::Editor)])).unwrap();
     let kit = team.add_with("Kit", &Access::every(Role::Reader)).unwrap();
     let mo = team.add_with("Mo", &Access::only([("client-northwind", Role::Reader)])).unwrap();
-    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true).require_review(review)).unwrap();
+    let mut options = ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true).require_review(review);
+    if let Some(got) = events {
+        options = options.on_event(Arc::new(move |e: &Event| got.lock().unwrap().push(e.clone())));
+    }
+    let server = Server::start(&f.0, &options).unwrap();
     let addr = server.addr();
     let dana = Browser::owner(&server);
     let links = vec![priya.clone(), lee.clone(), sam.clone(), kit.clone(), mo.clone()];
@@ -508,5 +518,91 @@ fn an_ai_suggests_a_split_and_a_person_accepts_it_onto_their_branch() {
     assert!(a.f.0.join("globex-eu").exists());
     assert!(show(&a.f.0.join("globex-eu"), "drafts/priya:types/region.yaml").contains("Region"));
     assert!(a.priya.get("/api/structure")["suggested"].as_array().unwrap().is_empty());
+    a.server.stop().unwrap();
+}
+
+#[test]
+fn a_space_that_gains_and_loses_on_one_branch_publishes_what_comes_in_before_what_leaves() {
+    if !has_git() {
+        return;
+    }
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let a = start_with("swap", false, Some(Arc::clone(&got)));
+    let (globex, base) = (a.f.0.join("client-globex"), a.f.0.join("acme-base"));
+    // Supplier lives in acme-base on main
+    a.dana.ok("/s/acme-base/api/create", json!({ "kind": "type", "name": "Supplier", "content": "entity: Supplier\ndescription: A company that sells to Globex.\nproperties:\n  supplier_id: { type: string, key: true, description: Its number. }\n" }));
+    a.dana.ok("/s/acme-base/api/draft/publish", json!({}));
+    // the preview sheet: Refund can't go alone (it links to Order, which stays); Region can
+    let (_, alone) = a.priya.post("/s/client-globex/api/structure/preview", json!({ "to": "acme-base", "names": names(&[("entity", "Refund")]) }));
+    assert!(alone["ok"] == false && alone["needs"].as_array().unwrap().iter().any(|n| n["name"] == "Order"), "{}", alone);
+    let (_, fine) = a.priya.post("/s/client-globex/api/structure/preview", json!({ "to": "acme-base", "names": names(&[("entity", "Region")]) }));
+    assert!(fine["ok"] == true && fine["moves"][0]["name"] == "Region", "{}", fine);
+    assert!(show(&base, "drafts/priya:types/region.yaml").is_empty(), "a preview writes nothing");
+    // one branch: Region client-globex → acme-base, Supplier acme-base → client-globex
+    a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Region")]) }));
+    a.priya.ok("/s/acme-base/api/structure/move", json!({ "to": "client-globex", "names": names(&[("entity", "Supplier")]) }));
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Customer", "text": "A shopper with an account, anywhere." }));
+    // the card: other saves per space, and what the spaces hold after
+    let card = a.priya.get("/api/structure")["mine"].clone();
+    assert_eq!(card["other_saves_words"].as_str(), Some("acme-base: 0 · client-globex: 1"), "in Publish's order: {}", card);
+    assert!(card["after_words"].as_str().unwrap().starts_with("0 errors"), "{}", card);
+    let done = a.priya.ok("/api/structure/publish", json!({}));
+    assert!(done["summary"].as_str().unwrap().contains("4 steps"), "add to both, then remove from both: {}", done);
+    assert!(show(&base, "main:types/region.yaml").contains("Region") && show(&globex, "main:types/region.yaml").is_empty());
+    assert!(show(&globex, "main:types/supplier.yaml").contains("Supplier") && show(&base, "main:types/supplier.yaml").is_empty());
+    assert!(show(&globex, "main:types/customer.yaml").contains("anywhere"), "the other save went with it");
+    // one event of its own, beside each space's
+    let events = got.lock().unwrap();
+    let e = events.iter().find(|e| e.kind() == "structure_published").unwrap_or_else(|| panic!("{:?}", events.iter().map(|e| e.kind()).collect::<Vec<_>>()));
+    let j = serde_json::to_value(e).unwrap();
+    assert_eq!(j["moved"], json!(["entity Region: client-globex → acme-base", "entity Supplier: acme-base → client-globex"]), "{}", j);
+    assert!(j["said"].as_str().unwrap().starts_with("Priya: 1 definition moved from client-globex, 1 definition moved from acme-base"), "{}", j);
+    assert!(events.iter().any(|e| e.kind() == "space_changed"));
+    drop(events);
+    a.server.stop().unwrap();
+}
+
+#[test]
+fn a_new_space_on_a_branch_may_start_from_a_template() {
+    if !has_git() {
+        return;
+    }
+    let a = start("template", false);
+    a.priya.ok("/api/structure/space", json!({ "name": "globex-saas", "from": "template:saas" }));
+    let d = a.f.0.join("globex-saas");
+    let on_branch = git(&d, &["ls-tree", "-r", "--name-only", "drafts/priya"]);
+    let on_main = git(&d, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(on_branch.lines().count() > on_main.lines().count() + 3, "the template is on Priya's branch: {}", on_branch);
+    assert!(on_main.lines().count() <= 3, "main is blank until Publish: {}", on_main);
+    assert!(!a.kit.spaces().contains(&"globex-saas".to_string()));
+    a.priya.ok("/api/structure/publish", json!({}));
+    let published = git(&d, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(on_branch.lines().all(|f| published.lines().any(|g| g == f)), "published whole: {}", published);
+    assert!(a.kit.spaces().contains(&"globex-saas".to_string()));
+    a.server.stop().unwrap();
+}
+
+#[test]
+fn a_merge_choice_can_be_changed_before_publish() {
+    if !has_git() {
+        return;
+    }
+    let a = start("choice", false);
+    let top = &a.f.0;
+    space(top, "client-globex-eu", &[("types/order.yaml", "entity: Order\ndescription: An order from the EU shop.\nproperties:\n  order_id: { type: string, key: true, description: The EU shop's number. }\n")]);
+    let globex = top.join("client-globex");
+    a.priya.ok("/s/client-globex-eu/api/structure/merge", json!({ "into": "client-globex" }));
+    let choose = |c: &str, rename: Option<&str>| a.priya.ok("/s/client-globex-eu/api/structure/choose", json!({ "kind": "entity", "name": "Order", "choice": c, "rename": rename }));
+    choose("both", Some("OrderEu"));
+    assert!(show(&globex, "drafts/priya:types/order-eu.yaml").contains("entity: OrderEu"));
+    choose("take", None);
+    assert!(show(&globex, "drafts/priya:types/order-eu.yaml").is_empty(), "the earlier choice's move went back out");
+    assert!(show(&globex, "drafts/priya:types/order.yaml").contains("EU shop"), "theirs replaces it on the branch");
+    choose("keep", None);
+    assert!(!show(&globex, "drafts/priya:types/order.yaml").contains("EU shop"), "keep: client-globex's own again");
+    let card = a.priya.get("/api/structure")["mine"].clone();
+    assert_eq!(card["merges"][0]["same"][0]["choice"].as_str(), Some("keep"), "{}", card);
+    a.dana.ok("/api/structure/accept", json!({ "draft": "priya" }));
+    assert!(show(&globex, "main:types/order.yaml").contains("shopper") && show(&globex, "main:types/order-eu.yaml").is_empty());
     a.server.stop().unwrap();
 }
