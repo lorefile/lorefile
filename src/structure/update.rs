@@ -94,7 +94,9 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
         if mine == was_here {
             let file = put_item(&v, m, &theirs_here)?;
             let msg = format!("Followed main: the change to {} {} in {} follows it here\n\n{}: {}", kind_words(&m.kind), m.name, m.from, TRAILER, m.id);
-            ws.save(|| super::commit_on(&v, who.draft, std::slice::from_ref(&file), who.by, &msg).map(|_| ()))?;
+            let mut made = String::new();
+            ws.save(|| super::commit_on(&v, who.draft, std::slice::from_ref(&file), who.by, &msg).map(|(_, c)| made = c))?;
+            super::publish::pin_made(ws, who.draft, &m.to, &made)?;
             out.said.push(format!("The change on main to {} in {} followed it to {}.", m.name, m.from, m.to));
         } else {
             let c = Clash { kind: m.kind.clone(), name: m.name.clone(), from: m.from.clone(), to: m.to.clone(), main: yaml_of(&theirs_here), mine: mine.map(|x| yaml_of(&x)).unwrap_or_default() };
@@ -306,7 +308,9 @@ pub fn settle(ws: &Ws, who: &Who, name: &str, take: &str) -> Result<String, Stri
             let item: Mapping = serde_yaml::from_str::<Yaml>(&c.main).ok().and_then(|y| y.as_mapping().cloned()).ok_or("main's text could not be read")?;
             let file = put_item(&v, m, &item)?;
             let msg = format!("Took main's {} {} from {}\n\n{}: {}", kind_words(&c.kind), c.name, c.from, TRAILER, m.id);
-            ws.save(|| super::commit_on(&v, who.draft, std::slice::from_ref(&file), who.by, &msg).map(|_| ()))?;
+            let mut made = String::new();
+            ws.save(|| super::commit_on(&v, who.draft, std::slice::from_ref(&file), who.by, &msg).map(|(_, c)| made = c))?;
+            super::publish::pin_made(ws, who.draft, &c.to, &made)?;
             format!("Took main's {} into {}", name, c.to)
         }
         other => return Err(format!("take mine or main, not `{}`", other)),

@@ -351,6 +351,19 @@ fn page_canary(who: &str, b: &Browser) {
         assert_eq!(a.as_if(HIDDEN), z.as_if(HIDDEN), "{} {} {}", who, method, path);
         assert!(!a.body.to_lowercase().contains(WORD));
     }
+    // every structure route (changing spaces on a branch): a hidden space named answers as one that isn't there,
+    // and nothing of it shows
+    clean(&format!("{} GET /api/structure", who), &b.send("GET", "/api/structure", &[], None));
+    for path in ["preview", "move", "split", "merge", "choose", "people", "undo", "discard", "update", "settle", "ask", "publish", "accept", "finish", "cancel", "not_now", "take_out", "space", "suggested/accept", "suggested/not_now"] {
+        let body = json!({ "space": HIDDEN, "to": HIDDEN, "into": HIDDEN, "names": [{ "kind": "entity", "name": "Herd" }], "name": "x", "kind": "entity", "choice": "keep", "draft": "priya", "merge": HIDDEN, "new_space": HIDDEN, "id": "ai-x", "save": "s-x" });
+        let other: Json = serde_json::from_str(&body.to_string().replace(HIDDEN, NOSUCH)).unwrap();
+        for prefix in ["", "/s/acme-dev"] {
+            let (a, z) = (b.send("POST", &format!("{}/api/structure/{}", prefix, path), &[], Some(&body)), b.send("POST", &format!("{}/api/structure/{}", prefix, path), &[], Some(&other)));
+            assert_eq!(a.as_if(HIDDEN), z.as_if(HIDDEN), "{} POST {}/api/structure/{}", who, prefix, path);
+            clean(&format!("{} POST {}/api/structure/{}", who, prefix, path), &z);
+            assert!(!a.body.to_lowercase().contains(WORD));
+        }
+    }
     // a promote from acme-dev up into the hidden space: no space named, as for one that isn't there
     let (a, z) = (b.send("POST", "/s/acme-dev/api/promote", &[], Some(&json!({ "kind": "term", "name": "deploy window", "to": HIDDEN }))), b.send("POST", "/s/acme-dev/api/promote", &[], Some(&json!({ "kind": "term", "name": "deploy window", "to": NOSUCH }))));
     assert_eq!(a.as_if(HIDDEN), z.as_if(HIDDEN), "{} promote", who);

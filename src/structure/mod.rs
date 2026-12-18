@@ -130,6 +130,18 @@ pub struct Move {
     /// measured from.
     #[serde(default)]
     pub base: String,
+    /// What it came with: the entity a guardrail, a word or a link belongs to, which was moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    /// The sources copied into `to` for this change, kept in `from` too (on the change's first entry).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copied: Vec<String>,
+    /// The area it is in at the new home (an entity keeps its area's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    /// It was checked against `from`'s data: at the new home it is graded again at Publish, and checked there again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
 }
 
 impl Move {
@@ -221,6 +233,9 @@ pub struct Asked {
     pub at: String,
     #[serde(default)]
     pub says: String,
+    /// What the branch was when asked (`publish::seen`): an Accept of a branch changed since must have looked again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seen: String,
 }
 
 impl Record {
@@ -351,11 +366,53 @@ pub fn hidden(records: &dyn Records, who: Viewer) -> Vec<String> {
     out
 }
 
+/// A plain folder's list of spaces: `id` marked as made on `by`'s branch, or (`None`) its entry gone, as a live
+/// space has none there. A bucket's list is changed by `bucket::relist` instead.
+pub fn list_branch(root: &Path, id: &str, by: Option<&str>) -> Result<(), String> {
+    crate::space_list::change(root, |l| {
+        match by {
+            Some(b) => {
+                let e = l.spaces.entry(id.to_string()).or_default();
+                e.state = crate::space_list::State::Branch;
+                e.by = Some(b.to_string());
+            }
+            None => {
+                if l.spaces.get(id).is_some_and(|e| e.state == crate::space_list::State::Branch) {
+                    l.spaces.remove(id);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// [`hidden`], failing closed (engineering review S3, security review S7): a space the workspace's list says is on a
+/// branch, which no record this Lorefile can read accounts for (a record that can't be read, or of a newer
+/// Lorefile), is hidden from everybody but the owner.
+pub fn hidden_listed(records: &dyn Records, who: Viewer, on_branch: &[String]) -> Vec<String> {
+    if matches!(who, Viewer::Owner) {
+        return Vec::new();
+    }
+    let known: Vec<String> = all(records).into_iter().flat_map(|(r, _)| r.spaces.into_iter().filter(|s| !s.live).map(|s| s.id)).collect();
+    let mut out = hidden(records, who);
+    for id in on_branch {
+        if !known.contains(id) && !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    out
+}
+
 /// What a person who couldn't accept a branch's space is told about it: nothing (it isn't there).
 /// The sentence a per-space Publish, Discard or Take out gets when the branch changes structure there
 /// (decision 9); `None` when it may go ahead.
 pub fn guard(records: &dyn Records, draft: &str, space: &str) -> Option<String> {
-    let (r, _) = load(records, draft).ok().flatten()?;
+    // a record that can't be read refuses, never lets a per-space Publish leave something in neither place
+    let (r, _) = match load(records, draft) {
+        Ok(Some(x)) => x,
+        Ok(None) => return None,
+        Err(e) => return Some(format!("{}: nothing is published in one space until it can be read again", e)),
+    };
     r.touched().iter().any(|s| s == space).then(|| format!("Your branch changes spaces ({}), and {} is one of them: publish it as one, from the banner at the top (Publish, or Ask for review), so nothing is in neither place.", card::headline_short(&r), space))
 }
 

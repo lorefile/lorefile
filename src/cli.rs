@@ -429,8 +429,9 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<TeamCmd>,
     },
-    /// [experimental] The workspace's spaces: their names, and which are archived (`list`, the default),
-    /// `rename`, `archive` and `restore`.
+    /// [experimental] The workspace's spaces: `list` (the default: their names, and which are archived), `rename`,
+    /// `archive`, `restore` and `delete`; and changing spaces on a person's branch: `new`, `move`, `merge`, `split`,
+    /// `update`, `status` and `publish`.
     #[command(name = "space")]
     Spaces {
         #[command(subcommand)]
@@ -675,7 +676,7 @@ enum SpaceCmd {
     /// Make a space on a person's branch (changing spaces on a branch): seen by them, the workspace's owner and
     /// whoever could accept their branch until it is published: `lorefile space new globex-eu --as Priya`.
     New {
-        /// Its name.
+        /// Its name, as people read it ("Globex EU"); its id is made from it (`globex-eu`).
         name: String,
         /// Whose branch: the person, by name.
         #[arg(long = "as", value_name = "PERSON")]
@@ -688,51 +689,64 @@ enum SpaceCmd {
         open: Vec<String>,
     },
     /// Move definitions to another space, on a person's branch: `lorefile space move client-globex entity:Order
-    /// entity:Region --to globex-eu --as Priya`. A move keeps who they are; a retired stub stays where something
-    /// still names one.
+    /// entity:Region --to globex-eu --as Priya`. A move keeps who they are; an entity's guardrails, words and links
+    /// go with it, a source it reads is copied; a retired stub stays where something still names one.
     Move {
         /// The space they are in.
         from: String,
-        /// `entity:Order`, `term:Globex week`, `metric:…`, `action:…`, `guardrail:…`, `function:…` (a bare name is an entity).
+        /// `entity:Order`, `term:Globex week`, `metric:…`, `action:…`, `guardrail:…`, `function:…`, `link:…` (a link
+        /// in a file of its own); a bare name is an entity.
         #[arg(required = true)]
         names: Vec<String>,
+        /// The space they go to.
         #[arg(long)]
         to: String,
+        /// Whose branch: the person, by name.
         #[arg(long = "as", value_name = "PERSON")]
         person: String,
     },
-    /// Merge a space into another, on a person's branch: everything of its own moves; it is archived at Publish.
+    /// Merge a space into another, on a person's branch: everything of its own moves and its sources are copied;
+    /// it is archived at Publish, never deleted.
     Merge {
+        /// The space merged away.
         from: String,
+        /// The space it merges into.
         #[arg(long)]
         into: String,
+        /// Whose branch: the person, by name.
         #[arg(long = "as", value_name = "PERSON")]
         person: String,
     },
     /// Split a space, on a person's branch: a new space holding the definitions named.
     Split {
+        /// The space split.
         from: String,
+        /// What goes to the new space, as `move` takes them.
         #[arg(required = true)]
         names: Vec<String>,
-        /// The new space's name.
+        /// The new space's name, as people read it.
         #[arg(long = "new")]
         new_space: String,
+        /// Whose branch: the person, by name.
         #[arg(long = "as", value_name = "PERSON")]
         person: String,
     },
     /// Update a person's branch with main, following their moves.
     Update {
+        /// Whose branch: the person, by name.
         #[arg(long = "as", value_name = "PERSON")]
         person: String,
     },
     /// A person's branch's changes of structure, as the review card says them, and a publish under way.
     Status {
+        /// Whose branch: the person, by name.
         #[arg(long = "as", value_name = "PERSON")]
         person: String,
     },
     /// Publish a person's branch of structure changes as one, in steps that never leave a definition in neither
     /// place; or finish a publish another server began.
     Publish {
+        /// Whose branch: the person, by name.
         #[arg(long = "as", value_name = "PERSON")]
         person: String,
         /// Who publishes it, as History says it.
@@ -3135,7 +3149,7 @@ fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         SpaceCmd::Split { from, names: list, new_space, .. } => structure::shape::split(&ws, &who, from, new_space, Vec::new(), &names(list), true).map(|(s, d)| format!("Split {}: {} is new on {}'s branch. {}", from, s.id, person, d.said)),
         SpaceCmd::Update { .. } => structure::update::update(&ws, &who).map(|u| u.words()),
         SpaceCmd::Status { .. } => {
-            let card = structure::load(&recs, &draft).map_err(|e| anyhow::anyhow!(e))?.map(|(r, _)| structure::card::card(&ws, &r, true, true, false));
+            let card = structure::load(&recs, &draft).map_err(|e| anyhow::anyhow!(e))?.map(|(r, _)| structure::card::card(&ws, &r, true, true, false, &|_: &str| true));
             let publishing = structure::publish::current(&ws).map_err(|e| anyhow::anyhow!(e))?.map(|(p, _)| structure::card::publishing_json(&p));
             if json_out {
                 print_json(&json!({ "mine": card, "publishing": publishing }));
@@ -3148,8 +3162,14 @@ fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
                     for m in c["moves"].as_array().into_iter().flatten() {
                         println!("  move    {}", m["words"].as_str().unwrap_or(""));
                     }
+                    for s in c["stubs"].as_array().into_iter().flatten() {
+                        println!("  stub    {}", s.as_str().unwrap_or(""));
+                    }
+                    for p in c["pointed"].as_array().into_iter().flatten() {
+                        println!("  pointed {}", p.as_str().unwrap_or(""));
+                    }
                     for p in c["problems"].as_array().into_iter().flatten() {
-                        println!("  first   {}", p.as_str().unwrap_or(""));
+                        println!("  before Publish: {}", p.as_str().unwrap_or(""));
                     }
                     println!("  other saves: {}", c["other_saves_words"].as_str().unwrap_or(""));
                     println!("  after Publish: {}", c["after_words"].as_str().unwrap_or(""));
@@ -3162,7 +3182,8 @@ fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         }
         SpaceCmd::Publish { by: who_by, .. } => {
             let by = format!("{} via CLI", crate::trust::who_said(who_by));
-            structure::publish::start(&ws, &draft, &by, &cfg_for).map(|p| format!("Published {}'s branch in {}: every agent reads it now", p.person, structure::count(p.steps.len(), "step")))
+            // the command line is the folder's owner: every space is theirs to publish in
+            structure::publish::start(&ws, &draft, &by, &cfg_for, &|_: &str| true).map(|p| format!("Published {}'s branch in {}: every agent reads it now", p.person, structure::count(p.steps.len(), "step")))
         }
         _ => unreachable!(),
     };

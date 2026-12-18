@@ -1766,6 +1766,56 @@ pub(crate) fn domains_now(ws: &Workspace) -> Result<(String, Vec<Domain>), Strin
     Ok((text, m.domains))
 }
 
+/// The manifest with these entities off its areas' lists, for a move that took them to another space; `None` when no
+/// area lists them. (A sub-area's entity says its area in its own file, which moves with it.)
+pub(crate) fn unlisted(ont: &Ontology, text: &str, names: &[String]) -> Option<String> {
+    let mut domains = ont.manifest.domains.clone();
+    let mut changed = false;
+    for d in domains.iter_mut() {
+        let n = d.types.len();
+        d.types.retain(|t| !names.contains(t));
+        changed |= d.types.len() != n;
+    }
+    changed.then(|| with_domains(text, &domains))
+}
+
+/// The manifest with entities that came from another space in the area they were in there (`area`, that space's;
+/// copied here without its entities, its identity or the sub-areas they aren't in, when this space has no area of
+/// that name): `listed`, those the other space listed by name; `subs`, the sub-areas they are in. `None` when it says
+/// that already.
+pub(crate) fn with_area(ont: &Ontology, text: &str, area: &Domain, listed: &[String], subs: &[String]) -> Option<String> {
+    let mut domains = ont.manifest.domains.clone();
+    let mut changed = false;
+    let i = match domains.iter().position(|d| d.name == area.name) {
+        Some(i) => i,
+        None => {
+            let mut d = area.clone();
+            d.types.clear();
+            d.iri = None;
+            d.areas.clear();
+            domains.push(d);
+            changed = true;
+            domains.len() - 1
+        }
+    };
+    for n in listed {
+        if !domains[i].types.contains(n) {
+            domains[i].types.push(n.clone());
+            changed = true;
+        }
+    }
+    for sub in subs {
+        if !domains[i].areas.iter().any(|a| a.name == *sub) {
+            if let Some(mut a) = area.areas.iter().find(|a| a.name == *sub).cloned() {
+                a.iri = None;
+                domains[i].areas.push(a);
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| with_domains(text, &domains))
+}
+
 pub(crate) fn manifest_patch(text: &str, domains: &[Domain], summary: String, name: &str) -> Patch {
     Patch { file: "ontology.yaml".into(), text: with_domains(text, domains), kind: "area".into(), name: name.to_string(), summary }
 }

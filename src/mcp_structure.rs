@@ -52,12 +52,31 @@ impl Hub<'_> {
             }
         }
         for (k, n) in &names {
-            let Some(&(kind, ..)) = crate::promote::kind_word(k) else { return Server::text(format!("a move takes an entity, a word (term), a metric, an action, a guardrail or a function; not `{}` (nothing was written)", k), true) };
-            if crate::structure::moves::find(&loaded.ont, kind, n).is_none() {
+            let kind = match crate::structure::moves::kind_of(k) {
+                Ok(w) => w.0,
+                Err(e) => return Server::text(format!("{} (nothing was written)", e), true),
+            };
+            // a private definition, to an AI that may not see private ones, is one that isn't there (security review, nit)
+            let hidden = !(self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false)) && crate::structure::moves::find(&loaded.ont, kind, n).is_some_and(|(name, _)| crate::private::PrivateSet::of(&loaded.ont).is_private(crate::structure::moves::private_kind(kind), &name));
+            if hidden || crate::structure::moves::find(&loaded.ont, kind, n).is_none() {
                 return Server::text(format!("{} has no {} `{}` (nothing was written)", space, crate::structure::kind_words(kind), n), true);
             }
         }
         let person = self.mine.as_ref().map(|m| m.person.clone()).or_else(|| self.roles.as_ref().and_then(|r| r.person.clone()));
+        // checked now, as the page's preview checks it (S14): against main and the person's branch when there is one;
+        // one that can't work says what it needs, and nothing is kept
+        if op == "move" {
+            let records = crate::structure::records::Folder::new(&root);
+            let ws = crate::structure::Ws { root: &root, reg: self.reg, records: &records, saves: &crate::structure::Plain };
+            let draft = person.as_deref().map(crate::branch::draft_id).unwrap_or_else(|| "ai-check".into());
+            let who_name = person.clone().unwrap_or_else(|| self.author());
+            let roles = self.roles.clone();
+            let role = move |id: &str| -> Option<crate::api::Role> { roles.as_ref().map_or(Some(crate::api::Role::Editor), |r| r.role_in(id)) };
+            let who = crate::structure::moves::Who { draft: &draft, person: &who_name, by: &who_name, role: &role, private: self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
+            if let Err(e) = crate::structure::moves::plan_move(&ws, &who, &names, space, &to, &Default::default()) {
+                return Server::text(format!("This move can't go as it is: {} Send the move again with what it needs in `names`. (nothing was kept)", e.trim_end_matches(" (nothing was written)")), true);
+            }
+        }
         let s = crate::structure::suggest::Suggestion {
             id: crate::structure::new_id("ai"),
             op: op.clone(),
@@ -79,7 +98,7 @@ impl Hub<'_> {
             "suggested": s.id,
             "op": op,
             "waits_for": whom,
-            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch (a new space is made then), and one Publish takes it to main.", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom),
+            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }),
         });
         Server::text(Server::pretty(&answer), false)
     }

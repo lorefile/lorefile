@@ -76,7 +76,11 @@ fn priyas_week_on_a_bucket() {
     assert!(workspace_files(&b).contains(&"workspace-branch-priya.json".to_string()), "{:?}", workspace_files(&b));
     // the move: Account to globex-eu; Customer still links to it, so a retired stub stays in acme
     let moved = ok(&a, "/s/acme/api/structure/move", "Priya", json!({ "to": "globex-eu", "names": [{ "kind": "entity", "name": "Account" }] }));
-    assert_eq!((moved["moved"].as_u64(), moved["stubs"].as_u64()), (Some(1), Some(1)), "{}", moved);
+    // the word wallet, which means Account, comes with it
+    assert_eq!((moved["moved"].as_u64(), moved["stubs"].as_u64()), (Some(2), Some(1)), "{}", moved);
+    assert!(moved.to_string().contains("wallet came with Account"), "{}", moved);
+    // its guardrails would go with it, but close_account, which stays, checks them: they stay, and the answer says so
+    assert!(moved.to_string().contains("ACC-001, ACC-002 stay in acme, since something there still names them"), "{}", moved);
     assert!(!workspace_files(&b).iter().any(|f| f.starts_with("workspace-moving-")), "the move in progress is gone once every save is in");
     // Tue: Sam changes Account on main
     ok(&a, "/s/acme/api/patch", "Sam", json!({ "op": "set_type_description", "type": "Account", "text": "A balance one customer holds, in euros." }));
@@ -131,4 +135,29 @@ fn an_interrupted_publish_on_a_bucket_is_finished_by_a_second_server() {
     assert!(on_main(&d, "globex-eu/types/account.yaml").contains("entity: Account"));
     assert!(workspace_files(&b).iter().all(|f| !f.starts_with("workspace-branch-") && f != "workspace-publishing.json"), "{:?}", workspace_files(&b));
     drop((c, d));
+}
+
+/// One of the workspace's own files as the bucket keeps it.
+fn workspace_file(b: &StandIn, name: &str) -> Json {
+    let first = current(b, "acme/current.json");
+    let named = first["files"][name].as_str().unwrap_or_else(|| panic!("no {} in {}", name, first)).to_string();
+    serde_json::from_slice(&b.files()[&format!("acme/{}", named)]).unwrap()
+}
+
+/// E-B2 of the engineering review: Ask for review, Not now and setting an AI's suggestion aside are saves like every
+/// other structure write: in the bucket at once, and seen by a second server.
+#[test]
+fn an_ask_and_a_not_now_go_into_the_bucket_and_a_second_server_sees_them() {
+    let (b, s, place, a) = acme("st-ask");
+    ok(&a, "/api/structure/space", "Priya", json!({ "name": "globex-eu" }));
+    ok(&a, "/s/acme/api/structure/move", "Priya", json!({ "to": "globex-eu", "names": [{ "kind": "entity", "name": "Account" }] }));
+    ok(&a, "/api/structure/ask", "Priya", json!({ "says": "the EU arm" }));
+    assert_eq!(workspace_file(&b, "workspace-branch-priya.json")["asked"]["says"].as_str(), Some("the EU arm"), "the ask is in the bucket");
+    let other = Server::start(&s.join("b"), &place);
+    let asked = other.get("/api/structure", "Lee")["asked_of_me"].clone();
+    assert!(asked.to_string().contains("the EU arm"), "{}", asked);
+    ok(&other, "/api/structure/not_now", "Lee", json!({ "draft": "priya", "says": "after the audit" }));
+    assert_eq!(workspace_file(&b, "workspace-branch-priya.json")["not_now"]["says"].as_str(), Some("after the audit"));
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    assert!(a.get("/api/structure", "Priya")["mine"]["not_now"].to_string().contains("after the audit"), "the first server sees it after its look");
 }

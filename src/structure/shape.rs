@@ -56,12 +56,20 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
                 l.state = crate::bucket::State::Branch;
                 l.by = Some(who.person.to_string());
             })?;
+        } else {
+            // a plain folder's list says so too (one list, one meaning): a record that can't be read then hides the
+            // space, never shows it (engineering review S3, security review S7)
+            super::list_branch(ws.root, &id, Some(who.person))?;
         }
         let planned = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).plan_space(name, "blank")?;
         let space = planned.make_by(who.by)?;
         if space.history.as_deref() != Some("on") {
             let _ = std::fs::remove_dir_all(&space.dir);
             return Err(format!("{} could not start a history of its own ({}), and a space on a branch needs one: nothing was made", space.id, space.history.clone().unwrap_or_default()));
+        }
+        // called what the person typed, on main with the space (its id stays its folder's)
+        if crate::spaces::titled(&space.dir, name).map_err(|e| format!("{:#}", e))? {
+            crate::edit::join_history(&space.dir, who.by, &format!("Named {}", name.trim()))?;
         }
         ws.reg.lock().unwrap_or_else(|e| e.into_inner()).add_space(space.clone());
         // a template's files: on the person's branch in the new space, one commit, in this same save (one space)
@@ -78,9 +86,18 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
             Ok(())
         });
         let _ = std::fs::remove_dir_all(ws.root.join(&id));
+        if !listed {
+            let _ = super::list_branch(ws.root, &id, None);
+        }
         ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
         return Err(e);
     }
+    // team.json says version 2 while a branch makes a space, so an older Lorefile signs nobody in but the owner
+    // (engineering review, S6)
+    let _ = ws.save(|| {
+        crate::team::write_again(ws.root);
+        Ok(())
+    });
     Ok(made)
 }
 
@@ -121,12 +138,17 @@ pub fn drop_space(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
         ws.save(|| crate::bucket::unlist(ws.root, id))?;
     } else if let Ok(dir) = ws.dir_of(id) {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{} could not be removed: {}", dir.display(), e))?;
+        super::list_branch(ws.root, id, None)?;
     }
     ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
     ws.record(who.draft, who.person, |r| {
         r.spaces.retain(|s| s.id != id);
         Ok(())
     })?;
+    let _ = ws.save(|| {
+        crate::team::write_again(ws.root);
+        Ok(())
+    });
     Ok(format!("Took {} away: it was on your branch only, so nobody else ever saw it", id))
 }
 
@@ -196,14 +218,17 @@ pub fn merge(ws: &Ws, who: &Who, from: &str, into: &str) -> Result<String, Strin
         }
     }
     let people: Vec<String> = crate::team::list(ws.root).unwrap_or_default().into_iter().filter(|r| r.access.every_role().is_none() && r.access.role_in(from).is_some() && r.access.role_in(into).is_none()).map(|r| r.name).collect();
+    moves::finish(ws, who.draft)?;
+    let done = if go.is_empty() { None } else { Some(moves::move_defs(ws, who, &go, from, into, &How { merge: true, ..Default::default() })?) };
+    // its sources are copied into `into` (those `into` has of the same name are its own); what stays in the archive
+    let copied: Vec<String> = done.as_ref().map(|d| d.moved.iter().flat_map(|m| m.copied.clone()).collect()).unwrap_or_default();
+    let left = vf.ont.sources.values().filter(|s| vf.ont.layer_of(&s.file).is_none() && !copied.contains(&s.connection) && !vt.ont.sources.contains_key(&s.connection)).count();
     let mut stays: Vec<String> = Vec::new();
-    for (n, one) in [(vf.ont.sources.len(), "source"), (vf.ont.questions.len(), "known question"), (vf.ont.field_sets.len(), "field set")] {
+    for (n, one) in [(left, "source"), (vf.ont.questions.len(), "known question"), (vf.ont.field_sets.len(), "field set")] {
         if n > 0 {
             stays.push(count(n, one));
         }
     }
-    moves::finish(ws, who.draft)?;
-    let done = if go.is_empty() { None } else { Some(moves::move_defs(ws, who, &go, from, into, &How { merge: true, ..Default::default() })?) };
     let merge = Merge { from: from.into(), into: into.into(), same: same.clone(), people: people.clone(), add_people: None, stays: stays.clone(), base };
     ws.record(who.draft, who.person, |r| {
         if !r.merges.iter().any(|m| m.from == merge.from) {
@@ -212,6 +237,9 @@ pub fn merge(ws: &Ws, who: &Who, from: &str, into: &str) -> Result<String, Strin
         Ok(())
     })?;
     let mut said = vec![format!("Merged {} into {} on your branch: {} move{}", from, into, count(go.len(), "definition"), if done.is_some() { "" } else { " (nothing to move)" })];
+    if !copied.is_empty() {
+        said.push(format!("The source{} {} {} copied into {}", if copied.len() == 1 { "" } else { "s" }, copied.join(", "), if copied.len() == 1 { "is" } else { "are" }, into));
+    }
     if !same.is_empty() {
         said.push(format!("{} in both wait for your choice ({})", count(same.len(), "name"), same.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
@@ -287,6 +315,35 @@ pub fn choose(ws: &Ws, who: &Who, from: &str, kind: &str, name: &str, choice: &s
         Ok(())
     })?;
     Ok(edit_sentence(&words))
+}
+
+/// Take a save out of `who`'s own branch in `space`, from the banner (a save the space's policy holds would stop a
+/// Publish half way: security review, S5). Only in a space its change of structure touches, and never one of the
+/// change's own saves (a move's, a pointed rule's, Update's).
+pub fn take_out(ws: &Ws, who: &Who, r: &super::Record, space: &str, save: &str) -> Result<String, String> {
+    let save = save.trim();
+    if !r.touched().iter().any(|s| s == space) || !crate::mine::is_id(save) {
+        return Err(format!("there is no save {} on your branch in a space your change of spaces touches", save));
+    }
+    let ours = r.moves.iter().any(|m| m.in_save == save || m.out_save == save) || r.pointed.iter().any(|p| p.save == save);
+    let (_, repo) = ws.repo_of(space)?;
+    let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Err(format!("you have no branch in {}", space)) };
+    let all = crate::mine::saves(&repo, &d)?;
+    let Some(s) = all.iter().find(|s| s.id == save && s.live()) else { return Err(format!("there is no save {} on your branch in {}", save, space)) };
+    if ours || super::card::ours(&s.summary) {
+        return Err("that save is part of your change of spaces: undo the move instead".into());
+    }
+    let words = s.summary.clone();
+    ws.save(|| {
+        let (_, repo) = ws.repo_of(space)?;
+        let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
+        if crate::mine::saves(&repo, &d)?.iter().any(|x| x.id == save && x.live()) {
+            crate::mine::take_out(&repo, &d, save, who.by)?;
+        }
+        Ok(())
+    })?;
+    // the publish in progress, if any, goes on without it
+    Ok(format!("Took \u{201c}{}\u{201d} out of your branch in {}: it stays there, out of what is published; bring it back on {}'s Publish screen once your change of spaces is published", words, space, space))
 }
 
 fn edit_sentence(s: &str) -> String {

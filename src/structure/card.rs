@@ -59,7 +59,9 @@ pub fn headline_short(r: &Record) -> String {
 
 /// The card, as the page and the reviewer read it. `may_accept`: whoever looks may accept it (Part 7); `own`: it
 /// is their own branch; `require_review`: the server asks for another person's Accept.
-pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bool) -> Json {
+/// `sees_people`: whether the viewer may read who opens a space (the workspace's owner, an Owner of it): a merge's
+/// people question names them only then, and otherwise says how many (security review, nit).
+pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bool, sees_people: &dyn Fn(&str) -> bool) -> Json {
     let renames = publish::renames(ws, r);
     let problems = publish::problems(ws, r);
     let mut moves: Vec<Json> = Vec::new();
@@ -76,8 +78,8 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
             "from": from,
             "to": to,
             "merge": these.iter().any(|m| m.merge),
-            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub })).collect::<Vec<_>>(),
-            "words": format!("{} → {}: {}", from, to, these.iter().map(|m| match &m.renamed { Some(n) => format!("{} (as {})", m.name, n), None => m.name.clone() }).collect::<Vec<_>>().join(", ")),
+            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub, "with": m.with, "area": m.area, "checked": m.checked })).collect::<Vec<_>>(),
+            "words": move_words(from, to, &these),
         }));
     }
     let stubs: Vec<String> = r.moves.iter().filter(|m| m.stub).map(|m| format!("{} in {}, as a retired stub pointing at {}", m.name, m.from, m.to)).collect();
@@ -96,7 +98,9 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
         "stubs": stubs,
         "pointed": pointed,
         "renames": renames.iter().map(|(id, was, now)| json!({ "space": id, "was": was, "now": now })).collect::<Vec<_>>(),
-        "merges": r.merges.iter().map(|m| json!({ "from": m.from, "into": m.into, "same": m.same, "people": m.people, "add_people": m.add_people, "stays": m.stays })).collect::<Vec<_>>(),
+        "merges": r.merges.iter().map(|m| json!({ "from": m.from, "into": m.into, "same": m.same, "people": if sees_people(&m.from) { m.people.clone() } else { Vec::new() }, "people_count": m.people.len(), "add_people": m.add_people, "stays": m.stays })).collect::<Vec<_>>(),
+        "held": if own { publish::held(ws, r) } else { Vec::new() },
+        "seen": publish::seen(ws, r),
         "clashes": r.clashes,
         "touched": r.touched(),
         "problems": problems,
@@ -112,6 +116,44 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
         "after": after,
         "after_words": after_words(&after),
     })
+}
+
+/// One change's line on the card: "a → b: X, X-001 (came with X), takings (came with X) · the source shop_db copied into b,
+/// kept in a too · X in the area Sales · X was checked against a's data: graded again at Publish, checked in b again".
+fn move_words(from: &str, to: &str, these: &[&super::Move]) -> String {
+    let names = these
+        .iter()
+        .map(|m| {
+            let mut w = match &m.renamed {
+                Some(n) => format!("{} (as {})", m.name, n),
+                None => m.name.clone(),
+            };
+            if let Some(x) = &m.with {
+                w.push_str(&format!(" (came with {})", x));
+            }
+            w
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut out = format!("{} → {}: {}", from, to, names);
+    let copied: Vec<&str> = these.iter().flat_map(|m| m.copied.iter().map(|c| c.as_str())).collect();
+    if !copied.is_empty() {
+        out.push_str(&format!(" · the source{} {} copied into {}, kept in {} too", if copied.len() == 1 { "" } else { "s" }, copied.join(", "), to, from));
+    }
+    let areas: Vec<String> = these.iter().filter_map(|m| m.area.as_ref().map(|a| format!("{} in the area {}", m.new_name(), a))).collect();
+    if !areas.is_empty() {
+        out.push_str(&format!(" · {}", areas.join(", ")));
+    }
+    let checked: Vec<&str> = these.iter().filter(|m| m.checked).map(|m| m.name.as_str()).collect();
+    if !checked.is_empty() {
+        out.push_str(&format!(" · {} {} checked against {}'s data: graded again at Publish, and checked in {} again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to));
+    }
+    out
+}
+
+/// Whether a save's subject is one the change of structure makes itself.
+pub fn ours(subject: &str) -> bool {
+    OURS.iter().any(|o| subject.starts_with(o))
 }
 
 /// The subjects of the commits a change of structure makes itself: not "other saves".
