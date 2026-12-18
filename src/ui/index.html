@@ -5222,6 +5222,12 @@ function templatesUnion(picks){
   const n = (k) => new Set(ts.flatMap(t => t[k] || [])).size;
   return { entities: n('entities'), guardrails: n('guardrails'), words: n('words'), questions: n('questions'), packs: [...new Set(ts.flatMap(t => t.suggested_packs || []))] };
 }
+// what picking these templates together means (each template's `with`): Agency and D2C brand is a business that sells too
+function templatesNotes(picks){
+  const out = [];
+  (SPACE_TEMPLATES || []).filter(t => picks.includes(t.name)).forEach(t => Object.entries(t.with || {}).forEach(([other, said]) => { if (picks.includes(other) && !out.includes(said)) out.push(said); }));
+  return out.map(s => `<div class="hint" role="note">${esc(s)}</div>`).join('');
+}
 function pickTemplate(name, first){
   const ns = ui.ns; const on = new Set(ns.picks || []);
   if (on.has(name)) on.delete(name); else on.add(name);
@@ -5235,7 +5241,7 @@ function templateCardsHtml(first){
   const picks = ui.ns.picks || [];
   const cards = SPACE_TEMPLATES.map(t => { const on = picks.includes(t.name); return `<label class="card ${on ? 'sel' : ''} pointer"><div class="row"><input type="checkbox" ${on ? 'checked' : ''} onchange="pickTemplate(${jq(t.name)}, ${!!first})"><b>${esc(t.title)}</b></div><div class="hint indent">${esc(t.summary)}</div></label>`; }).join('');
   const u = templatesUnion(picks);
-  const sum = picks.length ? `<div>You start with: ${esc(plural(u.entities, 'entity', 'entities'))} · ${esc(plural(u.guardrails, 'guardrail'))} · ${esc(plural(u.questions, 'question'))} · no rows</div><div class="hint">Suggested packs: ${esc(u.packs.join(' · '))} (add them after, one click each)</div>` : `<div class="hint">Pick one or two: a business can be both, such as software and services. Everything is yours to rename or delete.</div>`;
+  const sum = picks.length ? `<div>You start with: ${esc(plural(u.entities, 'entity', 'entities'))} · ${esc(plural(u.guardrails, 'guardrail'))} · ${esc(plural(u.questions, 'question'))} · no rows</div><div class="hint">Suggested packs: ${esc(u.packs.join(' · '))} (add them after, one click each)</div>${templatesNotes(picks)}` : `<div class="hint">Pick one or two: a business can be both, such as software and services. Everything is yours to rename or delete.</div>`;
   return `<div class="label">A template (pick one or two)</div><div class="tpl-grid">${cards}</div>${sum}`;
 }
 // on Home: an empty space's "Start from a template", then for a space made from templates its suggested packs and,
@@ -5250,7 +5256,7 @@ function drawTemplatesHome(){
     ui.tplHome = ui.tplHome || [];
     const chips = SPACE_TEMPLATES.map(t => `<button type="button" class="chip pick ${ui.tplHome.includes(t.name) ? 'on' : ''}" aria-pressed="${ui.tplHome.includes(t.name)}" onclick="ui.tplHome=ui.tplHome.includes(${jq(t.name)})?ui.tplHome.filter(n=>n!==${jq(t.name)}):ui.tplHome.concat([${jq(t.name)}]);drawTemplatesHome()">${esc(t.title)}</button>`).join('');
     const u = templatesUnion(ui.tplHome);
-    h += `<div class="card"><b>This space is empty.</b><div>Start from a template: ${chips}</div>${ui.tplHome.length ? `<div class="hint">${esc(plural(u.entities, 'entity', 'entities'))} · ${esc(plural(u.guardrails, 'guardrail'))} · ${esc(plural(u.questions, 'question'))} · no rows. Suggested as one change: a person accepts it before AIs read it.</div><div class="row"><button class="primary small" onclick="suggestTemplates()">Suggest it</button></div>` : ''}<div class="hint">Or ask your AI: “suggest a structure for my business”.</div></div>`;
+    h += `<div class="card"><b>This space is empty.</b><div>Start from a template: ${chips}</div>${ui.tplHome.length ? `<div class="hint">${esc(plural(u.entities, 'entity', 'entities'))} · ${esc(plural(u.guardrails, 'guardrail'))} · ${esc(plural(u.questions, 'question'))} · no rows. Suggested as one change: a person accepts it before AIs read it.</div>${templatesNotes(ui.tplHome)}<div class="row"><button class="primary small" onclick="suggestTemplates()">Suggest it</button></div>` : ''}<div class="hint">Or ask your AI: “suggest a structure for my business”.</div></div>`;
   }
   if (started.length) {
     const used = ((O.manifest.uses || []).map(u => u.pack).filter(Boolean));

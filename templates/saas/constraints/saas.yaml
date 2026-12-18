@@ -6,8 +6,8 @@ constraints:
     severity: block
     rationale: An end before the start is a mistake in the dates, and it makes MRR and churn wrong.
   - id: SAAS-002
-    name: Seats are at least 1
+    name: A running subscription has at least 1 seat
     applies_to: Subscription
-    rule: seats == null || seats >= 1
+    rule: seats == null || seats >= 1 || ended_on != null
     severity: block
-    rationale: A subscription sold by seat covers someone; zero seats is a mistake or a cancelled subscription.
+    rationale: A running subscription sold by seat covers someone; zero seats is a mistake. One that has ended may drop to 0.

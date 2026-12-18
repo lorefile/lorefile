@@ -950,7 +950,8 @@ fn a_new_space_from_a_template_on_the_page_and_through_the_library() {
     let made = spaces.0.join("brand-one");
     assert!(made.join("types/variant.yaml").exists() && !made.join("template.yaml").exists());
     let manifest = fs::read_to_string(made.join("ontology.yaml")).unwrap();
-    assert!(manifest.contains("started_from: [d2c@1]") && manifest.starts_with("name: brand-one\n"), "{}", manifest);
+    // the name as it was typed (walk of 0.4.27), its folder the id
+    assert!(manifest.contains("started_from: [d2c@1]") && manifest.starts_with("name: Brand One\n"), "{}", manifest);
     // an unknown one is refused with the list, and no folder is left
     let r = page_post(&server, &cookie, "/api/spaces", &json!({ "name": "Brand Two", "from": "template:d2c,shop", "by": "Sam" }));
     assert_eq!(r.status, 400, "{}", r.body);
@@ -982,5 +983,6 @@ fn start_from_a_template_on_an_empty_space_is_one_suggestion_a_person_accepts_un
     let p: Json = serde_json::from_str(&fs::read_to_string(spaces.0.join("blank/.lorefile/proposals").join(format!("{}.json", id))).unwrap()).unwrap();
     assert_eq!(p["status"], "pending", "{}", p);
     assert_eq!(p["via"], "Sam via page", "{}", p);
-    assert_eq!(p["summary"], "Start from the SaaS and Services templates: 13 entities, 6 guardrails, 14 words, 10 open questions", "{}", p);
+    // the space says what it is already ("A business still to describe."), so the core's question for it is not asked
+    assert_eq!(p["summary"], "Start from the SaaS and Services templates: 14 entities, 7 guardrails, 14 words, 11 open questions", "{}", p);
 }

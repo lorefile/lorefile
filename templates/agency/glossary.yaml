@@ -1,7 +1,4 @@
 terms:
-  - term: retainer
-    means: Retainer
-    description: A client brand's standing agreement, a fee each month for an agreed amount of work.
   - term: scope creep
     means: Deliverable
     description: Work a client brand asks for that its retainer doesn't cover, done without being billed as extra.

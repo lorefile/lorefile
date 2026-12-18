@@ -226,6 +226,8 @@ pub struct Outcome {
     pub new_rows_more: usize,
     /// The open questions this change asks (`decided:` with `status: open`), three at most (`open_questions`).
     pub open_questions: Vec<Json>,
+    /// How many more it asks than `open_questions` lists (`open_questions_more`).
+    pub open_questions_more: usize,
     /// The commit a save on a branch made (`apply_draft`), never said in the answer: what a save's id comes from.
     pub branch_commit: Option<String>,
 }
@@ -419,6 +421,9 @@ impl Outcome {
         }
         if !self.open_questions.is_empty() {
             j["open_questions"] = json!(self.open_questions);
+            if self.open_questions_more > 0 {
+                j["open_questions_more"] = json!(self.open_questions_more);
+            }
         }
         if !self.files.is_empty() {
             j["files"] = json!(self.files);

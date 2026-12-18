@@ -1,6 +1,0 @@
-relationship: part_of_engagement
-from: Deliverable
-to: Engagement
-cardinality: many-to-one
-via: engagement_id
-description: The engagement a deliverable is part of. Rules here see `deliverable` and `engagement`.

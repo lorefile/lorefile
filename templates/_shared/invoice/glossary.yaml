@@ -1,0 +1,9 @@
+terms:
+  - term: revenue
+    means: Invoice.amount
+    description: The money customers pay you, from what you bill them. Invoices less credit notes, in the period they are issued; what else comes off is a question for you.
+    decided:
+      - id: revenue-rule
+        by: Space owner
+        statement: "What counts as revenue: do refunds, discounts and tax come off, and is it counted when billed or when paid?"
+        status: open

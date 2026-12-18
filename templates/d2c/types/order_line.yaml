@@ -1,12 +1,12 @@
 entity: OrderLine
 description: One variant in an order, with how many were bought and at what price.
 properties:
-  order_line_id: { type: string, key: true, description: "The id that names one line. Rename it to the line id your shop uses." }
+  order_line_id: { type: string, key: true, description: "The id that names one line. Map it to the line id your shop uses with the binding's `columns:`, or rename it." }
   order_id: { type: string, description: "The order it is part of." }
   variant_id: { type: string, description: "The variant bought." }
   quantity: { type: integer, description: "How many were bought." }
   unit_price: { type: number, description: "The price of one, before the line's discount." }
   discount: { type: number, description: "What discounts took off this line." }
 relationships:
-  line_of: { to: Order, cardinality: many-to-one, description: "The order this line is part of." }
-  line_variant: { to: Variant, cardinality: many-to-one, description: "The variant this line bought." }
+  line_of: { to: Order, cardinality: many-to-one, via: order_id, description: "The order this line is part of." }
+  line_variant: { to: Variant, cardinality: many-to-one, via: variant_id, description: "The variant this line bought." }

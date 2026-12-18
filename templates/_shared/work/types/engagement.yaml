@@ -1,0 +1,18 @@
+entity: Engagement
+description: >
+  A signed piece of work for one customer: a project with an end, or a retainer
+  that runs month after month for a fee (Retainer). What it covers, its price and
+  its dates are what was signed; a scope change is signed again.
+properties:
+  engagement_id: { type: string, key: true, description: "The id that names one engagement. Map it to the id your CRM or project tool uses with the binding's `columns:`, or rename it." }
+  customer_id: { type: string, description: "The customer it is for." }
+  offer_id: { type: string, description: "What was sold, from your list of offers. Empty when it was sold on its own terms." }
+  kind: { type: enum, values: [project, retainer], description: "A project, signed for a total, or a retainer, paid a fee each month (Retainer reads the rows whose kind is retainer)." }
+  name: { type: string, description: "What your team calls it." }
+  signed_on: { type: date, description: "The day it was signed." }
+  started_on: { type: date, description: "The day work started." }
+  ended_on: { type: date, description: "The day it ended. Empty while it runs." }
+  value: { type: number, description: "What a project was signed for in total, in your reporting currency. Empty for a retainer, whose fee is its `monthly_fee`." }
+relationships:
+  engaged_by: { to: Customer, cardinality: many-to-one, via: customer_id, description: "The customer this engagement is for." }
+  engagement_of: { to: Offer, cardinality: many-to-one, via: offer_id, description: "What was sold in this engagement, when it is one of your offers." }

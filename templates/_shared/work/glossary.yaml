@@ -1,0 +1,15 @@
+terms:
+  - term: retainer
+    means: Retainer
+    description: A customer's standing agreement, a fee each month for an agreed amount of work.
+  - term: billable hours
+    means: TimeEntry.billable
+    description: Hours on time entries that can be billed to the customer.
+    decided:
+      - id: billable-hours
+        by: Space owner
+        statement: Which hours are billable?
+        status: open
+  - term: utilisation
+    means: TimeEntry
+    description: Billable hours divided by the hours a person had to work in the period. The hours each person had aren't kept here yet; add them to Person, or say where they live.

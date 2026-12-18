@@ -42,7 +42,17 @@ pub struct Meta {
     pub suggested_packs: Vec<String>,
     #[serde(default)]
     pub areas: Vec<AreaSpec>,
+    /// What to say when another template is picked with this one, by that template's name: `{d2c: "…"}`.
+    #[serde(default)]
+    pub with: std::collections::BTreeMap<String, String>,
 }
+
+/// The last sentence of a new space's description until a person writes what the business does: a plain fact,
+/// never an instruction. Core's open question `what-we-sell` asks for it.
+pub const NOT_WRITTEN: &str = "What this business does is not written here yet.";
+
+/// The core's question whose answer is the space's description: left out when a space has one already.
+const DESCRIPTION_QUESTION: &str = "what-we-sell";
 
 /// An area a part places its entities in.
 #[derive(Debug, Clone, Deserialize)]
@@ -341,6 +351,20 @@ impl Bundle {
         Counts { entities: self.entities().len(), guardrails: self.guardrails().len(), words: self.words.len(), questions: self.questions().len() }
     }
 
+    /// What to say about the templates picked together (`with:`), each once.
+    pub fn notes(&self) -> Vec<String> {
+        let names: Vec<&str> = self.templates.iter().map(|t| t.name.as_str()).collect();
+        let mut out: Vec<String> = Vec::new();
+        for t in &self.templates {
+            for (other, said) in &t.with {
+                if names.contains(&other.as_str()) && !out.contains(said) {
+                    out.push(said.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// The packs worth adding, each once, in the templates' order.
     pub fn suggested_packs(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -366,14 +390,21 @@ impl Bundle {
         out
     }
 
-    /// The manifest of a new space: its name, the format, the areas and where it started from.
+    /// The manifest of a new space: its name as it was typed (its folder is `id`), a plain description, the
+    /// format, the areas and where it started from.
     pub fn manifest(&self, id: &str, title: &str) -> String {
-        let q = crate::people::yaml_scalar;
+        // plain where YAML reads it back as the same text, else quoted: a typed name is only ever a name
+        let q = |s: &str| -> String {
+            let plain = crate::people::yaml_scalar(s);
+            let same = serde_yaml::from_str::<Yaml>(&plain).ok().is_some_and(|v| v.as_str() == Some(s));
+            if same { plain } else { serde_json::to_string(s).unwrap_or_default() }
+        };
         let titles: Vec<String> = self.templates.iter().map(|t| t.title.clone()).collect();
+        let name = if title.trim().is_empty() { id } else { title.trim() };
         let mut out = format!(
             "name: {}\nversion: 0.1.0\ndescription: {}\nformat: {}\nareas:\n",
-            q(id),
-            q(&format!("{}. Started from the {} template{}. Say in one or two sentences what this business does and what the agents reading this should know first.", title.trim(), titles.join(" and "), if titles.len() == 1 { "" } else { "s" })),
+            q(name),
+            q(&format!("{}. Started from the {} template{}. {}", name, titles.join(" and "), if titles.len() == 1 { "" } else { "s" }, NOT_WRITTEN)),
             crate::schema::FORMAT
         );
         for a in &self.areas {
@@ -413,6 +444,7 @@ impl Bundle {
             "suggested_packs": self.suggested_packs(),
             "started_from": self.started_from(),
             "left_out": self.left_out,
+            "notes": self.notes(),
         })
     }
 }
@@ -445,7 +477,7 @@ pub fn list_json() -> Json {
         .into_iter()
         .filter_map(|m| {
             let b = assemble(std::slice::from_ref(&m.name)).ok()?;
-            let mut j = json!({ "name": m.name, "title": m.title, "summary": m.summary, "version": m.version });
+            let mut j = json!({ "name": m.name, "title": m.title, "summary": m.summary, "version": m.version, "with": m.with });
             if let (Some(o), Json::Object(more)) = (j.as_object_mut(), b.json()) {
                 o.extend(more);
             }
@@ -530,6 +562,11 @@ pub(crate) fn plan_add(ws: &crate::patch::Workspace, op: &Json) -> Result<Vec<cr
         at
     };
     let mut placed: Vec<String> = Vec::new();
+    // the space says what the business does already: the core's question asking for it is not asked
+    let described = !description_unwritten(&ont.manifest.description);
+    // a space with actions runs a guardrail only from an action that takes its entity, and none of its actions takes
+    // an entity a template adds: each would only warn (W127), so they are left out and named
+    let acts = !ont.actions.is_empty();
     for d in &b.defs {
         match &d.what {
             What::Entity { name, extends, where_field, .. } => {
@@ -537,6 +574,9 @@ pub(crate) fn plan_add(ws: &crate::patch::Workspace, op: &Json) -> Result<Vec<cr
                     continue;
                 }
                 let mut text = d.text.clone();
+                if described {
+                    text = without_question(&text, DESCRIPTION_QUESTION);
+                }
                 // a kind of an entity the space kept, whose rows it picks by a field that entity hasn't
                 if let (Some(p), Some(f)) = (extends, where_field) {
                     if is_kept(p) && !fields_of(p).iter().any(|x| x == f) {
@@ -555,6 +595,8 @@ pub(crate) fn plan_add(ws: &crate::patch::Workspace, op: &Json) -> Result<Vec<cr
                         kept.push(format!("guardrail {}", id));
                     } else if let Some(e) = about(applies_to).into_iter().find(|e| is_kept(e)) {
                         left.push(format!("guardrail {} (it is about your {})", id, e));
+                    } else if acts {
+                        left.push(format!("guardrail {} (no action of yours takes {}; it would never run)", id, about(applies_to).join(" or ")));
                     } else {
                         body.push_str(block);
                         ids.push(id.clone());
@@ -657,11 +699,38 @@ pub(crate) fn plan_add(ws: &crate::patch::Workspace, op: &Json) -> Result<Vec<cr
     if !left.is_empty() {
         said.push_str(&format!(". Left out: {}", left.join(", ")));
     }
+    for n in b.notes() {
+        said.push_str(&format!(". {}", n.trim_end_matches('.')));
+    }
     for p in patches.iter_mut() {
         p.summary = String::new();
     }
     patches[0].summary = said;
     Ok(patches)
+}
+
+/// Whether a space's description says nothing yet of what the business does: empty, or a new space's own
+/// placeholder (this one, or the instruction earlier builds wrote).
+fn description_unwritten(d: &str) -> bool {
+    let d = d.trim();
+    d.is_empty() || d.ends_with(NOT_WRITTEN) || d.contains("Say in one or two sentences what this business does")
+}
+
+/// A definition's text without its open question `id`: the entry's lines, and `decided:` when it was the only one.
+/// The templates' own files write an entry as `  - id:` lines under a top-level `decided:`; a test holds them to it.
+fn without_question(text: &str, id: &str) -> String {
+    let Some(at) = text.find("\ndecided:\n") else { return text.to_string() };
+    let (head, rest) = text.split_at(at + 1);
+    let (_, items) = blocks(&rest["decided:\n".len()..], "  - id:");
+    let want = format!("- id: {}", id);
+    let kept: Vec<&String> = items.iter().filter(|b| b.lines().next().map(str::trim) != Some(want.as_str())).collect();
+    if kept.len() == items.len() {
+        return text.to_string();
+    }
+    if kept.is_empty() {
+        return head.to_string();
+    }
+    format!("{}decided:\n{}", head, kept.into_iter().cloned().collect::<String>())
 }
 
 /// What `plan_add` would keep and leave out, for an answer that lists them: the first sentence of its plan.
@@ -702,18 +771,51 @@ mod tests {
     #[test]
     fn every_template_file_splits_into_its_items() {
         for m in all() {
-            assemble(&[m.name.clone()]).unwrap_or_else(|e| panic!("{}: {}", m.name, e));
+            let b = assemble(&[m.name.clone()]).unwrap_or_else(|e| panic!("{}: {}", m.name, e));
+            // `without_question` cuts an entry out of `decided:`, which comes last, each entry an `  - id:` line
+            for d in &b.defs {
+                if let Some(at) = d.text.find("\ndecided:\n") {
+                    let rest = &d.text[at + "\ndecided:\n".len()..];
+                    assert!(rest.lines().all(|l| l.starts_with("  ")), "{}: `decided:` comes last in {}", d.part, d.rel);
+                    assert_eq!(rest.lines().filter(|l| l.starts_with("  - ")).count(), rest.lines().filter(|l| l.starts_with("  - id: ")).count(), "{}", d.rel);
+                }
+            }
         }
         assert_eq!(names(), ["d2c", "saas", "services", "agency"]);
     }
 
     #[test]
+    fn a_question_is_cut_out_of_decided() {
+        let text = "entity: Offer\ndecided:\n  - id: a\n    by: X\n    statement: A?\n    status: open\n  - id: b\n    by: X\n    statement: B?\n    status: open\n";
+        assert_eq!(without_question(text, "a"), "entity: Offer\ndecided:\n  - id: b\n    by: X\n    statement: B?\n    status: open\n");
+        assert_eq!(without_question(&without_question(text, "a"), "b"), "entity: Offer\n");
+        assert_eq!(without_question(text, "c"), text);
+        let offer = assemble(&["d2c".into()]).unwrap().defs.into_iter().find(|d| d.rel == "types/offer.yaml").unwrap();
+        assert!(offer.text.contains("what-we-sell") && !without_question(&offer.text, DESCRIPTION_QUESTION).contains("decided:"));
+        assert!(description_unwritten("") && description_unwritten(&format!("Acme. {}", NOT_WRITTEN)) && !description_unwritten("We sell socks."));
+    }
+
+    #[test]
     fn saas_and_services_start_as_the_spec_says() {
         let b = assemble(&["saas".into(), "services".into()]).unwrap();
-        assert_eq!(b.counts(), Counts { entities: 13, guardrails: 6, words: 14, questions: 10 });
+        assert_eq!(b.counts(), Counts { entities: 14, guardrails: 7, words: 14, questions: 12 });
         assert_eq!(b.suggested_packs(), ["stripe", "amplitude", "crm"]);
         assert_eq!(b.started_from(), ["saas@1", "services@1"]);
         assert_eq!(b.entities().iter().filter(|e| *e == "Invoice").count(), 1);
+        // revenue is what is billed in a business that invoices (0.4.27 review, B7): never the price list
+        assert_eq!(b.words.iter().find(|w| w.term == "revenue").map(|w| w.means.as_str()), Some("Invoice.amount"));
+        assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    }
+
+    #[test]
+    fn revenue_is_what_a_shop_takes_or_what_is_billed() {
+        let shop = assemble(&["d2c".into()]).unwrap();
+        assert_eq!(shop.words.iter().find(|w| w.term == "revenue").map(|w| w.means.as_str()), Some("Order.total"));
+        // with a template that invoices, the invoice part comes first and its revenue is kept, said once
+        let both = assemble(&["d2c".into(), "saas".into()]).unwrap();
+        assert_eq!(both.words.iter().filter(|w| w.term == "revenue").map(|w| w.means.as_str()).collect::<Vec<_>>(), ["Invoice.amount"]);
+        assert!(both.left_out.iter().any(|l| l.contains("\"revenue\" from d2c")), "{:?}", both.left_out);
+        assert_eq!(both.questions().iter().filter(|q| q.starts_with("What counts as revenue")).count(), 1);
     }
 
     #[test]
@@ -724,10 +826,24 @@ mod tests {
     }
 
     #[test]
-    fn a_word_two_templates_say_two_ways_is_said_once() {
+    fn services_and_agency_share_one_retainer() {
+        // a retainer is one thing in both (0.4.27 review, S4, S9): a kind of Engagement, written once with the time spent on it
         let b = assemble(&["services".into(), "agency".into()]).unwrap();
         let retainer: Vec<&Word> = b.words.iter().filter(|w| w.term == "retainer").collect();
-        assert_eq!((retainer.len(), retainer[0].means.as_str()), (1, "Retainer"));
-        assert!(b.left_out.iter().any(|l| l.contains("\"retainer\" from services")), "{:?}", b.left_out);
+        assert_eq!((retainer.len(), retainer[0].means.as_str(), retainer[0].part.as_str()), (1, "Retainer", "work"));
+        assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+        for e in ["Engagement", "Retainer", "Deliverable", "TimeEntry"] {
+            assert_eq!(b.entities().iter().filter(|x| *x == e).count(), 1, "{}", e);
+        }
+        let agency = assemble(&["agency".into()]).unwrap();
+        assert!(agency.entities().contains(&"TimeEntry".to_string()), "{:?}", agency.entities());
+    }
+
+    #[test]
+    fn agency_and_d2c_say_what_picking_both_means() {
+        assert!(assemble(&["agency".into()]).unwrap().notes().is_empty());
+        let both = assemble(&["d2c".into(), "agency".into()]).unwrap();
+        assert_eq!(both.notes().len(), 1);
+        assert!(both.notes()[0].contains("Add a client space"), "{:?}", both.notes());
     }
 }

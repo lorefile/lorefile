@@ -54,7 +54,10 @@ const KINDS_RULE: &str = "Entities can be kinds of others (`extends`): a kind ge
 const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails, and often a source of its own (one client's or one brand's table), so ask `where_is` about the kind.";
 /// How to model, as every agent that may suggest is told it (0.4.14): the shapes Lorefile can use, each
 /// in one short sentence, and the warnings (W171, W172, W173) that answer when a suggestion misses one.
-const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. An entry is `status: open` only when it is a question a person must answer: write it as the question, ending in \"?\". A rule for how to record or read something (\"Record a counterproposal without inferring acceptance\") is not a question: put it in the description of the entity or field it is about. Why something was chosen (\"status stays text, new deals add states\") is a decision already made: `status: decided`, `by` the person who chose it, `at` the day; if nobody chose it but you, say it in the description and record no decision. When people call a field something else (\"POC\" for `onboarding_contact`), save it as a word that means `Entity.field`, never as text in the description. A description says what the thing is, in a paragraph: 2,000 characters at most (an area's 600); keep a thread or a document behind a link in it, and save what was decided as a decision. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. A decision's `by` is the person or team who said or decided it (a name or a role, as owners are). A document, an archive, a form, a system or another company is never a `by`: it goes in `source`. When a fact you were told names nobody, or you raise a question, `by` is the person you work for, never for a rule or a choice nobody made, never their company. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why. When a space is empty or nearly so, offer the business templates (`list_templates`) before inventing a structure, and ask which describe the business.";
+const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. An entry is `status: open` only when it is a question a person must answer: write it as the question, ending in \"?\". A rule for how to record or read something (\"Record a counterproposal without inferring acceptance\") is not a question: put it in the description of the entity or field it is about. Why something was chosen (\"status stays text, new deals add states\") is a decision already made: `status: decided`, `by` the person who chose it, `at` the day; if nobody chose it but you, say it in the description and record no decision. When people call a field something else (\"POC\" for `onboarding_contact`), save it as a word that means `Entity.field`, never as text in the description. A description says what the thing is, in a paragraph: 2,000 characters at most (an area's 600); keep a thread or a document behind a link in it, and save what was decided as a decision. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. A decision's `by` is the person or team who said or decided it (a name or a role, as owners are). A document, an archive, a form, a system or another company is never a `by`: it goes in `source`. When a fact you were told names nobody, or you raise a question, `by` is the person you work for, never for a rule or a choice nobody made, never their company. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why.";
+
+/// The line MODEL_RULES ends with where `list_templates` is offered (experimental).
+const TEMPLATES_RULE: &str = " When a space is empty or nearly so, offer the business templates (`list_templates`) before inventing a structure, and ask which describe the business.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 /// "This answer is wrong" (0.4.22): what an AI does when its person says an answer was wrong. A person files the
@@ -468,7 +471,7 @@ fn tool_list() -> Json {
 fn list_templates_tool() -> Json {
     json!({
         "name": "list_templates",
-        "description": "Read-only, experimental. The business templates a space can start from (D2C brand, SaaS, services, agency): each with what it brings, counted with its core (Customer, Person, Offer): its entities, guardrails, words, the open questions only the owner can answer, and the packs it suggests. A business may be two (software and services). Call it when a space is empty or nearly so, or the user asks you to set up or structure their space, before you invent a structure: offer the templates that fit and ask which describe the business. To use them, `propose_patch` with `op: add_template` and `templates`: one change a person accepts, never written straight away; what the space already has is kept, and the answer lists it.",
+        "description": "Read-only, experimental. The business templates a space can start from (D2C brand, SaaS, services, agency): each with what it brings, counted with its core (Customer, Person, Offer): its entities, guardrails, words, the open questions only the owner can answer, and the packs it suggests. A business may be two (software and services). Call it when a space is empty or nearly so, or the user asks you to set up or structure their space, before you invent a structure: offer the templates that fit and ask which describe the business. To use them, `propose_patch` with `op: add_template` and `templates`: one change a person accepts, never written straight away; what the space already has is kept, and the answer lists it. A template's `with` says what picking another with it means (Agency and D2C brand: a client brand's own shop goes in a space of its own). Templates belong to no space, so `space` is not needed.",
         "inputSchema": { "type": "object", "properties": {} }
     })
 }
@@ -1065,6 +1068,31 @@ impl<'a> Server<'a> {
 
     /// `add_template`'s answer (experimental) with what the space kept of its own (`kept`) and what the
     /// templates left out for it (`left_out`), as lists, beside the sentence in `summary`.
+    /// The whole summary of an empty or nearly empty space (fewer than 3 entities, none from a template), where
+    /// `list_templates` is offered: one line after its first paragraph naming the templates (0.4.27 review, S11), as
+    /// AIs read the summary first and may skip the server's text.
+    fn with_templates_line(&self, args: &Json, mut r: Json) -> Json {
+        let ont = self.ont;
+        let whole = ["area", "task"].iter().all(|k| args.get(*k).is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty())));
+        if !whole || r["isError"].as_bool() == Some(true) || ont.types.len() >= 3 || ont.manifest.extra.contains_key("started_from") {
+            return r;
+        }
+        let Some(md) = r["content"][0]["text"].as_str() else { return r };
+        let line = format!(
+            "This space {}: call `list_templates` and offer the business templates that fit before inventing a structure.",
+            match ont.types.len() {
+                0 => "is empty".to_string(),
+                n => format!("has only {} {}", n, if n == 1 { "entity" } else { "entities" }),
+            }
+        );
+        let md = match md.find("\n\n") {
+            Some(i) => format!("{}\n\n{}{}", &md[..i], line, &md[i..]),
+            None => format!("{}\n\n{}\n", md.trim_end(), line),
+        };
+        r["content"][0]["text"] = json!(md);
+        r
+    }
+
     fn with_template_kept(answer: Json, plan: &patch::BatchPlan) -> Json {
         let Some(said) = crate::templates::kept_sentence(&plan.summaries) else { return answer };
         let Some(mut j) = answer["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) else { return answer };
@@ -1101,10 +1129,11 @@ impl<'a> Server<'a> {
             }
             // what a chat card draws (0.4.20): the warnings after it, the rows it writes, the questions it asks
             out.warnings_after = Some(validate::validate(&after).diags.iter().filter(|d| d.level == crate::validate::Level::Warning).count());
-            let (rows, more, asks) = crate::card::save_extras(ont, &after);
+            let (rows, more, asks, asks_more) = crate::card::save_extras(ont, &after);
             out.new_rows = rows;
             out.new_rows_more = more;
             out.open_questions = asks;
+            out.open_questions_more = asks_more;
         }
     }
 
@@ -4970,7 +4999,7 @@ impl Hub<'_> {
             LARGE_SPACE,
             self.reads_words(),
             if self.mine.is_some() { ", then saved to your person's branch, which you read at once; the person publishes it" } else if self.edit.allow { ", then written" } else { ", and queued for a person to accept in the web page" },
-            MODEL_RULES,
+            [MODEL_RULES, if self.tools.has("list_templates") { TEMPLATES_RULE } else { "" }].concat(),
             KINDS_RULE,
             FILE_RECIPE,
             REFERENCES_RULE,
@@ -5287,6 +5316,10 @@ impl Hub<'_> {
                 if name == "spaces" {
                     return ok(Server::text(self.spaces_text(), false));
                 }
+                // the business templates belong to no space: answered whichever spaces this caller reaches
+                if name == "list_templates" {
+                    return ok(Server::text(Server::pretty(&crate::templates::list_json()), false));
+                }
                 // not offered in a build with no SQL; called anyway, it says what to do instead (0.4.21)
                 if !SQL_HERE && matches!(name, "query" | "sql" | "tables") {
                     return ok(Server::text(NO_SQL, true));
@@ -5347,7 +5380,11 @@ impl Hub<'_> {
                     list_name: (name == "releases").then(|| Server::arg_str(&args, &["name"])).flatten(),
                     private: args.get("include_private").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))),
                 };
-                let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| srv.call_tool(name, &args));
+                let templates_offered = name == "summary" && self.tools.has("list_templates");
+                let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| {
+                    let r = srv.call_tool(name, &args);
+                    if templates_offered { srv.with_templates_line(&args, r) } else { r }
+                });
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer
                 let note = |hub: &mut Self, mut r: Json| {
                     if hub.changed == Some(true) {

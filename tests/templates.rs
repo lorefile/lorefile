@@ -106,7 +106,10 @@ fn core_and_shared_parts_are_written_once_and_nothing_but_definitions() {
         }
         let needs_invoice = names.iter().any(|n| n != "d2c");
         assert_eq!(entities.contains_key("Invoice"), needs_invoice, "{:?}", names);
-        assert_eq!(entities.contains_key("Deliverable"), names.iter().any(|n| n == "services" || n == "agency"), "{:?}", names);
+        // the work part (a retainer is one thing in services and agencies, with the time spent on it)
+        for shared in ["Engagement", "Retainer", "Deliverable", "TimeEntry"] {
+            assert_eq!(entities.contains_key(shared), names.iter().any(|n| n == "services" || n == "agency"), "{:?}: {}", names, shared);
+        }
         // definitions only: no rows, no source, no binding, no data folder, no `uses:`, no template file
         for (rel, text) in &fs {
             assert!(!rel.starts_with("data/") && !rel.starts_with("sources/") && !rel.ends_with(".csv") && rel != "template.yaml", "{:?} wrote {}", names, rel);
@@ -114,10 +117,16 @@ fn core_and_shared_parts_are_written_once_and_nothing_but_definitions() {
                 assert!(!text.lines().any(|l| l.trim_start().starts_with(key)), "{:?}: {} has `{}`", names, rel, key);
             }
         }
-        // every entity has a key, its own or its parent's
+        // every entity has a key, its own or its parent's, and every link says which field holds the other end's key
         for (rel, text) in fs.iter().filter(|(r, _)| r.starts_with("types/")) {
             assert!(text.contains("key: true") || text.lines().any(|l| l.starts_with("extends: ")), "{}: {} has no key", names.join("+"), rel);
+            for link in text.lines().filter(|l| l.contains("{ to: ")) {
+                assert!(link.contains(" via: "), "{}: {} has a link with no via: {}", names.join("+"), rel, link);
+            }
         }
+        // a new space's description is a plain fact, never an instruction to the AIs that read it first
+        let manifest = &fs["ontology.yaml"];
+        assert!(manifest.contains("What this business does is not written here yet.") && !manifest.contains("Say in"), "{}", manifest);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
@@ -130,10 +139,10 @@ fn saas_and_services_start_as_the_spec_says_with_started_from() {
     assert!(manifest.contains("started_from: [saas@1, services@1]"), "{}", manifest);
     assert!(manifest.starts_with("name: sam-co\n") && manifest.contains("format: 5"), "{}", manifest);
     let count = |needle: &str| fs.values().map(|t| t.lines().filter(|l| l.trim_start().starts_with(needle)).count()).sum::<usize>();
-    assert_eq!(count("entity: "), 13);
+    assert_eq!(count("entity: "), 14);
     let guardrails: usize = fs.iter().filter(|(r, _)| r.starts_with("constraints/")).map(|(_, t)| t.lines().filter(|l| l.starts_with("  - id: ")).count()).sum();
-    assert_eq!(guardrails, 6, "guardrails");
-    assert_eq!(fs.values().map(|t| t.matches("status: open").count()).sum::<usize>(), 10, "questions");
+    assert_eq!(guardrails, 7, "guardrails");
+    assert_eq!(fs.values().map(|t| t.matches("status: open").count()).sum::<usize>(), 12, "questions");
     assert_eq!(fs["glossary.yaml"].lines().filter(|l| l.starts_with("  - term: ")).count(), 14, "words");
     // the two Billing areas are one
     assert_eq!(manifest.matches("- name: Billing").count(), 1, "{}", manifest);
@@ -187,4 +196,31 @@ fn each_suggested_pack_sits_beside_its_template_with_its_prefix() {
         assert!(said.is_empty(), "{} with {:?}:\n{}", t.name, t.suggested_packs, said.join("\n"));
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+#[test]
+fn a_key_renamed_as_its_description_allows_breaks_no_link() {
+    // every link says `via:` (0.4.27 review, S1): Customer keyed `account_id`, as a billing system may have it
+    for names in combinations() {
+        let (dir, _) = make(&names);
+        let path = dir.join("types/customer.yaml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("  customer_id: { type: string, key: true"), "{}", text);
+        std::fs::write(&path, text.replace("  customer_id: { type: string, key: true", "  account_id: { type: string, key: true")).unwrap();
+        let space = Space::load(&dir).unwrap();
+        let said: Vec<String> = space.validate().diagnostics().iter().map(|d| format!("{} {}", d.code, d.message)).collect();
+        assert!(said.is_empty(), "{:?}:\n{}", names, said.join("\n"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn a_new_space_keeps_the_name_it_was_given() {
+    // walk of 0.4.27: the typed name is the manifest's `name:`, as a rename writes it; the folder is its id
+    let dir = scratch("typed");
+    Space::create_from_templates(&dir, "Client: Brand C", &["d2c"]).unwrap();
+    let manifest = std::fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+    assert!(manifest.starts_with("name: \"Client: Brand C\"\n"), "{}", manifest);
+    assert!(manifest.contains("Client: Brand C. Started from the D2C brand template. What this business does is not written here yet."), "{}", manifest);
+    std::fs::remove_dir_all(&dir).ok();
 }

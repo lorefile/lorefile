@@ -819,12 +819,17 @@ fn list_templates_answers_and_add_template_waits_for_a_person_with_edits_allowed
     let names: Vec<&str> = list["templates"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["d2c", "saas", "services", "agency"]);
     let saas = &list["templates"][1];
-    assert_eq!((saas["counts"]["entities"].as_u64(), saas["counts"]["questions"].as_u64()), (Some(8), Some(7)), "{}", saas);
+    assert_eq!((saas["counts"]["entities"].as_u64(), saas["counts"]["questions"].as_u64()), (Some(8), Some(8)), "{}", saas);
+    // revenue is what is billed, never the price list (0.4.27 review, B7); agency says what picking D2C with it means
+    assert!(saas["words"].as_array().unwrap().iter().any(|w| w == "revenue"), "{}", saas);
+    assert!(list["templates"][3]["with"]["d2c"].as_str().unwrap_or("").contains("Add a client space"), "{}", list["templates"][3]);
     assert_eq!(saas["suggested_packs"], serde_json::json!(["stripe", "amplitude", "crm"]));
     // add_template on an empty space: one change, queued, nothing written, even with edits allowed
     let a = answer_of(&rpc(srv.port, tool_call(3, "propose_patch", serde_json::json!({ "op": "add_template", "templates": ["saas", "services"], "reason": "We sell software and managed services." }))));
     assert_eq!(a["written"], false, "{}", a);
-    assert_eq!(a["summary"], "Start from the SaaS and Services templates: 13 entities, 6 guardrails, 14 words, 10 open questions", "{}", a);
+    // the space says what it does already, so the core's question asking for it is not asked: 11 of 12
+    assert_eq!(a["summary"], "Start from the SaaS and Services templates: 14 entities, 7 guardrails, 14 words, 11 open questions", "{}", a);
+    assert_eq!((a["open_questions"].as_array().map(Vec::len), a["open_questions_more"].as_u64()), (Some(3), Some(8)), "{}", a);
     assert!(a["held"].as_str().unwrap_or("").contains("starts the space from a template"), "{}", a);
     assert_eq!((a["kept"].as_array().map(Vec::len), a["left_out"].as_array().map(Vec::len)), (Some(0), Some(0)), "{}", a);
     let id = a["queued"].as_str().expect("queued").to_string();
@@ -833,11 +838,12 @@ fn list_templates_answers_and_add_template_waits_for_a_person_with_edits_allowed
     // a person's Accept writes it, and the space is clean
     let body = accept_on_page(srv.port, &id);
     assert!(body.contains("\"written\":true"), "{}", body);
-    assert!(srv.dir.join("types/subscription.yaml").exists() && srv.dir.join("relationships/part_of_engagement.yaml").exists());
+    assert!(srv.dir.join("types/subscription.yaml").exists() && srv.dir.join("types/retainer.yaml").exists());
+    assert!(!fs::read_to_string(srv.dir.join("types/offer.yaml")).unwrap().contains("what-we-sell"));
     let manifest = fs::read_to_string(srv.dir.join("ontology.yaml")).unwrap();
     assert!(manifest.contains("started_from:") && manifest.contains("saas@1") && manifest.contains("services@1"), "{}", manifest);
     assert_eq!(fs::read_to_string(srv.dir.join("glossary.yaml")).unwrap().matches("  - term: ").count(), 14);
-    assert!(validated(&srv.dir).ends_with("13 types · 14 relationships · 6 rules · 0 actions · 0 sources · 0 errors · 0 warnings"), "{}", validated(&srv.dir));
+    assert!(validated(&srv.dir).ends_with("14 types · 14 relationships · 7 rules · 0 actions · 0 sources · 0 errors · 0 warnings"), "{}", validated(&srv.dir));
     // the same templates again: nothing to add, refused in words
     let again = rpc(srv.port, tool_call(4, "propose_patch", serde_json::json!({ "op": "add_template", "templates": "saas,services" })));
     assert!(again["result"]["isError"] == true && text(&again).contains("already started from saas and services"), "{}", again);
@@ -893,4 +899,54 @@ fn a_direct_token_still_waits_for_add_template() {
     assert!(a["queued"].as_str().is_some() && a["held"].as_str().unwrap_or("").contains("template"), "{}", a);
     assert!(!srv.dir.join("types/retainer.yaml").exists());
     assert_eq!(waiting(&srv.dir), 1);
+}
+
+#[test]
+fn an_empty_space_names_the_templates_where_they_are_offered_and_list_templates_needs_no_space() {
+    // 0.4.27 review, S11: the summary an AI reads first says so, as some clients skip the server's text;
+    // templates belong to no space; and a set of tools without list_templates is never told to call it
+    let top = std::env::temp_dir().join(format!("lorefile-mcp-http-tpl-ws-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&top);
+    fs::create_dir_all(top.join("empty/types")).unwrap();
+    fs::write(top.join("empty/ontology.yaml"), "name: empty\nformat: 5\n").unwrap();
+    fs::create_dir_all(top.join("full/types")).unwrap();
+    fs::write(top.join("full/ontology.yaml"), "name: full\nformat: 5\ndescription: A shop.\n").unwrap();
+    for e in ["Order", "Product", "Refund"] {
+        fs::write(top.join(format!("full/types/{}.yaml", e.to_lowercase())), format!("entity: {}\ndescription: One {} row.\nproperties:\n  {}_id: {{ type: string, key: true, description: The id. }}\n", e, e, e.to_lowercase())).unwrap();
+    }
+    let init = serde_json::json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}});
+    let r = stdio_with(&top, &[], &[init.clone(), tool_call(1, "list_templates", serde_json::json!({})), tool_call(2, "summary", serde_json::json!({ "space": "empty" })), tool_call(3, "summary", serde_json::json!({ "space": "full" }))]);
+    assert!(r[0]["result"]["instructions"].as_str().unwrap_or("").contains("offer the business templates (`list_templates`)"), "{}", r[0]);
+    assert!(r[1]["result"]["isError"] != true, "no `space` needed: {}", r[1]);
+    assert_eq!(answer_of(&r[1])["templates"].as_array().map(Vec::len), Some(4), "{}", r[1]);
+    assert!(text(&r[2]).contains("This space is empty: call `list_templates` and offer the business templates that fit before inventing a structure."), "{}", r[2]);
+    assert!(!text(&r[3]).contains("list_templates"), "three entities: {}", r[3]);
+    let s = stdio_with(&top, &["--tools", "stable"], &[init, tool_call(2, "summary", serde_json::json!({ "space": "empty" }))]);
+    let said = s[0]["result"]["instructions"].as_str().unwrap_or("").to_string();
+    assert!(!said.is_empty() && !said.contains("list_templates"), "{}", said);
+    assert!(!text(&s[1]).contains("list_templates"), "{}", s[1]);
+    let _ = fs::remove_dir_all(&top);
+}
+
+#[test]
+fn add_template_on_a_space_with_actions_leaves_out_the_guardrails_none_would_run() {
+    // 0.4.27 review: on the starter (it has an action), each template guardrail was a W127 after Accept
+    let dir = std::env::temp_dir().join(format!("lorefile-mcp-http-tpl-starter-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["init", dir.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let warnings = |d: &Path| -> Vec<String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--no-examples", "--dir", d.to_str().unwrap()]).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).lines().filter(|l| l.trim_start().starts_with("warn")).map(str::to_string).collect()
+    };
+    let before = warnings(&dir);
+    let srv = start(dir, 18274, &["--no-examples", "--allow-edit"]);
+    let a = answer_of(&rpc(srv.port, tool_call(1, "propose_patch", serde_json::json!({ "op": "add_template", "templates": ["d2c"], "reason": "We sell products online." }))));
+    let left: Vec<&str> = a["left_out"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
+    assert!(left.contains(&"guardrail D2C-001 (no action of yours takes Refund or Order; it would never run)") && left.contains(&"guardrail D2C-002 (no action of yours takes OrderLine; it would never run)"), "{:?}", left);
+    accept_on_page(srv.port, a["queued"].as_str().unwrap());
+    assert!(!srv.dir.join("constraints/d2c.yaml").exists());
+    // the starter's own warnings (its `owns` link says no `via:`), and not one more
+    assert_eq!(warnings(&srv.dir), before);
+    assert!(validated(&srv.dir).contains(" 0 errors"), "{}", validated(&srv.dir));
 }
