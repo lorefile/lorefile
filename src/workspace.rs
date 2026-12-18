@@ -150,16 +150,13 @@ fn check(to: &Path, from: &Path, id: &str) -> Result<(), String> {
 
 // ---- Part 14: a space's name, and which spaces are archived ----------------------------------------------
 //
-// The name is the manifest's `name:`; the archived spaces are a list in the workspace's `.lorefile/spaces.json`,
-// beside the sign-in files, never in a space's YAML. A workspace kept in a bucket answers the same questions
-// from its own list of spaces: `space_name`, `is_archived` and `archived` are the ones to call.
+// The name is the manifest's `name:`; which spaces are archived is the workspace's list of spaces
+// (`crate::space_list`, `.lorefile/spaces.json`), beside the sign-in files, never in a space's YAML: one list, on a
+// plain folder and on a workspace kept in a bucket alike. `space_name`, `is_archived` and `archived` are the ones to
+// call.
 
+use crate::space_list::State;
 use serde::{Deserialize, Serialize};
-
-/// The list of archived spaces, beside `team.json`.
-const SPACES: &str = "spaces.json";
-const SPACES_LOCK: &str = "spaces.lock";
-const SPACES_VERSION: u32 = 1;
 
 /// One archived space: its id, when and by whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,34 +167,13 @@ pub struct Archived {
     pub by: String,
 }
 
-/// `spaces.json`. A key this Lorefile doesn't know makes it unreadable: then everybody but the owner is refused
-/// every space (fail closed). A later `deleted` list has room here.
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SpacesFile {
-    version: u32,
-    #[serde(default)]
-    archived: Vec<Archived>,
-}
-
-fn spaces_file(root: &Path) -> PathBuf {
-    crate::team::file_of(root).with_file_name(SPACES)
-}
-
-/// The archived spaces of the workspace at `root`, oldest first. `Err` with why when the list can't be read:
-/// callers then treat every space as archived for everybody but the owner.
+/// The archived spaces of the workspace at `root`, oldest first. `Err` with why when its list of spaces can't be read:
+/// whoever asks is told so, and nothing is taken as archived or not.
 pub fn archived(root: &Path) -> Result<Vec<Archived>, String> {
-    let path = spaces_file(root);
-    let text = match crate::spaces::read_plain(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{} could not be read: {}", path.display(), e)),
-    };
-    let f: SpacesFile = serde_json::from_str(&text).map_err(|e| format!("{} could not be read: {}", path.display(), e))?;
-    if f.version != SPACES_VERSION {
-        return Err(format!("{} is version {}, and this Lorefile reads version {}", path.display(), f.version, SPACES_VERSION));
-    }
-    Ok(f.archived)
+    let list = crate::space_list::read(root)?;
+    let mut out: Vec<Archived> = list.archived().map(|(id, e)| Archived { id: id.clone(), at: e.at.clone().unwrap_or_default(), by: e.by.clone().unwrap_or_default() }).collect();
+    out.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
+    Ok(out)
 }
 
 /// Whether the space `id` is archived; a list that can't be read says yes (fail closed).
@@ -243,15 +219,6 @@ pub fn built_on(root: &Path, id: &str) -> Vec<String> {
     all.iter().filter(|(k, _)| k != id && !gone.iter().any(|a| &a.id == k)).filter(|(_, d)| uses_spaces(d).iter().any(|u| u == id || *u == name)).map(|(k, _)| k.clone()).collect()
 }
 
-fn write_spaces(root: &Path, archived: &[Archived]) -> Result<(), String> {
-    let path = spaces_file(root);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("could not save {}: {}", path.display(), e))?;
-    }
-    let text = serde_json::to_string_pretty(&SpacesFile { version: SPACES_VERSION, archived: archived.to_vec() }).map_err(|e| e.to_string())? + "\n";
-    crate::oauth::write_private(&path, &text).map_err(|e| format!("could not save {}: {}", path.display(), e))
-}
-
 /// Archive the space `id`, by `by`: hidden from everybody but the workspace's owner, read-only, nothing deleted.
 /// Refused for a space another space builds on (naming them), one that is archived already, or one the folder
 /// doesn't hold. A line in the team's log; `team.json` is written again, as version 2, so a Lorefile before this
@@ -263,15 +230,15 @@ pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
     if !on.is_empty() {
         return Err(format!("{} can't be archived: {} build{} on it. Archive {} first, or take `uses:` out of {}.", id, words(&on), if on.len() == 1 { "s" } else { "" }, if on.len() == 1 { "it" } else { "them" }, if on.len() == 1 { "it" } else { "them" }));
     }
-    {
-        let _lock = crate::bucket::list_lock(root, SPACES_LOCK)?;
-        let mut list = archived(root)?;
-        if list.iter().any(|a| a.id == id) {
+    // on a bucket, inside the request that saves: the list goes in with it
+    crate::space_list::change(root, |list| {
+        let e = list.spaces.entry(id.clone()).or_default();
+        if e.state == State::Archived {
             return Err(format!("{} is archived already", id));
         }
-        list.push(Archived { id: id.clone(), at: crate::oauth::stamp(chrono::Utc::now().timestamp()), by: by.to_string() });
-        write_spaces(root, &list)?;
-    }
+        (e.state, e.by, e.at) = (State::Archived, crate::space_list::person(by), Some(crate::oauth::stamp(chrono::Utc::now().timestamp())));
+        Ok(())
+    })?;
     let said = format!("archived {}", id);
     crate::team::log_line(root, by, "", &[id.clone()], &said);
     crate::team::write_again(root);
@@ -281,16 +248,13 @@ pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
 /// Restore an archived space, by `by`: everybody who opens it sees it again, as before.
 pub fn restore(root: &Path, id: &str, by: &str) -> Result<String, String> {
     let id = id.trim().to_string();
-    {
-        let _lock = crate::bucket::list_lock(root, SPACES_LOCK)?;
-        let mut list = archived(root)?;
-        let before = list.len();
-        list.retain(|a| a.id != id);
-        if list.len() == before {
-            return Err(format!("{} is not archived", id));
+    crate::space_list::change(root, |list| match list.spaces.get_mut(&id) {
+        Some(e) if e.state == State::Archived => {
+            (e.state, e.by, e.at) = (State::Live, None, None);
+            Ok(())
         }
-        write_spaces(root, &list)?;
-    }
+        _ => Err(format!("{} is not archived", id)),
+    })?;
     let said = format!("restored {}", id);
     crate::team::log_line(root, by, "", &[id.clone()], &said);
     crate::team::write_again(root);
@@ -383,7 +347,7 @@ pub fn rename(root: &Path, id: &str, name: &str, via: &str) -> Result<Option<Str
 /// and its id may be used again. The workspace's owner only, from Archived only, and `confirm` must be its id or its
 /// name, typed. Refused for a space another space builds on, archived ones too. A line in the team's log. A token's
 /// or a grant's list that named it shows it as gone from then on (#78, decision 3). A workspace kept in a bucket
-/// takes the entry off its own list instead. What happened, in words.
+/// takes the entry off its list, and never uses its folder in the bucket again. What happened, in words.
 pub fn delete(root: &Path, id: &str, confirm: &str, by: &str) -> Result<String, String> {
     let all = spaces_of(root, false)?;
     let (id, dir) = all.iter().find(|(k, _)| k == id.trim()).cloned().ok_or_else(|| format!("no space named '{}'", id.trim()))?;
@@ -399,12 +363,16 @@ pub fn delete(root: &Path, id: &str, confirm: &str, by: &str) -> Result<String, 
     if !on.is_empty() {
         return Err(format!("{} can't be deleted: {} build{} on it.", id, words(&on), if on.len() == 1 { "s" } else { "" }));
     }
-    {
-        let _lock = crate::bucket::list_lock(root, SPACES_LOCK)?;
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete {}: {}", dir.display(), e))?;
-        let mut list = archived(root)?;
-        list.retain(|a| a.id != id);
-        write_spaces(root, &list)?;
+    if crate::space_list::in_bucket(root) {
+        // the entry leaves the list, its folder in the bucket is never used again, and every server moves its folder
+        // here aside with its next look: this request saves the list alone, one space
+        crate::bucket::unlist(root, &id)?;
+    } else {
+        crate::space_list::change(root, |list| {
+            std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete {}: {}", dir.display(), e))?;
+            list.spaces.remove(&id);
+            Ok(())
+        })?;
     }
     let said = format!("deleted {} for good", id);
     crate::team::log_line(root, by, "", &[id.clone()], &said);

@@ -22,92 +22,19 @@ const TWO: &str = "This would change two spaces at once, and a workspace kept in
 /// Makes the bucket of a folder inside the workspace's: `""` for the first space, `"spaces/<number>/"` for another.
 type Maker = Arc<dyn Fn(&str) -> Box<dyn Bucket> + Send + Sync>;
 
-/// What `spaces.json` says: the first space's id; each space with its folder in the bucket (none for the first, which is
-/// at the address's own), its name and its state; and the folders of spaces deleted for good, never used again.
-///
-/// ```json
-/// { "first": "acme",
-///   "spaces": { "acme": {}, "client-globex": { "folder": "spaces/5d2f0a1b2c3d4e5f", "name": "Client Globex" },
-///               "launch": { "folder": "spaces/…", "state": "branch", "by": "Sam" },
-///               "old-client": { "folder": "spaces/…", "state": "archived" } },
-///   "retired": ["spaces/0011223344556677"] }
-/// ```
-///
-/// A key or a state this Lorefile doesn't know makes the list unreadable, so nothing it says is passed over: who sees a
-/// space may hang on it.
-#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Spaces {
-    pub first: String,
-    #[serde(default)]
-    pub spaces: BTreeMap<String, Entry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub retired: Vec<String>,
-}
-
-/// One space on the list.
-#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Entry {
-    /// Where it is in the bucket: `spaces/<number>`. None for the first space; none, too, for a space the request that
-    /// makes it lists before its folder is made.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
-    /// The name it is shown by, when it isn't its id: a rename changes this, never the id or the folder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "State::is_live")]
-    pub state: State,
-    /// Whose branch it is on, for a space in `State::Branch`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-}
+/// The workspace's list of spaces (`crate::space_list`): on a bucket it names the first space, and each space's folder.
+type Spaces = crate::space_list::List;
 
 use super::super::{Listed, Listing, State};
+use crate::space_list::id_ok;
 
-/// Whether a space's id can be one: as a folder of spaces names its spaces.
-fn id_ok(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 60 && crate::spaces::slug(id) == id && id.starts_with(|c: char| c.is_ascii_alphabetic())
-}
-
-/// Whether a folder of the bucket can be a space's: `spaces/` and 16 small hex digits.
-fn folder_ok(f: &str) -> bool {
-    f.strip_prefix("spaces/").is_some_and(|n| n.len() == 16 && n.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
-}
-
-/// Whether a name a space is shown by, or a person's name, can be one: a line of at most 60 characters.
-fn words_ok(w: &str) -> bool {
-    !w.trim().is_empty() && w.chars().count() <= 60 && !w.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-}
-
-impl Spaces {
-    /// A list with the first space alone.
-    fn of(first: &str) -> Spaces {
-        Spaces { first: first.to_string(), spaces: BTreeMap::from([(first.to_string(), Entry::default())]), retired: Vec::new() }
+/// The list from the bucket, or a working copy: a bucket's names its first space.
+fn read_list(bytes: &[u8]) -> Result<Spaces, String> {
+    let list = Spaces::read(bytes)?;
+    if list.first.is_none() {
+        return Err("its list of spaces names no first space, as a workspace kept in a bucket's list does".into());
     }
-
-    /// The list, once each id is a space's and each folder one of the bucket's: it comes from outside.
-    fn read(bytes: &[u8]) -> Result<Spaces, String> {
-        let mut s: Spaces = serde_json::from_slice(bytes).map_err(|e| format!("its list of spaces can't be read: a newer Lorefile may have written it ({})", e))?;
-        s.spaces.entry(s.first.clone()).or_default();
-        let bad = s.spaces.keys().find(|id| !id_ok(id)).map(|id| format!("the id {}", id.escape_debug()));
-        let folders: Vec<&String> = s.spaces.values().filter_map(|e| e.folder.as_ref()).chain(&s.retired).collect();
-        let bad = bad.or_else(|| folders.iter().find(|f| !folder_ok(f)).map(|f| format!("the folder {}", f.escape_debug())));
-        let bad = bad.or_else(|| s.spaces.iter().find(|(_, e)| e.name.as_ref().is_some_and(|n| !words_ok(n)) || e.by.as_ref().is_some_and(|b| !words_ok(b)) || (e.state == State::Branch) != e.by.is_some()).map(|(id, _)| format!("{} with a name, a state or a person it can't have", id)));
-        let first_moved = s.spaces.get(&s.first).is_some_and(|e| e.folder.is_some());
-        let twice = { let mut f = folders.clone(); f.sort(); f.windows(2).any(|w| w[0] == w[1]) };
-        match bad {
-            Some(what) => Err(format!("its list of spaces names {}, which can't be one of Lorefile's", what)),
-            None if first_moved => Err("its list of spaces gives the first space a folder, and the first space is at the address's own".into()),
-            None if twice => Err("its list of spaces names one folder twice".into()),
-            None => Ok(s),
-        }
-    }
-
-    /// The spaces in folders of their own, by id.
-    fn others(&self) -> BTreeMap<&String, &String> {
-        self.spaces.iter().filter_map(|(id, e)| Some((id, e.folder.as_ref()?))).collect()
-    }
+    Ok(list)
 }
 
 /// A number nobody else has, for a space's folder in the bucket: never one the list has, or had.
@@ -261,7 +188,7 @@ impl Home {
     /// bucket and a folder of spaces: the one named so, else the first by name.
     fn first_of(dir: &Path, maker: &Maker, by_address: String) -> Result<String, String> {
         if let Ok(bytes) = std::fs::read(dir.join(".lorefile").join(SPACES)) {
-            return Spaces::read(&bytes).map(|s| s.first).map_err(|e| format!("{}: {}", dir.display(), e));
+            return read_list(&bytes).map(|s| s.first().to_string()).map_err(|e| format!("{}: {}", dir.display(), e));
         }
         let b = maker("");
         match ask(&*b, CURRENT)? {
@@ -270,7 +197,7 @@ impl Home {
                 match named {
                     Some(file) => {
                         let list = ask(&*b, &file)?.filter(|l| is_whole(&file, l)).ok_or_else(|| format!("the bucket's list of spaces ({}) is not there whole", file))?;
-                        Spaces::read(&list).map(|s| s.first)
+                        read_list(&list).map(|s| s.first().to_string())
                     }
                     None => Ok(by_address),
                 }
@@ -365,7 +292,7 @@ impl Home {
             let first_space = self.first.changes(&fk.current).is_ok_and(|c| own(&c, &of_workspace));
             let changed: Vec<usize> = (0..books.len()).filter(|i| books[*i].changes(&ks[*i].current).is_ok_and(|c| own(&c, &|_| false))).collect();
             // a space the request listed (its state, its name) and didn't make
-            let unmade = self.list().map(|l| l.spaces.iter().any(|(id, e)| e.folder.is_none() && *id != l.first && !made.contains(id))).unwrap_or(false);
+            let unmade = self.list().map(|l| l.spaces.iter().any(|(id, e)| e.folder.is_none() && id != l.first() && !made.contains(id))).unwrap_or(false);
             let done: Result<bool, Stop> = match (made.len() + changed.len() + first_space as usize, made.first(), changed.first()) {
                 _ if unmade => Err(Stop::Said("This was not saved: it lists a space whose folder it didn't make.".into())),
                 (n, _, _) if n > 1 => Err(Stop::Said(TWO.into())),
@@ -446,7 +373,7 @@ impl Home {
         if !self.alone {
             return None;
         }
-        let list = Spaces::read(&std::fs::read(self.dir.join(".lorefile").join(SPACES)).ok()?).ok()?;
+        let list = read_list(&std::fs::read(self.dir.join(".lorefile").join(SPACES)).ok()?).ok()?;
         let n = 1 + list.others().len();
         (n > 1).then(|| format!("{} holds {} spaces, and this server's folder holds the first one. To serve all of them, start it on an empty folder: lorefile serve --dir <empty folder> --bucket {}", self.shown, n, self.shown))
     }
@@ -466,15 +393,14 @@ impl Home {
     /// The list of spaces, as this folder has it (the first space brings it in with its news).
     fn list(&self) -> Result<Spaces, String> {
         match std::fs::read(self.dir.join(".lorefile").join(SPACES)) {
-            Ok(bytes) => Spaces::read(&bytes).map_err(|e| format!("{}: {}", self.shown, e)),
+            Ok(bytes) => read_list(&bytes).map_err(|e| format!("{}: {}", self.shown, e)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Spaces::of(&self.first_id)),
             Err(e) => Err(format!("reading the list of spaces: {}", e)),
         }
     }
 
     fn write_list(&self, list: &Spaces) -> Result<(), String> {
-        let text = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-        keep(&crate::spaces::own_path(&self.dir, SPACES).map_err(|e| e.to_string())?, &[text, b"\n".to_vec()].concat())
+        keep(&crate::spaces::own_path(&self.dir, SPACES).map_err(|e| e.to_string())?, &list.text()?)
     }
 
     /// Whether the list and the spaces open here differ (a space made or deleted elsewhere): cheap, nothing locked for
@@ -499,8 +425,8 @@ impl Home {
     fn learn(&self, fk: &mut Known, moved: &dyn Fn(Moved), making: bool) -> Result<Moved, String> {
         let mut seen = Moved::default();
         let list = self.list()?;
-        if list.first != self.first_id {
-            return Err(format!("{} lists {} as its first space, and this folder has {} there: start the server with an empty folder", self.shown, list.first, self.first_id));
+        if list.first() != self.first_id {
+            return Err(format!("{} lists {} as its first space, and this folder has {} there: start the server with an empty folder", self.shown, list.first(), self.first_id));
         }
         // listed and not open here; open and listed at another folder of the bucket (a space whose id somebody else made
         // first), or listed no more (deleted for good): closed, and its folder moved aside
@@ -563,7 +489,7 @@ impl Home {
             return Err(format!("{} can't be a space's id in a bucket: letters, digits and dashes, starting with a letter", id));
         }
         let mut list = self.list()?;
-        if list.spaces.get(id).is_some_and(|e| e.folder.is_some()) || id == list.first {
+        if list.spaces.get(id).is_some_and(|e| e.folder.is_some()) || id == list.first() {
             return Err(format!("{} is a space of this workspace already", id));
         }
         let folder = new_folder(&list)?;
@@ -581,7 +507,7 @@ impl Home {
     fn make_and_list(&self, fk: &mut Known, moved: &dyn Fn(Moved), id: &str) -> Result<(), String> {
         // a folder whose notes say it is in the bucket already (a start that stopped between the two steps) keeps
         // its folder there
-        let was = known_bucket(&self.dir.join(id)).and_then(|b| b.strip_prefix(&format!("{}/", self.shown)).map(str::to_string)).filter(|f| folder_ok(f));
+        let was = known_bucket(&self.dir.join(id)).and_then(|b| b.strip_prefix(&format!("{}/", self.shown)).map(str::to_string)).filter(|f| crate::space_list::folder_ok(f));
         let folder = match was {
             Some(f) => f,
             None => new_folder(&self.list()?)?,
@@ -667,86 +593,64 @@ impl Home {
 }
 
 // --- what the other parts of Lorefile ask of a workspace's list ----------------------------------------------------
+//
+// Archive, restore and delete for good read and write the list through `crate::space_list` and `crate::workspace`, on
+// a plain folder and a bucket alike; these say what only a bucket's list says (whose branch a space is on, its folder).
 
-/// What a request that doesn't save says when it would change the list.
-#[cfg_attr(not(test), allow(dead_code))] // for rename, archive, spaces on a branch and delete (the access lane)
-const ONLY_IN_A_SAVE: &str = "the list of a workspace kept in a bucket changes only inside a request that saves";
-
-/// The workspace's first space, as the working copy's own note says; `None` when `root` is no workspace kept in a bucket.
-#[cfg_attr(not(test), allow(dead_code))] // for rename, archive, spaces on a branch and delete (the access lane)
-fn first_here(root: &Path) -> Option<String> {
-    let note: Json = serde_json::from_slice(&std::fs::read(root.join(".lorefile").join(KNOWN)).ok()?).ok()?;
-    (note["workspace"] == true).then(|| note["first"].as_str().map(str::to_string)).flatten()
-}
-
-/// The list as the working copy `root` has it; `None` when it is no workspace kept in a bucket.
-#[cfg_attr(not(test), allow(dead_code))] // for rename, archive, spaces on a branch and delete (the access lane)
-fn list_at(root: &Path) -> Result<Option<Spaces>, String> {
-    let Some(first) = first_here(root) else { return Ok(None) };
-    match std::fs::read(root.join(".lorefile").join(SPACES)) {
-        Ok(bytes) => Spaces::read(&bytes).map(Some),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(Spaces::of(&first))),
-        Err(e) => Err(format!("reading the list of spaces: {}", e)),
+/// Each space of the workspace kept in a bucket whose working copy is `root`, with its name and state; `Ok(None)` when
+/// `root` is none (a plain folder, or a space alone in a bucket); `Err` with why when its list can't be read.
+pub(crate) fn listed(root: &Path) -> Result<Option<Vec<Listed>>, String> {
+    if !crate::space_list::in_bucket(root) {
+        return Ok(None);
     }
-}
-
-#[cfg_attr(not(test), allow(dead_code))] // for rename, archive, spaces on a branch and delete (the access lane)
-fn put_list(root: &Path, list: &Spaces) -> Result<(), String> {
-    let text = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    // what goes out passes what comes in
-    Spaces::read(&text)?;
-    keep(&crate::spaces::own_path(root, SPACES).map_err(|e| e.to_string())?, &[text, b"\n".to_vec()].concat())
-}
-
-/// Each space of the workspace kept in a bucket whose working copy is `root`, with its name and state; `None` when
-/// `root` is none (a plain folder, or a space alone in a bucket), and the caller keeps these where it does elsewhere.
-#[cfg_attr(not(test), allow(dead_code))] // for rename, archive, spaces on a branch and delete (the access lane)
-pub(crate) fn listed(root: &Path) -> Option<Vec<Listed>> {
-    let list = list_at(root).ok()??;
-    Some(list.spaces.iter().map(|(id, e)| Listed { id: id.clone(), name: e.name.clone(), state: e.state, by: e.by.clone(), first: *id == list.first }).collect())
+    let list = crate::space_list::read(root)?;
+    Ok(Some(list.spaces.iter().map(|(id, e)| Listed { id: id.clone(), name: e.name.clone(), state: e.state, by: e.by.clone(), first: id == list.first() }).collect()))
 }
 
 /// Change how the space `id` is listed (its name, its state, whose branch it is on), inside a request that saves: the
 /// change goes into the bucket with that request's save, with one swap of the first space's `current.json`, and a
 /// clash with another server answers the request again. A space this request is making may be listed before its folder
 /// is made. Nothing moves in the bucket.
-#[cfg_attr(not(test), allow(dead_code))] // for rename, archive, spaces on a branch and delete (the access lane)
 pub(crate) fn relist(root: &Path, id: &str, change: impl FnOnce(&mut Listing)) -> Result<(), String> {
-    if !super::super::writing() {
-        return Err(ONLY_IN_A_SAVE.into());
+    if !crate::space_list::in_bucket(root) {
+        return Err(format!("{} is no workspace kept in a bucket", root.display()));
     }
-    let mut list = list_at(root)?.ok_or_else(|| format!("{} is no workspace kept in a bucket", root.display()))?;
     if !id_ok(id) {
         return Err(format!("{} can't be a space's id in a bucket", id));
     }
-    let e = list.spaces.entry(id.to_string()).or_default();
-    let mut l = Listing { name: e.name.clone(), state: e.state, by: e.by.clone() };
-    change(&mut l);
-    (e.name, e.state, e.by) = (l.name, l.state, l.by);
-    put_list(root, &list)
+    crate::space_list::change(root, |list| {
+        let e = list.spaces.entry(id.to_string()).or_default();
+        let mut l = Listing { name: e.name.clone(), state: e.state, by: e.by.clone() };
+        change(&mut l);
+        if l.state != e.state {
+            e.at = (l.state == State::Archived).then(|| crate::oauth::stamp(chrono::Utc::now().timestamp()));
+        }
+        (e.name, e.state, e.by) = (l.name, l.state, l.by);
+        Ok(())
+    })
 }
 
 /// Delete the space `id` for good, inside a request that saves: it leaves the list, and its folder in the bucket is never
 /// used again (`retired`). Only an archived space, and never the first. Its files stay in the bucket, to be taken away by
 /// a step of their own; every server closes it, and moves its folder here aside, with its next look.
-#[cfg_attr(not(test), allow(dead_code))] // for rename, archive, spaces on a branch and delete (the access lane)
 pub(crate) fn unlist(root: &Path, id: &str) -> Result<(), String> {
-    if !super::super::writing() {
-        return Err(ONLY_IN_A_SAVE.into());
+    if !crate::space_list::in_bucket(root) {
+        return Err(format!("{} is no workspace kept in a bucket", root.display()));
     }
-    let mut list = list_at(root)?.ok_or_else(|| format!("{} is no workspace kept in a bucket", root.display()))?;
-    if id == list.first {
-        return Err(format!("{} is the workspace's first space, which keeps its people, tokens and connections: it can't be deleted", id));
-    }
-    match list.spaces.get(id) {
-        Some(e) if e.state == State::Archived => {}
-        Some(_) => return Err(format!("{} is not archived: archive it first, then delete it", id)),
-        None => return Err(format!("no space named '{}'", id)),
-    }
-    if let Some(folder) = list.spaces.remove(id).and_then(|e| e.folder) {
-        list.retired.push(folder);
-    }
-    put_list(root, &list)
+    crate::space_list::change(root, |list| {
+        if id == list.first() {
+            return Err(format!("{} is the workspace's first space, which keeps its people, tokens and connections: it can't be deleted", id));
+        }
+        match list.spaces.get(id) {
+            Some(e) if e.state == State::Archived => {}
+            Some(_) => return Err(format!("{} is not archived: archive it first, then delete it", id)),
+            None => return Err(format!("no space named '{}'", id)),
+        }
+        if let Some(folder) = list.spaces.remove(id).and_then(|e| e.folder) {
+            list.retired.push(folder);
+        }
+        Ok(())
+    })
 }
 
 /// A file of the bucket, asked for patiently; `None` when there is none.
@@ -763,50 +667,5 @@ fn ask(b: &dyn Bucket, name: &str) -> Result<Option<Vec<u8>>, String> {
             Err(Fail::Moved) => return Ok(None),
         }
         wait = (wait * 2).min(Duration::from_secs(2));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_list_of_spaces_from_outside_names_only_spaces_and_folders_of_lorefiles() {
-        let good = json!({ "first": "acme", "spaces": { "acme": { "name": "Acme Co" }, "client-globex": { "folder": "spaces/5d2f0a1b2c3d4e5f", "name": "Client Globex" }, "acme-dev": { "folder": "spaces/a8137c0011223344", "state": "archived" }, "launch": { "folder": "spaces/0123456789abcdef", "state": "branch", "by": "Sam" } }, "retired": ["spaces/ffeeddccbbaa9988"] });
-        let read = Spaces::read(good.to_string().as_bytes()).unwrap();
-        assert_eq!(read.others().len(), 3);
-        assert_eq!(serde_json::to_value(&read).unwrap(), good, "written back as it was read");
-        let entry = |k: &str, v: Json| {
-            let mut bad = good.clone();
-            bad["spaces"][k] = v;
-            bad
-        };
-        let folder = |f: &str| json!({ "folder": f });
-        let bads = [
-            entry("../x", folder("spaces/1111111111111111")),
-            entry("Globex", folder("spaces/1111111111111111")),
-            entry("x", folder("spaces/../../etc")),
-            entry("x", folder("spaces/5D2F0A1B2C3D4E5F")),
-            entry("x", folder("main/5d2f0a1b2c3d4e5f")),
-            entry("x", folder("spaces/5d2f")),
-            entry("acme", folder("spaces/0011223344556677")),
-            entry("y", folder("spaces/a8137c0011223344")),
-            entry("y", folder("spaces/ffeeddccbbaa9988")),
-            entry("y", json!({ "folder": "spaces/1111111111111111", "state": "deleted" })),
-            entry("y", json!({ "folder": "spaces/1111111111111111", "state": "branch" })),
-            entry("y", json!({ "folder": "spaces/1111111111111111", "by": "Sam" })),
-            entry("y", json!({ "folder": "spaces/1111111111111111", "name": "a\nb" })),
-            entry("y", json!({ "folder": "spaces/1111111111111111", "areas": {} })),
-        ];
-        for bad in bads {
-            assert!(Spaces::read(bad.to_string().as_bytes()).is_err(), "{}", bad);
-        }
-        let mut later = good.clone();
-        later["deleting"] = json!(["x"]);
-        assert!(Spaces::read(later.to_string().as_bytes()).unwrap_err().contains("newer Lorefile"));
-        assert!(Spaces::read(br#"{ "first": "../x", "spaces": {} }"#).is_err());
-        assert_eq!(first_id_of("restaurant", "acme/"), "acme");
-        assert_eq!(first_id_of("restaurant", "teams/Acme Co/"), "acme-co");
-        assert_eq!(first_id_of("restaurant", ""), "restaurant");
     }
 }

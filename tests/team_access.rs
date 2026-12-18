@@ -1303,13 +1303,14 @@ fn a_workspace_from_the_library_renames_archives_and_restores_and_a_name_in_uses
     ws.restore(HIDDEN, "Dana").unwrap();
     assert!(ws.archived().unwrap().is_empty());
     assert!(ws.restore(HIDDEN, "Dana").is_err(), "not archived");
-    // a list this Lorefile can't read hides every space from everybody but the owner
+    // a list this Lorefile can't read is said to whoever asks, the owner too: no space is shown, none is hidden silently
     fs::write(f.0.join(".lorefile/spaces.json"), "{\"version\": 1, \"archived\": [], \"deleted\": []}").unwrap();
     assert!(matches!(ws.archived(), Err(lorefile::Error::Io { .. })));
     let link = Team::open(&f.0).unwrap().add("Kit").unwrap();
     let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT)).unwrap();
-    let kit = Browser::open(server.addr(), &link);
-    assert!(kit.get("/api/spaces")["spaces"].as_array().unwrap().iter().all(|s| s["builtin"] == true), "fail closed");
-    assert_eq!(Browser::owner(&server).get("/api/spaces")["spaces"].as_array().unwrap().iter().filter(|s| s["builtin"] != true).count(), 4);
+    for b in [Browser::open(server.addr(), &link), Browser::owner(&server)] {
+        let r = b.send("GET", "/api/spaces", &[], None);
+        assert!(r.status == 503 && r.json()["error"].as_str().is_some_and(|e| e.contains("list of spaces can't be read")), "{}", r.body);
+    }
     server.stop().unwrap();
 }

@@ -27,9 +27,10 @@ pub struct Reach {
     pub archived: Vec<String>,
     /// The workspace's owner on the page: an archived space opens for it, read-only.
     pub sees_archived: bool,
-    /// The list of archived spaces could not be read: every space of the workspace is hidden from it, unless it
+    /// Why the workspace's list of spaces could not be read: the server answers with this rather than with what it
+    /// reaches (one list, one meaning), and every space of the workspace stays closed to it meanwhile, unless it
     /// `sees_archived` (fail closed).
-    pub archive_unread: bool,
+    pub archive_unread: Option<String>,
     /// Spaces made on somebody else's branch that it must not see (changing spaces on a branch, Part 2): they
     /// aren't there, to it, until that branch is published.
     pub hidden: Vec<String>,
@@ -47,12 +48,12 @@ pub fn cap_of(level: Level) -> Role {
 impl Reach {
     /// The workspace's owner: every space, as Owner.
     pub fn owner() -> Reach {
-        Reach { access: Access::every(Role::Owner), cap: None, list: None, person: None, archived: Vec::new(), sees_archived: true, archive_unread: false, hidden: Vec::new() }
+        Reach { access: Access::every(Role::Owner), cap: None, list: None, person: None, archived: Vec::new(), sees_archived: true, archive_unread: None, hidden: Vec::new() }
     }
 
     /// One that follows `access`, capped by `cap`, narrowed by `list`, for `person`, with no space archived.
     pub fn of(access: Access, cap: Option<Level>, list: Option<Vec<String>>, person: Option<String>) -> Reach {
-        Reach { access, cap, list, person, archived: Vec::new(), sees_archived: false, archive_unread: false, hidden: Vec::new() }
+        Reach { access, cap, list, person, archived: Vec::new(), sees_archived: false, archive_unread: None, hidden: Vec::new() }
     }
 
     /// The same, with these spaces on somebody else's branch hidden (`crate::structure::hidden`).
@@ -65,7 +66,7 @@ impl Reach {
     pub fn with_archived(mut self, archived: Result<Vec<String>, String>) -> Reach {
         match archived {
             Ok(a) => self.archived = a,
-            Err(_) => self.archive_unread = true,
+            Err(why) => self.archive_unread = Some(why),
         }
         self
     }
@@ -85,7 +86,7 @@ impl Reach {
         }
         // an archived space is hidden from everybody but the owner, who reads it (Part 14); a list that can't be
         // read hides every space of the workspace (never a shipped example) from everybody else
-        if !self.sees_archived && (self.is_archived(id) || (self.archive_unread && !id.starts_with('@'))) {
+        if !self.sees_archived && (self.is_archived(id) || (self.archive_unread.is_some() && !id.starts_with('@'))) {
             return None;
         }
         if self.sees_archived && self.is_archived(id) {
@@ -100,7 +101,7 @@ impl Reach {
 
     /// Whether some space may be closed to it: a person's list, a list of its own, or a space archived.
     pub fn limited(&self) -> bool {
-        self.list.is_some() || self.access.spaces().is_some() || (!self.sees_archived && (self.archive_unread || !self.archived.is_empty()))
+        self.list.is_some() || self.access.spaces().is_some() || (!self.sees_archived && (self.archive_unread.is_some() || !self.archived.is_empty()))
     }
 
     /// The spaces of `ids` it opens, in their order.

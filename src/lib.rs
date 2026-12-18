@@ -240,6 +240,7 @@ mod warehouse;
 mod webhook;
 #[cfg(feature = "serve")]
 mod workspace;
+mod space_list;
 #[cfg(feature = "cli")]
 mod cli;
 

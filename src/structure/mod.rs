@@ -410,7 +410,7 @@ impl Ws<'_> {
     /// Whether this workspace is kept in a bucket that lists its spaces (slice B): its list says which space is on a
     /// branch, live or archived.
     pub fn listed(&self) -> bool {
-        crate::bucket::listed(self.root).is_some()
+        crate::space_list::in_bucket(self.root)
     }
 
     /// A space of the workspace's own (never a shipped one), by id: its folder.

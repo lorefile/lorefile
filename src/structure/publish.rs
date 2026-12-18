@@ -76,33 +76,18 @@ fn save(ws: &Ws, p: &Publishing, was: Option<&str>) -> Result<String, Swap> {
     ws.records.write(NAME, &text, was)
 }
 
-// ---- archive: the access lane's (Part 14), or a bucket's list (slice B) ---------------------------------------
-//
-// On a workspace kept in a bucket the list of spaces says which is archived (`bucket::listed`, state `archived`); on a
-// plain folder the access lane's list does (`workspace::is_archived`). The two must not be read for each other: on a
-// bucket `.lorefile/spaces.json` is slice B's list.
+// ---- archive: the workspace's list of spaces, on a plain folder and a bucket alike (Part 14, slice B) -----------
 
 /// Whether the space `id` is archived; a list that can't be read says yes (fail closed).
 pub fn archived(root: &Path, id: &str) -> bool {
-    match crate::bucket::listed(root) {
-        Some(list) => list.iter().any(|l| l.id == id && l.state == crate::bucket::State::Archived),
-        None => crate::workspace::is_archived(root, id),
-    }
+    crate::workspace::is_archived(root, id)
 }
 
-/// Archive the space `id` (one save): hidden from everybody but the owner, nothing deleted. On a bucket its list
-/// entry says so; on a plain folder the access lane's `workspace::archive` (with its log line), which refuses a space
-/// another builds on, as `problems` says before the first step.
+/// Archive the space `id` (one save): hidden from everybody but the owner, nothing deleted, with a line in the team's
+/// log. `workspace::archive` refuses a space another builds on, as `problems` says before the first step.
 pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
     if archived(root, id) {
         return Ok(format!("{} is archived already", id));
-    }
-    if crate::bucket::listed(root).is_some() {
-        crate::bucket::relist(root, id, |l| {
-            l.state = crate::bucket::State::Archived;
-            l.by = None;
-        })?;
-        return Ok(format!("archived {}", id));
     }
     crate::workspace::archive(root, id, by)
 }
@@ -376,7 +361,7 @@ fn live(ws: &Ws, p: &Publishing, rec: Option<&Record>, id: &str, by: &str) -> Re
         crate::team::set_role(ws.root, &row.name, id, Some(o.role), by, false).map_err(|e| format!("{} could not be given {}: {}", row.name, id, fail_words(e)))?;
     }
     // on a bucket its list entry goes from `branch` to `live`, with the same save
-    if crate::bucket::listed(ws.root).is_some_and(|l| l.iter().any(|x| x.id == id && x.state == crate::bucket::State::Branch)) {
+    if crate::bucket::listed(ws.root)?.is_some_and(|l| l.iter().any(|x| x.id == id && x.state == crate::bucket::State::Branch)) {
         crate::bucket::relist(ws.root, id, |l| {
             l.state = crate::bucket::State::Live;
             l.by = None;

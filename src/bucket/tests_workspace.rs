@@ -321,7 +321,7 @@ fn the_list_carries_names_and_states_and_a_deleted_space_never_comes_back() {
     })
     .unwrap();
     let bb = workspace(&b, &rb);
-    let seen = listed(&rb).unwrap();
+    let seen = listed(&rb).unwrap().unwrap();
     let get = |id: &str| seen.iter().find(|l| l.id == id).cloned().unwrap();
     assert_eq!((get("acme").name.as_deref(), get("acme").first), (Some("Acme Co"), true));
     assert_eq!((get("launch").state, get("launch").by.as_deref()), (State::Branch, Some("Sam")));
@@ -339,7 +339,7 @@ fn the_list_carries_names_and_states_and_a_deleted_space_never_comes_back() {
     bb.read_in(None, &nothing, |_| ());
     std::thread::sleep(Duration::from_millis(2100));
     bb.read_in(None, &nothing, |_| ());
-    assert!(!rb.join("launch").exists() && listed(&rb).unwrap().iter().all(|l| l.id != "launch"), "and on the other server");
+    assert!(!rb.join("launch").exists() && listed(&rb).unwrap().unwrap().iter().all(|l| l.id != "launch"), "and on the other server");
     // a workspace file, saved once with the lists, on every server
     a.write(&nothing, |_| std::fs::write(ra.join(".lorefile/workspace-publishing.json"), "{\"moving\": \"Invoice\"}\n").unwrap()).unwrap();
     assert!(json_of(&b, "acme/current.json")["files"]["workspace-publishing.json"].is_string());

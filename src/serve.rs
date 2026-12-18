@@ -457,10 +457,18 @@ fn page_reach(req: &Asked, ctx: &Ctx) -> Reach {
     r.with_archived(archived_ids(ctx)).with_hidden(hidden)
 }
 
-/// The workspace's archived spaces (Part 14), by id; `Err` when their list can't be read (then they are hidden
-/// from everybody but the owner).
+/// The workspace's archived spaces (Part 14), by id; `Err` when its list of spaces can't be read (`list_unread`).
 fn archived_ids(ctx: &Ctx) -> std::result::Result<Vec<String>, String> {
     crate::workspace::archived(&ctx.root).map(|l| l.into_iter().map(|a| a.id).collect())
+}
+
+/// What a request for the workspace's spaces (`/api/…`, `/mcp`) is answered when its list of spaces can't be read: why,
+/// the file named, for everybody, the owner too, rather than every space hidden or none archived. Sign-in and sign-out
+/// still answer.
+fn list_unread(req: &Asked, ctx: &Ctx) -> Option<Resp> {
+    let asks = (req.path.starts_with("/api/") && req.path != "/api/login" && req.path != "/api/logout") || req.path == "/mcp";
+    let why = req.reach(ctx).archive_unread.filter(|_| asks)?;
+    Some(json_response_private(503, &json!({ "error": format!("The workspace's list of spaces can't be read, so no space is shown until it is fixed: {}", why), "list_unread": true })))
 }
 
 /// What a caller of `/mcp` reaches (access per space, Part 5): a person's token or connection follows its
@@ -6002,6 +6010,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     if let (true, Some(o), Some(origin)) = (oauth, &ctx.oauth, &public) {
         return oauth_answer(req, origin, o, reg, ctx);
     }
+    // a list of spaces that can't be read hides nothing silently: whatever asks for the workspace's spaces is told why
+    if let Some(no) = list_unread(req, ctx) {
+        return no;
+    }
     let (edit, single) = (ctx.edit, ctx.single);
     let root_s: &str = &ctx.root_s;
     let (method, path, params, prefix_space, body_text) = (req.method.clone(), req.path.clone(), &req.params, &req.space, &req.body);
@@ -7877,6 +7889,11 @@ fn mcp_stream(req: Request, asked: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who
     let space = asked.space.as_deref();
     if let Some(resp) = stream_refused(asked, ctx) {
         let _ = req.respond(resp);
+        return;
+    }
+    // a list of spaces that can't be read: said, never taken as every space closed (one list, one meaning)
+    if let Some(why) = caller_reach(who, ctx).archive_unread {
+        let _ = req.respond(json_response_private(503, &json!({ "error": format!("The workspace's list of spaces can't be read, so no space is shown until it is fixed: {}", why), "list_unread": true })));
         return;
     }
     // a space the caller can't open: the guest's 404, before anything else is looked at (#78, access per space)

@@ -44,26 +44,8 @@ mod tests_workspace;
 
 use std::path::Path;
 
-/// Who sees a space of a workspace kept in a bucket (slice B): what its list says, for the access rules to read. The
-/// bucket keeps every listed space alike.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
-#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
-pub(crate) enum State {
-    #[default]
-    Live,
-    /// Made on somebody's branch, not published yet: its maker, the owner and reviewers see it.
-    Branch,
-    /// Hidden from everybody but the owner, and read-only; nothing of it is deleted.
-    Archived,
-}
-
-impl State {
-    #[cfg_attr(not(feature = "bucket"), allow(dead_code))]
-    pub(crate) fn is_live(&self) -> bool {
-        *self == State::Live
-    }
-}
+/// How a space stands on a workspace's list of spaces (`crate::space_list`), for the access rules to read.
+pub(crate) use crate::space_list::State;
 
 /// A space as a workspace kept in a bucket lists it (`listed`).
 #[derive(Clone, Debug, PartialEq)]
@@ -91,8 +73,8 @@ pub(crate) struct Listing {
 /// A build without the `bucket` feature: no folder is a workspace kept in a bucket.
 #[cfg(not(feature = "bucket"))]
 #[allow(dead_code)]
-pub(crate) fn listed(_root: &Path) -> Option<Vec<Listed>> {
-    None
+pub(crate) fn listed(_root: &Path) -> Result<Option<Vec<Listed>>, String> {
+    Ok(None)
 }
 
 #[cfg(not(feature = "bucket"))]
@@ -187,6 +169,13 @@ trait Bucket: Send + Sync {
     fn signed_in(&self) -> &'static str;
     /// Where the files really go when that isn't the company's own address.
     fn elsewhere(&self) -> Option<String>;
+}
+
+/// The first space of the workspace kept in a bucket whose working copy `dir` is, as the folder's own note says;
+/// `None` for any other folder (a plain one, or a space alone in a bucket).
+pub(crate) fn workspace_first(dir: &Path) -> Option<String> {
+    let note: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(".lorefile").join(KNOWN)).ok()?).ok()?;
+    (note["workspace"] == true).then(|| note["first"].as_str().map(str::to_string)).flatten()
 }
 
 /// The bucket this folder is a working copy of, if it is one.
