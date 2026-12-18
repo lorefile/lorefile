@@ -248,6 +248,9 @@ fn two_servers_of_a_bucket_add_their_counts_up() {
     acme(&one);
     let a = Server::start(&one, &place);
     let c = Server::start(&two, &place);
+    // server two's empty folder is laid out as a workspace (workspace in a bucket, decision 9): the bucket's space is
+    // its first space, in a folder named by the address's last part (gs://restaurant/hr → hr/)
+    let two_space = two.join("hr");
     for _ in 0..3 {
         ok(&a.tool(AGENT, "describe", json!({ "name": "Partner" })));
     }
@@ -257,15 +260,16 @@ fn two_servers_of_a_bucket_add_their_counts_up() {
     // each server's next looks bring the other's in
     let until = Instant::now() + Duration::from_secs(60);
     loop {
-        let (x, y) = (reads(&one, "entity:Partner"), reads(&two, "entity:Partner"));
+        let (x, y) = (reads(&one, "entity:Partner"), reads(&two_space, "entity:Partner"));
         if (x, y) == (7, 7) {
             break;
         }
-        assert!(Instant::now() < until, "one has {}, two has {}: {} / {}", x, y, usage(&one), usage(&two));
+        assert!(Instant::now() < until, "one has {}, two has {}: {} / {}", x, y, usage(&one), usage(&two_space));
         std::thread::sleep(Duration::from_millis(2100));
         let _ = a.get("/api/usage", "Sam Lee");
         let _ = c.get("/api/usage", "Sam Lee");
     }
+    assert!(!two.join(".lorefile/usage.json").exists(), "no counts at the workspace's top");
     // kept by a plain name, which a Lorefile from before it leaves alone
     assert!(b.files().iter().any(|(name, bytes)| name.ends_with("current.json") && String::from_utf8_lossy(bytes).contains("\"usage.json\"")), "current.json names usage.json");
     let _ = fs::remove_dir_all(&s);
