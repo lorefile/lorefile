@@ -1,6 +1,6 @@
 # Spec: A workspace kept in a bucket (slice B of access per space)
 
-Written 2026-12-18 for Vinay to decide on. **Status: Decided 2026-12-18 by Vinay: every recommended answer accepted (all 14). Being built.** It is slice B of [access per space inside one workspace](2026-12-18-access-per-space-in-workspace.md) (decision 13 there): its own short spec, and a trial on the stand-in bucket before it is built, in the same release as slice A.
+Written 2026-12-18 for Vinay to decide on. **Status: Decided 2026-12-18 by Vinay: every recommended answer accepted (all 14). Built 2026-12-18 on `claude/lane-bucket-4aaed4` for the next release; not released.** It is slice B of [access per space inside one workspace](2026-12-18-access-per-space-in-workspace.md) (decision 13 there): its own short spec, and a trial on the stand-in bucket before it is built, in the same release as slice A.
 
 **Base:** `claude/spec-templates` at `ee7ac38` (0.4.26 and the two specs decided on 2026-12-18). Spec, plus one trial that is a test (`src/bucket/trial_workspace.rs`, ignored unless asked for). No feature code. Line numbers are `ee7ac38`'s.
 
