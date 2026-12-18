@@ -519,7 +519,7 @@ One function answers "may this caller open this space, and as what?", for all fo
 
 Added 2026-12-18, after the owner said yes to all three for this release. Structure changes go through people's branches; archive, restore and delete are safety actions, done at once by the workspace's owner. Moving, merging and splitting spaces are built by a later lane on top of this.
 
-**Rename changes the space's name only, as an edit like any other.** Its id and address (`/s/<id>/`) stay: links, tokens' lists of spaces, OAuth grants and connected AIs keep working. The name is the manifest's `name:`, so a rename is an edit of `ontology.yaml`, saved where that person's edits go: their branch, then Publish, and a review where one is required. Everybody else reads the old name until it is published. Who may rename: the workspace's owner and that space's Owners (an Editor can still edit the manifest by hand, as any edit). On the command line and from an app, which have no branch of a person, a rename is queued as one suggestion a person accepts on the page. Never a direct write past a review. Format 5 is unchanged.
+**Rename changes the space's name only, as an edit like any other.** Its id and address (`/s/<id>/`) stay: links, tokens' lists of spaces, OAuth grants and connected AIs keep working. The name is the manifest's `name:`, so a rename is an edit of `ontology.yaml`, saved where that person's edits go: their branch, then Publish, and a review where one is required. Everybody else reads the old name until it is published. Who may rename: whoever edits or suggests in that space, as for any edit. An Editor's and an Owner's goes through Publish; a Suggester's waits on their branch for Ask for review, and an Editor or an Owner of the space takes it in. A Reader is refused with the Reader's sentence. On the command line and from an app, which have no branch of a person, a rename is queued as one suggestion a person accepts on the page. Never a direct write past a review. Format 5 is unchanged.
 
 ```
 client-globex › Settings › This space's name
@@ -550,7 +550,9 @@ Settings › Workspace › Spaces                                          acme-
 
 **A new space with an id an archived space holds** asks first: "client-old is archived: restore it, or give the new space another name." Its folder is still there, so the id is free only once the space is deleted.
 
-**The command line and the library:** `lorefile space list`, `rename <id> "<name>"`, `archive <id>`, `restore <id>`, `delete <id> --confirm <id>`; `Workspace::open(dir)` with `rename`, `archive`, `restore`, `delete` and `archived`. **The page:** Settings › This space's name, for the owner and the space's Owners; Settings › Workspace › Spaces, with Archive, Restore and Delete for good, for the owner.
+**The command line and the library:** `lorefile space list`, `rename <id> "<name>"`, `archive <id>`, `restore <id>`, `delete <id> --confirm <id>`; `Workspace::open(dir)` with `rename`, `archive`, `restore`, `delete` and `archived`. **The page:** Settings › This space's name, for everybody who edits or suggests in the space; Settings › Workspace › Spaces, with Archive, Restore and Delete for good, for the owner.
+
+**One name everywhere:** a space is shown by its manifest's `name:`, else its id, in the picker (`/api/spaces`, its `name` and `title`), `spaces` over MCP, Settings › Workspace › Spaces and its Archived, and `lorefile space list` (`spaces::manifest_name`, which `workspace::space_name` calls).
 
 **One function each, for the bucket lane:** `workspace::space_name(dir)`, `workspace::is_archived(root, id)` and `workspace::archived(root)`, `workspace::archive`, `restore` and `delete`. A workspace kept in a bucket carries the name and the mark in its own list of spaces, and takes a deleted space off it.
 

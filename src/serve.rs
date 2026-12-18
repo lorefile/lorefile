@@ -597,7 +597,8 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
             // closing a flag is not theirs (0.4.22 review): it takes a flag off the owner's Needs you, as a dismiss would
             let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back" | "/api/space_templates/suggest")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
-                || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
+                || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body))
+                || (path == "/api/space/rename" && from_page(req));
             if open { None } else { refuse(HOST_PAGE_SUGGEST) }
         }
         tokens::Level::Direct => None,
@@ -635,7 +636,9 @@ fn person_refusal(req: &Asked, space: Option<&str>, body: &Json) -> Option<Resp>
             // a template suggested on an empty space's home waits for an Accept, as their AI's `add_template` does
             let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back" | "/api/space_templates/suggest")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
-                || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
+                || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body))
+                // a rename is an edit of the manifest (Part 14): on their branch, for an Accept, as their other edits
+                || (path == "/api/space/rename" && from_page(req));
             if open { None } else { refuse(crate::access::suggester_refusal(space)) }
         }
         _ => None,
@@ -4862,7 +4865,16 @@ fn owner_name(req: &Asked, body: &Json) -> String {
 /// and an event (`space_archived`, `space_restored`).
 fn workspace_spaces(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Resp {
     if req.me != Me::Owner {
-        return json_response_private(403, &json!({ "error": "Only the workspace's owner, who signs in with the login token, archives and restores spaces." }));
+        let does = if path.ends_with("/delete") {
+            "deletes a space for good"
+        } else if path.ends_with("/restore") {
+            "restores an archived space"
+        } else if path.ends_with("/archive") {
+            "archives a space"
+        } else {
+            "lists the workspace's spaces, with the archived ones"
+        };
+        return json_response_private(403, &json!({ "error": format!("Only the workspace's owner, who signs in with the login token, {}.", does) }));
     }
     let listing = || {
         let (root, single, spaces) = {
@@ -6539,15 +6551,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return resp;
     }
 
-    // rename (Part 14): the space's name only; its id and address stay. The workspace's owner and its Owners. It is
-    // an edit of the manifest like any other, through `/api/edit`: on the person's branch, then Publish, and a
-    // review where one is required; everybody else reads the old name until then
+    // rename (Part 14): the space's name only; its id and address stay. It is an edit of the manifest like any
+    // other, through `/api/edit`, so whoever edits or suggests in the space renames it, where their edits go: on
+    // their branch, then Publish, a Suggester's Ask for review, and a review where one is required; everybody else
+    // reads the old name until then. A Reader was refused above, with the sentence that says what they may do. A
+    // token has no branch: the command line and the library queue a rename as a suggestion instead
     if path == "/api/space/rename" {
         if method != Method::Post {
             return json_response(405, &json!({ "error": "method not allowed" }));
         }
-        if !(matches!(req.me, Me::Owner) || (matches!(req.me, Me::Person(_)) && req.here == Some(Role::Owner))) {
-            return json_response_private(403, &json!({ "error": format!("Only the workspace's owner, or an Owner of {}, renames it.", space_id) }));
+        if matches!(req.me, Me::Nobody) {
+            return json_response_private(403, &json!({ "error": format!("A rename is a person's edit, on their branch: anybody who edits or suggests in {} renames it on the page (Settings › This space's name). From a token, queue it as a suggestion with `lorefile space rename`.", space_id) }));
         }
         let (file, text) = match crate::workspace::renamed_manifest(&spaces_root, &space_id, str_field(&body, "name")) {
             Ok(Some(f)) => f,

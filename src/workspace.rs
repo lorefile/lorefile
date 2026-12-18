@@ -181,9 +181,10 @@ pub fn is_archived(root: &Path, id: &str) -> bool {
     archived(root).map(|l| l.iter().any(|a| a.id == id)).unwrap_or(true)
 }
 
-/// A space's name: its manifest's `name:`, else its folder's.
+/// A space's name: its manifest's `name:`, else its folder's (its id in a workspace). The one rule every list
+/// shows a space by (`crate::spaces::manifest_name`).
 pub fn space_name(dir: &Path) -> String {
-    manifest(dir).ok().and_then(|y| y.get("name").and_then(|n| n.as_str()).map(|n| n.trim().to_string())).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::events::folder_name(dir))
+    crate::spaces::manifest_name(dir).unwrap_or_else(|| crate::events::folder_name(dir))
 }
 
 fn manifest_path(dir: &Path) -> PathBuf {
