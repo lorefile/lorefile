@@ -1,6 +1,6 @@
 # Spec: Access per space inside one workspace
 
-Written 2026-12-18 for Vinay to decide on. **Status: not decided, not built. 16 decisions wait in Part 12.**
+Written 2026-12-18 for Vinay to decide on. **Status: Decided 2026-12-18 by Vinay: every recommended answer accepted (all 16). Not built; planned for the next open-source release, with the starting templates. Slice B (a workspace kept in a bucket) gets its own short spec and a trial first (decision 13).**
 
 **Base:** `main` at `5ec7129` (0.4.26). Spec only: no code changes.
 
@@ -440,7 +440,7 @@ lorefile serve --dir ./acme               lorefile serve --dir ./acme-co
 
 ## Part 12 · Decisions
 
-Each is a recommended default for Vinay to confirm. 1 to 12 are the ones asked for; 13 and 14 are added because the code needs them; 15 and 16 answer Vinay's follow-up (should access be guardrails, and what about finer access later). Decision 3 is the one where this spec weighs the options and proposes a mix.
+Each was a recommended default for Vinay to confirm; all were accepted on 2026-12-18. 1 to 12 are the ones asked for; 13 and 14 are added because the code needs them; 15 and 16 answer Vinay's follow-up (should access be guardrails, and what about finer access later). Decision 3 is the one where this spec weighs the options and proposes a mix.
 
 1. **What is a workspace?** Chosen: the folder a server starts on is one company's workspace; its spaces are sub-folders; a folder that is one space is a workspace with one space and keeps working unchanged, and `lorefile workspace make` moves it into a workspace folder when a second space is wanted. Alternative: let a one-space folder hold more spaces inside itself (`<space>/.lorefile/spaces/…`). Reason: every space equal in one folder is the layout core already has and tests; spaces nested inside the first one would make the first space special in every path, in `uses:`, and in its git history.
 

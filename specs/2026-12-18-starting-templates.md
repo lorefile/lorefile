@@ -1,6 +1,6 @@
 # Spec: Business templates, a starting shape for a new space
 
-Written 2026-12-18 for Vinay to decide on. **Status: not decided. Not built.**
+Written 2026-12-18 for Vinay to decide on. **Status: Decided 2026-12-18 by Vinay: every recommended answer accepted (all 13). Not built; planned for the next open-source release, with access per space.**
 
 **Base:** `main` at `5ec7129` (0.4.26).
 
