@@ -620,6 +620,13 @@ pub fn describe_content(rel: &str, content: &str) -> (String, String) {
 /// Load the folder with the change laid over it and run the validator.
 /// Returns the would-be ontology and its full report. Nothing is written.
 pub fn check(root: &Path, rel: &str, change: &Change) -> anyhow::Result<(Ontology, Report)> {
+    // a save of one file (`apply`) comes through here, not `compile_save_raised`: the same question about a space
+    // its saver can't open (access per space)
+    if let Change::Write(text) = change {
+        if let Some(sentence) = crate::rules::names_unopened(root, &[(rel.to_string(), Some(text.clone()))]) {
+            anyhow::bail!("{}", sentence);
+        }
+    }
     let mut ov = Overrides::new();
     ov.insert(
         rel.to_string(),
