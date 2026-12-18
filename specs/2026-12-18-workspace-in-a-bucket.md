@@ -1,6 +1,6 @@
 # Spec: A workspace kept in a bucket (slice B of access per space)
 
-Written 2026-12-18 for Vinay to decide on. **Status: proposed. Not built.** It is slice B of [access per space inside one workspace](2026-12-18-access-per-space-in-workspace.md) (decision 13 there): its own short spec, and a trial on the stand-in bucket before it is built, in the same release as slice A.
+Written 2026-12-18 for Vinay to decide on. **Status: Decided 2026-12-18 by Vinay: every recommended answer accepted (all 14). Being built.** It is slice B of [access per space inside one workspace](2026-12-18-access-per-space-in-workspace.md) (decision 13 there): its own short spec, and a trial on the stand-in bucket before it is built, in the same release as slice A.
 
 **Base:** `claude/spec-templates` at `ee7ac38` (0.4.26 and the two specs decided on 2026-12-18). Spec, plus one trial that is a test (`src/bucket/trial_workspace.rs`, ignored unless asked for). No feature code. Line numbers are `ee7ac38`'s.
 
@@ -159,7 +159,7 @@ Two steps, in this order (decision 6):
 
 ## Part 8 · Decisions
 
-Each is a recommended default for Vinay to confirm.
+Each was a recommended default for Vinay to confirm; all were accepted on 2026-12-18.
 
 1. **Where the other spaces go.** Chosen: each space after the first has its own `current.json` in `spaces/<number>/` inside the workspace's folder in the bucket; the first space stays where it is. Alternative A: every space in one `current.json`. Alternative B: move the first space under `spaces/` too, so every space is laid out alike. Reason: A breaks requirement 1: two people saving in two spaces would stand in each other's way on every save, and #110 already needs up to 20 tries for one busy space. B is a copy step (requirement 3), and a server not yet updated would keep writing the old place.
 
