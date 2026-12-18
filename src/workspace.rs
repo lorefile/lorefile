@@ -211,13 +211,19 @@ fn spaces_of(root: &Path, one: bool) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(reg.user_spaces().iter().map(|s| (s.id.clone(), s.dir.clone())).collect())
 }
 
-/// The spaces that build on `id` (`uses: [{ space: … }]`, by its folder or its `name:`), archived ones left out.
+/// The spaces that build on `id`, archived ones left out: their saved files name it, by its folder or its `name:`, in
+/// `uses: [{ space: … }]` or in a reference (`defined("…")`, `accepted("…")`), whose guardrail reads it.
 pub fn built_on(root: &Path, id: &str) -> Vec<String> {
     let Ok(all) = spaces_of(root, false) else { return Vec::new() };
     let Some((_, dir)) = all.iter().find(|(k, _)| k == id) else { return Vec::new() };
     let name = space_name(dir);
     let gone = archived(root).unwrap_or_default();
-    all.iter().filter(|(k, _)| k != id && !gone.iter().any(|a| &a.id == k)).filter(|(_, d)| uses_spaces(d).iter().any(|u| u == id || *u == name)).map(|(k, _)| k.clone()).collect()
+    all.iter().filter(|(k, _)| k != id && !gone.iter().any(|a| &a.id == k)).filter(|(_, d)| names_saved(d).iter().any(|u| u.eq_ignore_ascii_case(id) || u.eq_ignore_ascii_case(&name))).map(|(k, _)| k.clone()).collect()
+}
+
+/// The spaces a space's saved files name beside it, in `uses:` and in references (`rules::saved_names`, kept).
+fn names_saved(dir: &Path) -> Vec<String> {
+    crate::rules::saved_names(dir).spaces()
 }
 
 /// What builds on each space of the workspace at `root` (`built_on` for every one), worked out in one pass: each
@@ -227,19 +233,19 @@ pub fn built_on_all(root: &Path) -> std::collections::HashMap<String, Vec<String
     let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let Ok(all) = spaces_of(root, false) else { return out };
     let gone = archived(root).unwrap_or_default();
-    let read: Vec<(String, String, Vec<String>)> = all.iter().map(|(k, d)| (k.clone(), space_name(d), uses_spaces(d))).collect();
-    // a `uses:` entry names a space by its folder or by its `name:`
-    let mut named: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    let read: Vec<(String, String, Vec<String>)> = all.iter().map(|(k, d)| (k.clone(), space_name(d), names_saved(d))).collect();
+    // a `uses:` entry or a reference names a space by its folder or by its `name:`, in any case
+    let mut named: std::collections::HashMap<String, Vec<&str>> = std::collections::HashMap::new();
     for (k, name, _) in &read {
         out.entry(k.clone()).or_default();
-        named.entry(k.as_str()).or_default().push(k);
-        if name != k {
-            named.entry(name.as_str()).or_default().push(k);
+        named.entry(k.to_ascii_lowercase()).or_default().push(k);
+        if !name.eq_ignore_ascii_case(k) {
+            named.entry(name.to_ascii_lowercase()).or_default().push(k);
         }
     }
     for (k, _, uses) in read.iter().filter(|(k, _, _)| !gone.iter().any(|a| &a.id == k)) {
         for u in uses {
-            for t in named.get(u.as_str()).into_iter().flatten().filter(|t| **t != k.as_str()) {
+            for t in named.get(&u.to_ascii_lowercase()).into_iter().flatten().filter(|t| **t != k.as_str()) {
                 let on = out.entry(t.to_string()).or_default();
                 if !on.contains(k) {
                     on.push(k.clone());
@@ -259,7 +265,7 @@ pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
     let id = all.iter().find(|(k, _)| k == id.trim()).map(|(k, _)| k.clone()).ok_or_else(|| format!("no space named '{}'", id.trim()))?;
     let on = built_on(root, &id);
     if !on.is_empty() {
-        return Err(format!("{} can't be archived: {} build{} on it. Archive {} first, or take `uses:` out of {}.", id, words(&on), if on.len() == 1 { "s" } else { "" }, if on.len() == 1 { "it" } else { "them" }, if on.len() == 1 { "it" } else { "them" }));
+        return Err(format!("{} can't be archived: {} build{} on it. Archive {} first, or take `uses:` and references to {} out of {}.", id, words(&on), if on.len() == 1 { "s" } else { "" }, if on.len() == 1 { "it" } else { "them" }, id, if on.len() == 1 { "it" } else { "them" }));
     }
     // on a bucket, inside the request that saves: the list goes in with it
     crate::space_list::change(root, |list| {
@@ -390,7 +396,7 @@ pub fn delete(root: &Path, id: &str, confirm: &str, by: &str) -> Result<String, 
         return Err(format!("type {}'s name to delete it for good", id));
     }
     // a space that builds on it, archived or not, would break
-    let on: Vec<String> = all.iter().filter(|(k, _)| *k != id).filter(|(_, d)| uses_spaces(d).iter().any(|u| *u == id || *u == name)).map(|(k, _)| k.clone()).collect();
+    let on: Vec<String> = all.iter().filter(|(k, _)| *k != id).filter(|(_, d)| names_saved(d).iter().any(|u| u.eq_ignore_ascii_case(&id) || u.eq_ignore_ascii_case(&name))).map(|(k, _)| k.clone()).collect();
     if !on.is_empty() {
         return Err(format!("{} can't be deleted: {} build{} on it.", id, words(&on), if on.len() == 1 { "s" } else { "" }));
     }

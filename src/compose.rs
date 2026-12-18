@@ -127,14 +127,6 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
 
 /// The sibling space folders `root` is read with: each `uses: [{space: ..}]` of its manifest, and
 /// of those spaces' manifests, at most MAX_DEPTH deep, each folder once, in the order found.
-/// The spaces the manifest saved in `root` names in `uses: { space: … }`, as written: what it is built on, on
-/// `main` (access per space: whoever reads it reads these through it, `rules::may_read_beside`).
-pub(crate) fn main_uses(root: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(root.join("ontology.yaml")).or_else(|_| std::fs::read_to_string(root.join("ontology.yml")));
-    let Some(manifest) = text.ok().and_then(|t| serde_yaml::from_str::<Yaml>(&t).ok()) else { return vec![] };
-    manifest.get("uses").and_then(|u| u.as_sequence()).into_iter().flatten().filter_map(|u| u.get("space").and_then(|s| s.as_str()).map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect()
-}
-
 /// The same naming rule as `used_files`: no `..`, not absolute, `root.parent().join(name)`, and
 /// the folder holds `ontology.yaml` or `ontology.yml`. A pack is skipped. A manifest that does
 /// not parse gives no folders (the load says why).

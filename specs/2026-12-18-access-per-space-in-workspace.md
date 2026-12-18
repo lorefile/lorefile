@@ -281,7 +281,14 @@ It is left out of every list: the page's picker, the MCP `spaces` tool, the `spa
 - **The other way round is already quiet.** A person who edits `acme-base` is told a change "may make a blocking guardrail stop less in a space beside this one that is built on it" (`src/edit.rs:1939`), with no name. That sentence stays as it is.
 - **Only who opens a space adds it** (the 0.4.27 security review, B1). `uses: { space: X }` and a reference (`defined("X:…")`, `accepted("X:…")`) read the space X. So they follow access:
   - **Saving.** A save whose files name a space X that the same file on `main` doesn't, and that this space's `uses:` on `main` doesn't name, is refused unless whoever saves opens X. It says "no space named 'X'", exactly as for a space that isn't there. This is one check, in `edit::compile_save_raised`, which every save passes through: the page, an AI's save or suggestion, an Accept and a Publish. So the person who accepts or publishes must open X too.
-  - **Reading.** What `main`'s own `uses:` names is read for everybody who opens the space, as above. Anything else, such as an entry or a reference only on somebody's branch, is read only by those who open X. To everybody else it reads as a space that isn't there, and their errors and warnings say the same words. Such a view is never kept for anybody else.
+  - **Reading.** What the space's saved files on `main` say reads the same for everybody who opens the space; its bases' count too, since their guardrails are checked here.
+    - A `uses:` entry opens the whole base for reading through it, as above.
+    - A literal reference counts only as itself: the same function (`defined`, `accepted`) and the same words. So a guardrail on `main` gives everybody the same answer, and who is on the team never decides what a guardrail says. Another reference to that space, on somebody's branch, does not count.
+    - Anything else, such as an entry or a reference only on somebody's branch, is read only by those who open X. To everybody else it reads as a space that isn't there.
+    - A warning (W150) about a reference that isn't on `main` is the same words for everybody, the space there or not: "…isn't saved on main yet: it is read once it is". No view is kept for anybody else.
+    - The names on `main` are worked out once for each state of the space's files (`rules::saved_names`, keyed by the fingerprint every read already takes), so a reference reads no file again.
+    - References are found as the rule engine reads them: from the YAML's values, unquoted, each compiled as a rule. So YAML's quoting (`'defined(''x:…'')'`) or CEL's escapes hide none. A file under a `uses/` folder in the space's own files counts only as it is on `main`, like any other file.
+  - **A reference built from a check's input** (`accepted(engagement.client_space + ":metric:…")`), or from a base's `params:`, names its space only when it is checked. It reads that space as the person checking opens it, so it can't be used to probe a hidden space.
   - **An archived space** is never read through `uses:` or a reference, by anybody.
   - The check lives in two functions: `rules::may_read_beside` for reading and `rules::names_unopened` for saving. The command line, `lorefile mcp` and the library read the folder as its owner, as before.
 
@@ -549,7 +556,7 @@ Settings › Workspace › Spaces                                          acme-
   client-initech    archived 18 Dec by Dana       [Open] [Restore] [Delete for good]
 ```
 
-**A space another space builds on can't be archived:** "acme-base can't be archived: acme-dev and client-globex build on it. Archive them first, or take `uses:` out of them."
+**A space another space builds on can't be archived:** "acme-base can't be archived: acme-dev and client-globex build on it. Archive them first, or take `uses:` and references to acme-base out of them." A space builds on another when its saved files name it in `uses:` or in a guardrail's reference (`defined("acme-base:…")`, `accepted(…)`); the same holds for delete.
 
 **Where "archived" is kept:** beside the sign-in files, in the workspace's `.lorefile/spaces.json` (`{"version": 1, "archived": [{"id": …, "at": …, "by": …}]}`), never in a space's YAML. Each archive, restore and delete is a line in `team-log.jsonl` and an event (`space_archived`, `space_restored`, `space_deleted`). A key this Lorefile doesn't know makes the file unreadable, and then everybody but the owner is refused every space until it is fixed (fail closed).
 

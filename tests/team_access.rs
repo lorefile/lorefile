@@ -107,7 +107,11 @@ impl Resp {
     fn as_if(&self, hidden: &str) -> (u16, String) {
         // how long a query took (`elapsed_ms`) is no part of what it says: it differs by a millisecond between two calls
         let timed = regex::Regex::new(r#"\\"elapsed_ms\\": \d+"#).unwrap();
-        (self.status, timed.replace_all(&self.body.replace(hidden, NOSUCH), r#"\"elapsed_ms\": 0"#).into_owned())
+        // nor how long ago something was (a summary's "last: first (3 seconds ago)"): two calls a moment apart may
+        // fall either side of a second, which made this check fail about one run in twenty
+        let ago = regex::Regex::new(r"\b\d+ (second|minute|hour|day)s? ago\b").unwrap();
+        let body = timed.replace_all(&self.body.replace(hidden, NOSUCH), r#"\"elapsed_ms\": 0"#).into_owned();
+        (self.status, ago.replace_all(&body, "some time ago").into_owned())
     }
 }
 
@@ -1250,9 +1254,10 @@ fn uses_and_references_never_open_a_space_its_reader_cant() {
     let team = Team::open(&f.0).unwrap();
     let pat = team.add_with("Pat", &Access::only([("acme-dev", Role::Suggester)])).unwrap();
     let ed = team.add_with("Ed", &Access::only([("acme-dev", Role::Editor)])).unwrap();
+    let rita = team.add_with("Rita", &Access::only([("acme-dev", Role::Reader)])).unwrap();
     let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
     let addr = server.addr();
-    let (pat, ed, dana) = (Browser::open(addr, &pat), Browser::open(addr, &ed), Browser::owner(&server));
+    let (pat, ed, rita, dana) = (Browser::open(addr, &pat), Browser::open(addr, &ed), Browser::open(addr, &rita), Browser::owner(&server));
     let pats_ai = Ai::bearer(addr, pat.ok("/api/tokens", json!({ "app": "Claude", "level": "propose" }))["made"]["token"].as_str().unwrap());
     let manifest = fs::read_to_string(f.0.join("acme-dev/ontology.yaml")).unwrap();
     let uses = |space: &str| format!("{}  - {{ space: {} }}\n", manifest, space);
@@ -1273,6 +1278,23 @@ fn uses_and_references_never_open_a_space_its_reader_cant() {
     assert!(err && said.contains("no space named 'client-northwind'"), "{}", said);
     assert_eq!(said.replace(HIDDEN, NOSUCH), nosuch);
     assert!(!fs::read_to_string(f.0.join("acme-dev/ontology.yaml")).unwrap().contains(HIDDEN));
+    // the security re-check (N1): a reference in YAML's own quoting, in a file under `uses/` or not, is found as the
+    // rule engine reads it. Pat and Ed get word for word what a made-up space gives, so they learn neither that the
+    // space is there nor what it defines
+    let probe = |space: &str| format!("constraints:\n  - id: H-11\n    name: Probe H-11\n    description: For the test.\n    applies_to: Release\n    rule: 'defined(''{s}:entity:Herd'')'\n    severity: warn\n  - id: H-12\n    name: Probe H-12\n    description: For the test.\n    applies_to: Release\n    rule: 'defined(''{s}:entity:Kraken'')'\n    severity: warn\n", s = space);
+    for who in [&pat, &ed] {
+        for file in ["uses/k/{}.yaml", "constraints/probe-{}.yaml"] {
+            let at = |space: &str| json!({ "file": file.replace("{}", space), "content": probe(space) });
+            same(who.post("/s/acme-dev/api/edit", at(HIDDEN)), who.post("/s/acme-dev/api/edit", at(NOSUCH)));
+        }
+    }
+    let (said, err) = pats_ai.text("/mcp", "propose_change", json!({ "space": "acme-dev", "file": "uses/y/constraints/z.yaml", "content": probe(HIDDEN), "reason": "r" }));
+    let (nosuch, _) = pats_ai.text("/mcp", "propose_change", json!({ "space": "acme-dev", "file": "uses/y/constraints/z.yaml", "content": probe(NOSUCH), "reason": "r" }));
+    assert!(err && said.contains("no space named 'client-northwind'"), "{}", said);
+    assert_eq!(said.replace(HIDDEN, NOSUCH), nosuch);
+    // nothing of it reached main: a Reader's summary says nothing of the space, or of what it defines
+    let summary = rita.get("/s/acme-dev/api/summary").to_string();
+    assert!(!summary.contains(HIDDEN) && !summary.contains("Kraken") && !summary.contains("Herd"), "{}", summary);
     // the owner opens it, so her branch may name it; an Editor who can't open it neither sees it in her branch nor
     // accepts it: the one who accepts must open it too
     let r = dana.ok("/s/acme-dev/api/edit", json!({ "file": "ontology.yaml", "content": uses(HIDDEN) }));
@@ -1295,6 +1317,47 @@ fn uses_and_references_never_open_a_space_its_reader_cant() {
     assert_eq!((hs, hr.to_string().replace(HIDDEN, NOSUCH)), (ns, nr.to_string()));
     let (s, r) = dana.post(&format!("/s/{}/api/patch", HIDDEN), json!({ "op": "add_term", "term": "x", "means": "Herd" }));
     assert!(s == 403 && r["archived"] == true, "{}", r);
+    server.stop().unwrap();
+}
+
+/// "Who is on the team never decides what a guardrail says": a reference saved on `main` (`defined("client-globex:…")`
+/// with no `uses:` entry for it) reads the same for everybody who checks, the page, an AI and the command line, though
+/// Priya can't open client-globex. One she adds on her branch shows nothing of it. And a space a guardrail on `main`
+/// refers to can't be archived, as one a `uses:` names can't.
+#[test]
+fn a_guardrail_on_main_says_the_same_to_everybody_who_checks() {
+    let f = acme("verdict", false);
+    put(&f.0, "acme-dev/actions/ship.yaml", "action: ship_release\ndescription: Ship one release.\ninputs: { release: Release }\n");
+    put(&f.0, "acme-dev/constraints/globex.yaml", "constraints:\n  - { id: DV-001, name: Globex's week is a word there, applies_to: ship_release, rule: 'defined(\"client-globex:word:Globex week\")', severity: block, rationale: A release note quotes it. }\n");
+    let priya = Team::open(&f.0).unwrap().add_with("Priya", &Access::only([("acme-dev", Role::Editor)])).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let addr = server.addr();
+    let (priya, dana) = (Browser::open(addr, &priya), Browser::owner(&server));
+    let priyas_ai = Ai::bearer(addr, priya.ok("/api/tokens", json!({ "app": "Claude", "level": "propose" }))["made"]["token"].as_str().unwrap());
+    let args = json!({ "action": "ship_release", "inputs": { "release": { "release_id": "v1" } } });
+    let verdict = |text: &str| -> String {
+        let j: Json = serde_json::from_str(text).unwrap_or_else(|_| panic!("{}", text));
+        format!("{} {}", j["verdict"].as_str().unwrap_or_else(|| panic!("{}", text)), j["results"].as_array().map(|r| r.iter().map(|x| format!("{}={}", x["id"].as_str().unwrap_or(""), x["passed"])).collect::<Vec<_>>().join(",")).unwrap_or_default())
+    };
+    let on_page = |b: &Browser| -> String {
+        let j = b.ok("/s/acme-dev/api/tool", json!({ "name": "check", "arguments": args }));
+        verdict(j["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{}", j)))
+    };
+    let (dana_says, priya_says) = (on_page(&dana), on_page(&priya));
+    let (text, _) = priyas_ai.text("/mcp", "check", json!({ "space": "acme-dev", "action": "ship_release", "inputs": { "release": { "release_id": "v1" } } }));
+    let ai_says = verdict(&text);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "check", "ship_release", "release={\"release_id\":\"v1\"}", "--dir"]).arg(f.0.join("acme-dev")).output().unwrap();
+    let folder_says = verdict(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(dana_says, "pass DV-001=true", "the owner");
+    assert_eq!((priya_says.as_str(), ai_says.as_str(), folder_says.as_str()), (dana_says.as_str(), dana_says.as_str(), dana_says.as_str()), "Priya, her AI, the folder");
+    // one she adds on her branch names a space she can't open: refused as one that isn't there
+    let more = "constraints:\n  - { id: DV-002, name: Globex's week again, applies_to: ship_release, rule: 'accepted(\"client-globex:word:Globex week\")', severity: warn, rationale: For the test. }\n";
+    let (s, r) = priya.post("/s/acme-dev/api/edit", json!({ "file": "constraints/more.yaml", "content": more }));
+    assert!(s != 200 && r.to_string().contains("no space named 'client-globex'"), "{}", r);
+    // a space a guardrail on `main` refers to can't be archived, nor deleted, as one a `uses:` names
+    let (s, r) = dana.post("/api/workspace/spaces/client-globex/archive", json!({}));
+    assert_eq!((s, r["error"].as_str()), (400, Some("client-globex can't be archived: acme-dev builds on it. Archive it first, or take `uses:` and references to client-globex out of it.")), "{}", r);
+    assert!(dana.get("/api/workspace/spaces")["spaces"].as_array().unwrap().iter().any(|s| s["id"] == "client-globex" && s["built_on_by"] == json!(["acme-dev"])));
     server.stop().unwrap();
 }
 
@@ -1427,7 +1490,7 @@ fn an_archived_space_is_hidden_from_everybody_but_the_owner_read_only_and_restor
     assert_eq!(lee.post("/api/workspace/spaces/client-old/archive", json!({})).0, 403);
     // a space another builds on can't be archived: the refusal names them
     let (s, r) = dana.post("/api/workspace/spaces/acme-base/archive", json!({}));
-    assert_eq!((s, r["error"].as_str()), (400, Some("acme-base can't be archived: acme-dev and client-globex build on it. Archive them first, or take `uses:` out of them.")), "{}", r);
+    assert_eq!((s, r["error"].as_str()), (400, Some("acme-base can't be archived: acme-dev and client-globex build on it. Archive them first, or take `uses:` and references to acme-base out of them.")), "{}", r);
     let r = dana.ok("/api/workspace/spaces/client-old/archive", json!({}));
     assert!(r["archived"].as_array().unwrap().iter().any(|a| a["id"] == "client-old" && a["by"] == "Dana"), "{}", r);
     assert_eq!(version(), Some(2), "while a space is archived, a Lorefile before this release signs nobody in but the owner");
