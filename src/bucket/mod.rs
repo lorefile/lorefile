@@ -32,6 +32,10 @@ pub use home::Home;
 mod stand_in;
 #[cfg(all(test, feature = "bucket"))]
 mod tests;
+/// TRIAL for the slice B spec (specs/2026-12-18-workspace-in-a-bucket.md): a workspace of several spaces in one
+/// bucket, tried with today's `Home` on the stand-in. Not the feature; its tests are ignored unless asked for.
+#[cfg(all(test, feature = "bucket"))]
+mod trial_workspace;
 
 use std::path::Path;
 
