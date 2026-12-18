@@ -149,6 +149,29 @@ Two steps, in this order (decision 6):
 - **It gains spaces later** with Part 3: the first new space adds one line to the first space's `current.json` and new files under `spaces/`. Every file that was there stays, byte for byte.
 - **An older Lorefile on a workspace's bucket** (decision 10) opens the first space as today, keeps `spaces.json` in the bucket (a plain name it doesn't know), and never sees the other spaces. Its saves keep the list (the trial's second test: 44 saves by today's code while 20 spaces were added). Once anybody's access is limited (slice A's `team.json` version 2), it signs nobody in but the owner. A first space that builds on another space fails to load there, with its sentence.
 
+## Part 6b · Room for rename, archive, spaces on a branch, delete, and a publish across spaces
+
+*Added during the build, 2026-12-18, at the release's ask: the owner added these to the release, and other lanes build
+them. The bucket only leaves room, so they fit without moving a file.*
+
+`spaces.json` gives each space an entry, and keeps the folders of spaces deleted for good:
+
+```json
+{ "first": "acme",
+  "spaces": { "acme":          { "name": "Acme Co" },
+              "client-globex": { "folder": "spaces/5d2f0a1b2c3d4e5f", "name": "Client Globex" },
+              "launch":        { "folder": "spaces/0123456789abcdef", "state": "branch", "by": "Sam" },
+              "old-client":    { "folder": "spaces/a8137c0011223344", "state": "archived" } },
+  "retired": ["spaces/ffeeddccbbaa9988"] }
+```
+
+- **Rename** changes `name`, never the id or the folder.
+- **State**: `live` (left out), `branch` with whose, or `archived`. The bucket keeps every listed space alike: who sees which is the access rules' to read.
+- **Delete for good** takes the entry off and puts its folder in `retired`, which no new space is ever given. Only an archived space, never the first. Its files stay in the bucket, for a step of their own; every server closes it and moves its folder aside at its next look.
+- **A key or a state this Lorefile doesn't know** makes the list unreadable, so nothing it says about who sees a space is passed over.
+- **The workspace's other files**: any `.lorefile/workspace-<what>.json` in the workspace's folder is saved once, with the people, tokens and connections in the first space's `current.json` (a list of archived spaces kept that way on plain folders too, a publish across spaces that is under way). Two servers' saves of one clash, and the second request is answered again.
+- **For the other parts of Lorefile**: `bucket::listed(root)` reads the list (`None` when `root` is no workspace kept in a bucket); `bucket::relist(root, id, |l| …)` changes a name, a state or whose branch, inside a request that saves, and may list a space the same request is making; `bucket::unlist(root, id)` deletes for good. A publish across spaces runs as single-space saves, one `Home::write` each (as the usage timer runs one), in the order add first, remove after, with its record in `workspace-publishing.json`, so any server can finish it.
+
 ## Part 7 · An app that embeds Lorefile
 
 - `Host::answer(name, dir, Some(address), ask)` takes a folder of spaces with a bucket: `name` is the workspace, `dir` an empty folder or a workspace's working copy, `address` the workspace's place in the bucket. `/s/<id>/…` in the request picks the space, as on plain folders (decision 13).

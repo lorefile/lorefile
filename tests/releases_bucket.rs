@@ -69,7 +69,7 @@ fn two_servers_keep_one_release_each_and_never_two_of_one_name() {
         assert_eq!(decembers[0]["by"].as_str(), Some(winner.as_str()), "both servers name the same one: {}", rl);
     }
     assert_eq!(current(&b)["layout"], 1);
-    srv.iter().for_each(|x| whole(&x.dir));
+    srv.iter().for_each(|x| whole(&x.space()));
     drop(srv);
     let _ = fs::remove_dir_all(&s);
 }

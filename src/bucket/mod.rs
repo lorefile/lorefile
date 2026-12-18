@@ -95,6 +95,18 @@ pub(crate) fn listed(_root: &Path) -> Option<Vec<Listed>> {
     None
 }
 
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn relist(root: &Path, _id: &str, _change: impl FnOnce(&mut Listing)) -> Result<(), String> {
+    Err(format!("{} is no workspace kept in a bucket", root.display()))
+}
+
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn unlist(root: &Path, _id: &str) -> Result<(), String> {
+    Err(format!("{} is no workspace kept in a bucket", root.display()))
+}
+
 /// Where a working copy keeps what it knows of its bucket, in `.lorefile/`.
 const KNOWN: &str = "bucket/known.json";
 /// There while its server changes the folder.

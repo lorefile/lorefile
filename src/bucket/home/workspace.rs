@@ -243,10 +243,11 @@ impl Home {
 
     fn workspace(dir: &Path, shown: &str, first_id: String, maker: Maker, mine: std::fs::File) -> Result<Home, String> {
         let first_id = Home::first_of(dir, &maker, first_id)?;
+        // the folder says whose working copy it is, so a command in a terminal keeps off it (`refuse_elsewhere`), and
+        // which space is first: also while a first fill that was cut off is put right
+        keep(&crate::spaces::own_path(dir, KNOWN).map_err(|e| e.to_string())?, &serde_json::to_vec(&json!({ "bucket": shown, "workspace": true, "first": first_id })).unwrap_or_default())?;
         let gate: Arc<RwLock<()>> = Arc::default();
         let first = Book::shaped(&dir.join(&first_id), shown.to_string(), maker(""), Faults::from_env(), Shape { lists: Lists::At(dir.to_path_buf()), gate: gate.clone() })?;
-        // the folder says whose working copy it is, so a command in a terminal keeps off it (`refuse_elsewhere`)
-        keep(&crate::spaces::own_path(dir, KNOWN).map_err(|e| e.to_string())?, &serde_json::to_vec(&json!({ "bucket": shown, "workspace": true, "first": first_id })).unwrap_or_default())?;
         let home = Home { dir: dir.to_path_buf(), shown: shown.to_string(), alone: false, gate, first, first_id, others: RwLock::default(), maker, _mine: Some(mine) };
         {
             let _alone = home.gate.write().unwrap_or_else(|e| e.into_inner());
