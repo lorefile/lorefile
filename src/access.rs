@@ -23,6 +23,13 @@ pub struct Reach {
     pub list: Option<Vec<String>>,
     /// The person it is, by name, for the sentences; `None` for the owner and a caller of nobody's.
     pub person: Option<String>,
+    /// The archived spaces (Part 14), by id: hidden from it, unless it `sees_archived`.
+    pub archived: Vec<String>,
+    /// The workspace's owner on the page: an archived space opens for it, read-only.
+    pub sees_archived: bool,
+    /// The list of archived spaces could not be read: every space of the workspace is hidden from it, unless it
+    /// `sees_archived` (fail closed).
+    pub archive_unread: bool,
     /// Spaces made on somebody else's branch that it must not see (changing spaces on a branch, Part 2): they
     /// aren't there, to it, until that branch is published.
     pub hidden: Vec<String>,
@@ -40,13 +47,32 @@ pub fn cap_of(level: Level) -> Role {
 impl Reach {
     /// The workspace's owner: every space, as Owner.
     pub fn owner() -> Reach {
-        Reach { access: Access::every(Role::Owner), cap: None, list: None, person: None, hidden: Vec::new() }
+        Reach { access: Access::every(Role::Owner), cap: None, list: None, person: None, archived: Vec::new(), sees_archived: true, archive_unread: false, hidden: Vec::new() }
+    }
+
+    /// One that follows `access`, capped by `cap`, narrowed by `list`, for `person`, with no space archived.
+    pub fn of(access: Access, cap: Option<Level>, list: Option<Vec<String>>, person: Option<String>) -> Reach {
+        Reach { access, cap, list, person, archived: Vec::new(), sees_archived: false, archive_unread: false, hidden: Vec::new() }
     }
 
     /// The same, with these spaces on somebody else's branch hidden (`crate::structure::hidden`).
     pub fn with_hidden(mut self, hidden: Vec<String>) -> Reach {
         self.hidden = hidden;
         self
+    }
+
+    /// The same, with the workspace's archived spaces (Part 14), or `Err` when their list can't be read.
+    pub fn with_archived(mut self, archived: Result<Vec<String>, String>) -> Reach {
+        match archived {
+            Ok(a) => self.archived = a,
+            Err(_) => self.archive_unread = true,
+        }
+        self
+    }
+
+    /// Whether `id` is archived (Part 14).
+    pub fn is_archived(&self, id: &str) -> bool {
+        self.archived.iter().any(|a| a == id)
     }
 
     /// May this caller open the space `id`, and as what? `None`: it isn't there, to this caller.
@@ -57,6 +83,14 @@ impl Reach {
         if self.hidden.iter().any(|h| h == id) {
             return None;
         }
+        // an archived space is hidden from everybody but the owner, who reads it (Part 14); a list that can't be
+        // read hides every space of the workspace (never a shipped example) from everybody else
+        if !self.sees_archived && (self.is_archived(id) || (self.archive_unread && !id.starts_with('@'))) {
+            return None;
+        }
+        if self.sees_archived && self.is_archived(id) {
+            return self.access.role_in(id).map(|_| Role::Reader);
+        }
         let role = self.access.role_in(id)?;
         Some(match self.cap {
             Some(level) => role.min(cap_of(level)),
@@ -64,14 +98,20 @@ impl Reach {
         })
     }
 
-    /// Whether some space may be closed to it: a person's list, or a list of its own.
+    /// Whether some space may be closed to it: a person's list, a list of its own, or a space archived.
     pub fn limited(&self) -> bool {
-        self.list.is_some() || self.access.spaces().is_some()
+        self.list.is_some() || self.access.spaces().is_some() || (!self.sees_archived && (self.archive_unread || !self.archived.is_empty()))
     }
 
     /// The spaces of `ids` it opens, in their order.
-    pub fn of<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    pub fn opens<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
         ids.into_iter().filter(|id| self.open_as(id).is_some()).cloned().collect()
+    }
+
+    /// Whether a list it reads names `id`: a space it opens, and never an archived one (the owner finds those
+    /// under Archived).
+    pub fn lists(&self, id: &str) -> bool {
+        self.open_as(id).is_some() && !self.is_archived(id)
     }
 
     /// Whether it may make a new space (decision 14): the workspace's owner, and a person set to every space as
@@ -107,7 +147,7 @@ mod tests {
     use super::*;
 
     fn person(a: Access) -> Reach {
-        Reach { access: a, cap: None, list: None, person: Some("Priya".into()), hidden: Vec::new() }
+        Reach::of(a, None, None, Some("Priya".into()))
     }
 
     #[test]
@@ -127,6 +167,21 @@ mod tests {
         let kit = person(Access::every(Role::Reader));
         assert_eq!((kit.open_as("anything-new"), kit.open_as("@supply-chain")), (Some(Role::Reader), Some(Role::Reader)));
         assert!(Reach::owner().open_as("x") == Some(Role::Owner) && !Reach::owner().limited() && priya.limited());
+    }
+
+    #[test]
+    fn an_archived_space_is_hidden_from_everybody_but_the_owner_who_reads_it() {
+        let gone = || Ok(vec!["client-old".to_string()]);
+        let kit = person(Access::every(Role::Editor)).with_archived(gone());
+        assert_eq!((kit.open_as("client-old"), kit.open_as("acme-dev")), (None, Some(Role::Editor)));
+        assert!(kit.limited() && !kit.lists("client-old"));
+        let owner = Reach::owner().with_archived(gone());
+        assert_eq!(owner.open_as("client-old"), Some(Role::Reader), "read-only for the owner");
+        assert!(!owner.lists("client-old"), "listed under Archived only");
+        // a list that can't be read hides every space but the shipped examples from everybody but the owner
+        let unread = person(Access::every(Role::Editor)).with_archived(Err("broken".into()));
+        assert_eq!((unread.open_as("acme-dev"), unread.open_as("@supply-chain")), (None, Some(Role::Editor)));
+        assert_eq!(Reach::owner().with_archived(Err("broken".into())).open_as("acme-dev"), Some(Role::Owner));
     }
 
     #[test]

@@ -34,6 +34,8 @@ pub fn copy_dir(src: &Path, dst: &Path) {
 pub fn restaurant(dir: &Path) {
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), dir);
     let _ = fs::remove_dir_all(dir.join("templates"));
+    // (the starter's skeletons for new definitions, src/starter/skeletons since 0.4.27, are no definitions)
+    let _ = fs::remove_dir_all(dir.join("skeletons"));
     fs::create_dir_all(dir.join("private")).unwrap();
     fs::write(dir.join("private/glossary.yaml"), "terms:\n  - term: golden handshake\n    means: Customer\n    description: The words for a manager who leaves.\n").unwrap();
     fs::create_dir_all(dir.join("data")).unwrap();
@@ -106,6 +108,12 @@ impl Server {
 
     pub fn start(dir: &Path, place: &Place) -> Server {
         Server::try_start(dir, place, &[]).unwrap_or_else(|e| panic!("{}", e))
+    }
+
+    /// Where the space's own files are: the folder itself when it is one space; in a workspace's working copy (an empty
+    /// folder a server filled, slice B), its first space's folder.
+    pub fn space(&self) -> PathBuf {
+        space_of(&self.dir)
     }
 
     /// As a computer that loses its power: no goodbye.
@@ -210,7 +218,7 @@ impl Server {
     }
 
     pub fn card(&self, id: &str) -> Json {
-        serde_json::from_str(&fs::read_to_string(self.dir.join(format!(".lorefile/proposals/{}.json", id))).unwrap()).unwrap()
+        serde_json::from_str(&fs::read_to_string(self.space().join(format!(".lorefile/proposals/{}.json", id))).unwrap()).unwrap()
     }
 }
 
@@ -268,6 +276,18 @@ pub fn commit_by_hand(dir: &Path, words: &str) {
 }
 
 /// A named token whose suggestions wait, made in a terminal on the server's folder.
+/// `Server::space` for a folder.
+pub fn space_of(dir: &Path) -> PathBuf {
+    if dir.join("ontology.yaml").exists() {
+        return dir.to_path_buf();
+    }
+    let note: Json = fs::read(dir.join(".lorefile/bucket/known.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or(Json::Null);
+    match note["first"].as_str() {
+        Some(first) => dir.join(first),
+        None => dir.to_path_buf(),
+    }
+}
+
 pub fn token(dir: &Path, name: &str, place: &Place) -> String {
     let o = command(&["token", "add", name, "--level", "propose", "--json", "--dir", dir.to_str().unwrap()], place).output().unwrap();
     serde_json::from_slice::<Json>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))["token"].as_str().unwrap().to_string()

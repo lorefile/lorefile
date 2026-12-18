@@ -142,6 +142,22 @@ lorefile serve --require-review              flag
 lorefile serve --suggestions-wait            flag
 lorefile serve --token                       a value
 lorefile serve --tools                       a value
+lorefile space                               command
+lorefile space archive                       command
+lorefile space archive --by                  a value
+lorefile space archive <id>                  a value, required
+lorefile space delete                        command
+lorefile space delete --by                   a value
+lorefile space delete --confirm              a value, required
+lorefile space delete <id>                   a value, required
+lorefile space list                          command
+lorefile space rename                        command
+lorefile space rename --by                   a value
+lorefile space rename <id>                   a value, required
+lorefile space rename <name>                 a value, required
+lorefile space restore                       command
+lorefile space restore --by                  a value
+lorefile space restore <id>                  a value, required
 lorefile summary                             command
 lorefile summary --max-words                 a value
 lorefile summary --task                      a value

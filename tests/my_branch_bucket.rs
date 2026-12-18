@@ -84,6 +84,6 @@ fn two_servers_save_to_one_branch_and_read_it_alike() {
     assert!(packs < 50, "{} packs for one branch of 62 saves", packs);
     let (_, d) = srv[0].http("GET", "/api/draft/saves", &[("Cookie", sams.as_str())], None);
     assert_eq!(d["unpublished"].as_u64(), Some(landed.len() as u64 + 60));
-    srv.iter().for_each(|x| whole(&x.dir));
+    srv.iter().for_each(|x| whole(&x.space()));
     let _ = fs::remove_dir_all(&s);
 }

@@ -1552,7 +1552,7 @@ async function boot(){
 function renderSpacePicker(){
   const sel = $('h-space'); if (!sel || !SPACES) return;
   const state = (s) => s.empty ? 'empty' : plural(s.types || 0, 'entity', 'entities') + (s.ok === false ? ' · ' + (s.errors ? plural(s.errors, 'error') : 'has errors') : '');
-  const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(s.name)} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}</option>`;
+  const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}</option>`;
   const grp = (label, list) => list.length ? `<optgroup label="${label}">${list.map(opt).join('')}</optgroup>` : '';
   const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
   sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
@@ -1589,7 +1589,7 @@ async function loadSummary(){
   await loadUsage();
   renderMe(); loadNeeds();
   const f = facts(); const s = O.stats;
-  $('h-sp-name').textContent = (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
+  $('h-sp-name').textContent = (O.space && !O.space.builtin && O.manifest.name) || (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
   const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? (O.space.downloaded ? 'downloaded ' : 'shipped ') + O.space.group + ' · read-only' : 'read-only');
   setMode(READING ? 'reading a release · read-only' : (roleMode() || [modeLong])[0], (roleMode() || [null, O.editable ? 'edit' : 'read-only'])[1]);
   renderNav(); renderFooter();
@@ -1656,7 +1656,9 @@ const older = () => !!(O && O.older_format);
 const olderBanner = () => !older() || route.screen === 'needs' ? '' : `<div class="banner">This space is format ${esc(O.older_format)}. Lorefile ${esc(O.version || '')} reads it and will not save to it until it is moved. <button type="button" class="lnk" onclick="go('needs')">Move it to format ${esc(O.format || 5)}</button></div>`;
 // the space's home is a bucket (issue 110): a line on every screen while nothing can be saved to it
 const storageBanner = () => O.storage && O.storage.problem ? `<div class="banner">${esc(O.storage.problem)} You can go on reading what this server has.</div>` : '';
-const roBanner = () => storageBanner() + olderBanner() + (!ro() || READING ? '' : ROLE === 'reader' && !shipped()
+const roBanner = () => storageBanner() + olderBanner() + (!ro() || READING ? '' : O.archived
+  ? `<div class="banner">This space is archived: only you see it, and it is read-only. Restore it in Settings › Workspace › Spaces.</div>`
+  : ROLE === 'reader' && !shipped()
   ? `<div class="banner">You can read this space. The workspace’s owner or an Owner of ${esc(SPACE || '')} can let you suggest or edit.</div>`
   : BY_APP() && AUTH && AUTH.level === 'read' && !shipped()
   ? `<div class="banner">You can read this space: the app you signed in with lets you read here, not change anything.</div>`
@@ -5144,6 +5146,49 @@ async function createSpace(){
   location.href = spaceUrl(r.space.id, '#home');
 }
 
+// --- rename and archive a space (access per space, Part 14) ---
+// a space's name: its manifest's, for a space of yours (a shipped example keeps its own)
+const spaceTitle = (s) => s.builtin ? s.name : (s.title || s.name);
+// "This space's name", for the workspace's owner and the space's Owners: its id and address stay
+function spaceNameCard(){
+  if (!O || !O.space || O.space.builtin || O.archived || !O.editable || BY_APP() || !(AUTH && (AUTH.owner || !AUTH.required) || ROLE === 'owner')) return '';
+  return `<div class="card" id="space-name"><b>This space’s name</b><div class="row"><input id="sp-name" class="w-name" value="${esc(O.manifest.name || '')}" aria-label="The space’s name" onkeydown="if(event.key==='Enter')renameSpace()"><button class="small" onclick="renameSpace()">Rename</button></div><div class="hint">Its address stays <code>/s/${esc(O.space.id)}/</code>, so links, tokens and connected AIs keep working.</div></div>`;
+}
+// a rename is an edit of the manifest like any other: on your branch, then Publish (and a review where one is required)
+async function renameSpace(){
+  const name = (($('sp-name') || {}).value || '').trim(); if (!name) { note('Type the space’s name.', true); return; }
+  const r = await post(B + '/api/space/rename', { name });
+  if (r.error || r.refused) { toast(r); return; }
+  if (r.written === false && r.summary) { note(r.summary); return; }
+  await afterWrite({ ...r, summary: r.summary || `Renamed the space to ${name}` });
+}
+// Settings › Workspace › Spaces, for the workspace's owner: Archive (never a space another builds on) and Restore
+let WS_SPACES = null;
+async function loadWorkspaceSpaces(){ WS_SPACES = null; if (!AUTH || !AUTH.owner || !AUTH.required || BY_APP() || (SPACES && SPACES.single)) return; try { const r = await api('/api/workspace/spaces'); if (r && r.spaces) WS_SPACES = r; } catch (e) {} }
+function workspaceSpacesCard(){
+  if (!WS_SPACES) return '';
+  const row = (s) => `<div class="row"><b>${esc(s.name)}</b><span class="hint mono">${esc(s.id)}</span><span class="push"></span>${(s.built_on_by || []).length ? `<span class="hint">built on by ${esc(s.built_on_by.join(', '))}: can’t be archived</span>` : `<button class="small" onclick="archiveSpace(${jq(s.id)}, false)">Archive</button>`}</div>`;
+  const gone = (s) => `<div class="row"><b>${esc(s.name || s.id)}</b><span class="hint mono">${esc(s.id)}</span><span class="hint">archived ${esc(shortDate(s.at))} by ${esc(s.by)}</span><span class="push"></span><a href="${spaceUrl(s.id, '#home')}">Open</a><button class="small" onclick="archiveSpace(${jq(s.id)}, true)">Restore</button><button class="small danger" onclick="deleteSpace(${jq(s.id)}, ${jq(s.name || s.id)})">Delete for good</button></div>`;
+  const archived = (WS_SPACES.archived || []).length ? `<div class="label mt-1">Archived</div>${WS_SPACES.archived.map(gone).join('')}` : '';
+  return `<div class="card" id="workspace-spaces"><b>Workspace › Spaces</b>${WS_SPACES.error ? `<div class="d error">${esc(WS_SPACES.error)}</div>` : ''}${WS_SPACES.spaces.map(row).join('')}${archived}<div class="hint">An archived space is hidden from everybody but you, and read-only. Nothing in it is deleted: Restore brings it back as it was.</div></div>`;
+}
+// delete for good (Part 14): from Archived only, the owner typing the space's name
+async function deleteSpace(id, name){
+  const typed = prompt(`Delete ${name} for good? Its files and its history leave this workspace, and its address stops working. Type its name to delete it:`);
+  if (typed === null) return;
+  const r = await post('/api/workspace/spaces/' + encodeURIComponent(id) + '/delete', { confirm: typed.trim() });
+  if (r.error) { note(r.error, true); return; }
+  WS_SPACES = r; note(r.said ? r.said[0].toUpperCase() + r.said.slice(1) : 'Deleted'); render();
+}
+async function archiveSpace(id, restore){
+  if (!restore && !confirm(`Archive ${id}? It is hidden from everybody but you, and their AI apps, from their next request. Nothing is deleted.`)) return;
+  const r = await post('/api/workspace/spaces/' + encodeURIComponent(id) + (restore ? '/restore' : '/archive'), {});
+  if (r.error) { note(r.error, true); return; }
+  WS_SPACES = r; note(r.said ? r.said[0].toUpperCase() + r.said.slice(1) : 'Done');
+  try { const sp = await api(B + '/api/spaces'); if (sp && sp.spaces) { SPACES = asApp(sp); renderSpacePicker(); } } catch (e) {}
+  render();
+}
+
 // --- New space's "who opens it" (access per space, Part 10): whoever makes it, the owner and everybody set to every
 // space open it anyway; somebody limited to some spaces opens it only when added here. Not for an app's people.
 let TEAM_ASKED = false;
@@ -6798,7 +6843,7 @@ async function renderSettings(v){
   await loadPeople();
   const g = await api(B + '/api/git');
   if (g.own) { try { const br = await api(B + '/api/git/branches'); if (br && br.on) g.branches = br.counts; } catch (e) {} }
-  await loadOAuth(); await loadTeam(); await loadSpacePeople();
+  await loadOAuth(); await loadTeam(); await loadSpacePeople(); await loadWorkspaceSpaces();
   const previews = await previewsCard();
   await loadUsage();
   const vc = await storageCard() + historyCard(g);
@@ -6808,7 +6853,7 @@ async function renderSettings(v){
   const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">${(x => x.lead + (x.rest ? info('and every change you', x.rest) : ''))(splitLead(`${BY_APP() ? 'The app you signed in with says so' : 'Your sign-in link says so'}, and every change you make here does too. Your edits, and your AIs' saves, wait on your own branch until another person accepts them${(TEAM && TEAM.review_required) || (AUTH && AUTH.review_required) ? '' : ' or you publish them'}.`))}</div></div>` + (BY_APP() ? '' : myAiCard()) : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Kept in this browser', x.rest) : ''))(splitLead(`Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}`))}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
   const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people.${info('who writes the YAML', 'An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and YAML files lets you read what the agent reads.')}</div></div>`;
-  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Settings', desc: `This space, its history and how agents connect. Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + spacePeopleCard() + words + server + fromLegend() + previews + usageCard() + connectionsCard() + who);
+  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Settings', desc: `This space, its history and how agents connect. Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + spaceNameCard() + teamCard() + spacePeopleCard() + workspaceSpacesCard() + words + server + fromLegend() + previews + usageCard() + connectionsCard() + who);
 }
 const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
 // a count where none reads as words: "no links", "1 link", "3 links"

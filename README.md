@@ -831,6 +831,20 @@ server lost                         server lost
 
 The page says "saved" only once the bucket has the change, and while the bucket can't be reached people can read but not save. Several servers can share one bucket. [PRODUCTION.md](PRODUCTION.md#2-where-the-files-live-disk-git-or-a-bucket) says what is kept there, what isn't, and where the key goes.
 
+**A workspace in a bucket** (0.4.27, experimental). A bucket keeps a whole workspace: the company base, the dev space, a space per client, with one team. Start the server on a folder of spaces, or on an empty folder, which it fills with every space of the bucket:
+
+```
+lorefile serve --dir ./acme-co --bucket gs://restaurant/acme --allow-edit
+
+gs://restaurant/acme/
+  current.json                   the first space (acme), where a bucket of one space keeps it,
+                                 with the team, the tokens and the apps that signed in
+  spaces/5d2f0a…/current.json    client-globex, which saves by itself
+  spaces/a8137c…/current.json    acme-dev
+```
+
+Each space saves by itself, so two people in two spaces never wait for each other on two servers. New space makes one, and the other servers show it within seconds. Spaces of the workspace may build on each other (`uses: [{ space: acme }]`) and on nothing outside it. A bucket of one space from before is a workspace of one space as it is: nothing in it moves, and its first space keeps its id. A server started on a folder that is one space, as before, serves that space alone and says how to serve the rest: start it on an empty folder. A request that would change two spaces at once is refused. The design is [specs/2026-12-18-workspace-in-a-bucket.md](specs/2026-12-18-workspace-in-a-bucket.md).
+
 **A bucket with no key** (0.4.11, experimental). A host that signs in to Google with no key file (workload identity: serverless functions, other clouds, CI) can lend Lorefile a short-lived pass instead: an app that starts the server gives `ServeOptions::bucket_pass`. Lorefile asks for a pass when it has none or its pass ends within a minute, keeps it in memory only, sends it to Cloud Storage only, and never writes, logs or shows it. A `STORAGE_EMULATOR_HOST` left set never gets it: the pass goes to a stand-in only on this computer. Your app's function gets the call's own time, one call at a time for all the spaces that share it. With it, no key file is read and no Google server is asked for its own account.
 
 ### Who opens which space
@@ -861,6 +875,16 @@ acme-co, four spaces                    Dana (the owner)   every space, Owner
 - **Who changes access.** The workspace's owner changes everybody's. An Owner of a space changes who opens that space, and as what, among the people already on the team (Settings › Who opens this space): Lee lets an analyst into his client's space without Dana; he can't add anybody to the team, touch another space, change somebody set to every space, or change his own role. Every change is a line in `.lorefile/team-log.jsonl` ("18 Dec 10:02 · Lee · gave Priya client-northwind as Reader"), shown to the owner (all of it) and to a space's Owners (that space's), and an `access_changed` event.
 - **Who makes a space:** the workspace's owner, and a person set to every space as Editor or Owner. Nobody limited to some spaces.
 - **Who opens a new space.** New space (and an agency's "Add a client space") has a last step, "Who opens it": whoever makes it, the workspace's owner and everybody set to every space open it anyway, and anybody limited to some spaces opens it only when added there, with a role ("+ Add someone from the team: Lee as Owner"). A client space is never open to the wrong people, not even for a minute. An id still on somebody's list (a space deleted by hand) is not reused quietly: "2 people and 1 token still list client-globex. Clear them, or keep them?" An app that signs people in itself shows no such step: whoever it passes opens the new space.
+
+**Rename, archive and delete a space** (0.4.27, experimental, [Part 14](specs/2026-12-18-access-per-space-in-workspace.md)). **Rename** changes a space's name only (Settings › This space's name, for the workspace's owner and the space's Owners): its id and address (`/s/client-globex/`) stay, so links, tokens' lists, connections and AIs keep working. The name is the manifest's `name:`, so a rename is an edit like any other: on your branch, then Publish, and a review where one is required; everybody else reads the old name until then. From the command line or an app it is queued as a suggestion a person accepts. A space that declares no `namespace:` gets the one it had written down in the same edit, so its IRIs stay too. A rename that would break another space's `uses:`, which names this one by its old name, is refused. **Archive** (Settings › Workspace › Spaces, the workspace's owner only) hides a space from everybody but the owner, the owner's own AIs too, and makes it read-only: it is answered as a space that isn't there, and the owner finds it under Archived, opens it, and presses Restore. Nothing is deleted. A space another space builds on can't be archived, and the refusal names them. The list is `.lorefile/spaces.json`, beside the sign-in files; while any space is archived `team.json` is written as version 2, so a Lorefile before this release signs nobody in but the owner. **Delete for good**, from Archived only and by the owner only, after typing the space's name (`lorefile space delete <id> --confirm <id>`): its folder and its history leave the workspace, its id may be used again, and a token's list that named it shows it as gone. A space others build on, archived ones too, can't be deleted. Production storage may keep a deleted copy for a while: that is the storage's setting, not Lorefile's. Each archive, restore and delete is a line in the team's log and an event (`space_archived`, `space_restored`, `space_deleted`). A new space with an archived space's id asks first.
+
+```bash
+lorefile space rename client-globex "Globex (EU)"
+lorefile space archive client-initech
+lorefile space restore client-initech
+lorefile space delete client-initech --confirm client-initech
+lorefile space list
+```
 
 ```bash
 lorefile team add Sam --space acme-dev=editor
@@ -2937,7 +2961,7 @@ lorefile serve --port 7070 [--host H] [--allow-edit [--require-review]] [--no-hi
                [--menu LINK]... [--replace-item ITEM: LINK]... [--hide-item ITEM]... [--no-mcp-sessions] [--no-mcp-streams] [--max-upload-mb MB] [--no-usage]
                                web page and JSON API behind the login token, MCP over HTTP at /mcp behind the agent token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address;
-                               --bucket keeps one space in a Google Cloud Storage bucket (experimental);
+                               --bucket keeps a workspace of spaces in a Google Cloud Storage bucket (experimental);
                                --menu "Help=https://…" or "Your account: Billing=/account/billing" adds a link to the page's
                                side menu, after Use (a path on this site or https:// only; experimental); inside:/account/billing
                                opens it inside the page; --replace-item "how_to_use: Connect AI=inside:/account/connect-ai" and
@@ -3405,7 +3429,7 @@ team.set_access("Priya", &Access::only([("acme-base", Role::Reader), ("client-gl
 team.set_access("Kit", &Access::every(Role::Reader))?;
 ```
 
-An app that signs people in itself keeps its own members list and passes each person's access with the identity it already passes, on every request: `HostCaller::new(Verified::new(&name, "acme-sign-in")?, TokenLevel::Direct).access(access)`. Lorefile applies the same rules to it as to its own people: the role table, the 404, an AI that follows its person (pass the same access for that person's AI connection, with the level it was set to), promote and approving. `HostCaller::spaces(ids)` keeps working: a space must be in both. For an app's person an Owner does what an Editor does inside Lorefile; who may change the members list is your app's rule. `Workspace::make(to, from)` is `lorefile workspace make`.
+An app that signs people in itself keeps its own members list and passes each person's access with the identity it already passes, on every request: `HostCaller::new(Verified::new(&name, "acme-sign-in")?, TokenLevel::Direct).access(access)`. Lorefile applies the same rules to it as to its own people: the role table, the 404, an AI that follows its person (pass the same access for that person's AI connection, with the level it was set to), promote and approving. `HostCaller::spaces(ids)` keeps working: a space must be in both. For an app's person an Owner does what an Editor does inside Lorefile; who may change the members list is your app's rule. `Workspace::make(to, from)` is `lorefile workspace make`, and `Workspace::open(dir)` gives `rename(id, name, by)` (a suggestion), `archive(id, by)`, `restore(id, by)`, `delete(id, confirm, by)` and `archived()`.
 
 **Your app's pages in Lorefile's menu** (0.4.11, experimental). `ServeOptions::menu("Your account", [("Workspaces", "/account/workspaces"), ("Billing", "/account/billing")])` adds one more group to the page's side menu, after Use, on every screen; `--menu` is the same for the program. An address is a path on the same site or an `https://` address, and anything else is refused by `Server::start` with a sentence. A label is shown as text. Without it the page is exactly as it is.
 

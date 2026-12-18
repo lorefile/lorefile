@@ -2097,6 +2097,38 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] The workspace's owner archived a space (specs/2026-12-18-access-per-space-in-workspace.md,
+    /// Part 14): hidden from everybody but them, read-only, nothing deleted. A line in `team-log.jsonl` too.
+    #[non_exhaustive]
+    SpaceArchived {
+        /// The space's id.
+        space: String,
+        /// Who archived it: the owner on the page.
+        by: Actor,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] The workspace's owner restored an archived space: everybody who opens it sees it again.
+    #[non_exhaustive]
+    SpaceRestored {
+        /// The space's id.
+        space: String,
+        /// Who restored it.
+        by: Actor,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] The workspace's owner deleted an archived space for good: its folder and its history left the
+    /// workspace, and its id may be used again.
+    #[non_exhaustive]
+    SpaceDeleted {
+        /// The space's id.
+        space: String,
+        /// Who deleted it.
+        by: Actor,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -2131,6 +2163,9 @@ impl Event {
             Event::ReviewAsked { .. } => "review_asked",
             Event::ReviewAnswered { .. } => "review_answered",
             Event::AccessChanged { .. } => "access_changed",
+            Event::SpaceArchived { .. } => "space_archived",
+            Event::SpaceRestored { .. } => "space_restored",
+            Event::SpaceDeleted { .. } => "space_deleted",
         }
     }
 
@@ -2153,7 +2188,10 @@ impl Event {
             | Event::ReleaseMarked { space, .. }
             | Event::ReleaseRemoved { space, .. }
             | Event::ReviewAsked { space, .. }
-            | Event::ReviewAnswered { space, .. } => Some(space),
+            | Event::ReviewAnswered { space, .. }
+            | Event::SpaceArchived { space, .. }
+            | Event::SpaceRestored { space, .. }
+            | Event::SpaceDeleted { space, .. } => Some(space),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } => None,
         }
     }
@@ -2179,6 +2217,9 @@ impl Event {
             | Event::ReviewAsked { at, .. }
             | Event::ReviewAnswered { at, .. }
             | Event::AccessChanged { at, .. }
+            | Event::SpaceArchived { at, .. }
+            | Event::SpaceRestored { at, .. }
+            | Event::SpaceDeleted { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -2201,7 +2242,10 @@ impl Event {
             | Event::ReleaseMarked { space, .. }
             | Event::ReleaseRemoved { space, .. }
             | Event::ReviewAsked { space, .. }
-            | Event::ReviewAnswered { space, .. } => *space = name.to_string(),
+            | Event::ReviewAnswered { space, .. }
+            | Event::SpaceArchived { space, .. }
+            | Event::SpaceRestored { space, .. }
+            | Event::SpaceDeleted { space, .. } => *space = name.to_string(),
             Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } => {}
         }
     }
@@ -5060,9 +5104,87 @@ impl Workspace {
         &self.dir
     }
 
-    /// \[experimental\] The id of the space it was made with, the same as before.
+    /// \[experimental\] The id of the space it was made with, the same as before; empty for one [`Workspace::open`]ed.
     pub fn space(&self) -> &str {
         &self.space
+    }
+
+    /// \[experimental\] The workspace in `dir`, the folder a [`Server`] starts on, to rename, archive and restore its
+    /// spaces (specs/2026-12-18-access-per-space-in-workspace.md, Part 14). Reads and makes nothing.
+    ///
+    /// ```no_run
+    /// let ws = lorefile::Workspace::open("acme-co/")?;
+    /// ws.rename("client-globex", "Globex (EU)", "Dana")?;   // a suggestion a person accepts; its id and address stay
+    /// ws.archive("client-initech", "Dana")?;                // hidden from everybody but the owner
+    /// assert_eq!(ws.archived()?, ["client-initech"]);
+    /// ws.restore("client-initech", "Dana")?;
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for a folder that isn't there.
+    pub fn open(dir: impl AsRef<std::path::Path>) -> Result<Workspace, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        Ok(Workspace { dir: dir.to_path_buf(), space: String::new() })
+    }
+
+    /// \[experimental\] Rename the space `id` to `name`, by `by` (a person's name): queued as one suggestion a person
+    /// accepts on the page, as every change to a space's files is, so it goes past no review. Its id and address
+    /// stay, so links, tokens' lists, connections and AIs keep working; a space that declares no `namespace:` keeps its
+    /// IRIs. The suggestion's id; `None` when it is called that already.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space the folder doesn't hold, an archived one, a name that isn't one line of 1 to 60
+    /// characters, a change the gate refuses, or when another space names this one in `uses:` by its old name.
+    pub fn rename(&self, id: &str, name: &str, by: &str) -> Result<Option<String>, Error> {
+        crate::workspace::rename(&self.dir, id, name, &format!("{} via library", by)).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] Delete an archived space for good, by `by`: its folder, and the history in it, leave the
+    /// workspace, and its id may be used again. `confirm` is its id or its name, typed. A token's or a connection's
+    /// list that named it shows it as gone. Production storage may keep a deleted copy for a while: that is your
+    /// storage's setting, not Lorefile's.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space that is not archived, a `confirm` that names another, or a space another space
+    /// builds on.
+    pub fn delete(&self, id: &str, confirm: &str, by: &str) -> Result<(), Error> {
+        crate::workspace::delete(&self.dir, id, confirm, by).map(|_| ()).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] Archive the space `id`, by `by`: a running server hides it from everybody but the workspace's
+    /// owner, read-only, from its next request. Nothing is deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space another space builds on (the message names them), one archived already, or
+    /// one the folder doesn't hold.
+    pub fn archive(&self, id: &str, by: &str) -> Result<(), Error> {
+        crate::workspace::archive(&self.dir, id, by).map(|_| ()).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] Restore an archived space, by `by`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space that is not archived.
+    pub fn restore(&self, id: &str, by: &str) -> Result<(), Error> {
+        crate::workspace::restore(&self.dir, id, by).map(|_| ()).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] The archived spaces, by id, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when their list can't be read (then a server refuses everybody but the owner every space).
+    pub fn archived(&self) -> Result<Vec<String>, Error> {
+        crate::workspace::archived(&self.dir).map(|l| l.into_iter().map(|a| a.id).collect()).map_err(|message| Error::Io { message })
     }
 }
 

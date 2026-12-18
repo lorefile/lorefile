@@ -56,14 +56,14 @@ fn a_new_server_has_everything(s: &Path, place: &Place) {
         v
     };
     assert_eq!(ago(shown(&b)), ago(before), "History, the activity log, Sam's draft and the branches");
-    assert_eq!(git(&b.dir, &["for-each-ref", "refs/heads"]), refs, "every branch at the same commit");
-    whole(&b.dir);
-    assert_eq!(git(&b.dir, &["status", "--porcelain"]), "");
+    assert_eq!(git(&b.space(), &["for-each-ref", "refs/heads"]), refs, "every branch at the same commit");
+    whole(&b.space());
+    assert_eq!(git(&b.space(), &["status", "--porcelain"]), "");
     let here = b.entities();
     assert!(here.contains("Shift") && !here.contains("Mistake") && !here.contains("Rota"), "{:?}", here);
     assert_eq!((b.card(&waits)["status"].clone(), b.card(&taken)["status"].clone()), (json!("pending"), json!("accepted")));
-    assert!(fs::read_to_string(b.dir.join("private/rates.yaml")).unwrap().contains("night rate"));
-    assert!(fs::read_to_string(b.dir.join("glossary.yaml")).unwrap().contains("diner"));
+    assert!(fs::read_to_string(b.space().join("private/rates.yaml")).unwrap().contains("night rate"));
+    assert!(fs::read_to_string(b.space().join("glossary.yaml")).unwrap().contains("diner"));
     assert_eq!(b.http("GET", "/api/summary", &[("Cookie", &old)], None).0, 401, "a cookie from before the Sign out");
     // people's access: the AI app's token still works, and the person goes on where they were
     let more = b.suggest(&claude, "regular");
@@ -76,7 +76,7 @@ fn a_new_server_has_everything(s: &Path, place: &Place) {
     // and where that is: at Google, or at the stand-in the server was pointed at
     let host = place.env.iter().find(|(k, _)| k == "STORAGE_EMULATOR_HOST").map(|(_, url)| format!(" at {}, not at Google", url)).unwrap_or_default();
     assert_eq!(said["bucket"], format!("{}{}", place.address, host));
-    assert!(!b.dir.join("data").exists(), "the rows are nobody's but the first server's");
+    assert!(!b.space().join("data").exists(), "the rows are nobody's but the first server's");
 }
 
 /// Three people on three servers publish at the same moment, `times` each. What was said to be published is
@@ -101,16 +101,16 @@ fn three_people_publish_at_once(s: &Path, place: &Place, times: usize) {
         let here = srv.entities();
         let lost: Vec<_> = said.difference(&here).collect();
         assert!(lost.is_empty(), "reported as published and not in main: {:?}", lost);
-        git(&srv.dir, &["rev-parse", "main"])
+        git(&srv.space(), &["rev-parse", "main"])
     }).collect();
     assert!(main.iter().all(|m| *m == main[0]), "one main: {:?}", main);
     for name in &said {
-        assert_eq!(git(&servers[0].dir, &["log", "--first-parent", "--format=%h", "--diff-filter=A", "-m", "--", &format!("types/{}.yaml", file_name(name))]).lines().count(), 1, "{} went in once", name);
+        assert_eq!(git(&servers[0].space(), &["log", "--first-parent", "--format=%h", "--diff-filter=A", "-m", "--", &format!("types/{}.yaml", file_name(name))]).lines().count(), 1, "{} went in once", name);
     }
-    whole(&servers[1].dir);
+    whole(&servers[1].space());
     let late = Server::start(&s.join("late/hr"), place);
-    whole(&late.dir);
-    assert_eq!(git(&late.dir, &["rev-parse", "main"]), main[0]);
+    whole(&late.space());
+    assert_eq!(git(&late.space(), &["rev-parse", "main"]), main[0]);
 }
 
 /// `DanaThing0` as the file Lorefile makes for it.
@@ -148,7 +148,7 @@ fn accept_against_not_now(s: &Path, place: &Place, rounds: usize) {
         a.entities();
         b.entities();
         for srv in [&a, &b] {
-            let (in_main, card) = (fs::read_to_string(srv.dir.join("glossary.yaml")).unwrap().contains(&word), srv.card(&id)["status"].clone());
+            let (in_main, card) = (fs::read_to_string(srv.space().join("glossary.yaml")).unwrap().contains(&word), srv.card(&id)["status"].clone());
             assert_eq!((in_main, card.as_str().unwrap()), if said[0] == 200 { (true, "accepted") } else { (false, "set_aside") }, "round {}", n);
         }
         taken += usize::from(said[0] == 200);
@@ -210,7 +210,7 @@ fn a_server_that_dies_in_the_middle_of_a_save_leaves_nothing_half_saved() {
         restaurant(&s.join("hr"));
         let mut a = Server::start(&s.join("hr"), &place);
         assert_eq!(a.draft("Sam", "Shift").0, 200);
-        let was = git(&a.dir, &["for-each-ref", "refs/heads"]);
+        let was = git(&a.space(), &["for-each-ref", "refs/heads"]);
         b.rule(move |c| if c.write && (c.file.ends_with("current.json") == swap) { act } else { Act::Do });
         std::thread::scope(|t| {
             let (port, dir) = (a.port, a.dir.clone());
@@ -225,19 +225,19 @@ fn a_server_that_dies_in_the_middle_of_a_save_leaves_nothing_half_saved() {
         });
         b.well();
         // the folder was left with the try in it; the same folder, and a new one, both agree with the bucket
-        assert!(dir_has(&a.dir, "types/shift.yaml"), "{}: the server died after it wrote the folder", tag);
+        assert!(dir_has(&a.space(), "types/shift.yaml"), "{}: the server died after it wrote the folder", tag);
         // had it died while git wrote a file, git's locks would be there still
         for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock", "refs/heads/drafts/sam.lock"] {
-            fs::create_dir_all(a.dir.join(".git/refs/heads/drafts")).unwrap();
-            fs::write(a.dir.join(".git").join(lock), "").unwrap();
+            fs::create_dir_all(a.space().join(".git/refs/heads/drafts")).unwrap();
+            fs::write(a.space().join(".git").join(lock), "").unwrap();
         }
         let (same, new) = (Server::start(&a.dir, &place), Server::start(&s.join("new/hr"), &place));
         let went_in = act == Act::DoAndHang;
         for srv in [&same, &new] {
             assert_eq!(srv.entities().contains("Shift"), went_in, "{}", tag);
             assert_eq!(srv.get("/api/draft", "Sam")["draft"].is_null(), went_in, "{}: main and the draft moved together or not at all", tag);
-            assert_eq!(git(&srv.dir, &["status", "--porcelain"]), "", "{}", tag);
-            assert_eq!(git(&srv.dir, &["for-each-ref", "refs/heads"]) == was, !went_in, "{}", tag);
+            assert_eq!(git(&srv.space(), &["status", "--porcelain"]), "", "{}", tag);
+            assert_eq!(git(&srv.space(), &["for-each-ref", "refs/heads"]) == was, !went_in, "{}", tag);
         }
         assert_eq!(same.get("/api/activity", "Sam"), new.get("/api/activity", "Sam"), "{}: the log too", tag);
         assert_eq!(same.draft("Sam", "Rota").0, 200, "{}: Sam goes on", tag);
@@ -267,7 +267,7 @@ fn with_the_bucket_unreachable_people_read_and_nothing_is_said_to_be_saved() {
     a.entities();
     for (act, words) in [(Act::Cut, "can't be reached"), (Act::Say(503), "can't be reached"), (Act::Say(403), "role Storage Object User")] {
         b.rule(move |_| act);
-        let was = (git(&a.dir, &["for-each-ref", "refs/heads"]), a.get("/api/activity", "Sam"));
+        let was = (git(&a.space(), &["for-each-ref", "refs/heads"]), a.get("/api/activity", "Sam"));
         for (path, body) in [("/api/draft/publish", json!({})), ("/api/patch", json!({ "op": "set_type_description", "type": "Customer", "text": "A guest." })), ("/api/tokens/claude/revoke", json!({})), ("/api/draft/discard", json!({}))] {
             let (st, j) = a.page(path, "Sam", body);
             assert_eq!(st, 503, "{} {}", path, j);
@@ -279,7 +279,7 @@ fn with_the_bucket_unreachable_people_read_and_nothing_is_said_to_be_saved() {
         assert!(a.entities().contains("Customer"));
         assert!(a.tool(&claude, "search", json!({ "query": "client" })).1.to_string().contains("Customer"));
         assert!(a.get("/api/summary", "Sam")["storage"]["problem"].as_str().unwrap().contains(words));
-        assert_eq!((git(&a.dir, &["for-each-ref", "refs/heads"]), a.get("/api/activity", "Sam")), was);
+        assert_eq!((git(&a.space(), &["for-each-ref", "refs/heads"]), a.get("/api/activity", "Sam")), was);
     }
     b.well();
     let (st, j) = a.page("/api/draft/publish", "Sam", json!({}));
@@ -309,8 +309,8 @@ fn whichever_call_fails_the_answer_is_true() {
             let there: Json = serde_json::from_slice(&b.files()["hr/current.json"]).unwrap();
             let published = there["branches"].get("drafts/sam").is_none();
             assert_eq!(st == 200, published, "call {} {:?}: said {} {}", n, act, st, j);
-            assert_eq!(git(&a.dir, &["rev-parse", "main"]), there["branches"]["main"]["tip"].as_str().unwrap(), "call {} {:?}", n, act);
-            assert_eq!(git(&a.dir, &["status", "--porcelain"]), "");
+            assert_eq!(git(&a.space(), &["rev-parse", "main"]), there["branches"]["main"]["tip"].as_str().unwrap(), "call {} {:?}", n, act);
+            assert_eq!(git(&a.space(), &["status", "--porcelain"]), "");
             if published {
                 made += 1;
             } else {
@@ -322,7 +322,7 @@ fn whichever_call_fails_the_answer_is_true() {
     println!("{} published, {} refused", made, refused);
     assert!(made >= 28, "one hiccup is no reason to refuse: only a 403 is");
     let new = Server::start(&s.join("new/hr"), &place);
-    assert_eq!(git(&new.dir, &["for-each-ref", "refs/heads"]), git(&a.dir, &["for-each-ref", "refs/heads"]));
+    assert_eq!(git(&new.space(), &["for-each-ref", "refs/heads"]), git(&a.space(), &["for-each-ref", "refs/heads"]));
     let _ = fs::remove_dir_all(&s);
 }
 
@@ -342,7 +342,14 @@ fn the_first_start_joins_what_belongs_together_and_stops_at_anything_else() {
     }
     restaurant(&s.join("many/hr"));
     restaurant(&s.join("many/kitchen"));
-    refused(&s.join("many"), &place, "holds several spaces");
+    // a folder of several spaces is a workspace (slice B, decision 1): it starts, and its bucket keeps every space,
+    // the first by name where a bucket of one space keeps it, the other under spaces/
+    {
+        let mut many = Server::start(&s.join("many"), &Place { address: "gs://restaurant/many".into(), ..place.clone() });
+        let files = b.files();
+        assert!(files.contains_key("many/current.json") && files.keys().any(|f| f.starts_with("many/spaces/") && f.ends_with("/current.json")), "{:?}", files.keys().collect::<Vec<_>>());
+        many.kill();
+    }
     b.put("hr/holiday.jpg", b"x");
     restaurant(&s.join("a"));
     refused(&s.join("a"), &place, "files that are not Lorefile's (holiday.jpg)");
@@ -355,10 +362,10 @@ fn the_first_start_joins_what_belongs_together_and_stops_at_anything_else() {
     refused(&s.join("b"), &place, "two different spaces");
     assert!(dir_has(&s.join("b"), "data/wages.csv") && !dir_has(&s.join("b"), "types/shift.yaml"), "nothing was changed");
     // the same history, cloned, an earlier copy: it goes on
-    git(&s, &["clone", "-q", a.dir.to_str().unwrap(), "c"]);
+    git(&s, &["clone", "-q", a.space().to_str().unwrap(), "c"]);
     git(&s.join("c"), &["reset", "-q", "--hard", "HEAD~1"]);
     let c = Server::start(&s.join("c"), &place);
-    assert!(dir_has(&c.dir, "types/shift.yaml") && dir_has(&c.dir, "private/glossary.yaml"));
+    assert!(dir_has(&c.space(), "types/shift.yaml") && dir_has(&c.space(), "private/glossary.yaml"));
     drop(c);
     // the flags that would leave a save out of the history
     for flag in ["--no-commit-edits", "--no-history"] {
@@ -500,7 +507,7 @@ fn nothing_goes_out_that_a_new_server_would_refuse() {
             // the bucket is as it was, so a new server has everything that was said to be saved
             let new = Server::start(&at.join("new/hr"), &place);
             assert!(new.entities().contains("Shift") && new.publish("Priya", "Till"), "{}", tag);
-            whole(&new.dir);
+            whole(&new.space());
         }
     }))));
     // a clone that has only the end of the history, or not all of its files: a new server could not save
@@ -558,9 +565,9 @@ fn branches_that_are_one_to_a_mac_stay_out_of_the_bucket() {
     let c = Server::start(&s.join("c/hr"), &place);
     // the other server's comes first, and this one doesn't know of it yet
     b.rule(|_| Act::Do);
-    git(&a.dir, &["branch", "till"]);
+    git(&a.space(), &["branch", "till"]);
     a.entities();
-    git(&c.dir, &["branch", "Till"]);
+    git(&c.space(), &["branch", "Till"]);
     c.entities();
     let said = c.get("/api/storage", "Dana")["problem"].as_str().unwrap_or("").to_string();
     assert!(cfg!(target_os = "macos") || said.contains("till") && said.contains("Till"), "{}", said);
@@ -600,7 +607,7 @@ fn a_folder_that_meets_its_bucket_again_goes_on_where_it_was() {
     assert_eq!(log(&dir), lines, "a lost answer");
     // the copy, on a second computer
     let mut c = Server::start(&s.join("c/hr"), &place);
-    assert_eq!((log(&dir), log(&c.dir)), (lines.clone(), lines.clone()), "a copied folder");
+    assert_eq!((log(&dir), log(&c.space())), (lines.clone(), lines.clone()), "a copied folder");
     // saves that can't go in, about files both had before they met: put back, and the server goes on
     let not_now = |x: &Server, id: &str| x.page("/api/proposals/dismiss", "Dana", json!({ "id": id, "why": "no" }));
     let fails = |x: &Server, id: &str| {
@@ -620,19 +627,19 @@ fn a_folder_that_meets_its_bucket_again_goes_on_where_it_was() {
     assert_eq!(said.iter().filter(|s| **s == 200).count(), 1, "{:?}", said);
     assert!(a.publish("Dana", "Rota") && c.publish("Priya", "Till"));
     a.entities();
-    assert_eq!(log(&a.dir), log(&c.dir));
+    assert_eq!(log(&a.space()), log(&c.space()));
     // its notes deleted, with the server stopped
     c.kill();
-    let lines = log(&c.dir);
-    fs::remove_dir_all(c.dir.join(".lorefile/bucket")).unwrap();
+    let lines = log(&c.space());
+    fs::remove_dir_all(c.space().join(".lorefile/bucket")).unwrap();
     let mut c = Server::start(&c.dir.clone(), &place);
-    assert_eq!(log(&c.dir), lines, "its notes deleted");
+    assert_eq!(log(&c.space()), lines, "its notes deleted");
     fails(&c, &first[3]);
     // the copies it puts back from are gone: they come from the bucket
-    fs::remove_dir_all(c.dir.join(".lorefile/bucket/files")).unwrap();
+    fs::remove_dir_all(c.space().join(".lorefile/bucket/files")).unwrap();
     fails(&c, &first[4]);
     // without them and without the bucket it says what to do, and goes on by itself when it can
-    fs::remove_dir_all(c.dir.join(".lorefile/bucket/files")).unwrap();
+    fs::remove_dir_all(c.space().join(".lorefile/bucket/files")).unwrap();
     b.rule(|c| if c.write && c.file.ends_with("current.json") || !c.write && !c.file.ends_with("current.json") { Act::Say(403) } else { Act::Do });
     let (st, j) = not_now(&c, &first[5]);
     assert!(st == 503 && j["error"].as_str().unwrap().contains("move the folder away, and start again with an empty one"), "{}", j);
@@ -649,12 +656,12 @@ fn a_folder_that_meets_its_bucket_again_goes_on_where_it_was() {
     for (name, bytes) in b.files() {
         b.put(&name.replacen("hr/", "staff/", 1), &bytes);
     }
-    let lines = log(&c.dir);
+    let lines = log(&c.space());
     let moved = Place { address: "gs://restaurant/staff".into(), ..place.clone() };
     let c = Server::start(&c.dir.clone(), &moved);
-    assert_eq!(log(&c.dir), lines, "a bucket with a new name");
+    assert_eq!(log(&c.space()), lines, "a bucket with a new name");
     assert!(c.publish("Priya", "Table"));
-    assert_eq!(log(&Server::start(&s.join("new/hr"), &moved).dir), log(&c.dir));
+    assert_eq!(log(&Server::start(&s.join("new/hr"), &moved).space()), log(&c.space()));
     let _ = fs::remove_dir_all(&s);
 }
 
@@ -669,9 +676,9 @@ fn the_same_change_on_both_sides_is_no_clash() {
     a.entities();
     for (n, by_hand) in ["private/glossary.yaml", "glossary.yaml"].iter().enumerate() {
         b.lose_the_next_swap();
-        let text = fs::read_to_string(a.dir.join(by_hand)).unwrap() + &format!("  - term: night rate {}\n    means: Customer\n", n);
-        fs::write(a.dir.join(by_hand), text).unwrap();
-        commit_by_hand(&a.dir, "By hand");
+        let text = fs::read_to_string(a.space().join(by_hand)).unwrap() + &format!("  - term: night rate {}\n    means: Customer\n", n);
+        fs::write(a.space().join(by_hand), text).unwrap();
+        commit_by_hand(&a.space(), "By hand");
         a.entities();
         wait_for(by_hand, || {
             a.http("GET", "/api/summary", &[("Authorization", &format!("Bearer {}", TOKEN))], None);
@@ -688,7 +695,7 @@ fn the_same_change_on_both_sides_is_no_clash() {
     }
     let new = Server::start(&s.join("new/hr"), &place);
     for f in ["private/glossary.yaml", "glossary.yaml", ".lorefile/activity.jsonl"] {
-        assert_eq!(fs::read(new.dir.join(f)).unwrap(), fs::read(a.dir.join(f)).unwrap(), "{}", f);
+        assert_eq!(fs::read(new.space().join(f)).unwrap(), fs::read(a.space().join(f)).unwrap(), "{}", f);
     }
     let _ = fs::remove_dir_all(&s);
 }
@@ -726,7 +733,7 @@ fn reading_waits_a_few_seconds_at_most_for_a_save_that_gets_no_answer() {
     for lock in ["trust.lock", "decide.lock", "commit.lock", "team.lock", "tokens.lock"] {
         // a process that is gone by now
         let gone = std::process::Command::new("true").spawn().map(|mut c| (c.id(), c.wait())).unwrap().0;
-        fs::write(a.dir.join(".lorefile").join(lock), if lock == "team.lock" { String::new() } else { gone.to_string() }).unwrap();
+        fs::write(a.space().join(".lorefile").join(lock), if lock == "team.lock" { String::new() } else { gone.to_string() }).unwrap();
     }
     let a = Server::start(&a.dir.clone(), &place);
     let since = Instant::now();
@@ -785,7 +792,7 @@ fn a_refused_save_stays_refused_while_git_is_stuck() {
         let link = a.page("/api/team", "Dana", json!({ "name": "Sam" })).1["added"]["token"].as_str().unwrap().to_string();
         c.entities();
         assert_eq!(c.draft("Dana", "Shift").0, 200);
-        let (main, lock) = (git(&c.dir, &["rev-parse", "main"]), c.dir.join(".git/index.lock"));
+        let (main, lock) = (git(&c.space(), &["rev-parse", "main"]), c.space().join(".git/index.lock"));
         fs::write(&lock, "").unwrap();
         let (st, j) = c.page("/api/draft/publish", "Dana", json!({}));
         assert!(st == 503 && j["error"].as_str().unwrap().contains("Start this server again"), "{} {}", st, j);
@@ -801,8 +808,8 @@ fn a_refused_save_stays_refused_while_git_is_stuck() {
         }
         assert!(c.entities().contains("Till") && !c.entities().contains("Shift"));
         assert!(c.get("/api/storage", "Dana")["problem"].is_null());
-        assert_eq!(git(&c.dir, &["status", "--porcelain"]), "");
-        assert_ne!(git(&c.dir, &["rev-parse", "main"]), main);
+        assert_eq!(git(&c.space(), &["status", "--porcelain"]), "");
+        assert_ne!(git(&c.space(), &["rev-parse", "main"]), main);
         let (st, j) = c.page("/api/draft/publish", "Dana", json!({}));
         assert!(st == 200 || j["error"].as_str().unwrap().contains("Update"), "{} {}", st, j);
         let _ = fs::remove_dir_all(&s);
@@ -820,7 +827,7 @@ fn a_name_the_bucket_cannot_have_is_refused_at_the_edit() {
         for mark in ["page", "write"] {
             let (st, j) = a.http("POST", "/api/edit", &[("X-Lorefile", mark), ("X-Lorefile-Me", "Dana"), ("Cookie", &a.cookie())], Some(&json!({ "file": file, "content": "terms:\n  - term: night rate\n    means: Customer\n" })));
             assert!(st != 200 && j.to_string().contains(words), "{} {}: {} {}", file, mark, st, j);
-            assert!(!a.dir.join(file).exists());
+            assert!(!a.space().join(file).exists());
         }
     }
     assert!(a.publish("Dana", "Shift"));
@@ -860,39 +867,39 @@ fn a_file_changed_by_hand_is_never_overwritten_and_other_commands_keep_off() {
     let a = Server::start(&s.join("a/hr"), &place);
     let c = Server::start(&s.join("c/hr"), &place);
     // an edit nobody committed: nothing comes in, nothing is saved, and the page says which file
-    let mine = fs::read_to_string(a.dir.join("glossary.yaml")).unwrap() + "  - term: by hand\n    means: Customer\n";
-    fs::write(a.dir.join("glossary.yaml"), &mine).unwrap();
+    let mine = fs::read_to_string(a.space().join("glossary.yaml")).unwrap() + "  - term: by hand\n    means: Customer\n";
+    fs::write(a.space().join("glossary.yaml"), &mine).unwrap();
     assert!(c.publish("Priya", "Shift"));
     assert!(!a.entities().contains("Shift"), "the news stay out");
     let (st, j) = a.draft("Dana", "Rota");
     assert!(st == 503 && j["error"].as_str().unwrap().contains("glossary.yaml was changed in the folder"), "{} {}", st, j);
     assert!(a.get("/api/storage", "Dana")["problem"].as_str().unwrap().contains("git add glossary.yaml"));
-    assert_eq!(fs::read_to_string(a.dir.join("glossary.yaml")).unwrap(), mine);
+    assert_eq!(fs::read_to_string(a.space().join("glossary.yaml")).unwrap(), mine);
     // undone, the news come in
-    git(&a.dir, &["checkout", "--", "glossary.yaml"]);
+    git(&a.space(), &["checkout", "--", "glossary.yaml"]);
     assert!(a.entities().contains("Shift"));
     // committed with git, it is saved like any change
-    fs::write(a.dir.join("glossary.yaml"), &mine).unwrap();
-    git(&a.dir, &["commit", "-qam", "By hand"]);
+    fs::write(a.space().join("glossary.yaml"), &mine).unwrap();
+    git(&a.space(), &["commit", "-qam", "By hand"]);
     a.entities();
     c.entities();
-    assert_eq!(fs::read_to_string(c.dir.join("glossary.yaml")).unwrap(), mine);
+    assert_eq!(fs::read_to_string(c.space().join("glossary.yaml")).unwrap(), mine);
     // a note beside the space is nobody's business
-    fs::write(a.dir.join("notes.txt"), "mine").unwrap();
+    fs::write(a.space().join("notes.txt"), "mine").unwrap();
     assert!(a.publish("Dana", "Rota"));
-    assert!(a.dir.join("notes.txt").exists());
+    assert!(a.space().join("notes.txt").exists());
     // committed here while the bucket went another way: both stay as they are, and people are told
     b.rule(|c| if c.write { Act::Do } else { Act::Say(304) });
-    fs::write(a.dir.join("glossary.yaml"), mine.replace("by hand", "by my hand")).unwrap();
-    git(&a.dir, &["commit", "-qam", "By my hand"]);
-    let my = git(&a.dir, &["rev-parse", "main"]);
+    fs::write(a.space().join("glossary.yaml"), mine.replace("by hand", "by my hand")).unwrap();
+    git(&a.space(), &["commit", "-qam", "By my hand"]);
+    let my = git(&a.space(), &["rev-parse", "main"]);
     drop(a);
     b.well();
     assert!(c.publish("Priya", "Till"));
     let a = Server::start(&s.join("a/hr"), &place);
     let (st, j) = a.draft("Dana", "Table");
     assert!(st == 503 && j["error"].as_str().unwrap().starts_with("main was changed in the folder"), "{} {}", st, j);
-    assert_eq!(git(&a.dir, &["rev-parse", "main"]), my);
+    assert_eq!(git(&a.space(), &["rev-parse", "main"]), my);
     assert!(c.entities().contains("Till"));
     // commands that write the folder by themselves keep off; the ones that read don't
     for args in [&["mcp"][..], &["serve"], &["sync"], &["pull"], &["push"], &["migrate"], &["trust", "accept", "client", "--by", "Dana"], &["validate", "--seen"]] {
@@ -921,8 +928,8 @@ fn whatever_the_page_writes_is_saved() {
         let (st, j) = a.page(path, who, body);
         assert_eq!(st, 200, "{}: {}", what, j);
         assert_ne!(now(), was, "{}: saved", what);
-        assert_eq!(now()["branches"]["main"]["tip"], git(&a.dir, &["rev-parse", "main"]), "{}", what);
-        assert_eq!(git(&a.dir, &["status", "--porcelain"]), "", "{}", what);
+        assert_eq!(now()["branches"]["main"]["tip"], git(&a.space(), &["rev-parse", "main"]), "{}", what);
+        assert_eq!(git(&a.space(), &["status", "--porcelain"]), "", "{}", what);
         j
     };
     press("a draft", "/api/patch", "Sam", json!({ "op": "set_type_description", "type": "Customer", "text": "A guest, said Sam." }));
@@ -951,15 +958,15 @@ fn whatever_the_page_writes_is_saved() {
     git(&s.join("colleague"), &["push", "-q", "origin", "HEAD:main"]);
     assert!(a.publish("Priya", "Table"));
     press("Sync, when both went on", "/api/git/sync", "Dana", json!({}));
-    assert!(fs::read_to_string(a.dir.join("glossary.yaml")).unwrap().contains("covers"));
+    assert!(fs::read_to_string(a.space().join("glossary.yaml")).unwrap().contains("covers"));
     press("an AI app's token revoked", "/api/tokens/claude/revoke", "Dana", json!({}));
     // another server has all of it
     let c = Server::start(&s.join("new/hr"), &place);
-    assert_eq!(git(&c.dir, &["for-each-ref", "refs/heads"]), git(&a.dir, &["for-each-ref", "refs/heads"]));
+    assert_eq!(git(&c.space(), &["for-each-ref", "refs/heads"]), git(&a.space(), &["for-each-ref", "refs/heads"]));
     assert_eq!(c.get("/api/activity", "Dana"), a.get("/api/activity", "Dana"));
     assert_eq!(c.tool(&claude, "search", json!({ "query": "client" })).0, 401, "revoked everywhere");
     assert!(c.entities().contains("Table"));
-    whole(&c.dir);
+    whole(&c.space());
     let _ = fs::remove_dir_all(&s);
 }
 
@@ -988,7 +995,7 @@ fn a_server_starts_and_stops_at_any_moment() {
     });
     let (st, j) = a.page("/api/draft/publish", "Sam", json!({}));
     assert!(st == 503 && j["error"].as_str().unwrap().contains("can't say whether it went in"), "{} {}", st, j);
-    assert!(!dir_has(&a.dir, "types/rota.yaml"));
+    assert!(!dir_has(&a.space(), "types/rota.yaml"));
     b.well();
     std::thread::sleep(Duration::from_secs(9)); // a silent bucket is asked less often
     assert!(a.entities().contains("Rota"), "it had, and now it is here");
@@ -1019,12 +1026,12 @@ fn a_server_starts_and_stops_at_any_moment() {
     assert!(cut.entities().contains("Rota"));
 
     // main set back with git, here: other people's work stays in the bucket
-    let main = git(&a.dir, &["rev-parse", "main"]);
-    git(&a.dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let main = git(&a.space(), &["rev-parse", "main"]);
+    git(&a.space(), &["reset", "-q", "--hard", "HEAD~1"]);
     let (st, j) = a.draft("Sam", "Till");
     assert!(st == 503 && j["error"].as_str().unwrap().contains(&format!("git reset --hard {}", main)), "{} {}", st, j);
     assert!(cut.entities().contains("Rota"));
-    git(&a.dir, &["reset", "-q", "--hard", &main]);
+    git(&a.space(), &["reset", "-q", "--hard", &main]);
     assert_eq!(a.draft("Sam", "Till").0, 200);
     a.kill();
     let _ = fs::remove_dir_all(&s);
@@ -1070,7 +1077,7 @@ fn an_app_that_signed_in_and_the_events_for_a_host_count_once_for_all_servers() 
     assert_eq!((saves.len(), commits.len()), (said, said), "one for each publish: {:?}", saves);
     third.entities();
     for c in commits {
-        assert!(git(&third.dir, &["branch", "--contains", c]).contains("main"), "{} is in everybody's main", c);
+        assert!(git(&third.space(), &["branch", "--contains", c]).contains("main"), "{} is in everybody's main", c);
     }
     let _ = fs::remove_dir_all(&s);
 }

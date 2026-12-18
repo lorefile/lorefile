@@ -515,6 +515,54 @@ One function answers "may this caller open this space, and as what?", for all fo
 
 ---
 
+## Part 14 · Rename, archive and delete a space
+
+Added 2026-12-18, after the owner said yes to all three for this release. Structure changes go through people's branches; archive, restore and delete are safety actions, done at once by the workspace's owner. Moving, merging and splitting spaces are built by a later lane on top of this.
+
+**Rename changes the space's name only, as an edit like any other.** Its id and address (`/s/<id>/`) stay: links, tokens' lists of spaces, OAuth grants and connected AIs keep working. The name is the manifest's `name:`, so a rename is an edit of `ontology.yaml`, saved where that person's edits go: their branch, then Publish, and a review where one is required. Everybody else reads the old name until it is published. Who may rename: the workspace's owner and that space's Owners (an Editor can still edit the manifest by hand, as any edit). On the command line and from an app, which have no branch of a person, a rename is queued as one suggestion a person accepts on the page. Never a direct write past a review. Format 5 is unchanged.
+
+```
+client-globex › Settings › This space's name
+  Name  [ Globex (EU)           ]   [Rename]      its address stays /s/client-globex/
+  → saved on your branch: Publish to rename it for everybody
+```
+
+**Archive hides a space from everybody but the workspace's owner, at once.**
+- It is read-only, and it is left out of the picker, `spaces`, search, `/mcp` (the owner's own agent token too) and every other list, as a space you can't open is. For everybody but the owner it answers as a space that isn't there.
+- The owner sees it under Settings › Workspace › Spaces › Archived, opens it read-only, and presses Restore.
+- Nothing is deleted: its files, history, drafts and suggestions stay where they are.
+- Who may archive and restore: the workspace's owner only.
+
+**Delete for good**, the workspace's owner only, and only from Archived. The page asks the owner to type the space's name; the command line takes `lorefile space delete <id> --confirm <id>`. Its folder, and the history in it, leave the workspace; its id may be used again (a new space with it asks first, while a token's or a person's list still names it, as Part 10 says). A token's or a grant's list that named it shows it as gone (#78, decision 3). A line in `team-log.jsonl` and an event (`space_deleted`). A space that others build on can't be deleted, archived ones included. **Production storage may keep a deleted copy for 30 days: that is the operator's storage setting, not Lorefile's.** In a bucket, the bucket lane takes the entry off its list (`workspace::delete` is the one function).
+
+```
+Settings › Workspace › Spaces                                          acme-co
+  acme-base         Acme base       built on by acme-dev, client-globex: can't be archived
+  acme-dev          Acme dev                                            [Archive]
+  client-globex     Globex (EU)                                         [Archive]
+ Archived
+  client-initech    archived 18 Dec by Dana       [Open] [Restore] [Delete for good]
+```
+
+**A space another space builds on can't be archived:** "acme-base can't be archived: acme-dev and client-globex build on it. Archive them first, or take `uses:` out of them."
+
+**Where "archived" is kept:** beside the sign-in files, in the workspace's `.lorefile/spaces.json` (`{"version": 1, "archived": [{"id": …, "at": …, "by": …}]}`), never in a space's YAML. Each archive, restore and delete is a line in `team-log.jsonl` and an event (`space_archived`, `space_restored`, `space_deleted`). A key this Lorefile doesn't know makes the file unreadable, and then everybody but the owner is refused every space until it is fixed (fail closed).
+
+**A new space with an id an archived space holds** asks first: "client-old is archived: restore it, or give the new space another name." Its folder is still there, so the id is free only once the space is deleted.
+
+**The command line and the library:** `lorefile space list`, `rename <id> "<name>"`, `archive <id>`, `restore <id>`, `delete <id> --confirm <id>`; `Workspace::open(dir)` with `rename`, `archive`, `restore`, `delete` and `archived`. **The page:** Settings › This space's name, for the owner and the space's Owners; Settings › Workspace › Spaces, with Archive, Restore and Delete for good, for the owner.
+
+**One function each, for the bucket lane:** `workspace::space_name(dir)`, `workspace::is_archived(root, id)` and `workspace::archived(root)`, `workspace::archive`, `restore` and `delete`. A workspace kept in a bucket carries the name and the mark in its own list of spaces, and takes a deleted space off it.
+
+**Watch out:**
+1. **`name:` is also where the default IRI namespace comes from** (`https://lorefile.dev/ns/<slug of name>#`). A rename that changed it would change every IRI the space exports. So a rename of a space that declares no `namespace:` writes `namespace:` with the one it had, in the same edit: its IRIs stay as they were.
+2. **Another space may name this one in `uses:` by its `name:`** rather than its folder. A rename that would break that is refused, naming the spaces that use the old name.
+3. **An older Lorefile doesn't know `spaces.json`** and would show an archived space to everybody who opens every space. So while any space is archived, `team.json` is written as version 2, as for access per space: a Lorefile before this release then signs nobody in but the owner, and a person's tokens and connections with them. What stays open to an older Lorefile is the owner's own: the login token, the agent token, and tokens and connections the owner made, which reach every space there. Restore every space before going back, or accept that.
+4. **The command line and `lorefile mcp` over stdio read the folder:** an archived space is hidden by the server, not on disk (as access is, Part 13, watch 2).
+5. **Delete takes the folder.** A space whose history is a repository above the workspace (not its own) loses its folder, and that repository keeps its commits.
+
+---
+
 ## Tests
 
 - **`tests/team_access.rs` (new), the canary.** Four spaces; `client-northwind` holds a word found nowhere else (`zebracorn`). Sam, limited to `acme-dev`, calls every page route and every MCP tool, with and without `space`, over `/mcp` and `/s/<id>/mcp`. Neither `client-northwind` nor `zebracorn` is in any byte of any answer, header or error. The same for Sam's token, Sam's OAuth connection, and an app's caller with the same `Access`.

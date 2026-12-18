@@ -1030,6 +1030,10 @@ impl Registry {
     /// and starts its history with the registry let go, and `add_space` lists it.
     pub fn plan_space(&mut self, name: &str, from: &str) -> Result<NewSpace, String> {
         if self.single {
+            // a working copy of a bucket (slice B): the bucket keeps a workspace; an empty folder serves all of it
+            if let Some(bucket) = crate::bucket::kept_in(&self.root) {
+                return Err(format!("this server's folder ({}) is one space of {}. To make a second space, start the server on an empty folder, which it fills with every space of the bucket: lorefile serve --dir <empty folder> --bucket {}. Nothing in the bucket changes.", self.root.display(), bucket, bucket));
+            }
             return Err(format!(
                 "this server was started on one ontology folder ({}). To hold several spaces, start it on a folder that contains them: lorefile serve --dir ./spaces",
                 self.root.display()

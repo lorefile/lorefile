@@ -163,7 +163,9 @@ Three levels:
      same bucket key. A host holds no credential of its own, runs no action,
      and writes nothing a `Server` would not. Its spaces, and a space kept
      in a bucket, see no space beside them: a rule's `defined()`,
-     `accepted()` and `uses:` read nothing beside their folder.
+     `accepted()` and `uses:` read nothing beside their folder. The spaces
+     of a workspace (a folder of spaces given to a host or kept in a
+     bucket, 0.4.27) see each other, and nothing beside the workspace.
    - `Space::create_from_templates` (0.4.27, experimental) writes a new
      space's files from business templates into a folder that holds no
      space: definitions only, compiled once, with no history started. It
@@ -486,8 +488,12 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              `--max-upload-mb` (0.4.11);
              `serve --menu`'s `inside:` addresses, `--replace-item` and
              `--hide-item` (0.4.12);
-             `team add --space` and `--every-space`, `team access` and
-             `workspace make` (0.4.27);
+             `team add --space` and `--every-space`, `team access`,
+             `workspace make`, and `space list`, `rename`, `archive`,
+             `restore` and `delete` (0.4.27);
+             `serve --bucket` on a folder of spaces, and how a workspace
+             is laid out in the bucket (`spaces/<number>/`, `spaces.json`)
+             (0.4.27);
              `sync` and its flags, and `push` and `pull` with
              `--token-stdin` (0.4.8)
 Events       the events for a host (0.4.5): their `kind` words
@@ -496,7 +502,8 @@ Events       the events for a host (0.4.5): their `kind` words
              `proposal_reopened`, `proposal_taken_back`, `check_blocked`,
              `check_passed`, `space_changed`, `token_used`,
              `events_dropped`, `branch_saved` since 0.4.20, and
-             `access_changed` since 0.4.27), their fields and the actor's `via` words,
+             `access_changed`, `space_archived`, `space_restored` and
+             `space_deleted` since 0.4.27), their fields and the actor's `via` words,
              when each is sent, what stays out without private detail, the
              `events.jsonl` line, the webhook's POST and its
              `X-Lorefile-Delivery`, `X-Lorefile-Timestamp` and
@@ -544,8 +551,10 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `ServeOptions::hide_item`, and the item names `how_to_use`,
              `agents` and `connect_agent` (0.4.12); `Access`, `Role`,
              `Team::add_with`, `Team::set_access`, `TeamRow::access`,
-             `TeamRow::gone`, `HostCaller::access`, `Workspace` and
-             `Event::AccessChanged` (0.4.27)
+             `TeamRow::gone`, `HostCaller::access`, `Workspace` (with
+             `open`, `rename`, `archive`, `restore`, `delete`,
+             `archived`), `Event::AccessChanged`, `Event::SpaceArchived`,
+             `Event::SpaceRestored` and `Event::SpaceDeleted` (0.4.27)
 
 My branch   (0.4.20) since 0.4.20 a suggestion from a person's own AI (a team
              person's token or connection, the owner's connection with its
@@ -650,7 +659,12 @@ per space    (specs/2026-12-18-access-per-space-in-workspace.md): the
              the instructions' sentence, the page's `/api/access` and the
              `role`, `no_space` and `any_limited` keys of its answers,
              `open` and `listed` on `POST /api/spaces` and its `opened`
-             and `ask: "listed"` answers, `new_space` in `/api/team`, and
+             and `ask: "listed"` / `"archived"` answers, `new_space` in
+             `/api/team`, rename and archive (Part 14): `.lorefile/
+             spaces.json` and its layout, `/api/space/rename`,
+             `/api/workspace/spaces`, the `archived` keys of the page's
+             answers, delete for good, the events `space_archived`,
+             `space_restored` and `space_deleted`, and
              the refusal sentences. What stays: a space a caller can't open
              answers exactly as one that isn't there (404, `no space named
              '<id>'`), and nothing in a space's own files ever lets anybody
