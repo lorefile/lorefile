@@ -565,7 +565,7 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
         tokens::Level::Read => refuse(HOST_PAGE_READ_ONLY),
         tokens::Level::Propose => {
             // closing a flag is not theirs (0.4.22 review): it takes a flag off the owner's Needs you, as a dismiss would
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back")
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back" | "/api/space_templates/suggest")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
                 || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
             if open { None } else { refuse(HOST_PAGE_SUGGEST) }
@@ -598,7 +598,8 @@ fn person_refusal(req: &Asked, space: Option<&str>, body: &Json) -> Option<Resp>
     match role {
         Role::Reader => refuse(crate::access::reader_refusal(space)),
         Role::Suggester => {
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back")
+            // a template suggested on an empty space's home waits for an Accept, as their AI's `add_template` does
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back" | "/api/space_templates/suggest")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
                 || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
             if open { None } else { refuse(crate::access::suggester_refusal(space)) }
@@ -4684,6 +4685,14 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
         if let Me::Person(p) = &req.me {
             j["mine"] = json!(ctx.team.access_of(&p.id));
         }
+        // New space's "who opens it" (Part 10), for whoever may make a space: who opens every space already, with
+        // their role, and who could be added
+        if ctx.token.is_some() && !matches!(req.me, Me::Host(_)) && req.reach(ctx).may_make_space() {
+            let all = ctx.team.everyone();
+            let every: Vec<Json> = all.iter().filter_map(|(p, a)| a.every_role().map(|r| json!({ "name": p.name, "role": r.word() }))).collect();
+            let others: Vec<&str> = all.iter().filter(|(_, a)| a.every_role().is_none()).map(|(p, _)| p.name.as_str()).collect();
+            j["new_space"] = json!({ "every": every, "others": others });
+        }
         if owner {
             j["spaces"] = json!(lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect::<Vec<_>>());
             j["any_limited"] = json!(ctx.team.any_limited());
@@ -4791,6 +4800,105 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
         }
         _ => json_response(405, &json!({ "error": "method not allowed" })),
     }
+}
+
+/// Who a new space opens for besides its maker, the workspace's owner and everybody set to every space (access per
+/// space, Part 10): `"open": [{"name": "Lee", "role": "owner"}]` on `POST /api/spaces`, people already on the team,
+/// each with a role there. Somebody set to every space opens it anyway, and is passed over. Checked before
+/// anything is made: a name nobody on the team has, or a role that isn't one, refuses the whole request. An app's
+/// person is never asked this (the app keeps its own members screen), nor a server with `--no-auth`.
+fn new_space_people(req: &Asked, ctx: &Ctx, body: &Json) -> Result<Vec<(Person, Role)>, Resp> {
+    let list = match body.get("open") {
+        None | Some(Json::Null) => return Ok(Vec::new()),
+        Some(Json::Array(a)) if a.is_empty() => return Ok(Vec::new()),
+        Some(Json::Array(a)) => a.clone(),
+        Some(_) => return Err(json_response_private(400, &json!({ "error": "open is a list: [{\"name\": \"Lee\", \"role\": \"owner\"}]" }))),
+    };
+    if matches!(req.me, Me::Host(_)) {
+        return Err(json_response_private(403, &json!({ "error": "You signed in through the app that runs Lorefile: it keeps who opens which space, on its own members screen." })));
+    }
+    if ctx.token.is_none() {
+        return Err(json_response_private(409, &json!({ "error": "This server runs with --no-auth, so everybody who reaches it is the owner of every space: there is nobody to add." })));
+    }
+    let mut out: Vec<(Person, Role)> = Vec::new();
+    for e in list {
+        let name = e.get("name").and_then(|n| n.as_str()).unwrap_or("").trim().to_string();
+        let Some(role) = e.get("role").and_then(|r| r.as_str()).and_then(Role::parse) else {
+            return Err(json_response_private(400, &json!({ "error": format!("say {}'s role in the new space: reader, suggester, editor or owner", if name.is_empty() { "each person" } else { name.as_str() }) })));
+        };
+        let Some(p) = ctx.team.named(&name) else {
+            return Err(json_response_private(400, &json!({ "error": format!("nobody named {} is on the team. Add them in Settings › Team first.", name) })));
+        };
+        if ctx.team.access_of(&p.id).is_some_and(|a| a.every_role().is_some()) || out.iter().any(|(q, _)| q.id == p.id) {
+            continue;
+        }
+        out.push((p, role));
+    }
+    Ok(out)
+}
+
+/// An id a new space would take that is still on somebody's list (access per space, Part 10): `Some` asks first,
+/// 409 with `"ask": "listed"`, until the body says `"listed": "clear"` or `"keep"`. The owner is told who; anybody
+/// else who makes a space, how many.
+fn still_listed(req: &Asked, ctx: &Ctx, id: &str, body: &Json) -> Option<Resp> {
+    let (people, tokens, connections) = (team::listing(&ctx.root, id), tokens::listing(&ctx.root, id), ctx.oauth.as_ref().map(|o| o.listing(id)).unwrap_or(0));
+    if people.is_empty() && tokens.is_empty() && connections == 0 {
+        return None;
+    }
+    match str_field(body, "listed") {
+        "clear" | "keep" => return None,
+        "" => {}
+        other => return Some(json_response_private(400, &json!({ "error": format!("listed is clear or keep, not `{}`", other) }))),
+    }
+    let parts: Vec<String> = [(people.len(), "person", "people"), (tokens.len(), "token", "tokens"), (connections, "connection", "connections")].iter().filter(|(n, _, _)| *n > 0).map(|(n, one, many)| format!("{} {}", n, if *n == 1 { one } else { many })).collect();
+    let said = match parts.as_slice() {
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {}", first.join(", "), last),
+        [] => String::new(),
+    };
+    let many = people.len() + tokens.len() + connections > 1;
+    let mut j = json!({ "error": format!("{} still list{} {}. Clear them, or keep them?", said, if many { "" } else { "s" }, id), "ask": "listed", "id": id, "listed": { "people": people.len(), "tokens": tokens.len(), "connections": connections } });
+    if req.me == Me::Owner {
+        j["listed"]["names"] = json!(people);
+        j["listed"]["token_names"] = json!(tokens);
+    }
+    Some(json_response_private(409, &j))
+}
+
+/// Once a new space is made (access per space, Part 10): its id cleared from the lists that still named it when its
+/// maker said so, then each person added on the screen given their role in it. A line in the log and an
+/// `access_changed` event each. Who opens it now, for the answer.
+fn open_new_space(req: &Asked, ctx: &Ctx, id: &str, body: &Json, people: &[(Person, Role)]) -> Json {
+    let by = match &req.me {
+        Me::Person(p) => p.name.clone(),
+        _ => usable_name(body, req).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "the owner".to_string()),
+    };
+    let told = |c: &team::Changed| crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by), &c.spaces, &c.said));
+    let mut cleared = json!(null);
+    if str_field(body, "listed") == "clear" {
+        let gone = team::drop_space(&ctx.root, id, &by).unwrap_or_default();
+        for name in &gone {
+            if let Some(p) = ctx.team.named(name) {
+                told(&team::Changed { person: p, spaces: vec![id.to_string()], said: format!("took {} away from {}: a new space took its id", id, name) });
+            }
+        }
+        let tokens = tokens::drop_space(&ctx.root, id).unwrap_or(0);
+        let connections = ctx.oauth.as_ref().and_then(|o| o.drop_space(id).ok()).unwrap_or(0);
+        cleared = json!({ "people": gone.len(), "tokens": tokens, "connections": connections });
+    }
+    let mut opened: Vec<Json> = Vec::new();
+    let mut not: Vec<String> = Vec::new();
+    for (p, role) in people {
+        match team::set_role(&ctx.root, &p.name, id, Some(*role), &by, false) {
+            Ok(c) => {
+                told(&c);
+                opened.push(json!({ "name": p.name, "role": role.word() }));
+            }
+            Err(e) => not.push(format!("{}: {}", p.name, e)),
+        }
+    }
+    ctx.changes.other();
+    json!({ "people": opened, "not": not, "cleared": cleared })
 }
 
 /// "Who opens this space" (access per space, Part 3, decision 9), `GET` and `POST /s/<id>/api/access`: for the
@@ -5918,9 +6026,26 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             return json_response_private(403, &json!({ "error": why }));
         }
         let from = str_field(&body, "from").trim().to_string();
-        let found = if from.is_empty() { None } else { Some(lock(reg).resolve(Some(&from)).unwrap_or_else(|_| from.clone())) };
+        // a copy of a space (not blank, the starter or templates): of one they open only
+        let copy = !(from.is_empty() || from == "blank" || from == "starter" || from.starts_with("template:"));
+        let found = if copy { Some(lock(reg).resolve(Some(&from)).unwrap_or_else(|_| from.clone())) } else { None };
         if path == "/api/spaces" && found.is_some_and(|id| reach.open_as(&id).is_none()) {
             return json_response_private(400, &json!({ "error": format!("nothing to copy: no space named '{}'", from) }));
+        }
+    }
+    // who opens a new space besides its maker, the owner and everybody set to every space (Part 10), checked
+    // before anything is made; and an id still on somebody's list is not reused quietly
+    let mut opens_new: Vec<(Person, Role)> = Vec::new();
+    if method == Method::Post && path == "/api/spaces" && write_allowed(req) && edit.allow {
+        opens_new = match new_space_people(req, ctx, &body) {
+            Ok(o) => o,
+            Err(no) => return no,
+        };
+        let id = crate::spaces::slug(str_field(&body, "name"));
+        if !id.is_empty() && !lock(reg).spaces.contains_key(&id) {
+            if let Some(ask) = still_listed(req, ctx, &id, &body) {
+                return ask;
+            }
         }
     }
 
@@ -5943,7 +6068,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                         let space = lock(reg).add_space(space);
                         proposals::log(&space.dir, &by, &format!("created the space {}{}", space.id, if str_field(&body, "from").is_empty() { String::new() } else { format!(" from {}", str_field(&body, "from")) }), "ontology.yaml");
                         crate::events::emit(&space.dir, crate::events::saved(&by, &[("ontology.yaml".to_string(), None)], &format!("Created the space {}", space.id), None, &[]));
-                        json_response_private(200, &json!({ "ok": true, "written": true, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": spaces_json(reg, ctx) }))
+                        // who opens it (access per space, Part 10): an id still listed is cleared when its maker said
+                        // so, then the people added on the screen get their role in it
+                        let opened = open_new_space(req, ctx, &space.id, &body, &opens_new);
+                        json_response_private(200, &json!({ "ok": true, "written": true, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me), "opened": opened }))
                     }
                     Err(e) => json_response_private(400, &json!({ "error": e })),
                 }

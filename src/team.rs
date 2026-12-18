@@ -340,6 +340,34 @@ pub fn set_role(root: &Path, name: &str, space: &str, role: Option<Role>, by: &s
     Ok(Changed { person: who, spaces: vec![space], said })
 }
 
+/// The people whose list names the space `id`, by name (access per space, Part 10: a new space that takes an id
+/// still on somebody's list asks first). Somebody set to every space has no list, and is not one of them.
+pub fn listing(root: &Path, id: &str) -> Vec<String> {
+    read_at(&crate::signin::place(root, NAME, false)).map(|people| people.iter().filter(|p| p.access.as_ref().and_then(|a| a.spaces()).is_some_and(|l| l.iter().any(|(k, _)| k == id))).map(|p| p.who.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Take the space `id` out of every person's list, by `by`, a line in the log each: what a new space that takes
+/// the id does when its maker says "Clear them". The people it was taken from.
+pub fn drop_space(root: &Path, id: &str, by: &str) -> Result<Vec<String>, Fail> {
+    if listing(root, id).is_empty() {
+        return Ok(Vec::new());
+    }
+    let gone = change(root, |people| {
+        let mut gone = Vec::new();
+        for p in people.iter_mut() {
+            if let Some(a) = p.access.as_ref().filter(|a| a.role_in(id).is_some() && a.every_role().is_none()) {
+                p.access = Some(a.with(id, None));
+                gone.push(p.who.name.clone());
+            }
+        }
+        Ok(gone)
+    })?;
+    for name in &gone {
+        log(root, by, name, &[id.to_string()], &format!("took {} away from {}: a new space took its id", id, name));
+    }
+    Ok(gone)
+}
+
 /// The person a typed name is, in the file as it is being changed.
 fn find<'a>(people: &'a mut [Stored], name: &str) -> Result<&'a mut Stored, Fail> {
     let i = people.iter().position(|p| p.who.name == name.trim()).or_else(|| people.iter().position(|p| same_person(&p.who.name, name)));

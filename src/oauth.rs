@@ -1228,6 +1228,32 @@ impl Server {
         self.save(&mut st)
     }
 
+    /// How many connections' own lists of spaces name the space `id` (access per space, Part 10: a new space
+    /// that takes an id still on somebody's list asks first).
+    pub fn listing(&self, id: &str) -> usize {
+        self.lock().store.connections.iter().filter(|c| c.spaces.as_ref().is_some_and(|l| l.iter().any(|s| s == id))).count()
+    }
+
+    /// Take the space `id` out of every connection's own list: one whose list named it alone then reaches no
+    /// space, until somebody connects it again. How many lists it was in.
+    pub fn drop_space(&self, id: &str) -> Result<usize, String> {
+        let mut st = self.lock();
+        let mut n = 0;
+        for c in st.store.connections.iter_mut() {
+            if let Some(l) = c.spaces.as_mut() {
+                let before = l.len();
+                l.retain(|s| s != id);
+                if l.len() != before {
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            self.save(&mut st)?;
+        }
+        Ok(n)
+    }
+
     /// Settings › Connections: "May read private definitions", on or off (format 5 spec, M2).
     pub fn set_private(&self, id: &str, on: bool) -> Result<(), String> {
         let mut st = self.lock();

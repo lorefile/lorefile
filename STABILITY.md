@@ -648,7 +648,9 @@ per space    (specs/2026-12-18-access-per-space-in-workspace.md): the
              anybody carries it), `.lorefile/team-log.jsonl` and its lines,
              the `access_changed` event, `role` in the `spaces` answer and
              the instructions' sentence, the page's `/api/access` and the
-             `role`, `no_space` and `any_limited` keys of its answers, and
+             `role`, `no_space` and `any_limited` keys of its answers,
+             `open` and `listed` on `POST /api/spaces` and its `opened`
+             and `ask: "listed"` answers, `new_space` in `/api/team`, and
              the refusal sentences. What stays: a space a caller can't open
              answers exactly as one that isn't there (404, `no space named
              '<id>'`), and nothing in a space's own files ever lets anybody

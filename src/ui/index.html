@@ -5104,7 +5104,7 @@ function newSpaceHtml(first){
   const radio = ([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};ui.ns.picks=[];${again}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`;
   const copying = ns.from !== 'blank' && ns.from !== 'template';
   const copy = `<details class="mt-1" ${copying ? 'open' : ''}><summary>Or copy an example</summary><div class="col mt-1">${copies.map(radio).join('')}${toDownloadHtml(first)}</div></details>`;
-  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${templateCardsHtml(first)}${radio(['blank', 'Blank', 'Just the name. Your AI can suggest a template later.'])}${copy}</div><span></span><div class="row"><button class="primary" onclick="createSpace()">Make space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
+  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${templateCardsHtml(first)}${radio(['blank', 'Blank', 'Just the name. Your AI can suggest a template later.'])}${copy}</div>${whoOpensHtml(first)}<span></span><div class="row"><button class="primary" onclick="createSpace()">Make space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
 }
 // the large examples this Lorefile can fetch (examples.lock, built into the binary): a row each until it is downloaded, then a normal choice above
 function toDownloadHtml(first){
@@ -5133,10 +5133,30 @@ async function downloadExample(id, first){
 async function createSpace(){
   const ns = ui.ns; const name = ($('ns-name') ? $('ns-name').value : ns.name).trim();
   if (!name) { toast({ error: 'Give the space a name first.' }); return; }
-  const r = await post(B + '/api/spaces', { name, from: (ns.picks || []).length ? 'template:' + ns.picks.join(',') : ns.from });
+  const r = await post(B + '/api/spaces', { name, from: (ns.picks || []).length ? 'template:' + ns.picks.join(',') : ns.from, open: ns.open || [], listed: ns.listed || undefined });
+  // an id still on somebody's list is not reused quietly (access per space): the form asks, then makes it
+  if (r.ask === 'listed') { ns.asked = r; ns.name = name; render(); return; }
   if (!r.space) { toast(r); return; }
   try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}`); } catch (e) {}
   location.href = spaceUrl(r.space.id, '#home');
+}
+
+// --- New space's "who opens it" (access per space, Part 10): whoever makes it, the owner and everybody set to every
+// space open it anyway; somebody limited to some spaces opens it only when added here. Not for an app's people.
+let TEAM_ASKED = false;
+function whoOpensHtml(first){
+  if (!AUTH || !AUTH.required || BY_APP()) return '';
+  if (!TEAM && !TEAM_ASKED) { TEAM_ASKED = true; loadTeam().then(() => { if (first) renderNoSpace(); else if (route.screen === 'new-space') render(); }); return ''; }
+  const ns = ui.ns, t = TEAM && TEAM.new_space;
+  if (!t) return '';
+  ns.open = ns.open || [];
+  const me = PERSON() ? `<div class="row"><b>${esc(PERSON())}</b><span>${esc(roleTitle(((TEAM.mine || {}).every || {}).role || 'editor'))}</span><span class="hint">you make it</span></div>` : `<div class="row"><b>${esc(nameReady() ? ME() : 'You')}</b><span>Owner</span><span class="hint">you make it: the workspace’s owner</span></div>`;
+  const every = (t.every || []).filter(p => p.name !== PERSON()).map(p => `<div class="row"><b>${esc(p.name)}</b><span>${esc(roleTitle(p.role))}</span><span class="hint">opens every space</span></div>`).join('');
+  const added = ns.open.map((p, i) => `<div class="row"><b>${esc(p.name)}</b><span>${esc(roleTitle(p.role))}</span><span class="push"></span><button type="button" class="small" onclick="ui.ns.open.splice(${i},1);${first ? 'renderNoSpace()' : 'render()'}">Take off</button></div>`).join('');
+  const left = (t.others || []).filter(n => !ns.open.some(p => p.name === n));
+  const add = left.length ? `<div class="row"><span>Add someone from the team</span><select id="ns-who" aria-label="Who">${left.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select><span>as</span>${roleSelect('ns-role', 'reader')}<button type="button" class="small" onclick="ui.ns.open.push({ name: $('ns-who').value, role: $('ns-role').value });${first ? 'renderNoSpace()' : 'render()'}">Add</button></div>` : '';
+  const asked = ns.asked ? `<div class="need-line" role="status"><b>${esc(ns.asked.error)}</b>${(ns.asked.listed || {}).names && ns.asked.listed.names.length ? `<div class="hint">${esc(ns.asked.listed.names.join(', '))}</div>` : ''}<div class="row"><button type="button" class="small" onclick="ui.ns.listed='clear';ui.ns.asked=null;createSpace()">Clear them</button><button type="button" class="small" onclick="ui.ns.listed='keep';ui.ns.asked=null;createSpace()">Keep them</button></div><div class="hint">Clear: the new space starts with only the people below. Keep: whoever still lists ${esc(ns.asked.id)} opens the new space as they did the old one.</div></div>` : '';
+  return `<label class="self-start pt-2">Who opens it</label><div class="col">${me}${every}${added}${add}<div class="hint">Anybody limited to some spaces opens it only if you add them here.</div>${asked}</div>`;
 }
 
 // --- business templates (experimental): the New space cards, an empty space's home, suggested packs ---

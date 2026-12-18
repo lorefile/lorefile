@@ -974,3 +974,150 @@ fn a_new_space_reaches_a_connection_with_no_list_and_never_one_with_a_list() {
     assert!(err && text == "no space named 'client-initech'", "{}", text);
     server.stop().unwrap();
 }
+
+/// An empty space beside acme's, for the business templates: just its name.
+fn with_empty(f: &Folder, id: &str) {
+    put(&f.0, &format!("{}/ontology.yaml", id), &format!("name: {}\nformat: 5\ndescription: A brand acme just signed.\n", id));
+}
+
+#[test]
+fn a_suggester_suggests_a_template_on_the_page_and_a_reader_cant() {
+    let f = acme("suggest", false);
+    with_empty(&f, "client-initech");
+    let team = Team::open(&f.0).unwrap();
+    let rea = team.add_with("Rea", &Access::only([("client-initech", Role::Reader)])).unwrap();
+    let sue = team.add_with("Sue", &Access::only([("client-initech", Role::Suggester)])).unwrap();
+    let ed = team.add_with("Ed", &Access::only([("client-initech", Role::Editor)])).unwrap();
+    let sam = team.add_with("Sam", &Access::only([("acme-dev", Role::Editor)])).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let addr = server.addr();
+    let suggest = |link: &str| Browser::open(addr, link).post("/s/client-initech/api/space_templates/suggest", json!({ "templates": ["saas"] }));
+    let waiting = || fs::read_dir(f.0.join("client-initech/.lorefile/proposals")).map(|d| d.count()).unwrap_or(0);
+    // a Reader: refused with the sentence, nothing queued
+    let (s, r) = suggest(&rea);
+    assert_eq!((s, r["error"].as_str()), (403, Some("You can read client-initech. The workspace's owner or an Owner of client-initech can let you suggest or edit.")), "{}", r);
+    assert_eq!(waiting(), 0);
+    // a Suggester, and an Editor: each queued as one change a person accepts, nothing written
+    for (link, n) in [(&sue, 1), (&ed, 2)] {
+        let (s, r) = suggest(link);
+        assert!(s == 200 && r["queued"].as_str().is_some() && r["written"] == false, "{}", r);
+        assert_eq!(waiting(), n);
+    }
+    assert!(!f.0.join("client-initech/types/subscription.yaml").exists());
+    // somebody who opens other spaces only: the space isn't there
+    let (s, r) = suggest(&sam);
+    assert_eq!((s, r["error"].as_str()), (404, Some("no space named 'client-initech'")), "{}", r);
+    server.stop().unwrap();
+}
+
+#[test]
+fn list_templates_and_add_template_over_mcp_follow_the_persons_role() {
+    let f = acme("mcp-templates", false);
+    with_empty(&f, "client-initech");
+    let team = Team::open(&f.0).unwrap();
+    let rea = team.add_with("Rea", &Access::only([("client-initech", Role::Reader), ("acme-dev", Role::Suggester)])).unwrap();
+    let sue = team.add_with("Sue", &Access::only([("client-initech", Role::Suggester)])).unwrap();
+    let sam = team.add_with("Sam", &Access::only([("acme-dev", Role::Editor)])).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let addr = server.addr();
+    let ai = |link: &str| {
+        let t = Browser::open(addr, link).ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+        Ai::bearer(addr, &t)
+    };
+    let (rea, sue, sam) = (ai(&rea), ai(&sue), ai(&sam));
+    let add = json!({ "space": "client-initech", "op": "add_template", "templates": ["d2c"], "reason": "We sell products online." });
+    // list_templates reads, for everybody (a caller of several spaces names one, as for every tool, #78)
+    for (a, args) in [(&rea, json!({ "space": "client-initech" })), (&sue, json!({})), (&sam, json!({}))] {
+        let (text, err) = a.text("/mcp", "list_templates", args);
+        assert!(!err && text.contains("\"d2c\""), "{}", text);
+    }
+    // a Reader in that space: refused, with where they can suggest
+    let (text, err) = rea.text("/mcp", "propose_patch", add.clone());
+    assert!(err && text == "Rea can only read client-initech, so you can't suggest changes there. You can in: acme-dev. (nothing was written)", "{}", text);
+    // a Suggester: queued
+    let (text, err) = sue.text("/mcp", "propose_patch", add.clone());
+    assert!(!err && text.contains("\"queued\""), "{}", text);
+    // no access to that space: no space named
+    let (text, err) = sam.text("/mcp", "propose_patch", add);
+    assert!(err && text == "no space named 'client-initech'", "{}", text);
+    assert!(!f.0.join("client-initech/types/order.yaml").exists());
+    server.stop().unwrap();
+}
+
+#[test]
+fn a_space_from_templates_is_made_by_the_owner_not_a_limited_person_and_opens_for_whom_the_form_adds() {
+    let f = acme("tpl-space", false);
+    let team = Team::open(&f.0).unwrap();
+    let sam = team.add_with("Sam", &Access::only([("acme-dev", Role::Editor)])).unwrap();
+    let lee = team.add_with("Lee", &Access::only([("client-globex", Role::Owner)])).unwrap();
+    let kit = team.add_with("Kit", &Access::every(Role::Reader)).unwrap();
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let got = Arc::clone(&events);
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true).on_event(Arc::new(move |e: &Event| got.lock().unwrap().push(e.clone())))).unwrap();
+    let addr = server.addr();
+    let (sam, lee, kit) = (Browser::open(addr, &sam), Browser::open(addr, &lee), Browser::open(addr, &kit));
+    // somebody limited to some spaces makes none, from templates either (decision 14)
+    let (s, r) = sam.post("/api/spaces", json!({ "name": "Brand Two", "from": "template:saas,services" }));
+    assert!(s == 403 && r["error"].as_str().unwrap().contains("some spaces only"), "{}", r);
+    assert!(!f.0.join("brand-two").exists());
+    // the owner does, and the form says who opens it: Sam as a Reader
+    let dana = Browser::owner(&server);
+    let form = dana.get("/api/team")["new_space"].clone();
+    assert_eq!(form["every"], json!([{ "name": "Kit", "role": "reader" }]), "{}", form);
+    assert_eq!(form["others"], json!(["Sam", "Lee"]), "{}", form);
+    let r = dana.ok("/api/spaces", json!({ "name": "Brand Two", "from": "template:saas,services", "open": [{ "name": "Sam", "role": "reader" }] }));
+    assert_eq!(r["opened"]["people"], json!([{ "name": "Sam", "role": "reader" }]), "{}", r);
+    assert!(f.0.join("brand-two/types/subscription.yaml").exists());
+    let roles = |b: &Browser| b.get("/api/spaces")["spaces"].as_array().unwrap().iter().filter(|s| s["id"] == "brand-two").map(|s| s["role"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(roles(&sam), ["reader"]);
+    assert_eq!(roles(&kit), ["reader"], "somebody set to every space opens it anyway");
+    assert!(roles(&lee).is_empty(), "somebody limited, not added, doesn't");
+    // the agency's "Add a client space": a D2C space, with its account lead as Owner
+    let r = dana.ok("/api/spaces", json!({ "name": "client-hooli", "from": "template:d2c", "open": [{ "name": "Lee", "role": "owner" }] }));
+    assert_eq!(r["opened"]["people"], json!([{ "name": "Lee", "role": "owner" }]), "{}", r);
+    assert_eq!(roles(&lee).len(), 0);
+    assert_eq!(lee.get("/s/client-hooli/api/summary")["role"].as_str(), Some("owner"));
+    // a name nobody on the team has, or a role that isn't one: nothing is made
+    for open in [json!([{ "name": "Zed", "role": "reader" }]), json!([{ "name": "Sam", "role": "boss" }])] {
+        let (s, r) = dana.post("/api/spaces", json!({ "name": "Brand Three", "from": "template:saas", "open": open }));
+        assert_eq!(s, 400, "{}", r);
+        assert!(!f.0.join("brand-three").exists());
+    }
+    // each person given the space is a line in the log, and an event
+    std::thread::sleep(Duration::from_millis(200));
+    let told: Vec<String> = events.lock().unwrap().iter().filter_map(|e| match e { Event::AccessChanged { said, .. } => Some(said.clone()), _ => None }).collect();
+    assert_eq!(told, ["gave Sam brand-two as Reader", "gave Lee client-hooli as Owner"], "{:?}", told);
+    server.stop().unwrap();
+}
+
+#[test]
+fn an_id_still_on_somebodys_list_is_not_reused_quietly() {
+    let f = acme("reused", false);
+    with_empty(&f, "client-old");
+    with_empty(&f, "client-older");
+    let team = Team::open(&f.0).unwrap();
+    team.add_with("Priya", &Access::only([("client-old", Role::Editor), ("client-older", Role::Editor), ("acme-base", Role::Reader)])).unwrap();
+    team.add_with("Lee", &Access::only([("client-old", Role::Owner)])).unwrap();
+    lorefile::Tokens::open(&f.0).unwrap().add("nightly", &lorefile::TokenSpec::read().spaces(["client-old"])).unwrap();
+    // both deleted by hand: their ids are still on the lists
+    fs::remove_dir_all(f.0.join("client-old")).unwrap();
+    fs::remove_dir_all(f.0.join("client-older")).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let dana = Browser::owner(&server);
+    let (s, r) = dana.post("/api/spaces", json!({ "name": "client-old", "from": "template:d2c" }));
+    assert_eq!((s, r["error"].as_str(), r["ask"].as_str()), (409, Some("2 people and 1 token still list client-old. Clear them, or keep them?"), Some("listed")), "{}", r);
+    assert_eq!(r["listed"]["names"], json!(["Priya", "Lee"]), "{}", r);
+    assert!(!f.0.join("client-old").exists(), "nothing made before the answer");
+    // Clear them: the new space starts with nobody limited on it
+    dana.ok("/api/spaces", json!({ "name": "client-old", "from": "template:d2c", "listed": "clear" }));
+    let rows = Team::open(&f.0).unwrap().list().unwrap();
+    assert!(rows.iter().all(|r| r.access.role_in("client-old").is_none()), "{:?}", rows);
+    assert_eq!(lorefile::Tokens::open(&f.0).unwrap().list().unwrap()[0].spaces, Some(vec![]), "the token reaches no space now");
+    // Keep them: whoever listed it opens the new one as before
+    let (s, _) = dana.post("/api/spaces", json!({ "name": "client-older" }));
+    assert_eq!(s, 409);
+    dana.ok("/api/spaces", json!({ "name": "client-older", "listed": "keep" }));
+    let rows = Team::open(&f.0).unwrap().list().unwrap();
+    assert_eq!(rows.iter().find(|r| r.name == "Priya").unwrap().access.role_in("client-older"), Some(Role::Editor));
+    server.stop().unwrap();
+}
