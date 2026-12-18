@@ -1669,6 +1669,8 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
     let open = match path {
         "/api/reload" | "/api/query" | "/api/check" | "/api/tool" | "/api/promote" | "/api/trust" => true,
         "/api/examples/add" => true,
+        // a template picked on an empty space's home is a suggestion a person accepts (experimental)
+        "/api/templates/suggest" => true,
         "/api/proposals/accept" | "/api/proposals/accept_group" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/sign" | "/api/proposals/take_back" => true,
         "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" => true,
         // a flag, and closing one, touch only `.lorefile/flags/`; "right as it is" is an edit, on the person's draft
@@ -1755,6 +1757,25 @@ fn own_suggestion(req: &Asked, ctx: &Ctx, p: &proposals::Proposal) -> Option<Str
 
 /// The write endpoints. Takes the write lock, applies the change, reloads.
 #[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
+/// `POST /api/templates/suggest {templates}` (experimental): the templates as one `add_template`
+/// change from the person on the page, queued for a person to accept whatever the edit mode (the
+/// MCP op's own path, with nothing written straight away). What the space has is kept.
+fn suggest_templates(req: &Asked, st: &mut State<'_>, edit: EditConfig, body: &Json) -> Resp {
+    if let Some(sentence) = st.ont.older_refusal() {
+        return json_response_private(409, &json!({ "error": sentence, "code": "W157" }));
+    }
+    let by = req.me.person().map(|p| format!("{} via page", p.name)).unwrap_or_else(|| page_by(body));
+    let args = json!({ "op": "add_template", "templates": body.get("templates").cloned().unwrap_or(json!([])), "reason": "Picked on the page: start this space from a template." });
+    let edit = EditConfig { allow: false, commit: false, reviewed: true, ..edit };
+    let reply = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&by).with_private(st).call_tool("propose_patch", &args);
+    let failed = reply["isError"].as_bool() == Some(true);
+    let text = reply["content"][0]["text"].as_str().unwrap_or("");
+    match serde_json::from_str::<Json>(text) {
+        Ok(j) if !failed => json_response_private(200, &j),
+        _ => json_response_private(400, &json!({ "error": text })),
+    }
+}
+
 fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Path, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Resp {
     if builtin {
         return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }));
@@ -5616,6 +5637,14 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return examples_api(req, reg, ctx, &method, &path, &body, json_body);
     }
 
+    // the business templates a new space can start from (experimental): the same in every build
+    if path == "/api/templates" {
+        return match method {
+            Method::Get => json_response(200, &crate::templates::list_json()),
+            _ => json_response(405, &json!({ "error": "method not allowed" })),
+        };
+    }
+
     // which space does this request mean? Found under the lock, worked on without it.
     let (space_id, space, spaces_root, slot) = {
         let mut r = lock(reg);
@@ -5898,6 +5927,30 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         let resp = match read(&slot) {
             Ok(st) => flags_api(req, &st, &method, &path, params, &body, json_body, editable, space.builtin),
             Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+        };
+        touched();
+        return resp;
+    }
+
+    // "Start from a template" on an empty space's home (experimental): suggested as one change a
+    // person accepts, never written straight away, under a required review too
+    if path == "/api/templates/suggest" {
+        let resp = if method != Method::Post {
+            json_response(405, &json!({ "error": "method not allowed" }))
+        } else if !write_allowed(req) {
+            json_response_private(403, &json!({ "error": WRITE_REFUSED }))
+        } else if !json_body {
+            json_response_private(415, &json!({ "error": "send the body as application/json" }))
+        } else if space.builtin {
+            json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }))
+        } else {
+            match slot.write() {
+                Ok(mut w) => match signed_out_since(req, ctx) {
+                    Some(gone) => gone,
+                    None => suggest_templates(req, &mut w, space_edit(), &body),
+                },
+                Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+            }
         };
         touched();
         return resp;

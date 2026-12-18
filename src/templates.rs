@@ -86,8 +86,6 @@ pub struct Word {
     pub means: String,
     pub part: String,
     pub block: String,
-    /// The word as YAML, for `add_term`.
-    pub value: Yaml,
     pub questions: Vec<String>,
 }
 
@@ -213,7 +211,7 @@ fn read_part(dir: &str, part: &str) -> Result<(Vec<Def>, Vec<Word>), String> {
             for (t, block) in terms.iter().zip(items) {
                 let mut questions = Vec::new();
                 questions_in(t, &mut questions);
-                words.push(Word { term: str_at(t, "term").to_string(), means: str_at(t, "means").to_string(), part: part.to_string(), block, value: t.clone(), questions });
+                words.push(Word { term: str_at(t, "term").to_string(), means: str_at(t, "means").to_string(), part: part.to_string(), block, questions });
             }
             continue;
         }
@@ -414,6 +412,7 @@ impl Bundle {
             "counts": self.counts(),
             "suggested_packs": self.suggested_packs(),
             "started_from": self.started_from(),
+            "left_out": self.left_out,
         })
     }
 }
@@ -451,10 +450,10 @@ pub fn list_json() -> Json {
 /// one change. What the space has wins: an entity, a guardrail, a link or a word it has already is kept
 /// as it is; a guardrail about an entity of the space's own is left out (its fields may differ), and so
 /// is a word that names a field the space's entity hasn't. The template's links to an entity it kept
-/// point at the space's. Returns the files to write, in order, and the ops that follow them: the words
-/// (`add_term`, with their open questions) and `started_from` (`set_extra`). The first file's sentence
-/// says what was kept and left out.
-pub(crate) fn plan_add(ws: &crate::patch::Workspace, op: &Json) -> Result<(Vec<crate::patch::Patch>, Vec<Json>), String> {
+/// point at the space's. Returns the files to write, the manifest last (its areas and `started_from`).
+/// The first file carries the one sentence the change is said in, with what was kept and left out;
+/// the others say nothing of their own.
+pub(crate) fn plan_add(ws: &crate::patch::Workspace, op: &Json) -> Result<Vec<crate::patch::Patch>, String> {
     let asked: Vec<String> = match op.get("templates") {
         Some(Json::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
         Some(Json::String(s)) => vec![s.clone()],
@@ -555,10 +554,48 @@ pub(crate) fn plan_add(ws: &crate::patch::Workspace, op: &Json) -> Result<(Vec<c
             }
         }
     }
-    // the areas: a new one for each the space hasn't, entities added to one it has; an entity the
-    // space kept stays where it is
+    // the words, each with its questions: as their own glossary when the space has none yet, else in a file
+    // of their own beside the space's (a word the space has is kept, and so is its file)
+    let mut words = String::new();
+    let mut n_words = 0;
+    let mut questions: usize = patches.iter().map(|p| p.text.matches("status: open").count()).sum();
+    for w in &b.words {
+        let target_entity = w.means.split('.').next().unwrap_or("");
+        let target_field = w.means.split_once('.').map(|(_, f)| f);
+        if ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(&w.term)) {
+            kept.push(format!("the word \"{}\"", w.term));
+        } else if let Some(e) = ont.types.keys().find(|e| e.eq_ignore_ascii_case(&w.term) && **e != w.means) {
+            left.push(format!("the word \"{}\" ({} is an entity here)", w.term, e));
+        } else if let (true, Some(f)) = (is_kept(target_entity), target_field) {
+            if fields_of(target_entity).iter().any(|x| x == f) {
+                words.push_str(&w.block);
+                n_words += 1;
+                questions += w.questions.len();
+            } else {
+                left.push(format!("the word \"{}\" (your {} has no field {})", w.term, target_entity, f));
+            }
+        } else if !is_kept(target_entity) && !placed.iter().any(|e| e == target_entity) {
+            left.push(format!("the word \"{}\" ({} is not here)", w.term, target_entity));
+        } else {
+            words.push_str(&w.block);
+            n_words += 1;
+            questions += w.questions.len();
+        }
+    }
+    if n_words > 0 {
+        let header = "# Business words and what they mean here. From the templates; rename or delete freely.\nterms:\n";
+        // the space's glossary.yaml when it holds no word (a blank space's `terms: []`), else a file of their own
+        let no_words = |t: &str| serde_yaml::from_str::<Yaml>(t).ok().is_some_and(|y| y.get("terms").and_then(|t| t.as_sequence()).is_none_or(|t| t.is_empty()));
+        let blank_glossary = ont.glossary.is_empty() && !ws.pending.contains_key("glossary.yaml") && crate::store::read(&ont.root, "glossary.yaml").map_or(true, |t| no_words(&t));
+        let file = if blank_glossary { "glossary.yaml".to_string() } else { free("glossary/templates.yaml") };
+        patches.push(crate::patch::Patch { file, text: format!("{}{}", header, words), kind: "term".into(), name: format!("{} words", n_words), summary: String::new() });
+    }
+    if patches.is_empty() {
+        return Err(format!("everything in {} is already here: kept yours ({})", names.join(" and "), kept.join(", ")));
+    }
+    // the areas (a new one for each the space hasn't, entities added to one it has; an entity the space kept
+    // stays where it is) and `started_from`, in the manifest
     let (text, mut domains) = crate::patch::domains_now(ws)?;
-    let mut changed = Vec::new();
     for a in &b.areas {
         let new: Vec<String> = a.entities.iter().filter(|e| placed.contains(e)).filter(|e| !domains.iter().any(|d| d.types.contains(e))).cloned().collect();
         if new.is_empty() {
@@ -568,64 +605,47 @@ pub(crate) fn plan_add(ws: &crate::patch::Workspace, op: &Json) -> Result<(Vec<c
             Some(d) => d.types.extend(new),
             None => domains.push(crate::schema::Domain { name: a.name.clone(), description: a.description.clone(), types: new, ..Default::default() }),
         }
-        changed.push(a.name.clone());
     }
-    if !changed.is_empty() {
-        patches.push(crate::patch::manifest_patch(&text, &domains, format!("placed the new entities in the area{} {}", if changed.len() == 1 { "" } else { "s" }, changed.join(", ")), &changed.join(", ")));
-    }
-    // the words, each with its questions, through add_term after the entities are there
-    let mut ops: Vec<Json> = Vec::new();
-    let written_entities: Vec<String> = placed.clone();
-    for w in &b.words {
-        let target_entity = w.means.split('.').next().unwrap_or("");
-        if ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(&w.term)) {
-            kept.push(format!("the word \"{}\"", w.term));
-        } else if let Some(e) = ont.types.keys().find(|e| e.eq_ignore_ascii_case(&w.term) && **e != w.means) {
-            left.push(format!("the word \"{}\" ({} is an entity here)", w.term, e));
-        } else if is_kept(target_entity) && w.means.contains('.') && !fields_of(target_entity).iter().any(|f| Some(f.as_str()) == w.means.split('.').nth(1)) {
-            left.push(format!("the word \"{}\" (your {} has no field {})", w.term, target_entity, w.means.split('.').nth(1).unwrap_or("")));
-        } else if !is_kept(target_entity) && !written_entities.iter().any(|e| e == target_entity) {
-            left.push(format!("the word \"{}\" ({} is not here)", w.term, target_entity));
-        } else {
-            let mut j: Json = serde_json::to_value(&w.value).map_err(|e| e.to_string())?;
-            if let Some(o) = j.as_object_mut() {
-                o.insert("op".into(), json!("add_term"));
-            }
-            ops.push(j);
-        }
-    }
-    if patches.is_empty() && ops.is_empty() {
-        return Err(format!("everything in {} is already here: kept yours ({})", names.join(" and "), kept.join(", ")));
-    }
+    let mut manifest = crate::patch::manifest_patch(&text, &domains, String::new(), "started_from");
     let mut from: Vec<String> = before.clone();
     for s in b.started_from() {
         if !from.iter().any(|f| f.split('@').next() == s.split('@').next()) {
             from.push(s);
         }
     }
-    ops.push(json!({ "op": "set_extra", "kind": "space", "name": ont.manifest.name, "key": "started_from", "value": from }));
-    // what was kept and left out, said first
-    let mut said = format!("Started from the {} template{}", b.templates.iter().map(|t| t.title.as_str()).collect::<Vec<_>>().join(" and "), if b.templates.len() == 1 { "" } else { "s" });
+    let doc: Yaml = serde_yaml::from_str(&manifest.text).map_err(|e| format!("ontology.yaml does not parse: {}", e))?;
+    let mut extra = doc.get("extra").and_then(|x| x.as_mapping()).cloned().unwrap_or_default();
+    extra.insert(Yaml::String("started_from".into()), Yaml::Sequence(from.into_iter().map(Yaml::String).collect()));
+    manifest.text = crate::patch::with_top_key(&manifest.text, "extra", Some(&Yaml::Mapping(extra)));
+    manifest.kind = "space".into();
+    patches.push(manifest);
+    // one sentence for the whole change: what it adds, what it kept and what it left out
+    let n_guardrails: usize = patches.iter().filter(|p| p.kind == "guardrail").map(|p| p.name.split(", ").count()).sum();
+    let mut said = format!(
+        "Start from the {} template{}: {} entities, {} guardrails, {} words, {} open questions",
+        b.templates.iter().map(|t| t.title.as_str()).collect::<Vec<_>>().join(" and "),
+        if b.templates.len() == 1 { "" } else { "s" },
+        placed.len(),
+        n_guardrails,
+        n_words,
+        questions
+    );
     if !kept.is_empty() {
         said.push_str(&format!(". Kept yours: {}", kept.join(", ")));
     }
     if !left.is_empty() {
         said.push_str(&format!(". Left out: {}", left.join(", ")));
     }
-    match patches.first_mut() {
-        Some(p) => p.summary = format!("{}; {}", said, p.summary),
-        None => {
-            if let Some(o) = ops.first_mut().and_then(|o| o.as_object_mut()) {
-                o.insert("reason".into(), json!(said));
-            }
-        }
+    for p in patches.iter_mut() {
+        p.summary = String::new();
     }
-    Ok((patches, ops))
+    patches[0].summary = said;
+    Ok(patches)
 }
 
 /// What `plan_add` would keep and leave out, for an answer that lists them: the first sentence of its plan.
 pub(crate) fn kept_sentence(summaries: &[String]) -> Option<String> {
-    summaries.iter().find(|s| s.starts_with("Started from the ")).map(|s| s.split("; ").next().unwrap_or(s).to_string())
+    summaries.iter().find(|s| s.starts_with("Start from the ")).cloned()
 }
 
 #[cfg(test)]

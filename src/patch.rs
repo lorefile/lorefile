@@ -118,13 +118,9 @@ pub(crate) fn plan_many_unbounded(ont: &Ontology, start: &[(String, String)], op
             }
             continue;
         } else if field(&op, "op") == "add_template" {
-            // the templates' files at once, then their words and `started_from` as ops of their own
+            // the templates' files at once: entities, guardrails, links, words, and the manifest's areas and `started_from`
             check_fields(&op).map_err(|e| format!("op {} (add_template): {}", i + 1, e))?;
-            let (files, then) = crate::templates::plan_add(&ws, &op).map_err(|e| format!("op {} (add_template): {}", i + 1, e))?;
-            for e in then.into_iter().rev() {
-                queue.push_front((i, e));
-            }
-            files
+            crate::templates::plan_add(&ws, &op).map_err(|e| format!("op {} (add_template): {}", i + 1, e))?
         } else if AREA_OPS.contains(&field(&op, "op")) {
             plan_area(&ws, &op).map_err(|e| format!("op {} ({}): {}", i + 1, field(&op, "op"), e))?
         } else {
@@ -2979,7 +2975,7 @@ fn decision_owner(ont: &Ontology, id: &str) -> Option<Target> {
 /// `text` with one top-level key of a file set to `value` written as block YAML under it (its old
 /// lines replaced in place, or the key added at the end), or taken out when `value` is `None`.
 /// Every other line stays as written.
-fn with_top_key(text: &str, k: &str, value: Option<&Yaml>) -> String {
+pub(crate) fn with_top_key(text: &str, k: &str, value: Option<&Yaml>) -> String {
     let top = |l: &str| l.strip_prefix(k).map(|r| r.starts_with(':')).unwrap_or(false);
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let at = lines.iter().position(|l| top(l));
