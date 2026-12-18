@@ -1,0 +1,13 @@
+constraints:
+  - id: D2C-001
+    name: A refund is no more than its order
+    applies_to: refund_of
+    rule: refund.amount == null || order.total == null || refund.amount <= order.total
+    severity: block
+    rationale: Giving back more than was paid is a mistake in the refund, or a payment the order doesn't show.
+  - id: D2C-002
+    name: A line's quantity is above 0
+    applies_to: OrderLine
+    rule: quantity > 0
+    severity: block
+    rationale: A line of nothing bought is a mistake; a return is a refund, not a negative line.

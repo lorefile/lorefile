@@ -1,0 +1,7 @@
+constraints:
+  - id: CORE-001
+    name: A customer's first paid day is not in the future
+    applies_to: Customer
+    rule: first_paid_on == null || first_paid_on <= today()
+    severity: warn
+    rationale: A payment can't be dated after today. A future day is usually a typo or a time zone mistake.

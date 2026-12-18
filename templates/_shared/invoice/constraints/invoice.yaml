@@ -1,0 +1,7 @@
+constraints:
+  - id: INV-001
+    name: An invoice's amount is not negative
+    applies_to: Invoice
+    rule: amount == null || amount >= 0.0
+    severity: block
+    rationale: Money owed back is a credit note, kept as its own invoice, not a negative amount on this one.

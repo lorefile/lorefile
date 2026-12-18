@@ -1,0 +1,28 @@
+entity: Order
+description: >
+  One checkout: what a customer bought at once, through which channel. Orders
+  that are not revenue (wholesale, staff, test) may still be here; which those
+  are is a question for you.
+properties:
+  order_id: { type: string, key: true, description: "The id that names one order. Rename it to the order number your shop uses." }
+  customer_id: { type: string, description: "The customer who placed it." }
+  channel_id: { type: string, description: "The channel the order is credited to." }
+  ordered_on: { type: date, description: "The day it was placed." }
+  total: { type: number, description: "What the customer paid for the whole order, in `currency`." }
+  discount: { type: number, description: "What discounts took off the order, in `currency`." }
+  tax: { type: number, description: "The tax inside the total, in `currency`." }
+  shipping: { type: number, description: "What the customer paid for delivery, in `currency`." }
+  currency: { type: string, description: "The currency of the amounts, as a three-letter code." }
+  status: { type: string, description: "Where it stands, in your shop's words (paid, fulfilled, cancelled)." }
+relationships:
+  placed_by: { to: Customer, cardinality: many-to-one, description: "The customer who placed the order." }
+  came_through: { to: Channel, cardinality: many-to-one, description: "The channel the order is credited to." }
+decided:
+  - id: not-revenue
+    by: Space owner
+    statement: "Which orders are not revenue: wholesale, staff, test?"
+    status: open
+  - id: order-credit
+    by: Space owner
+    statement: "Which channel gets the credit for an order: last click, a survey, a model?"
+    status: open

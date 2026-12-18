@@ -1,0 +1,9 @@
+entity: Plan
+extends: Offer
+where: { kind: plan }
+description: >
+  A plan customers subscribe to, at a price per month or per year. Its rows are
+  the offers whose kind is plan.
+properties:
+  billing_period: { type: string, description: "How often it is billed, in your billing system's words (monthly, annual)." }
+  seats_included: { type: integer, description: "How many seats the price covers. Empty for a plan not sold by seat." }

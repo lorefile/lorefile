@@ -1,0 +1,11 @@
+entity: Campaign
+description: A push on one channel, with its own budget and dates.
+properties:
+  campaign_id: { type: string, key: true, description: "The id that names one campaign. Rename it to the id your ad platform uses." }
+  channel_id: { type: string, description: "The channel it runs on." }
+  name: { type: string, description: "What the campaign is called." }
+  started_on: { type: date, description: "The day it started." }
+  ended_on: { type: date, description: "The day it ended. Empty while it runs." }
+  spend: { type: number, description: "What it cost, in your reporting currency." }
+relationships:
+  runs_on: { to: Channel, cardinality: many-to-one, description: "The channel this campaign runs on." }

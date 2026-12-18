@@ -1,0 +1,22 @@
+entity: Engagement
+description: >
+  A signed piece of work for one customer: a project with an end, or a retainer
+  that runs month after month. What it covers, its price and its dates are what
+  was signed; a scope change is signed again.
+properties:
+  engagement_id: { type: string, key: true, description: "The id that names one engagement. Rename it to the id your CRM or project tool uses." }
+  customer_id: { type: string, description: "The customer it is for." }
+  offer_id: { type: string, description: "The service sold." }
+  name: { type: string, description: "What your team calls it." }
+  signed_on: { type: date, description: "The day it was signed." }
+  started_on: { type: date, description: "The day work started." }
+  ended_on: { type: date, description: "The day it ended. Empty while it runs." }
+  value: { type: number, description: "What it was signed for, in your reporting currency; for a retainer, its monthly fee." }
+relationships:
+  engaged_by: { to: Customer, cardinality: many-to-one, description: "The customer this engagement is for." }
+  engagement_for: { to: Service, cardinality: many-to-one, via: offer_id, description: "The service this engagement sells." }
+decided:
+  - id: retainer-revenue
+    by: Space owner
+    statement: Is a retainer's revenue counted when invoiced or spread over its months?
+    status: open

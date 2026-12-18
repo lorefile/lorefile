@@ -842,6 +842,9 @@ pub struct Req<'a> {
     pub signed_in: bool,
     /// Who is signed in, when it is one of the people (#108); `None`: the owner, or nobody.
     pub person: Option<&'a Person>,
+    /// The person signed in opens some spaces only (access per space): `spaces` are theirs, and a client that
+    /// asks for one of the others is refused as one that isn't there.
+    pub limited: bool,
 }
 
 /// What `serve` sends back.
@@ -1486,7 +1489,7 @@ impl Server {
             origin: r.origin.to_string(),
             created: now,
         };
-        let page = self.approval_page(&pending, &id, &client.name, None, "", now, (r.spaces, r.signed_in, r.person.is_some()));
+        let page = self.approval_page(&pending, &id, &client.name, None, "", now, (r.spaces, r.signed_in, r.person.is_some(), r.limited));
         st.pending.insert(id, pending);
         page
     }
@@ -1494,8 +1497,16 @@ impl Server {
     /// The approval page; `error` comes back with its status (401 not signed in, 400 a bad "Acts
     /// as"), and `acts_as` is what was typed, shown again escaped.
     #[allow(clippy::too_many_arguments)] // the request, what to say again, and the spaces to offer
-    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64, (spaces, signed_in, person): (&[String], bool, bool)) -> Reply {
+    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64, (spaces, signed_in, person, limited): (&[String], bool, bool, bool)) -> Reply {
+        // a person who opens some spaces only (access per space): their own, and a space outside them isn't there
+        if limited {
+            if let Some(s) = p.space.as_ref().filter(|s| !spaces.contains(s)) {
+                return error_page(404, &format!("no space named '{}'", s));
+            }
+        }
         let what = match &p.space {
+            None if limited && spaces.is_empty() => "read nothing yet: you open no space here".to_string(),
+            None if limited && spaces.len() == 1 => format!("read only the space <b>{}</b>, the one you open here", html_escape(&spaces[0])),
             // the client asked for /mcp on a server of two or more spaces: one box each, all
             // ticked, as `/mcp` means today (#78)
             None if spaces.len() > 1 => {
@@ -1575,19 +1586,26 @@ impl Server {
         // and an Origin that matches; a token typed into the form or sent in a header never does
         // nor does it give back an "Acts as" it was sent: only the signed-in page's own form keeps it
         let Some(approved_with) = r.approver else {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now, (r.spaces, r.signed_in, r.person.is_some()));
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now, (r.spaces, r.signed_in, r.person.is_some(), r.limited));
         };
+        // a space the person can't open isn't there (access per space): no grant is made for it
+        if r.limited {
+            if let Some(s) = st.pending[&id].space.clone().filter(|s| !r.spaces.contains(s)) {
+                st.pending.remove(&id);
+                return error_page(404, &format!("no space named '{}'", s));
+            }
+        }
         // "Acts as" (#42): only the person approving names the caller; a bad name keeps the request
         let acts_as = match crate::approvals::acts_as(f("acts_as")) {
             Ok(a) => a,
-            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now, (r.spaces, r.signed_in, r.person.is_some())),
+            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now, (r.spaces, r.signed_in, r.person.is_some(), r.limited)),
         };
         // the spaces ticked (#78): only boxes the page showed, of spaces the server holds now; every
         // box ticked is every space, as `/mcp` means today; none ticked asks again
         let shown: Vec<String> = numbered(&form, "shown_").into_iter().filter(|s| r.spaces.contains(s)).collect();
         let ticked: Vec<String> = numbered(&form, "space_").into_iter().filter(|s| shown.contains(s)).collect();
         if !shown.is_empty() && ticked.is_empty() {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, NO_SPACE_TICKED)), f("acts_as"), now, (r.spaces, r.signed_in, r.person.is_some()));
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, NO_SPACE_TICKED)), f("acts_as"), now, (r.spaces, r.signed_in, r.person.is_some(), r.limited));
         }
         let spaces = (st.pending[&id].space.is_none() && shown.iter().any(|s| !ticked.contains(s))).then_some(ticked);
         let p = st.pending.remove(&id).expect("checked above");
@@ -2054,7 +2072,7 @@ mod tests {
         fn run_from(&self, peer: &str, method: &str, path: &str, query: &[(&str, &str)], hdrs: &[(&'static str, &str)], body: &str, signed_in: bool) -> Reply {
             let q: HashMap<String, String> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             let get = headers(hdrs);
-            self.srv.handle(&Req { method, path, query: &q, header: &get, body, origin: ORIGIN, approver: if signed_in { Some("signed-in browser") } else { None }, peer, spaces: &[], signed_in, person: None })
+            self.srv.handle(&Req { method, path, query: &q, header: &get, body, origin: ORIGIN, approver: if signed_in { Some("signed-in browser") } else { None }, peer, spaces: &[], signed_in, person: None, limited: false })
         }
 
         fn register_from(&self, peer: &str) -> Reply {

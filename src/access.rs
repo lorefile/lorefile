@@ -1,0 +1,148 @@
+//! Who opens which space, and as what (specs/2026-12-18-access-per-space-in-workspace.md). One function,
+//! [`Reach::open_as`], answers "may this caller open this space, and as what?" for every kind of caller: the
+//! workspace's owner, one of the people on the page, a person's token or connection, and a caller an app's
+//! own sign-in verified. Every place that lists, opens or writes a space asks it (Part 13).
+//!
+//! What a caller reaches is the lesser of two things in each space: the access it follows (the owner's, a
+//! person's from `team.json` read on every request, or what an app passed) and what its token, connection or
+//! sign-in was given (a level, and its own list of spaces, #78, which only narrows). A space it can't open is
+//! one that isn't there: the same 404 sentence as an unknown space, checked before the space is looked up.
+//! Nothing here is ever read from a space's own files (decision 15).
+
+use crate::api::{Access, Role};
+use crate::tokens::Level;
+
+/// What a caller reaches, worked out once for a request from who it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reach {
+    /// The access it follows: the owner's (every space, Owner), a person's, an app's caller's.
+    pub access: Access,
+    /// What its token, connection or sign-in was given; `None`: no cap (the owner, a person on the page).
+    pub cap: Option<Level>,
+    /// Its own list of spaces (#78), by id: it only narrows. `None`: no list of its own.
+    pub list: Option<Vec<String>>,
+    /// The person it is, by name, for the sentences; `None` for the owner and a caller of nobody's.
+    pub person: Option<String>,
+}
+
+/// The most a level lets do in any space: `read` reads, `propose` suggests, `direct` does what the role says.
+pub fn cap_of(level: Level) -> Role {
+    match level {
+        Level::Read => Role::Reader,
+        Level::Propose => Role::Suggester,
+        Level::Direct => Role::Owner,
+    }
+}
+
+impl Reach {
+    /// The workspace's owner: every space, as Owner.
+    pub fn owner() -> Reach {
+        Reach { access: Access::every(Role::Owner), cap: None, list: None, person: None }
+    }
+
+    /// May this caller open the space `id`, and as what? `None`: it isn't there, to this caller.
+    pub fn open_as(&self, id: &str) -> Option<Role> {
+        if self.list.as_ref().is_some_and(|l| !l.iter().any(|s| s == id)) {
+            return None;
+        }
+        let role = self.access.role_in(id)?;
+        Some(match self.cap {
+            Some(level) => role.min(cap_of(level)),
+            None => role,
+        })
+    }
+
+    /// Whether some space may be closed to it: a person's list, or a list of its own.
+    pub fn limited(&self) -> bool {
+        self.list.is_some() || self.access.spaces().is_some()
+    }
+
+    /// The spaces of `ids` it opens, in their order.
+    pub fn of<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+        ids.into_iter().filter(|id| self.open_as(id).is_some()).cloned().collect()
+    }
+
+    /// Whether it may make a new space (decision 14): the workspace's owner, and a person set to every space as
+    /// Editor or Owner; nobody limited to some spaces.
+    pub fn may_make_space(&self) -> bool {
+        self.list.is_none() && self.access.every_role().is_some_and(|r| r >= Role::Editor) && self.cap.is_none_or(|l| l == Level::Direct)
+    }
+}
+
+/// What a person who may only read a space is told when they try to change it (Part 2).
+pub fn reader_refusal(space: &str) -> String {
+    format!("You can read {}. The workspace's owner or an Owner of {} can let you suggest or edit.", space, space)
+}
+
+/// What a person who may suggest in a space is told when they try more (Part 2).
+pub fn suggester_refusal(space: &str) -> String {
+    format!("You can suggest changes in {}, not make or accept them: edit on your branch and press Ask for review, and an Editor or an Owner of {} takes it in.", space, space)
+}
+
+/// What a promote is told when its person can't suggest in one of the two spaces (Part 7, decision 8).
+pub fn promote_refusal(person: Option<&str>, space: &str) -> String {
+    format!("{} can't suggest in {}, so this can't be promoted there. (nothing was written)", person.unwrap_or("This connection"), space)
+}
+
+/// What somebody with no space left sees (Part 13, watch 4).
+pub const NO_SPACE_YET: &str = "You have no space here yet. Ask the workspace's owner to give you one.";
+
+/// What a person limited to some spaces is told when they try to make a space (decision 14).
+pub const NO_NEW_SPACE: &str = "You open some spaces only, so you can't make a new one here. The workspace's owner, or somebody who opens every space as an Editor, can.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(a: Access) -> Reach {
+        Reach { access: a, cap: None, list: None, person: Some("Priya".into()) }
+    }
+
+    #[test]
+    fn a_space_outside_the_list_is_not_there_and_a_level_caps_the_role() {
+        let priya = person(Access::only([("acme-base", Role::Reader), ("client-globex", Role::Suggester)]));
+        assert_eq!(priya.open_as("acme-base"), Some(Role::Reader));
+        assert_eq!(priya.open_as("client-globex"), Some(Role::Suggester));
+        assert_eq!(priya.open_as("client-northwind"), None);
+        assert_eq!(priya.open_as("@supply-chain"), None, "a person with a list doesn't see the shipped examples (#78)");
+        // her ChatGPT set to read: reads in both
+        let chat = Reach { cap: Some(Level::Read), ..priya.clone() };
+        assert_eq!((chat.open_as("acme-base"), chat.open_as("client-globex")), (Some(Role::Reader), Some(Role::Reader)));
+        // a connection's own list only narrows: it never opens a space its person can't
+        let narrow = Reach { list: Some(vec!["client-globex".into(), "client-northwind".into()]), cap: Some(Level::Propose), ..priya.clone() };
+        assert_eq!((narrow.open_as("acme-base"), narrow.open_as("client-globex"), narrow.open_as("client-northwind")), (None, Some(Role::Suggester), None));
+        // every space, and new ones
+        let kit = person(Access::every(Role::Reader));
+        assert_eq!((kit.open_as("anything-new"), kit.open_as("@supply-chain")), (Some(Role::Reader), Some(Role::Reader)));
+        assert!(Reach::owner().open_as("x") == Some(Role::Owner) && !Reach::owner().limited() && priya.limited());
+    }
+
+    #[test]
+    fn only_the_owner_and_every_space_editors_make_a_space() {
+        assert!(Reach::owner().may_make_space());
+        assert!(person(Access::every(Role::Editor)).may_make_space());
+        assert!(person(Access::every(Role::Owner)).may_make_space());
+        assert!(!person(Access::every(Role::Suggester)).may_make_space());
+        assert!(!person(Access::only([("acme-dev", Role::Owner)])).may_make_space());
+        assert!(!Reach { cap: Some(Level::Propose), ..person(Access::every(Role::Editor)) }.may_make_space());
+    }
+
+    #[test]
+    fn the_file_keeps_an_object_per_space_and_refuses_what_it_doesnt_know() {
+        let a = Access::only([("acme-dev", Role::Editor)]);
+        let text = serde_json::to_string(&a).unwrap();
+        assert_eq!(text, r#"{"spaces":{"acme-dev":{"role":"editor"}}}"#);
+        assert_eq!(serde_json::from_str::<Access>(&text).unwrap(), a);
+        assert_eq!(serde_json::to_string(&Access::every(Role::Reader)).unwrap(), r#"{"every":{"role":"reader"}}"#);
+        for bad in [
+            r#"{"spaces":{"acme-dev":"editor"}}"#,
+            r#"{"spaces":{"acme-dev":{"role":"editor","areas":{}}}}"#,
+            r#"{"spaces":{"acme-dev":{"role":"admin"}}}"#,
+            r#"{"every":{"role":"reader"},"spaces":{}}"#,
+            r#"{}"#,
+            r#"{"every":{"role":"reader"},"groups":[]}"#,
+        ] {
+            assert!(serde_json::from_str::<Access>(bad).is_err(), "{}", bad);
+        }
+    }
+}

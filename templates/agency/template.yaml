@@ -1,0 +1,14 @@
+name: agency
+title: Agency
+summary: You do the work for brands, and the brands have customers of their own.
+version: 1
+order: 4
+needs: [invoice, deliverable]
+suggested_packs: [crm, google-sheets]
+areas:
+  - name: Clients
+    description: The brands you work for and what they retain you to do. Each brand's own shoppers and orders live in a space of its own.
+    entities: [ClientBrand, Retainer]
+  - name: Work
+    description: What you deliver, report and bill to each client brand.
+    entities: [Deliverable, Report, Invoice]

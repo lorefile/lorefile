@@ -1,0 +1,13 @@
+entity: User
+description: >
+  A login on your product. A person may have one at each customer they work
+  for; a customer usually has several.
+properties:
+  user_id: { type: string, key: true, description: "The id that names one login. Rename it to the id your product uses." }
+  customer_id: { type: string, description: "The customer account the login belongs to." }
+  person_id: { type: string, description: "The person who signs in with it." }
+  signed_up_on: { type: date, description: "The day the login was made." }
+  last_seen_on: { type: date, description: "The last day it was used." }
+relationships:
+  user_at: { to: Customer, cardinality: many-to-one, description: "The customer account this login belongs to." }
+  used_by: { to: Person, cardinality: many-to-one, description: "The person who signs in with this login." }

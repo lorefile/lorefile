@@ -1,0 +1,9 @@
+entity: Product
+extends: Offer
+where: { kind: product }
+description: >
+  A product you sell, as a shopper sees it in the catalogue. Its sizes or
+  colours are its variants. Its rows are the offers whose kind is product.
+properties:
+  category: { type: string, description: "Where it sits in your catalogue, in your own words." }
+  launched_on: { type: date, description: "The day it went on sale." }

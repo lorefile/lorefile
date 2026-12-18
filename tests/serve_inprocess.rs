@@ -901,3 +901,86 @@ fn token_spec_spaces_makes_a_token_of_one_space_through_the_library() {
     assert_eq!(r.status, 200, "{}", r.body);
     server.stop().unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// Business templates (experimental, specs/2026-12-18-starting-templates.md): `POST /api/spaces` with
+// `from: template:d2c` makes the space, as `Space::create_from_templates` does through the library;
+// `GET /api/space_templates` lists them; an empty space's "Start from a template" is one suggestion a
+// person accepts, also under a required review, where the page makes no new space.
+// ---------------------------------------------------------------------------
+
+/// A folder of spaces holding one blank space, `blank`, as the page's Blank makes it.
+struct Spaces(PathBuf);
+impl Spaces {
+    fn new(tag: &str) -> Spaces {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let top = std::env::temp_dir().join(format!("lorefile-inprocess-tpl-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&top);
+        fs::create_dir_all(top.join("blank/types")).unwrap();
+        fs::write(top.join("blank/ontology.yaml"), "name: blank\nversion: 0.1.0\ndescription: \"Blank. A business still to describe.\"\nformat: 5\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n").unwrap();
+        fs::write(top.join("blank/glossary.yaml"), "terms: []\n").unwrap();
+        Spaces(top)
+    }
+}
+impl Drop for Spaces {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn page_post(server: &Server, cookie: &str, path: &str, body: &Json) -> Resp {
+    http(server.addr(), "POST", path, &[("Cookie", cookie), ("X-Lorefile", "page"), ("Content-Type", "application/json")], &body.to_string())
+}
+
+#[test]
+fn a_new_space_from_a_template_on_the_page_and_through_the_library() {
+    let spaces = Spaces::new("new");
+    let server = Server::start(&spaces.0, &options().allow_edit(true)).unwrap();
+    let cookie = cookie_from(&server);
+    let list = http(server.addr(), "GET", "/api/space_templates", &[("Cookie", &cookie)], "").json();
+    let names: Vec<&str> = list["templates"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["d2c", "saas", "services", "agency"]);
+    assert_eq!(list["pack_prefixes"]["stripe"], "Stripe");
+    // the editor's own skeletons keep their route
+    let skeletons = http(server.addr(), "GET", "/s/blank/api/templates", &[("Cookie", &cookie)], "").json();
+    assert!(skeletons["type"].as_str().is_some_and(|t| t.contains("entity:")), "{}", skeletons);
+    // POST /api/spaces with a template
+    let r = page_post(&server, &cookie, "/api/spaces", &json!({ "name": "Brand One", "from": "template:d2c", "by": "Sam" }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let made = spaces.0.join("brand-one");
+    assert!(made.join("types/variant.yaml").exists() && !made.join("template.yaml").exists());
+    let manifest = fs::read_to_string(made.join("ontology.yaml")).unwrap();
+    assert!(manifest.contains("started_from: [d2c@1]") && manifest.starts_with("name: brand-one\n"), "{}", manifest);
+    // an unknown one is refused with the list, and no folder is left
+    let r = page_post(&server, &cookie, "/api/spaces", &json!({ "name": "Brand Two", "from": "template:d2c,shop", "by": "Sam" }));
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("no template called 'shop'. The templates are: d2c, saas, services, agency"), "{}", r.body);
+    assert!(!spaces.0.join("brand-two").exists());
+    // the library makes the same space
+    let lib = spaces.0.join("by-library");
+    let space = lorefile::Space::create_from_templates(&lib, "brand-one", &["d2c"]).unwrap();
+    assert!(space.validate().ok());
+    for f in ["types/variant.yaml", "types/order.yaml", "glossary.yaml", "constraints/d2c.yaml", "constraints/core.yaml"] {
+        assert_eq!(fs::read_to_string(lib.join(f)).unwrap(), fs::read_to_string(made.join(f)).unwrap(), "{}", f);
+    }
+}
+
+#[test]
+fn start_from_a_template_on_an_empty_space_is_one_suggestion_a_person_accepts_under_a_review_too() {
+    let spaces = Spaces::new("suggest");
+    // a required review: the page makes no new space, and the suggestion still goes through review
+    let server = Server::start(&spaces.0, &options().allow_edit(true).require_review(true)).unwrap();
+    let cookie = cookie_from(&server);
+    let r = page_post(&server, &cookie, "/api/spaces", &json!({ "name": "Other", "from": "template:saas", "by": "Sam" }));
+    assert_ne!(r.status, 200, "no new space under a required review: {}", r.body);
+    let r = page_post(&server, &cookie, "/s/blank/api/space_templates/suggest", &json!({ "templates": ["saas", "services"], "by": "Sam" }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let a = r.json();
+    assert_eq!(a["written"], false, "{}", a);
+    let id = a["queued"].as_str().unwrap_or_else(|| panic!("queued: {}", a)).to_string();
+    assert!(!spaces.0.join("blank/types/subscription.yaml").exists(), "nothing written straight away");
+    let p: Json = serde_json::from_str(&fs::read_to_string(spaces.0.join("blank/.lorefile/proposals").join(format!("{}.json", id))).unwrap()).unwrap();
+    assert_eq!(p["status"], "pending", "{}", p);
+    assert_eq!(p["via"], "Sam via page", "{}", p);
+    assert_eq!(p["summary"], "Start from the SaaS and Services templates: 13 entities, 6 guardrails, 14 words, 10 open questions", "{}", p);
+}

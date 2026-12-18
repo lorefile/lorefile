@@ -164,6 +164,10 @@ Three levels:
      and writes nothing a `Server` would not. Its spaces, and a space kept
      in a bucket, see no space beside them: a rule's `defined()`,
      `accepted()` and `uses:` read nothing beside their folder.
+   - `Space::create_from_templates` (0.4.27, experimental) writes a new
+     space's files from business templates into a folder that holds no
+     space: definitions only, compiled once, with no history started. It
+     never writes into a space that exists.
    - `Space::copy_to` (0.4.8, #72, experimental) copies a space into an empty
      store (an app's own, a `MemoryStore`, or an empty folder): every YAML file
      it is read from, compiled together, refused if that space would have an
@@ -482,6 +486,8 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              `--max-upload-mb` (0.4.11);
              `serve --menu`'s `inside:` addresses, `--replace-item` and
              `--hide-item` (0.4.12);
+             `team add --space` and `--every-space`, `team access` and
+             `workspace make` (0.4.27);
              `sync` and its flags, and `push` and `pull` with
              `--token-stdin` (0.4.8)
 Events       the events for a host (0.4.5): their `kind` words
@@ -489,7 +495,8 @@ Events       the events for a host (0.4.5): their `kind` words
              `proposal_approved`, `proposal_dismissed`,
              `proposal_reopened`, `proposal_taken_back`, `check_blocked`,
              `check_passed`, `space_changed`, `token_used`,
-             `events_dropped`, and `branch_saved` since 0.4.20), their fields and the actor's `via` words,
+             `events_dropped`, `branch_saved` since 0.4.20, and
+             `access_changed` since 0.4.27), their fields and the actor's `via` words,
              when each is sent, what stays out without private detail, the
              `events.jsonl` line, the webhook's POST and its
              `X-Lorefile-Delivery`, `X-Lorefile-Timestamp` and
@@ -535,7 +542,10 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `ServeOptions::menu`'s `inside:` addresses and the page's
              `#app/<name>` addresses, `ServeOptions::replace_item` and
              `ServeOptions::hide_item`, and the item names `how_to_use`,
-             `agents` and `connect_agent` (0.4.12)
+             `agents` and `connect_agent` (0.4.12); `Access`, `Role`,
+             `Team::add_with`, `Team::set_access`, `TeamRow::access`,
+             `TeamRow::gone`, `HostCaller::access`, `Workspace` and
+             `Event::AccessChanged` (0.4.27)
 
 My branch   (0.4.20) since 0.4.20 a suggestion from a person's own AI (a team
              person's token or connection, the owner's connection with its
@@ -629,6 +639,21 @@ Node        (0.4.26, #64) every name of the Node package `lorefile`:
              JSON, so its fields follow the Rust library's levels: a field
              stable in Rust (`verdict`, `requires_approval_from`) keeps its
              name and meaning in Node. Reviewed for 0.5.
+Access      (0.4.27) who opens which space, and as what
+per space    (specs/2026-12-18-access-per-space-in-workspace.md): the
+             four roles and what each may do, `lorefile team add --space`
+             and `--every-space`, `lorefile team access`, `team list`'s
+             Opens, `lorefile workspace make`, `access` in `team.json` and
+             its layout (each space's entry an object; version 2 once
+             anybody carries it), `.lorefile/team-log.jsonl` and its lines,
+             the `access_changed` event, `role` in the `spaces` answer and
+             the instructions' sentence, the page's `/api/access` and the
+             `role`, `no_space` and `any_limited` keys of its answers, and
+             the refusal sentences. What stays: a space a caller can't open
+             answers exactly as one that isn't there (404, `no space named
+             '<id>'`), and nothing in a space's own files ever lets anybody
+             in. Access is the server's: stdio and the folder are not
+             limited.
 Who waits   (0.4.23) who each thing waits for: the events `review_asked`
              and `review_answered` (`Event::ReviewAsked`,
              `Event::ReviewAnswered`), `for` (`waits_for`) and `page` on
@@ -636,6 +661,17 @@ Who waits   (0.4.23) who each thing waits for: the events `review_asked`
              `needs_you`'s `for_you`, and the page's For you tab. None of
              it adds a file to a space or to `.lorefile/`, and Lorefile
              sends no mail.
+Templates   (0.4.27) business templates: the `templates/` folder and what
+             each template holds (its entities, words, guardrails,
+             questions and suggested packs may change in any release; a
+             space already made from one never changes), `lorefile
+             templates`, `lorefile init --template`, `from:
+             "template:…"` on `POST /api/spaces` and `Source::Templates`,
+             the `list_templates` tool and its answer, the `propose_patch`
+             op `add_template` and its answer's `kept` and `left_out`, the
+             manifest's `extra.started_from` (written by Lorefile; a change
+             to it always waits for a person), and in Rust `Template`,
+             `Template::list` and `Space::create_from_templates`.
 
 ## Internal
 

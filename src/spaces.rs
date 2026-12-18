@@ -1014,8 +1014,8 @@ impl Registry {
         out
     }
 
-    /// Create a space folder under the root. `from` is `blank`, `starter`, or
-    /// the id of a space to copy (a shipped example, or one of yours). The new
+    /// Create a space folder under the root. `from` is `blank`, `starter`, `template:saas,services`
+    /// (business templates, experimental: `crate::templates`), or the id of a space to copy (a shipped example, or one of yours). The new
     /// folder starts its own git history when it can (`Space::history` says). A server runs the
     /// three steps itself, holding its registry's lock for the first and the last only.
     #[cfg(test)]
@@ -1049,6 +1049,8 @@ impl Registry {
         let source = match from {
             "" | "blank" => Source::Blank,
             "starter" => Source::Starter,
+            // business templates (experimental): an unknown name is refused with the list
+            t if t.starts_with("template:") => Source::Templates(crate::templates::parse_text(t)?),
             other => match self.spaces.get(other) {
                 Some(src) => {
                     if let (true, Some(dest)) = (src.shipped(), src.dir.parent()) {
@@ -1080,6 +1082,8 @@ enum Source {
     Blank,
     Starter,
     Copy(PathBuf),
+    /// Business templates (experimental), by name, in the page's order: their core and shared parts once.
+    Templates(Vec<String>),
 }
 
 /// A space being created: its folder is taken; `make` fills it.
@@ -1104,6 +1108,7 @@ impl NewSpace {
         let result = match &source {
             Source::Blank => write_blank(&dir, &id, &title),
             Source::Starter => write_starter(&dir).and_then(|_| rename_manifest(&dir, &id, &title)),
+            Source::Templates(names) => crate::templates::write_new(&dir, &id, &title, names).map(|_| ()),
             // a copy is a new place: nobody has stood behind its definitions there, so trust.yaml stays behind
             Source::Copy(src) => copy_tree(src, &dir).and_then(|_| rename_manifest(&dir, &id, &title)).map(|_| {
                 let _ = std::fs::remove_file(dir.join(crate::trust::FILE));
@@ -1174,10 +1179,11 @@ pub fn summaries(reg: &Mutex<Registry>) -> Vec<Json> {
 /// 200, worked out once per state of a space. A space loaded to work them out is kept, so the
 /// next request for it uses it; one that does not load gives none. The registry's lock is held
 /// only to look the spaces up.
-pub fn other_names(reg: &Mutex<Registry>, except: &str) -> Vec<String> {
+/// From the spaces `keep` lets through only: the ones the person asking opens (access per space).
+pub fn other_names_where(reg: &Mutex<Registry>, except: &str, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
     let todo: Vec<(Space, Option<Arc<Slot>>)> = {
         let mut r = locked(reg);
-        let ids: Vec<String> = r.spaces.values().filter(|s| !s.builtin && s.id != except).map(|s| s.id.clone()).collect();
+        let ids: Vec<String> = r.spaces.values().filter(|s| !s.builtin && s.id != except && keep(&s.id)).map(|s| s.id.clone()).collect();
         ids.into_iter().map(|id| (r.spaces[&id].clone(), if r.spaces[&id].stats.is_some() { None } else { r.slot(&id).ok() })).collect()
     };
     let mut out: Vec<String> = Vec::new();
