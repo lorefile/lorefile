@@ -2,6 +2,7 @@ name: services
 title: Services
 summary: You sell managed services, consulting or retainers.
 version: 1
+order: 3
 needs: [invoice, deliverable]
 suggested_packs: [crm, stripe]
 areas:

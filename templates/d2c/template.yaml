@@ -2,6 +2,7 @@ name: d2c
 title: D2C brand
 summary: You sell products online, straight to the people who use them.
 version: 1
+order: 1
 needs: []
 suggested_packs: [shopify, meta-ads, google-ads, stripe]
 areas:

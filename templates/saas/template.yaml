@@ -2,6 +2,7 @@ name: saas
 title: SaaS
 summary: Customers subscribe to your software.
 version: 1
+order: 2
 needs: [invoice]
 suggested_packs: [stripe, amplitude, crm]
 areas:

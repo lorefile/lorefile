@@ -2,6 +2,7 @@ name: agency
 title: Agency
 summary: You do the work for brands, and the brands have customers of their own.
 version: 1
+order: 4
 needs: [invoice, deliverable]
 suggested_packs: [crm, google-sheets]
 areas:

@@ -320,8 +320,17 @@ enum Cmd {
         #[command(subcommand)]
         op: ProposeCmd,
     },
-    /// Write a small starter ontology into a folder.
-    Init { path: Option<PathBuf> },
+    /// Write a small starter ontology into a folder, or with `--template` a space from business templates.
+    Init {
+        path: Option<PathBuf>,
+        /// [experimental] Start from business templates instead of the small starter: one or more, with
+        /// commas (`saas,services`). `lorefile templates` lists them.
+        #[arg(long)]
+        template: Option<String>,
+    },
+    /// [experimental] The business templates a new space can start from, with what each brings:
+    /// `lorefile init sam-co --template saas,services`.
+    Templates,
     /// Move a space to the file format this Lorefile writes (format 5), as one commit. Until then
     /// a space in an older format is read as it would be in format 5 and never saved to (W157). On
     /// a folder of spaces it moves each, a base before the spaces built on it.
@@ -1132,9 +1141,15 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
     for dir in writes_to(&cli) {
         bucket::refuse_elsewhere(&dir).map_err(|e| anyhow::anyhow!(e))?;
     }
-    if let Cmd::Init { path } = &cli.cmd {
+    if let Cmd::Init { path, template } = &cli.cmd {
         let target = path.clone().unwrap_or_else(|| PathBuf::from("ontology"));
-        return init(&target);
+        return match template {
+            Some(t) => init_from_templates(&target, t),
+            None => init(&target),
+        };
+    }
+    if let Cmd::Templates = &cli.cmd {
+        return templates_cmd(cli.json);
     }
     if let Cmd::New { name, from, params } = &cli.cmd {
         let folder = resolve_dir(cli.dir.clone());
@@ -1796,7 +1811,7 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Team { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Templates | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Team { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -2940,6 +2955,53 @@ fn init(target: &Path) -> Result<()> {
         other => eprintln!("history {}", other),
     }
     eprintln!("\nNext: lorefile validate --dir {}\n      lorefile serve --dir {} --allow-edit", target.display(), target.display());
+    Ok(())
+}
+
+/// `lorefile init <folder> --template saas,services` (experimental): a space from business templates,
+/// its name the folder's. An unknown template is refused with the list, and nothing is written.
+fn init_from_templates(target: &Path, spec: &str) -> Result<()> {
+    if target.join("ontology.yaml").exists() || target.join("ontology.yml").exists() {
+        bail!("{} already has an ontology.yaml", target.display());
+    }
+    let names = templates::parse_text(spec).map_err(|e| anyhow::anyhow!(e))?;
+    let b = templates::assemble(&names).map_err(|e| anyhow::anyhow!(e))?;
+    let title = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "space".into());
+    let id = match spaces::slug(&title) {
+        s if s.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => s,
+        _ => "space".to_string(),
+    };
+    for rel in b.write(target, &id, &title)? {
+        eprintln!("wrote {}", target.join(rel).display());
+    }
+    let c = b.counts();
+    eprintln!("\nstarted from {}: {} entities, {} guardrails, {} words, {} questions waiting in Needs you. No rows: rename and delete freely.", b.started_from().join(", "), c.entities, c.guardrails, c.words, c.questions);
+    if !b.suggested_packs().is_empty() {
+        eprintln!("suggested packs (not added): {}", b.suggested_packs().join(", "));
+    }
+    let history = edit::init_space(target, target, "person via CLI");
+    match history.as_str() {
+        "on" => eprintln!("history on: a git repository with one commit, \"Start the space\""),
+        "off (inside another repository)" => eprintln!("history: the folder is inside another git repository, so commit it with the rest of that project"),
+        other => eprintln!("history {}", other),
+    }
+    eprintln!("\nNext: lorefile validate --dir {}\n      lorefile serve --dir {} --allow-edit", target.display(), target.display());
+    Ok(())
+}
+
+/// `lorefile templates` (experimental): each template with what it starts a space with.
+fn templates_cmd(as_json: bool) -> Result<()> {
+    let list = templates::list_json();
+    if as_json {
+        print_json(&list);
+        return Ok(());
+    }
+    for t in list["templates"].as_array().into_iter().flatten() {
+        let c = &t["counts"];
+        println!("{:<10} {}: {}", t["name"].as_str().unwrap_or(""), t["title"].as_str().unwrap_or(""), t["summary"].as_str().unwrap_or(""));
+        println!("           {} entities · {} guardrails · {} words · {} questions · suggested packs: {}", c["entities"], c["guardrails"], c["words"], c["questions"], t["suggested_packs"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    println!("\nPick one or more: lorefile init <folder> --template saas,services. Core (Customer, Person, Offer) and shared parts are written once.");
     Ok(())
 }
 

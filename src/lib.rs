@@ -224,6 +224,7 @@ mod sync;
 mod task;
 #[cfg(feature = "serve")]
 mod team;
+mod templates;
 #[cfg(feature = "serve")]
 mod tokens;
 mod trust;
