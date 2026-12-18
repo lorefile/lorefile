@@ -1,0 +1,19 @@
+entity: Retainer
+extends: Engagement
+where: { kind: retainer }
+description: >
+  A customer's standing agreement with you: a fee each month for an agreed
+  amount of work or service. Work outside it is extra and is billed apart. Its
+  rows are the engagements whose kind is retainer.
+properties:
+  monthly_fee: { type: number, description: "What the customer pays each month, in your reporting currency." }
+  hours_included: { type: number, description: "Hours of work a month the fee covers, to compare with the time entries on it. Empty when it isn't counted in hours." }
+decided:
+  - id: retainer-scope
+    by: Space owner
+    statement: What is inside a retainer, and what is extra work?
+    status: open
+  - id: retainer-revenue
+    by: Space owner
+    statement: Is a retainer's revenue counted when invoiced or spread over its months?
+    status: open

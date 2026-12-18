@@ -390,7 +390,7 @@ let options = ServeOptions::new().identify(|req| {
 ```
 New space
  Name        [ client-northwind      ]
- Start from  ( ) Blank   (•) A template: [ Client brand ▾ ]          ← specs/2026-12-18-starting-templates.md
+ Start from  ( ) Blank   (•) A template: [ D2C brand ▾ ]             ← specs/2026-12-18-starting-templates.md
  Who opens it
    Dana    Owner       you made it
    + Add someone from the team   [ Lee ▾ ] as [ Owner ▾ ]   [Add]
@@ -399,7 +399,7 @@ New space
  [ Create the space ]
 ```
 
-- The templates, and what "Client brand" holds, are the other spec's. This screen adds one step: who opens it. The agency case is one space per client brand, each made this way.
+- The templates, and what "D2C brand" holds, are the other spec's. This screen adds one step: who opens it. The agency case is one space per client brand, each made this way from the D2C brand template (the agency space's "Add a client space").
 - **Who can make one:** the workspace's owner, and a person set to "every space" as Editor or Owner. A person limited to some spaces can't, which is the rule #113 already has for an app's people (`HOST_NO_NEW_SPACE`). With `--require-review`, nobody makes one from the page, as today.
 - **A new space is opened by:** whoever made it, the workspace's owner, the people set to "every space", and whoever is added on this screen. Nobody limited to some spaces gets it by itself.
 - **In an app that signs people in itself**, the "who opens it" step isn't shown: core has no list of the app's people to offer. The new space is opened by whoever the app says, from its next answer; until its members screen adds somebody, that is the people it passes as "every space".

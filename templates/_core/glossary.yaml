@@ -1,12 +1,4 @@
 terms:
-  - term: revenue
-    means: Offer
-    description: The money customers pay you for what you sell. Which rows carry it depends on how you sell (orders, invoices or both), and what comes off it is a question for you.
-    decided:
-      - id: revenue-rule
-        by: Space owner
-        statement: "What counts as revenue: do refunds, discounts and tax come off?"
-        status: open
   - term: customer
     means: Customer
     description: Who pays you, whatever a team calls them (buyer, account, client).

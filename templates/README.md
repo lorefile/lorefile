@@ -17,13 +17,14 @@ templates/
   _core/             written into every space made from templates, once
     template.yaml    name, version and the core's area
     types/           Customer, Person, Offer
-    glossary.yaml    revenue, customer, currency
+    glossary.yaml    customer, currency
     constraints/     core.yaml
   _shared/           parts more than one template needs, written once
-    invoice/         Invoice (SaaS, services, agency)
-    deliverable/     Deliverable (services, agency)
+    invoice/         Invoice and the word revenue (SaaS, services, agency)
+    work/            Engagement, Retainer (a kind of Engagement), Deliverable, TimeEntry (services, agency)
   d2c/  saas/  services/  agency/
-    template.yaml    name, title, one line, version, order, the shared parts it needs, suggested packs, its areas
+    template.yaml    name, title, one line, version, order, the shared parts it needs, suggested packs, its areas,
+                     and `with:` what picking another template with it means
     types/  glossary.yaml  constraints/  relationships/   plain format 5 files
 ```
 
@@ -32,13 +33,15 @@ templates/
 ## The rules a template keeps
 
 - **Definitions only.** No `instances:`, no `data/`, no sources, no bindings, no `uses:`. Where the rows live is the first thing the owner's AI fills in. A template may suggest packs (`suggested_packs:`); it never uses one.
-- **Every entity has a key**, named `<entity>_id`, whose description says to rename it to the owner's own system's id. A kind (`extends`) has its parent's.
+- **Every entity has a key**, named `<entity>_id`, whose description says to map it to the owner's own system's id (the binding's `columns:`) or rename it. A kind (`extends`) has its parent's.
+- **Every link says `via:`**, the field on its own side that holds the other end's key, so renaming a key breaks no link.
+- **A word points at what answers it.** A total is a field (`revenue` means `Order.total`); a ratio or a count over several fields is the entity (`ROAS` means `Campaign`, `AOV` means `Order`), with its recipe in the description. Never the price list for revenue.
 - **What you sell is a kind of `Offer`** (`extends: Offer` with `where: {kind: product}`), so two templates' offers sit side by side under one entity.
-- **Questions, not guesses.** Each template asks 3 or 4 questions as `decided:` entries with `status: open`, `by: Space owner`, an `id`, written as a question ending in "?". Never a default that looks settled ("refunds come off revenue").
+- **Questions, not guesses.** Each template asks a few questions as `decided:` entries with `status: open`, `by: Space owner`, an `id`, written as a question ending in "?". Never a default that looks settled ("refunds come off revenue"), and never a `block` guardrail that answers one of them. A new space's description says only what it is and that what the business does is not written yet; the core's question `what-we-sell` asks for it.
 - **No two parts define the same entity, and no two write the same file.** Something two templates need goes in `_core` or `_shared` with one meaning. Words and areas with the same name are merged, item by item, the first part's kept; a word that names an entity of the space with another meaning is left out.
 - **Every combination compiles clean.** `tests/templates.rs` makes each template alone and every combination (15 for four) and fails on any error or warning. Open questions are no warning.
 - **Generic only.** No real company, client or person anywhere in a template: they are copied into strangers' spaces.
-- **File shapes the merge reads.** A glossary is `terms:` with each word starting `  - term:`; a guardrails file is `constraints:` with each starting `  - id:`. A test holds every file to it.
+- **File shapes the merge reads.** A glossary is `terms:` with each word starting `  - term:`; a guardrails file is `constraints:` with each starting `  - id:`; an entity's `decided:` comes last, each entry starting `  - id:`. A test holds every file to it.
 
 ## Proposing a new template
 

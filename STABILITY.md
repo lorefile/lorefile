@@ -704,11 +704,14 @@ Templates   (0.4.27) business templates: the `templates/` folder and what
              space already made from one never changes), `lorefile
              templates`, `lorefile init --template`, `from:
              "template:…"` on `POST /api/spaces` and `Source::Templates`,
-             the `list_templates` tool and its answer, the `propose_patch`
-             op `add_template` and its answer's `kept` and `left_out`, the
+             the `list_templates` tool and its answer (each template's
+             `with`), the line an empty space's `summary` adds naming it,
+             the `propose_patch` op `add_template` and its answer's `kept`
+             and `left_out`, a save's `open_questions_more`, the
              manifest's `extra.started_from` (written by Lorefile; a change
-             to it always waits for a person), and in Rust `Template`,
-             `Template::list` and `Space::create_from_templates`.
+             to it always waits for a person), and in Rust `Template` (its
+             `with` too), `Template::list` and
+             `Space::create_from_templates`.
 
 ## Internal
 

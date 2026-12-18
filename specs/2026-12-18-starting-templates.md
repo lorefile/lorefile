@@ -1,6 +1,6 @@
 # Spec: Business templates, a starting shape for a new space
 
-Written 2026-12-18 for Vinay to decide on. **Status: Decided 2026-12-18 by Vinay: every recommended answer accepted (all 13). Not built; planned for the next open-source release, with access per space.**
+Written 2026-12-18 for Vinay to decide on. **Status: Decided 2026-12-18 by Vinay: every recommended answer accepted (all 13). Built for the next open-source release, with access per space. The release review (2026-12-18) changed the contents below: `revenue` moved out of the core, links say `via:`, a retainer is one shared thing, and the counts grew (SaaS + Services: 14 entities, 7 guardrails, 14 words, 12 questions).**
 
 **Base:** `main` at `5ec7129` (0.4.26).
 
@@ -37,13 +37,13 @@ New space "sam-co"                                New space "sam-co"
   ( ) Copy of Lumen (example)                         [ ] Agency        [x] Services
                                                     ( ) Blank
 → an empty space
-                                                  → 13 entities, 2 shared once (Customer, Invoice)
-Sam asks ChatGPT "build my ontology":               6 guardrails, 14 words
-  try 1: 31 entities, no keys                       10 questions waiting in Needs you
+                                                  → 14 entities, shared ones once (Customer, Invoice)
+Sam asks ChatGPT "build my ontology":               7 guardrails, 14 words
+  try 1: 31 entities, no keys                       12 questions waiting in Needs you
   try 2: different names, "Client" and              suggested packs: stripe, crm, amplitude
          "Customer" both there
   try 3: ... (5 rounds)                           Sam asks ChatGPT "finish my space":
-                                                    it answers the 10 questions with Sam,
+                                                    it answers the 12 questions with Sam,
                                                     renames to Sam's words, deletes what
                                                     Sam doesn't use
 ```
@@ -63,14 +63,18 @@ Every template comes with a **core** that is written once, whichever templates a
 - **`Customer`:** who pays you, whether a shop's buyer, a software account or a services client. Key `customer_id`.
 - **`Person`:** someone at a customer or on your team. Names and roles only. Key `person_id`.
 - **`Offer`:** what you sell. It has kinds: product, plan, service.
-- **Words:** revenue, customer, currency.
+- **Words:** customer, currency. Not revenue: which rows carry it depends on how you sell, so D2C and the invoice part each say it (below).
 - **Guardrail:** a customer's first paid day is not in the future.
 - **Questions:**
-  - "What counts as revenue: do refunds, discounts and tax come off?"
   - "Which currency and time zone do you report in?"
-  - "Is a customer one person, one household or one company?"
+  - "Is one customer a person, a household, a company, a workspace or a billing account?"
+  - "In a sentence or two for this space's description, what does this business sell, and to whom?" A new space's description says only its name, the templates it started from and "What this business does is not written here yet." It is never an instruction to an AI.
 
-Two **shared parts** are written once when more than one template needs them: `Invoice` (SaaS, services, agency; guardrail: an invoice's amount is not negative) and `Deliverable` (services, agency).
+Two **shared parts** are written once when more than one template needs them:
+- **`invoice`** (SaaS, services, agency): `Invoice`, with `kind: invoice | credit_note` so credit notes are told apart; guardrail: an invoice's amount is not negative; the word **revenue** (`Invoice.amount`, invoices less credit notes) with the question "What counts as revenue: do refunds, discounts and tax come off, and is it counted when billed or when paid?"
+- **`work`** (services, agency): `Engagement` (a project, signed for a total, or a retainer), `Retainer` (a kind of Engagement, with its monthly fee and the hours it covers), `Deliverable` and `TimeEntry`, both on an engagement. Guardrails: a time entry is between 0 and 24 hours; a deliverable is due after its engagement starts. Words: retainer, billable hours, utilisation. Questions: "What is inside a retainer, and what is extra work?", "Is a retainer's revenue counted when invoiced or spread over its months?", "Which hours are billable?"
+
+**Every link says `via:`,** the field holding the other end's key, so renaming a key (which each key's description allows) breaks no link. **A word points at what answers it:** a total at its field (`revenue` → `Order.total`), a ratio or a count at its entity (`ROAS` → `Campaign`), with the recipe in its description.
 
 A template's own sellable thing is a kind of `Offer`. It uses `extends` with `where: {kind: …}`, which format 5 already has. So SaaS's `Plan` and services' `Service` sit side by side under one `Offer`, and a customer can buy both.
 
@@ -84,12 +88,16 @@ A template's own sellable thing is a kind of `Offer`. It uses `extends` with `wh
   - `Refund`
   - `Channel`
   - `Campaign`
-- **Words:** AOV, new customer, returning customer, net revenue, ROAS, MER.
+- An order names the channel and, when there is one, the campaign it is credited to. A variant has a `cost`.
+- **Words:** revenue (`Order.total`), AOV, new customer, returning customer, net revenue, contribution margin, ROAS, MER.
 - **Guardrails:** a refund is no more than its order; a line's quantity is above 0.
 - **Questions:**
+  - "What counts as revenue: do refunds, discounts, tax and shipping come off?" (with a template that invoices, the invoice part's revenue is kept instead)
   - "Which orders are not revenue: wholesale, staff, test?"
-  - "Is a customer new at their first order or their first paid order?"
-  - "Which channel gets the credit for an order: last click, a survey, a model?"
+  - "Is a customer new at their first order ever, or again after some months without one?"
+  - "Is a guest checkout with the same email the same customer as one with an account?"
+  - "Which channel and campaign get the credit for an order: last click, a survey, a model?"
+  - "Which costs come off for contribution margin: shipping, payment fees, ad spend?"
 - **Suggested packs:** `shopify`, `meta-ads`, `google-ads`, `stripe`.
 
 ### 2. SaaS (`saas`): customers subscribe to your software
@@ -101,7 +109,7 @@ A template's own sellable thing is a kind of `Offer`. It uses `extends` with `wh
   - `Usage`
   - `Invoice` (shared)
 - **Words:** MRR, ARR, churn, net revenue retention, active user, trial.
-- **Guardrails:** a subscription ends after it starts; seats are at least 1.
+- **Guardrails:** a subscription ends after it starts; a running subscription has at least 1 seat (one that has ended may have 0).
 - **Questions:**
   - "Does MRR count annual plans divided by 12?"
   - "When does a trial become a customer?"
@@ -113,17 +121,14 @@ A template's own sellable thing is a kind of `Offer`. It uses `extends` with `wh
 - **Areas:** Delivery, Billing.
 - **Entities:**
   - `Service` (a kind of Offer)
-  - `Engagement` (a signed piece of work)
-  - `Deliverable` (shared)
   - `ServiceLevel` (an SLA)
-  - `TimeEntry`
+  - `Engagement`, `Retainer`, `Deliverable`, `TimeEntry` (shared, `work`)
   - `Invoice` (shared)
-- **Words:** billable hours, utilisation, retainer, SLA breach, scope change.
-- **Guardrails:** a time entry is between 0 and 24 hours; a deliverable is due after its engagement starts.
+- **Words:** SLA breach, scope change; and the shared retainer, billable hours, utilisation.
+- **Guardrails:** a promised level's target is above 0; and the shared two.
 - **Questions:**
-  - "Which hours are billable?"
   - "What does 'on time' mean in your SLA?"
-  - "Is a retainer's revenue counted when invoiced or spread over its months?"
+  - and the shared three.
 - **Suggested packs:** `crm`, `stripe`.
 
 ### 4. Agency (`agency`): you work for brands, and the brands have their own customers
@@ -131,16 +136,16 @@ This is the B2B2C case: agency → client brands → the brands' shoppers. The a
 - **Areas:** Clients, Work.
 - **Entities:**
   - `ClientBrand` (a kind of Customer)
-  - `Retainer`
-  - `Deliverable` (shared)
   - `Report`
+  - `Engagement`, `Retainer`, `Deliverable`, `TimeEntry` (shared, `work`): hours spent on a retainer sit beside the hours it covers
   - `Invoice` (shared)
-- **Words:** retainer, scope creep, sign-off, client space.
-- **Guardrails:** a report marked sent names who at the client signed it off.
+- **Words:** scope creep, sign-off, client space; and the shared retainer, billable hours, utilisation.
+- **Guardrails:** a report marked sent says who at the client signed it off, a warning only (many clients don't sign off).
 - **Questions:**
-  - "Who at each client signs off the numbers?"
-  - "What is inside a retainer, and what is extra work?"
+  - "Does someone at the client sign off a report's numbers before it is sent?"
   - "Does every client brand get its own space?"
+  - and the shared three.
+- **Picked with D2C brand,** the page and `list_templates` (the template's `with:`) say: "Agency and D2C brand together means you also sell products of your own. A client brand's shop goes in a space of its own: make it with Add a client space."
 - **Next step:** the page offers one button, "Add a client space", which makes a space from D2C. Measurement agencies can keep using the `agency-client-starter` pack for client spaces instead.
 - **Suggested packs:** `crm`, `google-sheets`.
 
@@ -166,7 +171,7 @@ New space
   └──────────────────────┘ └──────────────────────┘
   ( ) Blank: just the name. Your AI can suggest a template later.
 
-  You start with: 13 entities · 6 guardrails · 10 questions · no rows
+  You start with: 14 entities · 7 guardrails · 12 questions · no rows
   Suggested packs: stripe · crm · amplitude   (add them after, one click each)
 
   Or copy an example ▸  (Lumen shop, Northstar SaaS, Meridian B2B sales …)
@@ -187,10 +192,10 @@ Picking from here suggests the template as one change, which a person accepts. I
 ```
 You:  set up my Lorefile, we're a software company that also does managed services
 AI:   (calls list_templates) Lorefile has templates for this. SaaS + Services fit you:
-      13 entities, 6 guardrails, 10 questions. Shall I suggest them?
+      14 entities, 7 guardrails, 12 questions. Shall I suggest them?
 You:  yes
 AI:   (propose add_template {templates: [saas, services]}) Suggested as one change.
-      Accept it in Needs you, then I'll ask you the 10 questions.
+      Accept it in Needs you, then I'll ask you the 12 questions.
 ```
 - A new read tool, **`list_templates`**, lists each template with its counts, entities, questions and suggested packs.
 - A new propose op, **`add_template {templates, reason}`**, adds them to the current space as **one change a person accepts**.
@@ -214,7 +219,7 @@ lorefile init sam-co                            # unchanged: today's small start
   templates/
     README.md          how to write one; contributions welcome
     _core/             Customer, Person, Offer, the core words and questions
-    _shared/           Invoice, Deliverable
+    _shared/           invoice (Invoice, revenue), work (Engagement, Retainer, Deliverable, TimeEntry)
     d2c/  saas/  services/  agency/
       template.yaml    name, one line, shared parts it needs, suggested packs, version
       types/ glossary.yaml constraints/ …   (format 5 files, one entity per file)
@@ -231,8 +236,8 @@ lorefile init sam-co                            # unchanged: today's small start
   - Areas and glossaries with the same name are merged, item by item, the way `merge_yaml` already matches list items by name.
   - A test proves every combination compiles.
 - **Questions.** A question is a `decided:` entry with `status: open` on the definition it is about. That is what MODEL_RULES already asks for, so it lands in To settle and Needs you with no new kind.
-- **Keys.** Every entity has a key (`customer_id`, `order_id` …). Its description says to rename it to your own system's id. There are no sources and no bindings. Where the rows live is the first thing the owner's AI fills in.
-- **Adding to a space that has definitions.** What exists wins: the template adds only what is missing. The answer lists what it skipped ("`Customer` is already here: kept yours"). The new parts' links to `Customer` still point at your `Customer`.
+- **Keys.** Every entity has a key (`customer_id`, `order_id` …). Its description says to map it to your own system's id with the binding's `columns:`, or rename it; every link says `via:`, so either is safe. There are no sources and no bindings. Where the rows live is the first thing the owner's AI fills in.
+- **Adding to a space that has definitions.** What exists wins: the template adds only what is missing. The answer lists what it skipped ("`Customer` is already here: kept yours"). The new parts' links to `Customer` still point at your `Customer`. In a space with actions, the templates' guardrails are left out and named: none of its actions takes a template's new entities, so each would only warn (W127). A space whose description says what the business does already isn't asked again.
 - **New space source.** `plan_space` gets a fourth kind beside Blank, Starter and Copy: `Source::Templates(Vec<String>)`.
 
 ## Decisions

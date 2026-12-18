@@ -8,8 +8,8 @@ terms:
         statement: Does MRR count annual plans divided by 12?
         status: open
   - term: ARR
-    means: Subscription.mrr
-    description: Annual recurring revenue. MRR times 12.
+    means: Subscription
+    description: Annual recurring revenue. MRR times 12, from the running subscriptions' `mrr`.
   - term: churn
     means: Subscription.ended_on
     description: Customers who stop paying in a period, or the revenue they took with them.
@@ -19,7 +19,7 @@ terms:
         statement: Is churn counted in customers or in revenue?
         status: open
   - term: net revenue retention
-    means: Subscription.mrr
+    means: Subscription
     description: The MRR a group of customers brings now, divided by what the same customers brought a year ago, upgrades and churn included.
   - term: active user
     means: User.last_seen_on

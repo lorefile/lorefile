@@ -4,12 +4,12 @@ description: >
   per customer, whatever your systems call them. Rename it, or its fields, to
   your own words.
 properties:
-  customer_id: { type: string, key: true, description: "The id that names one customer. Rename it to the id your own billing, shop or CRM uses." }
+  customer_id: { type: string, key: true, description: "The id that names one customer. Map it to the id your billing, shop or CRM uses with the binding's `columns:`, or rename it: the links reach it through the other side's `customer_id`." }
   name: { type: string, sensitivity: personal, description: "The customer's name. Masked wherever rows are listed, because many customers are people; drop the mask if yours are all companies." }
-  kind: { type: string, description: "What kind of customer this is, when you have more than one (a shopper, an account, a client brand). Kinds of Customer pick their rows by it." }
+  kind: { type: string, description: "What kind of customer this is, when you have more than one: a shopper, an account, or `brand` for a client brand of an agency (ClientBrand reads the rows whose kind is brand)." }
   first_paid_on: { type: date, description: "The day this customer first paid you. Empty until they do." }
 decided:
   - id: customer-unit
     by: Space owner
-    statement: Is a customer one person, one household or one company?
+    statement: Is one customer a person, a household, a company, a workspace or a billing account?
     status: open

@@ -1,15 +1,17 @@
 entity: Invoice
 description: >
-  A bill you send a customer: what they owe, by when. One row per invoice; a
-  credit note is its own invoice in most billing systems.
+  A bill you send a customer: what they owe, by when. One row per invoice. A
+  credit note, money you owe back, is a row of its own with `kind: credit_note`,
+  so invoices and credit notes are told apart.
 properties:
-  invoice_id: { type: string, key: true, description: "The id that names one invoice. Rename it to the invoice number your billing system uses." }
+  invoice_id: { type: string, key: true, description: "The id that names one invoice or credit note. Map it to the number your billing system uses with the binding's `columns:`, or rename it." }
   customer_id: { type: string, description: "The customer it is billed to." }
+  kind: { type: enum, values: [invoice, credit_note], description: "An invoice (the customer owes you) or a credit note (you owe the customer back)." }
   issued_on: { type: date, description: "The day it was sent." }
   due_on: { type: date, description: "The day payment is due." }
   paid_on: { type: date, description: "The day it was paid in full. Empty until then." }
-  amount: { type: number, description: "What the customer owes, in `currency`." }
+  amount: { type: number, description: "What the invoice asks for, in `currency`, never below 0. On a credit note it is what goes back to the customer: it comes off revenue, so sum invoices less credit notes." }
   currency: { type: string, description: "The currency of the amount, as a three-letter code." }
   status: { type: string, description: "Where it stands, in your billing system's words (draft, open, paid, void)." }
 relationships:
-  billed_to: { to: Customer, cardinality: many-to-one, description: "The customer the invoice is for." }
+  billed_to: { to: Customer, cardinality: many-to-one, via: customer_id, description: "The customer the invoice is for." }

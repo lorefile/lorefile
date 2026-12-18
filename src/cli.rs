@@ -3369,6 +3369,9 @@ fn init_from_templates(target: &Path, spec: &str) -> Result<()> {
     if !b.suggested_packs().is_empty() {
         eprintln!("suggested packs (not added): {}", b.suggested_packs().join(", "));
     }
+    for n in b.notes() {
+        eprintln!("{}", n);
+    }
     let history = edit::init_space(target, target, "person via CLI");
     match history.as_str() {
         "on" => eprintln!("history on: a git repository with one commit, \"Start the space\""),
@@ -3390,6 +3393,9 @@ fn templates_cmd(as_json: bool) -> Result<()> {
         let c = &t["counts"];
         println!("{:<10} {}: {}", t["name"].as_str().unwrap_or(""), t["title"].as_str().unwrap_or(""), t["summary"].as_str().unwrap_or(""));
         println!("           {} entities · {} guardrails · {} words · {} questions · suggested packs: {}", c["entities"], c["guardrails"], c["words"], c["questions"], t["suggested_packs"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect::<Vec<_>>().join(", "));
+        for (other, said) in t["with"].as_object().into_iter().flatten() {
+            println!("           with {}: {}", other, said.as_str().unwrap_or(""));
+        }
     }
     println!("\nPick one or more: lorefile init <folder> --template saas,services. Core (Customer, Person, Offer) and shared parts are written once.");
     Ok(())

@@ -1246,8 +1246,8 @@ fn write_blank(dir: &Path, id: &str, title: &str) -> Result<()> {
     std::fs::create_dir_all(dir.join("types"))?;
     let text = format!(
         "name: {id}\nversion: 0.1.0\ndescription: {about}\nformat: {format}\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n",
-        id = name_value(id),
-        about = quoted(&format!("{}. Say in one or two sentences what this business does and what the agents reading this should know first.", title)),
+        id = name_value(typed(id, title)),
+        about = quoted(&format!("{}. {}", typed(id, title), crate::templates::NOT_WRITTEN)),
         format = crate::schema::FORMAT,
     );
     std::fs::write(dir.join("ontology.yaml"), text)?;
@@ -1267,8 +1267,15 @@ pub fn write_starter(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Point the copied manifest's `name:` at the new space, leaving the rest of the file as it was.
+/// A new space's name as it was typed ("Client: Brand C"), or its folder's id when nothing was typed: what its
+/// manifest's `name:` says, as a rename writes it.
+fn typed<'a>(id: &'a str, title: &'a str) -> &'a str {
+    if title.trim().is_empty() { id } else { title.trim() }
+}
+
+/// Point the copied manifest's `name:` at the new space, by the name it was given, leaving the rest of the file as it was.
 pub(crate) fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
+    let id = typed(id, title);
     let p = if dir.join("ontology.yaml").exists() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") };
     let text = std::fs::read_to_string(&p)?;
     let mut out = String::new();
@@ -1285,7 +1292,6 @@ pub(crate) fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
     if !renamed {
         out = format!("name: {}\n{}", name_value(id), out);
     }
-    let _ = title;
     std::fs::write(p, crate::edit::keep_line_ends(Some(&text), &out))?;
     Ok(())
 }
@@ -1353,9 +1359,12 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("ontology.yaml"), "# written on Windows\r\nname: shop\r\nformat: 4\r\n").unwrap();
         rename_manifest(&d, "acme", "Acme").unwrap();
-        assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "# written on Windows\r\nname: acme\r\nformat: 4\r\n");
+        assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "# written on Windows\r\nname: Acme\r\nformat: 4\r\n");
         std::fs::write(d.join("ontology.yaml"), "name: shop\nformat: 4\n").unwrap();
-        rename_manifest(&d, "acme", "Acme").unwrap();
+        // the name as it was typed (walk of 0.4.27): a colon is quoted, and nothing typed keeps the id
+        rename_manifest(&d, "client-brand-c", "Client: Brand C").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "name: \"Client: Brand C\"\nformat: 4\n");
+        rename_manifest(&d, "acme", " ").unwrap();
         assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "name: acme\nformat: 4\n");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1600,7 +1609,7 @@ mod tests {
 
         let c = reg.create("Brand Two", "@ecommerce").unwrap();
         let manifest = std::fs::read_to_string(root.join("brand-two/ontology.yaml")).unwrap();
-        assert!(manifest.starts_with("name: brand-two\n"), "copied manifest is renamed: {}", manifest);
+        assert!(manifest.starts_with("name: Brand Two\n"), "copied manifest takes the name as it was typed: {}", manifest);
         assert!(root.join("brand-two/types").is_dir());
         // state folders are not copied; the new space's own holds only the line that hides it from git
         let state: Vec<String> = std::fs::read_dir(root.join("brand-two/.lorefile")).map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();

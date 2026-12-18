@@ -1,17 +1,22 @@
 entity: Report
 description: >
   A report you send a client brand about a period: its numbers, what they mean
-  and what to do next. It is sent only once someone at the client has signed
-  the numbers off.
+  and what to do next. Where a client signs the numbers off first, the report
+  says who did.
 properties:
-  report_id: { type: string, key: true, description: "The id that names one report. Rename it to the id your team uses." }
+  report_id: { type: string, key: true, description: "The id that names one report. Map it to the id your team uses with the binding's `columns:`, or rename it." }
   customer_id: { type: string, description: "The client brand it is for." }
   name: { type: string, description: "What it is called (monthly report, quarterly review)." }
   period_start: { type: date, description: "The first day it covers." }
   period_end: { type: date, description: "The last day it covers." }
   status: { type: string, description: "Where it stands: draft until it is sent, then sent." }
   sent_on: { type: date, description: "The day it was sent. Empty until then." }
-  signed_off_by: { type: string, description: "The person at the client who signed the numbers off." }
+  signed_off_by: { type: string, description: "The `person_id` of the person at the client who signed the numbers off. Empty when nobody did." }
 relationships:
   report_for: { to: ClientBrand, cardinality: many-to-one, via: customer_id, description: "The client brand this report is for." }
   signed_off: { to: Person, cardinality: many-to-one, via: signed_off_by, description: "The person at the client who signed this report's numbers off." }
+decided:
+  - id: client-sign-off
+    by: Space owner
+    statement: Does someone at the client sign off a report's numbers before it is sent?
+    status: open

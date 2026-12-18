@@ -316,11 +316,11 @@ fn templates_list_four_and_init_starts_from_them_or_from_the_starter() {
     let out = bin().args(["init", sam.to_str().unwrap(), "--template", "saas,services"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("started from saas@1, services@1: 13 entities, 6 guardrails, 14 words, 10 questions"), "{}", err);
+    assert!(err.contains("started from saas@1, services@1: 14 entities, 7 guardrails, 14 words, 12 questions"), "{}", err);
     assert!(err.contains("suggested packs (not added): stripe, amplitude, crm"), "{}", err);
     let out = bin().args(["validate", "--no-examples", "--dir", sam.to_str().unwrap()]).output().unwrap();
     let v = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success() && v.contains("13 types") && v.contains("0 errors · 0 warnings"), "{}", v);
+    assert!(out.status.success() && v.contains("14 types") && v.contains("0 errors · 0 warnings"), "{}", v);
     assert!(std::fs::read_to_string(sam.join("ontology.yaml")).unwrap().starts_with("name: sam-co\n"));
     // with no flag: today's starter, as the tutorial uses it
     let starter = top.join("starter");

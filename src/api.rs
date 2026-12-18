@@ -1462,6 +1462,9 @@ pub struct Template {
     pub questions: Vec<String>,
     /// Packs worth adding afterwards, if the business uses that tool. Never added by the template.
     pub suggested_packs: Vec<String>,
+    /// What picking another template with this one means, by that template's name: Agency's `d2c` says that a
+    /// client brand's own shop goes in a space of its own.
+    pub with: std::collections::BTreeMap<String, String>,
 }
 
 impl Template {
@@ -1490,6 +1493,7 @@ impl Template {
                 words: strings(&t["words"]),
                 questions: strings(&t["questions"]),
                 suggested_packs: strings(&t["suggested_packs"]),
+                with: t["with"].as_object().into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect(),
             })
             .collect()
     }

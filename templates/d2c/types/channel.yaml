@@ -3,6 +3,6 @@ description: >
   A way shoppers reach you and you reach them: paid social, search, email, a
   marketplace, word of mouth.
 properties:
-  channel_id: { type: string, key: true, description: "The id that names one channel. Rename it to the name or id your reports use." }
+  channel_id: { type: string, key: true, description: "The id that names one channel. Map it to the name or id your reports use with the binding's `columns:`, or rename it." }
   name: { type: string, description: "What your team calls it." }
   paid: { type: boolean, description: "True when you pay for what it brings." }

@@ -22,25 +22,24 @@ fn node(body: &str) -> Option<serde_json::Value> {
         return None;
     }
     let list = serde_json::to_string(&Template::list()).unwrap();
-    let stubs = format!(
-        r#"
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+    let stubs = r#"
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const jq = (s) => esc(JSON.stringify(String(s ?? '')));
-const plural = (n, word, many) => `${{n}} ${{n === 1 ? word : (many || word + 's')}}`;
-const ui = {{}};
+const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
+const ui = {};
 const B = '';
-const el = {{ innerHTML: '' }};
+const el = { innerHTML: '' };
 const $ = (id) => id === 'tpl-home' ? el : null;
-let PL = null, O = null, SPACES = {{ single: false, editable: true }};
-const route = {{ screen: 'new-space' }};
-"#
-    );
+let PL = null, O = null, SPACES = { single: false, editable: true };
+const route = { screen: 'new-space' };
+"#;
     let script = format!(
-        "{}\n{}\nSPACE_TEMPLATES = {};\nPACK_PREFIXES = {{ stripe: 'Stripe' }};\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\nSPACE_TEMPLATES = {};\nPACK_PREFIXES = {{ stripe: 'Stripe' }};\n{}\n{}\n{}\n{}\n{}\n{}",
         stubs,
         page_snippet("let SPACE_TEMPLATES = null", "\n"),
         list,
         page_snippet("function templatesUnion(picks){", "\n}"),
+        page_snippet("function templatesNotes(picks){", "\n}"),
         page_snippet("function templateCardsHtml(first){", "\n}"),
         page_snippet("function drawTemplatesHome(){", "\n}"),
         page_snippet("const packPrefix = (p) =>", "\n"),
@@ -70,9 +69,28 @@ console.log(JSON.stringify([none, two]));
     }
     assert_eq!(none.matches("type=\"checkbox\"").count(), 4, "{}", none);
     assert!(!none.contains("You start with"), "nothing picked, no counts: {}", none);
-    assert!(two.contains("You start with: 13 entities · 6 guardrails · 10 questions · no rows"), "{}", two);
+    assert!(two.contains("You start with: 14 entities · 7 guardrails · 12 questions · no rows"), "{}", two);
     assert!(two.contains("Suggested packs: stripe · amplitude · crm (add them after, one click each)"), "{}", two);
     assert_eq!(two.matches("checked").count(), 2, "{}", two);
+    assert!(!two.contains("role=\"note\""), "no note for SaaS and Services: {}", two);
+}
+
+#[test]
+fn agency_and_d2c_picked_together_say_a_clients_shop_goes_in_its_own_space() {
+    // 0.4.27 review, S3: an agency that also sells, not two businesses in one Customer
+    let Some(got) = node(
+        r#"
+ui.ns = { name: '', from: 'template', picks: ['d2c', 'agency'] };
+const both = templateCardsHtml(false);
+ui.ns.picks = ['agency'];
+console.log(JSON.stringify([both, templateCardsHtml(false)]));
+"#,
+    ) else {
+        return;
+    };
+    let (both, agency) = (got[0].as_str().unwrap(), got[1].as_str().unwrap());
+    assert!(both.contains("role=\"note\">Agency and D2C brand together means you also sell products of your own. A client brand&#39;s shop goes in a space of its own: make it with Add a client space.</div>"), "{}", both);
+    assert!(!agency.contains("role=\"note\""), "{}", agency);
 }
 
 #[test]

@@ -869,14 +869,15 @@ fn a_new_spaces_name_is_a_name_and_nothing_more() {
         let r = t.sam.ok("/api/spaces", json!({ "name": name }));
         assert_eq!(r["space"]["id"], id, "{}", r);
         let s = t.sam.get(&format!("/s/{}/api/summary", id));
-        assert!(s["manifest"]["name"] == id && s["manifest"]["uses"].as_array().is_none_or(|u| u.is_empty()) && s["manifest"]["description"].as_str().unwrap().starts_with(&format!("{}. Say in one", name)), "{}", s["manifest"]);
+        // the name as it was typed, as a rename writes it (walk of 0.4.27), still only a name; the description a plain fact
+        assert!(s["manifest"]["name"] == name && s["manifest"]["uses"].as_array().is_none_or(|u| u.is_empty()) && s["manifest"]["description"] == format!("{}. What this business does is not written here yet.", name), "{}", s["manifest"]);
         if has_git() {
             assert_eq!(git(&root.join(id), &["log", "-1", "--format=%an"]), "Sam via page");
         }
         assert!(fs::read_to_string(root.join(id).join(".lorefile/activity.jsonl")).unwrap().contains("\"who\":\"Sam via page\""));
     }
     let r = t.sam.ok("/api/spaces", json!({ "name": "True Copy", "from": "true" }));
-    assert_eq!(t.sam.get("/s/true-copy/api/summary")["manifest"]["name"], "true-copy", "{}", r);
+    assert_eq!(t.sam.get("/s/true-copy/api/summary")["manifest"]["name"], "True Copy", "{}", r);
     drop(srv);
     let srv = serve(&root, &["--allow-edit", "--require-review"]);
     let dana = Browser::open(srv.port, LOGIN, "Dana");

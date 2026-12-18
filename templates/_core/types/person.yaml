@@ -3,9 +3,9 @@ description: >
   Someone at a customer, or on your own team. Names and roles only: no email
   addresses or phone numbers are kept here.
 properties:
-  person_id: { type: string, key: true, description: "The id that names one person. Rename it to the id your CRM or HR system uses." }
+  person_id: { type: string, key: true, description: "The id that names one person. Map it to the id your CRM or HR system uses with the binding's `columns:`, or rename it." }
   name: { type: string, sensitivity: personal, description: "Their name. Masked wherever rows are listed." }
   role: { type: string, description: "What they do, in your words: buyer, finance lead, account manager." }
   customer_id: { type: string, description: "The customer they work at. Empty for someone on your own team." }
 relationships:
-  works_at: { to: Customer, cardinality: many-to-one, description: "The customer this person works at. People on your own team have none." }
+  works_at: { to: Customer, cardinality: many-to-one, via: customer_id, description: "The customer this person works at. People on your own team have none." }

@@ -1,10 +1,10 @@
 entity: Refund
 description: Money given back to a customer for an order, in full or in part.
 properties:
-  refund_id: { type: string, key: true, description: "The id that names one refund. Rename it to the id your shop or payment provider uses." }
+  refund_id: { type: string, key: true, description: "The id that names one refund. Map it to the id your shop or payment provider uses with the binding's `columns:`, or rename it." }
   order_id: { type: string, description: "The order it gives money back for." }
   refunded_on: { type: date, description: "The day the money went back." }
   amount: { type: number, description: "How much went back, in the order's currency." }
   reason: { type: string, description: "Why, in your team's words (damaged, wrong size, changed mind)." }
 relationships:
-  refund_of: { to: Order, cardinality: many-to-one, description: "The order this refund gives money back for." }
+  refund_of: { to: Order, cardinality: many-to-one, via: order_id, description: "The order this refund gives money back for." }

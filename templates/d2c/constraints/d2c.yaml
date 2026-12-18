@@ -8,6 +8,6 @@ constraints:
   - id: D2C-002
     name: A line's quantity is above 0
     applies_to: OrderLine
-    rule: quantity > 0
+    rule: quantity == null || quantity > 0
     severity: block
     rationale: A line of nothing bought is a mistake; a return is a refund, not a negative line.
