@@ -597,8 +597,8 @@ enum TeamCmd {
         /// [experimental] A space they open, and their role in it: `acme-dev=editor` (repeatable). The role
         /// is reader, suggester, editor or owner. They open these spaces only; their AI apps too. Give it
         /// after `team add`: the global `-s`/`--space` before it is refused here.
-        #[arg(long, value_name = "SPACE=ROLE", value_parser = space_role_arg, conflicts_with = "every_space")]
-        space: Vec<(String, crate::api::Role)>,
+        #[arg(long, value_name = "SPACE=ROLE", value_parser = space_role_text, conflicts_with = "every_space")]
+        space: Vec<String>,
         /// [experimental] Every space, and the ones made later, with this role.
         #[arg(long, value_name = "ROLE", value_parser = role_arg)]
         every_space: Option<crate::api::Role>,
@@ -611,8 +611,8 @@ enum TeamCmd {
         name: String,
         /// A space they open, and their role in it: `client-globex=suggester` (repeatable). Somebody set to
         /// every space opens these spaces only from then on.
-        #[arg(long, value_name = "SPACE=ROLE", value_parser = space_role_arg, conflicts_with = "every_space")]
-        space: Vec<(String, crate::api::Role)>,
+        #[arg(long, value_name = "SPACE=ROLE", value_parser = space_role_text, conflicts_with = "every_space")]
+        space: Vec<String>,
         /// A space they no longer open (repeatable).
         #[arg(long, value_name = "SPACE", conflicts_with = "every_space")]
         remove_space: Vec<String>,
@@ -2794,6 +2794,7 @@ fn global_space_before_add(args: &[String]) -> bool {
 fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
     match op {
         TeamCmd::Add { name, space, every_space } => {
+            let space: Vec<(String, crate::api::Role)> = space.iter().map(|t| space_role(t)).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let access = match (every_space, space.is_empty()) {
                 (Some(r), _) => Some(crate::api::Access::every(*r)),
                 (None, false) => Some(crate::api::Access::only(space.iter().map(|(k, r)| (k.as_str(), *r)))),
@@ -2821,11 +2822,12 @@ fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
             println!("{} opens {}{}. Their AI apps follow them.", p.name, crate::team::opens_words(&opens), if opens.spaces().is_none() && opens.every_role() == Some(crate::api::Role::Editor) { ", as everybody did before (--space or --every-space chooses)" } else { "" });
         }
         TeamCmd::Access { name, space, remove_space, every_space } => {
+            let space: Vec<(String, crate::api::Role)> = space.iter().map(|t| space_role(t)).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let changed = if let Some(r) = every_space {
                 Some(crate::team::set_access(dir, name, Some(&crate::api::Access::every(*r)), crate::team::BY_CLI).map_err(|e| anyhow::anyhow!(e.to_string()))?)
             } else {
                 let mut last = None;
-                for (id, r) in space {
+                for (id, r) in &space {
                     last = Some(crate::team::set_role(dir, name, id, Some(*r), crate::team::BY_CLI, false).map_err(|e| anyhow::anyhow!(e.to_string()))?);
                 }
                 for id in remove_space {
@@ -2888,8 +2890,13 @@ fn role_arg(text: &str) -> Result<crate::api::Role, String> {
     crate::api::Role::parse(text).ok_or_else(|| format!("`{}` is no role: reader, suggester, editor or owner", text))
 }
 
-/// `--space <id>=<role>`: a space a person opens, and their role in it.
-fn space_role_arg(text: &str) -> Result<(String, crate::api::Role), String> {
+/// `--space <id>=<role>`: a space a person opens, and their role in it. Kept as its text (the global
+/// `-s/--space` shares the name, and clap hands both one type), and read by `space_role`.
+fn space_role_text(text: &str) -> Result<String, String> {
+    space_role(text).map(|_| text.to_string())
+}
+
+fn space_role(text: &str) -> Result<(String, crate::api::Role), String> {
     let (id, role) = text.split_once('=').ok_or_else(|| format!("`{}`: say the space and the role, like acme-dev=editor", text))?;
     if id.trim().is_empty() {
         return Err("a space is named by its id, like acme-dev=editor".into());

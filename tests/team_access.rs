@@ -601,7 +601,9 @@ fn team_json_is_version_2_once_somebody_is_limited_and_fails_closed_on_what_it_d
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains(r#""access": {"#) && text.contains(r#""acme-dev": {"#) && text.contains(r#""role": "editor""#), "{}", text);
     team.set_access("Sam", &Access::every(Role::Editor)).unwrap();
-    assert_eq!(v(&file), Some(2), "every space as Editor is said, so still a list");
+    assert_eq!(v(&file), Some(1), "every space as an Editor is what everybody had: nobody limited, version 1 again");
+    team.set_access("Sam", &Access::every(Role::Reader)).unwrap();
+    assert_eq!(v(&file), Some(2), "every space as a Reader is less");
     // a space id the folder doesn't hold is refused; one that goes later is marked gone
     assert!(matches!(team.add_with("Priya", &Access::only([("client-nosuch", Role::Reader)])), Err(lorefile::Error::Refused { .. })));
     assert!(matches!(team.add_with("Priya", &Access::only([("@supply-chain", Role::Reader)])), Err(lorefile::Error::Refused { .. })));

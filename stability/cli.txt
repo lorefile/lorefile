@@ -151,7 +151,14 @@ lorefile sync --status                       flag
 lorefile sync --token-stdin                  flag
 lorefile tables                              command
 lorefile team                                command
+lorefile team access                         command
+lorefile team access --every-space           a value
+lorefile team access --remove-space          a value, repeatable
+lorefile team access --space                 a value, repeatable
+lorefile team access <name>                  a value, required
 lorefile team add                            command
+lorefile team add --every-space              a value
+lorefile team add --space                    a value, repeatable
 lorefile team add <name>                     a value, required
 lorefile team list                           command
 lorefile team remove                         command
@@ -191,3 +198,7 @@ lorefile validate --rows                     flag
 lorefile validate --seen                     flag
 lorefile where                               command
 lorefile where <name>                        a value, required
+lorefile workspace                           command
+lorefile workspace make                      command
+lorefile workspace make --from               a value, required
+lorefile workspace make <to>                 a value, required

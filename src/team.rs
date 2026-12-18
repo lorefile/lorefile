@@ -190,7 +190,7 @@ pub fn add(root: &Path, name: &str) -> Result<(Person, String), Fail> {
 /// name for whoever added them). A space id the folder doesn't hold is refused.
 pub fn add_with(root: &Path, name: &str, access: Option<&Access>, by: &str) -> Result<(Person, String), Fail> {
     let name = name_ok(name).map_err(Fail::Refused)?;
-    let access = match access {
+    let access = match access.filter(|a| !plain(a)) {
         Some(a) => Some(known(root, a).map_err(Fail::Refused)?),
         None => None,
     };
@@ -219,6 +219,12 @@ pub fn opens_words(a: &Access) -> String {
         Some(l) if l.is_empty() => "no space".into(),
         Some(l) => l.iter().map(|(k, r)| format!("{} ({})", k, r.title())).collect::<Vec<_>>().join(", "),
     }
+}
+
+/// Every space as an Editor: what a person with no `access` opens, so it is kept as none (and the file stays version
+/// 1 while nobody opens less).
+fn plain(a: &Access) -> bool {
+    *a == Access::every(Role::Editor)
 }
 
 /// The spaces a change from `before` to `after` touches, for the log and the event: those either names, or
@@ -273,7 +279,7 @@ pub struct Changed {
 /// Change what a person opens to `access` (`None`: every space, as an Editor), by `by`. A space id the folder
 /// doesn't hold is refused. Nothing is written, and nothing logged, when it is what they open already.
 pub fn set_access(root: &Path, name: &str, access: Option<&Access>, by: &str) -> Result<Changed, Fail> {
-    let access = match access {
+    let access = match access.filter(|a| !plain(a)) {
         Some(a) => Some(known(root, a).map_err(Fail::Refused)?),
         None => None,
     };
@@ -317,7 +323,7 @@ pub fn set_role(root: &Path, name: &str, space: &str, role: Option<Role>, by: &s
             (Some(_), Some(r)) => Access::only([(space.as_str(), r)]),
             _ => before.with(&space, role),
         };
-        p.access = Some(after.clone());
+        p.access = Some(after.clone()).filter(|a| !plain(a));
         Ok((p.who.clone(), before, after))
     })?;
     let said = match (before.role_in(&space).filter(|_| before.every_role().is_none()), role) {
