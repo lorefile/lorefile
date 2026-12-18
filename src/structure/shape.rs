@@ -2,7 +2,7 @@
 //! and undoing any of them, or the whole branch's structure.
 
 use super::moves::{self, How, Who};
-use super::{change, count, kind_words, load, Merge, NewSpace, Open, Same, View, Ws};
+use super::{count, kind_words, load, Merge, NewSpace, Open, Same, View, Ws};
 use std::collections::HashMap;
 
 /// Refused while this branch is being published: nothing changes under a publish.
@@ -15,34 +15,87 @@ pub fn busy(ws: &Ws, draft: &str) -> Result<(), String> {
 
 /// Make a space on `who`'s branch (Part 2): its folder with a blank manifest and its history begun, listed as on
 /// their branch; it goes live at Publish, opened by `open` besides its maker, the owner and everybody set to every
-/// space. `may_make`: access decision 14, worked out by the caller.
-pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: bool) -> Result<NewSpace, String> {
+/// space. `from`: `blank`, or `template:saas,services` (the business templates), whose files go on the person's
+/// branch there in the same save. `may_make`: access decision 14, worked out by the caller.
+///
+/// Two saves: the record first (so the space is never seen by others before it says it is on a branch), then the
+/// space itself; on a workspace kept in a bucket its list entry says `branch` and whose.
+pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: bool, from: &str) -> Result<NewSpace, String> {
     if !may_make {
         return Err(crate::access::NO_NEW_SPACE.into());
     }
     busy(ws, who.draft)?;
-    let planned = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).plan_space(name, "blank")?;
-    let space = planned.make_by(who.by)?;
-    if space.history.as_deref() != Some("on") {
-        let _ = std::fs::remove_dir_all(&space.dir);
-        return Err(format!("{} could not start a history of its own ({}), and a space on a branch needs one: nothing was made", space.id, space.history.clone().unwrap_or_default()));
+    moves::finish(ws, who.draft)?;
+    let from = from.trim();
+    let templates = match from {
+        "" | "blank" => None,
+        t if t.starts_with("template:") => Some(crate::templates::parse_text(t)?),
+        other => return Err(format!("a space on a branch starts blank or from templates (template:saas,services), not `{}`", other)),
+    };
+    let id = crate::spaces::slug(name);
+    {
+        let r = ws.reg.lock().unwrap_or_else(|e| e.into_inner());
+        if id.is_empty() || r.info(&id).is_some() || ws.root.join(&id).exists() {
+            return Err(format!("a space called '{}' already exists", id));
+        }
     }
-    let made = NewSpace { id: space.id.clone(), name: name.trim().to_string(), open, live: false };
-    ws.reg.lock().unwrap_or_else(|e| e.into_inner()).add_space(space.clone());
-    if let Err(e) = change(ws.records, who.draft, who.person, |r| {
-        r.spaces.push(made.clone());
+    let made = NewSpace { id: id.clone(), name: name.trim().to_string(), open, live: false };
+    ws.record(who.draft, who.person, |r| {
+        if !r.spaces.iter().any(|s| s.id == made.id) {
+            r.spaces.push(made.clone());
+        }
         r.not_now = None;
         Ok(())
-    }) {
-        let _ = std::fs::remove_dir_all(&space.dir);
+    })?;
+    let listed = ws.listed();
+    let made_it = ws.save(|| {
+        // a bucket's retry finds the folder taken back out: look again before planning it
+        ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
+        if listed {
+            crate::bucket::relist(ws.root, &id, |l| {
+                l.state = crate::bucket::State::Branch;
+                l.by = Some(who.person.to_string());
+            })?;
+        }
+        let planned = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).plan_space(name, "blank")?;
+        let space = planned.make_by(who.by)?;
+        if space.history.as_deref() != Some("on") {
+            let _ = std::fs::remove_dir_all(&space.dir);
+            return Err(format!("{} could not start a history of its own ({}), and a space on a branch needs one: nothing was made", space.id, space.history.clone().unwrap_or_default()));
+        }
+        ws.reg.lock().unwrap_or_else(|e| e.into_inner()).add_space(space.clone());
+        // a template's files: on the person's branch in the new space, one commit, in this same save (one space)
+        if let Some(names) = &templates {
+            let files = template_files(&space.id, name.trim(), names)?;
+            let (_, repo) = ws.repo_of(&space.id)?;
+            super::commit_in(&repo, who.draft, &files, who.by, &format!("Started from the templates {}", names.join(" and ")))?;
+        }
+        Ok(())
+    });
+    if let Err(e) = made_it {
+        let _ = ws.record(who.draft, who.person, |r| {
+            r.spaces.retain(|s| s.id != id);
+            Ok(())
+        });
+        let _ = std::fs::remove_dir_all(ws.root.join(&id));
         ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
         return Err(e);
     }
     Ok(made)
 }
 
+/// The files the business templates `names` start a space with (`templates::write_new`, into a folder of its own).
+fn template_files(id: &str, title: &str, names: &[String]) -> Result<Vec<(String, Option<String>)>, String> {
+    let tmp = std::env::temp_dir().join(format!("lorefile-structure-template-{}-{}", std::process::id(), super::new_id("t")));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let out = crate::templates::write_new(&tmp, id, title, names).map_err(|e| format!("{:#}", e)).and_then(|rels| rels.into_iter().map(|rel| std::fs::read_to_string(tmp.join(&rel)).map(|t| (rel, Some(t))).map_err(|e| e.to_string())).collect::<Result<Vec<_>, String>>());
+    let _ = std::fs::remove_dir_all(&tmp);
+    out
+}
+
 /// Take away a space made on `who`'s branch: every move into it undone first, then its folder, which nobody else
-/// ever saw.
+/// ever saw (on a bucket: archived, then taken off the list, which keeps its files and never uses its folder again).
 pub fn drop_space(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
     busy(ws, who.draft)?;
     let Some((r, _)) = load(ws.records, who.draft)? else { return Err(format!("{} is not on your branch", id)) };
@@ -58,13 +111,22 @@ pub fn drop_space(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
     for g in groups {
         moves::undo(ws, who, &g)?;
     }
-    let dir = ws.dir_of(id)?;
-    change(ws.records, who.draft, who.person, |r| {
+    if ws.listed() {
+        ws.save(|| {
+            crate::bucket::relist(ws.root, id, |l| {
+                l.state = crate::bucket::State::Archived;
+                l.by = None;
+            })
+        })?;
+        ws.save(|| crate::bucket::unlist(ws.root, id))?;
+    } else if let Ok(dir) = ws.dir_of(id) {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{} could not be removed: {}", dir.display(), e))?;
+    }
+    ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
+    ws.record(who.draft, who.person, |r| {
         r.spaces.retain(|s| s.id != id);
         Ok(())
     })?;
-    std::fs::remove_dir_all(&dir).map_err(|e| format!("{} could not be removed: {}", dir.display(), e))?;
-    ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
     Ok(format!("Took {} away: it was on your branch only, so nobody else ever saw it", id))
 }
 
@@ -78,7 +140,7 @@ pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items:
         return Err(no);
     }
     ws.dir_of(from)?;
-    let made = make_space(ws, who, name, open, may_make)?;
+    let made = make_space(ws, who, name, open, may_make, "blank")?;
     // the new space is theirs: on their own branch
     let role = |id: &str| if id == made.id { Some(crate::api::Role::Owner) } else { (who.role)(id) };
     let who2 = Who { draft: who.draft, person: who.person, by: who.by, role: &role, private: who.private };
@@ -128,7 +190,7 @@ pub fn merge(ws: &Ws, who: &Who, from: &str, into: &str) -> Result<String, Strin
     let mut go: Vec<(String, String)> = Vec::new();
     for (k, n, _) in &mine {
         if moves::find(&vt.ont, k, n).is_some() {
-            same.push(Same { kind: k.clone(), name: n.clone(), choice: None, rename: None });
+            same.push(Same { kind: k.clone(), name: n.clone(), choice: None, rename: None, move_id: None });
         } else {
             go.push((k.clone(), n.clone()));
         }
@@ -140,10 +202,13 @@ pub fn merge(ws: &Ws, who: &Who, from: &str, into: &str) -> Result<String, Strin
             stays.push(count(n, one));
         }
     }
+    moves::finish(ws, who.draft)?;
     let done = if go.is_empty() { None } else { Some(moves::move_defs(ws, who, &go, from, into, &How { merge: true, ..Default::default() })?) };
     let merge = Merge { from: from.into(), into: into.into(), same: same.clone(), people: people.clone(), add_people: None, stays: stays.clone(), base };
-    change(ws.records, who.draft, who.person, |r| {
-        r.merges.push(merge.clone());
+    ws.record(who.draft, who.person, |r| {
+        if !r.merges.iter().any(|m| m.from == merge.from) {
+            r.merges.push(merge.clone());
+        }
         Ok(())
     })?;
     let mut said = vec![format!("Merged {} into {} on your branch: {} move{}", from, into, count(go.len(), "definition"), if done.is_some() { "" } else { " (nothing to move)" })];
@@ -160,36 +225,64 @@ pub fn merge(ws: &Ws, who: &Who, from: &str, into: &str) -> Result<String, Strin
 }
 
 /// A choice for one name both spaces of a merge have: `keep` (`into`'s stays), `take` (`from`'s replaces it), or
-/// `both` (`from`'s moves as `rename`). Made once; undo the merge to choose again.
+/// `both` (`from`'s moves as `rename`). It may be changed until Publish: the move an earlier choice made is taken back
+/// out first.
 pub fn choose(ws: &Ws, who: &Who, from: &str, kind: &str, name: &str, choice: &str, rename: Option<&str>) -> Result<String, String> {
     busy(ws, who.draft)?;
+    moves::finish(ws, who.draft)?;
     let Some((r, _)) = load(ws.records, who.draft)? else { return Err("your branch merges no space".into()) };
     let Some(m) = r.merges.iter().find(|m| m.from == from) else { return Err(format!("your branch doesn't merge {}", from)) };
-    let Some(s) = m.same.iter().find(|s| s.kind == kind && s.name == name) else { return Err(format!("{} has no {} {} that {} has too", from, kind_words(kind), name, m.into)) };
-    if s.choice.is_some() {
-        return Err(format!("you chose for {} already: undo the merge to choose again", name));
+    let Some(s) = m.same.iter().find(|s| s.kind == kind && s.name == name).cloned() else { return Err(format!("{} has no {} {} that {} has too", from, kind_words(kind), name, m.into)) };
+    if !matches!(choice, "keep" | "take" | "both") {
+        return Err(format!("choose keep, take or both, not `{}`", choice));
+    }
+    let new = rename.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    if choice == "both" && new.is_none() {
+        return Err("keep both needs the new name for the one that moves (rename)".into());
+    }
+    if s.choice.as_deref() == Some(choice) && (choice != "both" || s.rename == new) {
+        return Ok(format!("{} is chosen that way already", name));
     }
     let into = m.into.clone();
     let key = (kind.to_string(), name.to_string());
-    let words = match choice {
-        "keep" => format!("{} keeps its own {}; {}'s stays in the archived {}", into, name, from, from),
+    // an earlier choice that moved it: taken back out of `into` first, one save
+    if let Some(earlier) = s.move_id.clone() {
+        let save = r.moves.iter().find(|x| x.id == earlier).map(|x| x.in_save.clone()).unwrap_or_default();
+        if !save.is_empty() {
+            ws.save(|| {
+                let (_, repo) = ws.repo_of(&into)?;
+                let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
+                if crate::mine::saves(&repo, &d)?.iter().any(|x| x.id == save && x.live()) {
+                    crate::mine::take_out(&repo, &d, &save, who.by)?;
+                }
+                Ok(())
+            })?;
+        }
+        ws.record(who.draft, who.person, |r| {
+            r.moves.retain(|x| x.id != earlier);
+            r.pointed.retain(|p| p.move_id != earlier);
+            Ok(())
+        })?;
+    }
+    let (words, moved) = match choice {
+        "keep" => (format!("{} keeps its own {}; {}'s stays in the archived {}", into, name, from, from), None),
         "take" => {
-            moves::move_defs(ws, who, std::slice::from_ref(&key), from, &into, &How { merge: true, replaces: vec![key.clone()], ..Default::default() })?;
-            format!("{}'s {} replaces {}'s on your branch", from, name, into)
+            let d = moves::move_defs(ws, who, std::slice::from_ref(&key), from, &into, &How { merge: true, replaces: vec![key.clone()], ..Default::default() })?;
+            (format!("{}'s {} replaces {}'s on your branch", from, name, into), Some(d.id))
         }
-        "both" => {
-            let new = rename.map(str::trim).filter(|n| !n.is_empty()).ok_or("keep both needs the new name for the one that moves (rename)")?;
+        _ => {
+            let n = new.clone().unwrap_or_default();
             let mut renames = HashMap::new();
-            renames.insert(key.clone(), new.to_string());
-            moves::move_defs(ws, who, std::slice::from_ref(&key), from, &into, &How { merge: true, renames, ..Default::default() })?;
-            format!("{}'s {} moves into {} as {}", from, name, into, new)
+            renames.insert(key.clone(), n.clone());
+            let d = moves::move_defs(ws, who, std::slice::from_ref(&key), from, &into, &How { merge: true, renames, ..Default::default() })?;
+            (format!("{}'s {} moves into {} as {}", from, name, into, n), Some(d.id))
         }
-        other => return Err(format!("choose keep, take or both, not `{}`", other)),
     };
-    change(ws.records, who.draft, who.person, |r| {
+    ws.record(who.draft, who.person, |r| {
         if let Some(s) = r.merges.iter_mut().find(|m| m.from == from).and_then(|m| m.same.iter_mut().find(|s| s.kind == kind && s.name == name)) {
             s.choice = Some(choice.to_string());
-            s.rename = rename.map(str::to_string).filter(|_| choice == "both");
+            s.rename = new.clone().filter(|_| choice == "both");
+            s.move_id = moved.clone();
         }
         Ok(())
     })?;
@@ -203,7 +296,7 @@ fn edit_sentence(s: &str) -> String {
 /// The answer to a merge's people question.
 pub fn people(ws: &Ws, who: &Who, from: &str, yes: bool) -> Result<String, String> {
     busy(ws, who.draft)?;
-    let ((names, into), _) = change(ws.records, who.draft, who.person, |r| {
+    let ((names, into), _) = ws.record(who.draft, who.person, |r| {
         let m = r.merges.iter_mut().find(|m| m.from == from).ok_or_else(|| format!("your branch doesn't merge {}", from))?;
         m.add_people = Some(yes);
         Ok((m.people.clone(), m.into.clone()))
@@ -222,17 +315,19 @@ pub fn undo_merge(ws: &Ws, who: &Who, from: &str) -> Result<String, String> {
             saves.push(x.in_save.clone());
         }
     }
-    // the latest first, so none needs another taken out before it
+    // the latest first, so none needs another taken out before it; one save each
     for save in saves.iter().rev() {
-        let v = View::of(ws, &m.into, who.draft)?;
-        let Some(d) = &v.draft else { break };
-        let all = crate::mine::saves(&v.repo, d)?;
-        if all.iter().any(|s| s.id == *save && s.live()) {
-            crate::mine::take_out(&v.repo, d, save, who.by)?;
-        }
+        ws.save(|| {
+            let (_, repo) = ws.repo_of(&m.into)?;
+            let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
+            if crate::mine::saves(&repo, &d)?.iter().any(|s| s.id == *save && s.live()) {
+                crate::mine::take_out(&repo, &d, save, who.by)?;
+            }
+            Ok(())
+        })?;
     }
     let ids: Vec<String> = r.moves.iter().filter(|x| x.merge && x.from == from).map(|x| x.id.clone()).collect();
-    change(ws.records, who.draft, who.person, |r| {
+    ws.record(who.draft, who.person, |r| {
         r.merges.retain(|x| x.from != from);
         r.moves.retain(|x| !(x.merge && x.from == from));
         r.pointed.retain(|p| !ids.contains(&p.move_id));
@@ -260,8 +355,9 @@ pub fn discard(ws: &Ws, who: &Who) -> Result<String, String> {
     for s in r.spaces.iter().filter(|s| !s.live) {
         drop_space(ws, who, &s.id)?;
     }
-    if let Some((_, v)) = load(ws.records, who.draft)? {
-        let _ = ws.records.remove(&super::name_of(who.draft), &v);
-    }
+    ws.save(|| match load(ws.records, who.draft)? {
+        Some((_, v)) => ws.records.remove(&super::name_of(who.draft), &v).map_err(|e| e.to_string()),
+        None => Ok(()),
+    })?;
     Ok(format!("Undid your branch's changes of structure: {}, {}, {}", count(groups.len(), "move"), count(r.merges.len(), "merge"), count(r.spaces.iter().filter(|s| !s.live).count(), "new space")))
 }

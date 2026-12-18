@@ -76,18 +76,33 @@ fn save(ws: &Ws, p: &Publishing, was: Option<&str>) -> Result<String, Swap> {
     ws.records.write(NAME, &text, was)
 }
 
-// ---- archive: the access lane's (Part 14) --------------------------------------------------------------------
+// ---- archive: the access lane's (Part 14), or a bucket's list (slice B) ---------------------------------------
+//
+// On a workspace kept in a bucket the list of spaces says which is archived (`bucket::listed`, state `archived`); on a
+// plain folder the access lane's list does (`workspace::is_archived`). The two must not be read for each other: on a
+// bucket `.lorefile/spaces.json` is slice B's list.
 
 /// Whether the space `id` is archived; a list that can't be read says yes (fail closed).
 pub fn archived(root: &Path, id: &str) -> bool {
-    crate::workspace::is_archived(root, id)
+    match crate::bucket::listed(root) {
+        Some(list) => list.iter().any(|l| l.id == id && l.state == crate::bucket::State::Archived),
+        None => crate::workspace::is_archived(root, id),
+    }
 }
 
-/// Archive the space `id`: hidden from everybody but the owner, nothing deleted (the access lane's, with its log
-/// line); refused for a space another builds on, which `problems` says before the first step.
+/// Archive the space `id` (one save): hidden from everybody but the owner, nothing deleted. On a bucket its list
+/// entry says so; on a plain folder the access lane's `workspace::archive` (with its log line), which refuses a space
+/// another builds on, as `problems` says before the first step.
 pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
     if archived(root, id) {
         return Ok(format!("{} is archived already", id));
+    }
+    if crate::bucket::listed(root).is_some() {
+        crate::bucket::relist(root, id, |l| {
+            l.state = crate::bucket::State::Archived;
+            l.by = None;
+        })?;
+        return Ok(format!("archived {}", id));
     }
     crate::workspace::archive(root, id, by)
 }
@@ -163,10 +178,12 @@ pub fn moved_away(ws: &Ws, draft: &str, m: &super::Move) -> Option<String> {
 /// The steps of a branch's Publish, in their order.
 pub fn plan(ws: &Ws, r: &Record) -> Vec<Step> {
     let mut steps: Vec<Step> = Vec::new();
-    // a space is published once (its first step wins); going live and archiving are steps of their own
+    // a space is published once (its first step wins), but a space that both gains and loses on the branch is
+    // published in two: what comes in at step 2, what leaves at step 3; going live and archiving are steps of their own
     fn put(what: &str, space: &str, steps: &mut Vec<Step>) {
+        let both = |a: &str, b: &str| matches!((a, b), ("add", "remove") | ("remove", "add"));
         let saves = |w: &str| matches!(w, "add" | "remove" | "rest");
-        if steps.iter().any(|s| s.space == space && (s.what == what || (saves(what) && saves(&s.what)))) {
+        if steps.iter().any(|s| s.space == space && (s.what == what || (saves(what) && saves(&s.what) && !both(what, &s.what)))) {
             return;
         }
         steps.push(Step { what: what.into(), space: space.into(), done: false });
@@ -212,7 +229,8 @@ pub fn renames(ws: &Ws, r: &Record) -> Vec<(String, String, String)> {
 // ---- the steps --------------------------------------------------------------------------------------------------
 
 /// Begin publishing `draft`'s branch, by `by`, and run it to the end or the first step refused. A publish of
-/// another branch in progress refuses this one; one of the same branch is finished.
+/// another branch in progress refuses this one; one of the same branch is finished. A move of the branch's person
+/// still under way is finished first.
 pub fn start(ws: &Ws, draft: &str, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig) -> Result<Publishing, String> {
     if let Some((p, _)) = current(ws)? {
         if p.draft != draft {
@@ -220,31 +238,35 @@ pub fn start(ws: &Ws, draft: &str, by: &str, cfg_for: &dyn Fn(&Path) -> EditConf
         }
         return finish(ws, by, cfg_for);
     }
+    super::moves::finish(ws, draft)?;
     let Some((r, _)) = load(ws.records, draft)? else { return Err("this branch changes no space's structure: there is nothing to publish as one".into()) };
     let stops = problems(ws, &r);
     if let Some(first) = stops.first() {
         return Err(if stops.len() == 1 { format!("Not published: {}.", first) } else { format!("Not published, {} things first: {}.", stops.len(), stops.join("; ")) });
     }
     let p = Publishing { version: super::VERSION, draft: draft.to_string(), person: r.person.clone(), by: by.to_string(), started: crate::proposals::now(), steps: plan(ws, &r), stopped: None };
-    match save(ws, &p, None) {
-        Ok(_) => {}
-        Err(Swap::Moved) => return Err("another publish began at the same moment: look again".into()),
-        Err(Swap::Failed(e)) => return Err(e),
-    }
+    ws.save(|| match save(ws, &p, None) {
+        Ok(_) => Ok(()),
+        Err(Swap::Moved) => Err("another publish began at the same moment: look again".into()),
+        Err(Swap::Failed(e)) => Err(e),
+    })?;
     finish(ws, by, cfg_for)
 }
 
 /// Finish the publish in progress, from its first step not done (any server, any time): each step is checked
-/// against what is there first. `Err` with the sentence of the step refused; the record stays for the next try.
+/// against what is there first, each is one save, and the record of it is written after each in a save of its own.
+/// `Err` with the sentence of the step refused; the record stays for the next try. At the end the branch's record and
+/// the publish's go, and a `structure_published` event says what changed.
 pub fn finish(ws: &Ws, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig) -> Result<Publishing, String> {
-    let Some((mut p, mut v)) = current(ws)? else { return Err("no publish is in progress".into()) };
+    let Some((mut p, _)) = current(ws)? else { return Err("no publish is in progress".into()) };
     let rec = load(ws.records, &p.draft)?.map(|(r, _)| r);
+    let renamed = rec.as_ref().map(|r| renames(ws, r)).unwrap_or_default();
     for i in 0..p.steps.len() {
         if p.steps[i].done {
             continue;
         }
         let step = p.steps[i].clone();
-        let ran = if is_done(ws, &p.draft, rec.as_ref(), &step) { Ok(()) } else { run(ws, &p, rec.as_ref(), &step, by, cfg_for) };
+        let ran = if is_done(ws, &p.draft, rec.as_ref(), &step) { Ok(()) } else { ws.save(|| run(ws, &p, rec.as_ref(), &step, by, cfg_for)) };
         match ran {
             Ok(()) => {
                 p.steps[i].done = true;
@@ -253,30 +275,37 @@ pub fn finish(ws: &Ws, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig) -> Resul
             Err(e) => {
                 let words = format!("Step {} of {} ({}) was refused: {}", i + 1, p.steps.len(), step.words(), e.trim_end_matches('.'));
                 p.stopped = Some(words.clone());
-                let _ = save(ws, &p, Some(&v));
+                let _ = ws.save(|| rewrite(ws, &p));
                 return Err(words);
             }
         }
-        v = match save(ws, &p, Some(&v)) {
-            Ok(nv) => nv,
-            Err(Swap::Moved) => return Err("another server is finishing this publish at the same moment: look again".into()),
-            Err(Swap::Failed(e)) => return Err(e),
-        };
+        ws.save(|| rewrite(ws, &p))?;
     }
-    // done: the branch's record and the publish's go
-    for _ in 0..4 {
-        match load(ws.records, &p.draft)? {
-            Some((_, rv)) => match ws.records.remove(&super::name_of(&p.draft), &rv) {
-                Ok(()) => break,
-                Err(Swap::Moved) => continue,
-                Err(Swap::Failed(e)) => return Err(e),
-            },
-            None => break,
+    // done: the branch's record and the publish's go, in one save of the workspace's own files
+    ws.save(|| {
+        if let Some((_, rv)) = load(ws.records, &p.draft)? {
+            ws.records.remove(&super::name_of(&p.draft), &rv).map_err(|e| e.to_string())?;
         }
-    }
-    let _ = ws.records.remove(NAME, &v);
+        if let Some((_, v)) = current(ws)? {
+            ws.records.remove(NAME, &v).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })?;
     ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
+    if let Some(r) = &rec {
+        crate::events::emit(ws.root, crate::events::structure_published(r, &renamed, by));
+    }
     Ok(p)
+}
+
+/// The publish in progress written again as it is now (its steps done, why it stopped).
+fn rewrite(ws: &Ws, p: &Publishing) -> Result<(), String> {
+    let was = current(ws)?.map(|(_, v)| v);
+    match save(ws, p, was.as_deref()) {
+        Ok(_) => Ok(()),
+        Err(Swap::Moved) => Err("another server is finishing this publish at the same moment: look again".into()),
+        Err(Swap::Failed(e)) => Err(e),
+    }
 }
 
 /// Whether a step's save is in already (a server stopped after it, before the record said so).
@@ -285,7 +314,15 @@ fn is_done(ws: &Ws, draft: &str, rec: Option<&Record>, step: &Step) -> bool {
         "live" => rec.is_none_or(|r| r.spaces.iter().find(|s| s.id == step.space).is_none_or(|s| s.live)),
         "archive" => archived(ws.root, &step.space),
         _ => match ws.repo_of(&step.space) {
-            Ok((_, repo)) => matches!(branch::draft(&repo, draft), Ok(None)),
+            Ok((_, repo)) => match branch::draft(&repo, draft) {
+                Ok(None) => true,
+                // step 2 of a space that also loses: done once only what moves out is left on the branch
+                Ok(Some(d)) if step.what == "add" => {
+                    let outs = leaving(rec, &step.space);
+                    !outs.is_empty() && crate::mine::saves(&repo, &d).is_ok_and(|all| all.iter().filter(|s| s.live()).all(|s| outs.contains(&s.id)))
+                }
+                _ => false,
+            },
             Err(_) => false,
         },
     }
@@ -309,8 +346,21 @@ fn run(ws: &Ws, p: &Publishing, rec: Option<&Record>, step: &Step, by: &str, cfg
             }
             archive(ws.root, &step.space, by).map(|_| ())
         }
-        _ => publish_space(ws, &p.draft, &step.space, by, cfg_for),
+        // step 2 in a space that also loses: everything but what moves out of it, which goes at step 3
+        "add" => publish_space(ws, &p.draft, &step.space, by, cfg_for, &leaving(rec, &step.space)),
+        _ => publish_space(ws, &p.draft, &step.space, by, cfg_for, &[]),
     }
+}
+
+/// The saves on the branch in `space` that take a moved definition out of it (`Moved out`): what step 3 publishes.
+fn leaving(rec: Option<&Record>, space: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in rec.into_iter().flat_map(|r| r.moves.iter()).filter(|m| m.from == space && !m.merge && !m.out_save.is_empty()) {
+        if !out.contains(&m.out_save) {
+            out.push(m.out_save.clone());
+        }
+    }
+    out
 }
 
 /// Step 1 for one space: it goes live, and each person its "who opens it" names gets that role there.
@@ -324,6 +374,13 @@ fn live(ws: &Ws, p: &Publishing, rec: Option<&Record>, id: &str, by: &str) -> Re
             continue;
         }
         crate::team::set_role(ws.root, &row.name, id, Some(o.role), by, false).map_err(|e| format!("{} could not be given {}: {}", row.name, id, fail_words(e)))?;
+    }
+    // on a bucket its list entry goes from `branch` to `live`, with the same save
+    if crate::bucket::listed(ws.root).is_some_and(|l| l.iter().any(|x| x.id == id && x.state == crate::bucket::State::Branch)) {
+        crate::bucket::relist(ws.root, id, |l| {
+            l.state = crate::bucket::State::Live;
+            l.by = None;
+        })?;
     }
     super::change(ws.records, &p.draft, &p.person, |r| {
         if let Some(s) = r.spaces.iter_mut().find(|s| s.id == id) {
@@ -339,7 +396,7 @@ fn fail_words(f: crate::tokens::Fail) -> String {
 }
 
 /// Steps 2 to 4 for one space: the person's branch there, published as one merge commit by `by`.
-fn publish_space(ws: &Ws, draft: &str, id: &str, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig) -> Result<(), String> {
+fn publish_space(ws: &Ws, draft: &str, id: &str, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig, hold: &[String]) -> Result<(), String> {
     let slot = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).slot(id).map_err(|e| format!("{:#}", e))?;
     let mut w = slot.write().map_err(|e| format!("{} could not be loaded: {:#}", id, e))?;
     let repo = match branch::Repo::of(&w.dir, ws.root) {
@@ -355,9 +412,20 @@ fn publish_space(ws: &Ws, draft: &str, id: &str, by: &str, cfg_for: &dyn Fn(&Pat
     if held > 0 {
         return Err(format!("{}'s policy holds {} on the branch (an AI may not change what it guards, or a second person must accept it): make it your own by editing it on the page, or take it out, then Finish", id, count(held, "save")));
     }
-    let n = crate::mine::unpublished(&all).max(1);
     let cfg = cfg_for(&w.dir);
-    let mut out = crate::edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, by, &w.ont, n);
+    let keep: Vec<String> = all.iter().filter(|s| s.live() && !hold.contains(&s.id)).map(|s| s.id.clone()).collect();
+    let held_back = all.iter().any(|s| s.live() && hold.contains(&s.id));
+    if keep.is_empty() {
+        return Ok(());
+    }
+    let n = keep.len();
+    let mut out = if held_back {
+        // part of the branch: what comes in now, what leaves at step 3
+        let line = format!("Publish {}", count(n, "save"));
+        crate::mine::publish_some(&w.dir, cfg, &repo, &d, &all, &keep, &w.report, by, by, &w.ont, &line)
+    } else {
+        crate::edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, by, &w.ont, n)
+    };
     if !out.written {
         let why = out.refused.clone().or_else(|| out.diagnostics.iter().find(|x| x.level == crate::validate::Level::Error).map(|x| format!("{} {}", x.code, x.message))).unwrap_or_else(|| "it was not saved".into());
         // nothing on the branch differed from main: the branch was closed, which is done

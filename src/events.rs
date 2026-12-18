@@ -446,6 +446,24 @@ pub fn access_changed(person: &str, by: &str, spaces: &[String], said: &str) -> 
     Event::AccessChanged { person: person.to_string(), by: actor(by), spaces: spaces.to_vec(), said: said.to_string(), at: now() }
 }
 
+/// A branch that changes the workspace's spaces was published (changing spaces on a branch, Part 6), by `by`:
+/// what it made, moved, merged, renamed and archived, in words.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+#[cfg(feature = "serve")]
+pub fn structure_published(r: &crate::structure::Record, renamed: &[(String, String, String)], by: &str) -> Event {
+    Event::StructurePublished {
+        person: r.person.clone(),
+        by: actor(by),
+        said: crate::structure::card::headline(r, renamed),
+        made: r.spaces.iter().map(|s| s.id.clone()).collect(),
+        moved: r.moves.iter().map(|m| format!("{} {}: {} → {}{}", crate::structure::kind_words(&m.kind), m.name, m.from, m.to, m.renamed.as_ref().map(|n| format!(" (as {})", n)).unwrap_or_default())).collect(),
+        merged: r.merges.iter().map(|m| format!("{} → {}", m.from, m.into)).collect(),
+        renamed: renamed.iter().map(|(id, _, now)| format!("{}: {}", id, now)).collect(),
+        archived: r.merges.iter().map(|m| m.from.clone()).collect(),
+        at: now(),
+    }
+}
+
 /// A space archived, or restored (Part 14), by `by` (`Dana via page`); its space is named when it is told.
 #[cfg_attr(not(feature = "serve"), allow(dead_code))]
 pub fn space_archived(by: &str, restored: bool) -> Event {

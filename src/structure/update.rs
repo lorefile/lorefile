@@ -5,7 +5,7 @@
 //! is lined up with its main, a moved-out definition staying out.
 
 use super::moves::{self, item_in, renamed, How, Who};
-use super::{change, count, kind_words, load, Clash, Move, View, Ws, TRAILER};
+use super::{count, kind_words, load, Clash, Move, View, Ws, TRAILER};
 use crate::branch::{self, Repo};
 use serde_yaml::{Mapping, Value as Yaml};
 
@@ -62,6 +62,7 @@ fn put_item(v: &View, m: &Move, item: &Mapping) -> Result<(String, Option<String
 /// Update my branch (Part 8): follow moves, then line every space it touches up with its main.
 pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
     // allowed while a publish of this branch is stopped: a step refused because main moved needs it
+    moves::finish(ws, who.draft)?;
     let Some((r, _)) = load(ws.records, who.draft)? else { return Err("your branch changes no space's structure".into()) };
     let mut out = Updated::default();
     let mut bases: Vec<(String, String, String)> = Vec::new(); // (move id, name, new base)
@@ -93,7 +94,7 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
         if mine == was_here {
             let file = put_item(&v, m, &theirs_here)?;
             let msg = format!("Followed main: the change to {} {} in {} follows it here\n\n{}: {}", kind_words(&m.kind), m.name, m.from, TRAILER, m.id);
-            super::commit_on(&v, who.draft, &[file], who.by, &msg)?;
+            ws.save(|| super::commit_on(&v, who.draft, std::slice::from_ref(&file), who.by, &msg).map(|_| ()))?;
             out.said.push(format!("The change on main to {} in {} followed it to {}.", m.name, m.from, m.to));
         } else {
             let c = Clash { kind: m.kind.clone(), name: m.name.clone(), from: m.from.clone(), to: m.to.clone(), main: yaml_of(&theirs_here), mine: mine.map(|x| yaml_of(&x)).unwrap_or_default() };
@@ -131,11 +132,11 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
             out.said.push(format!("{} added to {} on main since you merged it moved into {} too.", count(go.len(), "definition"), mg.from, mg.into));
         }
         if !both.is_empty() {
-            change(ws.records, who.draft, who.person, |r| {
+            ws.record(who.draft, who.person, |r| {
                 if let Some(x) = r.merges.iter_mut().find(|x| x.from == mg.from) {
                     for (k, n) in &both {
                         if !x.same.iter().any(|s| s.kind == *k && s.name == *n) {
-                            x.same.push(super::Same { kind: k.clone(), name: n.clone(), choice: None, rename: None });
+                            x.same.push(super::Same { kind: k.clone(), name: n.clone(), choice: None, rename: None, move_id: None });
                         }
                     }
                 }
@@ -146,7 +147,7 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
     }
     // the record: where each move and merge is measured from now, and the clashes waiting
     let clashes = out.clashes.clone();
-    change(ws.records, who.draft, who.person, |r| {
+    ws.record(who.draft, who.person, |r| {
         for (id, name, b) in &bases {
             if let Some(x) = r.moves.iter_mut().find(|x| x.id == *id && x.name == *name) {
                 x.base = b.clone();
@@ -172,8 +173,19 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
             continue;
         }
         let outs: Vec<&Move> = r.moves.iter().filter(|m| m.from == id && !m.merge).collect();
-        let words = if outs.is_empty() { branch::update(&repo, &d, who.by)? } else { line_up_source(&repo, &d, &outs, who.by)? };
-        out.said.push(format!("{}: {}.", id, words.trim_end_matches('.')));
+        // one save for each space, which reads its branch again (a bucket may run it again)
+        let mut words = String::new();
+        ws.save(|| {
+            let Some(d) = branch::draft(&repo, who.draft)? else { return Ok(()) };
+            if !d.behind() {
+                return Ok(());
+            }
+            words = if outs.is_empty() { branch::update(&repo, &d, who.by)? } else { line_up_source(&repo, &d, &outs, who.by)? };
+            Ok(())
+        })?;
+        if !words.is_empty() {
+            out.said.push(format!("{}: {}.", id, words.trim_end_matches('.')));
+        }
     }
     Ok(out)
 }
@@ -294,12 +306,12 @@ pub fn settle(ws: &Ws, who: &Who, name: &str, take: &str) -> Result<String, Stri
             let item: Mapping = serde_yaml::from_str::<Yaml>(&c.main).ok().and_then(|y| y.as_mapping().cloned()).ok_or("main's text could not be read")?;
             let file = put_item(&v, m, &item)?;
             let msg = format!("Took main's {} {} from {}\n\n{}: {}", kind_words(&c.kind), c.name, c.from, TRAILER, m.id);
-            super::commit_on(&v, who.draft, &[file], who.by, &msg)?;
+            ws.save(|| super::commit_on(&v, who.draft, std::slice::from_ref(&file), who.by, &msg).map(|_| ()))?;
             format!("Took main's {} into {}", name, c.to)
         }
         other => return Err(format!("take mine or main, not `{}`", other)),
     };
-    change(ws.records, who.draft, who.person, |r| {
+    ws.record(who.draft, who.person, |r| {
         r.clashes.retain(|x| x.name != name);
         Ok(())
     })?;

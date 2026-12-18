@@ -174,6 +174,9 @@ pub struct Same {
     pub choice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rename: Option<String>,
+    /// The move the choice made (`take`, `both`), so a changed choice takes it back out first.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "move")]
+    pub move_id: Option<String>,
 }
 
 /// A rule in another space pointed at a moved definition's new home.
@@ -356,17 +359,58 @@ pub fn guard(records: &dyn Records, draft: &str, space: &str) -> Option<String> 
     r.touched().iter().any(|s| s == space).then(|| format!("Your branch changes spaces ({}), and {} is one of them: publish it as one, from the banner at the top (Publish, or Ask for review), so nothing is in neither place.", card::headline_short(&r), space))
 }
 
+/// One save of one space, or of the workspace's own files (its lists, its `workspace-*.json`): what a workspace kept
+/// in a bucket keeps whole (slice B, its decision 12: a request saves one space). Every change of structure is a run of
+/// these, each touching one space's branch or the records only, so the same code works on a plain folder and a bucket.
+pub trait Saves {
+    /// Do `f` as one save. A bucket may do it again after another server saved first: `f` reads what is there each
+    /// time. An error from `f` is the save's.
+    fn save(&self, f: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String>;
+}
+
+/// A plain folder: a save is just doing it.
+pub struct Plain;
+
+impl Saves for Plain {
+    fn save(&self, f: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        f()
+    }
+}
+
 /// What a structure change needs from the server it runs on.
 pub struct Ws<'a> {
     /// The workspace's folder.
     pub root: &'a Path,
     pub reg: &'a Mutex<Registry>,
     pub records: &'a dyn Records,
+    /// How one save is made: `Plain`, or a bucket's `home.write` (the server's).
+    pub saves: &'a dyn Saves,
 }
 
 impl Ws<'_> {
     fn reg(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.reg.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Do `f` as one save (`Saves`).
+    pub fn save(&self, mut f: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+        self.saves.save(&mut f)
+    }
+
+    /// Change a person's record (`change`) as one save of the workspace's own files.
+    pub fn record<T>(&self, draft: &str, person: &str, mut f: impl FnMut(&mut Record) -> Result<T, String>) -> Result<(T, Record), String> {
+        let mut out: Option<(T, Record)> = None;
+        self.save(|| {
+            out = Some(change(self.records, draft, person, &mut f)?);
+            Ok(())
+        })?;
+        out.ok_or_else(|| "the record was not saved".to_string())
+    }
+
+    /// Whether this workspace is kept in a bucket that lists its spaces (slice B): its list says which space is on a
+    /// branch, live or archived.
+    pub fn listed(&self) -> bool {
+        crate::bucket::listed(self.root).is_some()
     }
 
     /// A space of the workspace's own (never a shipped one), by id: its folder.
@@ -450,29 +494,33 @@ pub fn new_errors(before: &[(String, String, String)], after: &[(String, String,
 /// Commit `files` on the person's branch in a space (making it from main's tip when there is none), with this
 /// message: the folder stays on main. Returns (the branch's tip before, the new tip).
 pub fn commit_on(v: &View, draft: &str, files: &[(String, Option<String>)], by: &str, message: &str) -> Result<(Option<String>, String), String> {
-    let refname = v.repo.refname(branch::Kind::Draft, draft)?;
-    let lock = crate::edit::repo_lock(&v.repo.top);
+    commit_in(&v.repo, draft, files, by, message)
+}
+
+/// `commit_on`, with the space's history alone.
+pub fn commit_in(repo: &Repo, draft: &str, files: &[(String, Option<String>)], by: &str, message: &str) -> Result<(Option<String>, String), String> {
+    let refname = repo.refname(branch::Kind::Draft, draft)?;
+    let lock = crate::edit::repo_lock(&repo.top);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let was = v.repo.tip(&refname)?;
+    let was = repo.tip(&refname)?;
     let parent = match &was {
         Some(t) => t.clone(),
-        None => v.repo.head()?,
+        None => repo.head()?,
     };
-    let c = v.repo.commit(&parent, &[&parent], files, by, None, message)?;
-    v.repo.set(&refname, &c, was.as_deref())?;
+    let c = repo.commit(&parent, &[&parent], files, by, None, message)?;
+    repo.set(&refname, &c, was.as_deref())?;
     Ok((was, c))
 }
 
-/// Put a person's branch in a space back where it was before `commit_on` (when a later part of the same change
-/// failed): back to `was`, or gone when there was none.
-pub fn undo_commit(v: &View, draft: &str, was: Option<&str>, now: &str) {
-    let Ok(refname) = v.repo.refname(branch::Kind::Draft, draft) else { return };
-    let lock = crate::edit::repo_lock(&v.repo.top);
-    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = match was {
-        Some(w) => v.repo.set(&refname, w, Some(now)),
-        None => v.repo.delete(&refname, now),
-    };
+/// The commit on a person's branch in a space that a step of a structure change made already: its subject starts
+/// `subject` and it ends `Lorefile-Move: <id>`. What makes each step safe to run again (a bucket's retry, a server
+/// finishing what another began).
+pub fn committed(repo: &Repo, draft: &str, id: &str, subject: &str) -> Result<Option<String>, String> {
+    let Some(d) = branch::draft(repo, draft)? else { return Ok(None) };
+    let range = format!("{}..{}", d.base, d.tip);
+    let rows = crate::history::current().log(&repo.top, &crate::history::LogAsk { rev: &range, no_merges: true, ..Default::default() }, crate::history::How::Plumb)?;
+    let mark = format!("{}: {}", TRAILER, id);
+    Ok(rows.into_iter().find(|e| e.subject.starts_with(subject) && e.body.lines().any(|l| l.trim() == mark)).map(|e| e.id))
 }
 
 /// A short random id: `m-` and 8 hex digits.

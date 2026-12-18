@@ -5491,6 +5491,9 @@ enum Does {
     /// An app's sign-in, or Sign out: it goes on when the bucket doesn't answer, as reading does.
     SignIn,
     Write,
+    /// A change of a workspace's spaces on a branch: several saves, each of one space, that the route makes itself
+    /// (`structure_routes`), so the request isn't one save.
+    Steps,
 }
 
 /// How many decided suggestions `/api/proposals` lists, newest first, after every one that waits: the Agents screen
@@ -5504,6 +5507,9 @@ fn does(req: &Asked) -> Does {
     }
     if oauth::is_route(&req.full_path) || req.path == "/api/logout" {
         return Does::SignIn;
+    }
+    if req.path.starts_with("/api/structure/") {
+        return Does::Steps;
     }
     let body: Json = serde_json::from_str(&req.body).unwrap_or(Json::Null);
     let reads = match req.path.as_str() {
@@ -5566,6 +5572,11 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     match does {
         Does::Read => home.read_in(space.as_deref(), &told, run),
         Does::SignIn => home.access(&told, run),
+        // every space's news in first; each of its saves brings in what came since
+        Does::Steps => {
+            home.read_in(None, &told, |_| ());
+            run(crate::bucket::Moved::default())
+        }
         Does::Write => match home.write(&told, &mut saved) {
             Ok(resp) => resp,
             Err(why) => {

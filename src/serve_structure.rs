@@ -11,6 +11,19 @@ pub(super) fn records(ctx: &Ctx) -> Folder {
     Folder::new(&ctx.root)
 }
 
+/// One save on a workspace kept in a bucket: one `home.write`, which saves one space, or the first space with the
+/// team and the workspace's own files (slice B, decision 12). It may run `f` again after another server saved first.
+struct BucketSaves<'a> {
+    home: &'a crate::bucket::Home,
+    told: &'a dyn Fn(crate::bucket::Moved),
+}
+
+impl structure::Saves for BucketSaves<'_> {
+    fn save(&self, f: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        self.home.write(self.told, |_| f()).and_then(|r| r)
+    }
+}
+
 /// The spaces on somebody else's branch a page request must not see (Part 2).
 pub(super) fn hidden_on_page(req: &Asked, ctx: &Ctx, r: &Reach) -> Vec<String> {
     if ctx.single {
@@ -78,7 +91,15 @@ fn opens(ctx: &Ctx, body: &Json) -> Result<Vec<structure::Open>, String> {
 #[allow(clippy::too_many_arguments)] // the request's parts, as the other routes take them
 pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path: &str, body: &Json, json_body: bool, here: Option<&str>) -> Resp {
     let recs = records(ctx);
-    let ws = Ws { root: &ctx.root, reg, records: &recs };
+    // a workspace kept in a bucket: each step of a change of structure is one save of one space (this request is not
+    // wrapped in a save of its own, `Does::Steps`); a plain folder just does it
+    let told = |moved: crate::bucket::Moved| folder_moved(moved, reg, ctx);
+    let bucket = ctx.home.as_ref().map(|home| BucketSaves { home, told: &told });
+    let saves: &dyn structure::Saves = match &bucket {
+        Some(b) => b,
+        None => &structure::Plain,
+    };
+    let ws = Ws { root: &ctx.root, reg, records: &recs, saves };
     let reach = req.reach(ctx);
     let owner = matches!(req.me, Me::Owner | Me::Nobody);
     let name = usable_name(body, req);
@@ -108,11 +129,6 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
     if !json_body {
         return fail(415, "send the body as application/json");
     }
-    // a workspace kept in a bucket saves one space per request (slice B, its decision 12), and a move writes two
-    // spaces' branches: refused there until each part is one save (the spec's decision 16), never half saved
-    if ctx.home.is_some() {
-        return fail(409, "Changing spaces on a branch isn't ready for a workspace kept in a bucket yet: a move writes two spaces at once, and a bucket saves one space per request. Move definitions by hand on each space's branch for now.");
-    }
     if !on {
         return fail(403, if ctx.single { "this server serves one space: changing spaces needs a workspace of several (lorefile workspace make)" } else { "edit mode is off, or edits aren't committed: changing spaces needs a branch in each space" });
     }
@@ -129,7 +145,12 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
     // what a move answers besides its words: its id (for Undo) and how many it moved and pointed
     let mut extra = json!({});
     let done: Result<String, String> = match path {
-        "/api/structure/space" => opens(ctx, body).and_then(|o| structure::shape::make_space(&ws, &who, str_field(body, "name"), o, reach.may_make_space())).map(|s| format!("Made {} on your branch: you, the workspace's owner and whoever could accept your branch see it; it goes live at Publish", s.id)),
+        "/api/structure/space" => opens(ctx, body).and_then(|o| structure::shape::make_space(&ws, &who, str_field(body, "name"), o, reach.may_make_space(), str_field(body, "from"))).map(|s| format!("Made {} on your branch: you, the workspace's owner and whoever could accept your branch see it; it goes live at Publish", s.id)),
+        // what a move would do, nothing written (the page's preview sheet)
+        "/api/structure/preview" => {
+            extra = structure::moves::preview(&ws, &who, &names(body), &space, str_field(body, "to"));
+            Ok(extra["words"].as_str().or_else(|| extra["problem"].as_str()).unwrap_or("").to_string())
+        }
         "/api/structure/move" => structure::moves::move_defs(&ws, &who, &names(body), &space, str_field(body, "to"), &Default::default()).map(|d| {
             extra = json!({ "move": d.id, "moved": d.moved.len(), "pointed": d.pointed.len(), "stubs": d.moved.iter().filter(|m| m.stub).count() });
             d.said

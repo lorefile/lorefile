@@ -3,7 +3,7 @@
 //! something still names it; rules elsewhere that name it by reference are pointed at its new home. Checked in
 //! both spaces like any save: an error refuses the whole move and nothing is written.
 
-use super::{commit_on, count, errors, kind_words, new_errors, undo_commit, Move, Pointed, View, Ws, TRAILER};
+use super::{count, errors, kind_words, new_errors, Move, Pointed, View, Ws, TRAILER};
 use crate::ontology::{snake, Ontology};
 use serde_yaml::{Mapping, Value as Yaml};
 use std::collections::HashMap;
@@ -304,8 +304,38 @@ fn naming(ws: &Ws, draft: &str, from: &str, to: &str, items: &[(String, String, 
 }
 
 /// Move `items` (kind, name) from `from` to `to` on `who`'s branch (Part 3). Checked in both spaces; nothing is
-/// written when anything is refused.
+/// written when anything is refused. Planned first; then a record of the move in progress, one save for each space,
+/// and the person's record, each step safe to run again (`finish`).
 pub fn move_defs(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &str, how: &How) -> Result<Done, String> {
+    finish(ws, who.draft)?;
+    let p = plan_move(ws, who, items, from, to, how)?;
+    apply(ws, p)
+}
+
+/// What a move would do, without doing it (the page's preview sheet): what moves, what stays as a stub, which rules
+/// are pointed, and what it needs moved too when it can't go alone.
+pub fn preview(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &str) -> serde_json::Value {
+    use serde_json::json;
+    match plan_move(ws, who, items, from, to, &How::default()) {
+        Ok(p) => json!({
+            "ok": true,
+            "moves": p.moved.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "stub": m.stub })).collect::<Vec<_>>(),
+            "stubs": p.moved.iter().filter(|m| m.stub).map(|m| m.name.clone()).collect::<Vec<_>>(),
+            "pointed": p.pointed.iter().map(|x| format!("{} › {}: {} → {}", x.space, x.rule, x.was, x.now)).collect::<Vec<_>>(),
+            "words": p.said,
+        }),
+        Err(e) => {
+            // what it links to that stays behind: offered to move with it
+            let needs: Vec<serde_json::Value> = View::of(ws, from, who.draft)
+                .map(|v| own(&v.ont).into_iter().filter(|(k, n, _)| !items.iter().any(|(ik, inn)| crate::promote::kind_word(ik).map(|x| x.0) == Some(k.as_str()) && inn.eq_ignore_ascii_case(n)) && e.contains(&format!(" {} ", n))).map(|(k, n, _)| json!({ "kind": k, "name": n })).collect())
+                .unwrap_or_default();
+            json!({ "ok": false, "problem": e, "needs": needs })
+        }
+    }
+}
+
+/// Plan a move: every file of every space it touches, and its entries, checked; nothing written.
+pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &str, how: &How) -> Result<Planned, String> {
     let (from, to) = (from.trim(), to.trim());
     if items.is_empty() {
         return Err("say which definitions to move (names: [{kind, name}])".into());
@@ -322,14 +352,7 @@ pub fn move_defs(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
     if super::publish::archived(ws.root, to) {
         return Err(format!("{} is archived: restore it first, or move them somewhere else (nothing was written)", to));
     }
-    // a space that both gains and loses on one branch can't keep "never in neither" with one save each (decision 7)
     if let Some((r, _)) = super::load(ws.records, who.draft)? {
-        let gains = |s: &str| r.moves.iter().any(|m| m.to == s);
-        let loses = |s: &str| r.moves.iter().any(|m| m.from == s && !m.merge);
-        if (!how.merge && gains(from)) || loses(to) {
-            let s = if !how.merge && gains(from) { from } else { to };
-            return Err(format!("{} both gains and loses definitions on your branch that way, and one Publish can't add before it removes inside one space: publish your branch first, then make this move (nothing was written)", s));
-        }
         if let Some(m) = r.merges.iter().find(|m| m.from == to) {
             return Err(format!("{} is merged into {} on your branch: move them to {} instead (nothing was written)", to, m.into, m.into));
         }
@@ -440,49 +463,20 @@ pub fn move_defs(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
         entry.1.push((file.clone(), Some(changed)));
         pointed.push(Pointed { space: space.clone(), file: file.clone(), rule: rule.clone(), was: was.clone(), now, move_id: id.clone(), save: String::new() });
     }
-    // commit: the new home first, then the old one, then the rules pointed; a later part that fails undoes the earlier
+    // the steps: the new home first, then the old one, then the rules pointed; one save each
     let names_words = |list: &[(String, String, String)]| list.iter().map(|(k, n, _)| format!("{} {}", kind_words(k), n)).collect::<Vec<_>>().join(", ");
     let what = names_words(&found);
     let trailer = format!("{}: {}", TRAILER, id);
-    let mut done: Vec<(View, Option<String>, String)> = Vec::new();
-    let undo_all = |done: &[(View, Option<String>, String)]| {
-        for (v, was, now) in done.iter().rev() {
-            undo_commit(v, who.draft, was.as_deref(), now);
-        }
-    };
-    let msg_in = format!("Moved in: {} from {}\n\n{}", what, from, trailer);
-    let (was, now) = commit_on(&vt, who.draft, &to_files, who.by, &msg_in)?;
-    let in_save = crate::mine::id_of(&now);
-    done.push((vt, was, now));
-    let mut out_save = String::new();
+    let mut steps: Vec<Step> = Vec::new();
+    let subject_in = format!("Moved in: {} from {}", what, from);
+    steps.push(Step { space: to.to_string(), what: "in".into(), message: format!("{}\n\n{}", subject_in, trailer), subject: subject_in, files: to_files });
     if !from_files.is_empty() {
-        let msg_out = format!("Moved out: {} to {}\n\n{}", what, to, trailer);
-        match commit_on(&vf, who.draft, &from_files, who.by, &msg_out) {
-            Ok((was, now)) => {
-                out_save = crate::mine::id_of(&now);
-                done.push((vf, was, now));
-            }
-            Err(e) => {
-                undo_all(&done);
-                return Err(e);
-            }
-        }
+        let subject_out = format!("Moved out: {} to {}", what, to);
+        steps.push(Step { space: from.to_string(), what: "out".into(), message: format!("{}\n\n{}", subject_out, trailer), subject: subject_out, files: from_files });
     }
-    for (space, files) in &point_files {
-        let Ok(v) = View::of(ws, space, who.draft) else { continue };
-        let msg = format!("Pointed at the new home: {} is in {} now\n\n{}", what, to, trailer);
-        match commit_on(&v, who.draft, files, who.by, &msg) {
-            Ok((was, now)) => {
-                for p in pointed.iter_mut().filter(|p| p.space == *space) {
-                    p.save = crate::mine::id_of(&now);
-                }
-                done.push((v, was, now));
-            }
-            Err(e) => {
-                undo_all(&done);
-                return Err(e);
-            }
-        }
+    for (space, files) in point_files {
+        let subject = format!("Pointed at the new home: {} is in {} now", what, to);
+        steps.push(Step { space, what: "point".into(), message: format!("{}\n\n{}", subject, trailer), subject, files });
     }
     let at_now = crate::proposals::now();
     let moved: Vec<Move> = found
@@ -501,25 +495,139 @@ pub fn move_defs(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
             merge: how.merge,
             by: who.by.to_string(),
             at: at_now.clone(),
-            in_save: in_save.clone(),
-            out_save: out_save.clone(),
+            in_save: String::new(),
+            out_save: String::new(),
             base: base.clone(),
         })
         .collect();
-    let rec = super::change(ws.records, who.draft, who.person, |r| {
-        r.moves.extend(moved.iter().cloned());
-        r.pointed.extend(pointed.iter().cloned());
-        r.not_now = None;
-        Ok(())
-    });
-    if let Err(e) = rec {
-        undo_all(&done);
-        return Err(e);
-    }
     let stub_words = if stubs.is_empty() { String::new() } else { format!("; {} stay{} in {} as a retired stub, since something still names {}", stubs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "), if stubs.len() == 1 { "s" } else { "" }, from, if stubs.len() == 1 { "it" } else { "them" }) };
     let point_words = if pointed.is_empty() { String::new() } else { format!("; {} pointed at the new home", count(pointed.len(), "rule")) };
     let said = format!("Moved {} from {} to {} on your branch{}{}. Your AIs read them there now; everyone else reads main until you publish.", if found.len() == 1 { what.clone() } else { count(found.len(), "definition") }, from, to, stub_words, point_words);
-    Ok(Done { id, moved, pointed, said })
+    Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said })
+}
+
+/// A move planned, as the record of a move in progress keeps it (`workspace-moving-<draft>.json`): what each space's
+/// save writes, and the entries the person's record gets once every save is in.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Planned {
+    pub version: u32,
+    pub draft: String,
+    pub person: String,
+    pub by: String,
+    pub id: String,
+    pub steps: Vec<Step>,
+    pub moved: Vec<Move>,
+    pub pointed: Vec<Pointed>,
+    pub said: String,
+}
+
+/// One space's part of a move: one commit on the person's branch there.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub space: String,
+    /// `in`, `out` or `point`.
+    pub what: String,
+    pub subject: String,
+    pub message: String,
+    pub files: Files,
+}
+
+/// The record of a person's move in progress.
+pub fn moving_name(draft: &str) -> String {
+    format!("moving-{}", super::name_of(draft).trim_start_matches("branch-"))
+}
+
+/// Do a planned move: the move in progress kept where any server finds it, then one save for each space, then the
+/// person's record (`finish`).
+fn apply(ws: &Ws, p: Planned) -> Result<Done, String> {
+    let name = moving_name(&p.draft);
+    let text = serde_json::to_string_pretty(&p).map_err(|e| e.to_string())? + "\n";
+    ws.save(|| match ws.records.write(&name, &text, None) {
+        Ok(_) => Ok(()),
+        Err(super::records::Swap::Moved) => Err("another move of yours is under way: wait a moment and look again".into()),
+        Err(super::records::Swap::Failed(e)) => Err(e),
+    })?;
+    finish(ws, &p.draft)?;
+    let r = super::load(ws.records, &p.draft)?.map(|(r, _)| r).unwrap_or_default();
+    let moved: Vec<Move> = r.moves.iter().filter(|m| m.id == p.id).cloned().collect();
+    let pointed: Vec<Pointed> = r.pointed.iter().filter(|x| x.move_id == p.id).cloned().collect();
+    Ok(Done { id: p.id, moved, pointed, said: p.said })
+}
+
+/// Finish a person's move in progress, when there is one: each space's save that isn't in yet (found by its
+/// `Lorefile-Move:` line), then the record. Run first by every change of structure of theirs and by Publish, so a
+/// server that stopped half way leaves nothing half done. A step refused takes the saves made back out.
+pub fn finish(ws: &Ws, draft: &str) -> Result<(), String> {
+    let name = moving_name(draft);
+    let Some((text, _)) = ws.records.read(&name)? else { return Ok(()) };
+    let p: Planned = serde_json::from_str(&text).map_err(|e| format!("the move in progress could not be read: {}", e))?;
+    let mut made: Vec<(String, String, String)> = Vec::new(); // (space, what, commit)
+    for st in &p.steps {
+        let mut c: Option<String> = None;
+        let done = ws.save(|| {
+            let (_, repo) = ws.repo_of(&st.space)?;
+            if let Some(was) = super::committed(&repo, &p.draft, &p.id, &st.subject)? {
+                c = Some(was);
+                return Ok(());
+            }
+            c = Some(super::commit_in(&repo, &p.draft, &st.files, &p.by, &st.message)?.1);
+            Ok(())
+        });
+        match (done, c) {
+            (Ok(()), Some(c)) => made.push((st.space.clone(), st.what.clone(), c)),
+            (r, _) => {
+                let e = r.err().unwrap_or_else(|| "a step of the move was not saved".to_string());
+                // what went in goes back out, the latest first; the move in progress goes
+                for (space, _, commit) in made.iter().rev() {
+                    let _ = ws.save(|| take_back(ws, &p.draft, space, commit, &p.by));
+                }
+                let _ = ws.save(|| match ws.records.read(&name)? {
+                    Some((_, v)) => ws.records.remove(&name, &v).map_err(|e| e.to_string()),
+                    None => Ok(()),
+                });
+                return Err(e);
+            }
+        }
+    }
+    let save_of = |what: &str| made.iter().find(|(_, w, _)| w == what).map(|(_, _, c)| crate::mine::id_of(c)).unwrap_or_default();
+    let (in_save, out_save) = (save_of("in"), save_of("out"));
+    ws.save(|| {
+        let mut moved = p.moved.clone();
+        for m in moved.iter_mut() {
+            m.in_save = in_save.clone();
+            m.out_save = out_save.clone();
+        }
+        let mut pointed = p.pointed.clone();
+        for x in pointed.iter_mut() {
+            x.save = made.iter().find(|(s, w, _)| *s == x.space && w == "point").map(|(_, _, c)| crate::mine::id_of(c)).unwrap_or_default();
+        }
+        super::change(ws.records, &p.draft, &p.person, |r| {
+            if !r.moves.iter().any(|m| m.id == p.id) {
+                r.moves.extend(moved.iter().cloned());
+                r.pointed.extend(pointed.iter().cloned());
+            }
+            r.not_now = None;
+            Ok(())
+        })?;
+        match ws.records.read(&name)? {
+            Some((_, v)) => ws.records.remove(&name, &v).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Take a save of a move back out of the person's branch in one space (a revert, as Take out makes it).
+fn take_back(ws: &Ws, draft: &str, space: &str, commit: &str, by: &str) -> Result<(), String> {
+    let (_, repo) = ws.repo_of(space)?;
+    let Some(d) = crate::branch::draft(&repo, draft)? else { return Ok(()) };
+    let id = crate::mine::id_of(commit);
+    let all = crate::mine::saves(&repo, &d)?;
+    if all.iter().any(|s| s.id == id && s.live()) {
+        crate::mine::take_out(&repo, &d, &id, by)?;
+    }
+    Ok(())
 }
 
 fn private_kind(kind: &str) -> crate::private::Kind {
@@ -553,17 +661,22 @@ pub fn undo(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
         }
     }
     saves.push((first.to.clone(), first.in_save.clone()));
+    super::shape::busy(ws, who.draft)?;
+    // one save for each space, the old home's first
     for (space, save) in &saves {
-        let v = View::of(ws, space, who.draft)?;
-        let Some(d) = &v.draft else { continue };
-        let all = crate::mine::saves(&v.repo, d)?;
-        if all.iter().any(|s| s.id == *save && s.live()) {
-            crate::mine::take_out(&v.repo, d, save, who.by)?;
-        }
+        ws.save(|| {
+            let (_, repo) = ws.repo_of(space)?;
+            let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
+            let all = crate::mine::saves(&repo, &d)?;
+            if all.iter().any(|s| s.id == *save && s.live()) {
+                crate::mine::take_out(&repo, &d, save, who.by)?;
+            }
+            Ok(())
+        })?;
     }
     let n = moved.len();
     let (from, to) = (first.from.clone(), first.to.clone());
-    super::change(ws.records, who.draft, who.person, |r| {
+    ws.record(who.draft, who.person, |r| {
         r.moves.retain(|m| m.id != id);
         r.pointed.retain(|p| p.move_id != id);
         Ok(())

@@ -1,0 +1,134 @@
+//! Changing a workspace's spaces on your branch (specs/2026-12-18-changing-spaces-on-your-branch.md) on a workspace
+//! kept in a bucket (slice B): the real program, several servers, one stand-in bucket. Every move and every step of
+//! Publish is one save of one space; the record of a branch's structure and of a publish in progress are the
+//! workspace's own files, saved with the team; a space made on a branch is listed as `branch` until it goes live.
+//!
+//! acme is today's kind of bucket of one space (the restaurant's starter: Customer, whose link `owns` goes to Account).
+//! Priya splits Account off into a new space, `globex-eu`, while Sam keeps editing acme on main.
+#![cfg(all(unix, feature = "cli", feature = "bucket"))]
+
+#[path = "support/servers.rs"]
+mod servers;
+#[path = "support/bucket.rs"]
+mod support;
+
+use serde_json::{json, Value as Json};
+use servers::*;
+use std::fs;
+use support::StandIn;
+
+fn place(b: &StandIn) -> Place {
+    Place { address: "gs://restaurant/acme".into(), env: vec![("STORAGE_EMULATOR_HOST".into(), b.url.clone())] }
+}
+
+fn current(b: &StandIn, name: &str) -> Json {
+    serde_json::from_slice(&b.files()[name]).unwrap()
+}
+
+/// The workspace's list of spaces as the bucket has it (slice B's `spaces.json`).
+fn list(b: &StandIn) -> Json {
+    let first = current(b, "acme/current.json");
+    let named = first["files"]["spaces.json"].as_str().unwrap_or_else(|| panic!("no list in {}", first)).to_string();
+    serde_json::from_slice(&b.files()[&format!("acme/{}", named)]).unwrap()
+}
+
+/// The workspace's own files the bucket keeps with the team: their names.
+fn workspace_files(b: &StandIn) -> Vec<String> {
+    let first = current(b, "acme/current.json");
+    first["files"].as_object().map(|o| o.keys().filter(|k| k.starts_with("workspace-")).cloned().collect()).unwrap_or_default()
+}
+
+/// A bucket of one space made by today's kind of server, and a server that opens it as a workspace.
+fn acme(tag: &str) -> (StandIn, std::path::PathBuf, Place, Server) {
+    let (b, s) = (StandIn::start(), scratch(tag));
+    let place = place(&b);
+    let old_dir = s.join("acme");
+    restaurant(&old_dir);
+    {
+        let old = Server::start(&old_dir, &place);
+        assert!(old.publish("Dana", "Shift"));
+    }
+    let a = Server::start(&s.join("a"), &place);
+    (b, s, place, a)
+}
+
+fn ok(srv: &Server, path: &str, who: &str, body: Json) -> Json {
+    let (st, j) = srv.page(path, who, body);
+    assert_eq!(st, 200, "POST {} as {}: {}", path, who, j);
+    j
+}
+
+/// A file of a space on main, in a server's working copy, once it had time to look.
+fn on_main(srv: &Server, rel: &str) -> String {
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    srv.http("GET", "/healthz", &[], None);
+    srv.get("/api/spaces", "Dana");
+    fs::read_to_string(srv.dir.join(rel)).unwrap_or_default()
+}
+
+#[test]
+fn priyas_week_on_a_bucket() {
+    let (b, s, place, a) = acme("st-week");
+    // Mon: a space on Priya's branch, listed as `branch`, hers; the record of it is a workspace file in the bucket
+    ok(&a, "/api/structure/space", "Priya", json!({ "name": "globex-eu" }));
+    let l = list(&b);
+    assert_eq!((l["spaces"]["globex-eu"]["state"].as_str(), l["spaces"]["globex-eu"]["by"].as_str()), (Some("branch"), Some("Priya")), "{}", l);
+    assert!(workspace_files(&b).contains(&"workspace-branch-priya.json".to_string()), "{:?}", workspace_files(&b));
+    // the move: Account to globex-eu; Customer still links to it, so a retired stub stays in acme
+    let moved = ok(&a, "/s/acme/api/structure/move", "Priya", json!({ "to": "globex-eu", "names": [{ "kind": "entity", "name": "Account" }] }));
+    assert_eq!((moved["moved"].as_u64(), moved["stubs"].as_u64()), (Some(1), Some(1)), "{}", moved);
+    assert!(!workspace_files(&b).iter().any(|f| f.starts_with("workspace-moving-")), "the move in progress is gone once every save is in");
+    // Tue: Sam changes Account on main
+    ok(&a, "/s/acme/api/patch", "Sam", json!({ "op": "set_type_description", "type": "Account", "text": "A balance one customer holds, in euros." }));
+    ok(&a, "/s/acme/api/draft/publish", "Sam", json!({}));
+    // Wed: Update my branch follows it
+    let up = ok(&a, "/api/structure/update", "Priya", json!({}));
+    assert!(up["summary"].as_str().unwrap().contains("followed it to globex-eu"), "{}", up);
+    // the per-space Publish is refused; the branch publishes as one
+    let (st, j) = a.page("/s/acme/api/draft/publish", "Priya", json!({}));
+    assert_eq!(st, 409, "{}", j);
+    // Fri: Publish, each step one save of one space
+    let done = ok(&a, "/api/structure/publish", "Priya", json!({}));
+    assert!(done["summary"].as_str().unwrap().starts_with("Published Priya's branch"), "{}", done);
+    // a server that opens the bucket now has it all
+    let c = Server::start(&s.join("c"), &place);
+    let account = on_main(&c, "globex-eu/types/account.yaml");
+    assert!(account.contains("entity: Account") && account.contains("in euros"), "Account is live in globex-eu, Sam's change in it: {}", account);
+    let customer = on_main(&c, "acme/types/customer.yaml");
+    assert!(customer.contains("use: globex-eu:entity:Account"), "a retired stub stays in acme: {}", customer);
+    assert_eq!(list(&b)["spaces"]["globex-eu"]["state"].as_str(), None, "live now (live is said by saying nothing): {}", list(&b));
+    assert!(workspace_files(&b).iter().all(|f| !f.starts_with("workspace-branch-") && f != "workspace-publishing.json"), "{:?}", workspace_files(&b));
+    drop((a, c));
+}
+
+#[test]
+fn an_interrupted_publish_on_a_bucket_is_finished_by_a_second_server() {
+    let (b, s, place, mut a) = acme("st-resume");
+    ok(&a, "/s/acme/api/structure/split", "Priya", json!({ "name": "globex-eu", "names": [{ "kind": "entity", "name": "Account" }] }));
+    ok(&a, "/s/acme/api/patch", "Priya", json!({ "op": "set_type_description", "type": "Customer", "text": "A person or company that signed up with us, anywhere." }));
+    ok(&a, "/s/acme/api/patch", "Sam", json!({ "op": "set_property_description", "type": "Customer", "property": "country", "text": "Where they live, as a two-letter code." }));
+    ok(&a, "/s/acme/api/draft/publish", "Sam", json!({}));
+    // step 3 (Account out of acme) is refused: main changed customer.yaml since the branch began
+    let (st, j) = a.page("/api/structure/publish", "Priya", json!({}));
+    assert_eq!(st, 409, "{}", j);
+    assert!(j["error"].as_str().unwrap().contains("Step 3 of 3"), "{}", j);
+    assert!(workspace_files(&b).contains(&"workspace-publishing.json".to_string()), "the publish in progress is in the bucket");
+    // the server stops as a computer that loses its power
+    a.kill();
+    // a second server, on an empty folder: Account is in both places, never in neither
+    let c = Server::start(&s.join("c"), &place);
+    assert!(on_main(&c, "globex-eu/types/account.yaml").contains("entity: Account"));
+    assert!(!on_main(&c, "acme/types/customer.yaml").contains("use: globex-eu"), "not taken out of acme yet");
+    let seen = c.get("/api/structure", "Priya");
+    assert_eq!(seen["publishing"]["words"].as_str(), Some("Publishing Priya's branch… 2 of 3 steps"), "{}", seen);
+    ok(&c, "/api/structure/update", "Priya", json!({}));
+    let done = ok(&c, "/api/structure/finish", "Priya", json!({}));
+    assert!(done["summary"].as_str().unwrap().contains("3 steps"), "{}", done);
+    // a third server: one place for Account, both changes to Customer
+    let d = Server::start(&s.join("d"), &place);
+    let customer = on_main(&d, "acme/types/customer.yaml");
+    assert!(customer.contains("use: globex-eu:entity:Account") && customer.contains("anywhere") && customer.contains("two-letter code"), "{}", customer);
+    assert!(on_main(&d, "globex-eu/types/account.yaml").contains("entity: Account"));
+    assert!(workspace_files(&b).iter().all(|f| !f.starts_with("workspace-branch-") && f != "workspace-publishing.json"), "{:?}", workspace_files(&b));
+    drop((c, d));
+}

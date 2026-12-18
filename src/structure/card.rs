@@ -83,6 +83,7 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
     let stubs: Vec<String> = r.moves.iter().filter(|m| m.stub).map(|m| format!("{} in {}, as a retired stub pointing at {}", m.name, m.from, m.to)).collect();
     let pointed: Vec<String> = r.pointed.iter().map(|p| format!("{} › {} now names {}", p.space, p.rule, p.now)).collect();
     let publishing = publish::current(ws).ok().flatten().map(|(p, _)| p).filter(|p| p.draft == r.draft);
+    let (others, after) = per_space(ws, r);
     let can = if require_review && own { false } else { may_accept };
     json!({
         "draft": r.draft,
@@ -106,7 +107,40 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
         "button": if own && require_review { "Ask for review" } else if own { "Publish" } else { "Accept and publish" },
         "who_accepts": if r.merges.is_empty() { "An Editor or an Owner in every space it touches, or the workspace's owner" } else { "The workspace's owner: a merge archives a space" },
         "publishing": publishing.as_ref().map(publishing_json),
+        "other_saves": others,
+        "other_saves_words": others.iter().map(|(id, n)| format!("{}: {}", id, n)).collect::<Vec<_>>().join(" · "),
+        "after": after,
+        "after_words": after_words(&after),
     })
+}
+
+/// The subjects of the commits a change of structure makes itself: not "other saves".
+const OURS: [&str; 6] = ["Moved in: ", "Moved out: ", "Pointed at the new home: ", "Followed main: ", "Took main's ", "Started from the templates "];
+
+/// For each space the branch touches: how many other saves the branch holds there (page edits, an AI's), and what the
+/// space would hold after Publish (errors and warnings, as checked with the branch laid over main).
+fn per_space(ws: &Ws, r: &Record) -> (Vec<(String, usize)>, Json) {
+    let mut others = Vec::new();
+    let (mut errors, mut warnings) = (0usize, 0usize);
+    let mut each = Vec::new();
+    for id in r.touched() {
+        let Ok(v) = super::View::of(ws, &id, &r.draft) else { continue };
+        let n = v.draft.as_ref().and_then(|d| crate::mine::saves(&v.repo, d).ok()).map(|all| all.iter().filter(|s| s.live() && !OURS.iter().any(|o| s.summary.starts_with(o))).count()).unwrap_or(0);
+        others.push((id.clone(), n));
+        let report = crate::validate::validate(&v.ont);
+        let e = report.diags.iter().filter(|d| d.level == crate::validate::Level::Error).count();
+        let w = report.diags.iter().filter(|d| d.level == crate::validate::Level::Warning).count();
+        errors += e;
+        warnings += w;
+        each.push(json!({ "space": id, "errors": e, "warnings": w }));
+    }
+    (others, json!({ "errors": errors, "warnings": warnings, "spaces": each }))
+}
+
+/// "0 errors · 1 warning".
+fn after_words(after: &Json) -> String {
+    let n = |k: &str| after[k].as_u64().unwrap_or(0) as usize;
+    format!("{} · {}", count(n("errors"), "error"), count(n("warnings"), "warning"))
 }
 
 /// "Publishing… 2 of 4 steps · Finish", as the page reads it.

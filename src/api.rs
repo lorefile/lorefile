@@ -2129,6 +2129,31 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] A person's branch that changes the workspace's spaces was published
+    /// (specs/2026-12-18-changing-spaces-on-your-branch.md, Part 6): spaces made, definitions moved, spaces merged,
+    /// renamed and archived, said once, beside each space's [`Event::SpaceChanged`]. It is the workspace's, not one
+    /// space's: [`Event::space`] is `None`.
+    #[non_exhaustive]
+    StructurePublished {
+        /// Whose branch it was, by name.
+        person: String,
+        /// Who published it: the person, or whoever accepted it.
+        by: Actor,
+        /// The review card's first line: `Priya: new space globex-eu, 12 definitions moved from client-globex`.
+        said: String,
+        /// The spaces made on the branch, now live, by id.
+        made: Vec<String>,
+        /// Each definition moved: `entity Order: client-globex → globex-eu`.
+        moved: Vec<String>,
+        /// Each merge: `client-globex-eu → client-globex`.
+        merged: Vec<String>,
+        /// Each rename: `client-globex: Globex US`.
+        renamed: Vec<String>,
+        /// The spaces a merge archived, by id.
+        archived: Vec<String>,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -2166,11 +2191,12 @@ impl Event {
             Event::SpaceArchived { .. } => "space_archived",
             Event::SpaceRestored { .. } => "space_restored",
             Event::SpaceDeleted { .. } => "space_deleted",
+            Event::StructurePublished { .. } => "structure_published",
         }
     }
 
     /// \[experimental\] The space it happened in; `None` for [`Event::TokenUsed`],
-    /// [`Event::AccessChanged`] and [`Event::EventsDropped`], which are the server's.
+    /// [`Event::AccessChanged`], [`Event::StructurePublished`] and [`Event::EventsDropped`], which are the server's.
     pub fn space(&self) -> Option<&str> {
         match self {
             Event::ProposalCreated { space, .. }
@@ -2192,7 +2218,7 @@ impl Event {
             | Event::SpaceArchived { space, .. }
             | Event::SpaceRestored { space, .. }
             | Event::SpaceDeleted { space, .. } => Some(space),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } => None,
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } => None,
         }
     }
 
@@ -2220,6 +2246,7 @@ impl Event {
             | Event::SpaceArchived { at, .. }
             | Event::SpaceRestored { at, .. }
             | Event::SpaceDeleted { at, .. }
+            | Event::StructurePublished { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -2246,7 +2273,7 @@ impl Event {
             | Event::SpaceArchived { space, .. }
             | Event::SpaceRestored { space, .. }
             | Event::SpaceDeleted { space, .. } => *space = name.to_string(),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } => {}
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } => {}
         }
     }
 
