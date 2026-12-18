@@ -256,6 +256,20 @@ fn any<'a>(ont: &'a Ontology, name: &str) -> Option<Target<'a>> {
         .or_else(|| word(ont, name))
 }
 
+/// Whether the definition a decision row opens (`on`, `open`, as `decisions::Row` has them) is a stub a move left
+/// behind (`use: b:entity:X`): its questions went with it, so none of them is still to settle here.
+pub fn moved_away(ont: &Ontology, on: &str, open: &str) -> bool {
+    let t = match on {
+        "metric" | "variant" => metric(ont, open),
+        "word" => word(ont, open),
+        "action" | "skip" => action(ont, open),
+        "function" => function(ont, open),
+        "guardrail" | "source" => None,
+        _ => entity(ont, open),
+    };
+    gone(t).and_then(elsewhere).is_some()
+}
+
 /// One W163: the file, what it is about (as `validate` names a subject) and the sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warning {
@@ -322,7 +336,12 @@ fn gone(t: Option<Target<'_>>) -> Option<&Retired> {
 /// Each definition that isn't retired and still points at one that is.
 fn pointers(ont: &Ontology, out: &mut Vec<Warning>) {
     let mut warn = |file: &str, kind: &'static str, name: &str, lead: String, gone: &Retired| {
-        out.push(Warning { file: file.to_string(), kind, name: name.to_string(), message: format!("{}, which {}{}", lead, was_retired(gone), point_at(gone, "")) });
+        // moved to another space (`use: b:entity:X`): a change this space can make, never a pointer format 5 can't hold
+        let message = match elsewhere(gone) {
+            Some((space, moved)) => format!("{}, retired{} when {} moved to {}: move this {} to {} too, or remove it.", lead, when(gone, false).map(|w| format!(" {}", w)).unwrap_or_default(), moved, space, lead.split(' ').next().unwrap_or("definition"), space),
+            None => format!("{}, which {}{}", lead, was_retired(gone), point_at(gone, "")),
+        };
+        out.push(Warning { file: file.to_string(), kind, name: name.to_string(), message });
     };
     for l in ont.relationships.iter().filter(|l| link_retired(ont, l).is_none()) {
         if let Some(g) = gone(entity(ont, &l.to)) {
@@ -402,6 +421,14 @@ fn pointers(ont: &Ontology, out: &mut Vec<Warning>) {
             }
         }
     }
+}
+
+/// A successor in another space, `b:entity:X` (a move, specs/2026-12-18-changing-spaces-on-your-branch.md): the space
+/// and the name.
+fn elsewhere(r: &Retired) -> Option<(String, String)> {
+    let mut parts = successor(r)?.splitn(3, ':');
+    let (space, kind, name) = (parts.next()?.trim(), parts.next()?.trim(), parts.next()?.trim());
+    (!space.is_empty() && !kind.is_empty() && !name.is_empty()).then(|| (space.to_string(), name.to_string()))
 }
 
 /// `use:` as written, when it names something.
@@ -499,6 +526,23 @@ pub fn tag(r: &Retired) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_still_names_a_definition_moved_to_another_space_is_told_a_change_it_can_make() {
+        let dir = std::env::temp_dir().join(format!("lorefile-retired-pointer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: a\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/x.yaml"), "entity: X\ndescription: One sale.\nretired:\n  since: 2026-12-15\n  use: b:entity:X\n  reason: Moved to b.\nproperties:\n  x_id: { type: string, key: true }\ndecided:\n  - id: x-q\n    by: Space owner\n    statement: \"Is an X one thing or two?\"\n    status: open\n").unwrap();
+        std::fs::write(dir.join("types/y.yaml"), "entity: Y\ndescription: A refund.\nproperties:\n  y_id: { type: string, key: true }\n  x_id: { type: string }\nrelationships:\n  of_x: { to: X, via: x_id }\n").unwrap();
+        let ont = Ontology::from_raw(crate::loader::load(&dir).unwrap());
+        let said: Vec<String> = w163(&ont).iter().map(|w| w.message.clone()).collect();
+        assert!(said.iter().any(|m| m.contains("X moved to b: move this link to b too, or remove it")), "{:?}", said);
+        assert!(!said.iter().any(|m| m.contains("point it at b:")), "never a change format 5 can't hold: {:?}", said);
+        // a retired definition's questions are no longer to settle
+        assert!(crate::decisions::to_settle(&ont).iter().all(|r| !r.statement.contains("one thing or two")), "{:?}", crate::decisions::to_settle(&ont).iter().map(|r| r.statement.clone()).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_stub_may_name_its_new_home_in_another_space() {

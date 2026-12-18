@@ -130,6 +130,18 @@ pub struct Move {
     /// measured from.
     #[serde(default)]
     pub base: String,
+    /// What it came with: the entity a guardrail, a word or a link belongs to, which was moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    /// The sources copied into `to` for this change, kept in `from` too (on the change's first entry).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copied: Vec<String>,
+    /// The area it is in at the new home (an entity keeps its area's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    /// It was checked against `from`'s data: at the new home it is graded again at Publish, and checked there again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
 }
 
 impl Move {

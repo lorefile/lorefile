@@ -76,7 +76,11 @@ fn priyas_week_on_a_bucket() {
     assert!(workspace_files(&b).contains(&"workspace-branch-priya.json".to_string()), "{:?}", workspace_files(&b));
     // the move: Account to globex-eu; Customer still links to it, so a retired stub stays in acme
     let moved = ok(&a, "/s/acme/api/structure/move", "Priya", json!({ "to": "globex-eu", "names": [{ "kind": "entity", "name": "Account" }] }));
-    assert_eq!((moved["moved"].as_u64(), moved["stubs"].as_u64()), (Some(1), Some(1)), "{}", moved);
+    // the word wallet, which means Account, comes with it
+    assert_eq!((moved["moved"].as_u64(), moved["stubs"].as_u64()), (Some(2), Some(1)), "{}", moved);
+    assert!(moved.to_string().contains("wallet came with Account"), "{}", moved);
+    // its guardrails would go with it, but close_account, which stays, checks them: they stay, and the answer says so
+    assert!(moved.to_string().contains("ACC-001, ACC-002 stay in acme, since something there still names them"), "{}", moved);
     assert!(!workspace_files(&b).iter().any(|f| f.starts_with("workspace-moving-")), "the move in progress is gone once every save is in");
     // Tue: Sam changes Account on main
     ok(&a, "/s/acme/api/patch", "Sam", json!({ "op": "set_type_description", "type": "Account", "text": "A balance one customer holds, in euros." }));

@@ -81,6 +81,7 @@ fn acme(tag: &str) -> Folder {
     ]);
     space(&top, "client-northwind", &[
         ("types/herd.yaml", "entity: Herd\ndescription: A shelf of toys.\nproperties:\n  herd_id: { type: string, key: true, description: Its id. }\n"),
+        ("types/shelf.yaml", "entity: Shelf\ndescription: Where a herd stands.\nproperties:\n  shelf_id: { type: string, key: true, description: Its id. }\n"),
         ("constraints/rules.yaml", "constraints:\n  - id: NW-3\n    name: Globex keeps its orders\n    applies_to: Herd\n    rule: defined(\"client-globex:entity:Order\")\n    severity: warn\n    rationale: Northwind reads Globex's orders.\n"),
     ]);
     space(&top, "acme-base", &[("glossary.yaml", "terms:\n  - term: ROAS\n    means: Revenue\n    description: Return on ad spend.\n")]);
@@ -628,12 +629,16 @@ fn the_command_line_makes_moves_merges_splits_and_publishes() {
     ok(&["space", "new", "globex-eu", "--as", "Priya"]);
     let said = ok(&["space", "move", "client-globex", "entity:Order", "entity:Region", "entity:Refund", "--to", "globex-eu", "--as", "Priya"]);
     assert!(said.contains("Moved 3 definitions from client-globex to globex-eu") && said.contains("retired stub"), "{}", said);
+    // a move that would leave a space with no entity is refused: merge it instead
+    let (good, said) = lorefile(&["space", "move", "client-northwind", "Herd", "Shelf", "--to", "globex-eu", "--as", "Priya"]);
+    assert!(!good && said.contains("client-northwind would have no entity left") && said.contains("merge client-northwind into globex-eu instead"), "{}", said);
     let said = ok(&["space", "split", "client-northwind", "Herd", "--new", "northwind-herds", "--as", "Priya"]);
     assert!(said.contains("northwind-herds is new"), "{}", said);
     space(&f.0, "acme-old", &[("glossary.yaml", "terms:\n  - term: Old word\n    means: Thing\n    description: Kept from before.\n")]);
     ok(&["space", "merge", "acme-old", "--into", "acme-base", "--as", "Priya"]);
     let status = ok(&["space", "status", "--as", "Priya"]);
-    assert!(status.starts_with("Priya: new space globex-eu, new space northwind-herds, 3 definitions moved from client-globex, 1 definition moved from client-northwind, acme-old merged into acme-base"), "{}", status);
+    assert!(status.starts_with("Priya: new space globex-eu, new space northwind-herds, 3 definitions moved from client-globex, 2 definitions moved from client-northwind, acme-old merged into acme-base"), "{}", status);
+    assert!(status.contains("NW-3 (came with Herd)"), "Herd's guardrail went with it: {}", status);
     // a move the target can't check is refused, and says so
     let (good, said) = lorefile(&["space", "move", "acme-base", "term:ROAS", "--to", "nowhere", "--as", "Priya"]);
     assert!(!good && said.contains("no space named 'nowhere'"), "{}", said);
@@ -647,4 +652,210 @@ fn the_command_line_makes_moves_merges_splits_and_publishes() {
     assert!(fs::read_to_string(f.0.join(".lorefile/spaces.json")).unwrap_or_default().contains("acme-old"), "archived");
     assert!(git(&globex, &["log", "-1", "--format=%an%n%s", "main"]).contains("Dana"), "published by Dana");
     assert!(records(&f.0).is_empty(), "{:?}", records(&f.0));
+}
+
+// ---- the release review's findings (review-ontology.md, walk-findings.md) ----------------------------------------
+
+/// Spaces `a` and `b` beside acme's: in `a`, X (bound to shop_db, with an open question, in the area Sales), the
+/// guardrail X-001 on it and the word takings meaning X.amount; Y, which stays and links to X; P and Q joined by a
+/// link in a file of its own, with a guardrail on that link. In `b`, Z.
+fn ab(top: &Path) {
+    space(top, "a", &[
+        ("ontology.yaml", "name: a\nformat: 5\ndescription: The a space.\nareas:\n  - name: Sales\n    description: What is sold.\n    entities: [X, Y, P, Q]\n"),
+        ("types/x.yaml", "entity: X\ndescription: One sale.\nproperties:\n  x_id: { type: string, key: true, description: Its id. }\n  amount: { type: number, description: What it came to. }\nsource:\n  connection: shop_db\n  table: sales\n  key: x_id\ndecided:\n  - id: x-q\n    by: Space owner\n    statement: \"Is an X one thing or two?\"\n    status: open\n"),
+        ("types/y.yaml", "entity: Y\ndescription: A refund of a sale.\nproperties:\n  y_id: { type: string, key: true, description: Its id. }\n  x_id: { type: string, description: The sale. }\nrelationships:\n  of_x: { to: X, cardinality: many-to-one, via: x_id, description: The sale it refunds. }\n"),
+        ("types/p.yaml", "entity: P\ndescription: A part.\nproperties:\n  p_id: { type: string, key: true, description: Its id. }\n  q_id: { type: string, description: Its kit. }\n"),
+        ("types/q.yaml", "entity: Q\ndescription: A kit.\nproperties:\n  q_id: { type: string, key: true, description: Its id. }\n"),
+        ("relationships/p_of_q.yaml", "relationship: p_of_q\nfrom: P\nto: Q\ncardinality: many-to-one\nvia: q_id\ndescription: The kit a part is in.\n"),
+        ("constraints/rules.yaml", "constraints:\n  - id: X-001\n    name: A sale is never negative\n    applies_to: X\n    rule: amount == null || amount >= 0.0\n    severity: block\n    rationale: A negative sale is a refund.\n  - id: PQ-001\n    name: A part names its kit\n    applies_to: p_of_q\n    rule: p.q_id != null\n    severity: warn\n    rationale: A part without a kit is lost.\n"),
+        ("glossary.yaml", "terms:\n  - term: takings\n    means: X.amount\n    description: What a sale came to.\n"),
+        ("sources/shop.yaml", "sources:\n  - connection: shop_db\n    kind: postgres\n    description: The shop's database.\n"),
+    ]);
+    space(top, "b", &[("types/z.yaml", "entity: Z\ndescription: A thing in b.\nproperties:\n  z_id: { type: string, key: true, description: Its id. }\n")]);
+}
+
+/// B1, B2, B4, B6, S17 and the grade nit: an entity moves with its guardrails, its words, its link in a file of its
+/// own, the source it reads (copied) and its area; a stub left behind keeps no open question; the preview and the
+/// card say all of it.
+#[test]
+fn an_entity_takes_what_belongs_to_it_and_its_stub_asks_nothing() {
+    if !has_git() {
+        return;
+    }
+    let a = start("belongs", false);
+    ab(&a.f.0);
+    let (sa, sb) = (a.f.0.join("a"), a.f.0.join("b"));
+    // the preview names what comes along and what is copied
+    let (_, pv) = a.priya.post("/s/a/api/structure/preview", json!({ "to": "b", "names": names(&[("entity", "X")]) }));
+    assert_eq!(pv["ok"], true, "{}", pv);
+    let along: Vec<&str> = pv["moves"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+    assert!(along.contains(&"X-001") && along.contains(&"takings"), "the guardrail and the word go with X: {}", pv);
+    assert!(pv["copied"].as_array().unwrap().iter().any(|c| c == "shop_db"), "the source X reads is copied: {}", pv);
+    assert!(pv["areas"].to_string().contains("Sales"), "X keeps its area: {}", pv);
+    a.priya.ok("/s/a/api/structure/move", json!({ "to": "b", "names": names(&[("entity", "X")]) }));
+    let rules_b = git(&sb, &["grep", "-l", "X-001", "drafts/priya"]);
+    assert!(!rules_b.is_empty(), "X-001 is in b on the branch");
+    assert!(git(&sb, &["grep", "-l", "takings", "drafts/priya"]).len() > 0, "takings is in b");
+    assert!(git(&sb, &["grep", "-l", "shop_db", "drafts/priya", "--", "sources"]).len() > 0, "shop_db is copied into b");
+    assert!(show(&sb, "drafts/priya:ontology.yaml").contains("Sales") && show(&sb, "drafts/priya:ontology.yaml").contains("X"), "X is in b's area Sales: {}", show(&sb, "drafts/priya:ontology.yaml"));
+    let stub = show(&sa, "drafts/priya:types/x.yaml");
+    assert!(stub.contains("use: b:entity:X") && !stub.contains("status: open"), "the stub keeps no open question: {}", stub);
+    assert!(!show(&sa, "drafts/priya:constraints/rules.yaml").contains("X-001"), "X-001 left a");
+    assert!(show(&sa, "drafts/priya:sources/shop.yaml").contains("shop_db"), "a keeps its source too (copied, not moved)");
+    let settle = a.priya.get("/s/a/api/settle").to_string();
+    assert!(!settle.contains("Is an X one thing"), "a retired stub asks nothing: {}", settle);
+    // a link in a file of its own goes with its two ends, and its guardrail with it
+    a.priya.ok("/s/a/api/structure/move", json!({ "to": "b", "names": names(&[("entity", "P"), ("entity", "Q")]) }));
+    assert!(show(&sb, "drafts/priya:relationships/p_of_q.yaml").contains("from: P"), "the link moved");
+    assert!(show(&sa, "drafts/priya:relationships/p_of_q.yaml").is_empty(), "and left a");
+    assert!(git(&sb, &["grep", "-l", "PQ-001", "drafts/priya"]).len() > 0, "its guardrail too");
+    // the card says what came along and what was copied
+    let card = a.priya.get("/api/structure")["mine"].clone();
+    let words = card.to_string();
+    assert!(words.contains("came with X") && words.contains("shop_db"), "{}", card);
+    a.priya.ok("/api/structure/publish", json!({}));
+    assert!(show(&sb, "main:types/x.yaml").contains("entity: X") && show(&sb, "main:relationships/p_of_q.yaml").contains("p_of_q"));
+    let settle_b = a.lee.get("/s/b/api/settle").to_string();
+    assert!(settle_b.contains("Is an X one thing"), "the question moved with X: {}", settle_b);
+    a.server.stop().unwrap();
+}
+
+/// B5: keep both, renamed: what the merge moved from that space follows the new name, and back when the choice changes.
+#[test]
+fn keep_both_points_what_the_merge_moved_at_the_new_name() {
+    if !has_git() {
+        return;
+    }
+    let a = start("keepboth", false);
+    let top = &a.f.0;
+    space(top, "shop", &[("types/customer.yaml", "entity: Customer\ndescription: A shopper.\nproperties:\n  customer_id: { type: string, key: true, description: Its id. }\n")]);
+    space(top, "soft", &[
+        ("types/customer.yaml", "entity: Customer\ndescription: A paying company.\nproperties:\n  customer_id: { type: string, key: true, description: Its id. }\n"),
+        ("types/subscription.yaml", "entity: Subscription\ndescription: A plan a customer pays for.\nproperties:\n  subscription_id: { type: string, key: true, description: Its id. }\n  customer_id: { type: string, description: Who pays. }\nrelationships:\n  subscribed_by: { to: Customer, cardinality: many-to-one, via: customer_id, description: Who pays for it. }\n"),
+    ]);
+    let shop = top.join("shop");
+    a.priya.ok("/s/soft/api/structure/merge", json!({ "into": "shop" }));
+    let choose = |c: &str, r: Option<&str>| a.priya.ok("/s/soft/api/structure/choose", json!({ "kind": "entity", "name": "Customer", "choice": c, "rename": r }));
+    choose("both", Some("SaasCustomer"));
+    let sub = show(&shop, "drafts/priya:types/subscription.yaml");
+    assert!(sub.contains("to: SaasCustomer"), "the moved link follows the new name: {}", sub);
+    choose("keep", None);
+    let sub = show(&shop, "drafts/priya:types/subscription.yaml");
+    assert!(sub.contains("to: Customer") && !sub.contains("SaasCustomer"), "and back: {}", sub);
+    a.server.stop().unwrap();
+}
+
+/// S13, S14, S18, the walk's split name, and the nits in words: what an AI is told and checked, the hint that led
+/// nowhere, "an entity", a move up into a base is promote's, a split keeps the name typed.
+#[test]
+fn moves_say_the_right_thing_to_people_and_ais() {
+    if !has_git() {
+        return;
+    }
+    let a = start("words", false);
+    let addr = a.server.addr();
+    let top = &a.f.0;
+    // S13: the tool says move, never copy
+    let tools = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", AGENT)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string()).json();
+    let desc = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "propose_patch").unwrap()["description"].as_str().unwrap().to_string();
+    assert!(desc.contains("never an add there and a delete here"), "{}", desc);
+    // S14: an AI's move that can't work is said at once, with what it needs; nothing is kept
+    let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let call = |args: Json| -> (String, bool) {
+        let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "propose_patch", "arguments": args } });
+        let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string()).json();
+        (r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string(), r["result"]["isError"].as_bool().unwrap_or(false))
+    };
+    let (text, err) = call(json!({ "op": "move", "space": "client-globex", "to": "acme-base", "names": names(&[("entity", "Refund")]) }));
+    assert!(err && text.contains("Order"), "checked when made: {}", text);
+    assert!(records(top).iter().all(|r| !r.starts_with("workspace-suggested-")), "nothing kept");
+    let (text, err) = call(json!({ "op": "move", "space": "client-globex", "to": "acme-base", "names": names(&[("entity", "Region")]) }));
+    assert!(!err && !text.contains("a new space is made"), "a plain move makes no space: {}", text);
+    // S18: no hint toward `uses:`
+    let (_, j) = a.priya.post("/s/client-globex/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Refund")]) }));
+    assert!(!j["error"].as_str().unwrap().contains("uses:"), "{}", j);
+    // "an entity"
+    space(top, "shop2", &[("types/order.yaml", "entity: Order\ndescription: Another shop's order.\nproperties:\n  order_id: { type: string, key: true, description: Its id. }\n")]);
+    let (_, j) = a.priya.post("/s/client-globex/api/structure/move", json!({ "to": "shop2", "names": names(&[("entity", "Order"), ("entity", "Refund")]) }));
+    assert!(j["error"].as_str().unwrap().contains("has an entity Order"), "{}", j);
+    // a move up into a base is promote's
+    space(top, "kid", &[("ontology.yaml", "name: kid\nformat: 5\ndescription: Built on b.\nuses:\n  - { space: acme-base }\n"), ("types/toy.yaml", "entity: Toy\ndescription: A toy.\nproperties:\n  toy_id: { type: string, key: true, description: Its id. }\n")]);
+    let (_, j) = a.priya.post("/s/kid/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Toy")]) }));
+    assert!(j["error"].as_str().unwrap().contains("promote"), "{}", j);
+    // walk 1: a split keeps the name typed
+    a.priya.ok("/s/client-globex/api/structure/split", json!({ "name": "Globex EU", "names": names(&[("entity", "Region")]) }));
+    assert!(show(&top.join("globex-eu"), "main:ontology.yaml").contains("name: Globex EU"), "{}", show(&top.join("globex-eu"), "main:ontology.yaml"));
+    a.server.stop().unwrap();
+}
+
+/// S16, walk 5 and the "Keep both" nit, on the page's own code.
+#[test]
+fn the_page_moves_a_metric_as_a_metric_and_shows_the_bar_only_when_there_is_something() {
+    let page = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/index.html")).unwrap();
+    assert!(!page.contains("logic: 'function'"), "the Logic page holds metrics and functions");
+    assert!(page.contains("function stKindOf("), "the kind is worked out from the route");
+    assert!(!page.contains("name + 'Eu'"), "no example's name pre-filled");
+    assert!(page.contains("function stMenuItems("), "New space, Split and Merge are in the ⋯ menu");
+    assert!(!page.contains("Change spaces, on your branch</span>"), "no bar on every Home");
+}
+
+/// B1 with the templates, S15 and the `space` help: a Services space merges into a SaaS one (their links come
+/// along); after the merge is published an AI over stdio no longer sees the archived space; `lorefile space --help`
+/// says every command.
+#[cfg(feature = "cli")]
+#[test]
+fn templates_merge_an_archived_space_is_gone_over_stdio_and_the_help_says_it_all() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("tmerge");
+    let bin = env!("CARGO_BIN_EXE_lorefile");
+    let lorefile = |args: &[&str]| -> (bool, String) {
+        let o = std::process::Command::new(bin).args(["--dir", f.0.to_str().unwrap()]).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    for (id, t) in [("sw", "saas"), ("svc", "services")] {
+        let d = f.0.join(id);
+        let o = std::process::Command::new(bin).args(["init", d.to_str().unwrap(), "--template", t]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        if !d.join(".git").exists() {
+            git(&d, &["init", "-q", "-b", "main"]);
+            fs::write(d.join(".gitignore"), ".lorefile/\n").unwrap();
+            git(&d, &["add", "-A"]);
+            git(&d, &["commit", "-q", "-m", "first"]);
+        }
+    }
+    let (good, said) = lorefile(&["space", "merge", "svc", "--into", "sw", "--as", "Priya"]);
+    assert!(good, "a Services space merges into a SaaS space: {}", said);
+    assert!(show(&f.0.join("sw"), "drafts/priya:relationships/part_of_engagement.yaml").contains("part_of_engagement"), "its link came along");
+    // the merge of a plain space, published: its space is archived, and gone for an AI over stdio
+    space(&f.0, "old", &[("types/thing.yaml", "entity: Thing\ndescription: An old thing.\nproperties:\n  thing_id: { type: string, key: true, description: Its id. }\n")]);
+    let (good, said) = lorefile(&["space", "status", "--as", "Priya"]);
+    assert!(good, "{}", said);
+    let (good, said) = lorefile(&["space", "merge", "old", "--into", "acme-base", "--as", "Sam"]);
+    assert!(good, "{}", said);
+    let (good, said) = lorefile(&["space", "publish", "--as", "Sam", "--by", "Dana"]);
+    assert!(good, "{}", said);
+    let mut child = std::process::Command::new(bin).args(["--dir", f.0.to_str().unwrap(), "mcp"]).env("GIT_CONFIG_GLOBAL", "/dev/null").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        for m in [json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } }), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "spaces", "arguments": {} } }), json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "summary", "arguments": { "space": "old" } } })] {
+            writeln!(stdin, "{}", m).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    let lines: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let init = lines.iter().find(|l| l["id"] == 1).unwrap().to_string();
+    let spaces = lines.iter().find(|l| l["id"] == 2).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    let summary = lines.iter().find(|l| l["id"] == 3).unwrap().to_string();
+    assert!(!spaces.contains("\"old\"") && !init.contains(" old"), "the archived space isn't listed: {} {}", spaces, init);
+    assert!(summary.contains("no space named 'old'"), "{}", summary);
+    // the help
+    let (_, help) = lorefile(&["space", "--help"]);
+    for w in ["move", "merge", "split", "publish", "status", "update", "new"] {
+        assert!(help.contains(w), "space --help says {}: {}", w, help);
+    }
+    let (_, help) = lorefile(&["space", "move", "--help"]);
+    assert!(help.contains("--to <TO>") && help.lines().any(|l| l.contains("--to") && l.split("--to <TO>").nth(1).is_some_and(|r| !r.trim().is_empty())) || help.contains("The space they go to"), "{}", help);
 }

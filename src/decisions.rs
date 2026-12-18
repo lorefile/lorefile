@@ -511,7 +511,8 @@ pub fn replaced(rows: &[Row]) -> std::collections::HashSet<usize> {
 pub fn to_settle(ont: &Ontology) -> Vec<Row> {
     let rows = all(ont);
     let gone = replaced(&rows);
-    rows.into_iter().enumerate().filter(|(i, d)| (d.status == "open" || d.status == "conflict") && !gone.contains(i)).map(|(_, d)| d).collect()
+    // a stub a move left behind asks nothing: its questions went with it (changing spaces, B4 of the release review)
+    rows.into_iter().enumerate().filter(|(i, d)| (d.status == "open" || d.status == "conflict") && !gone.contains(i) && !crate::retired::moved_away(ont, d.on, &d.open)).map(|(_, d)| d).collect()
 }
 
 /// How an AI's own working rule starts when it was saved as an open question (W184, 0.4.21): an instruction

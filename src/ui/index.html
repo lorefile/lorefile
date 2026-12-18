@@ -1807,12 +1807,13 @@ const asidePanel = (inner) => panel('aside', 'Notes', inner);
 let SUMMARY_MD = '#', MODE = ['', ''];
 // the mode pill says the long words where there is room and shortens on a tablet; on a phone it moves into "⋯"
 function setMode(long, short){ MODE = [long, short]; const el = $('h-mode'); if (el) { el.innerHTML = `<span class="long">${esc(long)}</span><span class="short">${esc(short)}</span>`; el.title = long; } }
-// "⋯" always holds Reload, Summary.md and Connect an agent (plus the mode on a phone); nothing else moves in or out (UI-16).
+// "⋯" always holds Reload, Summary.md and Connect an agent (plus the mode on a phone); nothing else moves in or out (UI-16),
+// except, in a workspace of several spaces where you may change this one, New space on my branch, Split… and Merge into…
 // An app may replace Connect an agent with its own link, or hide it (issue 137)
 function headerMenu(open){
   const m = $('h-menu'), b = $('h-more'); if (!m || !b) return;
   const on = open === undefined ? m.hidden : open, ca = pageItem('connect_agent');
-  if (on) m.innerHTML = `<div class="mi-note phone-only">${esc(MODE[0])}</div>${ME() ? `<button type="button" class="mi phone-only" role="menuitem" onclick="headerMenu(false);askName('change')">${icon('people')}${esc(ME())}${PERSON() ? '' : ' · Change'}</button>` : ''}<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);reload()">${icon('reload')}Reload</button><a class="mi" role="menuitem" href="${esc(SUMMARY_MD)}" target="_blank" rel="noopener" onclick="headerMenu(false)">${icon('document')}Summary.md</a>${ca === undefined ? `<button type="button" class="mi" role="menuitem" ${O ? '' : 'disabled'} onclick="headerMenu(false);connectPop(true)">${icon('plug')}Connect an agent</button>` : ca ? `<a class="mi" role="menuitem" href="${linkHref(ca)}" onclick="headerMenu(false)">${icon('plug')}${esc(ca.label)}</a>` : ''}`;
+  if (on) m.innerHTML = `<div class="mi-note phone-only">${esc(MODE[0])}</div>${ME() ? `<button type="button" class="mi phone-only" role="menuitem" onclick="headerMenu(false);askName('change')">${icon('people')}${esc(ME())}${PERSON() ? '' : ' · Change'}</button>` : ''}<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);reload()">${icon('reload')}Reload</button><a class="mi" role="menuitem" href="${esc(SUMMARY_MD)}" target="_blank" rel="noopener" onclick="headerMenu(false)">${icon('document')}Summary.md</a>${stMenuItems()}${ca === undefined ? `<button type="button" class="mi" role="menuitem" ${O ? '' : 'disabled'} onclick="headerMenu(false);connectPop(true)">${icon('plug')}Connect an agent</button>` : ca ? `<a class="mi" role="menuitem" href="${linkHref(ca)}" onclick="headerMenu(false)">${icon('plug')}${esc(ca.label)}</a>` : ''}`;
   m.hidden = !on; b.setAttribute('aria-expanded', String(on));
   if (on) { const first = m.querySelector('.mi:not([disabled])'); if (first) first.focus(); }
 }
@@ -9408,10 +9409,23 @@ boot();
 // ---------- changing a workspace's spaces on your branch (specs/2026-12-18-changing-spaces-on-your-branch.md) ----------
 // A banner over every screen: your branch's changes of structure (Publish or Ask for review, Update my branch, the
 // card with Undo, each clash and merge choice), the cards asked of you, an AI's suggestions, and a publish in
-// progress ("Publishing… 2 of 4 steps · Finish"). On a definition's page, Move to…; on Home, New space on my
-// branch, Split… and Merge into…. Everything is a call to /api/structure…, which decides who may.
+// progress ("Publishing… 2 of 4 steps · Finish"). On a definition's page, Move to…; in the header's ⋯ menu, New
+// space on my branch, Split… and Merge into…. Everything is a call to /api/structure…, which decides who may.
 let STRUCT = null, STRUCT_AT = -1, STRUCT_OPEN = false;
-const ST_KIND = { entities: 'entity', words: 'term', rules: 'guardrail', actions: 'action', logic: 'function' };
+const ST_KIND = { entities: 'entity', words: 'term', rules: 'guardrail', actions: 'action' };
+// what a definition's page moves: the Logic page holds metrics and functions (`fn:` before a function's name)
+function stKindOf(screen, arg){
+  if (!arg || arg === 'new') return null;
+  if (screen === 'logic') return String(arg).startsWith(FN) ? ['function', String(arg).slice(FN.length)] : ['metric', arg];
+  return ST_KIND[screen] ? [ST_KIND[screen], arg] : null;
+}
+// New space on my branch, Split… and Merge into…, in the header's ⋯ menu where this space may change
+function stMayChange(){ const S = STRUCT; if (!S || !S.on || ro() || !SPACES || SPACES.single || READING) return null; const here = (S.spaces || []).find(x => x.id === SPACE); return here && here.may_move ? S : null; }
+function stMenuItems(){
+  const S = stMayChange(); if (!S) return '';
+  const item = (fn, label) => `<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);${fn}()">${icon('layers')}${esc(label)}</button>`;
+  return (S.may_make_space ? item('stNewSpace', 'New space on my branch') + item('stSplit', 'Split ' + SPACE + '…') : '') + item('stMerge', 'Merge ' + SPACE + ' into…');
+}
 async function loadStructure(){ try { STRUCT = await api(B + '/api/structure'); } catch (e) { STRUCT = null; } STRUCT_AT = LOADED_AT; renderDraft(); }
 function stPublishFromChip(){ if (!STRUCT || !STRUCT.mine) { go('publish'); return; } STRUCT_OPEN = true; if (STRUCT.mine.button === 'Ask for review') stDo('ask', {}); else stPublish(); }
 async function structureBanner(v){
@@ -9434,13 +9448,12 @@ async function structureBanner(v){
   for (const c of (S.asked_of_me || [])) h += `<div class="st-banner"><span class="st-sp"><b>${esc(c.headline)}</b>${c.asked && c.asked.says ? ' · “' + esc(c.asked.says) + '”' : ''}</span><button type="button" class="small" onclick="stDo('accept',{draft:${jq(c.draft)}})">Accept and publish</button><button type="button" class="lnk" onclick="stNotNow(${jq(c.draft)})">Not now</button></div>` + (STRUCT_OPEN ? stCard(c, false) : '');
   for (const g of (S.suggested || [])) h += `<div class="st-banner"><span class="st-sp">${esc(g.words)}${g.reason ? ' · “' + esc(g.reason) + '”' : ''}</span><button type="button" class="small" onclick="stDo('suggested/accept',{id:${jq(g.id)}})">Accept onto my branch</button><button type="button" class="lnk" onclick="stDo('suggested/not_now',{id:${jq(g.id)}})">Set aside</button></div>`;
   // what this screen offers: Move to… on a definition, the space's own changes on Home
-  const kind = ST_KIND[route.screen], here = (S.spaces || []).find(x => x.id === SPACE);
-  if (S.on && !ro() && here && here.may_move) {
-    if (kind && route.arg && route.arg !== 'new') {
-      const to = (S.spaces || []).filter(x => x.id !== SPACE && x.may_move);
-      if (to.length) h += `<div class="st-banner"><span class="st-sp">Move this ${esc(kind === 'term' ? 'word' : kind)} to another space, on your branch</span><select id="st-to" aria-label="Move it to">${to.map(x => `<option value="${esc(x.id)}">${esc(x.id)}</option>`).join('')}</select><button type="button" class="small" onclick="stMove(${jq(kind)},${jq(route.arg)})">Move to…</button></div>`;
-    }
-    if (route.screen === 'home' || route.screen === '') h += `<div class="st-banner"><span class="st-sp">Change spaces, on your branch</span>${S.may_make_space ? `<button type="button" class="lnk" onclick="stNewSpace()">New space on my branch</button><button type="button" class="lnk" onclick="stSplit()">Split…</button>` : ''}<button type="button" class="lnk" onclick="stMerge()">Merge into…</button></div>`;
+  // (New space, Split and Merge are in the header's ⋯ menu: a bar on every Home was noise, walk 5)
+  const it = stKindOf(route.screen, route.arg);
+  if (it && stMayChange()) {
+    const [kind, name] = it;
+    const to = (S.spaces || []).filter(x => x.id !== SPACE && x.may_move);
+    if (to.length) h += `<div class="st-banner"><span class="st-sp">Move this ${esc(kind === 'term' ? 'word' : kind)} to another space, on your branch</span><select id="st-to" aria-label="Move it to">${to.map(x => `<option value="${esc(x.id)}">${esc(x.id)}</option>`).join('')}</select><button type="button" class="small" onclick="stMove(${jq(kind)},${jq(name)})">Move to…</button></div>`;
   }
   if (h) m.insertAdjacentHTML('afterbegin', `<div class="st-wrap">${h}</div>`);
 }
@@ -9472,7 +9485,11 @@ async function stPreview(to, names){
   const what = names.map(n => n.name).join(', ');
   let body = `<b>Move ${esc(what)} to ${esc(to)}</b><div class="hint">On your branch: your AIs read it there at once; everyone else reads main until you publish.</div>`;
   if (r.ok) {
-    body += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.stub ? ' (a retired stub stays here: something still names it)' : '')))}`;
+    body += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.with ? ' (comes with ' + m.with + ')' : '') + (m.stub ? ' (a retired stub stays here: something still names it)' : '')))}`;
+    if ((r.stays || []).length) body += `<div>Stays here (something here still names it)</div>${list(r.stays)}`;
+    if ((r.copied || []).length) body += `<div>Copied there, and kept here too</div>${list(r.copied.map(c => 'the source ' + c))}`;
+    if ((r.areas || []).length) body += `<div>Areas</div>${list(r.areas)}`;
+    if ((r.checked || []).length) body += `<div class="hint">Checked against the data here; at its new home it is accepted until it is checked there: ${esc(r.checked.join(', '))}</div>`;
     if ((r.pointed || []).length) body += `<div>Pointed at its new home</div>${list(r.pointed)}`;
     body += `<div><button type="button" class="small" id="st-go">Move on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
   } else {
@@ -9486,7 +9503,7 @@ async function stPreview(to, names){
   const go = el.querySelector('#st-go');
   if (go) go.onclick = () => { const more = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); el.remove(); if (more.length) stPreview(to, names.concat(more)); else stDo('move', { space: SPACE, to, names }); };
 }
-function stChoose(from, kind, name, choice){ const body = { space: from, kind, name, choice }; if (choice === 'both') { const n = prompt(`Keep both: the new name for ${from}’s ${name}`, name + 'Eu'); if (!n) return; body.rename = n; } stDo('choose', body); }
+function stChoose(from, kind, name, choice){ const body = { space: from, kind, name, choice }; if (choice === 'both') { const n = prompt(`Keep both: the new name for ${from}’s ${name} (what was moved from ${from} follows it)`, ''); if (!n) return; body.rename = n; } stDo('choose', body); }
 // a new space on your branch: its name, and Blank or business templates (one or two), as New space offers them
 async function stNewSpace(){
   let t = []; try { const j = await api(B + '/api/space_templates'); t = (j && (j.templates || j)) || []; } catch (e) {}
@@ -9495,13 +9512,16 @@ async function stNewSpace(){
   el.innerHTML = `<b>New space on your branch</b><div class="hint">You, the workspace’s owner and whoever could accept your branch see it; it goes live at Publish.</div><label>Name <input id="st-nm" type="text"></label><div>Start from</div><label><input type="radio" name="st-from" value="blank" checked> Blank</label>${t.map(x => `<label><input type="checkbox" class="st-t" value="${esc(x.name)}"> ${esc(x.title || x.name)}</label>`).join('')}<div><button type="button" class="small" id="st-go">Make it on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
   document.body.appendChild(el);
   el.querySelector('#st-no').onclick = () => el.remove();
+  const blank = el.querySelector('input[name=st-from]');
+  el.querySelectorAll('.st-t').forEach(c => c.onchange = () => { blank.checked = !el.querySelector('.st-t:checked'); });
+  blank.onchange = () => { if (blank.checked) el.querySelectorAll('.st-t').forEach(c => { c.checked = false; }); };
   el.querySelector('#st-go').onclick = () => { const name = el.querySelector('#st-nm').value.trim(); const picked = [...el.querySelectorAll('.st-t:checked')].map(c => c.value); el.remove(); if (name) stDo('space', { name, from: picked.length ? 'template:' + picked.join(',') : 'blank' }); };
 }
 function stMerge(){ const to = (STRUCT && STRUCT.spaces || []).filter(x => x.id !== SPACE && x.may_move).map(x => x.id); const into = prompt(`Merge ${SPACE} into which space? (${to.join(', ')})\nEverything of its own moves; ${SPACE} is archived at Publish, never deleted.`); if (into) stDo('merge', { space: SPACE, into: into.trim() }); }
 function stSplit(){
-  const all = [].concat((O.types || []).filter(t => !t.comes_from).map(t => ['entity', t.name]), (O.glossary || []).filter(g => !g.comes_from).map(g => ['term', g.term]), (O.metrics || []).filter(x => !x.comes_from).map(x => ['metric', x.name]));
+  const all = [].concat((O.types || []).filter(t => !t.comes_from).map(t => ['entity', t.name]), (O.glossary || []).filter(g => !g.comes_from).map(g => ['term', g.term]), (O.metrics || []).filter(x => !x.comes_from).map(x => ['metric', x.name]), (O.constraints || []).filter(c => !c.comes_from).map(c => ['guardrail', c.id]), (O.actions || []).filter(a => !a.comes_from).map(a => ['action', a.action]), (O.functions || []).filter(f => !f.comes_from).map(f => ['function', f.name]));
   const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
-  el.innerHTML = `<b>Split ${esc(SPACE)}</b><div class="hint">A new space on your branch, with the definitions you tick moved into it. It goes live at Publish.</div><label>New space <input id="st-new" type="text"></label>${all.map(([k, n], i) => `<label><input type="checkbox" id="st-x${i}" data-k="${esc(k)}" data-n="${esc(n)}"> ${esc(n)} <span class="hint">${esc(k === 'term' ? 'word' : k)}</span></label>`).join('')}<div><button type="button" class="small" id="st-go">Split on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  el.innerHTML = `<b>Split ${esc(SPACE)}</b><div class="hint">A new space on your branch, with the definitions you tick moved into it; an entity’s guardrails, words and links go with it. It goes live at Publish.</div><label>New space <input id="st-new" type="text"></label>${all.map(([k, n], i) => `<label><input type="checkbox" id="st-x${i}" data-k="${esc(k)}" data-n="${esc(n)}"> ${esc(n)} <span class="hint">${esc(k === 'term' ? 'word' : k)}</span></label>`).join('')}<div><button type="button" class="small" id="st-go">Split on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
   document.body.appendChild(el);
   el.querySelector('#st-no').onclick = () => el.remove();
   el.querySelector('#st-go').onclick = () => { const names = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); const name = el.querySelector('#st-new').value.trim(); el.remove(); if (name && names.length) stDo('split', { space: SPACE, name, names }); };

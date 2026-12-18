@@ -1242,6 +1242,21 @@ fn name_value(id: &str) -> String {
     if plain { id.to_string() } else { quoted(id) }
 }
 
+/// A new space's manifest with its `name:` the name a person typed ("Globex EU"), not its id: what a space made on a
+/// branch is called (changing spaces, walk 1 of the release review). False when it says that already.
+pub(crate) fn titled(dir: &Path, title: &str) -> Result<bool> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let path = dir.join("ontology.yaml");
+    let text = std::fs::read_to_string(&path)?;
+    let want = format!("name: {}", name_value(&title));
+    let Some(line) = text.lines().find(|l| l.starts_with("name:")) else { return Ok(false) };
+    if title.is_empty() || line == want {
+        return Ok(false);
+    }
+    std::fs::write(&path, text.replacen(line, &want, 1))?;
+    Ok(true)
+}
+
 fn write_blank(dir: &Path, id: &str, title: &str) -> Result<()> {
     std::fs::create_dir_all(dir.join("types"))?;
     let text = format!(

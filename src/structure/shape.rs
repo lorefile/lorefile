@@ -63,6 +63,10 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
             let _ = std::fs::remove_dir_all(&space.dir);
             return Err(format!("{} could not start a history of its own ({}), and a space on a branch needs one: nothing was made", space.id, space.history.clone().unwrap_or_default()));
         }
+        // called what the person typed, on main with the space (its id stays its folder's)
+        if crate::spaces::titled(&space.dir, name).map_err(|e| format!("{:#}", e))? {
+            crate::edit::join_history(&space.dir, who.by, &format!("Named {}", name.trim()))?;
+        }
         ws.reg.lock().unwrap_or_else(|e| e.into_inner()).add_space(space.clone());
         // a template's files: on the person's branch in the new space, one commit, in this same save (one space)
         if let Some(names) = &templates {
@@ -196,14 +200,17 @@ pub fn merge(ws: &Ws, who: &Who, from: &str, into: &str) -> Result<String, Strin
         }
     }
     let people: Vec<String> = crate::team::list(ws.root).unwrap_or_default().into_iter().filter(|r| r.access.every_role().is_none() && r.access.role_in(from).is_some() && r.access.role_in(into).is_none()).map(|r| r.name).collect();
+    moves::finish(ws, who.draft)?;
+    let done = if go.is_empty() { None } else { Some(moves::move_defs(ws, who, &go, from, into, &How { merge: true, ..Default::default() })?) };
+    // its sources are copied into `into` (those `into` has of the same name are its own); what stays in the archive
+    let copied: Vec<String> = done.as_ref().map(|d| d.moved.iter().flat_map(|m| m.copied.clone()).collect()).unwrap_or_default();
+    let left = vf.ont.sources.values().filter(|s| vf.ont.layer_of(&s.file).is_none() && !copied.contains(&s.connection) && !vt.ont.sources.contains_key(&s.connection)).count();
     let mut stays: Vec<String> = Vec::new();
-    for (n, one) in [(vf.ont.sources.len(), "source"), (vf.ont.questions.len(), "known question"), (vf.ont.field_sets.len(), "field set")] {
+    for (n, one) in [(left, "source"), (vf.ont.questions.len(), "known question"), (vf.ont.field_sets.len(), "field set")] {
         if n > 0 {
             stays.push(count(n, one));
         }
     }
-    moves::finish(ws, who.draft)?;
-    let done = if go.is_empty() { None } else { Some(moves::move_defs(ws, who, &go, from, into, &How { merge: true, ..Default::default() })?) };
     let merge = Merge { from: from.into(), into: into.into(), same: same.clone(), people: people.clone(), add_people: None, stays: stays.clone(), base };
     ws.record(who.draft, who.person, |r| {
         if !r.merges.iter().any(|m| m.from == merge.from) {
@@ -212,6 +219,9 @@ pub fn merge(ws: &Ws, who: &Who, from: &str, into: &str) -> Result<String, Strin
         Ok(())
     })?;
     let mut said = vec![format!("Merged {} into {} on your branch: {} move{}", from, into, count(go.len(), "definition"), if done.is_some() { "" } else { " (nothing to move)" })];
+    if !copied.is_empty() {
+        said.push(format!("The source{} {} {} copied into {}", if copied.len() == 1 { "" } else { "s" }, copied.join(", "), if copied.len() == 1 { "is" } else { "are" }, into));
+    }
     if !same.is_empty() {
         said.push(format!("{} in both wait for your choice ({})", count(same.len(), "name"), same.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")));
     }

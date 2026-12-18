@@ -102,7 +102,7 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
     }
     for m in &r.merges {
         for s in m.same.iter().filter(|s| s.choice.is_none()) {
-            out.push(format!("{} has a {} {} too: keep {}'s, take {}'s, or keep both", m.into, super::kind_words(&s.kind), s.name, m.into, m.from));
+            out.push(format!("{} has {} {} too: keep {}'s, take {}'s, or keep both", m.into, super::moves::a_kind(&s.kind), s.name, m.into, m.from));
         }
         let on = crate::workspace::built_on(ws.root, &m.from);
         if !on.is_empty() {

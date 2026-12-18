@@ -76,8 +76,8 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
             "from": from,
             "to": to,
             "merge": these.iter().any(|m| m.merge),
-            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub })).collect::<Vec<_>>(),
-            "words": format!("{} → {}: {}", from, to, these.iter().map(|m| match &m.renamed { Some(n) => format!("{} (as {})", m.name, n), None => m.name.clone() }).collect::<Vec<_>>().join(", ")),
+            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub, "with": m.with, "area": m.area, "checked": m.checked })).collect::<Vec<_>>(),
+            "words": move_words(from, to, &these),
         }));
     }
     let stubs: Vec<String> = r.moves.iter().filter(|m| m.stub).map(|m| format!("{} in {}, as a retired stub pointing at {}", m.name, m.from, m.to)).collect();
@@ -112,6 +112,39 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
         "after": after,
         "after_words": after_words(&after),
     })
+}
+
+/// One change's line on the card: "a → b: X, X-001 (came with X), takings (came with X) · the source shop_db copied into b,
+/// kept in a too · X in the area Sales · X was checked against a's data: graded again at Publish, checked in b again".
+fn move_words(from: &str, to: &str, these: &[&super::Move]) -> String {
+    let names = these
+        .iter()
+        .map(|m| {
+            let mut w = match &m.renamed {
+                Some(n) => format!("{} (as {})", m.name, n),
+                None => m.name.clone(),
+            };
+            if let Some(x) = &m.with {
+                w.push_str(&format!(" (came with {})", x));
+            }
+            w
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut out = format!("{} → {}: {}", from, to, names);
+    let copied: Vec<&str> = these.iter().flat_map(|m| m.copied.iter().map(|c| c.as_str())).collect();
+    if !copied.is_empty() {
+        out.push_str(&format!(" · the source{} {} copied into {}, kept in {} too", if copied.len() == 1 { "" } else { "s" }, copied.join(", "), to, from));
+    }
+    let areas: Vec<String> = these.iter().filter_map(|m| m.area.as_ref().map(|a| format!("{} in the area {}", m.new_name(), a))).collect();
+    if !areas.is_empty() {
+        out.push_str(&format!(" · {}", areas.join(", ")));
+    }
+    let checked: Vec<&str> = these.iter().filter(|m| m.checked).map(|m| m.name.as_str()).collect();
+    if !checked.is_empty() {
+        out.push_str(&format!(" · {} {} checked against {}'s data: graded again at Publish, and checked in {} again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to));
+    }
+    out
 }
 
 /// The subjects of the commits a change of structure makes itself: not "other saves".
