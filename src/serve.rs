@@ -4755,6 +4755,7 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
     };
     // who a change is by, in the log and its event: the owner's typed name, or "the owner"
     let by = || usable_name(body, req).map(|n| crate::trust::who_said(&n)).filter(|n| !n.is_empty() && n != "a person").unwrap_or_else(|| "the owner".to_string());
+    // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::log)
     let told = |c: &team::Changed| crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by()), &c.spaces, &c.said));
     // the access a body gives, as team.json keeps it: `{"every": {"role": "editor"}}` or `{"spaces": {…}}`; none:
     // every space as an Editor, as before
@@ -4911,6 +4912,7 @@ fn workspace_spaces(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Meth
                     lock(reg).rescan();
                     forget_drafts(ctx, &id);
                     if let Some(dir) = dir {
+                        // event: no activity line in a space: the space is gone; the workspace's team log has the line (workspace::delete)
                         crate::events::emit(&dir, crate::events::space_deleted(&id, &format!("{} via page", by)));
                     }
                     ctx.changes.other();
@@ -4931,6 +4933,7 @@ fn workspace_spaces(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Meth
             match done {
                 Ok(said) => {
                     if let Some(dir) = lock(reg).info(&id).map(|s| s.dir.clone()) {
+                        // event: no activity line in a space: archive is the workspace's, a line in its team log (workspace::archive)
                         crate::events::emit(&dir, crate::events::space_archived(&format!("{} via page", by), restore));
                     }
                     // the notification streams look again now
@@ -5018,6 +5021,7 @@ fn open_new_space(req: &Asked, ctx: &Ctx, id: &str, body: &Json, people: &[(Pers
         Me::Person(p) => p.name.clone(),
         _ => usable_name(body, req).map(|n| crate::trust::who_said(&n)).filter(|n| !n.is_empty() && n != "a person").unwrap_or_else(|| "the owner".to_string()),
     };
+    // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::log)
     let told = |c: &team::Changed| crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by), &c.spaces, &c.said));
     let mut cleared = json!(null);
     if str_field(body, "listed") == "clear" {
@@ -5082,6 +5086,7 @@ fn space_people(req: &Asked, ctx: &Ctx, slot: &Slot, space_id: &str, method: &Me
         }
         match team::set_role(&ctx.root, name, space_id, role, &by, space_owner) {
             Ok(c) => {
+                // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::set_role)
                 crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by), &c.spaces, &c.said));
                 ctx.changes.other();
             }
