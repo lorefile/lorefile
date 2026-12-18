@@ -368,11 +368,18 @@ pub fn delete(root: &Path, id: &str, confirm: &str, by: &str) -> Result<String, 
         // here aside with its next look: this request saves the list alone, one space
         crate::bucket::unlist(root, &id)?;
     } else {
-        crate::space_list::change(root, |list| {
-            std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete {}: {}", dir.display(), e))?;
-            list.spaces.remove(&id);
-            Ok(())
-        })?;
+        // the list first, so it never says "archived" of a folder that is gone; a folder that can't be removed puts the
+        // entry back
+        let was = crate::space_list::change(root, |list| Ok(list.spaces.remove(&id)))?;
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            let _ = crate::space_list::change(root, |list| {
+                if let Some(entry) = was {
+                    list.spaces.insert(id.clone(), entry);
+                }
+                Ok(())
+            });
+            return Err(format!("could not delete {}: {}", dir.display(), e));
+        }
     }
     let said = format!("deleted {} for good", id);
     crate::team::log_line(root, by, "", &[id.clone()], &said);

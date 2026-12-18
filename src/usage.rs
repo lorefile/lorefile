@@ -509,10 +509,16 @@ impl Book {
     /// Write every space's counts into a save the server makes now (no extra write), and give back what was written:
     /// when that save doesn't go in, a bucket puts the folder back as it was, and `put_back` counts it again.
     pub fn flush_for_save(&self) -> Vec<(PathBuf, Taken)> {
+        self.flush_for_save_in(None)
+    }
+
+    /// `flush_for_save` for the space at `only` alone, when it is given: a save in a workspace kept in a bucket that
+    /// touches one space writes that space's counts, and the others wait for theirs (or the timer's, `due`).
+    pub fn flush_for_save_in(&self, only: Option<&Path>) -> Vec<(PathBuf, Taken)> {
         let mut all = self.lock();
         let t = today();
         let mut out = Vec::new();
-        for (root, sp) in all.iter_mut() {
+        for (root, sp) in all.iter_mut().filter(|(root, _)| only.is_none_or(|o| o == root.as_path())) {
             let copy = sp.pending.clone();
             if Self::flush_space(root, sp, t).unwrap_or(false) {
                 out.push((root.clone(), Taken(copy)));

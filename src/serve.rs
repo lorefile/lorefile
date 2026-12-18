@@ -5545,6 +5545,9 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     };
     let does = does(req);
     let space = bucket_space(req);
+    // the one space a write changes, and its folder: only it (and the first space) is touched (the release's review, S5)
+    let target = (does == Does::Write).then(|| write_target(req, space.as_deref(), reg, ctx)).flatten();
+    let target_dir = target.as_deref().and_then(|id| lock(reg).info(id).map(|s| s.dir.clone()));
     if req.path == "/api/login" {
         if !can_sign_in(req, ctx) {
             home.look_soon(&|moved| folder_moved(moved, reg, ctx));
@@ -5572,7 +5575,11 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         back();
         let resp = run(moved);
         if let Some(book) = &ctx.usage {
-            *taken.borrow_mut() = book.flush_for_save();
+            *taken.borrow_mut() = match (&target, &target_dir) {
+                (None, _) => book.flush_for_save(),
+                (Some(_), Some(dir)) => book.flush_for_save_in(Some(dir)),
+                (Some(_), None) => Vec::new(),
+            };
         }
         resp
     };
@@ -5585,7 +5592,7 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
             home.read_in(None, &told, |_| ());
             run(crate::bucket::Moved::default())
         }
-        Does::Write => match home.write(&told, &mut saved) {
+        Does::Write => match home.write_in(target.as_deref(), &told, &mut saved) {
             Ok(resp) => resp,
             Err(why) => {
                 back();
@@ -5627,6 +5634,17 @@ fn reached_space(req: &Asked, reg: &Mutex<Registry>, reach: &Reach) -> Option<St
 fn bucket_space(req: &Asked) -> Option<String> {
     let named = req.space.clone().or_else(|| req.params.get("space").cloned());
     named.or_else(|| (req.path == "/mcp").then(|| serde_json::from_str::<Json>(&req.body).ok()).flatten().and_then(|b| b["params"]["arguments"]["space"].as_str().map(str::to_string)))
+}
+
+/// The space a write to a workspace kept in a bucket changes (slice B; the release's review, S5): the one it names, by
+/// id or name, else, for a page's request, the one the page opens for its sender. `None` (every space is touched, as
+/// before): an AI app's call that names none, which its token's own list may pick.
+fn write_target(req: &Asked, named: Option<&str>, reg: &Mutex<Registry>, ctx: &Ctx) -> Option<String> {
+    match named {
+        Some(s) => Some(lock(reg).resolve(Some(s)).unwrap_or_else(|_| s.to_string())),
+        None if req.path == "/mcp" => None,
+        None => reached_space(req, reg, &req.reach(ctx)),
+    }
 }
 
 /// The request from the door on, with whoever sends it looked up again.

@@ -357,3 +357,127 @@ fn the_list_carries_names_and_states_and_a_deleted_space_never_comes_back() {
 fn listed_in_bucket(b: &StandIn) -> Json {
     listed(b)
 }
+
+/// S5 of the release's review: what a save in one space, a change to the team and a page's look at the list of
+/// spaces cost in a workspace of 50 spaces on the stand-in bucket. Ignored: run it to measure, with `--ignored
+/// --nocapture`; the numbers are in the lane's hand-over note.
+#[test]
+#[ignore]
+fn fifty_spaces_what_a_save_and_a_look_cost() {
+    use std::time::Instant;
+    let at = scratch("fifty");
+    let b = StandIn::start();
+    space(&at.join("a/acme"), "acme");
+    let a = workspace(&b, &at.join("a"));
+    let ra = at.join("a");
+    let began = Instant::now();
+    for i in 1..50 {
+        let id = format!("client-{:02}", i);
+        a.write(&nothing, |_| space(&ra.join(&id), &id)).unwrap();
+    }
+    println!("50 spaces made in {:?}", began.elapsed());
+    let heard = |b: &StandIn| b.heard().len();
+    let measure = |what: &str, n: u32, mut one: Box<dyn FnMut(u32) + '_>| {
+        let (c, t) = (heard(&b), Instant::now());
+        for i in 0..n {
+            one(i);
+        }
+        println!("{}: {:?} each, {:.1} bucket calls each", what, t.elapsed() / n, (heard(&b) - c) as f64 / n as f64);
+    };
+    measure("a save in one space (client-25), as a page's request makes it", 10, Box::new(|i| publish_in(&a, &ra, "client-25", &format!("Thing{}", i))));
+    measure("a change to the team, as a page's request makes it", 10, Box::new(|i| a.write_in(Some("acme"), &nothing, |_| team::add(&ra, &format!("Person{}", i)).map(drop).map_err(|e| e.to_string())).unwrap().unwrap()));
+    measure("a save that names no space (a step of a structure change: every space)", 5, Box::new(|i| a.write(&nothing, |_| entity(&ra.join("client-25"), &format!("Step{}", i))).unwrap().unwrap()));
+    measure("a page request's two looks at the list of spaces", 1000, Box::new(|_| {
+        let _ = crate::workspace::archived(&ra);
+        let _ = crate::workspace::archived(&ra);
+    }));
+    drop(a);
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+/// A new entity in `space`, as a page's save there.
+fn publish_in(home: &Home, root: &Path, space: &str, name: &str) {
+    home.write_in(Some(space), &nothing, |_| entity(&root.join(space), name)).unwrap().unwrap()
+}
+
+/// `n` suggestions in the space at `dir`, decided, each in a card of its own, as a Lorefile before 0.4.24 kept them.
+fn decided_cards(dir: &Path, n: usize) {
+    std::fs::create_dir_all(dir.join(".lorefile/proposals")).unwrap();
+    crate::spaces::lorefile_dir(dir).unwrap();
+    for i in 0..n {
+        let id = format!("p-20261201-1000{:02}-{}", i % 60, i);
+        let text = format!("terms:\n  - term: tronc {}\n    means: Shift\n", i);
+        let card = serde_json::json!({ "id": id, "file": "glossary.yaml", "content": text, "before": "", "via": "agent via MCP (token \"claude\")", "created_at": format!("2026-12-01T10:00:{:02}Z", i % 60), "status": "accepted", "ok": true, "summary": format!("added word tronc {}", i), "accepted_by": "Priya via page", "files": [{ "file": "glossary.yaml", "content": text, "before": "", "summary": format!("added word tronc {}", i) }] });
+        std::fs::write(dir.join(format!(".lorefile/proposals/{}.json", id)), serde_json::to_string_pretty(&card).unwrap()).unwrap();
+    }
+}
+
+/// The release's review, S1: decided suggestions move out of the way with a save of their own space only. A first space
+/// with 60 of them in cards (a bucket a Lorefile before 0.4.24 saved) never makes a save in another space, or a new
+/// space, two spaces at once; its own next save moves them.
+#[test]
+fn a_save_tidies_the_space_it_changes_and_no_other() {
+    let at = scratch("tidy");
+    let b = StandIn::start();
+    let ra = at.join("a");
+    space(&ra.join("acme"), "acme");
+    decided_cards(&ra.join("acme"), 60);
+    let a = workspace(&b, &ra);
+    let cards = || json_of(&b, "acme/current.json")["files"].as_object().unwrap().keys().filter(|k| k.starts_with("proposals/")).count();
+    assert_eq!(cards(), 60);
+    // a new space, then a save in it, by a page's request and by one that names no space
+    a.write(&nothing, |_| space(&ra.join("globex"), "globex")).unwrap();
+    publish_in(&a, &ra, "globex", "Campaign");
+    a.write(&nothing, |_| entity(&ra.join("globex"), "Season")).unwrap().unwrap();
+    assert_eq!(cards(), 60, "the first space's cards are as they were");
+    assert_eq!(std::fs::read_dir(ra.join("acme/.lorefile/proposals")).unwrap().count(), 60);
+    // a save in the first space moves them
+    publish_in(&a, &ra, "acme", "Invoice");
+    assert_eq!(cards(), 0);
+    assert!(json_of(&b, "acme/current.json")["files"]["settled.jsonl"].is_string());
+    drop(a);
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+/// The release's review, S4: the team's log is the bucket's, saved with the lists, so every server reads the same one;
+/// a change answered again after another server saved first has one line, not one for each try; and a change that was
+/// not saved has none.
+#[test]
+fn the_team_log_is_the_buckets_with_one_line_for_each_saved_change() {
+    let at = scratch("teamlog");
+    let b = StandIn::start();
+    let (ra, rb) = (at.join("a"), at.join("b"));
+    space(&ra.join("acme"), "acme");
+    let a = workspace(&b, &ra);
+    a.write(&nothing, |_| space(&ra.join("globex"), "globex")).unwrap();
+    let bb = workspace(&b, &rb);
+    let lines = |root: &Path, said: &str| team::read_log(root, None).iter().filter(|l| l["said"].as_str().is_some_and(|s| s.starts_with(said))).count();
+    // Priya is added on a; on its first try Sam is added on b, which saves first: a answers again
+    let tries = Mutex::new(0);
+    a.write_in(Some("acme"), &nothing, |_| {
+        *tries.lock().unwrap() += 1;
+        team::add_with(&ra, "Priya", None, "Dana").map_err(|e| e.to_string())?;
+        if *tries.lock().unwrap() == 1 {
+            std::thread::scope(|s| s.spawn(|| bb.write_in(Some("acme"), &nothing, |_| team::add_with(&rb, "Sam", None, "Dana").map(drop).map_err(|e| e.to_string())).unwrap().unwrap()).join().unwrap());
+        }
+        Ok::<(), String>(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(*tries.lock().unwrap(), 2, "answered again once b's save came in");
+    assert_eq!((lines(&ra, "added Priya"), lines(&ra, "added Sam")), (1, 1), "{:?}", team::read_log(&ra, None));
+    assert!(json_of(&b, "acme/current.json")["files"]["team-log.jsonl"].is_string(), "in the bucket, with the lists");
+    assert!(others(&b).iter().all(|(_, c)| c["files"]["team-log.jsonl"].is_null()), "the first space's alone");
+    // the other server reads the same log once it looks
+    std::thread::sleep(Duration::from_millis(2100));
+    bb.read_in(None, &nothing, |_| ());
+    assert_eq!((lines(&rb, "added Priya"), lines(&rb, "added Sam")), (1, 1), "{:?}", team::read_log(&rb, None));
+    // a change that is never saved: no line, and nobody added
+    b.rule(|c| if c.write && c.file == "acme/current.json" { super::stand_in::Act::Say(403) } else { super::stand_in::Act::Do });
+    let said = a.write_in(Some("acme"), &nothing, |_| team::add_with(&ra, "Kit", None, "Dana").map(drop).map_err(|e| e.to_string()));
+    assert!(said.is_err(), "{:?}", said);
+    assert_eq!(lines(&ra, "added Kit"), 0, "{:?}", team::read_log(&ra, None));
+    assert!(!team::list(&ra).unwrap().iter().any(|r| r.name == "Kit"));
+    drop((a, bb));
+    let _ = std::fs::remove_dir_all(&at);
+}

@@ -6,7 +6,7 @@
 //! A server that starts and finds `trying.json` puts the folder back to what `known.json` says, then
 //! brings in the bucket as always: a save whose swap went in is there, one whose swap didn't never was.
 
-use super::current::{file_for, file_ok, here, emptied, is_whole, lazy, line_up, new_people, of_workspace, one_name, only_here, piece_at, place, print, taken_off, without, Branch, Current, Mine, Piece, Saved, Who, ACCESS, SEEN, SPACES, USAGE};
+use super::current::{file_for, file_ok, here, emptied, is_whole, lazy, line_up, log_line_up, new_people, of_workspace, one_name, only_here, piece_at, place, print, taken_off, without, Branch, Current, Mine, Piece, Saved, Who, ACCESS, SEEN, SPACES, TEAM_LOG, USAGE};
 mod meet;
 mod workspace;
 pub use workspace::Home;
@@ -1092,7 +1092,8 @@ impl Book {
     /// `None` is no file. Returns whether it changed.
     fn access_file(&self, at: &str, change: impl FnOnce(Option<&[u8]>) -> Result<Option<Vec<u8>>, String>) -> Result<bool, String> {
         let Some(root) = self.lists.as_deref() else { return Ok(false) };
-        let _mine = LISTS.iter().find(|(list, _)| *list == at).map(|(_, lock)| edit::SpaceLock::take(root, lock)).transpose()?;
+        let lock = LISTS.iter().find(|(list, _)| *list == at).map(|(_, lock)| *lock).or((at == TEAM_LOG).then_some(crate::team::LOG_LOCK));
+        let _mine = lock.map(|lock| edit::SpaceLock::take(root, lock)).transpose()?;
         let Some(path) = self.at(at)? else { return Ok(false) };
         let here = match std::fs::read(&path) {
             Ok(b) => Some(b),
@@ -1140,6 +1141,8 @@ impl Book {
             let all = match ours {
                 // what AIs read (0.4.23) adds up; the rest are lists and times
                 Some(o) if base.as_deref() != Some(o) && at == USAGE => crate::usage::add_up(base.as_deref().unwrap_or_default(), o, &theirs),
+                // the team's log: both sides' lines
+                Some(o) if base.as_deref() != Some(o) && at == TEAM_LOG => log_line_up(base.as_deref().unwrap_or_default(), o, &theirs),
                 Some(o) if base.as_deref() != Some(o) => line_up(base.as_deref().unwrap_or_default(), o, &theirs),
                 _ => theirs.clone(),
             };

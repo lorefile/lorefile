@@ -402,7 +402,8 @@ fn log(root: &Path, by: &str, person: &str, spaces: &[String], said: &str) {
     let _ = write_private(&path, &text);
 }
 
-const LOG_LOCK: &str = "team-log.lock";
+/// Held while a line is added to the log (a bucket's server holds it too, while it lines the log up with the bucket's).
+pub(crate) const LOG_LOCK: &str = "team-log.lock";
 
 /// A line in the team's log about something else than one person (a space archived or restored, Part 14).
 pub fn log_line(root: &Path, by: &str, person: &str, spaces: &[String], said: &str) {
