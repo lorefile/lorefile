@@ -1755,8 +1755,6 @@ fn own_suggestion(req: &Asked, ctx: &Ctx, p: &proposals::Proposal) -> Option<Str
     }
 }
 
-/// The write endpoints. Takes the write lock, applies the change, reloads.
-#[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
 /// `POST /api/space_templates/suggest {templates}` (experimental): the templates as one `add_template`
 /// change from the person on the page, queued for a person to accept whatever the edit mode (the
 /// MCP op's own path, with nothing written straight away). What the space has is kept.
@@ -1776,6 +1774,8 @@ fn suggest_templates(req: &Asked, st: &mut State<'_>, edit: EditConfig, body: &J
     }
 }
 
+/// The write endpoints. Takes the write lock, applies the change, reloads.
+#[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
 fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Path, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Resp {
     if builtin {
         return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }));
