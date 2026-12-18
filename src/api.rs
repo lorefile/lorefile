@@ -1435,6 +1435,103 @@ impl Space {
     }
 }
 
+/// \[experimental\] A business template a new space can start from: the shape of a kind of
+/// business (a D2C brand, SaaS, services, an agency), definitions only. Each brings the core
+/// (Customer, Person, Offer), its own entities with their keys, links, words, a few guardrails and
+/// the questions only the owner can answer, as open decisions. No rows, no sources, no made-up
+/// company: a space made from one is its own to rename or delete. Packs are suggested, never added.
+/// A template's contents may change between releases; a space made from one never does.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct Template {
+    /// The name [`Space::create_from_templates`] and `lorefile init --template` take: `saas`.
+    pub name: String,
+    /// What the page calls it: "SaaS".
+    pub title: String,
+    /// One line on the business it fits.
+    pub summary: String,
+    /// Its version, written into a new space's `extra: {started_from: [saas@1]}`.
+    pub version: u32,
+    /// The entities a space starts with from this template alone, the core and shared parts included.
+    pub entities: Vec<String>,
+    /// Its guardrails' ids, the core's included.
+    pub guardrails: Vec<String>,
+    /// Its words, the core's included.
+    pub words: Vec<String>,
+    /// Its open questions, in words, the core's included.
+    pub questions: Vec<String>,
+    /// Packs worth adding afterwards, if the business uses that tool. Never added by the template.
+    pub suggested_packs: Vec<String>,
+}
+
+impl Template {
+    /// \[experimental\] Every template this copy of Lorefile carries, in the order the page shows
+    /// them (`d2c`, `saas`, `services`, `agency`), so an app can offer the same cards on its own
+    /// "Create workspace" screen. Templates are compiled into every build, `choose-packs` or not.
+    ///
+    /// ```
+    /// let names: Vec<String> = lorefile::Template::list().into_iter().map(|t| t.name).collect();
+    /// assert_eq!(names, ["d2c", "saas", "services", "agency"]);
+    /// ```
+    pub fn list() -> Vec<Template> {
+        let list = crate::templates::list_json();
+        let strings = |v: &Json| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
+        list["templates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| Template {
+                name: t["name"].as_str().unwrap_or("").to_string(),
+                title: t["title"].as_str().unwrap_or("").to_string(),
+                summary: t["summary"].as_str().unwrap_or("").to_string(),
+                version: t["version"].as_u64().unwrap_or(0) as u32,
+                entities: strings(&t["entities"]),
+                guardrails: strings(&t["guardrails"]),
+                words: strings(&t["words"]),
+                questions: strings(&t["questions"]),
+                suggested_packs: strings(&t["suggested_packs"]),
+            })
+            .collect()
+    }
+}
+
+impl Space {
+    /// \[experimental\] Write a new space from business templates into `dir` and load it: one
+    /// template or more ([`Template::list`] names them), with the core and each shared part
+    /// written once, the areas and words merged, and `extra: {started_from: [saas@1, …]}` in the
+    /// manifest. `name` is the space's name. `dir` is made when missing and must hold no
+    /// `ontology.yaml`. It writes nothing else and starts no history; a server started on the
+    /// folder starts one as for any space. For a space kept in a [`Store`], write it to a folder
+    /// first and [`Space::copy_to`] the store.
+    ///
+    /// ```
+    /// let dir = std::env::temp_dir().join(format!("lorefile-doc-templates-{}", std::process::id()));
+    /// let space = lorefile::Space::create_from_templates(&dir, "sam-co", &["saas", "services"])?;
+    /// assert!(space.validate().ok());
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name that is no template (the sentence lists them), a `name` that
+    /// can't be a space's, or a folder that holds a space already; [`Error::Io`] when a file can't
+    /// be written.
+    pub fn create_from_templates(dir: impl AsRef<std::path::Path>, name: &str, templates: &[&str]) -> Result<Space, Error> {
+        let dir = dir.as_ref();
+        let names = crate::templates::parse(&templates.iter().map(|t| t.to_string()).collect::<Vec<_>>()).map_err(|message| Error::Refused { message })?;
+        let id = crate::spaces::slug(name);
+        if !id.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) || name.trim().chars().count() > 60 || name.chars().any(|c| c.is_control()) {
+            return Err(Error::Refused { message: "a space's name is one line of at most 60 characters that starts with a letter".into() });
+        }
+        if dir.join("ontology.yaml").exists() || dir.join("ontology.yml").exists() {
+            return Err(Error::Refused { message: format!("{} holds a space already; nothing was written", dir.display()) });
+        }
+        crate::templates::write_new(dir, &id, name.trim(), &names).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        Space::load(dir)
+    }
+}
+
 /// The edit settings an accept saves with: edits on, committed when the space's folder is its own
 /// git repository (its top is this folder), never into a repository around it. Built here only.
 fn accept_edit(dir: &std::path::Path) -> crate::edit::EditConfig {
