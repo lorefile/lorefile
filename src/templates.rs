@@ -424,6 +424,20 @@ pub fn write_new(dir: &std::path::Path, id: &str, title: &str, names: &[String])
     b.write(dir, id, title)
 }
 
+/// The prefix a suggested pack is used with (`uses: [{pack: stripe, prefix: Stripe}]`), so its names never
+/// meet a template's (`Customer`, `Campaign`, `MRR`); none for a pack whose names are its own already (`crm`'s
+/// all start `Crm`, `google-sheets`'s `Sheet`). A test uses each beside every template that suggests it.
+pub fn pack_prefix(pack: &str) -> Option<&'static str> {
+    match pack {
+        "shopify" => Some("Shopify"),
+        "stripe" => Some("Stripe"),
+        "amplitude" => Some("Amplitude"),
+        "meta-ads" => Some("Meta"),
+        "google-ads" => Some("Google"),
+        _ => None,
+    }
+}
+
 /// Every template with what it starts a space with (its core and shared parts included): `list_templates`,
 /// `GET /api/templates` and `lorefile templates`.
 pub fn list_json() -> Json {
@@ -438,9 +452,16 @@ pub fn list_json() -> Json {
             Some(j)
         })
         .collect();
+    let mut prefixes = serde_json::Map::new();
+    for p in all().iter().flat_map(|m| m.suggested_packs.iter()) {
+        if let Some(x) = pack_prefix(p) {
+            prefixes.insert(p.clone(), json!(x));
+        }
+    }
     json!({
         "templates": list,
-        "note": "Pick one or more: a business may be two (software and services). Each brings Customer, Person and Offer (written once), its own entities with keys, links, words, a few guardrails and open questions only the owner can answer. No rows, no sources, no made-up company: everything is the space's own to rename or delete. To use them on a space, propose_patch {op: add_template, templates: [...], reason}: one change a person accepts, never written straight away; what the space has already is kept. Suggested packs are only suggested: add one with `uses:` if the business uses that tool.",
+        "pack_prefixes": prefixes,
+        "note": "Pick one or more: a business may be two (software and services). Each brings Customer, Person and Offer (written once), its own entities with keys, links, words, a few guardrails and open questions only the owner can answer. No rows, no sources, no made-up company: everything is the space's own to rename or delete. To use them on a space, propose_patch {op: add_template, templates: [...], reason}: one change a person accepts, never written straight away; what the space has already is kept. Suggested packs are only suggested: add one with `uses:` if the business uses that tool, with its prefix from `pack_prefixes` (`{pack: stripe, prefix: Stripe}`) so its names never meet the template's.",
     })
 }
 

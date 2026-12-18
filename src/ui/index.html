@@ -381,6 +381,7 @@ button.lnk.quiet{color:var(--ink-2);font-size:var(--fs-small);text-decoration:un
 /* cards: only for something you pick up or act on as one thing */
 .card{background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);padding:var(--sp-4) var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-2)}
 .card.need{border-color:var(--warn);background:var(--warn-soft)}.card.sel{border-color:var(--accent);background:var(--accent-soft)}
+.tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:var(--sp-2)}.tpl-grid .card{margin:0}
 button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:disabled){background:var(--tint)}button.card.sel:hover{background:var(--accent-soft)}
 /* tags (Part 9): one .tag with a tone; square-ish; small capitals for severities. Only count badges are round. */
 .tag{display:inline-flex;align-items:center;font-size:var(--fs-small);font-weight:var(--fw-strong);line-height:1.5;padding:0 var(--sp-2);border-radius:var(--r-control);background:var(--tint);color:var(--ink-2);white-space:nowrap}
@@ -3589,10 +3590,11 @@ function renderPlaneScreen(){
     const t0 = wrap.querySelector('.ph-tools'); if (t0) t0.innerHTML = tools; else if (tools) { const ph = wrap.querySelector('.ph'); if (ph) ph.insertAdjacentHTML('beforeend', `<div class="ph-tools">${tools}</div>`); }
     bodyEl.innerHTML = body;
     const sk = wrap.querySelector('.pl-skip'); if (sk) sk.outerHTML = skip || '<span class="pl-skip"></span>';
-  } else v.innerHTML = `<div class="pl-wrap" data-space="${esc(PL.space.id)}">${skip || '<span class="pl-skip"></span>'}${roBanner()}${banner}${head}<div id="pl-over"></div>${toolbar}<div id="pl-body" class="pl-body">${body}</div><div id="pl-live" class="sr" aria-live="polite"></div></div><div id="pl-aside" class="aside pl-aside foldable"></div>`;
+  } else v.innerHTML = `<div class="pl-wrap" data-space="${esc(PL.space.id)}">${skip || '<span class="pl-skip"></span>'}${roBanner()}${banner}${head}<div id="tpl-home"></div><div id="pl-over"></div>${toolbar}<div id="pl-body" class="pl-body">${body}</div><div id="pl-live" class="sr" aria-live="polite"></div></div><div id="pl-aside" class="aside pl-aside foldable"></div>`;
   if (tab === 'graph') drawGraph(false);
   else if (tab === 'list') { planeBar(); planeList(); planeAside(); }
   else drawPlane(true);
+  drawTemplatesHome();
 }
 window.addEventListener('resize', () => { if (route.screen === 'home' && PL && !pl.moved) drawPlane(false); else if ((route.screen === 'graph' || graphTab()) && PL && ($('gr-rows') || $('wg-stage'))) drawGraph(true); });
 
@@ -5085,9 +5087,14 @@ function newSpaceHtml(first){
   if (SPACES.single) return intro + `<div class="banner">This server was started on one ontology folder (<code>${esc(SPACES.root)}</code>), so it holds just that space. To keep several brands side by side, start it on a folder that contains them:</div><code class="block">lorefile serve --dir ./spaces --allow-edit</code><div class="desc">Each brand is a sub-folder there. The shipped examples stay in the picker to look at.</div>`;
   if (REVIEW_ONLY()) return intro + `<div class="banner">This server requires a review, and AI apps read a new space at once, so none is made on the page. Make it on the server’s computer, in <code>${esc(SPACES.root)}</code>:</div><code class="block">lorefile init my-space</code><div class="hint">Then reload this page. This server shows it, so it needs no server of its own.</div>`;
   if (!SPACES.editable) return intro + `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to create spaces from this page, or make a sub-folder with an <code>ontology.yaml</code> under <code>${esc(SPACES.root)}</code> and press Reload.</div>`;
-  const opts = [['blank', 'Blank', 'Just a name and one empty domain. You add entities, links and guardrails yourself.'], ['starter', 'Starter', 'A tiny Customer example with one guardrail and one action, to edit into shape.']]
-    .concat(SPACES.spaces.map(s => [s.id, `Copy of ${s.name}${s.builtin ? ` (${s.downloaded ? 'downloaded' : 'shipped'} ${s.group})` : ''}`, `${(s.description || '').trim().replace(/\s+/g, ' ').slice(0, 150)} · ${s.types} entities, ${s.rules} guardrails`]));
-  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${opts.map(([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};${first ? 'renderNoSpace()' : 'render()'}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`).join('')}${toDownloadHtml(first)}</div><span></span><div class="row"><button class="primary" onclick="createSpace()">Create space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
+  // business templates (experimental): the cards, Blank, what they start with; a copy of an example below
+  ns.picks = ns.picks || [];
+  const again = first ? 'renderNoSpace()' : 'render()';
+  const copies = SPACES.spaces.map(s => [s.id, `Copy of ${s.name}${s.builtin ? ` (${s.downloaded ? 'downloaded' : 'shipped'} ${s.group})` : ''}`, `${(s.description || '').trim().replace(/\s+/g, ' ').slice(0, 150)} · ${s.types} entities, ${s.rules} guardrails`]);
+  const radio = ([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};ui.ns.picks=[];${again}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`;
+  const copying = ns.from !== 'blank' && ns.from !== 'template';
+  const copy = `<details class="mt-1" ${copying ? 'open' : ''}><summary>Or copy an example</summary><div class="col mt-1">${copies.map(radio).join('')}${toDownloadHtml(first)}</div></details>`;
+  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${templateCardsHtml(first)}${radio(['blank', 'Blank', 'Just the name. Your AI can suggest a template later.'])}${copy}</div><span></span><div class="row"><button class="primary" onclick="createSpace()">Make space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
 }
 // the large examples this Lorefile can fetch (examples.lock, built into the binary): a row each until it is downloaded, then a normal choice above
 function toDownloadHtml(first){
@@ -5116,11 +5123,87 @@ async function downloadExample(id, first){
 async function createSpace(){
   const ns = ui.ns; const name = ($('ns-name') ? $('ns-name').value : ns.name).trim();
   if (!name) { toast({ error: 'Give the space a name first.' }); return; }
-  const r = await post(B + '/api/spaces', { name, from: ns.from });
+  const r = await post(B + '/api/spaces', { name, from: (ns.picks || []).length ? 'template:' + ns.picks.join(',') : ns.from });
   if (!r.space) { toast(r); return; }
   try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}`); } catch (e) {}
   location.href = spaceUrl(r.space.id, '#home');
 }
+
+// --- business templates (experimental): the New space cards, an empty space's home, suggested packs ---
+let SPACE_TEMPLATES = null, PACK_PREFIXES = {}; // the business templates (`/api/space_templates`); TEMPLATES is the editor's skeletons
+function loadSpaceTemplates(then){
+  if (SPACE_TEMPLATES) return;
+  SPACE_TEMPLATES = [];
+  api(B + '/api/space_templates').then(r => { SPACE_TEMPLATES = (r && r.templates) || []; PACK_PREFIXES = (r && r.pack_prefixes) || {}; if (then) then(); }).catch(() => {});
+}
+// what the picked templates start a space with: each lists its core and shared parts, so the union counts each once
+function templatesUnion(picks){
+  const ts = (SPACE_TEMPLATES || []).filter(t => picks.includes(t.name));
+  const n = (k) => new Set(ts.flatMap(t => t[k] || [])).size;
+  return { entities: n('entities'), guardrails: n('guardrails'), words: n('words'), questions: n('questions'), packs: [...new Set(ts.flatMap(t => t.suggested_packs || []))] };
+}
+function pickTemplate(name, first){
+  const ns = ui.ns; const on = new Set(ns.picks || []);
+  if (on.has(name)) on.delete(name); else on.add(name);
+  ns.picks = (SPACE_TEMPLATES || []).map(t => t.name).filter(n => on.has(n));
+  ns.from = ns.picks.length ? 'template' : 'blank';
+  if (first) renderNoSpace(); else render();
+}
+function templateCardsHtml(first){
+  if (!SPACE_TEMPLATES) loadSpaceTemplates(() => { if (first) renderNoSpace(); else if (route.screen === 'new-space') render(); });
+  if (!SPACE_TEMPLATES || !SPACE_TEMPLATES.length) return '';
+  const picks = ui.ns.picks || [];
+  const cards = SPACE_TEMPLATES.map(t => { const on = picks.includes(t.name); return `<label class="card ${on ? 'sel' : ''} pointer"><div class="row"><input type="checkbox" ${on ? 'checked' : ''} onchange="pickTemplate(${jq(t.name)}, ${!!first})"><b>${esc(t.title)}</b></div><div class="hint indent">${esc(t.summary)}</div></label>`; }).join('');
+  const u = templatesUnion(picks);
+  const sum = picks.length ? `<div>You start with: ${esc(plural(u.entities, 'entity', 'entities'))} · ${esc(plural(u.guardrails, 'guardrail'))} · ${esc(plural(u.questions, 'question'))} · no rows</div><div class="hint">Suggested packs: ${esc(u.packs.join(' · '))} (add them after, one click each)</div>` : `<div class="hint">Pick one or two: a business can be both, such as software and services. Everything is yours to rename or delete.</div>`;
+  return `<div class="label">A template (pick one or two)</div><div class="tpl-grid">${cards}</div>${sum}`;
+}
+// on Home: an empty space's "Start from a template", then for a space made from templates its suggested packs and,
+// for an agency, a client space of its own. Picking a template suggests it as one change a person accepts.
+function drawTemplatesHome(){
+  const el = $('tpl-home'); if (!el || !PL || !O || !O.manifest) return;
+  if (!SPACE_TEMPLATES) { loadSpaceTemplates(drawTemplatesHome); return; }
+  const started = ((O.manifest.extra || {}).started_from || []).map(String);
+  const editable = PL.space.editable && !O.space.builtin;
+  let h = '';
+  if (PL.space.empty && editable && SPACE_TEMPLATES.length) {
+    ui.tplHome = ui.tplHome || [];
+    const chips = SPACE_TEMPLATES.map(t => `<button type="button" class="chip pick ${ui.tplHome.includes(t.name) ? 'on' : ''}" aria-pressed="${ui.tplHome.includes(t.name)}" onclick="ui.tplHome=ui.tplHome.includes(${jq(t.name)})?ui.tplHome.filter(n=>n!==${jq(t.name)}):ui.tplHome.concat([${jq(t.name)}]);drawTemplatesHome()">${esc(t.title)}</button>`).join('');
+    const u = templatesUnion(ui.tplHome);
+    h += `<div class="card"><b>This space is empty.</b><div>Start from a template: ${chips}</div>${ui.tplHome.length ? `<div class="hint">${esc(plural(u.entities, 'entity', 'entities'))} · ${esc(plural(u.guardrails, 'guardrail'))} · ${esc(plural(u.questions, 'question'))} · no rows. Suggested as one change: a person accepts it before AIs read it.</div><div class="row"><button class="primary small" onclick="suggestTemplates()">Suggest it</button></div>` : ''}<div class="hint">Or ask your AI: “suggest a structure for my business”.</div></div>`;
+  }
+  if (started.length) {
+    const used = ((O.manifest.uses || []).map(u => u.pack).filter(Boolean));
+    const names = started.map(s => s.split('@')[0]);
+    const ts = SPACE_TEMPLATES.filter(t => names.includes(t.name));
+    const packs = [...new Set(ts.flatMap(t => t.suggested_packs || []))].filter(p => !used.includes(p));
+    const agency = names.includes('agency') && !SPACES.single && SPACES.editable;
+    if (packs.length || agency) h += `<div class="card"><b>Started from the ${esc(ts.map(t => t.title).join(' and ') || started.join(', '))} template${ts.length === 1 ? '' : 's'}</b> <span class="hint">${esc(started.join(', '))}</span>${packs.length && editable ? `<div>Suggested packs, if you use the tool: ${packs.map(p => `<button class="small" onclick="usePack(${jq(p)})">Use ${esc(p)}</button>`).join(' ')}</div><div class="hint">A pack says what one tool's rows mean, and is linked, not copied: its updates reach you.${packs.some(packPrefix) ? ` Where its names would meet yours it is added with a prefix (<span class="mono">${esc(packPrefix(packs.find(packPrefix)))}</span>…).` : ''}</div>` : ''}${agency ? `<div class="row"><button class="small" onclick="addClientSpace()">Add a client space</button><span class="hint">A space of its own for one client brand, from the D2C template, so one client's data never sits beside another's.</span></div>` : ''}</div>`;
+  }
+  el.innerHTML = h;
+}
+async function suggestTemplates(){
+  const r = await post(B + '/api/space_templates/suggest', { templates: ui.tplHome || [] });
+  if (!r.queued) { toast(r.error ? r : { error: r.note || 'Not suggested.' }); return; }
+  ui.tplHome = [];
+  toast({ written: true, summary: `Suggested as one change: ${r.summary || ''}. Accept it to start.` });
+  go('review', r.queued);
+}
+// the prefix a suggested pack is used with, so its names never meet the template's (Stripe, Meta …); none for a pack whose names are its own
+const packPrefix = (p) => PACK_PREFIXES[p] || '';
+async function usePack(pack){
+  const y = await yamlOf('ontology.yaml'); if (y.error) { toast(y); return; }
+  const line = packPrefix(pack) ? `  - { pack: ${pack}, prefix: ${packPrefix(pack)} }` : `  - { pack: ${pack} }`;
+  const lines = y.text.replace(/\n+$/, '').split('\n');
+  const at = lines.findIndex(l => /^uses:\s*(\[\s*\])?\s*$/.test(l));
+  if (at >= 0) { lines[at] = 'uses:'; let end = at + 1; while (end < lines.length && /^(\s|-)/.test(lines[end])) end++; lines.splice(end, 0, line); }
+  else lines.push('uses:', line);
+  const r = await post(B + '/api/edit', { file: 'ontology.yaml', content: lines.join('\n') + '\n', seen: y.seen });
+  if (!r.written) { showDiags(r); return; }
+  await afterWrite({ ...r, summary: `Uses the ${pack} pack${packPrefix(pack) ? `, its names starting ${packPrefix(pack)}` : ''}` });
+}
+// a client brand's own space: the New space form with D2C picked, for the brand's name
+function addClientSpace(){ ui.ns = { name: '', from: 'template', picks: ['d2c'] }; go('new-space'); }
 
 // --- sources ---
 // ---------- one frame for every Build page (0.4.21): the list, the picked item with its ⋯ menu and its tabs, and Notes ----------

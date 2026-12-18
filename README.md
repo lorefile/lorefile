@@ -185,16 +185,18 @@ The `spaces` folder is created empty, and the page opens on "Your first space". 
 │ one brand…   │  client. It becomes a folder under spaces/.                  │
 │              │                                                              │
 │              │  Name        [ Brand One                       ]             │
-│              │  Start from  (•) Blank    ( ) Starter                        │
-│              │              ( ) Copy of ecommerce (shipped example)         │
-│              │              ( ) Copy of meta-ads (shipped pack)             │
-│              │                                            [ Create space ]  │
+│              │  Start from  A template (pick one or two)                    │
+│              │              [ ] D2C brand        [ ] SaaS                   │
+│              │              [ ] Services         [ ] Agency                 │
+│              │              (•) Blank: just the name                        │
+│              │              ▸ Or copy an example                            │
+│              │                                              [ Make space ]  │
 └──────────────┴─────────────────────────────────────────────────────────────┘
 ```
 
 ### 2. Make a space
 
-Name it after the brand and start blank, from the starter, or as a copy of an example. A copy of `ecommerce` is the fastest way to see every page with real content. Each space is a folder under `spaces/`; `.lorefile/` inside it holds the server's own state and hides itself from git.
+Name it after the brand and start from a template (what kind of business it is: [Start from a template](#start-from-a-template)), blank, or as a copy of an example. A copy of `ecommerce` is the fastest way to see every page with real content. Each space is a folder under `spaces/`; `.lorefile/` inside it holds the server's own state and hides itself from git. On the command line, `lorefile init <folder> --template saas,services` does the same; `lorefile init <folder>` alone still writes the small starter.
 
 ### 3. Look at an example to see how it is done
 
@@ -2720,13 +2722,33 @@ Each event is written once the request's answer has been sent, so a slow disk ne
 
 ### Spaces: one server, many ontologies
 
-Point `serve` or `mcp` at a folder that has no `ontology.yaml` of its own and every sub-folder with one becomes a **space**: one ontology per brand, business unit or client. The page gets a picker at the top; each space has its own URL (`/s/brand-two/`), API (`/s/brand-two/api/…`), DuckDB catalog, proposals inbox and activity log. With `--allow-edit`, "＋ New space…" creates one as blank, from the starter, or as a copy of any other space. An agent's named token, or an app that connects with OAuth, can be limited to some of them (0.4.5, experimental): `lorefile token add nightly --level propose --space acme-shop`, or the boxes on the Allow page; any other space is then 404 to it, as one that isn't there.
+Point `serve` or `mcp` at a folder that has no `ontology.yaml` of its own and every sub-folder with one becomes a **space**: one ontology per brand, business unit or client. The page gets a picker at the top; each space has its own URL (`/s/brand-two/`), API (`/s/brand-two/api/…`), DuckDB catalog, proposals inbox and activity log. With `--allow-edit`, "＋ New space…" creates one from business templates ([below](#start-from-a-template)), blank, or as a copy of any other space. An agent's named token, or an app that connects with OAuth, can be limited to some of them (0.4.5, experimental): `lorefile token add nightly --level propose --space acme-shop`, or the boxes on the Allow page; any other space is then 404 to it, as one that isn't there.
 
 ```bash
 lorefile serve --dir ./spaces --allow-edit     # spaces/brand-one, spaces/brand-two, …
 lorefile validate --dir ./spaces               # checks every space (for CI)
 lorefile describe Campaign --dir ./spaces --space brand-two
 ```
+
+#### Start from a template
+
+Experimental (0.4.27). When you make a space, pick what kind of business it is: **D2C brand** (you sell products online), **SaaS** (customers subscribe to your software), **Services** (managed services, consulting, retainers), **Agency** (you work for brands, and the brands have their own customers), or two of them together. The space starts with the usual entities, each with its key, their links, the business's words, a few guardrails and the questions only you can answer. No made-up company and no rows: everything is yours to rename or delete.
+
+```
+New space "sam-co", a software company that also sells managed services
+  [x] SaaS   [x] Services
+  → 13 entities (Customer and Invoice written once), 6 guardrails, 14 words
+    10 questions waiting in Needs you ("Does MRR count annual plans divided by 12?")
+    suggested packs: stripe · amplitude · crm (one click each, after)
+```
+
+- **What a template is.** Definitions only, in plain format 5 files: every template brings the core (`Customer`, `Person`, `Offer`, the words revenue, customer and currency, and a guardrail), its own entities, and the shared `Invoice` and `Deliverable` when it needs them, each written once however many templates you pick. Products, plans and services are kinds of `Offer` (`extends` with `where: {kind: …}`), so a customer can buy both a plan and a service. Each question is a `decided:` entry with `status: open`, so it lands in To settle and Needs you. Every key's description says to rename it to your own system's id; where the rows live is the first thing your AI fills in. The manifest says `extra: {started_from: [saas@1, services@1]}`.
+- **Copied, not linked.** A template is copied into the space; a pack stays linked (`uses:`), since it describes a tool you don't redefine. A space never changes when a template does.
+- **Suggested packs are shown, not added.** After the space is made, its home offers each one ("Use stripe"), added with a prefix where its names would meet the template's (`{ pack: stripe, prefix: Stripe }`).
+- **An empty space** (a new one, or one made before) shows "Start from a template" on its home. Picking one there suggests it as one change a person accepts; it never writes straight away, so it works under `--require-review` too.
+- **Your AI** reads `list_templates`, and suggests one with `propose_patch {op: add_template, templates: [saas, services], reason}`. That change always waits for a person, even with a `direct` token or edits allowed. On a space that has definitions, what is there wins: the answer lists what it kept (`kept: ["entity Customer"]`) and left out (`left_out: ["guardrail CORE-001 (it is about your Customer)"]`), and the new links point at your `Customer`. The agent guidance says to offer the templates before inventing a structure.
+- **An agency** keeps each client brand in a space of its own (from D2C), so one client's data never sits beside another's: an agency space's home has "Add a client space".
+- **Elsewhere.** `lorefile templates` lists them; `lorefile init sam-co --template saas,services`; `POST /api/spaces {name, from: "template:saas,services"}`; in Rust, `Template::list()` and `Space::create_from_templates(dir, name, &["saas"])`. An unknown name is refused with the list. How a template is laid out, and how to propose one: [templates/README.md](templates/README.md).
 
 **A space built on others** (format 4). A client space can be the shipped packs plus a shared client layer plus a few values, instead of a copy of all of them:
 
@@ -2866,6 +2888,8 @@ lorefile sync [--status] [--keep ours|theirs|both ITEM]... [--forget] [--token-s
                                shared copy's changes and pushed, and only an item both changed is asked (exit 1 until each has
                                an answer); never a force push; --status says what it would do; --forget drops the old states
 lorefile init [path]           starter ontology, with its own git history when it is not inside a repository
+lorefile init <path> --template saas,services   a space from business templates instead (experimental)
+lorefile templates             the business templates, with what each starts a space with (experimental)
 lorefile                       on a terminal in a folder with no space: one question (blank, starter or an example), then the page
 lorefile examples [list | add <name>|<file.tar.gz> [--copy-to F] | remove <name>]   the examples; large ones are fetched only by name, checked against the SHA-256 built in
 lorefile trust [list]          every graded kind (metric, data binding, word, guardrail, entity, link, action, function,

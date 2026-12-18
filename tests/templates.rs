@@ -156,3 +156,35 @@ fn an_unknown_name_is_refused_with_the_list_and_nothing_is_written() {
     assert_eq!(files(&made), before);
     std::fs::remove_dir_all(&made).ok();
 }
+
+#[test]
+fn each_suggested_pack_sits_beside_its_template_with_its_prefix() {
+    // what the page's "Use stripe" writes: `uses:` with the pack's prefix where its names would meet a template's
+    let prefix = |p: &str| -> Option<&str> {
+        match p {
+            "shopify" => Some("Shopify"),
+            "stripe" => Some("Stripe"),
+            "amplitude" => Some("Amplitude"),
+            "meta-ads" => Some("Meta"),
+            "google-ads" => Some("Google"),
+            _ => None,
+        }
+    };
+    for t in Template::list() {
+        let (dir, _) = make(&[t.name.clone()]);
+        let mut manifest = std::fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+        manifest.push_str("uses:\n");
+        for p in &t.suggested_packs {
+            manifest.push_str(&match prefix(p) {
+                Some(x) => format!("  - {{ pack: {}, prefix: {} }}\n", p, x),
+                None => format!("  - {{ pack: {} }}\n", p),
+            });
+        }
+        std::fs::write(dir.join("ontology.yaml"), manifest).unwrap();
+        let space = Space::load(&dir).unwrap();
+        // W127: a pack brings actions, and no action checks the template's guardrails yet: the owner's next step
+        let said: Vec<String> = space.validate().diagnostics().iter().filter(|d| d.code != "W127").map(|d| format!("{} {}", d.code, d.message)).collect();
+        assert!(said.is_empty(), "{} with {:?}:\n{}", t.name, t.suggested_packs, said.join("\n"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

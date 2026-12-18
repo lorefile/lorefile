@@ -1670,7 +1670,7 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
         "/api/reload" | "/api/query" | "/api/check" | "/api/tool" | "/api/promote" | "/api/trust" => true,
         "/api/examples/add" => true,
         // a template picked on an empty space's home is a suggestion a person accepts (experimental)
-        "/api/templates/suggest" => true,
+        "/api/space_templates/suggest" => true,
         "/api/proposals/accept" | "/api/proposals/accept_group" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/sign" | "/api/proposals/take_back" => true,
         "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" => true,
         // a flag, and closing one, touch only `.lorefile/flags/`; "right as it is" is an edit, on the person's draft
@@ -1757,7 +1757,7 @@ fn own_suggestion(req: &Asked, ctx: &Ctx, p: &proposals::Proposal) -> Option<Str
 
 /// The write endpoints. Takes the write lock, applies the change, reloads.
 #[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
-/// `POST /api/templates/suggest {templates}` (experimental): the templates as one `add_template`
+/// `POST /api/space_templates/suggest {templates}` (experimental): the templates as one `add_template`
 /// change from the person on the page, queued for a person to accept whatever the edit mode (the
 /// MCP op's own path, with nothing written straight away). What the space has is kept.
 fn suggest_templates(req: &Asked, st: &mut State<'_>, edit: EditConfig, body: &Json) -> Resp {
@@ -5638,7 +5638,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     }
 
     // the business templates a new space can start from (experimental): the same in every build
-    if path == "/api/templates" {
+    if path == "/api/space_templates" {
         return match method {
             Method::Get => json_response(200, &crate::templates::list_json()),
             _ => json_response(405, &json!({ "error": "method not allowed" })),
@@ -5934,7 +5934,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
 
     // "Start from a template" on an empty space's home (experimental): suggested as one change a
     // person accepts, never written straight away, under a required review too
-    if path == "/api/templates/suggest" {
+    if path == "/api/space_templates/suggest" {
         let resp = if method != Method::Post {
             json_response(405, &json!({ "error": "method not allowed" }))
         } else if !write_allowed(req) {
