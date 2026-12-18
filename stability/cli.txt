@@ -151,6 +151,23 @@ lorefile space delete --by                   a value
 lorefile space delete --confirm              a value, required
 lorefile space delete <id>                   a value, required
 lorefile space list                          command
+lorefile space merge                         command
+lorefile space merge --as                    a value, required
+lorefile space merge --into                  a value, required
+lorefile space merge <from>                  a value, required
+lorefile space move                          command
+lorefile space move --as                     a value, required
+lorefile space move --to                     a value, required
+lorefile space move <from>                   a value, required
+lorefile space move <names>                  a value, repeatable, required
+lorefile space new                           command
+lorefile space new --as                      a value, required
+lorefile space new --from                    a value
+lorefile space new --open                    a value, repeatable
+lorefile space new <name>                    a value, required
+lorefile space publish                       command
+lorefile space publish --as                  a value, required
+lorefile space publish --by                  a value
 lorefile space rename                        command
 lorefile space rename --by                   a value
 lorefile space rename <id>                   a value, required
@@ -158,6 +175,15 @@ lorefile space rename <name>                 a value, required
 lorefile space restore                       command
 lorefile space restore --by                  a value
 lorefile space restore <id>                  a value, required
+lorefile space split                         command
+lorefile space split --as                    a value, required
+lorefile space split --new                   a value, required
+lorefile space split <from>                  a value, required
+lorefile space split <names>                 a value, repeatable, required
+lorefile space status                        command
+lorefile space status --as                   a value, required
+lorefile space update                        command
+lorefile space update --as                   a value, required
 lorefile summary                             command
 lorefile summary --max-words                 a value
 lorefile summary --task                      a value

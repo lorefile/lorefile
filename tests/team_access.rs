@@ -105,7 +105,9 @@ impl Resp {
     }
     /// Status and body, the hidden space's id read as the made-up one: what must equal a request for that one.
     fn as_if(&self, hidden: &str) -> (u16, String) {
-        (self.status, self.body.replace(hidden, NOSUCH))
+        // how long a query took (`elapsed_ms`) is no part of what it says: it differs by a millisecond between two calls
+        let timed = regex::Regex::new(r#"\\"elapsed_ms\\": \d+"#).unwrap();
+        (self.status, timed.replace_all(&self.body.replace(hidden, NOSUCH), r#"\"elapsed_ms\": 0"#).into_owned())
     }
 }
 

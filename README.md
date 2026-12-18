@@ -911,15 +911,25 @@ Thu  Priya   Ask for review → one card: "Priya: new space globex-eu, 12 defini
 Fri  Lee     Accept → Publishing… 1 of 4 · 2 of 4 · 3 of 4 · 4 of 4 · Published
 ```
 
-- **On your branch:** a new space (seen only by you, the workspace's owner and whoever could accept your branch; it goes live at Publish, opened by the people its "who opens it" names), **Move to…** on a definition, **Merge into…** and **Split…**, and a rename (the manifest's `name:`). Who opens what, archive, restore and delete for good happen straight away instead.
+- **On your branch:** a new space (blank or from the business templates; seen only by you, the workspace's owner and whoever could accept your branch; it goes live at Publish, opened by the people its "who opens it" names), **Move to…** on a definition (a preview sheet first says what moves, what stays as a stub, and what it needs moved with it), **Merge into…** and **Split…**, and a rename (the manifest's `name:`). Who opens what, archive, restore and delete for good happen straight away instead.
 - **A move keeps its identity:** one id, a commit on each side naming it (`Lorefile-Move: m-…`), History on both sides. It needs Suggester or better in both spaces. Where something in the old space still names it, a retired stub stays there, `use: globex-eu:entity:Order`, so nothing built on it breaks; a guardrail elsewhere that names it by reference (`defined("client-globex:entity:Order")`) is pointed at its new home on your branch.
 - **Merge** moves everything of the space's own, asks about each name both spaces have (keep, take theirs, or keep both with one renamed) and about the people who open only the merged one, then archives it at Publish. It is never deleted.
-- **Publish never loses anything.** New spaces go live; moved definitions are added at their new homes; then taken out of their old ones; then renames; then merged spaces are archived. Each step is one space's save, and a "publish in progress" record lets any server finish one that was interrupted ("Publishing… 2 of 4 steps · Finish"). Until then a definition may be in both places, never in neither.
+- **Publish never loses anything.** New spaces go live; moved definitions are added at their new homes; then taken out of their old ones; then renames; then merged spaces are archived. Each step is one space's save, and a "publish in progress" record lets any server finish one that was interrupted ("Publishing… 2 of 4 steps · Finish"). Until then a definition may be in both places, never in neither. A space may both gain and lose on one branch (a swap): what comes in is published at step 2, what leaves at step 3. When it is done, one `structure_published` event says what changed, beside each space's `space_changed`.
 - **Others keep working.** Update my branch follows moves: a change on `main` to a moved definition follows it to its new home, or is named as a clash with both sides shown; new things in a space you split are named; a definition another branch moved away first is a clash for whichever publishes second.
-- **One card for the whole branch,** accepted by an Editor or an Owner in every space it touches, or the workspace's owner (a merge: the workspace's owner, who archives). With `--require-review`, never your own. The per-space Publish of a space the branch's structure touches says to publish it as one.
+- **One card for the whole branch,** accepted by an Editor or an Owner in every space it touches, or the workspace's owner (a merge: the workspace's owner, who archives). It also says the other saves on the branch per space, and the errors and warnings the spaces would hold after. With `--require-review`, never your own. The per-space Publish of a space the branch's structure touches says to publish it as one, and the header's Publish opens the branch's. A merge's choices may be changed until Publish.
 - **AIs suggest, people decide:** `propose_patch` with `op: move`, `merge_space` or `split_space` is kept for a person and never written; accepting it puts it on that person's branch.
 
-Where it is kept: the workspace's own files beside `team.json` (`.lorefile/workspace-branch-<you>.json`, `workspace-publishing.json`, `workspace-suggested-<id>.json`), never in a space's YAML and never in git. The definitions themselves stay on each space's `drafts/<you>`. On a workspace kept in a bucket it isn't ready yet and says so.
+```bash
+lorefile space new globex-eu --as Priya                          # [--from template:saas] [--open Lee=owner]
+lorefile space move client-globex entity:Order entity:Region --to globex-eu --as Priya
+lorefile space split client-globex Order Region --new globex-eu --as Priya
+lorefile space merge client-globex-eu --into client-globex --as Priya
+lorefile space update --as Priya
+lorefile space status --as Priya
+lorefile space publish --as Priya --by Lee
+```
+
+Where it is kept: the workspace's own files beside `team.json` (`.lorefile/workspace-branch-<you>.json`, `workspace-moving-<you>.json` while a move is under way, `workspace-publishing.json`, `workspace-suggested-<id>.json`), never in a space's YAML and never in git. The definitions themselves stay on each space's `drafts/<you>`. On a workspace kept in a bucket every move and every step of Publish is one save of one space, those files are saved with the team, and a space made on a branch is listed as `branch` until it goes live.
 
 ## Modelling a large space
 

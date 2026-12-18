@@ -1135,7 +1135,9 @@ function renderDraft(){
   const k = d.saves !== undefined ? d.saves : (d.changes || 0), n = plural(k, 'save'), c = String(k);
   const named = (d.saves_said || []).join(', ');
   const count = (words) => `<span title="${esc(named || words)}">${esc(words)}</span>`;
-  const pub = (label) => `<button type="button" class="lnk" onclick="go('publish')" title="${esc('Open the Publish screen: each save as a card, Accept all, Take out, Ask for review')}">${label}</button>`;
+  // a branch that changes spaces (changing spaces on a branch) publishes as one: the chip opens the banner's Publish
+  const asOne = !!(STRUCT && STRUCT.mine && (STRUCT.mine.touched || []).includes(SPACE));
+  const pub = (label) => asOne ? `<button type="button" class="lnk" onclick="stPublishFromChip()" title="${esc('Your branch changes spaces: it is published as one, every space it touches, in steps')}">${label}</button>` : `<button type="button" class="lnk" onclick="go('publish')" title="${esc('Open the Publish screen: each save as a card, Accept all, Take out, Ask for review')}">${label}</button>`;
   if ((d.conflicts || []).length) {
     el.innerHTML = `<span class="long">Your branch · ${esc(d.main || 'main')} moved ·</span><span class="short">Branch ·</span><button type="button" class="lnk" onclick="draftDo('update')" title="${esc('Changed on ' + (d.main || 'main') + ' too: ' + d.conflicts.join(', '))}">Update my branch</button><span class="long">·</span><button type="button" class="lnk long" onclick="draftDo('discard')" title="Throw your branch away">Discard</button>`;
   } else {
@@ -9410,7 +9412,8 @@ boot();
 // branch, Split… and Merge into…. Everything is a call to /api/structure…, which decides who may.
 let STRUCT = null, STRUCT_AT = -1, STRUCT_OPEN = false;
 const ST_KIND = { entities: 'entity', words: 'term', rules: 'guardrail', actions: 'action', logic: 'function' };
-async function loadStructure(){ try { STRUCT = await api(B + '/api/structure'); } catch (e) { STRUCT = null; } STRUCT_AT = LOADED_AT; }
+async function loadStructure(){ try { STRUCT = await api(B + '/api/structure'); } catch (e) { STRUCT = null; } STRUCT_AT = LOADED_AT; renderDraft(); }
+function stPublishFromChip(){ if (!STRUCT || !STRUCT.mine) { go('publish'); return; } STRUCT_OPEN = true; if (STRUCT.mine.button === 'Ask for review') stDo('ask', {}); else stPublish(); }
 async function structureBanner(v){
   if (!O || O.error || !SPACES || SPACES.single || READING) return;
   if (STRUCT_AT !== LOADED_AT) await loadStructure();
@@ -9445,9 +9448,9 @@ function stCard(c, own){
   const li = (xs) => xs.length ? `<ul>${xs.join('')}</ul>` : '';
   const moves = (c.moves || []).map(mv => `<li>${esc(mv.words)}${mv.merge ? ' (merge)' : ''}${own && !mv.merge ? ` <button type="button" class="lnk" onclick="stDo('undo',{move:${jq(mv.id)}})">Undo</button>` : ''}</li>`);
   const spaces = (c.spaces || []).map(s => `<li>New space ${esc(s.id)}${s.open.length ? ' · opens for ' + esc(s.open.map(o => o.name + ' (' + o.role + ')').join(', ')) : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{new_space:${jq(s.id)}})">Take it away</button>` : ''}</li>`);
-  const merges = (c.merges || []).map(mg => `<li>${esc(mg.from)} merged into ${esc(mg.into)}${mg.stays.length ? ' · stays in the archive: ' + esc(mg.stays.join(', ')) : ''}${(mg.same || []).map(s => `<div>${esc(s.name)} is in both: ${s.choice ? esc(s.choice === 'both' ? 'kept both, theirs as ' + s.rename : s.choice === 'take' ? 'takes ' + mg.from + '’s' : 'keeps ' + mg.into + '’s') : own ? `<button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'keep')">Keep ${esc(mg.into)}’s</button> · <button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'take')">Take ${esc(mg.from)}’s</button> · <button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'both')">Keep both…</button>` : 'waits for a choice'}</div>`).join('')}${(mg.people || []).length ? `<div>${esc(mg.people.join(', '))} open ${esc(mg.from)}, not ${esc(mg.into)}: ${mg.add_people === true ? 'they get the same role there' : mg.add_people === false ? 'not added' : own ? `<button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:true})">Give them the same role</button> · <button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:false})">Don’t</button>` : 'waits for an answer'}</div>` : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{merge:${jq(mg.from)}})">Undo the merge</button>` : ''}</li>`);
+  const merges = (c.merges || []).map(mg => `<li>${esc(mg.from)} merged into ${esc(mg.into)}${mg.stays.length ? ' · stays in the archive: ' + esc(mg.stays.join(', ')) : ''}${(mg.same || []).map(s => { const pick = (c, label) => s.choice === c ? `<b>${esc(label)}</b>` : `<button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'${c}')">${esc(label)}</button>`; const now = s.choice ? (s.choice === 'both' ? 'kept both, theirs as ' + s.rename : s.choice === 'take' ? 'takes ' + mg.from + '’s' : 'keeps ' + mg.into + '’s') : 'waits for a choice'; return `<div>${esc(s.name)} is in both: ${esc(now)}${own ? ` · ${pick('keep', 'Keep ' + mg.into + '’s')} · ${pick('take', 'Take ' + mg.from + '’s')} · ${pick('both', 'Keep both…')}` : ''}</div>`; }).join('')}${(mg.people || []).length ? `<div>${esc(mg.people.join(', '))} open ${esc(mg.from)}, not ${esc(mg.into)}: ${mg.add_people === true ? 'they get the same role there' : mg.add_people === false ? 'not added' : own ? `<button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:true})">Give them the same role</button> · <button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:false})">Don’t</button>` : 'waits for an answer'}</div>` : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{merge:${jq(mg.from)}})">Undo the merge</button>` : ''}</li>`);
   const clashes = (c.clashes || []).map(x => `<li>${esc(x.name)} changed on main in ${esc(x.from)} and on your branch in ${esc(x.to)}<pre class="mono">main:\n${esc(x.main)}\nyours:\n${esc(x.mine)}</pre>${own ? `<button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'mine'})">Keep yours</button> · <button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'main'})">Take main’s</button>` : ''}</li>`);
-  return `<div class="card st-card"><b>${esc(c.headline)}</b>${li(spaces)}${li(moves)}${c.stubs.length ? '<div class="hint">Left behind: ' + esc(c.stubs.join('; ')) + '</div>' : ''}${c.pointed.length ? '<div class="hint">Pointed at the new home: ' + esc(c.pointed.join('; ')) + '</div>' : ''}${(c.renames || []).map(r => `<div class="hint">${esc(r.space)} renamed “${esc(r.now)}”</div>`).join('')}${li(merges)}${li(clashes)}${(c.problems || []).length ? `<div class="banner bad">${esc(c.problems.join(' · '))}</div>` : ''}<div class="hint">${esc(c.who_accepts)}. Publish goes in steps: new spaces go live, what moves is added at its new home, then taken out of its old one, then renames, then merged spaces are archived; nothing is ever in neither place.${own ? ` <button type="button" class="lnk" onclick="stDiscard()">Undo every change of structure…</button>` : ''}</div></div>`;
+  return `<div class="card st-card"><b>${esc(c.headline)}</b>${li(spaces)}${li(moves)}${c.stubs.length ? '<div class="hint">Left behind: ' + esc(c.stubs.join('; ')) + '</div>' : ''}${c.pointed.length ? '<div class="hint">Pointed at the new home: ' + esc(c.pointed.join('; ')) + '</div>' : ''}${(c.renames || []).map(r => `<div class="hint">${esc(r.space)} renamed “${esc(r.now)}”</div>`).join('')}${li(merges)}${li(clashes)}${c.other_saves_words ? `<div class="hint">Other saves: ${esc(c.other_saves_words)}</div>` : ''}${c.after_words ? `<div class="hint">After this: ${esc(c.after_words)}</div>` : ''}${(c.problems || []).length ? `<div class="banner bad">${esc(c.problems.join(' · '))}</div>` : ''}<div class="hint">${esc(c.who_accepts)}. Publish goes in steps: new spaces go live, what moves is added at its new home, then taken out of its old one, then renames, then merged spaces are archived; nothing is ever in neither place.${own ? ` <button type="button" class="lnk" onclick="stDiscard()">Undo every change of structure…</button>` : ''}</div></div>`;
 }
 async function stDo(what, body){
   if (!decideName()) return;
@@ -9459,9 +9462,41 @@ async function stDo(what, body){
 function stPublish(){ if (confirm('Publish your branch’s changes of structure, and every change on your branch in the spaces they touch? It goes in steps; everybody reads the new shape after.')) stDo('publish', {}); }
 function stNotNow(draft){ const says = prompt('Not now: say why (it stays on their branch, with your reason)'); if (says !== null) stDo('not_now', { draft, says }); }
 function stDiscard(){ if (confirm('Undo every move, merge and new space on your branch? Your other edits stay.')) stDo('discard', {}); }
-function stMove(kind, name){ const to = ($('st-to') || {}).value; if (to && confirm(`Move ${name} to ${to} on your branch? Your AIs read it there at once; everyone else reads main until you publish.`)) stDo('move', { space: SPACE, to, names: [{ kind, name }] }); }
+function stMove(kind, name){ const to = ($('st-to') || {}).value; if (to) stPreview(to, [{ kind, name }]); }
+// the preview sheet: what moves, what stays as a retired stub, which rules are pointed at the new home; when it can't go
+// alone, what it needs moved with it (ticked), then Move on my branch
+async function stPreview(to, names){
+  const r = await post(B + '/api/structure/preview', { space: SPACE, to, names });
+  const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
+  const list = (xs) => xs.length ? `<ul>${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  const what = names.map(n => n.name).join(', ');
+  let body = `<b>Move ${esc(what)} to ${esc(to)}</b><div class="hint">On your branch: your AIs read it there at once; everyone else reads main until you publish.</div>`;
+  if (r.ok) {
+    body += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.stub ? ' (a retired stub stays here: something still names it)' : '')))}`;
+    if ((r.pointed || []).length) body += `<div>Pointed at its new home</div>${list(r.pointed)}`;
+    body += `<div><button type="button" class="small" id="st-go">Move on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  } else {
+    const needs = r.needs || [];
+    body += `<div class="banner bad">${esc(r.problem || r.error || 'it can’t move')}</div>`;
+    if (needs.length) body += `<div>Goes with it</div>${needs.map((n, i) => `<label><input type="checkbox" checked id="st-need${i}" data-k="${esc(n.kind)}" data-n="${esc(n.name)}"> ${esc(n.name)}</label>`).join('')}<div><button type="button" class="small" id="st-go">Move them together</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+    else body += `<div><button type="button" class="lnk" id="st-no">Close</button></div>`;
+  }
+  el.innerHTML = body; document.body.appendChild(el);
+  el.querySelector('#st-no').onclick = () => el.remove();
+  const go = el.querySelector('#st-go');
+  if (go) go.onclick = () => { const more = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); el.remove(); if (more.length) stPreview(to, names.concat(more)); else stDo('move', { space: SPACE, to, names }); };
+}
 function stChoose(from, kind, name, choice){ const body = { space: from, kind, name, choice }; if (choice === 'both') { const n = prompt(`Keep both: the new name for ${from}’s ${name}`, name + 'Eu'); if (!n) return; body.rename = n; } stDo('choose', body); }
-function stNewSpace(){ const name = prompt('New space on your branch: its name'); if (name) stDo('space', { name }); }
+// a new space on your branch: its name, and Blank or business templates (one or two), as New space offers them
+async function stNewSpace(){
+  let t = []; try { const j = await api(B + '/api/space_templates'); t = (j && (j.templates || j)) || []; } catch (e) {}
+  if (!Array.isArray(t)) t = [];
+  const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
+  el.innerHTML = `<b>New space on your branch</b><div class="hint">You, the workspace’s owner and whoever could accept your branch see it; it goes live at Publish.</div><label>Name <input id="st-nm" type="text"></label><div>Start from</div><label><input type="radio" name="st-from" value="blank" checked> Blank</label>${t.map(x => `<label><input type="checkbox" class="st-t" value="${esc(x.name)}"> ${esc(x.title || x.name)}</label>`).join('')}<div><button type="button" class="small" id="st-go">Make it on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  document.body.appendChild(el);
+  el.querySelector('#st-no').onclick = () => el.remove();
+  el.querySelector('#st-go').onclick = () => { const name = el.querySelector('#st-nm').value.trim(); const picked = [...el.querySelectorAll('.st-t:checked')].map(c => c.value); el.remove(); if (name) stDo('space', { name, from: picked.length ? 'template:' + picked.join(',') : 'blank' }); };
+}
 function stMerge(){ const to = (STRUCT && STRUCT.spaces || []).filter(x => x.id !== SPACE && x.may_move).map(x => x.id); const into = prompt(`Merge ${SPACE} into which space? (${to.join(', ')})\nEverything of its own moves; ${SPACE} is archived at Publish, never deleted.`); if (into) stDo('merge', { space: SPACE, into: into.trim() }); }
 function stSplit(){
   const all = [].concat((O.types || []).filter(t => !t.comes_from).map(t => ['entity', t.name]), (O.glossary || []).filter(g => !g.comes_from).map(g => ['term', g.term]), (O.metrics || []).filter(x => !x.comes_from).map(x => ['metric', x.name]));

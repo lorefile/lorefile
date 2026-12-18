@@ -32,6 +32,7 @@ enum Event::SpaceArchived { space: String, by: Actor, at: String }   [experiment
 enum Event::SpaceChanged { space: String, files: Vec<String>, by: Option<Actor>, summary: Option<String>, commit: Option<String>, outside: bool, at: String }   [experimental]
 enum Event::SpaceDeleted { space: String, by: Actor, at: String }   [experimental]
 enum Event::SpaceRestored { space: String, by: Actor, at: String }   [experimental]
+enum Event::StructurePublished { person: String, by: Actor, said: String, made: Vec<String>, moved: Vec<String>, merged: Vec<String>, renamed: Vec<String>, archived: Vec<String>, at: String }   [experimental]
 enum Event::TokenUsed { token: String, via: String, level: String, at: String }   [experimental]
 enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Level::Error

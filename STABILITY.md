@@ -502,8 +502,9 @@ Events       the events for a host (0.4.5): their `kind` words
              `proposal_reopened`, `proposal_taken_back`, `check_blocked`,
              `check_passed`, `space_changed`, `token_used`,
              `events_dropped`, `branch_saved` since 0.4.20, and
-             `access_changed`, `space_archived`, `space_restored` and
-             `space_deleted` since 0.4.27), their fields and the actor's `via` words,
+             `access_changed`, `space_archived`, `space_restored`,
+             `space_deleted` and `structure_published` since 0.4.27), their
+             fields and the actor's `via` words,
              when each is sent, what stays out without private detail, the
              `events.jsonl` line, the webhook's POST and its
              `X-Lorefile-Delivery`, `X-Lorefile-Timestamp` and
@@ -554,7 +555,8 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `TeamRow::gone`, `HostCaller::access`, `Workspace` (with
              `open`, `rename`, `archive`, `restore`, `delete`,
              `archived`), `Event::AccessChanged`, `Event::SpaceArchived`,
-             `Event::SpaceRestored` and `Event::SpaceDeleted` (0.4.27)
+             `Event::SpaceRestored`, `Event::SpaceDeleted` and
+             `Event::StructurePublished` (0.4.27)
 
 My branch   (0.4.20) since 0.4.20 a suggestion from a person's own AI (a team
              person's token or connection, the owner's connection with its
@@ -679,8 +681,13 @@ spaces      (specs/2026-12-18-changing-spaces-on-your-branch.md): a new
              `workspace-publishing.json`, `workspace-suggested-<id>.json`)
              and their layout, the `Lorefile-Move:`
              line on a move's commits, the order of Publish's steps, a
-             retired stub's `use: <space>:<kind>:<name>`, and
-             `propose_patch`'s `move`, `merge_space` and `split_space`.
+             retired stub's `use: <space>:<kind>:<name>`,
+             `propose_patch`'s `move`, `merge_space` and `split_space`,
+             `/api/structure/preview`, the card's `other_saves` and
+             `after`, `workspace-moving-<id>.json`, the
+             `structure_published` event (`Event::StructurePublished`),
+             and `lorefile space new | move | merge | split | update |
+             status | publish`.
              What stays: a move or a merge never leaves a definition in
              neither place, and an AI's change of structure always waits
              for a person.
