@@ -440,6 +440,12 @@ pub fn token_used(token: &str, via: &str, level: &str) -> Event {
     Event::TokenUsed { token: token.to_string(), via: via.to_string(), level: level.to_string(), at: now() }
 }
 
+/// Who opens which space changed (access per space, Part 8): `by` is the author, `Dana via page`.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn access_changed(person: &str, by: &str, spaces: &[String], said: &str) -> Event {
+    Event::AccessChanged { person: person.to_string(), by: actor(by), spaces: spaces.to_vec(), said: said.to_string(), at: now() }
+}
+
 /// The webhook dropped `count` events.
 #[cfg_attr(not(feature = "webhook"), allow(dead_code))]
 pub fn dropped(count: u64) -> Event {

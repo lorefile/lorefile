@@ -1174,10 +1174,11 @@ pub fn summaries(reg: &Mutex<Registry>) -> Vec<Json> {
 /// 200, worked out once per state of a space. A space loaded to work them out is kept, so the
 /// next request for it uses it; one that does not load gives none. The registry's lock is held
 /// only to look the spaces up.
-pub fn other_names(reg: &Mutex<Registry>, except: &str) -> Vec<String> {
+/// From the spaces `keep` lets through only: the ones the person asking opens (access per space).
+pub fn other_names_where(reg: &Mutex<Registry>, except: &str, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
     let todo: Vec<(Space, Option<Arc<Slot>>)> = {
         let mut r = locked(reg);
-        let ids: Vec<String> = r.spaces.values().filter(|s| !s.builtin && s.id != except).map(|s| s.id.clone()).collect();
+        let ids: Vec<String> = r.spaces.values().filter(|s| !s.builtin && s.id != except && keep(&s.id)).map(|s| s.id.clone()).collect();
         ids.into_iter().map(|id| (r.spaces[&id].clone(), if r.spaces[&id].stats.is_some() { None } else { r.slot(&id).ok() })).collect()
     };
     let mut out: Vec<String> = Vec::new();
