@@ -135,14 +135,13 @@ Order                                                      client-globex › Ord
 ```
 
 ```
-Move Order to globex-eu
- Goes with it      Region (Order links to it)                            [x]
- Stays, and links  Campaign → Order: Order stays here as a retired stub,
-                   "use globex-eu:entity:Order", so the link still holds
- Pointed at its    client-northwind › guardrail NW-3: defined("client-globex:entity:Order")
- new home          → defined("globex-eu:entity:Order")
- [ Move on my branch ]
+Moved Order from client-globex to globex-eu on your branch; Order stays in client-globex as a retired stub,
+since something still names it; 1 rule pointed at the new home. Your AIs read it there now; everyone else
+reads main until you publish.
 ```
+
+(What the move answers. A preview sheet before it, listing what goes with it, what stays and what is pointed, is
+for later: in this release the card lists the stubs and the rules pointed, and Undo takes a move back.)
 
 - **One move id** (`m-…`), one entry in the record, and one commit on your branch in each space: "Moved out: entity Order to globex-eu" and "Moved in: entity Order from client-globex", each ending `Lorefile-Move: m-…`. History on both sides says where it went or came from.
 - **Several at once:** a move takes a list. Definitions that link to each other move together, and the links go with them.
@@ -231,8 +230,6 @@ Needs you › asked of you
 │  Left behind  Order, as a retired stub (Campaign links to it)                         │
 │  Pointed      client-northwind › NW-3 now names globex-eu:entity:Order                │
 │  Rename       client-globex → "Globex US"                                             │
-│  Other saves  client-globex: 1 · globex-eu: 0                                         │
-│  After this   0 errors · 1 warning (W163: Campaign's link goes to a retired stub)     │
 │                                                                                       │
 │  [ Accept and publish ]     Not now, with a reason                                    │
 └───────────────────────────────────────────────────────────────────────────────────────┘
@@ -360,6 +357,13 @@ propose_patch  op: split_space  { new_space, names: [{kind, name}], reason }
 7. The page: Move to…, Merge into…, Split…, the banner, "Publishing… · Finish".
 8. `/mcp`: the three ops, queued for a person.
 9. Tests, docs.
+
+## Later
+
+- A preview sheet before a move (what goes with it, what stays as a stub, what is pointed).
+- The card's "other saves per space" and "after this: N errors, N warnings" lines.
+- Starting a new space on a branch from a template in one step (today: blank, then the template on the branch).
+- An event of its own for a change of structure (today each space's Publish emits `space_changed`).
 
 ## Not in this spec
 

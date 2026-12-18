@@ -118,10 +118,7 @@ impl Records for Folder {
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, String> {
-        let dir = match self.dir() {
-            Ok(d) => d,
-            Err(e) => return Err(e),
-        };
+        let dir = self.dir()?;
         let rd = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

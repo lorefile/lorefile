@@ -9,6 +9,9 @@ use super::{change, count, kind_words, load, Clash, Move, View, Ws, TRAILER};
 use crate::branch::{self, Repo};
 use serde_yaml::{Mapping, Value as Yaml};
 
+/// Definitions by (kind, name).
+type Names = Vec<(String, String)>;
+
 /// What an update did, in sentences.
 #[derive(Debug, Clone, Default)]
 pub struct Updated {
@@ -122,7 +125,7 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
             continue;
         }
         let vt = View::of(ws, &mg.into, who.draft)?;
-        let (go, both): (Vec<(String, String)>, Vec<(String, String)>) = new.into_iter().partition(|(k, n)| moves::find(&vt.ont, k, n).is_none());
+        let (go, both): (Names, Names) = new.into_iter().partition(|(k, n)| moves::find(&vt.ont, k, n).is_none());
         if !go.is_empty() {
             moves::move_defs(ws, who, &go, &mg.from, &mg.into, &How { merge: true, ..Default::default() })?;
             out.said.push(format!("{} added to {} on main since you merged it moved into {} too.", count(go.len(), "definition"), mg.from, mg.into));

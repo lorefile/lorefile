@@ -8,6 +8,9 @@ use crate::ontology::{snake, Ontology};
 use serde_yaml::{Mapping, Value as Yaml};
 use std::collections::HashMap;
 
+/// Files a commit writes in one space: each with its new text, or `None` to remove it.
+type Files = Vec<(String, Option<String>)>;
+
 /// Who moves, for whom, and what they may do.
 pub struct Who<'a> {
     /// The id of `drafts/<id>`.
@@ -416,7 +419,7 @@ pub fn move_defs(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
     }
     // the rules the person may change, pointed at the new home on their branch
     let mut pointed: Vec<Pointed> = Vec::new();
-    let mut point_files: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
+    let mut point_files: Vec<(String, Files)> = Vec::new();
     for (space, file, rule, was, kind, name) in names.iter().filter(|(s, ..)| who.may(s)) {
         let new_name = how.renames.get(&(kind.clone(), name.clone())).cloned().unwrap_or_else(|| name.clone());
         let now = reference(to, kind, &new_name);
