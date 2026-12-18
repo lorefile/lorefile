@@ -672,6 +672,73 @@ enum SpaceCmd {
         #[arg(long, default_value = "the owner")]
         by: String,
     },
+    /// Make a space on a person's branch (changing spaces on a branch): seen by them, the workspace's owner and
+    /// whoever could accept their branch until it is published: `lorefile space new globex-eu --as Priya`.
+    New {
+        /// Its name.
+        name: String,
+        /// Whose branch: the person, by name.
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+        /// `blank`, or business templates: `template:saas,services`.
+        #[arg(long, default_value = "blank")]
+        from: String,
+        /// Who opens it once it is live, besides its maker, the owner and everybody set to every space: `Lee=owner`.
+        #[arg(long = "open", value_name = "NAME=ROLE")]
+        open: Vec<String>,
+    },
+    /// Move definitions to another space, on a person's branch: `lorefile space move client-globex entity:Order
+    /// entity:Region --to globex-eu --as Priya`. A move keeps who they are; a retired stub stays where something
+    /// still names one.
+    Move {
+        /// The space they are in.
+        from: String,
+        /// `entity:Order`, `term:Globex week`, `metric:…`, `action:…`, `guardrail:…`, `function:…` (a bare name is an entity).
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        to: String,
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// Merge a space into another, on a person's branch: everything of its own moves; it is archived at Publish.
+    Merge {
+        from: String,
+        #[arg(long)]
+        into: String,
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// Split a space, on a person's branch: a new space holding the definitions named.
+    Split {
+        from: String,
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// The new space's name.
+        #[arg(long = "new")]
+        new_space: String,
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// Update a person's branch with main, following their moves.
+    Update {
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// A person's branch's changes of structure, as the review card says them, and a publish under way.
+    Status {
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// Publish a person's branch of structure changes as one, in steps that never leave a definition in neither
+    /// place; or finish a publish another server began.
+    Publish {
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+        /// Who publishes it, as History says it.
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
     /// Delete an archived space for good: its folder and its history leave the workspace, and its id may be used
     /// again. A space another space builds on can't be deleted.
     Delete {
@@ -2985,6 +3052,9 @@ fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
             println!("{}. A running server takes it from its next request.", cap_first(&said));
         }
     };
+    if matches!(op, SpaceCmd::New { .. } | SpaceCmd::Move { .. } | SpaceCmd::Merge { .. } | SpaceCmd::Split { .. } | SpaceCmd::Update { .. } | SpaceCmd::Status { .. } | SpaceCmd::Publish { .. }) {
+        return space_structure(op, dir, json_out);
+    }
     match op {
         SpaceCmd::Rename { id, name, by } => match crate::workspace::rename(dir, id, name, &format!("{} via CLI", by)).map_err(|e| anyhow::anyhow!(e))? {
             Some(q) if json_out => print_json(&json!({ "ok": true, "queued": q })),
@@ -2994,6 +3064,7 @@ fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         SpaceCmd::Delete { id, confirm, by } => done(crate::workspace::delete(dir, id, confirm, by).map_err(|e| anyhow::anyhow!(e))?),
         SpaceCmd::Archive { id, by } => done(crate::workspace::archive(dir, id, by).map_err(|e| anyhow::anyhow!(e))?),
         SpaceCmd::Restore { id, by } => done(crate::workspace::restore(dir, id, by).map_err(|e| anyhow::anyhow!(e))?),
+        SpaceCmd::New { .. } | SpaceCmd::Move { .. } | SpaceCmd::Merge { .. } | SpaceCmd::Split { .. } | SpaceCmd::Update { .. } | SpaceCmd::Status { .. } | SpaceCmd::Publish { .. } => unreachable!("space_structure"),
         SpaceCmd::List => {
             let reg = Registry::discover(dir, false, false)?;
             let gone = crate::workspace::archived(dir).map_err(|e| anyhow::anyhow!(e))?;
@@ -3018,6 +3089,88 @@ fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
                 println!("{}", line);
             }
         }
+    }
+    Ok(())
+}
+
+/// `lorefile space new | move | merge | split | update | status | publish` (changing spaces on a branch,
+/// experimental): the page's and `/mcp`'s changes of structure, on the folder. Access is the server's: on the folder
+/// the person is everybody's Owner, as `lorefile mcp` over stdio is.
+fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
+    use crate::structure::{self, moves::Who, records::Folder, Ws};
+    let reg = Registry::discover(dir, false, false)?;
+    if reg.single {
+        bail!("{} is one space: changing spaces needs a workspace of several (lorefile workspace make)", dir.display());
+    }
+    let reg = std::sync::Mutex::new(reg);
+    let recs = Folder::new(dir);
+    let ws = Ws { root: dir, reg: &reg, records: &recs, saves: &structure::Plain };
+    let role = |_: &str| Some(crate::api::Role::Owner);
+    let name = match op {
+        SpaceCmd::New { person, .. } | SpaceCmd::Move { person, .. } | SpaceCmd::Merge { person, .. } | SpaceCmd::Split { person, .. } | SpaceCmd::Update { person, .. } | SpaceCmd::Status { person, .. } | SpaceCmd::Publish { person, .. } => person.trim().to_string(),
+        _ => unreachable!(),
+    };
+    if name.is_empty() || crate::trust::who_said(&name) == "a person" {
+        bail!("--as names the person whose branch it is");
+    }
+    let person = crate::trust::who_said(&name);
+    let draft = crate::branch::draft_id(&person);
+    let by = format!("{} via CLI", person);
+    let who = Who { draft: &draft, person: &person, by: &by, role: &role, private: true };
+    // `entity:Order`, `term:Globex week`; a bare name is an entity
+    let names = |list: &[String]| -> Vec<(String, String)> { list.iter().map(|n| match n.split_once(':') { Some((k, v)) => (k.trim().to_string(), v.trim().to_string()), None => ("entity".to_string(), n.trim().to_string()) }).collect() };
+    let cfg_for = |d: &Path| EditConfig { allow: true, commit: true, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(d, dir);
+    let said: std::result::Result<String, String> = match op {
+        SpaceCmd::New { name, from, open, .. } => {
+            let mut opens = Vec::new();
+            for o in open {
+                let (n, r) = o.split_once('=').ok_or_else(|| anyhow::anyhow!("--open takes NAME=ROLE, such as Lee=owner"))?;
+                let role = crate::api::Role::parse(r.trim()).ok_or_else(|| anyhow::anyhow!("`{}` is not a role: reader, suggester, editor or owner", r.trim()))?;
+                opens.push(structure::Open { name: n.trim().to_string(), role });
+            }
+            structure::shape::make_space(&ws, &who, name, opens, true, from).map(|s| format!("Made {} on {}'s branch: it goes live at Publish", s.id, person))
+        }
+        SpaceCmd::Move { from, names: list, to, .. } => structure::moves::move_defs(&ws, &who, &names(list), from, to, &Default::default()).map(|d| d.said),
+        SpaceCmd::Merge { from, into, .. } => structure::shape::merge(&ws, &who, from, into),
+        SpaceCmd::Split { from, names: list, new_space, .. } => structure::shape::split(&ws, &who, from, new_space, Vec::new(), &names(list), true).map(|(s, d)| format!("Split {}: {} is new on {}'s branch. {}", from, s.id, person, d.said)),
+        SpaceCmd::Update { .. } => structure::update::update(&ws, &who).map(|u| u.words()),
+        SpaceCmd::Status { .. } => {
+            let card = structure::load(&recs, &draft).map_err(|e| anyhow::anyhow!(e))?.map(|(r, _)| structure::card::card(&ws, &r, true, true, false));
+            let publishing = structure::publish::current(&ws).map_err(|e| anyhow::anyhow!(e))?.map(|(p, _)| structure::card::publishing_json(&p));
+            if json_out {
+                print_json(&json!({ "mine": card, "publishing": publishing }));
+                return Ok(());
+            }
+            match &card {
+                None => println!("{}'s branch changes no space's structure.", person),
+                Some(c) => {
+                    println!("{}", c["headline"].as_str().unwrap_or(""));
+                    for m in c["moves"].as_array().into_iter().flatten() {
+                        println!("  move    {}", m["words"].as_str().unwrap_or(""));
+                    }
+                    for p in c["problems"].as_array().into_iter().flatten() {
+                        println!("  first   {}", p.as_str().unwrap_or(""));
+                    }
+                    println!("  other saves: {}", c["other_saves_words"].as_str().unwrap_or(""));
+                    println!("  after Publish: {}", c["after_words"].as_str().unwrap_or(""));
+                }
+            }
+            if let Some(p) = &publishing {
+                println!("{}{}", p["words"].as_str().unwrap_or(""), p["stopped"].as_str().map(|s| format!(" · {}", s)).unwrap_or_default());
+            }
+            return Ok(());
+        }
+        SpaceCmd::Publish { by: who_by, .. } => {
+            let by = format!("{} via CLI", crate::trust::who_said(who_by));
+            structure::publish::start(&ws, &draft, &by, &cfg_for).map(|p| format!("Published {}'s branch in {}: every agent reads it now", p.person, structure::count(p.steps.len(), "step")))
+        }
+        _ => unreachable!(),
+    };
+    let said = said.map_err(|e| anyhow::anyhow!(e))?;
+    if json_out {
+        print_json(&json!({ "ok": true, "said": said }));
+    } else {
+        println!("{}", said);
     }
     Ok(())
 }

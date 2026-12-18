@@ -239,12 +239,11 @@ fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> 
                     continue;
                 }
             }
-            if whole && new_name.is_none() {
-                // the whole file, comments and all, where it was when that name is free
-                let taken: Vec<String> = to_files.iter().map(|(f, _)| f.clone()).collect();
-                let f = free(vt, &taken, file);
-                to_files.push((f.clone(), Some(text.clone())));
-                at.insert((kind.clone(), name.clone()), f);
+            // the whole file, comments and all, where it was, when that name is free at the new home; else it joins
+            // the file of its kind there (a word the glossary, a guardrail the rules) or gets a file of its own
+            if whole && new_name.is_none() && vt.text(file).is_none() && !to_files.iter().any(|(f, _)| f == file) {
+                to_files.push((file.clone(), Some(text.clone())));
+                at.insert((kind.clone(), name.clone()), file.clone());
                 continue;
             }
             if folder.is_empty() {

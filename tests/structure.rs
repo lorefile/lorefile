@@ -606,3 +606,45 @@ fn a_merge_choice_can_be_changed_before_publish() {
     assert!(show(&globex, "main:types/order.yaml").contains("shopper") && show(&globex, "main:types/order-eu.yaml").is_empty());
     a.server.stop().unwrap();
 }
+
+/// The command line does what the page and `/mcp` do, on the folder: a new space on Priya's branch, a move, a split, a
+/// merge, Update, the card, and one Publish.
+#[cfg(feature = "cli")]
+#[test]
+fn the_command_line_makes_moves_merges_splits_and_publishes() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("cli");
+    let lorefile = |args: &[&str]| -> (bool, String) {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--dir", f.0.to_str().unwrap()]).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let ok = |args: &[&str]| {
+        let (good, said) = lorefile(args);
+        assert!(good, "lorefile {}: {}", args.join(" "), said);
+        said
+    };
+    ok(&["space", "new", "globex-eu", "--as", "Priya"]);
+    let said = ok(&["space", "move", "client-globex", "entity:Order", "entity:Region", "entity:Refund", "--to", "globex-eu", "--as", "Priya"]);
+    assert!(said.contains("Moved 3 definitions from client-globex to globex-eu") && said.contains("retired stub"), "{}", said);
+    let said = ok(&["space", "split", "client-northwind", "Herd", "--new", "northwind-herds", "--as", "Priya"]);
+    assert!(said.contains("northwind-herds is new"), "{}", said);
+    space(&f.0, "acme-old", &[("glossary.yaml", "terms:\n  - term: Old word\n    means: Thing\n    description: Kept from before.\n")]);
+    ok(&["space", "merge", "acme-old", "--into", "acme-base", "--as", "Priya"]);
+    let status = ok(&["space", "status", "--as", "Priya"]);
+    assert!(status.starts_with("Priya: new space globex-eu, new space northwind-herds, 3 definitions moved from client-globex, 1 definition moved from client-northwind, acme-old merged into acme-base"), "{}", status);
+    // a move the target can't check is refused, and says so
+    let (good, said) = lorefile(&["space", "move", "acme-base", "term:ROAS", "--to", "nowhere", "--as", "Priya"]);
+    assert!(!good && said.contains("no space named 'nowhere'"), "{}", said);
+    ok(&["space", "update", "--as", "Priya"]);
+    let said = ok(&["space", "publish", "--as", "Priya", "--by", "Dana"]);
+    assert!(said.starts_with("Published Priya's branch in"), "{}", said);
+    let (eu, globex) = (f.0.join("globex-eu"), f.0.join("client-globex"));
+    assert!(show(&eu, "main:types/order.yaml").contains("entity: Order") && show(&globex, "main:types/order.yaml").contains("use: globex-eu:entity:Order"));
+    assert!(show(&f.0.join("northwind-herds"), "main:types/herd.yaml").contains("Herd"));
+    assert!(show(&f.0.join("acme-base"), "main:glossary.yaml").contains("Old word"));
+    assert!(fs::read_to_string(f.0.join(".lorefile/spaces.json")).unwrap_or_default().contains("acme-old"), "archived");
+    assert!(git(&globex, &["log", "-1", "--format=%an%n%s", "main"]).contains("Dana"), "published by Dana");
+    assert!(records(&f.0).is_empty(), "{:?}", records(&f.0));
+}
