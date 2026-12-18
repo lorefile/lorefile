@@ -48,6 +48,25 @@ fn a_space_on_a_branch_is_seen_by_its_person_the_owner_and_who_could_accept_it()
 }
 
 #[test]
+fn an_app_persons_long_branch_id_still_names_a_workspace_file() {
+    let host = crate::branch::host_draft_id("maya at example.com with a rather long name indeed", "acme-sign-in");
+    let n = name_of(&host);
+    assert!(records::ok_name(&n) && n.starts_with("branch-h"), "{}", n);
+    assert_eq!(name_of("priya"), "branch-priya.json");
+    let root = folder("host");
+    let recs = Folder::new(&root);
+    change(&recs, &host, "Maya", |r| {
+        r.spaces.push(NewSpace { id: "maya-space".into(), name: "maya-space".into(), open: vec![], live: false });
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(load(&recs, &host).unwrap().unwrap().0.draft, host, "found again by its id");
+    assert_eq!(all(&recs).len(), 1);
+    assert!(std::fs::read_dir(root.join(".lorefile")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy() == format!("workspace-{}", n)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn who_may_accept_a_branch_and_its_headline() {
     let r = priyas();
     let editor = |_: &str| Some(Role::Editor);

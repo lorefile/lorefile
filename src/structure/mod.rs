@@ -253,9 +253,16 @@ impl Record {
     }
 }
 
-/// The record's name for a branch.
+/// The record's name for a branch: `branch-<draft>.json`, or `branch-h<16 hex>.json` for a draft whose id a
+/// workspace file can't carry (an app's person's `host--…` id is long): the record says the draft inside.
 pub fn name_of(draft: &str) -> String {
-    format!("branch-{}.json", draft.to_ascii_lowercase())
+    let plain = format!("branch-{}.json", draft);
+    if records::ok_name(&plain) {
+        return plain;
+    }
+    use sha2::Digest;
+    let h: String = sha2::Sha256::digest(draft.as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect();
+    format!("branch-h{}.json", h)
 }
 
 /// A person's record and its version; `None` when their branch changes no space's structure.
@@ -270,7 +277,12 @@ pub fn load(records: &dyn Records, draft: &str) -> Result<Option<(Record, String
 
 /// Every branch's record, with its version.
 pub fn all(records: &dyn Records) -> Vec<(Record, String)> {
-    records.list("branch-").unwrap_or_default().into_iter().filter_map(|n| n.strip_prefix("branch-").and_then(|n| n.strip_suffix(".json")).map(str::to_string)).filter_map(|d| load(records, &d).ok().flatten()).collect()
+    let read = |n: &str| -> Option<(Record, String)> {
+        let (text, v) = records.read(n).ok()??;
+        let r: Record = serde_json::from_str(&text).ok()?;
+        (r.version == VERSION).then_some((r, v))
+    };
+    records.list("branch-").unwrap_or_default().iter().filter_map(|n| read(n)).collect()
 }
 
 /// Change a person's record: read it (or start it), let `f` change it, write it if nobody else did meanwhile,

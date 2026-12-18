@@ -68,9 +68,11 @@ impl Folder {
     }
 }
 
-/// A record's name: lower-case letters, digits, `-`, `_` and `.`, ending `.json`; never a path.
+/// A record's name: `<what>.json`, `<what>` lower-case letters, digits and `-`, at most 60 of them: exactly the
+/// workspace files a bucket saves with its lists (slice B's `bucket::current::workspace_file`); never a path.
 pub fn ok_name(name: &str) -> bool {
-    name.len() <= 160 && name.ends_with(".json") && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+    let what = name.strip_suffix(".json").unwrap_or("");
+    !what.is_empty() && what.len() <= 60 && what.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// A text's version: the first 16 hex digits of its SHA-256.
@@ -153,7 +155,8 @@ mod tests {
         assert_eq!(f.write("branch-priya.json", "{\"a\":3}", Some(&v1)), Err(Swap::Moved), "another server wrote meanwhile");
         assert_eq!(f.read("branch-priya.json").unwrap().unwrap(), ("{\"a\":2}".to_string(), v2.clone()));
         assert_eq!(f.list("branch-").unwrap(), vec!["branch-priya.json".to_string()]);
-        assert!(f.write("../team.json", "{}", None).is_err() && f.write("Branch.json", "{}", None).is_err(), "never a path, never an odd name");
+        assert!(f.write("../team.json", "{}", None).is_err() && f.write("Branch.json", "{}", None).is_err() && f.write("a_b.json", "{}", None).is_err(), "never a path, never an odd name");
+        assert!(ok_name(&format!("{}.json", "a".repeat(60))) && !ok_name(&format!("{}.json", "a".repeat(61))), "a bucket's rule: 60 at most");
         assert_eq!(f.remove("branch-priya.json", &v1), Err(Swap::Moved));
         f.remove("branch-priya.json", &v2).unwrap();
         assert!(f.list("").unwrap().is_empty());
