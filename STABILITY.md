@@ -163,7 +163,9 @@ Three levels:
      same bucket key. A host holds no credential of its own, runs no action,
      and writes nothing a `Server` would not. Its spaces, and a space kept
      in a bucket, see no space beside them: a rule's `defined()`,
-     `accepted()` and `uses:` read nothing beside their folder.
+     `accepted()` and `uses:` read nothing beside their folder. The spaces
+     of a workspace (a folder of spaces given to a host or kept in a
+     bucket, 0.4.27) see each other, and nothing beside the workspace.
    - `Space::create_from_templates` (0.4.27, experimental) writes a new
      space's files from business templates into a folder that holds no
      space: definitions only, compiled once, with no history started. It
@@ -488,6 +490,9 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              `--hide-item` (0.4.12);
              `team add --space` and `--every-space`, `team access` and
              `workspace make` (0.4.27);
+             `serve --bucket` on a folder of spaces, and how a workspace
+             is laid out in the bucket (`spaces/<number>/`, `spaces.json`)
+             (0.4.27);
              `sync` and its flags, and `push` and `pull` with
              `--token-stdin` (0.4.8)
 Events       the events for a host (0.4.5): their `kind` words

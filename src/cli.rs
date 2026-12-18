@@ -297,10 +297,12 @@ enum Cmd {
         /// itself on the command line.
         #[arg(long, value_name = "FILE")]
         events_secret_file: Option<PathBuf>,
-        /// [experimental] Keep the space in a Google Cloud Storage bucket, e.g. gs://restaurant/hr:
+        /// [experimental] Keep the workspace in a Google Cloud Storage bucket, e.g. gs://restaurant/acme:
         /// the folder becomes a working copy, and nothing is said to be saved until the bucket has
-        /// it. An empty bucket is filled from the folder, an empty folder from the bucket. The key is
-        /// the file GOOGLE_APPLICATION_CREDENTIALS names, or a Google Cloud server's own account.
+        /// it. An empty bucket is filled from the folder, an empty folder from the bucket. A folder of
+        /// spaces, an empty one too, is a workspace: each space saves by itself; a folder that is one
+        /// space keeps that space alone. The key is the file GOOGLE_APPLICATION_CREDENTIALS names, or a
+        /// Google Cloud server's own account.
         #[arg(long, value_name = "ADDRESS", conflicts_with_all = ["no_commit_edits", "no_history"])]
         bucket: Option<String>,
     },
