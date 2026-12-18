@@ -246,10 +246,13 @@ fn a_flag_filed_on_one_server_of_a_bucket_is_in_the_others_needs_you() {
     let id = j["flag"]["id"].as_str().unwrap().to_string();
     // kept by a plain name, which a Lorefile from before flags leaves alone
     assert!(b.files().iter().any(|(name, bytes)| name.ends_with("current.json") && String::from_utf8_lossy(bytes).contains(&format!("\"flag-{}.json\"", id))), "current.json names the flag");
+    // server two starts on an empty folder, which is laid out as a workspace (workspace in a bucket, decision 9): the
+    // bucket's space is its first space, in a folder named by the address's last part (gs://restaurant/hr → hr/)
     let c = Server::start(&two, &place);
     let seen = in_the_end_flags(&c, &id);
     assert_eq!(seen["open"][0]["note"].as_str(), Some(NOTE));
-    assert!(two.join(format!(".lorefile/flags/{}.json", id)).is_file());
+    assert!(two.join(format!("hr/.lorefile/flags/{}.json", id)).is_file(), "the flag is in the space's folder");
+    assert!(!two.join(".lorefile/flags").exists(), "and none is at the workspace's top");
     let (st, j) = c.page("/api/flags/close", "Sam Lee", json!({ "id": id, "state": "aside", "why": "The AI misread a correct definition." }));
     assert_eq!(st, 200, "{}", j);
     let (st, j) = a.page("/api/flags/close", "Sam Lee", json!({ "id": id, "state": "fixed" }));
