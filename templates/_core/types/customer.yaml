@@ -1,0 +1,15 @@
+entity: Customer
+description: >
+  Who pays you: a shop's buyer, a software account or a services client. One row
+  per customer, whatever your systems call them. Rename it, or its fields, to
+  your own words.
+properties:
+  customer_id: { type: string, key: true, description: "The id that names one customer. Rename it to the id your own billing, shop or CRM uses." }
+  name: { type: string, sensitivity: personal, description: "The customer's name. Masked wherever rows are listed, because many customers are people; drop the mask if yours are all companies." }
+  kind: { type: string, description: "What kind of customer this is, when you have more than one (a shopper, an account, a client brand). Kinds of Customer pick their rows by it." }
+  first_paid_on: { type: date, description: "The day this customer first paid you. Empty until they do." }
+decided:
+  - id: customer-unit
+    by: Space owner
+    statement: Is a customer one person, one household or one company?
+    status: open

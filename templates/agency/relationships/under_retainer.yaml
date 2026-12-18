@@ -1,0 +1,6 @@
+relationship: under_retainer
+from: Deliverable
+to: Retainer
+cardinality: many-to-one
+via: retainer_id
+description: The retainer a deliverable is delivered under. Work under none is extra work.

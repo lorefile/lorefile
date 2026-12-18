@@ -1,0 +1,11 @@
+entity: Offer
+description: >
+  What you sell: a product, a plan or a service. Each kind has an entity of its
+  own (Product, Plan, Service) that reads the rows of its kind here, so a
+  customer can buy more than one kind and they still sit side by side.
+properties:
+  offer_id: { type: string, key: true, description: "The id that names one offer. Rename it to the id your catalogue, billing or price list uses." }
+  name: { type: string, description: "What the offer is called where customers see it." }
+  kind: { type: enum, values: [product, plan, service], description: "Which kind of offer this is: a product, a plan or a service." }
+  price: { type: number, description: "Its list price, before discounts, in `currency`." }
+  currency: { type: string, description: "The currency of the price, as a three-letter code such as EUR or USD." }

@@ -1,0 +1,21 @@
+terms:
+  - term: billable hours
+    means: TimeEntry.billable
+    description: Hours on time entries that can be billed to the customer.
+    decided:
+      - id: billable-hours
+        by: Space owner
+        statement: Which hours are billable?
+        status: open
+  - term: utilisation
+    means: TimeEntry.hours
+    description: Billable hours divided by the hours a person had to work in the period.
+  - term: retainer
+    means: Engagement
+    description: An engagement paid as a fixed fee each month for an agreed amount of work.
+  - term: SLA breach
+    means: ServiceLevel
+    description: A time a promised level of service was missed.
+  - term: scope change
+    means: Engagement
+    description: A signed change to what an engagement covers, its price or its dates.

@@ -1,0 +1,13 @@
+constraints:
+  - id: SVC-001
+    name: A time entry is between 0 and 24 hours
+    applies_to: TimeEntry
+    rule: hours == null || (hours >= 0.0 && hours <= 24.0)
+    severity: block
+    rationale: One person can't work more than a day in a day, or less than nothing; it is a typo or several days in one entry.
+  - id: SVC-002
+    name: A deliverable isn't due before its engagement starts
+    applies_to: part_of_engagement
+    rule: deliverable.due_on == null || engagement.started_on == null || deliverable.due_on >= engagement.started_on
+    severity: block
+    rationale: Work can't be due before the engagement it belongs to has started; one of the dates is wrong.

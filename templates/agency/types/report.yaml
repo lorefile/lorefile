@@ -1,0 +1,17 @@
+entity: Report
+description: >
+  A report you send a client brand about a period: its numbers, what they mean
+  and what to do next. It is sent only once someone at the client has signed
+  the numbers off.
+properties:
+  report_id: { type: string, key: true, description: "The id that names one report. Rename it to the id your team uses." }
+  customer_id: { type: string, description: "The client brand it is for." }
+  name: { type: string, description: "What it is called (monthly report, quarterly review)." }
+  period_start: { type: date, description: "The first day it covers." }
+  period_end: { type: date, description: "The last day it covers." }
+  status: { type: string, description: "Where it stands: draft until it is sent, then sent." }
+  sent_on: { type: date, description: "The day it was sent. Empty until then." }
+  signed_off_by: { type: string, description: "The person at the client who signed the numbers off." }
+relationships:
+  report_for: { to: ClientBrand, cardinality: many-to-one, via: customer_id, description: "The client brand this report is for." }
+  signed_off: { to: Person, cardinality: many-to-one, via: signed_off_by, description: "The person at the client who signed this report's numbers off." }

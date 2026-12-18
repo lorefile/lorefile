@@ -1,0 +1,8 @@
+# The core every template starts from, written once whichever templates are picked.
+# Not a template of its own: `lorefile templates` doesn't list it.
+name: core
+version: 1
+areas:
+  - name: Core
+    description: Who pays you, the people you deal with, and what you sell. Every business here has these.
+    entities: [Customer, Person, Offer]

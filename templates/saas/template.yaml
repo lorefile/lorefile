@@ -1,0 +1,13 @@
+name: saas
+title: SaaS
+summary: Customers subscribe to your software.
+version: 1
+needs: [invoice]
+suggested_packs: [stripe, amplitude, crm]
+areas:
+  - name: Product
+    description: Who uses your software, and what they do in it.
+    entities: [User, Usage]
+  - name: Billing
+    description: What customers are on, and what they are billed.
+    entities: [Plan, Subscription, Invoice]
