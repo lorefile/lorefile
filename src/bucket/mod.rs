@@ -304,6 +304,10 @@ impl Home {
         match *self {}
     }
 
+    pub fn write_in<T>(&self, _space: Option<&str>, _moved: &dyn Fn(Moved), _run: impl FnMut(Moved) -> T) -> Result<T, String> {
+        match *self {}
+    }
+
     pub fn access<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
         match *self {}
     }

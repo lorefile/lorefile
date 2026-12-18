@@ -229,17 +229,62 @@ pub(crate) fn in_bucket(root: &Path) -> bool {
     crate::bucket::workspace_first(root).is_some()
 }
 
+/// What a file was when it was last read: read again only when it changed (`Seen::same`).
+#[cfg(feature = "serve")]
+#[derive(Clone, PartialEq)]
+struct Seen {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    /// A file written whole and renamed into place (as every writer of these does) is a new file each time.
+    file: u64,
+}
+
+#[cfg(feature = "serve")]
+impl Seen {
+    fn of(m: &std::fs::Metadata) -> Seen {
+        #[cfg(unix)]
+        let file = std::os::unix::fs::MetadataExt::ino(m);
+        #[cfg(not(unix))]
+        let file = 0;
+        Seen { len: m.len(), modified: m.modified().ok(), file }
+    }
+
+    /// The same file as `other`, unchanged, and not changed so lately that a second change could look the same.
+    fn same(&self, other: &Seen) -> bool {
+        let settled = self.modified.and_then(|t| t.elapsed().ok()).is_some_and(|d| d > std::time::Duration::from_secs(1));
+        self == other && settled
+    }
+}
+
+/// Each list as last read, by its file (the release's review, S5: every page request asks for it, twice on a bucket).
+#[cfg(feature = "serve")]
+static LISTS: std::sync::Mutex<BTreeMap<PathBuf, (Seen, List)>> = std::sync::Mutex::new(BTreeMap::new());
+
 /// The list of the workspace at `root`; with no file, none archived (and on a bucket the first space alone). `Err` with
-/// why, the file named, when it can't be read: never taken as "nothing archived".
+/// why, the file named, when it can't be read: never taken as "nothing archived". The file is read again only when it
+/// changed.
 #[cfg(feature = "serve")]
 pub(crate) fn read(root: &Path) -> Result<List, String> {
     let (path, first) = place(root);
-    let read = match crate::spaces::read_plain(&path) {
-        Ok(t) => List::read(t.as_bytes()),
+    let seen = match std::fs::metadata(&path) {
+        Ok(m) => Seen::of(&m),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(first.map(|f| List::of(&f)).unwrap_or_default()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => return Err(format!("{} could not be read: {}", path.display(), e)),
     };
-    let list = read.map_err(|e| format!("{} could not be read: {}", path.display(), e))?;
+    let kept = LISTS.lock().unwrap_or_else(|e| e.into_inner()).get(&path).filter(|(s, _)| s.same(&seen)).map(|(_, l)| l.clone());
+    let list = match kept {
+        Some(l) => l,
+        None => {
+            let read = match crate::spaces::read_plain(&path) {
+                Ok(t) => List::read(t.as_bytes()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(first.map(|f| List::of(&f)).unwrap_or_default()),
+                Err(e) => Err(e.to_string()),
+            };
+            let list = read.map_err(|e| format!("{} could not be read: {}", path.display(), e))?;
+            LISTS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), (seen, list.clone()));
+            list
+        }
+    };
     match (first, &list.first) {
         (Some(f), Some(g)) if f != *g => Err(format!("{} names {} as the first space, and this folder has {} there", path.display(), g, f)),
         (Some(_), None) => Err(format!("{} could not be read: it names no first space, as a workspace kept in a bucket's list does", path.display())),

@@ -248,9 +248,21 @@ impl Home {
     /// in, or a new space, with one swap of the first space's. When somebody saved the same thing first, the folder
     /// goes back and it is answered again. An error in words when it was not saved; then the folder is as it was.
     ///
-    /// Every space's news comes in first, and every space can go back: a save also writes down what AIs read in each
-    /// space (0.4.23), which is no change of a space's own. Those counts go into the bucket with that space's next look.
-    pub fn write<T>(&self, moved: &dyn Fn(Moved), mut run: impl FnMut(Moved) -> T) -> Result<T, String> {
+    /// Every space's news comes in first, and every space can go back: what the request changes may be in any space (a
+    /// step of a structure change), and a save also writes down what AIs read in each space (0.4.23), which is no change
+    /// of a space's own. Those counts go into the bucket with that space's next look. A request that names its space
+    /// goes through `write_in`, which touches that space alone.
+    pub fn write<T>(&self, moved: &dyn Fn(Moved), run: impl FnMut(Moved) -> T) -> Result<T, String> {
+        self.write_in(None, moved, run)
+    }
+
+    /// `write`, for a request that changes the space `space` (`Some`), or the first space and the workspace's own files
+    /// (`Some` of the first space's id): only that space and the first, which keeps the lists, are brought up to date,
+    /// begun on, looked at for changes and saved, so a save costs the same in a workspace of 50 spaces as of two (the
+    /// release's review, S5). The spaces it builds on are looked at as a read's are. A change it makes in any other
+    /// space is no part of this save: that space's next look saves it, as a change made in a terminal is saved. `None`:
+    /// every space, as `write`.
+    pub fn write_in<T>(&self, space: Option<&str>, moved: &dyn Fn(Moved), mut run: impl FnMut(Moved) -> T) -> Result<T, String> {
         if self.alone {
             return self.first.write(moved, run);
         }
@@ -258,14 +270,23 @@ impl Home {
         if self.first.problem().is_some() {
             self.first.bucket.get(CURRENT, None, LOOK_LIMIT).map_err(|e| self.first.down(e)).inspect_err(|e| self.first.say(Some(e.clone())))?;
         }
-        let _alone = self.gate.write().unwrap_or_else(|e| e.into_inner());
+        // what the request's space builds on, as a read looks at it (before the gate: a look takes it when there is news)
         let mut seen = Moved::default();
+        if let Some(id) = space {
+            for b in self.books_for(Some(id)).iter().filter(|b| self.book_of(id).is_none_or(|t| !Arc::ptr_eq(&t, b))) {
+                seen |= b.look(LOOK, moved);
+            }
+        }
+        let _alone = self.gate.write().unwrap_or_else(|e| e.into_inner());
         for again in 0..TRIES {
-            // who may come in, and which spaces there are; then the request's space and what it builds on
+            // who may come in, and which spaces there are; then the space the request changes
             let mut fk = locked(&self.first.known);
             seen |= self.first.settle_and_tell(&mut fk, moved)?;
             seen |= self.learn(&mut fk, moved, true)?;
-            let books = self.books_for(None);
+            let books = match space {
+                None => self.books_for(None),
+                Some(id) => self.book_of(id).into_iter().collect(),
+            };
             let mut ks: Vec<MutexGuard<'_, Known>> = books.iter().map(|b| locked(&b.known)).collect();
             for (b, k) in books.iter().zip(ks.iter_mut()) {
                 seen |= b.settle_and_tell(k, moved)?;
@@ -276,14 +297,7 @@ impl Home {
             }
             let before = space_folders(&self.dir);
             let told = crate::events::mark();
-            let out = super::super::inside(|| {
-                let out = run(seen);
-                // decided suggestions move out of the way with a save, once there are enough of them (0.4.24)
-                for d in std::iter::once(&self.first.dir).chain(books.iter().map(|b| &b.dir)) {
-                    crate::proposals::settled::tidy(d);
-                }
-                out
-            });
+            let out = super::super::inside(|| run(seen));
             // what it changed: a new space, the first space or the lists, another space
             let known: BTreeSet<String> = self.others.read().unwrap_or_else(|e| e.into_inner()).keys().cloned().chain([self.first_id.clone()]).collect();
             let made: Vec<String> = space_folders(&self.dir).into_iter().filter(|id| !before.contains(id) && !known.contains(id)).collect();
@@ -291,6 +305,13 @@ impl Home {
             let own = |c: &Changes, also: &dyn Fn(&str) -> bool| !c.branches.is_empty() || c.log || !c.cant.is_empty() || c.files.keys().any(|f| f != USAGE && !also(f));
             let first_space = self.first.changes(&fk.current).is_ok_and(|c| own(&c, &of_workspace));
             let changed: Vec<usize> = (0..books.len()).filter(|i| books[*i].changes(&ks[*i].current).is_ok_and(|c| own(&c, &|_| false))).collect();
+            // decided suggestions move out of the way with a save, once there are enough of them (0.4.24): in a space
+            // this save changes, never another, which would make it two (the release's review, S1)
+            super::super::inside(|| {
+                for d in first_space.then_some(&self.first.dir).into_iter().chain(changed.iter().map(|i| &books[*i].dir)) {
+                    crate::proposals::settled::tidy(d);
+                }
+            });
             // a space the request listed (its state, its name) and didn't make
             let unmade = self.list().map(|l| l.spaces.iter().any(|(id, e)| e.folder.is_none() && id != l.first() && !made.contains(id))).unwrap_or(false);
             let done: Result<bool, Stop> = match (made.len() + changed.len() + first_space as usize, made.first(), changed.first()) {
@@ -388,6 +409,11 @@ impl Home {
         let bases = crate::compose::base_dirs(&self.dir.join(id));
         let ids: BTreeSet<String> = std::iter::once(id.to_string()).chain(bases.iter().filter_map(|d| d.file_name()?.to_str().map(str::to_string))).collect();
         ids.iter().filter_map(|id| others.get(id)).map(|o| o.book.clone()).collect()
+    }
+
+    /// The book of the space `id`, when it is open here and is not the first space.
+    fn book_of(&self, id: &str) -> Option<Arc<Book>> {
+        self.others.read().unwrap_or_else(|e| e.into_inner()).get(id).map(|o| o.book.clone())
     }
 
     /// The list of spaces, as this folder has it (the first space brings it in with its news).

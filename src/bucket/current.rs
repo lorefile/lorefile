@@ -53,6 +53,12 @@ pub(super) const SETTLED: &str = "settled.jsonl";
 /// and leaves it alone. In the folder it is `.lorefile/spaces.json`, where the lists are.
 pub(super) const SPACES: &str = "spaces.json";
 
+/// The team's log of changes to who may come in and to the workspace's spaces (`team::read_log`), beside `team.json`.
+/// Saved with the lists, as the workspace's own files are, so it is the bucket's and not one server's; a save that
+/// doesn't go in puts it back with the rest, so a line stays only for a change that was saved, once. Two servers'
+/// saves of it clash, and the second request is answered again with the first one's lines in.
+pub(super) const TEAM_LOG: &str = "team-log.jsonl";
+
 /// The workspace's own files of any other kind: `.lorefile/workspace-<what>.json` in the workspace's folder, such as a
 /// list of archived spaces or a publish across spaces that is under way. Saved once for the workspace, with the lists
 /// of who may come in; a save of one stands in another server's way, so the second request is answered again.
@@ -64,7 +70,7 @@ pub(super) fn workspace_file(at: &str) -> bool {
 /// Whether `at` is a file of the workspace, not of the first space itself: the lists of who may come in, when each
 /// person and token was last here, the list of spaces, and the workspace's other files.
 pub(super) fn of_workspace(at: &str) -> bool {
-    ACCESS.contains(&at) || is_seen(at).is_some() || at == SPACES || workspace_file(at)
+    ACCESS.contains(&at) || is_seen(at).is_some() || at == SPACES || at == TEAM_LOG || workspace_file(at)
 }
 const PIECE: &str = "settled-";
 
@@ -125,7 +131,7 @@ impl Who {
     pub fn read(bytes: &[u8]) -> Option<Who> {
         let c: Json = serde_json::from_slice(bytes).ok()?;
         let all = c["files"].as_object()?;
-        let files = ACCESS.into_iter().chain(SEEN.map(|(at, _)| at)).chain([USAGE]).filter_map(|at| all.get(at)?.as_str().filter(|f| file_ok(f)).map(|f| (at, f.to_string()))).collect();
+        let files = ACCESS.into_iter().chain(SEEN.map(|(at, _)| at)).chain([USAGE, TEAM_LOG]).filter_map(|at| all.get(at)?.as_str().filter(|f| file_ok(f)).map(|f| (at, f.to_string()))).collect();
         Some(Who { space: c["space"].as_str().unwrap_or_default().to_string(), files, gone: serde_json::from_value(c["gone"].clone()).unwrap_or_default() })
     }
 }
@@ -371,6 +377,7 @@ pub(super) fn place(dir: &Path, lists: Option<&Path>, at: &str) -> Result<Option
         let found = match at {
             _ if at == "sign-out" || at == SPACES || workspace_file(at) => crate::spaces::own_path(root, at),
             _ if ACCESS.contains(&at) => crate::signin::place(root, at, true).to_write(),
+            _ if at == TEAM_LOG => crate::signin::place(root, "team.json", true).to_write().map(|p| p.with_file_name(TEAM_LOG)),
             _ => crate::signin::place(root, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
         };
         return found.map(Some).map_err(|e| e.to_string());
@@ -412,6 +419,7 @@ pub(super) fn here(dir: &Path, lists: Option<&Path>) -> Result<Here, String> {
         }
         out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(root, of).with_file_name(name))));
         out.insert(SPACES.into(), theirs.join(SPACES));
+        out.insert(TEAM_LOG.into(), crate::signin::now(root, "team.json").with_file_name(TEAM_LOG));
         let more = std::fs::read_dir(&theirs).into_iter().flatten().flatten();
         out.extend(more.filter_map(|e| e.file_name().to_str().filter(|n| workspace_file(n)).map(|n| (n.to_string(), e.path()))));
     }
@@ -487,6 +495,18 @@ pub(super) fn here(dir: &Path, lists: Option<&Path>) -> Result<Here, String> {
     Ok(Here { files: out, cant })
 }
 
+/// The team's log changed here (a change made in a terminal) and in the bucket since `base`: the bucket's lines, then
+/// each line only this folder has, in its order; the newest 2,000 kept, as `team::log` keeps them.
+pub(super) fn log_line_up(base: &[u8], ours: &[u8], theirs: &[u8]) -> Vec<u8> {
+    let lines = |b: &[u8]| String::from_utf8_lossy(b).lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let (base, ours, mut all) = (lines(base), lines(ours), lines(theirs));
+    let more: Vec<String> = ours.into_iter().filter(|l| !base.contains(l) && !all.contains(l)).collect();
+    all.extend(more);
+    let keep = all.len().saturating_sub(2000);
+    let text = all[keep..].join("\n");
+    if text.is_empty() { Vec::new() } else { format!("{}\n", text).into_bytes() }
+}
+
 /// A file of `ACCESS` or `SEEN` changed here and in the bucket since `base`: both changes. An entry (by its `id` or
 /// `name`) one side took out is out, whatever the other did to it, so nobody who was removed comes back;
 /// of two new values the later one counts, as these files' only words that two servers change are times.
@@ -544,6 +564,20 @@ fn both(base: Option<&Json>, ours: &Json, theirs: &Json) -> Json {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_team_log_from_a_terminal_and_from_the_bucket_keeps_both_sides_lines() {
+        let base = b"{\"said\":\"added Sam\"}\n";
+        let ours = b"{\"said\":\"added Sam\"}\n{\"said\":\"removed Zoe\"}\n";
+        let theirs = b"{\"said\":\"added Sam\"}\n{\"said\":\"added Priya\"}\n";
+        assert_eq!(log_line_up(base, ours, theirs), b"{\"said\":\"added Sam\"}\n{\"said\":\"added Priya\"}\n{\"said\":\"removed Zoe\"}\n".to_vec());
+        assert_eq!(log_line_up(base, base, theirs), theirs.to_vec(), "nothing new here: the bucket's");
+        let long: String = (0..2100).map(|i| format!("{{\"n\":{}}}\n", i)).collect();
+        let lined = log_line_up(b"", b"{\"n\":\"mine\"}\n", long.as_bytes());
+        let lines: Vec<&str> = std::str::from_utf8(&lined).unwrap().lines().collect();
+        assert_eq!((lines.len(), lines[0], *lines.last().unwrap()), (2000, "{\"n\":101}", "{\"n\":\"mine\"}"), "the newest 2,000");
+        assert!(of_workspace(TEAM_LOG) && place_ok(TEAM_LOG));
+    }
 
     #[test]
     fn a_current_json_from_outside_names_no_place_but_lorefiles_own() {
