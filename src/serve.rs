@@ -7843,7 +7843,7 @@ fn mcp_stream(req: Request, asked: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who
     // a space the caller can't open: the guest's 404, before anything else is looked at (#78, access per space)
     if let Some(id) = space {
         let found = lock(reg).resolve(Some(id)).ok();
-        if !found.is_some_and(|f| caller_reach(who, ctx).open_as(&f).is_some()) {
+        if found.is_none_or(|f| caller_reach(who, ctx).open_as(&f).is_none()) {
             let _ = req.respond(json_response(404, &json!({ "error": format!("no space named '{}'", id) })));
             return;
         }

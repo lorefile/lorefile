@@ -350,7 +350,7 @@ pub fn renamed_manifest(root: &Path, id: &str, name: &str) -> Result<Option<(Str
         return Ok(None);
     }
     if old != id {
-        let by_name: Vec<String> = all.iter().filter(|(k, d)| *k != id && uses_spaces(d).iter().any(|u| *u == old)).map(|(k, _)| k.clone()).collect();
+        let by_name: Vec<String> = all.iter().filter(|(k, d)| *k != id && uses_spaces(d).contains(&old)).map(|(k, _)| k.clone()).collect();
         if !by_name.is_empty() {
             return Err(format!("{} build{} on {} by its name, {}: a new name would break that. Write `uses: [{{ space: {} }}]` there first.", words(&by_name), if by_name.len() == 1 { "s" } else { "" }, id, old, id));
         }
