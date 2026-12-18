@@ -139,6 +139,7 @@ impl List {
     }
 
     /// The first space's id; `""` on a plain folder.
+    #[cfg_attr(not(feature = "bucket"), allow(dead_code))] // a workspace in a bucket
     pub(crate) fn first(&self) -> &str {
         self.first.as_deref().unwrap_or("")
     }
@@ -193,6 +194,7 @@ impl List {
     }
 
     /// The spaces in folders of their own in the bucket, by id.
+    #[cfg_attr(not(feature = "bucket"), allow(dead_code))] // a workspace in a bucket
     pub(crate) fn others(&self) -> BTreeMap<&String, &String> {
         self.spaces.iter().filter_map(|(id, e)| Some((id, e.folder.as_ref()?))).collect()
     }
