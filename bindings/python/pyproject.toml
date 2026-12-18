@@ -9,7 +9,7 @@ build-backend = "maturin"
 name = "lorefile"
 # The same version as the crate and the npm package (Cargo.toml, npm/package.json); RELEASING.md
 # changes them together, and tests/test_package.py checks they agree.
-version = "0.4.26"
+version = "0.4.27"
 description = "A team's business knowledge in plain YAML files, for AI agents: check an action against its guardrails from Python, and the lorefile program (MCP server, command line, web page) in the same install."
 readme = "README.md"
 requires-python = ">=3.10"
