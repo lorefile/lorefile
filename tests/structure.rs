@@ -828,7 +828,10 @@ fn templates_merge_an_archived_space_is_gone_over_stdio_and_the_help_says_it_all
     }
     let (good, said) = lorefile(&["space", "merge", "svc", "--into", "sw", "--as", "Priya"]);
     assert!(good, "a Services space merges into a SaaS space: {}", said);
-    assert!(show(&f.0.join("sw"), "drafts/priya:relationships/part_of_engagement.yaml").contains("part_of_engagement"), "its link came along");
+    // what belongs to it came along: ServiceLevel with its link, and the guardrail on it
+    let sw = f.0.join("sw");
+    assert!(show(&sw, "drafts/priya:types/service_level.yaml").contains("promised_in"), "its link came along");
+    assert!(!git(&sw, &["grep", "-l", "SVC-001", "drafts/priya"]).is_empty(), "its guardrail came along");
     // the merge of a plain space, published: its space is archived, and gone for an AI over stdio
     space(&f.0, "old", &[("types/thing.yaml", "entity: Thing\ndescription: An old thing.\nproperties:\n  thing_id: { type: string, key: true, description: Its id. }\n")]);
     let (good, said) = lorefile(&["space", "status", "--as", "Priya"]);
@@ -1174,4 +1177,41 @@ fn team_json_is_version_2_while_a_branch_makes_a_space() {
     dana.ok("/api/structure/undo", json!({ "new_space": "globex-eu" }));
     assert_eq!(version(), Some(1), "none any more");
     server.stop().unwrap();
+}
+
+// ---- the security re-check (review-security-recheck.md) ---------------------------------------------------------
+
+/// N2: somebody who may not see the publish in progress is told only that another one is under way: no names, no
+/// branch, no step count. Whoever may accept it is told whose it is.
+#[test]
+fn a_publish_waiting_on_another_names_nobody_to_who_cant_see_it() {
+    if !has_git() {
+        return;
+    }
+    let a = start("busy", false);
+    let kim = person(&a, "Kim", &Access::only([("client-northwind", Role::Editor), ("acme-base", Role::Editor)]));
+    stopped_publish(&a);
+    kim.ok("/s/client-northwind/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Shelf")]) }));
+    let (s, j) = kim.post("/api/structure/publish", json!({}));
+    assert_eq!(s, 409, "{}", j);
+    let said = j.to_string();
+    assert!(j["error"].as_str().unwrap().contains("Another publish is in progress"), "{}", j);
+    assert!(!said.contains("Priya") && !said.contains("client-globex") && !said.contains("globex-eu") && !said.contains(" of "), "{}", j);
+    a.server.stop().unwrap();
+}
+
+/// S5's gap: whoever may accept a branch (an Editor in every space it touches, who may have started its publish by
+/// accepting it) may also Cancel that publish; a Reader may not.
+#[test]
+fn whoever_may_accept_a_branch_may_cancel_its_publish() {
+    if !has_git() {
+        return;
+    }
+    let a = start("cancel", false);
+    stopped_publish(&a);
+    assert!(a.kit.post("/api/structure/cancel", json!({})).0 >= 400);
+    assert_eq!(a.lee.get("/api/structure")["may_cancel"], true);
+    a.lee.ok("/api/structure/cancel", json!({}));
+    assert!(a.priya.get("/api/structure")["publishing"].is_null());
+    a.server.stop().unwrap();
 }
