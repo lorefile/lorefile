@@ -1,0 +1,24 @@
+terms:
+  - term: AOV
+    means: Order.total
+    description: Average order value. The total of the orders that count as revenue, divided by how many there are.
+  - term: new customer
+    means: Customer.first_paid_on
+    description: A customer whose first order falls in the period you are looking at.
+    decided:
+      - id: new-when
+        by: Space owner
+        statement: Is a customer new at their first order or their first paid order?
+        status: open
+  - term: returning customer
+    means: Customer
+    description: A customer who orders again in the period, after an earlier order.
+  - term: net revenue
+    means: Order.total
+    description: What orders brought in after what comes off revenue (see revenue).
+  - term: ROAS
+    means: Campaign.spend
+    description: Return on ad spend. The revenue credited to a campaign, divided by what it cost.
+  - term: MER
+    means: Campaign.spend
+    description: Marketing efficiency ratio. All revenue in a period, divided by all marketing spend in it, whatever channel gets the credit.

@@ -1,0 +1,18 @@
+entity: Subscription
+description: >
+  One customer on one plan, from the day it starts until the day it ends. A
+  plan change is usually a new subscription or a change to this one, as your
+  billing system records it.
+properties:
+  subscription_id: { type: string, key: true, description: "The id that names one subscription. Rename it to the id your billing system uses." }
+  customer_id: { type: string, description: "The customer who subscribes." }
+  offer_id: { type: string, description: "The plan subscribed to." }
+  status: { type: string, description: "Where it stands, in your billing system's words (trialing, active, past due, cancelled)." }
+  started_on: { type: date, description: "The day it started, trial included." }
+  trial_ends_on: { type: date, description: "The day its trial ends. Empty when there was none." }
+  ended_on: { type: date, description: "The day it ended. Empty while it runs." }
+  seats: { type: integer, description: "How many seats are paid for. Empty for a plan not sold by seat." }
+  mrr: { type: number, description: "What it brings in a month, after discounts, in your reporting currency." }
+relationships:
+  subscribed_by: { to: Customer, cardinality: many-to-one, description: "The customer who holds this subscription." }
+  on_plan: { to: Plan, cardinality: many-to-one, via: offer_id, description: "The plan this subscription is on." }

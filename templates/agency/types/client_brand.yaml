@@ -1,0 +1,18 @@
+entity: ClientBrand
+extends: Customer
+where: { kind: brand }
+description: >
+  A brand you work for. It pays you, so it is a kind of Customer; its own
+  shoppers, orders and campaigns belong in a space of its own, so one client's
+  data never sits beside another's. Its rows are the customers whose kind is brand.
+properties:
+  client_space: { type: string, description: "The name of the brand's own space, where its shoppers, orders and campaigns are defined." }
+decided:
+  - id: client-sign-off
+    by: Space owner
+    statement: Who at each client signs off the numbers?
+    status: open
+  - id: client-spaces
+    by: Space owner
+    statement: Does every client brand get its own space?
+    status: open

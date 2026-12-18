@@ -1,0 +1,12 @@
+entity: TimeEntry
+description: Time one person spent on one engagement on one day.
+properties:
+  time_entry_id: { type: string, key: true, description: "The id that names one entry. Rename it to the id your time tracker uses." }
+  engagement_id: { type: string, description: "The engagement the time was spent on." }
+  person_id: { type: string, description: "Who spent it." }
+  worked_on: { type: date, description: "The day." }
+  hours: { type: number, description: "How many hours." }
+  billable: { type: boolean, description: "True when the time can be billed to the customer." }
+relationships:
+  time_on: { to: Engagement, cardinality: many-to-one, description: "The engagement this time was spent on." }
+  time_by: { to: Person, cardinality: many-to-one, description: "The person who spent this time." }

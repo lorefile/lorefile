@@ -1,0 +1,7 @@
+constraints:
+  - id: AGY-001
+    name: A report marked sent names who at the client signed it off
+    applies_to: Report
+    rule: status != "sent" || filled(signed_off_by)
+    severity: block
+    rationale: A report goes out only once someone at the client has agreed its numbers, and the report says who.

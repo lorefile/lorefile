@@ -1,0 +1,15 @@
+entity: Invoice
+description: >
+  A bill you send a customer: what they owe, by when. One row per invoice; a
+  credit note is its own invoice in most billing systems.
+properties:
+  invoice_id: { type: string, key: true, description: "The id that names one invoice. Rename it to the invoice number your billing system uses." }
+  customer_id: { type: string, description: "The customer it is billed to." }
+  issued_on: { type: date, description: "The day it was sent." }
+  due_on: { type: date, description: "The day payment is due." }
+  paid_on: { type: date, description: "The day it was paid in full. Empty until then." }
+  amount: { type: number, description: "What the customer owes, in `currency`." }
+  currency: { type: string, description: "The currency of the amount, as a three-letter code." }
+  status: { type: string, description: "Where it stands, in your billing system's words (draft, open, paid, void)." }
+relationships:
+  billed_to: { to: Customer, cardinality: many-to-one, description: "The customer the invoice is for." }

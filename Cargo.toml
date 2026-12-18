@@ -17,6 +17,7 @@ include = [
     "/src/**",
     "/examples/**",
     "/packs/**",
+    "/templates/**",
     "/build.rs",
     "/demos/**",
     "/examples.lock",

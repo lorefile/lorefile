@@ -1963,6 +1963,11 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     if before.manifest.policy != after.manifest.policy {
         out.push("it changes the space's policy (only a person changes which changes need more than one click)".into());
     }
+    // a template (experimental): 10 to 20 definitions at once, which every AI then reads; every way of
+    // adding one writes `extra.started_from`, so a change to it waits for a person on every route
+    if before.manifest.extra.get("started_from") != after.manifest.extra.get("started_from") {
+        out.push("it starts the space from a template (a person sees what a template adds before AIs read it)".into());
+    }
     // `checked_with:` silences W156: an agent must not say a person has seen a change (format 5, M3)
     if before.manifest.checked_with != after.manifest.checked_with {
         out.push("it changes `checked_with:` in the manifest (only a person says which announced check changes they have seen)".into());
@@ -2720,13 +2725,13 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
 /// and `{{input}}` placeholders the page fills in.
 pub fn templates() -> Json {
     json!({
-        "type": include_str!("starter/templates/type.yaml"),
-        "constraint": include_str!("starter/templates/constraint.yaml"),
-        "action": include_str!("starter/templates/action.yaml"),
-        "relationship": include_str!("starter/templates/relationship.yaml"),
-        "source": include_str!("starter/templates/source.yaml"),
-        "metric": include_str!("starter/templates/metric.yaml"),
-        "function": include_str!("starter/templates/function.yaml"),
+        "type": include_str!("starter/skeletons/type.yaml"),
+        "constraint": include_str!("starter/skeletons/constraint.yaml"),
+        "action": include_str!("starter/skeletons/action.yaml"),
+        "relationship": include_str!("starter/skeletons/relationship.yaml"),
+        "source": include_str!("starter/skeletons/source.yaml"),
+        "metric": include_str!("starter/skeletons/metric.yaml"),
+        "function": include_str!("starter/skeletons/function.yaml"),
     })
 }
 

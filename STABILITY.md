@@ -164,6 +164,10 @@ Three levels:
      and writes nothing a `Server` would not. Its spaces, and a space kept
      in a bucket, see no space beside them: a rule's `defined()`,
      `accepted()` and `uses:` read nothing beside their folder.
+   - `Space::create_from_templates` (0.4.27, experimental) writes a new
+     space's files from business templates into a folder that holds no
+     space: definitions only, compiled once, with no history started. It
+     never writes into a space that exists.
    - `Space::copy_to` (0.4.8, #72, experimental) copies a space into an empty
      store (an app's own, a `MemoryStore`, or an empty folder): every YAML file
      it is read from, compiled together, refused if that space would have an
@@ -636,6 +640,17 @@ Who waits   (0.4.23) who each thing waits for: the events `review_asked`
              `needs_you`'s `for_you`, and the page's For you tab. None of
              it adds a file to a space or to `.lorefile/`, and Lorefile
              sends no mail.
+Templates   (0.4.27) business templates: the `templates/` folder and what
+             each template holds (its entities, words, guardrails,
+             questions and suggested packs may change in any release; a
+             space already made from one never changes), `lorefile
+             templates`, `lorefile init --template`, `from:
+             "template:…"` on `POST /api/spaces` and `Source::Templates`,
+             the `list_templates` tool and its answer, the `propose_patch`
+             op `add_template` and its answer's `kept` and `left_out`, the
+             manifest's `extra.started_from` (written by Lorefile; a change
+             to it always waits for a person), and in Rust `Template`,
+             `Template::list` and `Space::create_from_templates`.
 
 ## Internal
 

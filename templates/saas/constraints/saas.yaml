@@ -1,0 +1,13 @@
+constraints:
+  - id: SAAS-001
+    name: A subscription doesn't end before it starts
+    applies_to: Subscription
+    rule: ended_on == null || started_on == null || ended_on >= started_on
+    severity: block
+    rationale: An end before the start is a mistake in the dates, and it makes MRR and churn wrong.
+  - id: SAAS-002
+    name: Seats are at least 1
+    applies_to: Subscription
+    rule: seats == null || seats >= 1
+    severity: block
+    rationale: A subscription sold by seat covers someone; zero seats is a mistake or a cancelled subscription.

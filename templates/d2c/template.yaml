@@ -1,0 +1,17 @@
+name: d2c
+title: D2C brand
+summary: You sell products online, straight to the people who use them.
+version: 1
+order: 1
+needs: []
+suggested_packs: [shopify, meta-ads, google-ads, stripe]
+areas:
+  - name: Catalogue
+    description: What you sell, down to the size or colour a shopper picks.
+    entities: [Product, Variant]
+  - name: Orders
+    description: What shoppers bought, and what you gave back.
+    entities: [Order, OrderLine, Refund]
+  - name: Marketing
+    description: Where shoppers come from, and what you spend to bring them.
+    entities: [Channel, Campaign]
