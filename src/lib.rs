@@ -143,6 +143,8 @@
 // built without the program (`cli` off), much of the inside serves only the program
 #![cfg_attr(not(feature = "cli"), allow(dead_code, unused_imports))]
 
+#[cfg(feature = "serve")]
+mod access;
 mod answer;
 mod api;
 pub use api::*;
@@ -234,6 +236,8 @@ mod validate;
 mod warehouse;
 #[cfg(feature = "webhook")]
 mod webhook;
+#[cfg(feature = "serve")]
+mod workspace;
 #[cfg(feature = "cli")]
 mod cli;
 

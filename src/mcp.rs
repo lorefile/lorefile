@@ -4504,6 +4504,63 @@ pub struct Hub<'r> {
     /// `_meta.ui`, `ui://lorefile/card-*.html` is served, and their answers carry `structuredContent`.
     /// Never over stdio (decision 7).
     pub cards: bool,
+    /// Access per space (specs/2026-12-18-access-per-space-in-workspace.md): this caller's role in each space
+    /// it reaches, worked out by the server for this request from its person and what it was given (the lesser
+    /// of the two). `None`: no role to keep (stdio, the agent token, a library session): `can_propose` decides.
+    pub roles: Option<Roles>,
+}
+
+/// A caller's role in each space it reaches (access per space, Part 5), and whose they are.
+#[derive(Debug, Clone, Default)]
+pub struct Roles {
+    /// Its role in each space it reaches, by id.
+    pub of: std::collections::BTreeMap<String, crate::api::Role>,
+    /// The person it follows, by name, for its sentences; `None` for a caller of nobody's.
+    pub person: Option<String>,
+    /// Whether `initialize` says what it may do where: a person's AI, or an app's caller with an access.
+    pub say: bool,
+}
+
+impl Roles {
+    /// Its role in the space `id`; `None` when it doesn't reach it.
+    pub fn role_in(&self, id: &str) -> Option<crate::api::Role> {
+        self.of.get(id).copied()
+    }
+
+    /// The spaces where it may suggest, by id.
+    pub fn suggests_in(&self) -> Vec<String> {
+        self.of.iter().filter(|(_, r)| **r >= crate::api::Role::Suggester).map(|(k, _)| k.clone()).collect()
+    }
+
+    /// What it may do where, as `initialize` says it: `You may read acme-base and suggest in client-globex.`
+    fn sentence(&self) -> String {
+        use crate::api::Role;
+        let group = |want: &dyn Fn(Role) -> bool| self.of.iter().filter(|(_, r)| want(**r)).map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ");
+        let mut parts: Vec<String> = Vec::new();
+        for (verb, want) in [("read", &(|r: Role| r == Role::Reader) as &dyn Fn(Role) -> bool), ("suggest in", &|r: Role| r == Role::Suggester), ("suggest and save in", &|r: Role| r >= Role::Editor)] {
+            let ids = group(want);
+            if !ids.is_empty() {
+                parts.push(format!("{} {}", verb, ids));
+            }
+        }
+        if parts.is_empty() {
+            return String::new();
+        }
+        let last = parts.pop().unwrap_or_default();
+        let list = if parts.is_empty() { last } else { format!("{} and {}", parts.join("; "), last) };
+        format!("{} may {}. A space not named here is not there for {}.", self.person.as_deref().map(|p| format!("{}, whose AI you are,", p)).unwrap_or_else(|| "This connection".into()), list, if self.person.is_some() { "them" } else { "it" })
+    }
+}
+
+/// What a person's AI is told when it suggests in a space its person may only read (access per space, Part 5):
+/// `Priya can only read acme-base, so you can't suggest changes there. You can in: client-globex.`
+pub fn reader_refusal(person: Option<&str>, space: &str, can_in: &[String]) -> String {
+    let who = match person {
+        Some(p) => format!("{} can only read", p),
+        None => "This connection may only read".into(),
+    };
+    let elsewhere = if can_in.is_empty() { "There is no space here where you can.".to_string() } else { format!("You can in: {}.", can_in.join(", ")) };
+    format!("{} {}, so you can't suggest changes there. {} (nothing was written)", who, space, elsewhere)
 }
 
 /// What a caller with a list of spaces (#78) is told when none of them is on the server now: at
@@ -4625,9 +4682,24 @@ impl Hub<'_> {
             Ok(x) => x,
             Err(e) => return Server::text(e, true),
         };
+        // a base this space's own files name, that its person can't open (access per space, Part 7): the name is
+        // in their own files already, so the sentence says it
+        if let (None, Some(roles)) = (&target, &self.roles) {
+            if loaded.ont.manifest.uses.iter().any(|u| u.space.as_deref().map(str::trim) == Some(to)) {
+                return Server::text(format!("{} can't suggest in {}, so this can't be promoted there. (nothing was written)", roles.person.as_deref().unwrap_or("This connection"), to), true);
+            }
+        }
         let Some(target) = target else {
             return Server::text(format!("there is no space `{}` here: promote goes up into a space this server holds that {} builds on (nothing was written)", to, space), true);
         };
+        // Suggester or better in both spaces, the one it leaves and the one it goes up to (access per space, decision 8)
+        if let Some(roles) = &self.roles {
+            for id in [space, target.id.as_str()] {
+                if roles.role_in(id).is_none_or(|r| r < crate::api::Role::Suggester) {
+                    return Server::text(format!("{} can't suggest in {}, so this can't be promoted there. (nothing was written)", roles.person.as_deref().unwrap_or("This connection"), id), true);
+                }
+            }
+        }
         let from_id = loaded.dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| space.to_string());
         let reason = get("reason").unwrap_or("");
         let ask = crate::promote::Ask { kind, name, decision: get("decision"), reason, via: &self.via, include_private };
@@ -4646,8 +4718,11 @@ impl Hub<'_> {
             let r = self.reg();
             (r.info(id).cloned(), r.root.clone())
         };
+        // a role below Editor in this space never writes straight in, whatever the caller's level (access per space)
+        let below = self.roles.as_ref().is_some_and(|r| r.role_in(id).is_none_or(|r| r < crate::api::Role::Editor));
         match space {
             Some(s) if s.builtin => EditConfig::default(),
+            Some(_) if below => EditConfig { allow: false, commit: false, ..self.edit },
             Some(s) if self.edit.allow => self.edit.for_space(&s.dir, &root),
             _ => self.edit,
         }
@@ -4690,6 +4765,21 @@ impl Hub<'_> {
         self.spaces.as_ref().is_none_or(|list| list.iter().any(|s| s == id))
     }
 
+    /// Whether it may suggest in at least one space (access per space, Part 5): then the propose tools are
+    /// offered, and each refuses a space where its person may only read.
+    fn may_suggest_somewhere(&self) -> bool {
+        self.can_propose && self.roles.as_ref().is_none_or(|r| !r.suggests_in().is_empty())
+    }
+
+    /// Why a propose tool can't run in `space` (access per space): its role there is Reader.
+    fn suggest_refusal(&self, space: &str) -> Option<String> {
+        let roles = self.roles.as_ref()?;
+        if roles.role_in(space).is_some_and(|r| r >= crate::api::Role::Suggester) {
+            return None;
+        }
+        Some(reader_refusal(roles.person.as_deref(), space, &roles.suggests_in()))
+    }
+
     /// `spaces`: every space, or only the one this server serves (`--space`, `/s/<id>/mcp`).
     /// A guest is not told the folders they live in.
     fn spaces_text(&mut self) -> String {
@@ -4698,6 +4788,15 @@ impl Hub<'_> {
             list.retain(|s| s["id"].as_str() == Some(o.as_str()));
         }
         list.retain(|s| self.may_reach(s["id"].as_str().unwrap_or("")));
+        // each space's role, for a caller that has one there (access per space, Part 5)
+        if let Some(roles) = &self.roles {
+            list.retain(|s| roles.role_in(s["id"].as_str().unwrap_or("")).is_some());
+            for s in list.iter_mut() {
+                if let Some(r) = roles.role_in(s["id"].as_str().unwrap_or("")) {
+                    s["role"] = json!(r.word());
+                }
+            }
+        }
         if self.guest {
             for s in list.iter_mut() {
                 if let Some(m) = s.as_object_mut() {
@@ -4754,7 +4853,7 @@ impl Hub<'_> {
                 Json::Array(names.iter().filter_map(|n| all.iter().find(|t| t["name"] == n.as_str()).cloned()).collect())
             }
         };
-        if !self.can_propose {
+        if !self.may_suggest_somewhere() {
             if let Some(a) = tools.as_array_mut() {
                 a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
             }
@@ -4834,10 +4933,15 @@ impl Hub<'_> {
             (None, n) => format!("This Lorefile server holds {} ontology spaces: {}. Every tool takes `space`; ask the user which business or brand they mean when it is not obvious{}.", n, mine.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", "), if core { "" } else { ", or call `spaces`" }),
         };
         drop(r);
+        // what a person's AI may do where (access per space, Part 5): "Priya may read acme-base and suggest in client-globex."
+        let scope = match self.roles.as_ref().filter(|r| r.say).map(Roles::sentence).filter(|t| !t.is_empty()) {
+            Some(t) => format!("{} {}", scope, t),
+            None => scope,
+        };
         // a small set (#40): `core` has its own short text; `stable` or a list says what it offers
         let text = match &self.tools {
             ToolSet::All => self.full_instructions(scope),
-            ToolSet::Core => core_instructions(&scope, self.can_propose),
+            ToolSet::Core => core_instructions(&scope, self.may_suggest_somewhere()),
             _ => format!("{} This server offers only these tools: {}.", self.full_instructions(scope), self.offered().join(", ")),
         };
         if SQL_HERE { text } else { instructions_without_sql(text) }
@@ -4849,7 +4953,7 @@ impl Hub<'_> {
     }
 
     fn full_instructions_alone(&self, scope: String) -> String {
-        if !self.can_propose {
+        if !self.may_suggest_somewhere() {
             return format!(
                 "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} {} {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {} {}",
                 scope, LARGE_SPACE, self.reads_words(), FILE_RECIPE_READ, REFERENCES_READ, KNOWN_QUESTIONS_RULE, KINDS_READ, CALLER_AND_PRIVATE
@@ -5202,6 +5306,12 @@ impl Hub<'_> {
                         }
                     }
                 };
+                // a space its person may only read (access per space, Part 5): refused with a sentence, nothing written
+                if PROPOSE_TOOLS.contains(&name) {
+                    if let Some(no) = self.suggest_refusal(&space) {
+                        return ok(Server::text(no, true));
+                    }
+                }
                 if PROPOSE_TOOLS.contains(&name) && self.reg().info(&space).map(|s| s.builtin).unwrap_or(false) {
                     return ok(Server::text(format!("{} is a shipped example and stays read-only. Create a space of your own (or copy the example) and propose the change there.", space), true));
                 }
@@ -5252,7 +5362,7 @@ impl Hub<'_> {
                     Ok(r) => {
                         let mut r = note(self, r);
                         // a connection that may only read is told so in `where_is(file)` (0.4.17): it can't link a file
-                        if !self.can_propose && name == "where_is" && args.get("file").is_some_and(|f| !f.is_null()) && ["type", "name"].iter().all(|k| args.get(*k).and_then(|t| t.as_str()).is_none_or(|t| t.trim().is_empty())) && !r["isError"].as_bool().unwrap_or(false) {
+                        if !self.may_suggest_somewhere() && name == "where_is" && args.get("file").is_some_and(|f| !f.is_null()) && ["type", "name"].iter().all(|k| args.get(*k).and_then(|t| t.as_str()).is_none_or(|t| t.trim().is_empty())) && !r["isError"].as_bool().unwrap_or(false) {
                             if let Some(mut j) = r["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
                                 crate::references::for_reader(&mut j);
                                 r["content"][0]["text"] = json!(Server::pretty(&j));
@@ -5370,7 +5480,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces: None, mine: None, cards: false };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces: None, mine: None, cards: false, roles: None };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -5574,7 +5684,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -5599,7 +5709,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: false, read_only: "", tools: ToolSet::All, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: false, read_only: "", tools: ToolSet::All, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
         let words = |hub: &mut super::Hub<'_>| hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
         let read = words(&mut hub);
         assert!(read.contains(super::KINDS_READ) && read.contains("This connection may only read"), "{}", read);
@@ -5648,7 +5758,7 @@ mod tests {
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
         let shipped = reg.lock().unwrap().spaces.len() - 1;
         assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
-        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false };
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
         let ask = |h: &mut super::Hub<'_>| {
             let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
             let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();
