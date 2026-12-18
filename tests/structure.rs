@@ -262,7 +262,8 @@ fn priyas_week_end_to_end() {
     assert!(show(&eu, "drafts/priya:types/order.yaml").contains("entity: Order"), "Order is in globex-eu on Priya's branch");
     assert!(show(&eu, "main:types/order.yaml").is_empty(), "and not on its main");
     let stub = show(&globex, "drafts/priya:types/order.yaml");
-    assert!(stub.contains("use: globex-eu:entity:Order") && stub.contains("Moved to globex-eu."), "{}", stub);
+    // Sam opens client-globex and not globex-eu: the stub doesn't name it to him (security review, S6)
+    assert!(stub.contains("retired:") && !stub.contains("globex-eu") && stub.contains("Moved to another space."), "{}", stub);
     assert!(show(&globex, "drafts/priya:types/region.yaml").is_empty(), "Region left with nothing naming it: no stub");
     assert!(show(&globex, "main:types/region.yaml").contains("Region"), "main is as it was");
     assert!(show(&northwind, "drafts/priya:constraints/rules.yaml").contains("globex-eu:entity:Order"));
@@ -283,7 +284,7 @@ fn priyas_week_end_to_end() {
     assert!(said.contains("1 new thing in client-globex since you started: Coupon. Move any?"), "{}", said);
     assert!(show(&eu, "drafts/priya:types/order.yaml").contains("returns included"), "Sam's change followed Order to its new home");
     let stub = show(&globex, "drafts/priya:types/order.yaml");
-    assert!(stub.contains("use: globex-eu:entity:Order"), "the stub stays: {}", stub);
+    assert!(stub.contains("retired:") && stub.contains("Moved to another space."), "the stub stays: {}", stub);
 
     // Wed: the rename, an edit of the manifest's name on her branch
     a.priya.ok("/s/client-globex/api/edit", json!({ "file": "ontology.yaml", "content": "name: Globex US\nformat: 5\ndescription: The client-globex space.\n" }));
@@ -307,7 +308,7 @@ fn priyas_week_end_to_end() {
     assert!(done["summary"].as_str().unwrap().starts_with("Published Priya's branch"), "{}", done);
     assert!(show(&eu, "main:types/order.yaml").contains("returns included"), "Order is live in globex-eu, Sam's change in it");
     assert!(show(&eu, "main:types/refund.yaml").contains("refund_of"), "Refund came with its link to Order");
-    assert!(show(&globex, "main:types/order.yaml").contains("use: globex-eu:entity:Order"), "a retired stub stays in client-globex");
+    assert!(show(&globex, "main:types/order.yaml").contains("Moved to another space."), "a retired stub stays in client-globex");
     assert!(show(&globex, "main:types/region.yaml").is_empty(), "Region is in one place only");
     assert!(show(&globex, "main:types/campaign.yaml").contains("drove"), "Campaign still links to Order (the stub)");
     assert!(show(&globex, "main:ontology.yaml").contains("name: Globex US"));
@@ -445,13 +446,13 @@ fn a_move_needs_suggester_in_both_spaces_and_a_reader_is_refused() {
     let (s, j) = a.sam.post("/s/client-globex/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Region")]) }));
     assert_eq!(s, 409, "{}", j);
     assert_eq!(j["error"].as_str(), Some("no space named 'acme-base'"), "a space he can't open answers as one that isn't there: {}", j);
-    // Kit reads every space
+    // Kit reads every space: somebody who may only read changes no space (security review, B3)
     let (s, j) = a.kit.post("/s/client-globex/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Region")]) }));
-    assert_eq!(s, 409, "{}", j);
-    assert!(j["error"].as_str().unwrap().contains("Kit can't suggest in client-globex"), "{}", j);
+    assert_eq!(s, 403, "{}", j);
+    assert!(j["error"].as_str().unwrap().contains("You can read here, not change spaces"), "{}", j);
     // Mo reads client-northwind only and may not make a space
     let (s, j) = a.mo.post("/api/structure/space", json!({ "name": "mo-space" }));
-    assert_eq!(s, 409, "{}", j);
+    assert_eq!(s, 403, "{}", j);
     assert!(!a.f.0.join("mo-space").exists());
     assert_eq!((refs(&globex), refs(&a.f.0.join("acme-base"))), before, "nothing was written");
     assert!(records(&a.f.0).is_empty());
@@ -858,4 +859,319 @@ fn templates_merge_an_archived_space_is_gone_over_stdio_and_the_help_says_it_all
     }
     let (_, help) = lorefile(&["space", "move", "--help"]);
     assert!(help.contains("--to <TO>") && help.lines().any(|l| l.contains("--to") && l.split("--to <TO>").nth(1).is_some_and(|r| !r.trim().is_empty())) || help.contains("The space they go to"), "{}", help);
+}
+
+// ---- the release's engineering and security reviews (review-engineering.md, review-security.md) -------------------
+
+/// Somebody added to the team with `access`, signed in in their own browser.
+fn person(a: &Acme, name: &str, access: &Access) -> Browser {
+    let link = Team::open(&a.f.0).unwrap().add_with(name, access).unwrap();
+    Browser::open(a.server.addr(), &link)
+}
+
+/// The owner's browser, typing another name.
+fn owner_as(a: &Acme, name: &str) -> Browser {
+    let mut b = a.dana.clone();
+    b.headers.retain(|(k, _)| k != "X-Lorefile-Me");
+    b.headers.push(("X-Lorefile-Me".into(), name.into()));
+    b
+}
+
+/// A publish of Priya's branch stopped at its last step: she split off Region and described Customer on her branch,
+/// and Sam changed another line of Customer on main.
+fn stopped_publish(a: &Acme) {
+    a.priya.ok("/s/client-globex/api/structure/split", json!({ "name": "globex-eu", "names": names(&[("entity", "Region")]) }));
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Customer", "text": "A shopper with an account, in any country." }));
+    sam_publishes(a, json!({ "op": "set_property_description", "type": "Customer", "property": "country", "text": "The country they ship to." }));
+    let (s, j) = a.priya.post("/api/structure/publish", json!({}));
+    assert_eq!(s, 409, "{}", j);
+}
+
+/// E-B1: a branch that changes spaces is neither asked about nor accepted in one space: Kim's ask from before her move
+/// can't be accepted, so Region is never in neither place.
+#[test]
+fn a_branch_that_changes_spaces_is_never_asked_or_accepted_in_one_space() {
+    if !has_git() {
+        return;
+    }
+    let a = start("onespace", false);
+    let (globex, base) = (a.f.0.join("client-globex"), a.f.0.join("acme-base"));
+    let kim = person(&a, "Kim", &Access::only([("client-globex", Role::Suggester), ("acme-base", Role::Suggester)]));
+    kim.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Customer", "text": "Somebody who buys." }));
+    kim.ok("/s/client-globex/api/draft/ask", json!({}));
+    kim.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Region")]) }));
+    // asked again in one space: refused, the banner's one card is its review
+    let (s, j) = kim.post("/s/client-globex/api/draft/ask", json!({}));
+    assert!(s == 409 && j["structure"] == true, "{} {}", s, j);
+    // Lee's Needs you in client-globex doesn't offer the old ask, and accepting it is refused
+    let needs = a.lee.get("/s/client-globex/api/needs?for=me").to_string();
+    assert!(!needs.contains("draft-kim"), "{}", needs);
+    let (s, j) = a.lee.post("/s/client-globex/api/proposals/accept", json!({ "id": "draft-kim" }));
+    assert!(s == 409 && j["structure"] == true, "{} {}", s, j);
+    assert!(show(&globex, "main:types/region.yaml").contains("Region") && show(&base, "main:types/region.yaml").is_empty(), "main unchanged in both");
+    assert!(!show(&globex, "main:types/customer.yaml").contains("Somebody who buys"));
+    a.server.stop().unwrap();
+}
+
+/// S-B2: a structure Publish publishes only in the spaces its record touches, and only where the publisher is an
+/// Editor or better: Kim's rename and Backdoor in client-northwind, where she only suggests, stay on her branch.
+#[test]
+fn a_structure_publish_goes_only_where_it_moves_things_and_the_publisher_may() {
+    if !has_git() {
+        return;
+    }
+    let a = start("renames", false);
+    let nw = a.f.0.join("client-northwind");
+    let kim = person(&a, "Kim", &Access::only([("client-northwind", Role::Suggester), ("client-globex", Role::Editor), ("acme-base", Role::Editor)]));
+    kim.ok("/s/client-northwind/api/edit", json!({ "file": "ontology.yaml", "content": "name: Northwind Taken Over\nformat: 5\ndescription: Taken over.\n" }));
+    kim.ok("/s/client-northwind/api/patch", json!({ "op": "add_type", "name": "Backdoor", "description": "A way in.", "properties": { "backdoor_id": { "type": "string", "key": true, "description": "Its id." } } }));
+    assert_eq!(kim.post("/s/client-northwind/api/draft/publish", json!({})).0, 403, "her own per-space Publish there is refused");
+    kim.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Region")]) }));
+    let card = kim.get("/api/structure")["mine"].clone();
+    assert!(!card.to_string().contains("client-northwind"), "the card names no space it doesn't touch: {}", card);
+    let done = kim.ok("/api/structure/publish", json!({}));
+    assert!(done["summary"].as_str().unwrap().starts_with("Published Kim's branch in 2 steps"), "{}", done);
+    assert!(show(&nw, "main:types/backdoor.yaml").is_empty(), "nothing of northwind went to main");
+    assert!(show(&nw, "main:ontology.yaml").contains("name: client-northwind"), "{}", show(&nw, "main:ontology.yaml"));
+    assert!(show(&nw, "drafts/kim:types/backdoor.yaml").contains("Backdoor"), "it stays on her branch");
+    a.server.stop().unwrap();
+}
+
+/// S-B3 and S-B4: only the branch's person, or whoever may accept it, finishes a stopped publish; Finish goes only as
+/// far as what was accepted; and a failed request tells nothing of a publish the caller may not see.
+#[test]
+fn only_its_person_or_a_reviewer_finishes_a_publish_and_only_what_was_accepted() {
+    if !has_git() {
+        return;
+    }
+    let a = start("finish", false);
+    let globex = a.f.0.join("client-globex");
+    let rita = person(&a, "Rita", &Access::only([("acme-base", Role::Reader)]));
+    stopped_publish(&a);
+    // S-B4: Rita's and Mo's failed requests carry nothing of it; Kit, who reads everything but may not accept, neither
+    for (who, b) in [("Rita", &rita), ("Mo", &a.mo), ("Kit", &a.kit)] {
+        let (s, j) = b.post("/api/structure/ask", json!({}));
+        assert!(s >= 400 && j["publishing"].is_null(), "{}: {}", who, j);
+        assert!(!j.to_string().contains("client-globex") && !j.to_string().contains("Priya"), "{}: {}", who, j);
+        // S-B3: nor may they finish it, under any draft named
+        for body in [json!({}), json!({ "draft": "priya" }), json!({ "draft": who.to_lowercase() })] {
+            let (s, j) = b.post("/api/structure/finish", body);
+            assert!(s >= 400 && !j.to_string().contains("client-globex"), "{}: {}", who, j);
+        }
+    }
+    assert!(show(&globex, "main:types/region.yaml").contains("Region"), "nothing was finished");
+    // Lee may accept it: he sees it
+    let (_, j) = a.lee.post("/api/structure/ask", json!({}));
+    assert!(j["publishing"]["draft"] == "priya", "{}", j);
+    // Priya lines her branch up (that is allowed) and adds Backdoor, which nobody accepted: Finish stops there
+    a.priya.ok("/api/structure/update", json!({}));
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "add_type", "name": "Backdoor", "description": "A way in.", "properties": { "backdoor_id": { "type": "string", "key": true, "description": "Its id." } } }));
+    let (s, j) = a.priya.post("/api/structure/finish", json!({}));
+    assert_eq!(s, 409, "{}", j);
+    assert!(j["error"].as_str().unwrap().contains("changed since this publish began"), "{}", j);
+    assert!(show(&globex, "main:types/backdoor.yaml").is_empty(), "Backdoor didn't go to main");
+    // she cancels the publish (the steps done stay done), and publishes again: now it is hers to publish
+    assert!(a.kit.post("/api/structure/cancel", json!({})).0 >= 400, "a Reader can't cancel it");
+    a.priya.ok("/api/structure/cancel", json!({}));
+    assert!(a.priya.get("/api/structure")["publishing"].is_null());
+    a.priya.ok("/api/structure/publish", json!({}));
+    assert!(show(&globex, "main:types/region.yaml").is_empty() && show(&a.f.0.join("globex-eu"), "main:types/region.yaml").contains("Region"));
+    a.server.stop().unwrap();
+}
+
+/// S-S2: under --require-review the owner can't accept their own structure branch by typing another name; a person
+/// on the team accepts it.
+#[test]
+fn the_owner_never_accepts_their_own_structure_branch_under_another_name() {
+    if !has_git() {
+        return;
+    }
+    let a = start("ownaccept", true);
+    a.dana.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Region")]) }));
+    a.dana.ok("/api/structure/ask", json!({}));
+    let bob = owner_as(&a, "Bob");
+    let (s, j) = bob.post("/api/structure/accept", json!({ "draft": "dana" }));
+    assert!(s >=400 && j["error"].as_str().unwrap().contains("login token"), "{} {}", s, j);
+    a.lee.ok("/api/structure/accept", json!({ "draft": "dana" }));
+    a.server.stop().unwrap();
+}
+
+/// S-S3: a space made on a branch with an id still on somebody's list asks first; clearing takes it off; only the
+/// workspace's owner keeps it.
+#[test]
+fn a_space_made_on_a_branch_asks_about_an_id_still_on_somebodys_list() {
+    if !has_git() {
+        return;
+    }
+    let a = start("listed", false);
+    // an id somebody's list still names, from a space deleted since
+    space(&a.f.0, "globex-eu", &[]);
+    a.dana.get("/api/spaces");
+    Team::open(&a.f.0).unwrap().add_with("Ola", &Access::only([("client-globex", Role::Reader), ("globex-eu", Role::Editor)])).unwrap();
+    fs::remove_dir_all(a.f.0.join("globex-eu")).unwrap();
+    a.dana.get("/api/spaces");
+    let (s, j) = a.priya.post("/api/structure/space", json!({ "name": "globex-eu" }));
+    assert!(s == 409 && j["ask"] == "listed", "{} {}", s, j);
+    assert!(a.priya.get("/api/structure")["mine"].is_null(), "nothing was made");
+    let (s, _) = a.priya.post("/api/structure/space", json!({ "name": "globex-eu", "listed": "keep" }));
+    assert_eq!(s, 403, "only the owner keeps an old id's lists");
+    a.priya.ok("/api/structure/space", json!({ "name": "globex-eu", "listed": "clear" }));
+    let team = fs::read_to_string(a.f.0.join(".lorefile/team.json")).unwrap();
+    assert!(!team.contains("globex-eu"), "Ola's list no longer names it: {}", team);
+    a.server.stop().unwrap();
+}
+
+/// S-S4: an AI's suggestion is set aside or accepted only by somebody who could see it; anybody else is answered as
+/// for one that isn't there.
+#[test]
+fn an_ais_suggestion_is_answered_only_by_whoever_could_see_it() {
+    if !has_git() {
+        return;
+    }
+    let a = start("suggested", false);
+    let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "split_space", "space": "client-globex", "new_space": "globex-eu", "names": names(&[("entity", "Region")]), "reason": "EU arm" } } });
+    let r = http(a.server.addr(), "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string()).json();
+    let id = serde_json::from_str::<Json>(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["suggested"].as_str().unwrap().to_string();
+    for b in [&a.mo, &a.kit, &a.lee] {
+        let (s, j) = b.post("/api/structure/suggested/not_now", json!({ "id": id }));
+        let (s2, j2) = b.post("/api/structure/suggested/not_now", json!({ "id": "ai-nosuch" }));
+        assert_eq!((s, j["error"].as_str().map(|e| e.replace(&id, "ai-nosuch"))), (s2, j2["error"].as_str().map(str::to_string)), "{}", j);
+        assert!(!j.to_string().contains("Region") && !j.to_string().contains("EU arm"));
+    }
+    assert!(records(&a.f.0).iter().any(|r| r.starts_with("workspace-suggested-")), "it is still waiting for Priya");
+    a.priya.ok("/api/structure/suggested/not_now", json!({ "id": id }));
+    a.server.stop().unwrap();
+}
+
+/// S-S5: a save the space's policy holds is named before the first step, the person takes it out from the banner,
+/// and the owner or the branch's person may cancel a publish in progress.
+#[test]
+fn a_held_save_is_said_first_and_can_be_taken_out_and_a_publish_cancelled() {
+    if !has_git() {
+        return;
+    }
+    let a = start("held", false);
+    space(&a.f.0, "hr", &[
+        ("ontology.yaml", "name: hr\nformat: 5\ndescription: People.\npreview: [origin-policy]\npolicy:\n  - when: { entity: Employee }\n    approvers: 2\n"),
+        ("types/employee.yaml", "entity: Employee\ndescription: Somebody who works here.\nproperties:\n  employee_id: { type: string, key: true, description: Its id. }\n"),
+        ("types/desk.yaml", "entity: Desk\ndescription: Where somebody sits.\nproperties:\n  desk_id: { type: string, key: true, description: Its id. }\n"),
+    ]);
+    // the server finds the new space (a structure request looks again)
+    a.priya.post("/api/structure/preview", json!({ "space": "hr", "to": "acme-base", "names": names(&[("entity", "Desk")]) }));
+    let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "space": "hr", "op": "set_type_description", "type": "Employee", "text": "Somebody on the payroll.", "reason": "x" } } });
+    let r = http(a.server.addr(), "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string()).json();
+    assert!(!r["result"]["isError"].as_bool().unwrap_or(false), "{}", r);
+    a.priya.ok("/s/hr/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Desk")]) }));
+    let (s, j) = a.priya.post("/api/structure/publish", json!({}));
+    assert_eq!(s, 409, "{}", j);
+    assert!(j["error"].as_str().unwrap().contains("hr's policy holds 1 save") && j["publishing"].is_null(), "said before step 1: {}", j);
+    let held = a.priya.get("/api/structure")["mine"]["held"].clone();
+    let save = held[0]["save"].as_str().unwrap_or_else(|| panic!("{}", held)).to_string();
+    assert!(a.lee.post("/api/structure/take_out", json!({ "space": "hr", "save": save })).0 >= 400, "only her own branch");
+    a.priya.ok("/api/structure/take_out", json!({ "space": "hr", "save": save }));
+    a.priya.ok("/api/structure/publish", json!({}));
+    assert!(show(&a.f.0.join("acme-base"), "main:types/desk.yaml").contains("Desk"));
+    // a stopped publish: the owner may cancel it, Kit may not
+    stopped_publish(&a);
+    assert!(a.kit.post("/api/structure/cancel", json!({})).0 >= 400);
+    a.dana.ok("/api/structure/cancel", json!({}));
+    assert!(a.priya.get("/api/structure")["publishing"].is_null());
+    a.server.stop().unwrap();
+}
+
+/// S-S6: a stub tells the old space's readers the new home's name only when every one of them opens it too.
+#[test]
+fn a_stub_names_the_new_home_only_when_everybody_who_reads_the_old_one_opens_it() {
+    if !has_git() {
+        return;
+    }
+    let a = start("stubname", false);
+    let globex = a.f.0.join("client-globex");
+    // Sam opens client-globex and not acme-base: Order's stub doesn't name acme-base
+    a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-base", "names": names(&[("entity", "Order")]) }));
+    let stub = show(&globex, "drafts/priya:types/order.yaml");
+    assert!(stub.contains("retired:") && !stub.contains("acme-base") && stub.contains("Moved to another space"), "{}", stub);
+    let subject = git(&globex, &["log", "-1", "--format=%s", "drafts/priya"]);
+    assert!(!subject.contains("acme-base"), "{}", subject);
+    a.server.stop().unwrap();
+}
+
+/// E-S2, E-S3/S-S7 and E-S6: a space on somebody's branch isn't there to an every-space person's AI or the owner's
+/// agent token; a branch record that can't be read hides its spaces, never shows them; and team.json is version 2
+/// while a branch makes a space, so an older Lorefile signs nobody in but the owner.
+#[test]
+fn a_space_on_a_branch_stays_hidden_from_ais_and_when_its_record_cant_be_read() {
+    if !has_git() {
+        return;
+    }
+    let a = start("hidden", false);
+    let addr = a.server.addr();
+    a.priya.ok("/api/structure/space", json!({ "name": "globex-eu" }));
+    let ask = |token: &str, name: &str, args: Json| -> String {
+        let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string()).body
+    };
+    let kits = a.kit.ok("/api/tokens", json!({ "app": "Claude", "level": "read" }))["made"]["token"].as_str().unwrap().to_string();
+    for t in [kits.as_str(), AGENT] {
+        assert!(!ask(t, "spaces", json!({})).contains("globex-eu"), "{}", t);
+        let (hid, nosuch) = (ask(t, "summary", json!({ "space": "globex-eu" })), ask(t, "summary", json!({ "space": "globex-nosuch" })));
+        assert_eq!(hid.replace("globex-eu", "X"), nosuch.replace("globex-nosuch", "X"), "{}", t);
+    }
+    // the record can't be read: Kit still doesn't see it, on the page or by his AI
+    let rec = a.f.0.join(".lorefile/workspace-branch-priya.json");
+    fs::write(&rec, "{ not json").unwrap();
+    assert!(!a.kit.spaces().contains(&"globex-eu".to_string()), "{:?}", a.kit.spaces());
+    assert!(!ask(&kits, "spaces", json!({})).contains("globex-eu"));
+    assert_eq!(a.kit.send("GET", "/s/globex-eu/api/summary", None).status, 404);
+    a.server.stop().unwrap();
+}
+
+/// The security review's nits: the preview loads nothing of a space it refuses; `propose_patch move` answers a private
+/// definition as one that isn't there; the merge card names who opens the merged-away space only to its Owners.
+#[test]
+fn the_preview_the_ai_and_the_merge_card_tell_nothing_more() {
+    if !has_git() {
+        return;
+    }
+    let a = start("nits", false);
+    put(&a.f.0, "client-globex/types/secret.yaml", "entity: Secret\ndescription: Kept private.\nprivate: true\nproperties:\n  secret_id: { type: string, key: true, description: Its id. }\n");
+    git(&a.f.0.join("client-globex"), &["add", "-A"]);
+    git(&a.f.0.join("client-globex"), &["commit", "-q", "-m", "a secret"]);
+    // the preview of a move from a space Mo can't open: as for one that isn't there, with nothing it needs
+    let (_, j) = a.mo.post("/s/client-northwind/api/structure/preview", json!({ "space": "client-globex", "to": "client-northwind", "names": names(&[("entity", "Refund")]) }));
+    assert!(j["needs"].as_array().is_none_or(|n| n.is_empty()) && !j.to_string().contains("Order"), "{}", j);
+    // an AI without private access: Secret is answered as Nothing is
+    let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let call = |n: &str| {
+        let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "move", "space": "client-globex", "to": "acme-base", "names": names(&[("entity", n)]) } } });
+        http(a.server.addr(), "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string()).json()["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()
+    };
+    assert_eq!(call("Secret").replace("Secret", "X"), call("Nothing").replace("Nothing", "X"));
+    // the merge card: Priya (not an Owner of client-northwind) sees how many, not who
+    a.priya.ok("/s/client-northwind/api/structure/merge", json!({ "into": "acme-base" }));
+    let card = a.priya.get("/api/structure")["mine"].clone();
+    assert!(!card.to_string().contains("Mo") && card["merges"][0]["people_count"] == 1, "{}", card);
+    a.server.stop().unwrap();
+}
+
+/// E-S6: team.json is version 2 while a branch makes a space (an older Lorefile then signs nobody in but the owner),
+/// and back to 1 when no branch makes one.
+#[test]
+fn team_json_is_version_2_while_a_branch_makes_a_space() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("v2");
+    Team::open(&f.0).unwrap().add("Lee").unwrap();
+    let version = || serde_json::from_str::<Json>(&fs::read_to_string(f.0.join(".lorefile/team.json")).unwrap()).unwrap()["version"].as_u64();
+    assert_eq!(version(), Some(1));
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let dana = Browser::owner(&server);
+    dana.ok("/api/structure/space", json!({ "name": "globex-eu" }));
+    assert_eq!(version(), Some(2), "while a branch makes a space");
+    dana.ok("/api/structure/undo", json!({ "new_space": "globex-eu" }));
+    assert_eq!(version(), Some(1), "none any more");
+    server.stop().unwrap();
 }

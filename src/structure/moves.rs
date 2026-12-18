@@ -252,6 +252,12 @@ pub fn reference(space: &str, kind: &str, name: &str) -> String {
 /// A file's text with these definitions taken out, or each made a retired stub pointing at `to` (`stub`):
 /// `None` when nothing is left in the file.
 pub fn take_out_of(text: &str, file: &str, items: &[(String, String)], to: &str, stub: &dyn Fn(&str, &str) -> bool) -> Result<Option<String>, String> {
+    take_out_naming(text, file, items, Some(to), stub)
+}
+
+/// [`take_out_of`], where a stub names its new home (`to`) only when it may: `None` writes "Moved to another space."
+/// and no `use:` (security review, S6: a client's space is not named to people who can't open it).
+pub fn take_out_naming(text: &str, file: &str, items: &[(String, String)], to: Option<&str>, stub: &dyn Fn(&str, &str) -> bool) -> Result<Option<String>, String> {
     let mut doc: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{} does not parse: {}", file, e))?;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let retire = |m: &mut Mapping, kind: &str, name: &str| {
@@ -259,8 +265,15 @@ pub fn take_out_of(text: &str, file: &str, items: &[(String, String)], to: &str,
         drop_open(m);
         let mut r = Mapping::new();
         r.insert("since".into(), Yaml::String(today.clone()));
-        r.insert("use".into(), Yaml::String(reference(to, kind, name)));
-        r.insert("reason".into(), Yaml::String(format!("Moved to {}.", to)));
+        match to {
+            Some(to) => {
+                r.insert("use".into(), Yaml::String(reference(to, kind, name)));
+                r.insert("reason".into(), Yaml::String(format!("Moved to {}.", to)));
+            }
+            None => {
+                r.insert("reason".into(), Yaml::String("Moved to another space.".into()));
+            }
+        }
         m.insert("retired".into(), Yaml::Mapping(r));
     };
     for (kind, name) in items {
@@ -289,6 +302,18 @@ pub fn take_out_of(text: &str, file: &str, items: &[(String, String)], to: &str,
         return Ok(None);
     }
     Ok(Some(crate::patch::write_yaml(text, &doc)?))
+}
+
+/// Whether everybody on the team who opens `a` opens `b` too: then what stays in `a` may name `b`. A space made on
+/// the person's branch is opened, once live, by everybody set to every space, its maker and those it opens for. A team
+/// that can't be read says no.
+fn opens_both(ws: &Ws, who: &Who, a: &str, b: &str) -> bool {
+    let Ok(rows) = crate::team::list(ws.root) else { return false };
+    let made = super::load(ws.records, who.draft).ok().flatten().and_then(|(r, _)| r.spaces.into_iter().find(|s| s.id == b && !s.live));
+    rows.iter().filter(|r| r.access.role_in(a).is_some()).all(|r| match &made {
+        Some(n) => r.access.every_role().is_some() || crate::team::same_person(&r.name, who.person) || n.open.iter().any(|o| crate::team::same_person(&o.name, &r.name)),
+        None => r.access.role_in(b).is_some(),
+    })
 }
 
 /// A definition's open questions (`decided:` entries with `status: open` or `conflict`) taken off, on it and on its
@@ -503,7 +528,11 @@ pub fn preview(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &
             "words": p.said,
         }),
         Err(e) => {
-            // what it links to that stays behind: offered to move with it
+            // what it links to that stays behind: offered to move with it; nothing of a space the caller can't change is
+            // loaded (security review, nit)
+            if who.refusal(from, "moved out of it").is_some() || who.refusal(to, "moved into it").is_some() {
+                return json!({ "ok": false, "problem": e, "needs": [] });
+            }
             let needs: Vec<serde_json::Value> = View::of(ws, from, who.draft)
                 .map(|v| own(&v.ont).into_iter().filter(|(k, n, _)| !items.iter().any(|(ik, inn)| crate::promote::kind_word(ik).map(|x| x.0) == Some(k.as_str()) && inn.eq_ignore_ascii_case(n)) && e.contains(&format!(" {} ", n))).map(|(k, n, _)| json!({ "kind": k, "name": n })).collect())
                 .unwrap_or_default();
@@ -714,6 +743,9 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
             .unwrap_or_default();
         return Err(format!("In {}, after the move: {} {}.{} (nothing was written)", to, e.0, e.1.trim_end_matches('.'), hint));
     }
+    // whether the old home's people may read the new home's name in what stays there (its stub, its History), and the
+    // new home's people the old one's (security review, S6)
+    let (to_named, from_named) = (opens_both(ws, who, from, to), opens_both(ws, who, to, from));
     // the rules elsewhere that name them, and the spaces built on `from`: what a stub keeps working
     let names = naming(ws, who.draft, from, to, &found);
     let built_on = !crate::compose::built_on(&vf.dir).is_empty();
@@ -727,7 +759,7 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
             let mut out = Vec::new();
             for (file, list) in &by_file {
                 let text = vf.text(file).unwrap_or_default();
-                out.push((file.clone(), take_out_of(&text, file, list, to, stub)?));
+                out.push((file.clone(), take_out_naming(&text, file, list, to_named.then_some(to), stub)?));
             }
             // an entity that leaves is taken off this space's area lists; one that stays as a stub keeps its place (S17)
             let gone: Vec<String> = found.iter().filter(|(k, n, _)| k == "entity" && !stub(k, n)).map(|(_, n, _)| n.clone()).collect();
@@ -789,10 +821,10 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
     let what = names_words(&found);
     let trailer = format!("{}: {}", TRAILER, id);
     let mut steps: Vec<Step> = Vec::new();
-    let subject_in = format!("Moved in: {} from {}", what, from);
+    let subject_in = format!("Moved in: {} from {}", what, if from_named { from } else { "another space" });
     steps.push(Step { space: to.to_string(), what: "in".into(), message: format!("{}\n\n{}", subject_in, trailer), subject: subject_in, files: to_files });
     if !from_files.is_empty() {
-        let subject_out = format!("Moved out: {} to {}", what, to);
+        let subject_out = format!("Moved out: {} to {}", what, if to_named { to } else { "another space" });
         steps.push(Step { space: from.to_string(), what: "out".into(), message: format!("{}\n\n{}", subject_out, trailer), subject: subject_out, files: from_files });
     }
     for (space, files) in point_files {
@@ -973,7 +1005,7 @@ fn take_back(ws: &Ws, draft: &str, space: &str, commit: &str, by: &str) -> Resul
     Ok(())
 }
 
-fn private_kind(kind: &str) -> crate::private::Kind {
+pub(crate) fn private_kind(kind: &str) -> crate::private::Kind {
     use crate::private::Kind;
     match kind {
         "entity" => Kind::Entity,

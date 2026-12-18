@@ -56,6 +56,10 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
                 l.state = crate::bucket::State::Branch;
                 l.by = Some(who.person.to_string());
             })?;
+        } else {
+            // a plain folder's list says so too (one list, one meaning): a record that can't be read then hides the
+            // space, never shows it (engineering review S3, security review S7)
+            super::list_branch(ws.root, &id, Some(who.person))?;
         }
         let planned = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).plan_space(name, "blank")?;
         let space = planned.make_by(who.by)?;
@@ -82,9 +86,18 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
             Ok(())
         });
         let _ = std::fs::remove_dir_all(ws.root.join(&id));
+        if !listed {
+            let _ = super::list_branch(ws.root, &id, None);
+        }
         ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
         return Err(e);
     }
+    // team.json says version 2 while a branch makes a space, so an older Lorefile signs nobody in but the owner
+    // (engineering review, S6)
+    let _ = ws.save(|| {
+        crate::team::write_again(ws.root);
+        Ok(())
+    });
     Ok(made)
 }
 
@@ -125,12 +138,17 @@ pub fn drop_space(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
         ws.save(|| crate::bucket::unlist(ws.root, id))?;
     } else if let Ok(dir) = ws.dir_of(id) {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{} could not be removed: {}", dir.display(), e))?;
+        super::list_branch(ws.root, id, None)?;
     }
     ws.reg.lock().unwrap_or_else(|e| e.into_inner()).rescan();
     ws.record(who.draft, who.person, |r| {
         r.spaces.retain(|s| s.id != id);
         Ok(())
     })?;
+    let _ = ws.save(|| {
+        crate::team::write_again(ws.root);
+        Ok(())
+    });
     Ok(format!("Took {} away: it was on your branch only, so nobody else ever saw it", id))
 }
 
@@ -297,6 +315,35 @@ pub fn choose(ws: &Ws, who: &Who, from: &str, kind: &str, name: &str, choice: &s
         Ok(())
     })?;
     Ok(edit_sentence(&words))
+}
+
+/// Take a save out of `who`'s own branch in `space`, from the banner (a save the space's policy holds would stop a
+/// Publish half way: security review, S5). Only in a space its change of structure touches, and never one of the
+/// change's own saves (a move's, a pointed rule's, Update's).
+pub fn take_out(ws: &Ws, who: &Who, r: &super::Record, space: &str, save: &str) -> Result<String, String> {
+    let save = save.trim();
+    if !r.touched().iter().any(|s| s == space) || !crate::mine::is_id(save) {
+        return Err(format!("there is no save {} on your branch in a space your change of spaces touches", save));
+    }
+    let ours = r.moves.iter().any(|m| m.in_save == save || m.out_save == save) || r.pointed.iter().any(|p| p.save == save);
+    let (_, repo) = ws.repo_of(space)?;
+    let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Err(format!("you have no branch in {}", space)) };
+    let all = crate::mine::saves(&repo, &d)?;
+    let Some(s) = all.iter().find(|s| s.id == save && s.live()) else { return Err(format!("there is no save {} on your branch in {}", save, space)) };
+    if ours || super::card::ours(&s.summary) {
+        return Err("that save is part of your change of spaces: undo the move instead".into());
+    }
+    let words = s.summary.clone();
+    ws.save(|| {
+        let (_, repo) = ws.repo_of(space)?;
+        let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
+        if crate::mine::saves(&repo, &d)?.iter().any(|x| x.id == save && x.live()) {
+            crate::mine::take_out(&repo, &d, save, who.by)?;
+        }
+        Ok(())
+    })?;
+    // the publish in progress, if any, goes on without it
+    Ok(format!("Took \u{201c}{}\u{201d} out of your branch in {}: it stays there, out of what is published; bring it back on {}'s Publish screen once your change of spaces is published", words, space, space))
 }
 
 fn edit_sentence(s: &str) -> String {

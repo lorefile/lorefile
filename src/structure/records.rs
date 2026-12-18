@@ -81,6 +81,18 @@ pub fn version_of(text: &str) -> String {
     sha2::Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect()
 }
 
+impl Folder {
+    /// On a bucket's working copy the records change only inside a request's save, which takes them into the bucket
+    /// (engineering review, B2), as the list of spaces does (`space_list::change`): a write outside one would be put
+    /// back by the next refused swap, or leave this server stuck on a file "changed outside Lorefile".
+    fn in_a_save(&self) -> Result<(), String> {
+        if crate::space_list::in_bucket(&self.root) && !crate::bucket::writing() {
+            return Err("the records of a workspace kept in a bucket change only inside a request that saves: send the change to its server".into());
+        }
+        Ok(())
+    }
+}
+
 impl Records for Folder {
     fn read(&self, name: &str) -> Result<Option<(String, String)>, String> {
         let p = self.path(name)?;
@@ -95,6 +107,7 @@ impl Records for Folder {
     }
 
     fn write(&self, name: &str, text: &str, was: Option<&str>) -> Result<String, Swap> {
+        self.in_a_save().map_err(Swap::Failed)?;
         let p = self.path(name).map_err(Swap::Failed)?;
         let _one = crate::edit::SpaceLock::take(&self.root, "structure.lock").map_err(Swap::Failed)?;
         let now = self.read(name).map_err(Swap::Failed)?.map(|(_, v)| v);
@@ -116,6 +129,7 @@ impl Records for Folder {
     }
 
     fn remove(&self, name: &str, was: &str) -> Result<(), Swap> {
+        self.in_a_save().map_err(Swap::Failed)?;
         let p = self.path(name).map_err(Swap::Failed)?;
         let _one = crate::edit::SpaceLock::take(&self.root, "structure.lock").map_err(Swap::Failed)?;
         match self.read(name).map_err(Swap::Failed)? {

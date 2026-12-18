@@ -2634,7 +2634,7 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
     };
     let who = edit::sentence(&crate::trust::who_said(&by));
     // a branch that changes spaces is published, discarded and taken out as one, from the banner (decision 9)
-    if matches!(path, "/api/draft/publish" | "/api/draft/discard" | "/api/draft/take_out") {
+    if matches!(path, "/api/draft/publish" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/ask") {
         if let Some(no) = structure_routes::guard(ctx, &id, &space.id) {
             return no;
         }
@@ -2787,7 +2787,7 @@ fn needs_for_me(req: &Asked, ctx: &Ctx, st: &Loaded, space: &Space, spaces_root:
             let mine = draft_key(req, &me);
             // the branches other people asked a review of, when this person may accept them
             if editable && req.accepts_here() {
-                for a in crate::asks::all(&st.dir).into_iter().filter(|a| a.not_now.is_none() && a.draft != mine) {
+                for a in crate::asks::all(&st.dir).into_iter().filter(|a| a.not_now.is_none() && a.draft != mine && structure_routes::guard(ctx, &a.draft, &space.id).is_none()) {
                     if let Ok(Some(d)) = crate::branch::draft(&repo, &a.draft) {
                         if crate::asks::about(&repo, &a, &d.tip) {
                             let n = crate::mine::saves(&repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1));
@@ -6679,6 +6679,14 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         } else if method == Method::Post && !json_body {
             json_response_private(415, &json!({ "error": "send the body as application/json" }))
         } else {
+            // a branch that changes spaces is accepted as one, from its structure card (decision 9; engineering
+            // review, B1): never in one space, where it could leave a definition in neither
+            if path == "/api/proposals/accept" {
+                if let Some(no) = crate::asks::draft_of(str_field(&body, "id")).and_then(|d| structure_routes::guard(ctx, d, &space_id)) {
+                    touched();
+                    return no;
+                }
+            }
             // somebody the app lets suggest only (#113): their edits go no further than their draft
             let cfg = if req.suggests_only() { EditConfig { reviewed: true, ..space_edit() } } else { space_edit() };
             // a person's edit from the page, where the space's history is its own: on their draft
@@ -6858,7 +6866,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             if !asks.is_empty() {
                 let tips = space_drafts(ctx, &space_id, &space.dir, &spaces_root).1;
                 let me = header_name(req).unwrap_or_default();
-                let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && draft_key(req, &me) != a.draft).count();
+                let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && draft_key(req, &me) != a.draft && structure_routes::guard(ctx, &a.draft, &space_id).is_none()).count();
                 j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0) + n as u64);
             }
             // what one's own AI app suggested waits for somebody else (a required review)
@@ -7556,7 +7564,9 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
     let (reach, roles) = {
         let r = lock(reg);
         let ids: Vec<String> = r.spaces.keys().cloned().collect();
-        let reach = reached.limited().then(|| reached.opens(&ids));
+        // a space on somebody's branch is left out for a caller who otherwise reaches every space (engineering review,
+        // S2): `limited` itself stays as it is, since examples and the Allow page read it
+        let reach = (reached.limited() || !reached.hidden.is_empty()).then(|| reached.opens(&ids));
         // each space's role, for anybody but the owner's agent token (Part 5)
         let roles = (!matches!(who, Caller::Owner)).then(|| crate::mcp::Roles {
             of: ids.iter().filter_map(|id| reached.open_as(id).map(|role| (id.clone(), role))).collect(),

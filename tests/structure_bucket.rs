@@ -136,3 +136,28 @@ fn an_interrupted_publish_on_a_bucket_is_finished_by_a_second_server() {
     assert!(workspace_files(&b).iter().all(|f| !f.starts_with("workspace-branch-") && f != "workspace-publishing.json"), "{:?}", workspace_files(&b));
     drop((c, d));
 }
+
+/// One of the workspace's own files as the bucket keeps it.
+fn workspace_file(b: &StandIn, name: &str) -> Json {
+    let first = current(b, "acme/current.json");
+    let named = first["files"][name].as_str().unwrap_or_else(|| panic!("no {} in {}", name, first)).to_string();
+    serde_json::from_slice(&b.files()[&format!("acme/{}", named)]).unwrap()
+}
+
+/// E-B2 of the engineering review: Ask for review, Not now and setting an AI's suggestion aside are saves like every
+/// other structure write: in the bucket at once, and seen by a second server.
+#[test]
+fn an_ask_and_a_not_now_go_into_the_bucket_and_a_second_server_sees_them() {
+    let (b, s, place, a) = acme("st-ask");
+    ok(&a, "/api/structure/space", "Priya", json!({ "name": "globex-eu" }));
+    ok(&a, "/s/acme/api/structure/move", "Priya", json!({ "to": "globex-eu", "names": [{ "kind": "entity", "name": "Account" }] }));
+    ok(&a, "/api/structure/ask", "Priya", json!({ "says": "the EU arm" }));
+    assert_eq!(workspace_file(&b, "workspace-branch-priya.json")["asked"]["says"].as_str(), Some("the EU arm"), "the ask is in the bucket");
+    let other = Server::start(&s.join("b"), &place);
+    let asked = other.get("/api/structure", "Lee")["asked_of_me"].clone();
+    assert!(asked.to_string().contains("the EU arm"), "{}", asked);
+    ok(&other, "/api/structure/not_now", "Lee", json!({ "draft": "priya", "says": "after the audit" }));
+    assert_eq!(workspace_file(&b, "workspace-branch-priya.json")["not_now"]["says"].as_str(), Some("after the audit"));
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    assert!(a.get("/api/structure", "Priya")["mine"]["not_now"].to_string().contains("after the audit"), "the first server sees it after its look");
+}

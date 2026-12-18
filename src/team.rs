@@ -145,9 +145,9 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
 fn write(root: &Path, people: &[Stored]) -> Result<(), String> {
     let at = crate::signin::place(root, NAME, true);
     let path = at.to_write().map_err(|e| format!("could not save {}: {}", at.path.display(), e))?;
-    // version 2 once anybody carries a list, or a space is archived (an older Lorefile would show it), back to 1
-    // when the last of both goes
-    let archived = crate::workspace::archived(root).map(|a| !a.is_empty()).unwrap_or(true);
+    // version 2 once anybody carries a list, or a space is archived or made on somebody's branch (an older Lorefile
+    // would show it, and publish it space by space), back to 1 when the last of these goes
+    let archived = crate::space_list::read(root).map(|l| l.spaces.values().any(|e| !e.state.is_live())).unwrap_or(true);
     let version = if archived || people.iter().any(|p| p.access.is_some()) { VERSION_ACCESS } else { VERSION };
     let text = serde_json::to_string_pretty(&File { version, people: people.to_vec() }).map_err(|e| e.to_string())? + "\n";
     write_private(&path, &text).map_err(|e| format!("could not save {}: {}", path.display(), e))

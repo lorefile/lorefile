@@ -56,7 +56,9 @@ impl Hub<'_> {
                 Ok(w) => w.0,
                 Err(e) => return Server::text(format!("{} (nothing was written)", e), true),
             };
-            if crate::structure::moves::find(&loaded.ont, kind, n).is_none() {
+            // a private definition, to an AI that may not see private ones, is one that isn't there (security review, nit)
+            let hidden = !(self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false)) && crate::structure::moves::find(&loaded.ont, kind, n).is_some_and(|(name, _)| crate::private::PrivateSet::of(&loaded.ont).is_private(crate::structure::moves::private_kind(kind), &name));
+            if hidden || crate::structure::moves::find(&loaded.ont, kind, n).is_none() {
                 return Server::text(format!("{} has no {} `{}` (nothing was written)", space, crate::structure::kind_words(kind), n), true);
             }
         }
@@ -70,7 +72,7 @@ impl Hub<'_> {
             let who_name = person.clone().unwrap_or_else(|| self.author());
             let roles = self.roles.clone();
             let role = move |id: &str| -> Option<crate::api::Role> { roles.as_ref().map_or(Some(crate::api::Role::Editor), |r| r.role_in(id)) };
-            let who = crate::structure::moves::Who { draft: &draft, person: &who_name, by: &who_name, role: &role, private: args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
+            let who = crate::structure::moves::Who { draft: &draft, person: &who_name, by: &who_name, role: &role, private: self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
             if let Err(e) = crate::structure::moves::plan_move(&ws, &who, &names, space, &to, &Default::default()) {
                 return Server::text(format!("This move can't go as it is: {} Send the move again with what it needs in `names`. (nothing was kept)", e.trim_end_matches(" (nothing was written)")), true);
             }

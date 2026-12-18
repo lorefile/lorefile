@@ -3149,7 +3149,7 @@ fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         SpaceCmd::Split { from, names: list, new_space, .. } => structure::shape::split(&ws, &who, from, new_space, Vec::new(), &names(list), true).map(|(s, d)| format!("Split {}: {} is new on {}'s branch. {}", from, s.id, person, d.said)),
         SpaceCmd::Update { .. } => structure::update::update(&ws, &who).map(|u| u.words()),
         SpaceCmd::Status { .. } => {
-            let card = structure::load(&recs, &draft).map_err(|e| anyhow::anyhow!(e))?.map(|(r, _)| structure::card::card(&ws, &r, true, true, false));
+            let card = structure::load(&recs, &draft).map_err(|e| anyhow::anyhow!(e))?.map(|(r, _)| structure::card::card(&ws, &r, true, true, false, &|_: &str| true));
             let publishing = structure::publish::current(&ws).map_err(|e| anyhow::anyhow!(e))?.map(|(p, _)| structure::card::publishing_json(&p));
             if json_out {
                 print_json(&json!({ "mine": card, "publishing": publishing }));
@@ -3182,7 +3182,8 @@ fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         }
         SpaceCmd::Publish { by: who_by, .. } => {
             let by = format!("{} via CLI", crate::trust::who_said(who_by));
-            structure::publish::start(&ws, &draft, &by, &cfg_for).map(|p| format!("Published {}'s branch in {}: every agent reads it now", p.person, structure::count(p.steps.len(), "step")))
+            // the command line is the folder's owner: every space is theirs to publish in
+            structure::publish::start(&ws, &draft, &by, &cfg_for, &|_: &str| true).map(|p| format!("Published {}'s branch in {}: every agent reads it now", p.person, structure::count(p.steps.len(), "step")))
         }
         _ => unreachable!(),
     };

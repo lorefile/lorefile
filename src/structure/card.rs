@@ -59,7 +59,9 @@ pub fn headline_short(r: &Record) -> String {
 
 /// The card, as the page and the reviewer read it. `may_accept`: whoever looks may accept it (Part 7); `own`: it
 /// is their own branch; `require_review`: the server asks for another person's Accept.
-pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bool) -> Json {
+/// `sees_people`: whether the viewer may read who opens a space (the workspace's owner, an Owner of it): a merge's
+/// people question names them only then, and otherwise says how many (security review, nit).
+pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bool, sees_people: &dyn Fn(&str) -> bool) -> Json {
     let renames = publish::renames(ws, r);
     let problems = publish::problems(ws, r);
     let mut moves: Vec<Json> = Vec::new();
@@ -96,7 +98,9 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
         "stubs": stubs,
         "pointed": pointed,
         "renames": renames.iter().map(|(id, was, now)| json!({ "space": id, "was": was, "now": now })).collect::<Vec<_>>(),
-        "merges": r.merges.iter().map(|m| json!({ "from": m.from, "into": m.into, "same": m.same, "people": m.people, "add_people": m.add_people, "stays": m.stays })).collect::<Vec<_>>(),
+        "merges": r.merges.iter().map(|m| json!({ "from": m.from, "into": m.into, "same": m.same, "people": if sees_people(&m.from) { m.people.clone() } else { Vec::new() }, "people_count": m.people.len(), "add_people": m.add_people, "stays": m.stays })).collect::<Vec<_>>(),
+        "held": if own { publish::held(ws, r) } else { Vec::new() },
+        "seen": publish::seen(ws, r),
         "clashes": r.clashes,
         "touched": r.touched(),
         "problems": problems,
@@ -145,6 +149,11 @@ fn move_words(from: &str, to: &str, these: &[&super::Move]) -> String {
         out.push_str(&format!(" · {} {} checked against {}'s data: graded again at Publish, and checked in {} again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to));
     }
     out
+}
+
+/// Whether a save's subject is one the change of structure makes itself.
+pub fn ours(subject: &str) -> bool {
+    OURS.iter().any(|o| subject.starts_with(o))
 }
 
 /// The subjects of the commits a change of structure makes itself: not "other saves".
