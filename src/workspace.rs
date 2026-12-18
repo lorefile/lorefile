@@ -277,7 +277,7 @@ pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
         Ok(())
     })?;
     let said = format!("archived {}", id);
-    crate::team::log_line(root, by, "", &[id.clone()], &said);
+    crate::team::log_line(root, by, "", std::slice::from_ref(&id), &said);
     crate::team::write_again(root);
     Ok(said)
 }
@@ -293,7 +293,7 @@ pub fn restore(root: &Path, id: &str, by: &str) -> Result<String, String> {
         _ => Err(format!("{} is not archived", id)),
     })?;
     let said = format!("restored {}", id);
-    crate::team::log_line(root, by, "", &[id.clone()], &said);
+    crate::team::log_line(root, by, "", std::slice::from_ref(&id), &said);
     crate::team::write_again(root);
     Ok(said)
 }
@@ -419,7 +419,7 @@ pub fn delete(root: &Path, id: &str, confirm: &str, by: &str) -> Result<String, 
         }
     }
     let said = crate::team::deleted_said(&id);
-    crate::team::log_line(root, by, "", &[id.clone()], &said);
+    crate::team::log_line(root, by, "", std::slice::from_ref(&id), &said);
     crate::team::write_again(root);
     Ok(said)
 }

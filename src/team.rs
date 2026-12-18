@@ -337,7 +337,7 @@ pub fn set_role(root: &Path, name: &str, space: &str, role: Option<Role>, by: &s
         (None, None) => format!("left {} as they were in {}", who.name, space),
     };
     if before != after {
-        log(root, by, &who.name, &[space.clone()], &said);
+        log(root, by, &who.name, std::slice::from_ref(&space), &said);
     }
     Ok(Changed { person: who, spaces: vec![space], said })
 }

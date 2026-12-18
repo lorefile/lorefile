@@ -15,7 +15,7 @@ import enum
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-__all__ = ["Accepted", "Actor", "Approval", "Approvers", "Caller", "Check", "CheckedInput", "Diagnostic", "Exported", "HistoryEntry", "Learned", "LearnedClaim", "Level", "MarkdownNote", "Plan", "PlannedFile", "Queued", "RefusedClaim", "Report", "RuleResult", "Severity", "SkippedRule", "Subject", "Suggestion", "SyncConflict", "SyncKeep", "SyncSide", "Synced", "TeamRow", "TokenLevel", "TokenRow", "Verdict", "Waiting", "WaitingArea", "WhereIs"]
+__all__ = ["Accepted", "Actor", "Approval", "Approvers", "Caller", "Check", "CheckedInput", "Diagnostic", "Exported", "HistoryEntry", "Learned", "LearnedClaim", "Level", "MarkdownNote", "Plan", "PlannedFile", "Queued", "RefusedClaim", "Report", "Role", "RuleResult", "Severity", "SkippedRule", "Subject", "Suggestion", "SyncConflict", "SyncKeep", "SyncSide", "Synced", "TeamRow", "Template", "TokenLevel", "TokenRow", "Verdict", "Waiting", "WaitingArea", "WhereIs"]
 
 
 class Level(str, enum.Enum):
@@ -23,6 +23,18 @@ class Level(str, enum.Enum):
 
     ERROR = "error"
     WARNING = "warning"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class Role(str, enum.Enum):
+    """Rust `lorefile::Role` [experimental], as its JSON says it. A str: `Role.EDITOR == "editor"`."""
+
+    EDITOR = "editor"
+    OWNER = "owner"
+    READER = "reader"
+    SUGGESTER = "suggester"
 
     def __str__(self) -> str:
         return self.value
@@ -982,7 +994,9 @@ class Synced:
 class TeamRow:
     """Rust `lorefile::TeamRow` [experimental]: https://docs.rs/lorefile/latest/lorefile/struct.TeamRow.html"""
 
+    access: Any
     created: str
+    gone: List[str]
     last_seen: Optional[str]
     name: str
 
@@ -990,7 +1004,9 @@ class TeamRow:
     def from_dict(cls, d: Dict[str, Any]) -> TeamRow:
         """The answer from its JSON."""
         return cls(
+            access=d["access"],
             created=d["created"],
+            gone=list(d["gone"]),
             last_seen=d["last_seen"],
             name=d["name"],
         )
@@ -998,9 +1014,58 @@ class TeamRow:
     def to_dict(self) -> Dict[str, Any]:
         """The answer's JSON, as the Rust library serializes it."""
         out: Dict[str, Any] = {}
+        out["access"] = self.access
         out["created"] = self.created
+        out["gone"] = list(self.gone)
         out["last_seen"] = self.last_seen
         out["name"] = self.name
+        return out
+
+
+@dataclass(frozen=True, kw_only=True)
+class Template:
+    """Rust `lorefile::Template` [experimental]: https://docs.rs/lorefile/latest/lorefile/struct.Template.html"""
+
+    entities: List[str]
+    guardrails: List[str]
+    name: str
+    questions: List[str]
+    suggested_packs: List[str]
+    summary: str
+    title: str
+    version: int
+    with_: Dict[str, str]
+    words: List[str]
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> Template:
+        """The answer from its JSON."""
+        return cls(
+            entities=list(d["entities"]),
+            guardrails=list(d["guardrails"]),
+            name=d["name"],
+            questions=list(d["questions"]),
+            suggested_packs=list(d["suggested_packs"]),
+            summary=d["summary"],
+            title=d["title"],
+            version=d["version"],
+            with_=dict(d["with"]),
+            words=list(d["words"]),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """The answer's JSON, as the Rust library serializes it."""
+        out: Dict[str, Any] = {}
+        out["entities"] = list(self.entities)
+        out["guardrails"] = list(self.guardrails)
+        out["name"] = self.name
+        out["questions"] = list(self.questions)
+        out["suggested_packs"] = list(self.suggested_packs)
+        out["summary"] = self.summary
+        out["title"] = self.title
+        out["version"] = self.version
+        out["with"] = dict(self.with_)
+        out["words"] = list(self.words)
         return out
 
 

@@ -14,6 +14,9 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 /** Rust `lorefile::Level`, as its JSON says it. */
 export type Level = "error" | "warning";
 
+/** Rust `lorefile::Role` [experimental], as its JSON says it. */
+export type Role = "editor" | "owner" | "reader" | "suggester";
+
 /** Rust `lorefile::Severity`, as its JSON says it. */
 export type Severity = "block" | "info" | "warn";
 
@@ -283,9 +286,25 @@ export interface Synced {
 
 /** Rust `lorefile::TeamRow` [experimental]: https://docs.rs/lorefile/latest/lorefile/struct.TeamRow.html */
 export interface TeamRow {
+  access: Json;
   created: string;
+  gone: string[];
   last_seen: string | null;
   name: string;
+}
+
+/** Rust `lorefile::Template` [experimental]: https://docs.rs/lorefile/latest/lorefile/struct.Template.html */
+export interface Template {
+  entities: string[];
+  guardrails: string[];
+  name: string;
+  questions: string[];
+  suggested_packs: string[];
+  summary: string;
+  title: string;
+  version: number;
+  with: Record<string, string>;
+  words: string[];
 }
 
 /** Rust `lorefile::TokenRow` [experimental]: https://docs.rs/lorefile/latest/lorefile/struct.TokenRow.html */

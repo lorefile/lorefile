@@ -77,6 +77,8 @@ PLAIN = {
     "f64": "float",
     "std::path::PathBuf": "str",
     "serde_json::Value": "Any",
+    # serialized by hand, as team.json keeps it: {"every": {"role": …}} or {"spaces": {id: {"role": …}}}
+    "Access": "Any",
 }
 
 
@@ -167,6 +169,9 @@ def annotation(ty, structs, enums, strs):
     m = re.match(r"^\[(.*); (\d+)\]$", ty)
     if m:
         return f"List[{annotation(m.group(1), structs, enums, strs)}]"
+    m = re.match(r"^std::collections::BTreeMap<String, (.*)>$", ty)
+    if m:
+        return f"Dict[str, {annotation(m.group(1), structs, enums, strs)}]"
     sys.exit(f"gen-answers: no Python type for the Rust type {ty!r}: add it to this script")
 
 
@@ -188,6 +193,10 @@ def convert(ty, expr, structs, enums, strs, out):
         item = m.group(1) or m.group(2)
         inner = convert(item, "x", structs, enums, strs, out)
         return f"list({expr})" if inner == "x" else f"[{inner} for x in {expr}]"
+    m = re.match(r"^std::collections::BTreeMap<String, (.*)>$", ty)
+    if m:
+        inner = convert(m.group(1), "v", structs, enums, strs, out)
+        return f"dict({expr})" if inner == "v" else f"{{k: {inner} for k, v in {expr}.items()}}"
     sys.exit(f"gen-answers: no conversion for the Rust type {ty!r}")
 
 
@@ -294,6 +303,7 @@ TS_PLAIN = {
     "f64": "number",
     "std::path::PathBuf": "string",
     "serde_json::Value": "Json",
+    "Access": "Json",  # as PLAIN says
 }
 
 # Members a Rust answer type has in Node besides its fields: npm/index.js gives the object them, on
@@ -326,6 +336,9 @@ def ts_type(ty, structs, enums, strs):
     if m:
         inner = ts_type(m.group(1) or m.group(2), structs, enums, strs)
         return f"({inner})[]" if "|" in inner else f"{inner}[]"
+    m = re.match(r"^std::collections::BTreeMap<String, (.*)>$", ty)
+    if m:
+        return f"Record<string, {ts_type(m.group(1), structs, enums, strs)}>"
     sys.exit(f"gen-answers: no TypeScript type for the Rust type {ty!r}: add it to this script")
 
 
