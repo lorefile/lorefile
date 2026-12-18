@@ -443,9 +443,11 @@ impl Me {
 /// What a page request reaches (access per space, the one function's first half): the owner every space as
 /// Owner; one of the people what `team.json` says now (read on every request, so a change holds from the next
 /// one); somebody the app signed in what the app passed (#113), with the spaces it named (#78), capped by the
-/// level it gave them. A bearer that reads the page is the owner's.
+/// level it gave them. A bearer that reads the page is the owner's: the login token the owner, the agent token
+/// (somebody working alone) the owner's AI, which never reads an archived space (Part 14), as on `/mcp`.
 fn page_reach(req: &Asked, ctx: &Ctx) -> Reach {
     let r = match &req.me {
+        Me::Nobody if !bearer(req).is_some_and(|t| ctx.token.as_deref().is_some_and(|want| same_token(&t, want))) => Reach::of(Access::every(Role::Owner), None, None, None),
         Me::Owner | Me::Nobody => Reach::owner(),
         // a person no longer on the team opens nothing (their sign-in is refused at the door anyway)
         Me::Person(p) => Reach::of(ctx.team.access_of(&p.id).unwrap_or_else(|| Access::only([])), None, None, Some(p.name.clone())),
@@ -667,7 +669,7 @@ fn reached_spaces(mut j: Json, reach: &Reach, me: &Me) -> Json {
     let owner = matches!(me, Me::Owner | Me::Nobody);
     // an archived space is in no list (Part 14): the owner finds it under `archived`, with Restore
     if owner {
-        let gone: Vec<Json> = j["spaces"].as_array().into_iter().flatten().filter(|s| s["id"].as_str().is_some_and(|id| reach.is_archived(id))).cloned().collect();
+        let gone: Vec<Json> = j["spaces"].as_array().into_iter().flatten().filter(|s| s["id"].as_str().is_some_and(|id| reach.is_archived(id) && reach.open_as(id).is_some())).cloned().collect();
         j["archived"] = json!(gone);
     }
     if let Some(list) = j.get_mut("spaces").and_then(|s| s.as_array_mut()) {
@@ -4883,7 +4885,9 @@ fn workspace_spaces(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Meth
         };
         let gone = crate::workspace::archived(&root);
         let is_gone = |id: &str| gone.as_ref().is_ok_and(|g| g.iter().any(|a| a.id == id));
-        let open: Vec<Json> = spaces.iter().filter(|(id, _)| !is_gone(id)).map(|(id, dir)| json!({ "id": id, "name": crate::workspace::space_name(dir), "built_on_by": if single { Vec::new() } else { crate::workspace::built_on(&root, id) } })).collect();
+        // what builds on each, in one pass over the spaces (never once per space: that grew with their square)
+        let on = if single { Default::default() } else { crate::workspace::built_on_all(&root) };
+        let open: Vec<Json> = spaces.iter().filter(|(id, _)| !is_gone(id)).map(|(id, dir)| json!({ "id": id, "name": crate::workspace::space_name(dir), "built_on_by": on.get(id).cloned().unwrap_or_default() })).collect();
         let archived: Vec<Json> = gone.as_ref().map(|g| g.iter().map(|a| json!({ "id": a.id, "at": a.at, "by": a.by, "name": spaces.iter().find(|(id, _)| *id == a.id).map(|(_, d)| crate::workspace::space_name(d)) })).collect()).unwrap_or_default();
         let mut j = json!({ "spaces": open, "archived": archived, "single": single });
         if let Err(e) = &gone {
@@ -6029,6 +6033,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     let (edit, single) = (ctx.edit, ctx.single);
     let root_s: &str = &ctx.root_s;
     let (method, path, params, prefix_space, body_text) = (req.method.clone(), req.path.clone(), &req.params, &req.space, &req.body);
+    // whoever asks reads a space beside another, through its `uses:` or a reference, only as they open it, and saves
+    // none they can't open (access per space): a page request as its sender, `/mcp` as its caller
+    let reading = if path == "/mcp" { caller_reach(who.as_ref().unwrap_or(&Caller::Owner), ctx) } else { req.reach(ctx) };
+    let _reading = crate::rules::Reading::set(Some(std::rc::Rc::new(move |id: &str| reading.open_as(id).is_some())));
     let is_page = req.is_page();
     let is_login = method == Method::Post && path == "/api/login";
     let is_logout = method == Method::Post && path == "/api/logout";
@@ -6061,9 +6069,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     if let Some(no) = person_refusal(req, reached_space(req, reg, &req.reach(ctx)).as_deref(), &body) {
         return no;
     }
-    // an archived space is read-only, for the owner too (Part 14): restore it to change it
+    // an archived space is read-only, for the owner too (Part 14): restore it to change it. Said only to somebody
+    // who opens it, the owner: to everybody else it is a space that isn't there, and the route answers so (S1)
     if matches!(method, Method::Post | Method::Put | Method::Delete) && !reads_by_post(&path, &body) && space_write(&path) {
-        if let Some(id) = reached_space(req, reg, &req.reach(ctx)).filter(|id| req.reach(ctx).is_archived(id)) {
+        let reach = req.reach(ctx);
+        if let Some(id) = reached_space(req, reg, &reach).filter(|id| reach.is_archived(id) && reach.open_as(id).is_some()) {
             return json_response_private(403, &json!({ "error": format!("{} is archived, so it is read-only. Restore it in Settings › Workspace › Spaces to change it.", id), "archived": true }));
         }
     }
@@ -7564,6 +7574,9 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
     let reached = caller_reach(who, ctx);
     if let Some(id) = &only {
         if reached.open_as(id).is_none() {
+            // in the same time as a space that isn't there, which is looked for again first: so the folder is
+            // read again here too, and nothing tells the two apart
+            lock(reg).rescan();
             return json_response(404, &json!({ "error": format!("no space named '{}'", space.unwrap_or(id.as_str())) }));
         }
     }

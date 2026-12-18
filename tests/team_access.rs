@@ -1221,6 +1221,112 @@ description: A space whose types don't read.
     server.stop().unwrap();
 }
 
+// ---- the 0.4.27 security review: `uses:` and references, an archived space's answer -------------------------------
+
+/// B1: a space beside this one, named in `uses:` or a reference (`defined`, `accepted`), is read only as whoever
+/// reads opens it, and saved only by somebody who opens it; an archived one is never read so; and nothing tells a
+/// hidden space from one that isn't there.
+#[test]
+fn uses_and_references_never_open_a_space_its_reader_cant() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("uses", true);
+    // its function needs an MCP source a space built on it doesn't declare (E014): not what this is about
+    fs::remove_file(f.0.join(HIDDEN).join("logic/count.yaml")).unwrap();
+    let team = Team::open(&f.0).unwrap();
+    let pat = team.add_with("Pat", &Access::only([("acme-dev", Role::Suggester)])).unwrap();
+    let ed = team.add_with("Ed", &Access::only([("acme-dev", Role::Editor)])).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let addr = server.addr();
+    let (pat, ed, dana) = (Browser::open(addr, &pat), Browser::open(addr, &ed), Browser::owner(&server));
+    let pats_ai = Ai::bearer(addr, pat.ok("/api/tokens", json!({ "app": "Claude", "level": "propose" }))["made"]["token"].as_str().unwrap());
+    let manifest = fs::read_to_string(f.0.join("acme-dev/ontology.yaml")).unwrap();
+    let uses = |space: &str| format!("{}  - {{ space: {} }}\n", manifest, space);
+    let rule = |space: &str| format!("constraints:\n  - id: R-1\n    name: The other space defines a herd\n    description: For the test.\n    applies_to: Release\n    rule: 'defined(\"{}:entity:Herd\")'\n    severity: warn\n", space);
+    let same = |hidden: (u16, Json), nosuch: (u16, Json)| {
+        assert!(hidden.0 != 200 && hidden.1.to_string().contains("no space named 'client-northwind'"), "{}", hidden.1);
+        assert_eq!((hidden.0, hidden.1.to_string().replace(HIDDEN, NOSUCH)), (nosuch.0, nosuch.1.to_string()));
+        assert!(!hidden.1.to_string().to_lowercase().contains(WORD));
+    };
+    // a Suggester and an Editor of acme-dev: `uses:` and a reference naming a space they can't open are refused,
+    // as one that isn't there, on the page and from their AI
+    for who in [&pat, &ed] {
+        same(who.post("/s/acme-dev/api/edit", json!({ "file": "ontology.yaml", "content": uses(HIDDEN) })), who.post("/s/acme-dev/api/edit", json!({ "file": "ontology.yaml", "content": uses(NOSUCH) })));
+        same(who.post("/s/acme-dev/api/edit", json!({ "file": "constraints/herd.yaml", "content": rule(HIDDEN) })), who.post("/s/acme-dev/api/edit", json!({ "file": "constraints/herd.yaml", "content": rule(NOSUCH) })));
+    }
+    let (said, err) = pats_ai.text("/mcp", "propose_change", json!({ "space": "acme-dev", "file": "ontology.yaml", "content": uses(HIDDEN), "reason": "r" }));
+    let (nosuch, _) = pats_ai.text("/mcp", "propose_change", json!({ "space": "acme-dev", "file": "ontology.yaml", "content": uses(NOSUCH), "reason": "r" }));
+    assert!(err && said.contains("no space named 'client-northwind'"), "{}", said);
+    assert_eq!(said.replace(HIDDEN, NOSUCH), nosuch);
+    assert!(!fs::read_to_string(f.0.join("acme-dev/ontology.yaml")).unwrap().contains(HIDDEN));
+    // the owner opens it, so her branch may name it; an Editor who can't open it neither sees it in her branch nor
+    // accepts it: the one who accepts must open it too
+    let r = dana.ok("/s/acme-dev/api/edit", json!({ "file": "ontology.yaml", "content": uses(HIDDEN) }));
+    assert_eq!(r["draft"]["branch"].as_str(), Some("drafts/dana"), "{}", r);
+    assert!(dana.get(&format!("/s/acme-dev/api/search?q={}", WORD)).to_string().contains("Herd"), "the owner opens it");
+    let id = dana.ok("/s/acme-dev/api/draft/ask", json!({ "says": "Dev builds on Northwind." }))["id"].as_str().unwrap().to_string();
+    let card = ed.send("GET", &format!("/s/acme-dev/api/proposals/{}/review", id), &[], None);
+    assert!(!card.body.to_lowercase().contains(WORD) && !card.body.contains("Herd"), "{}", card.body);
+    let seen = card.json()["fingerprint"].clone();
+    let (s, r) = ed.post("/s/acme-dev/api/proposals/accept", json!({ "id": id, "seen": seen }));
+    assert!(s != 200 && r.to_string().contains("no space named 'client-northwind'"), "{}", r);
+    assert!(!fs::read_to_string(f.0.join("acme-dev/ontology.yaml")).unwrap().contains(HIDDEN), "main unchanged");
+    // archived: read through `uses:` by nobody, the owner's own branch too
+    dana.ok(&format!("/api/workspace/spaces/{}/archive", HIDDEN), json!({}));
+    let s = dana.get(&format!("/s/acme-dev/api/search?q={}", WORD)).to_string();
+    assert!(!s.contains("Herd") && !s.to_lowercase().contains(WORD), "{}", s);
+    // S1: a write to the archived space answers everybody but the owner as one that isn't there
+    let (hs, hr) = ed.post(&format!("/s/{}/api/patch", HIDDEN), json!({ "op": "add_term", "term": "x", "means": "Herd" }));
+    let (ns, nr) = ed.post(&format!("/s/{}/api/patch", NOSUCH), json!({ "op": "add_term", "term": "x", "means": "Herd" }));
+    assert_eq!((hs, hr.to_string().replace(HIDDEN, NOSUCH)), (ns, nr.to_string()));
+    let (s, r) = dana.post(&format!("/s/{}/api/patch", HIDDEN), json!({ "op": "add_term", "term": "x", "means": "Herd" }));
+    assert!(s == 403 && r["archived"] == true, "{}", r);
+    server.stop().unwrap();
+}
+
+/// The agent token reading the page for somebody working alone is the owner's AI: no archived space for it (the
+/// security review's nits), as on `/mcp`.
+#[test]
+fn the_agent_token_on_the_page_reads_no_archived_space() {
+    let f = acme("solo", false);
+    with_empty(&f, "client-old");
+    Workspace::open(&f.0).unwrap().archive("client-old", "Dana").unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let bearer = format!("Bearer {}", AGENT);
+    let r = http(server.addr(), "GET", "/api/spaces", &[("Authorization", &bearer)], "");
+    assert!(r.status == 200 && !r.body.contains("client-old"), "{}", r.body);
+    assert_eq!(http(server.addr(), "GET", "/s/client-old/api/summary", &[("Authorization", &bearer)], "").status, 404);
+    // the owner's login still finds it under Archived
+    assert!(Browser::owner(&server).get("/api/spaces")["archived"].to_string().contains("client-old"));
+    server.stop().unwrap();
+}
+
+/// The engineering review: Settings › Workspace › Spaces works out what builds on each space in one pass, so a
+/// workspace of hundreds of spaces lists in a moment (it grew with the square of their number).
+#[test]
+fn the_workspaces_spaces_list_in_one_pass_with_many_spaces() {
+    let f = acme("many", false);
+    for i in 0..400 {
+        put(&f.0, &format!("client-{:03}/ontology.yaml", i), &format!("name: Client {:03}\nformat: 5\ndescription: One of many.\nuses:\n  - {{ space: acme-base }}\n", i));
+    }
+    // one builds on another by its name, not its folder
+    put(&f.0, "client-chain/ontology.yaml", "name: client-chain\nformat: 5\ndescription: Built on one of many.\nuses:\n  - { space: Client 007 }\n");
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let dana = Browser::owner(&server);
+    let started = std::time::Instant::now();
+    let ws = dana.get("/api/workspace/spaces");
+    let took = started.elapsed();
+    let on = |id: &str| ws["spaces"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap()["built_on_by"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let base = on("acme-base");
+    assert_eq!(base.len(), 402, "acme-dev, client-globex and the 400");
+    assert_eq!((base[0].as_str(), base[1].as_str(), base[401].as_str()), ("acme-dev", "client-000", "client-globex"), "in the folder's order");
+    assert_eq!(on("client-007"), ["client-chain"]);
+    assert!(on("client-008").is_empty());
+    assert!(took < Duration::from_secs(10), "{:?} for 400 spaces", took);
+    server.stop().unwrap();
+}
+
 /// A person's sign-in link made again (the first is shown once): remove and add them with the same access.
 fn team_link(root: &Path, name: &str) -> String {
     let team = Team::open(root).unwrap();
@@ -1282,6 +1388,9 @@ fn delete_for_good_from_archived_only_with_the_name_typed_and_the_id_free_again(
     assert_eq!((s, r["ask"].as_str()), (409, Some("listed")), "{}", r);
     dana.ok("/api/spaces", json!({ "name": "client-old", "listed": "clear" }));
     assert!(f.0.join("client-old/ontology.yaml").exists());
+    // a log of its own: nothing of the deleted space's shows to the new one's Owners
+    let log = dana.get("/s/client-old/api/access")["log"].to_string();
+    assert!(!log.contains("deleted client-old for good") && !log.contains("archived client-old"), "{}", log);
     server.stop().unwrap();
 }
 

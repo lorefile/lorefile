@@ -279,6 +279,11 @@ It is left out of every list: the page's picker, the MCP `spaces` tool, the `spa
 - **Read only.** Sam can't change the base. He can write his own version of a base definition in `acme-dev` (an override, as today: W147 says so), because that is a change to `acme-dev`.
 - **The base's name shows.** `acme-dev`'s own `ontology.yaml` says `uses: [{ space: acme-base }]`, and Sam can read that file. Only the space itself is held back.
 - **The other way round is already quiet.** A person who edits `acme-base` is told a change "may make a blocking guardrail stop less in a space beside this one that is built on it" (`src/edit.rs:1939`), with no name. That sentence stays as it is.
+- **Only who opens a space adds it** (the 0.4.27 security review, B1). `uses: { space: X }` and a reference (`defined("X:…")`, `accepted("X:…")`) read the space X. So they follow access:
+  - **Saving.** A save whose files name a space X that the same file on `main` doesn't, and that this space's `uses:` on `main` doesn't name, is refused unless whoever saves opens X. It says "no space named 'X'", exactly as for a space that isn't there. This is one check, in `edit::compile_save_raised`, which every save passes through: the page, an AI's save or suggestion, an Accept and a Publish. So the person who accepts or publishes must open X too.
+  - **Reading.** What `main`'s own `uses:` names is read for everybody who opens the space, as above. Anything else, such as an entry or a reference only on somebody's branch, is read only by those who open X. To everybody else it reads as a space that isn't there, and their errors and warnings say the same words. Such a view is never kept for anybody else.
+  - **An archived space** is never read through `uses:` or a reference, by anybody.
+  - The check lives in two functions: `rules::may_read_beside` for reading and `rules::names_unopened` for saving. The command line, `lorefile mcp` and the library read the folder as its owner, as before.
 
 ---
 

@@ -67,6 +67,14 @@ fn team_add_and_team_access_say_who_opens_what_and_refuse_what_isnt_there() {
     let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap();
     assert_eq!(log.lines().count(), 6, "{}", log);
     assert!(log.lines().all(|l| l.contains("\"by\":\"the command line\"")), "{}", log);
+    // several flags at once are checked together and written once: one refused leaves Priya as she was
+    let before = lorefile(&f.0, &["--json", "team", "list"]).1;
+    let (ok, out) = lorefile(&f.0, &["team", "access", "Priya", "--space", "acme-dev=editor", "--space", "nope=reader"]);
+    assert!(!ok && out.contains("no space named 'nope'"), "{}", out);
+    assert_eq!(lorefile(&f.0, &["--json", "team", "list"]).1, before, "nothing of it written");
+    let (ok, out) = lorefile(&f.0, &["team", "access", "Priya", "--space", "acme-dev=editor", "--remove-space", "client-globex"]);
+    assert!(ok && out.contains("Priya opens acme-base (Reader), acme-dev (Editor)."), "{}", out);
+    assert_eq!(fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap().lines().count(), 7, "one line for both");
 }
 
 #[test]

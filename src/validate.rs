@@ -1429,7 +1429,16 @@ fn ref_checks(ont: &Ontology, r: &mut Report) {
                 }
                 continue;
             }
-            if let Err(why) = rules::resolve_ref(ont, &arg, func == "accepted") {
+            // a reference saved on `main` (or a base's) is the space's own, the same for whoever reads it, as its
+            // `uses:` is; one only on a branch reads the space it names as whoever reads may (access per space)
+            let saved = c.file.starts_with("uses/") || std::fs::read_to_string(ont.root.join(&c.file)).is_ok_and(|t| t.contains(arg.as_str()));
+            let resolved = if saved {
+                let _folder = rules::Reading::set(None);
+                rules::resolve_ref(ont, &arg, func == "accepted")
+            } else {
+                rules::resolve_ref(ont, &arg, func == "accepted")
+            };
+            if let Err(why) = resolved {
                 r.warn_on("W150", &c.file, ("guardrail", &c.id), format!("rule {} calls {}(\"{}\"), and {}", c.id, func, arg, why));
             }
         }

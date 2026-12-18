@@ -787,6 +787,10 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
     if let Some(sentence) = older_on_disk(root, base) {
         anyhow::bail!("{}", sentence);
     }
+    // nor does a save name a space its saver can't open, through `uses:` or a reference (access per space)
+    if let Some(sentence) = crate::rules::names_unopened(root, files) {
+        anyhow::bail!("{}", sentence);
+    }
     // each text keeps the line ends of the file it replaces (a draft's, or the folder's), so what is
     // checked, proposed, written and committed is the same text
     for (f, t) in files.iter_mut() {

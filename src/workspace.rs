@@ -220,6 +220,36 @@ pub fn built_on(root: &Path, id: &str) -> Vec<String> {
     all.iter().filter(|(k, _)| k != id && !gone.iter().any(|a| &a.id == k)).filter(|(_, d)| uses_spaces(d).iter().any(|u| u == id || *u == name)).map(|(k, _)| k.clone()).collect()
 }
 
+/// What builds on each space of the workspace at `root` (`built_on` for every one), worked out in one pass: each
+/// space's manifest read once, so a list of all of them grows with the number of spaces, not with its square.
+/// Archived spaces build on nothing; each id in the order of the folder.
+pub fn built_on_all(root: &Path) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let Ok(all) = spaces_of(root, false) else { return out };
+    let gone = archived(root).unwrap_or_default();
+    let read: Vec<(String, String, Vec<String>)> = all.iter().map(|(k, d)| (k.clone(), space_name(d), uses_spaces(d))).collect();
+    // a `uses:` entry names a space by its folder or by its `name:`
+    let mut named: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for (k, name, _) in &read {
+        out.entry(k.clone()).or_default();
+        named.entry(k.as_str()).or_default().push(k);
+        if name != k {
+            named.entry(name.as_str()).or_default().push(k);
+        }
+    }
+    for (k, _, uses) in read.iter().filter(|(k, _, _)| !gone.iter().any(|a| &a.id == k)) {
+        for u in uses {
+            for t in named.get(u.as_str()).into_iter().flatten().filter(|t| **t != k.as_str()) {
+                let on = out.entry(t.to_string()).or_default();
+                if !on.contains(k) {
+                    on.push(k.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Archive the space `id`, by `by`: hidden from everybody but the workspace's owner, read-only, nothing deleted.
 /// Refused for a space another space builds on (naming them), one that is archived already, or one the folder
 /// doesn't hold. A line in the team's log; `team.json` is written again, as version 2, so a Lorefile before this
@@ -375,7 +405,7 @@ pub fn delete(root: &Path, id: &str, confirm: &str, by: &str) -> Result<String, 
             Ok(())
         })?;
     }
-    let said = format!("deleted {} for good", id);
+    let said = crate::team::deleted_said(&id);
     crate::team::log_line(root, by, "", &[id.clone()], &said);
     crate::team::write_again(root);
     Ok(said)
