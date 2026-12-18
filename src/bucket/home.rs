@@ -10,6 +10,7 @@ use super::current::{file_for, file_ok, here, emptied, is_whole, lazy, line_up, 
 mod meet;
 mod workspace;
 pub use workspace::Home;
+pub(crate) use workspace::{listed, relist, unlist};
 
 use super::{google, most, time_for, Bucket, Fail, Got, Moved, KNOWN, TRYING};
 use crate::edit;

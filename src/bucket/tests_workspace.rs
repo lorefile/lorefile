@@ -103,7 +103,7 @@ fn a_workspace_in_a_bucket_saves_each_space_by_itself() {
     a.write(&nothing, |_| space(&at.join("a/globex"), "globex")).unwrap();
     let list = listed(&b);
     assert_eq!(list["first"], "acme");
-    let globex = list["spaces"]["globex"].as_str().unwrap().to_string();
+    let globex = list["spaces"]["globex"]["folder"].as_str().unwrap().to_string();
     assert!(files(&b).contains_key(&format!("acme/{}/current.json", globex)));
     for (name, bytes) in &before {
         assert!(name.ends_with("current.json") || files(&b).get(name) == Some(bytes), "{} of the one-space bucket stays as it was", name);
@@ -190,9 +190,9 @@ fn two_servers_make_one_space_at_once_and_one_wins() {
     assert_eq!(won, 1, "{:?} {:?}", one, two);
     assert!([&one, &two].iter().all(|r| r.is_ok()), "the other is told, in words, by the request itself: {:?} {:?}", one, two);
     let list = listed(&b);
-    assert_eq!(list["spaces"].as_object().unwrap().len(), 1, "{}", list);
+    assert_eq!(list["spaces"].as_object().unwrap().len(), 2, "the first and northwind: {}", list);
     // both servers have it, the same one
-    let n = list["spaces"]["northwind"].as_str().unwrap();
+    let n = list["spaces"]["northwind"]["folder"].as_str().unwrap();
     for root in [at.join("a"), at.join("b")] {
         assert_eq!(super::kept_in(&root.join("northwind")).unwrap(), format!("gs://restaurant/acme/{}", n));
     }
@@ -297,4 +297,63 @@ fn one_space_of_a_workspace_is_not_started_alone() {
     assert!(team::list(&at.join("c")).unwrap().iter().any(|r| r.name == "Priya"));
     drop(c);
     let _ = std::fs::remove_dir_all(&at);
+}
+
+/// Room left for the other lanes (rename, archive, a space on somebody's branch, delete for good, a publish across
+/// spaces): the list carries a name and a state per space, a request changes them with the save it makes anyway, a
+/// space deleted for good leaves the list and its folder is never used again, and a workspace file
+/// (`.lorefile/workspace-<what>.json`) is saved once, with the lists.
+#[test]
+fn the_list_carries_names_and_states_and_a_deleted_space_never_comes_back() {
+    use super::{listed, relist, unlist, State};
+    let at = scratch("list");
+    let b = StandIn::start();
+    space(&at.join("a/acme"), "acme");
+    let a = workspace(&b, &at.join("a"));
+    let (ra, rb) = (at.join("a"), at.join("b"));
+    // outside a save, the list doesn't change
+    assert!(relist(&ra, "acme", |l| l.name = Some("Acme Co".into())).unwrap_err().contains("inside a request that saves"));
+    // a rename, and a space made on Sam's branch, listed before its folder is made: one save each
+    a.write(&nothing, |_| relist(&ra, "acme", |l| l.name = Some("Acme Co".into()))).unwrap().unwrap();
+    a.write(&nothing, |_| {
+        relist(&ra, "launch", |l| (l.state, l.by) = (State::Branch, Some("Sam".into()))).unwrap();
+        space(&ra.join("launch"), "launch");
+    })
+    .unwrap();
+    let bb = workspace(&b, &rb);
+    let seen = listed(&rb).unwrap();
+    let get = |id: &str| seen.iter().find(|l| l.id == id).cloned().unwrap();
+    assert_eq!((get("acme").name.as_deref(), get("acme").first), (Some("Acme Co"), true));
+    assert_eq!((get("launch").state, get("launch").by.as_deref()), (State::Branch, Some("Sam")));
+    assert!(rb.join("launch/ontology.yaml").exists(), "a space on a branch is in the bucket, as any space");
+    // a listed space whose folder the request didn't make is refused
+    assert!(a.write(&nothing, |_| relist(&ra, "ghost", |l| l.name = Some("Ghost".into()))).unwrap_err().contains("didn't make"));
+    // delete for good: archived first; the entry leaves, its folder is retired, every server closes it
+    assert!(a.write(&nothing, |_| unlist(&ra, "launch")).unwrap().unwrap_err().contains("archive it first"));
+    a.write(&nothing, |_| relist(&ra, "launch", |l| (l.state, l.by) = (State::Archived, None))).unwrap().unwrap();
+    a.write(&nothing, |_| unlist(&ra, "launch")).unwrap().unwrap();
+    assert!(a.write(&nothing, |_| unlist(&ra, "acme")).unwrap().unwrap_err().contains("first space"));
+    let list = listed_in_bucket(&b);
+    assert!(list["spaces"]["launch"].is_null() && list["retired"].as_array().is_some_and(|r| r.len() == 1), "{}", list);
+    assert!(!ra.join("launch").exists(), "moved aside here");
+    bb.read_in(None, &nothing, |_| ());
+    std::thread::sleep(Duration::from_millis(2100));
+    bb.read_in(None, &nothing, |_| ());
+    assert!(!rb.join("launch").exists() && listed(&rb).unwrap().iter().all(|l| l.id != "launch"), "and on the other server");
+    // a workspace file, saved once with the lists, on every server
+    a.write(&nothing, |_| std::fs::write(ra.join(".lorefile/workspace-publishing.json"), "{\"moving\": \"Invoice\"}\n").unwrap()).unwrap();
+    assert!(json_of(&b, "acme/current.json")["files"]["workspace-publishing.json"].is_string());
+    std::thread::sleep(Duration::from_millis(2100));
+    bb.read_in(None, &nothing, |_| ());
+    assert!(std::fs::read_to_string(rb.join(".lorefile/workspace-publishing.json")).unwrap().contains("Invoice"));
+    // a new space never gets a retired folder
+    a.write(&nothing, |_| space(&ra.join("launch"), "launch")).unwrap();
+    let list = listed_in_bucket(&b);
+    assert_ne!(list["spaces"]["launch"]["folder"], list["retired"][0]);
+    drop((a, bb));
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+fn listed_in_bucket(b: &StandIn) -> Json {
+    listed(b)
 }

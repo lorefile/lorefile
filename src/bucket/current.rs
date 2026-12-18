@@ -53,10 +53,18 @@ pub(super) const SETTLED: &str = "settled.jsonl";
 /// and leaves it alone. In the folder it is `.lorefile/spaces.json`, where the lists are.
 pub(super) const SPACES: &str = "spaces.json";
 
+/// The workspace's own files of any other kind: `.lorefile/workspace-<what>.json` in the workspace's folder, such as a
+/// list of archived spaces or a publish across spaces that is under way. Saved once for the workspace, with the lists
+/// of who may come in; a save of one stands in another server's way, so the second request is answered again.
+pub(super) fn workspace_file(at: &str) -> bool {
+    let what = at.strip_prefix("workspace-").and_then(|r| r.strip_suffix(".json"));
+    what.is_some_and(|w| !w.is_empty() && w.len() <= 60 && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+}
+
 /// Whether `at` is a file of the workspace, not of the first space itself: the lists of who may come in, when each
-/// person and token was last here, and the list of spaces.
+/// person and token was last here, the list of spaces, and the workspace's other files.
 pub(super) fn of_workspace(at: &str) -> bool {
-    ACCESS.contains(&at) || is_seen(at).is_some() || at == SPACES
+    ACCESS.contains(&at) || is_seen(at).is_some() || at == SPACES || workspace_file(at)
 }
 const PIECE: &str = "settled-";
 
@@ -361,7 +369,7 @@ pub(super) fn place(dir: &Path, lists: Option<&Path>, at: &str) -> Result<Option
     if of_workspace(at) {
         let Some(root) = lists else { return Ok(None) };
         let found = match at {
-            "sign-out" | SPACES => crate::spaces::own_path(root, at),
+            _ if at == "sign-out" || at == SPACES || workspace_file(at) => crate::spaces::own_path(root, at),
             _ if ACCESS.contains(&at) => crate::signin::place(root, at, true).to_write(),
             _ => crate::signin::place(root, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
         };
@@ -404,6 +412,8 @@ pub(super) fn here(dir: &Path, lists: Option<&Path>) -> Result<Here, String> {
         }
         out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(root, of).with_file_name(name))));
         out.insert(SPACES.into(), theirs.join(SPACES));
+        let more = std::fs::read_dir(&theirs).into_iter().flatten().flatten();
+        out.extend(more.filter_map(|e| e.file_name().to_str().filter(|n| workspace_file(n)).map(|n| (n.to_string(), e.path()))));
     }
     out.insert(EARLIER.into(), own.join(EARLIER));
     out.insert(USAGE.into(), own.join(USAGE));

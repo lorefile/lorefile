@@ -27,6 +27,9 @@ mod home;
 pub use google::Opening;
 #[cfg(feature = "bucket")]
 pub use home::Home;
+#[cfg(feature = "bucket")]
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use home::{listed, relist, unlist};
 #[cfg(all(test, feature = "bucket"))]
 #[path = "../../tests/support/bucket.rs"]
 mod stand_in;
@@ -40,6 +43,57 @@ mod trial_workspace;
 mod tests_workspace;
 
 use std::path::Path;
+
+/// Who sees a space of a workspace kept in a bucket (slice B): what its list says, for the access rules to read. The
+/// bucket keeps every listed space alike.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+pub(crate) enum State {
+    #[default]
+    Live,
+    /// Made on somebody's branch, not published yet: its maker, the owner and reviewers see it.
+    Branch,
+    /// Hidden from everybody but the owner, and read-only; nothing of it is deleted.
+    Archived,
+}
+
+impl State {
+    #[cfg_attr(not(feature = "bucket"), allow(dead_code))]
+    pub(crate) fn is_live(&self) -> bool {
+        *self == State::Live
+    }
+}
+
+/// A space as a workspace kept in a bucket lists it (`listed`).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Listed {
+    pub id: String,
+    /// The name it is shown by, when it isn't its id.
+    pub name: Option<String>,
+    pub state: State,
+    /// Whose branch it is on, in `State::Branch`.
+    pub by: Option<String>,
+    /// The workspace's first space, which keeps the people, tokens and connections.
+    pub first: bool,
+}
+
+/// What a request may change of how a space is listed (`relist`): never its folder.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Listing {
+    pub name: Option<String>,
+    pub state: State,
+    pub by: Option<String>,
+}
+
+/// A build without the `bucket` feature: no folder is a workspace kept in a bucket.
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn listed(_root: &Path) -> Option<Vec<Listed>> {
+    None
+}
 
 /// Where a working copy keeps what it knows of its bucket, in `.lorefile/`.
 const KNOWN: &str = "bucket/known.json";
