@@ -2964,15 +2964,14 @@ fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
             let space: Vec<(String, crate::api::Role)> = space.iter().map(|t| space_role(t)).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let changed = if let Some(r) = every_space {
                 Some(crate::team::set_access(dir, name, Some(&crate::api::Access::every(*r)), crate::team::BY_CLI).map_err(|e| anyhow::anyhow!(e.to_string()))?)
+            } else if space.is_empty() && remove_space.is_empty() {
+                None
+            } else if space.len() + remove_space.len() == 1 {
+                let (id, role) = space.first().map(|(k, r)| (k.as_str(), Some(*r))).unwrap_or_else(|| (remove_space[0].as_str(), None));
+                Some(crate::team::set_role(dir, name, id, role, crate::team::BY_CLI, false).map_err(|e| anyhow::anyhow!(e.to_string()))?)
             } else {
-                let mut last = None;
-                for (id, r) in &space {
-                    last = Some(crate::team::set_role(dir, name, id, Some(*r), crate::team::BY_CLI, false).map_err(|e| anyhow::anyhow!(e.to_string()))?);
-                }
-                for id in remove_space {
-                    last = Some(crate::team::set_role(dir, name, id, None, crate::team::BY_CLI, false).map_err(|e| anyhow::anyhow!(e.to_string()))?);
-                }
-                last
+                // every flag checked first and written once: one refused leaves the person as they were
+                Some(crate::team::set_roles(dir, name, &space, remove_space, crate::team::BY_CLI).map_err(|e| anyhow::anyhow!(e.to_string()))?)
             };
             let list = crate::team::list(dir).map_err(|e| anyhow::anyhow!(e))?;
             let row = list.iter().find(|r| crate::team::same_person(&r.name, name)).ok_or_else(|| anyhow::anyhow!("nobody named {} is on the team. lorefile team list shows who is.", name.trim()))?;
@@ -3068,10 +3067,11 @@ fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         SpaceCmd::List => {
             let reg = Registry::discover(dir, false, false)?;
             let gone = crate::workspace::archived(dir).map_err(|e| anyhow::anyhow!(e))?;
+            let on = if reg.single { Default::default() } else { crate::workspace::built_on_all(dir) };
             let rows: Vec<(String, String, Vec<String>, Option<&crate::workspace::Archived>)> = reg
                 .user_spaces()
                 .iter()
-                .map(|s| (s.id.clone(), crate::workspace::space_name(&s.dir), if reg.single { Vec::new() } else { crate::workspace::built_on(dir, &s.id) }, gone.iter().find(|a| a.id == s.id)))
+                .map(|s| (s.id.clone(), crate::workspace::space_name(&s.dir), on.get(&s.id).cloned().unwrap_or_default(), gone.iter().find(|a| a.id == s.id)))
                 .collect();
             if json_out {
                 print_json(&json!({ "spaces": rows.iter().map(|(id, name, on, a)| json!({ "id": id, "name": name, "built_on_by": on, "archived": a })).collect::<Vec<_>>() }));

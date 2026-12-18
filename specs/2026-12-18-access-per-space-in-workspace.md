@@ -279,6 +279,11 @@ It is left out of every list: the page's picker, the MCP `spaces` tool, the `spa
 - **Read only.** Sam can't change the base. He can write his own version of a base definition in `acme-dev` (an override, as today: W147 says so), because that is a change to `acme-dev`.
 - **The base's name shows.** `acme-dev`'s own `ontology.yaml` says `uses: [{ space: acme-base }]`, and Sam can read that file. Only the space itself is held back.
 - **The other way round is already quiet.** A person who edits `acme-base` is told a change "may make a blocking guardrail stop less in a space beside this one that is built on it" (`src/edit.rs:1939`), with no name. That sentence stays as it is.
+- **Only who opens a space adds it** (the 0.4.27 security review, B1). `uses: { space: X }` and a reference (`defined("X:…")`, `accepted("X:…")`) read the space X. So they follow access:
+  - **Saving.** A save whose files name a space X that the same file on `main` doesn't, and that this space's `uses:` on `main` doesn't name, is refused unless whoever saves opens X. It says "no space named 'X'", exactly as for a space that isn't there. This is one check, in `edit::compile_save_raised`, which every save passes through: the page, an AI's save or suggestion, an Accept and a Publish. So the person who accepts or publishes must open X too.
+  - **Reading.** What `main`'s own `uses:` names is read for everybody who opens the space, as above. Anything else, such as an entry or a reference only on somebody's branch, is read only by those who open X. To everybody else it reads as a space that isn't there, and their errors and warnings say the same words. Such a view is never kept for anybody else.
+  - **An archived space** is never read through `uses:` or a reference, by anybody.
+  - The check lives in two functions: `rules::may_read_beside` for reading and `rules::names_unopened` for saving. The command line, `lorefile mcp` and the library read the folder as its owner, as before.
 
 ---
 
@@ -519,7 +524,7 @@ One function answers "may this caller open this space, and as what?", for all fo
 
 Added 2026-12-18, after the owner said yes to all three for this release. Structure changes go through people's branches; archive, restore and delete are safety actions, done at once by the workspace's owner. Moving, merging and splitting spaces are built by a later lane on top of this.
 
-**Rename changes the space's name only, as an edit like any other.** Its id and address (`/s/<id>/`) stay: links, tokens' lists of spaces, OAuth grants and connected AIs keep working. The name is the manifest's `name:`, so a rename is an edit of `ontology.yaml`, saved where that person's edits go: their branch, then Publish, and a review where one is required. Everybody else reads the old name until it is published. Who may rename: the workspace's owner and that space's Owners (an Editor can still edit the manifest by hand, as any edit). On the command line and from an app, which have no branch of a person, a rename is queued as one suggestion a person accepts on the page. Never a direct write past a review. Format 5 is unchanged.
+**Rename changes the space's name only, as an edit like any other.** Its id and address (`/s/<id>/`) stay: links, tokens' lists of spaces, OAuth grants and connected AIs keep working. The name is the manifest's `name:`, so a rename is an edit of `ontology.yaml`, saved where that person's edits go: their branch, then Publish, and a review where one is required. Everybody else reads the old name until it is published. Who may rename: whoever edits or suggests in that space, as for any edit. An Editor's and an Owner's goes through Publish; a Suggester's waits on their branch for Ask for review, and an Editor or an Owner of the space takes it in. A Reader is refused with the Reader's sentence. On the command line and from an app, which have no branch of a person, a rename is queued as one suggestion a person accepts on the page. Never a direct write past a review. Format 5 is unchanged.
 
 ```
 client-globex › Settings › This space's name
@@ -550,7 +555,9 @@ Settings › Workspace › Spaces                                          acme-
 
 **A new space with an id an archived space holds** asks first: "client-old is archived: restore it, or give the new space another name." Its folder is still there, so the id is free only once the space is deleted.
 
-**The command line and the library:** `lorefile space list`, `rename <id> "<name>"`, `archive <id>`, `restore <id>`, `delete <id> --confirm <id>`; `Workspace::open(dir)` with `rename`, `archive`, `restore`, `delete` and `archived`. **The page:** Settings › This space's name, for the owner and the space's Owners; Settings › Workspace › Spaces, with Archive, Restore and Delete for good, for the owner.
+**The command line and the library:** `lorefile space list`, `rename <id> "<name>"`, `archive <id>`, `restore <id>`, `delete <id> --confirm <id>`; `Workspace::open(dir)` with `rename`, `archive`, `restore`, `delete` and `archived`. **The page:** Settings › This space's name, for everybody who edits or suggests in the space; Settings › Workspace › Spaces, with Archive, Restore and Delete for good, for the owner.
+
+**One name everywhere:** a space is shown by its manifest's `name:`, else its id, in the picker (`/api/spaces`, its `name` and `title`), `spaces` over MCP, Settings › Workspace › Spaces and its Archived, and `lorefile space list` (`spaces::manifest_name`, which `workspace::space_name` calls).
 
 **One function each, for the bucket lane:** `workspace::space_name(dir)`, `workspace::is_archived(root, id)` and `workspace::archived(root)`, `workspace::archive`, `restore` and `delete`. A workspace kept in a bucket carries the name and the mark in its own list of spaces, and takes a deleted space off it.
 

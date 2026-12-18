@@ -994,10 +994,130 @@ pub fn is_alone(root: &std::path::Path) -> bool {
     ALONE.read().unwrap_or_else(|e| e.into_inner()).names.contains_key(&real)
 }
 
+/// Whether whoever reads opens a space of the workspace, by its id (`READER`).
+pub type Opens = std::rc::Rc<dyn Fn(&str) -> bool>;
+
+thread_local! {
+    /// Who is reading, while a server answers one of their requests (access per space; the 0.4.27 security review,
+    /// B1): whether they open a space of the workspace, by its id. `None`: whoever reads the folder itself (the
+    /// command line, `lorefile mcp`, the library, the workspace's owner), who opens every space in it.
+    static READER: std::cell::RefCell<Option<Opens>> = const { std::cell::RefCell::new(None) };
+    /// Whether, since the reader was set, a space read beside another hung on who reads (`may_read_beside`): a view
+    /// worked out so is that reader's own, and is never kept for anybody else (`mine`'s views).
+    static READER_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Who is reading (`READER`), for as long as this is kept: the one before comes back when it goes.
+pub struct Reading {
+    was: Option<Opens>,
+    asked: bool,
+}
+
+impl Reading {
+    /// `opens`: whether the person (or their AI) opens a space, by its id; `None` for somebody who opens every one.
+    pub fn set(opens: Option<Opens>) -> Reading {
+        let was = READER.with(|r| r.replace(opens));
+        let asked = READER_ASKED.with(|a| a.replace(false));
+        Reading { was, asked }
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READER.with(|r| *r.borrow_mut() = self.was.take());
+        let asked = self.asked;
+        READER_ASKED.with(|a| a.set(asked || a.get()));
+    }
+}
+
+/// Whether a space read beside another since the reader was set hung on who reads (`READER_ASKED`).
+pub fn reader_asked() -> bool {
+    READER_ASKED.with(|a| a.get())
+}
+
+/// Whether the space in `root` may read the space in `dir` beside it, through its `uses:` or a reference
+/// (`defined`, `accepted`), for whoever is reading now (access per space, B1). Never an archived space, for
+/// anybody. One its own `uses:` names as saved in its folder (on `main`): the base it is built on, read through it
+/// as Part 4 says. Any other only by somebody who opens it, so an entry or a reference on somebody's branch shows
+/// nothing of a space they can't open. Refused, it reads as a space that isn't there.
+pub(crate) fn may_read_beside(root: &std::path::Path, dir: &std::path::Path) -> bool {
+    if dir == root || (dir.canonicalize().ok().is_some() && dir.canonicalize().ok() == root.canonicalize().ok()) {
+        return true;
+    }
+    let Some(id) = dir.file_name().map(|f| f.to_string_lossy().to_string()) else { return false };
+    #[cfg(feature = "serve")]
+    if dir.parent().is_some_and(|top| crate::workspace::is_archived(top, &id)) {
+        return false;
+    }
+    let Some(opens) = READER.with(|r| r.borrow().clone()) else { return true };
+    if crate::compose::main_uses(root).iter().any(|s| s.eq_ignore_ascii_case(&id)) {
+        return true;
+    }
+    READER_ASKED.with(|a| a.set(true));
+    opens(&id)
+}
+
+/// The spaces a file names beside its own: a manifest's `uses: { space: … }`, and the space of each
+/// `defined("…")` and `accepted("…")` reference in it.
+fn names_in(rel: &str, text: &str) -> Vec<String> {
+    static CALL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let mut out = Vec::new();
+    if rel == "ontology.yaml" || rel == "ontology.yml" {
+        if let Ok(y) = serde_yaml::from_str::<serde_yaml::Value>(text) {
+            for u in y.get("uses").and_then(|u| u.as_sequence()).into_iter().flatten() {
+                if let Some(s) = u.get("space").and_then(|s| s.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    out.push(s.to_string());
+                }
+            }
+        }
+    }
+    let re = CALL.get_or_init(|| regex::Regex::new(r#"(?:defined|accepted)\s*\(\s*\\?["']([^"'\\]*)\\?["']"#).expect("a fixed pattern"));
+    out.extend(re.captures_iter(text).filter_map(|c| parse_ref(&c[1])).map(|(space, _, _)| space));
+    out
+}
+
+/// Why a save is refused, when its files name a space beside this one (through `uses:` or a reference) that the
+/// same file on `main` doesn't, that this space's own `uses:` on `main` doesn't name, and that whoever saves doesn't
+/// open (access per space, B1): "no space named 'x'", the same for a space that isn't there. Every save comes
+/// through `edit::compile_save_raised`: the page, an AI's save or suggestion, an Accept and a Publish, so the one
+/// who accepts or publishes must open it too. `None` for somebody who opens every space.
+pub fn names_unopened(root: &std::path::Path, files: &[(String, Option<String>)]) -> Option<String> {
+    let opens = READER.with(|r| r.borrow().clone())?;
+    if crate::store::is_bound(root) || is_alone(root) {
+        return None;
+    }
+    let on_main = crate::compose::main_uses(root);
+    for (rel, text) in files {
+        let Some(text) = text else { continue };
+        let was = crate::edit::safe_rel_path(rel).ok().and_then(|r| crate::store::read(root, &r).ok()).unwrap_or_default();
+        let before = names_in(rel, &was);
+        for name in names_in(rel, text) {
+            if before.iter().chain(on_main.iter()).any(|b| b.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            let ok = match find_beside(root, &name) {
+                Some(d) if d == root => true,
+                Some(d) => d.file_name().is_some_and(|f| on_main.iter().any(|m| m.eq_ignore_ascii_case(&f.to_string_lossy())) || opens(&f.to_string_lossy())),
+                None => false,
+            };
+            if !ok {
+                return Some(format!("no space named '{}'", name));
+            }
+        }
+    }
+    None
+}
+
 /// The folder of the space a reference names, beside `root` on this server: a folder of that
 /// name, or one whose `ontology.yaml` says `name:` so. The space itself by either name too, which is
-/// all a space kept in a store, or one with no space beside it, can name.
+/// all a space kept in a store, or one with no space beside it, can name. Only one whoever reads may read
+/// (`may_read_beside`): any other is no space.
 fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
+    find_beside(root, space).filter(|d| may_read_beside(root, d))
+}
+
+/// `sibling_space`, whoever reads.
+fn find_beside(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
     let parent = root.parent()?;
     let own_name = |dir: &std::path::Path| -> Option<String> {
         let text = crate::store::read(dir, "ontology.yaml").ok()?;

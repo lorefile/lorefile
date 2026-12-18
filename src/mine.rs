@@ -664,6 +664,10 @@ pub fn forget_views(dir: &std::path::Path) -> Forgotten {
 
 /// Keeps one view (`keep`), its marks kept when it already had them for this tip.
 fn put(dir: &std::path::Path, branch: &str, fp: crate::spaces::Fingerprint, tip: &str, view: std::sync::Arc<crate::spaces::Loaded>, marks: Option<std::sync::Arc<HashMap<String, Json>>>) {
+    // a view that read a space beside this one as whoever asked may (access per space) is theirs alone
+    if crate::rules::reader_asked() {
+        return;
+    }
     let bytes = view_bytes(&view.ont);
     let key = (dir.to_path_buf(), branch.to_string());
     let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());

@@ -127,6 +127,14 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
 
 /// The sibling space folders `root` is read with: each `uses: [{space: ..}]` of its manifest, and
 /// of those spaces' manifests, at most MAX_DEPTH deep, each folder once, in the order found.
+/// The spaces the manifest saved in `root` names in `uses: { space: … }`, as written: what it is built on, on
+/// `main` (access per space: whoever reads it reads these through it, `rules::may_read_beside`).
+pub(crate) fn main_uses(root: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(root.join("ontology.yaml")).or_else(|_| std::fs::read_to_string(root.join("ontology.yml")));
+    let Some(manifest) = text.ok().and_then(|t| serde_yaml::from_str::<Yaml>(&t).ok()) else { return vec![] };
+    manifest.get("uses").and_then(|u| u.as_sequence()).into_iter().flatten().filter_map(|u| u.get("space").and_then(|s| s.as_str()).map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect()
+}
+
 /// The same naming rule as `used_files`: no `..`, not absolute, `root.parent().join(name)`, and
 /// the folder holds `ontology.yaml` or `ontology.yml`. A pack is skipped. A manifest that does
 /// not parse gives no folders (the load says why).
@@ -231,7 +239,8 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
             if crate::rules::is_alone(root) {
                 return Err(format!("`uses: {{space: {}}}`: there is no space `{}` beside this one on this server; a space kept in a bucket, or opened by a host among other people's, uses packs only", s, s));
             }
-            let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists()).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
+            // and one whoever reads may read through it (access per space): any other answers as one that isn't there
+            let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists()).filter(|d| crate::rules::may_read_beside(root, d)).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
             let mut files = Vec::new();
             for e in walkdir::WalkDir::new(&dir).sort_by_file_name().into_iter().filter_entry(|e| {
                 let n = e.file_name().to_string_lossy();

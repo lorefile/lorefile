@@ -5153,8 +5153,10 @@ async function createSpace(){
 const spaceTitle = (s) => s.builtin ? s.name : (s.title || s.name);
 // "This space's name", for the workspace's owner and the space's Owners: its id and address stay
 function spaceNameCard(){
-  if (!O || !O.space || O.space.builtin || O.archived || !O.editable || BY_APP() || !(AUTH && (AUTH.owner || !AUTH.required) || ROLE === 'owner')) return '';
-  return `<div class="card" id="space-name"><b>This space’s name</b><div class="row"><input id="sp-name" class="w-name" value="${esc(O.manifest.name || '')}" aria-label="The space’s name" onkeydown="if(event.key==='Enter')renameSpace()"><button class="small" onclick="renameSpace()">Rename</button></div><div class="hint">Its address stays <code>/s/${esc(O.space.id)}/</code>, so links, tokens and connected AIs keep working.</div></div>`;
+  // a rename is an edit like any other: whoever edits or suggests here, never a Reader
+  if (!O || !O.space || O.space.builtin || O.archived || !O.editable || ROLE === 'reader' || (BY_APP() && AUTH.level === 'read')) return '';
+  const where = ROLE === 'suggester' ? ' It is saved on your branch, like your other edits: press Ask for review, and an Editor or an Owner of this space takes it in.' : '';
+  return `<div class="card" id="space-name"><b>This space’s name</b><div class="row"><input id="sp-name" class="w-name" value="${esc(O.manifest.name || '')}" aria-label="The space’s name" onkeydown="if(event.key==='Enter')renameSpace()"><button class="small" onclick="renameSpace()">Rename</button></div><div class="hint">Its address stays <code>/s/${esc(O.space.id)}/</code>, so links, tokens and connected AIs keep working.${where}</div></div>`;
 }
 // a rename is an edit of the manifest like any other: on your branch, then Publish (and a review where one is required)
 async function renameSpace(){

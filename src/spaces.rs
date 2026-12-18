@@ -516,6 +516,15 @@ pub(crate) fn has_manifest(dir: &Path) -> bool {
     dir.join("ontology.yaml").is_file() || dir.join("ontology.yml").is_file()
 }
 
+/// A space's manifest's `name:`, read from its folder: `None` when it has none or can't be read. The name a space of
+/// yours is shown by everywhere (Part 14 of the access spec): the picker and `spaces` over MCP, Settings › Workspace ›
+/// Spaces and its Archived, and `lorefile space list` take this, else the id.
+pub(crate) fn manifest_name(dir: &Path) -> Option<String> {
+    let file = if dir.join("ontology.yaml").exists() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") };
+    let y: serde_yaml::Value = serde_yaml::from_str(&read_plain(&file).ok()?).ok()?;
+    y.get("name").and_then(|n| n.as_str()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 /// `<root>/.lorefile`, created with a `.gitignore` that hides itself from git. An error in words when
 /// it is a link (0.4.8): a folder that came from somewhere else may hold one, and the sign-in, the
 /// proposals and the rest of what Lorefile keeps for itself would be written wherever it points.
@@ -1162,6 +1171,14 @@ fn picker_lines(todo: Vec<(Space, Option<Arc<Slot>>)>) -> (Vec<Json>, Vec<(Strin
             for (k, v) in st {
                 j[k] = v.clone();
             }
+        }
+        // a space of yours goes by one name everywhere (`manifest_name`): the one its manifest loaded with, else
+        // what its manifest says when the rest didn't load, else its id
+        if !s.builtin {
+            let loaded = if j.get("error").is_some() { None } else { j["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string) };
+            let shown = loaded.or_else(|| manifest_name(&s.dir)).unwrap_or_else(|| s.id.clone());
+            j["name"] = json!(shown);
+            j["title"] = json!(shown);
         }
         out.push(j);
     }

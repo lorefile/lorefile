@@ -67,6 +67,14 @@ fn team_add_and_team_access_say_who_opens_what_and_refuse_what_isnt_there() {
     let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap();
     assert_eq!(log.lines().count(), 6, "{}", log);
     assert!(log.lines().all(|l| l.contains("\"by\":\"the command line\"")), "{}", log);
+    // several flags at once are checked together and written once: one refused leaves Priya as she was
+    let before = lorefile(&f.0, &["--json", "team", "list"]).1;
+    let (ok, out) = lorefile(&f.0, &["team", "access", "Priya", "--space", "acme-dev=editor", "--space", "nope=reader"]);
+    assert!(!ok && out.contains("no space named 'nope'"), "{}", out);
+    assert_eq!(lorefile(&f.0, &["--json", "team", "list"]).1, before, "nothing of it written");
+    let (ok, out) = lorefile(&f.0, &["team", "access", "Priya", "--space", "acme-dev=editor", "--remove-space", "client-globex"]);
+    assert!(ok && out.contains("Priya opens acme-base (Reader), acme-dev (Editor)."), "{}", out);
+    assert_eq!(fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap().lines().count(), 7, "one line for both");
 }
 
 #[test]
@@ -96,7 +104,7 @@ fn workspace_make_moves_a_one_space_folder_and_leaves_it_as_it_was() {
 #[test]
 fn space_list_rename_archive_and_restore_on_the_command_line() {
     let f = folder("space");
-    fs::write(f.0.join("acme-dev/ontology.yaml"), "name: acme-dev\nformat: 5\ndescription: One of acme's spaces.\nuses:\n  - { space: acme-base }\n").unwrap();
+    fs::write(f.0.join("acme-dev/ontology.yaml"), "name: Acme developers\nformat: 5\ndescription: One of acme's spaces.\nuses:\n  - { space: acme-base }\n").unwrap();
     let (ok, out) = lorefile(&f.0, &["space", "rename", "client-globex", "Globex (EU)"]);
     assert!(ok && out.contains("Queued the rename of client-globex as p-") && out.contains("a person accepts it on the page"), "{}", out);
     assert!(fs::read_to_string(f.0.join("client-globex/ontology.yaml")).unwrap().starts_with("name: client-globex"), "nothing written past a person");
@@ -106,6 +114,8 @@ fn space_list_rename_archive_and_restore_on_the_command_line() {
     assert!(ok && out.contains("Archived client-globex."), "{}", out);
     let (ok, out) = lorefile(&f.0, &["space", "list"]);
     assert!(ok && out.contains("archived") && out.contains("by Dana") && out.contains("built on by acme-dev"), "{}", out);
+    // by its manifest's name, as every list shows a space
+    assert!(out.contains("Acme developers"), "{}", out);
     let (ok, out) = lorefile(&f.0, &["space", "delete", "client-globex", "--confirm", "acme-dev"]);
     assert!(!ok && out.contains("type client-globex's name"), "{}", out);
     let (ok, out) = lorefile(&f.0, &["space", "restore", "client-globex"]);

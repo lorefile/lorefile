@@ -342,6 +342,38 @@ pub fn set_role(root: &Path, name: &str, space: &str, role: Option<Role>, by: &s
     Ok(Changed { person: who, spaces: vec![space], said })
 }
 
+/// Several of `set_role`'s changes to one person as one: each space in `give` with its role, then each in `take` taken
+/// away, checked together first and written once, with one line in the log (`lorefile team access` with several
+/// `--space` and `--remove-space`). Any one refused leaves the person as they were. By the workspace's owner.
+pub fn set_roles(root: &Path, name: &str, give: &[(String, Role)], take: &[String], by: &str) -> Result<Changed, Fail> {
+    let give = match give.is_empty() {
+        true => Vec::new(),
+        false => known(root, &Access::only(give.iter().map(|(k, r)| (k.as_str(), *r)))).map_err(Fail::Refused)?.spaces().unwrap_or_default(),
+    };
+    let take: Vec<String> = take.iter().map(|s| s.trim().to_string()).collect();
+    let (who, before, after) = change(root, |people| {
+        let p = find(people, name)?;
+        let before = p.access();
+        let mut after = match (before.every_role(), give.is_empty()) {
+            // somebody set to every space who is given spaces opens those only from then on, as with one
+            (Some(_), false) => Access::only(give.iter().map(|(k, r)| (k.as_str(), *r))),
+            (Some(_), true) if !take.is_empty() => return Err(Fail::Refused(format!("{} opens every space. Give them a list of their own first: lorefile team access {} --space <id>=<role>", p.who.name, p.who.name))),
+            _ => give.iter().fold(before.clone(), |a, (k, r)| a.with(k, Some(*r))),
+        };
+        for id in &take {
+            after = after.with(id, None);
+        }
+        p.access = Some(after.clone()).filter(|a| !plain(a));
+        Ok((p.who.clone(), before, after))
+    })?;
+    let said = if before == after { format!("left {} as they were: {}", who.name, opens_words(&after)) } else { format!("changed {}: {} → {}", who.name, opens_words(&before), opens_words(&after)) };
+    let spaces = touched(Some(&before), &after);
+    if before != after {
+        log(root, by, &who.name, &spaces, &said);
+    }
+    Ok(Changed { person: who, spaces, said })
+}
+
 /// The people whose list names the space `id`, by name (access per space, Part 10: a new space that takes an id
 /// still on somebody's list asks first). Somebody set to every space has no list, and is not one of them.
 pub fn listing(root: &Path, id: &str) -> Vec<String> {
@@ -420,9 +452,18 @@ pub fn write_again(root: &Path) {
 /// The log, newest first: each line `{at, by, person, spaces, said}`. `only`: the lines that touch this space.
 pub fn read_log(root: &Path, only: Option<&str>) -> Vec<Json> {
     let text = crate::spaces::read_plain(&log_file_of(root)).unwrap_or_default();
-    let mut out: Vec<Json> = text.lines().filter_map(|l| serde_json::from_str::<Json>(l).ok()).filter(|j| only.is_none_or(|s| j["spaces"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s))))).collect();
+    let touches = |j: &Json, s: &str| j["spaces"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
+    let all: Vec<Json> = text.lines().filter_map(|l| serde_json::from_str::<Json>(l).ok()).collect();
+    // a space's own lines start after its id was last deleted for good: a new space with that id has a log of its own
+    let from = only.and_then(|s| all.iter().rposition(|j| touches(j, s) && j["said"].as_str() == Some(deleted_said(s).as_str())).map(|i| i + 1)).unwrap_or(0);
+    let mut out: Vec<Json> = all.into_iter().skip(from).filter(|j| only.is_none_or(|s| touches(j, s))).collect();
     out.reverse();
     out
+}
+
+/// The log's line for a space deleted for good (`workspace::delete`), which ends that space's own log.
+pub(crate) fn deleted_said(id: &str) -> String {
+    format!("deleted {} for good", id)
 }
 
 /// Every person, in the order they were added. Reads only.
