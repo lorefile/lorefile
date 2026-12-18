@@ -1,6 +1,6 @@
 # Spec: Access per space inside one workspace
 
-Written 2026-12-18 for Vinay to decide on. **Status: not decided, not built. 14 decisions wait in Part 12.**
+Written 2026-12-18 for Vinay to decide on. **Status: not decided, not built. 16 decisions wait in Part 12.**
 
 **Base:** `main` at `5ec7129` (0.4.26). Spec only: no code changes.
 
@@ -96,6 +96,25 @@ Lee                lets a new analyst into client-northwind himself; Dana isn't 
 
 ---
 
+## Why who-opens-what is not a guardrail
+
+A fair question: guardrails already say what may happen, and access will get finer, so why not write access as guardrails?
+
+- **Guardrails are the company handbook.** They hold rules about the business ("a refund over $500 needs a manager"), kept in the space's files, read by every AI.
+- **Access is the key-card list for the building.** It says who may open which room.
+
+Putting the key-card list inside the handbook breaks three ways:
+
+1. **People could give themselves keys.** Anyone who may suggest a change to a space could suggest one that lets them in, and an Editor could accept it. Who opens a space has to be changed somewhere the space's own people can't reach: the server's team file, by the owner (Part 8).
+2. **It would travel with the space.** A space is exported, copied as a starting point and pushed to git. The list of who sees which client, with the clients' names, would go with it.
+3. **A guardrail is checked when an AI asks for a check.** Access has to hold on every read, before anything is answered, whether the AI asks or not (Part 13).
+
+So the rule is: **what's in a space may only make things stricter, never let anybody in.**
+- `policy:` asking for two approvers, `--require-review` and a guardrail that blocks an action all make things stricter, and they stay where they are.
+- Who opens a space, and in what role, is kept beside the sign-in files (Part 9), never in a space's YAML.
+
+---
+
 ## Part 1 · One workspace, several spaces
 
 **A workspace is the folder a server starts on.** It is one company. Its spaces are its sub-folders. Its people, tokens and connections are one list for the whole folder (`.lorefile/team.json`, `tokens.json`, `oauth.json`), which is already true.
@@ -144,19 +163,27 @@ Settings › Team                                                       acme-co 
  [ Add a person ]                                        What changed, and who changed it ›
 ```
 
-**Adding a person** (and Change, which is the same form without the name):
+**Adding a person** (and Change, which is the same form without the name). Most invites are one line. The spaces are in a section that stays closed until it is needed.
 
 ```
-Add a person
- Name  [ Priya             ]
+Add a person                                   most invites: one line
+ Name  [ Sam               ]
+ Role  [ Editor ▾ ]      opens every space, and new ones
+ ▸ Choose spaces and roles
 
- Which spaces?
-  ( ) Every space, and new ones          as [ Editor ▾ ]
-  (•) Only these
-       ☑ acme-base           [ Reader    ▾ ]
-       ☐ acme-dev            [ Editor    ▾ ]
-       ☑ client-globex       [ Suggester ▾ ]
-       ☐ client-northwind    [ Editor    ▾ ]
+ [ Add and show the sign-in link ]
+```
+
+```
+Add a person                                   "Choose spaces and roles" opened
+ Name  [ Priya             ]
+ ▾ Choose spaces and roles
+    ( ) Every space, and new ones          as [ Editor ▾ ]
+    (•) Only these
+         ☑ acme-base           [ Reader    ▾ ]
+         ☐ acme-dev            [ Editor    ▾ ]
+         ☑ client-globex       [ Suggester ▾ ]
+         ☐ client-northwind    [ Editor    ▾ ]
 
  Priya will open 2 of 4 spaces. Her AI apps will see the same 2, and no others.
 
@@ -166,7 +193,10 @@ Add a person
  [ Add and show the sign-in link ]
 ```
 
-- With one space on the server, the form shows no list: just the role.
+- While nobody on the team is limited, the section starts closed: name, role, "opens every space". From the first time anybody is limited, it starts open, on "Only these" with nothing ticked (decision 3).
+- The closed line always says what the person will open ("opens every space, and new ones"), so a closed section never hides a choice.
+- An app's own members screen does the same: email, role, and the same closed section. Each member is still one seat.
+- With one space on the server, the form shows no section: just the role.
 - "Every space, and new ones" is today's meaning. It is one role everywhere.
 - "Only these" needs at least one tick. A space made later is not added to it.
 - Which option starts selected is decision 3.
@@ -300,12 +330,14 @@ The owner sees all of it. An Owner of a space sees that space's lines. Each chan
 ```json
 { "version": 2, "people": [
   { "id": "u3f…", "name": "Sam",   "hash": "sha256:…", "created": "…",
-    "access": { "spaces": { "acme-dev": "editor" } } },
+    "access": { "spaces": { "acme-dev": { "role": "editor" } } } },
   { "id": "u9a…", "name": "Priya", "hash": "sha256:…", "created": "…",
-    "access": { "spaces": { "acme-base": "reader", "client-globex": "suggester" } } } ] }
+    "access": { "spaces": { "acme-base":     { "role": "reader" },
+                            "client-globex": { "role": "suggester" } } } } ] }
 ```
 
-- "Every space, and new ones" is `"access": { "every": "reader" }`: one role everywhere.
+- "Every space, and new ones" is `"access": { "every": { "role": "reader" } }`: one role everywhere.
+- **Each space's entry is an object, not a bare word, so it has room to grow.** A later release can add who approves in which area (see "Later: finer than a space") as a second key, `{ "role": "editor", "areas": { … } }`, without a new layout. A key this Lorefile doesn't know inside an entry makes the file unreadable, like a role word it doesn't know. So an older Lorefile never drops an area limit and gives a person more than they were given.
 - A person with no `access` at all opens every space as Editor: what every person is today, and what everybody added before this release stays.
 - **The file is written as version 2 once any person carries `access`**, and as version 1 otherwise. An older Lorefile refuses a version it doesn't know and signs nobody but the owner in (`read_at`, `src/team.rs:96`), and a person's tokens and connections hang on that list. So after a downgrade a limited person opens nothing, never everything. `Stored` has no `deny_unknown_fields`, so without the new number an older Lorefile would read the file, drop `access`, and give Sam every space: the failure #78 decision 5 and #108 decision 3 closed the same way.
 - A role word this Lorefile doesn't write makes the file unreadable, like any entry it doesn't write today.
@@ -408,13 +440,13 @@ lorefile serve --dir ./acme               lorefile serve --dir ./acme-co
 
 ## Part 12 · Decisions
 
-Each is a recommended default for Vinay to confirm. 1 to 12 are the ones asked for; 13 and 14 are added because the code needs them. Decision 3 is the one where this spec weighs the options and proposes a mix.
+Each is a recommended default for Vinay to confirm. 1 to 12 are the ones asked for; 13 and 14 are added because the code needs them; 15 and 16 answer Vinay's follow-up (should access be guardrails, and what about finer access later). Decision 3 is the one where this spec weighs the options and proposes a mix.
 
 1. **What is a workspace?** Chosen: the folder a server starts on is one company's workspace; its spaces are sub-folders; a folder that is one space is a workspace with one space and keeps working unchanged, and `lorefile workspace make` moves it into a workspace folder when a second space is wanted. Alternative: let a one-space folder hold more spaces inside itself (`<space>/.lorefile/spaces/…`). Reason: every space equal in one folder is the layout core already has and tests; spaces nested inside the first one would make the first space special in every path, in `uses:`, and in its git history.
 
 2. **One role per space, or one role and a list of spaces?** Chosen: a role per space: Owner, Editor, Suggester, Reader, or no access. "Every space" is one role in all of them. Alternative: one role for the person plus a list of spaces. Reason: the analyst's case needs it: Priya reads the company base and suggests in her client's space. With one role she would either suggest in the base or only read her client.
 
-3. **What does the invite start with?** Chosen: "Every space" as Editor while nobody on the team is limited (today's meaning, and one click for a small team); from the first time anybody is limited to some spaces, "Only these" with nothing ticked, and the owner ticks at least one. The form always says in a sentence how many spaces the person will open. Alternatives: always all ticked; always none ticked. Reason: all ticked is right for a team that shares everything and wrong at an agency, where one hurried invite shows a contractor every client. None ticked is safe at the agency and a needless step for everyone else. Whether anybody is limited tells the two apart without a setting.
+3. **What does the invite start with?** Chosen: one line, name and role, with "Choose spaces and roles" closed and "Every space" as Editor, while nobody on the team is limited (today's meaning, and one click for a small team). From the first time anybody is limited to some spaces, the section starts open on "Only these" with nothing ticked, and the owner ticks at least one. The form always says in a sentence how many spaces the person will open. Alternatives: always all ticked; always none ticked. Reason: all ticked is right for a team that shares everything and wrong at an agency, where one hurried invite shows a contractor every client. None ticked is safe at the agency and a needless step for everyone else. Whether anybody is limited tells the two apart without a setting.
 
 4. **A space you can't open.** Chosen: invisible: the same 404 sentence as an unknown space, checked before the space is looked up, and left out of every list (`spaces`, the picker, search, summaries, the rest of Part 13). Alternative: listed but locked ("ask for access"). Reason: at an agency a client's name is itself private; and one sentence that already exists is easier to check everywhere than a second kind of answer.
 
@@ -437,6 +469,10 @@ Each is a recommended default for Vinay to confirm. 1 to 12 are the ones asked f
 13. **A workspace in a bucket** (added). Chosen: this release has two slices. Slice A is everything above, built and tested on plain folders. Slice B lets a bucket keep a workspace, to the four requirements in Part 11, after its own short spec and a trial on the stand-in bucket, as #110 had. Alternative: ship slice A alone. Reason: without B, a server on a bucket, and an app that keeps each workspace in one, has one space per workspace: roles work there, and nothing else in this spec can be used. B changes how saves reach the bucket, the part #110 had to try on three servers before it held, so it should not be designed in a paragraph here.
 
 14. **Who makes a space** (added). Chosen: the workspace's owner, and a person set to "every space" as Editor or Owner; nobody limited to some spaces. Alternative: the owner only. Reason: it keeps today's meaning for today's teams (every person can), and it is the rule an app's people already have.
+
+15. **Access is never in a space's files** (added). Chosen: who opens which space, and in what role, is kept in the team file (or passed by an app), never written as a guardrail, a policy or any key in a space's YAML; what is in a space may only make things stricter. Alternative: access as guardrails or policy rules inside the ontology, which would make it finer straight away. Reason: the three in "Why who-opens-what is not a guardrail". The people of a space could let themselves in, the list would leave with every export, and a guardrail holds only when an AI asks for a check.
+
+16. **Room for finer access** (added). Chosen: each space's entry in `access` is an object (`{ "role": "editor" }`), so area approvers can be added later without a new layout, and an unknown key fails closed. Alternative: a bare role word now, and a new version of the file when areas come. Reason: changing the layout of the file that decides who sees what is the riskiest kind of change, and doing it once now costs nothing.
 
 ---
 
@@ -485,6 +521,8 @@ One function answers "may this caller open this space, and as what?", for all fo
 - **Roles.** For each of Reader, Suggester, Editor and Owner in one space: every kind of write `tests/page_identify.rs` lists is allowed or refused as Part 2 says, with a sentence, and nothing changes on a refusal. A person who is Editor in one space and Reader in another gets each in its own.
 - **AI follows the person** (`tests/tokens.rs`, `tests/oauth_http.rs`, `tests/mcp_http.rs`): a Reader's token set to suggest reads only; the Allow page shows the person's spaces and no others; a grant can't be made for a space outside them; taking a space away cuts the next call off, inside an open session too; a new space reaches a connection with no list and not one with a list.
 - **`team.json`.** Version 1 with nobody limited; version 2 once one is; back to 1 when the last `access` goes; a version this Lorefile doesn't know (3) still signs nobody in but the owner, and today's own test shows 0.4.26 does that with version 2 (`src/team.rs:452`); an unknown role word makes the file unreadable; a space id the folder doesn't hold is refused at `team add` and marked gone later.
+- **Room to grow (decision 16).** A space's entry with a key this Lorefile doesn't know (`{ "role": "editor", "areas": {} }`) makes the file unreadable: nobody but the owner signs in, and the start-up lines say why. A bare role word instead of an object is refused the same way.
+- **Nothing in a space lets anybody in (decision 15).** A space whose YAML carries any key naming people, roles or spaces to open (in `extra:`, a guardrail, a policy) opens for exactly the people the team file says, before and after the change is accepted.
 - **Layers** (`tests/promote.rs` and a new case): Sam reads `acme-base`'s definitions through `acme-dev` with the "from" chip, gets 404 on the base itself, sees none of its drafts or suggestions; promote needs Suggester in both and is refused with its sentence otherwise.
 - **Approving.** A Suggester's Ask for review reaches Editors and Owners of that space only; under `--require-review` an Editor can't accept their own; `approvers: 2` is met by two Editors; `waits_for` leaves out a steward who can't accept.
 - **Who changes access.** An Owner of one space changes roles there and nowhere else; an Editor can't raise themselves; each change writes one log line and one `access_changed` event.
@@ -523,10 +561,23 @@ Everything is stacked on one release branch and tested once on the release pull 
 
 ---
 
+## Later: finer than a space
+
+The space is the wall in this release. What comes after, and what we would not build:
+
+| Level | What it would mean | Our view |
+|---|---|---|
+| **Space** | Who may open it, and their role there | This spec |
+| **Area** (a group of entities in a space, like Billing) | Who approves changes in that area. A change that touches Billing waits for Billing's reviewer, not just any Editor. Areas already carry an `owner` and a `reviewer`; today they are names shown as hints, and this would make them count | The next step, after this release. Its entry goes in the same `access` object (decision 16) |
+| **Area, hidden** | Somebody can't see an area at all | Only if a real case needs it. Areas link to each other, so hiding one leaks through the links, the same as one entity (below). A separate space is usually the answer |
+| **One entity or one link** | Somebody can't see or change one definition | Not as a lock. Definitions point at each other: an `Order` names its `Customer`, and a revenue metric reads `Order`. Hide `Customer` and it still shows through every link and metric that names it, and the space's picture breaks for everybody else. A definition that needs a wall goes in its own space, which can still build on the company base. One that only AI apps shouldn't read is `set_private`, which exists. One whose changes need its owner is the area rule above, by putting it in its own area |
+
+Groups ("the dev team" as one entry) are the other natural next step once the lists get long.
+
 ## Not in this spec
 
 - Groups ("the dev team" as one entry): each person is set by name. A natural next step once the lists get long.
-- Rights per area or per entity inside a space.
+- Rights per area or per entity inside a space ("Later: finer than a space" says what we would and wouldn't build; decision 16 leaves room for areas).
 - A different role for "every space" people in one space (Kit reads everywhere but edits one): set "Only these" for that person instead.
 - `--require-review` per space: it stays one flag for the server.
 - Guests from outside the company, and a client's own people signing in to their space.
