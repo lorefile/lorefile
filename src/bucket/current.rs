@@ -46,6 +46,18 @@ pub(super) const USAGE: &str = "usage.json";
 /// is written, and a new server fetches one only when something asks for a card of it (`Home::bring_settled`): until
 /// then it is in the bucket and not in the folder, and that is no deletion (`lazy`).
 pub(super) const SETTLED: &str = "settled.jsonl";
+
+/// The workspace's list of spaces (slice B, `specs/2026-12-18-workspace-in-a-bucket.md`): the first space's id, and each
+/// other space's id with its folder in the bucket (`spaces/<number>`). Kept by a plain name in the first space's
+/// `current.json`, beside the lists of who may come in, so a Lorefile from before workspaces keeps it in the bucket
+/// and leaves it alone. In the folder it is `.lorefile/spaces.json`, where the lists are.
+pub(super) const SPACES: &str = "spaces.json";
+
+/// Whether `at` is a file of the workspace, not of the first space itself: the lists of who may come in, when each
+/// person and token was last here, and the list of spaces.
+pub(super) fn of_workspace(at: &str) -> bool {
+    ACCESS.contains(&at) || is_seen(at).is_some() || at == SPACES
+}
 const PIECE: &str = "settled-";
 
 /// The piece a plain name holds, `settled-20261217-101500-3fa9c2e01b7d.jsonl` → `20261217-101500-3fa9c2e01b7d`.
@@ -339,19 +351,28 @@ fn place_ok(at: &str) -> bool {
 }
 
 /// Where the file kept at `at` is in the folder; `None` for one this Lorefile doesn't know. An error in
-/// words when a link is on the way.
-pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
+/// words when a link is on the way. The workspace's own files (`of_workspace`) are in `lists`, the folder that
+/// holds the lists of who may come in: the space's own folder for a space alone, the workspace's for its first
+/// space, and none at all for any other space of a workspace, which keeps none of them.
+pub(super) fn place(dir: &Path, lists: Option<&Path>, at: &str) -> Result<Option<PathBuf>, String> {
     if !place_ok(at) {
         return Err(format!("`{}` is no place for a file of Lorefile's", at));
     }
+    if of_workspace(at) {
+        let Some(root) = lists else { return Ok(None) };
+        let found = match at {
+            "sign-out" | SPACES => crate::spaces::own_path(root, at),
+            _ if ACCESS.contains(&at) => crate::signin::place(root, at, true).to_write(),
+            _ => crate::signin::place(root, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
+        };
+        return found.map(Some).map_err(|e| e.to_string());
+    }
     let found = match at {
-        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == USAGE || at == "sign-out" => crate::spaces::own_path(dir, at),
+        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == USAGE => crate::spaces::own_path(dir, at),
         _ if flag_id(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.json", crate::flags::FOLDER, flag_id(at).unwrap_or_default())),
         SETTLED => crate::spaces::own_path(dir, &format!("{}/{}", crate::proposals::settled::DIR, crate::proposals::settled::INDEX)),
         _ if piece(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.jsonl", crate::proposals::settled::DIR, piece(at).unwrap_or_default())),
         _ if at.starts_with("private/") => crate::spaces::way_in(dir.to_path_buf(), at),
-        _ if ACCESS.contains(&at) => crate::signin::place(dir, at, true).to_write(),
-        _ if is_seen(at).is_some() => crate::signin::place(dir, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
         _ => return Ok(None),
     };
     found.map(Some).map_err(|e| e.to_string())
@@ -366,19 +387,24 @@ pub(super) struct Here {
     pub cant: Vec<(PathBuf, String)>,
 }
 
-pub(super) fn here(dir: &Path) -> Result<Here, String> {
+pub(super) fn here(dir: &Path, lists: Option<&Path>) -> Result<Here, String> {
     let mut cant = Vec::new();
     let mut out = BTreeMap::new();
     let own = dir.join(".lorefile");
     let file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    for name in ACCESS {
-        let path = if name == "sign-out" { own.join(name) } else { crate::signin::now(dir, name) };
-        if path.is_symlink() {
-            cant.push((path.clone(), format!("{} is a link, and only plain files are kept: put the file itself there", path.display())));
+    // the workspace's own files, where the lists are; a space of a workspace other than the first has none
+    if let Some(root) = lists {
+        let theirs = root.join(".lorefile");
+        for name in ACCESS {
+            let path = if name == "sign-out" { theirs.join(name) } else { crate::signin::now(root, name) };
+            if path.is_symlink() {
+                cant.push((path.clone(), format!("{} is a link, and only plain files are kept: put the file itself there", path.display())));
+            }
+            out.insert(name.to_string(), path);
         }
-        out.insert(name.to_string(), path);
+        out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(root, of).with_file_name(name))));
+        out.insert(SPACES.into(), theirs.join(SPACES));
     }
-    out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(dir, of).with_file_name(name))));
     out.insert(EARLIER.into(), own.join(EARLIER));
     out.insert(USAGE.into(), own.join(USAGE));
     for folder in CARDS {
@@ -519,7 +545,7 @@ mod tests {
             let mut bad = good.clone();
             bad["files"][at] = json!(format!("state/{}", "c".repeat(32)));
             assert!(Current::read(bad.to_string().as_bytes()).is_err(), "{}", at);
-            assert!(place(Path::new("/nowhere"), at).is_err(), "{}", at);
+            assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), at).is_err(), "{}", at);
         }
         for branch in ["../hooks", "a..b", "x.lock", "@{", "a b"] {
             let mut bad = good.clone();
@@ -543,8 +569,8 @@ mod tests {
         newer["layout"] = json!(2);
         assert!(Current::read(newer.to_string().as_bytes()).unwrap_err().contains("newer Lorefile"));
         // a plain name this Lorefile doesn't know is kept in the bucket and never written here
-        assert_eq!(place(Path::new("/nowhere"), "later.json").unwrap(), None);
-        assert!(place(Path::new("/nowhere"), "auth.toml").unwrap().is_none() && place(Path::new("/nowhere"), "bucket").unwrap().is_none());
+        assert_eq!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "later.json").unwrap(), None);
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "auth.toml").unwrap().is_none() && place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "bucket").unwrap().is_none());
     }
 
     /// A flag (0.4.22) is kept by a plain name: the arm of `place_ok` an older Lorefile (0.4.10 to 0.4.21, the same
@@ -558,10 +584,10 @@ mod tests {
         Current::read(good.to_string().as_bytes()).unwrap();
         // the arm that lets it through is the plain one, which an older Lorefile has too
         assert!(!"flag-f-20261216-1.json".contains('/') && place_ok("flag-f-20261216-1.json"));
-        let here = place(Path::new("/nowhere"), "flag-f-20261216-1.json").unwrap().unwrap();
+        let here = place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "flag-f-20261216-1.json").unwrap().unwrap();
         assert!(here.ends_with(".lorefile/flags/f-20261216-1.json"), "{}", here.display());
         // a plain name that is no flag's is a later one's, as before
-        assert_eq!(place(Path::new("/nowhere"), "flag-notes.json").unwrap(), None);
+        assert_eq!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "flag-notes.json").unwrap(), None);
         // the folder an older Lorefile can't read stays refused here too
         let mut folder = good.clone();
         folder["files"] = json!({ "flags/f-20261216-1.json": format!("state/{}", "c".repeat(32)) });
@@ -578,7 +604,7 @@ mod tests {
         let good = json!({ "layout": 1, "main": "main", "branches": { "main": { "tip": tip, "packs": [] } }, "files": { "usage.json": format!("state/{}", "c".repeat(32)) }, "log": [], "saved": { "at": "", "by": "" }, "saves": [] });
         Current::read(good.to_string().as_bytes()).unwrap();
         assert!(!USAGE.contains('/') && place_ok(USAGE));
-        assert!(place(Path::new("/nowhere"), USAGE).unwrap().unwrap().ends_with(".lorefile/usage.json"));
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), USAGE).unwrap().unwrap().ends_with(".lorefile/usage.json"));
         assert!(Who::read(good.to_string().as_bytes()).unwrap().files.contains_key(USAGE), "lined up before a save");
         assert!(is_seen(USAGE).is_none(), "a save of it waits for another one's");
         let mine = Mine { files: BTreeMap::from([(USAGE.to_string(), Some(format!("state/{}", "d".repeat(32))))]), ..Default::default() };
@@ -600,11 +626,11 @@ mod tests {
             assert!(!at.contains('/') && place_ok(at), "{}", at);
             assert_eq!(file_for(at, &"c".repeat(32)), format!("state/{}", "c".repeat(32)));
         }
-        assert!(place(Path::new("/nowhere"), SETTLED).unwrap().unwrap().ends_with(".lorefile/settled/index.jsonl"));
-        assert!(place(Path::new("/nowhere"), piece).unwrap().unwrap().ends_with(".lorefile/settled/20261217-101500-3fa9c2e01b7d.jsonl"));
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), SETTLED).unwrap().unwrap().ends_with(".lorefile/settled/index.jsonl"));
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), piece).unwrap().unwrap().ends_with(".lorefile/settled/20261217-101500-3fa9c2e01b7d.jsonl"));
         assert!(lazy(piece) && !lazy(SETTLED) && !lazy("proposals/p-1.json"));
         for other in ["settled-notes.jsonl", "settled-20261217-101500-3FA9C2E01B7D.jsonl", "settled-20261217-101500-3fa9c2e01b7.jsonl"] {
-            assert_eq!(place(Path::new("/nowhere"), other).unwrap(), None, "{}", other);
+            assert_eq!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), other).unwrap(), None, "{}", other);
             assert!(!lazy(other));
         }
         let d = std::env::temp_dir().join(format!("lorefile-kept-settled-{}", std::process::id()));
@@ -613,7 +639,7 @@ mod tests {
         for f in ["index.jsonl", "20261217-101500-3fa9c2e01b7d.jsonl", ".lorefile-0123456789abcdef.tmp", "notes.jsonl"] {
             std::fs::write(d.join(".lorefile/settled").join(f), "{}\n").unwrap();
         }
-        let kept: Vec<String> = here(&d).unwrap().files.into_keys().filter(|k| k.starts_with("settled")).collect();
+        let kept: Vec<String> = here(&d, Some(&d)).unwrap().files.into_keys().filter(|k| k.starts_with("settled")).collect();
         assert_eq!(kept, vec![piece.to_string(), SETTLED.to_string()]);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -629,19 +655,19 @@ mod tests {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             std::fs::write(d.join(f), "{}").unwrap();
         }
-        let found = here(&d).unwrap();
+        let found = here(&d, Some(&d)).unwrap();
         assert!(found.cant.is_empty());
         let found = found.files;
         let want: BTreeMap<String, PathBuf> = kept.iter().map(|f| (f.trim_start_matches(".lorefile/").replace("flags/", "flag-"), d.join(f))).collect();
         assert_eq!(found, want);
         for (at, p) in &found {
-            assert_eq!(place(&d, at).unwrap().map(|x| crate::edit::canon(&x)), Some(crate::edit::canon(p)), "{} goes back where it was", at);
+            assert_eq!(place(&d, Some(&d), at).unwrap().map(|x| crate::edit::canon(&x)), Some(crate::edit::canon(p)), "{} goes back where it was", at);
         }
         #[cfg(unix)]
         {
             std::fs::remove_dir_all(d.join("private")).unwrap();
             std::os::unix::fs::symlink(std::env::temp_dir(), d.join("private")).unwrap();
-            assert!(here(&d).is_err() && place(&d, "private/pay.yaml").is_err(), "through no link, either way");
+            assert!(here(&d, Some(&d)).is_err() && place(&d, Some(&d), "private/pay.yaml").is_err(), "through no link, either way");
         }
         let _ = std::fs::remove_dir_all(&d);
     }

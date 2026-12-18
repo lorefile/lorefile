@@ -17,7 +17,7 @@ struct Before {
     ignore: Option<Vec<u8>>,
 }
 
-impl Home {
+impl Book {
     /// What an earlier start of this folder knew of this bucket, with a step that was cut off put back;
     /// `None` when the two don't know each other.
     pub(super) fn recall(&self) -> Result<Option<Known>, String> {
@@ -99,7 +99,7 @@ impl Home {
     fn before(&self) -> Result<Before, String> {
         let read = |p: PathBuf| std::fs::read(p).ok();
         // (one that is a link is refused before anything changes)
-        let lists = ACCESS.into_iter().filter_map(|at| Some((at, place(&self.dir, at).ok()?.and_then(read)))).collect();
+        let lists = ACCESS.into_iter().filter_map(|at| Some((at, self.at(at).ok()?.and_then(read)))).collect();
         Ok(Before { lists, known: read(self.own(KNOWN)?), git: self.dir.join(".git").exists(), born: packs::heads(&self.dir).is_ok_and(|h| !h.is_empty()), ignore: read(self.dir.join(".gitignore")) })
     }
 
@@ -133,7 +133,10 @@ impl Home {
         }
         self.own_history()?;
         self.all_committed()?;
-        crate::oauth::make_key(&self.dir).map_err(|e| format!("writing oauth.key: {}", e))?;
+        // the key of the apps that sign in is the workspace's: only the space that keeps the lists has one
+        if let Some(root) = &self.lists {
+            crate::oauth::make_key(root).map_err(|e| format!("writing oauth.key: {}", e))?;
+        }
         k.current = Current::new(&number()?, &self.branch()?);
         k.generation = Some(0);
         match self.save(k, How::Left { alone: false }) {
@@ -147,7 +150,7 @@ impl Home {
     fn fill(&self, k: &mut Known, theirs: Current, generation: u64) -> Result<(), String> {
         k.current = Current::new(&theirs.space, &theirs.main);
         k.current.log = self.log_known(&theirs)?;
-        let mine = self.all_fit(here(&self.dir)?)?;
+        let mine = self.all_fit(self.here()?)?;
         let mut own = None;
         for (at, path) in &mine {
             let theirs_too = match is_who(at) {
@@ -165,6 +168,7 @@ impl Home {
         let _ = std::fs::remove_file(self.own(KNOWN)?);
         let note = Trying { step: Step::Fill, had, left: BTreeMap::new() };
         keep(&self.own(TRYING)?, &serde_json::to_vec(&note).unwrap_or_default())?;
+        self.lists_step(true);
         self.faults.filling.store(true, Relaxed);
         let step = || self.faults.fill_step().map_err(|e| format!("filling {}: {}", self.dir.display(), e));
         let done = step().and_then(|_| packs::start(&self.dir, &theirs.main)).and_then(|_| step()).and_then(|_| self.bring(k, theirs, generation)).and_then(|_| step()).and_then(|_| match crate::spaces::has_manifest(&self.dir) {
@@ -219,7 +223,7 @@ impl Home {
         let known = self.own(KNOWN)?;
         note(&known, std::fs::remove_file(&known));
         let to = self.aside()?;
-        let came = match here(&self.dir) {
+        let came = match self.here() {
             Ok(h) => h.files,
             Err(e) => {
                 note(&self.dir, Err(std::io::Error::other(e)));
@@ -292,7 +296,7 @@ impl Home {
             k.current.branches.insert(name, older);
         }
         self.nobody_new(theirs)?;
-        for (at, path) in self.all_fit(here(&self.dir)?)? {
+        for (at, path) in self.all_fit(self.here()?)? {
             let mine = file_for(&at, &self.print(&path).map_err(|e| format!("reading {}: {}", path.display(), e))?);
             match theirs.files.get(&at) {
                 // who may come in is the bucket's to say (`nobody_new`)
@@ -310,7 +314,7 @@ impl Home {
 
     /// Who is on this folder's own list `at`, and the bucket never heard of.
     fn strangers(&self, theirs: &Current, at: &str) -> Result<Vec<String>, String> {
-        let Some(here) = place(&self.dir, at)?.and_then(|p| std::fs::read(p).ok()) else { return Ok(Vec::new()) };
+        let Some(here) = self.at(at)?.and_then(|p| std::fs::read(p).ok()) else { return Ok(Vec::new()) };
         let there = theirs.files.get(at).map(|f| self.fetch(std::slice::from_ref(f))).transpose()?.unwrap_or_default().concat();
         Ok(only_here(&here, &there, &theirs.gone))
     }

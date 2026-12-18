@@ -36,6 +36,8 @@ mod tests;
 /// bucket, tried with today's `Home` on the stand-in. Not the feature; its tests are ignored unless asked for.
 #[cfg(all(test, feature = "bucket"))]
 mod trial_workspace;
+#[cfg(all(test, feature = "bucket"))]
+mod tests_workspace;
 
 use std::path::Path;
 
@@ -235,7 +237,7 @@ impl Home {
         Err("this Lorefile was built without the `bucket` feature, so it can't keep a space in a bucket".into())
     }
 
-    pub fn read<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
+    pub fn read_in<T>(&self, _space: Option<&str>, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
         match *self {}
     }
 
