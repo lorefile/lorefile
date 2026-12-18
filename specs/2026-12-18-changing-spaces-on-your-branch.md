@@ -144,8 +144,13 @@ Move Refund to globex-eu                                                  the pr
 
 Move Order, Refund to globex-eu
  Moves                 Order (a retired stub stays here: something still names it) · Refund
+                       OR-001 (comes with Order) · basket (comes with Order) · refund_of (comes with Refund)
+ Copied there, and     the source shop_db
+ kept here too
+ Areas                 Order in Sales · Refund in Sales
  Pointed at its        client-northwind › NW-3: client-globex:entity:Order → globex-eu:entity:Order
  new home
+ Checked against the data here; at its new home it is graded again at Publish, and checked there again: Order
  [ Move on my branch ]   Cancel
 ```
 
@@ -153,9 +158,12 @@ The preview (`/api/structure/preview`) plans the move and writes nothing; Move o
 
 - **One move id** (`m-…`), one entry in the record, and one commit on your branch in each space: "Moved out: entity Order to globex-eu" and "Moved in: entity Order from client-globex", each ending `Lorefile-Move: m-…`. History on both sides says where it went or came from.
 - **Several at once:** a move takes a list. Definitions that link to each other move together, and the links go with them.
+- **What belongs to it goes with it** (release review B1, B2): a link kept in a file of its own (`relationships/*.yaml`) whose `from` moves; a guardrail whose `applies_to` is a moved entity, link or action; a word whose `means` names a moved entity or one of its fields. Each is a move of its own kind in the same change, shown "comes with Order" in the preview and "came with Order" on the card, and taken back by the same Undo. One that something staying in the old home still names (an action's `checks` naming a guardrail) stays there instead, and the preview ("Stays here") and the answer say so: "ACC-001 stays in acme, since something there still names it". A link may be moved by name too (`link:p_of_q`).
+- **A source it reads is copied** (B6): when the new home has no source of that connection, it is copied there (into a sources file of its own, else `sources/<connection>.yaml`) and stays in the old home too, since other definitions there may read it. The preview and the card say so.
+- **Its area goes with it** (S17): an entity listed in an area in the old home is listed in an area of the same name in the new home, made there with its description when it isn't there; one in a sub-area keeps its own `area:` line, and the sub-area is made. The old home's area list loses it (a retired stub keeps its place).
 - **Who may:** Suggester or better in both spaces, as promote (access decision 8). A new space on your own branch counts as yours.
-- **What moves:** an entity, a word, a metric, an action, a guardrail or a function (promote's six kinds), the whole of its text: fields, links it holds, decided facts, inline rows.
-- **Checked like any save,** in both spaces, with your branch laid over `main`. An error refuses the whole move, nothing written, with a sentence: "Order links to Customer, which stays in client-globex: move Customer too, or let globex-eu build on client-globex."
+- **What moves:** an entity, a word, a metric, an action, a guardrail, a function (promote's six kinds) or a link in a file of its own, the whole of its text: fields, links it holds, decided facts and open questions, inline rows.
+- **Checked like any save,** in both spaces, with your branch laid over `main`. An error refuses the whole move, nothing written, with a sentence: "In globex-eu, after the move: E003 … Customer stays in client-globex: move the entity Customer too." The page's preview ticks what it needs; nothing suggests `uses:`, which a space can't take onto a sibling (S18).
 - **Left behind** (decision 5): nothing when nothing in the old space names it. A retired stub when something there still does (a link, a metric, a word's `means`, a guardrail), or a space builds on the old space:
   ```yaml
   entity: Order
@@ -164,10 +172,11 @@ The preview (`/api/structure/preview`) plans the move and writes nothing; Move o
     use: globex-eu:entity:Order
     reason: Moved to globex-eu.
   ```
-  `use:` names the new home the way a rule names another space's definition (`space:kind:name`). No new key. W163 takes such a `use:` as written.
+  `use:` names the new home the way a rule names another space's definition (`space:kind:name`). No new key. W163 takes such a `use:` as written, and what still names the stub is told a change it can make (B3): "link Campaign.order goes to Order, retired on 15 Dec 2026 when Order moved to globex-eu: move this link to globex-eu too, or remove it."
+  A stub asks nothing (B4): its open questions moved with it, so the stub keeps none, and a stub's questions are never in Needs you.
 - **Pointed at its new home:** every rule in any space that names it by reference (`defined("client-globex:entity:Order")`, `accepted(...)`) is changed on your branch to the new home, and the card lists each. A link or a metric in the old space can't name another space's definition (format 5 has no such link): that is what the stub is for.
-- **Its grade** is given again at Publish by whoever publishes it, as for any publish. Its decided facts travel in its text.
-- **Refused:** a definition that comes from a base (`uses:`), one kept in `private/`, a private one asked by an AI without `include_private`, a shipped space, a target that already has the name (outside a merge, Part 4), a target archived or gone, and a move that would leave the old space with no entity at all (E000: a space needs one; merge it instead). A space may both gain and lose on one branch (decision 7).
+- **Its grade** is given again at Publish by whoever publishes it, as for any publish. Its decided facts travel in its text. One that was checked against the old home's data is said so in the preview, on the card and in the answer ("checked against client-globex's data: graded again at Publish, and checked in globex-eu again"), never reset in silence.
+- **Refused:** a definition that comes from a base (`uses:`), one kept in `private/`, a private one asked by an AI without `include_private`, a shipped space, a target that already has the name (outside a merge, Part 4), a target archived or gone, a move up into a space the old one builds on (that is promote's: "client-globex builds on acme-base: a definition goes up into a base by promote"), and a move that would leave the old space with no entity at all ("client-northwind would have no entity left, and a space needs one: merge client-northwind into globex-eu instead, or keep an entity in client-northwind"). A space may both gain and lose on one branch (decision 7).
 
 ---
 
@@ -176,8 +185,9 @@ The preview (`/api/structure/preview`) plans the move and writes nothing; Move o
 ```
 Merge client-globex-eu into client-globex
  Moves            14 definitions
- Same name        Order: [ Keep client-globex's ▾ | Take client-globex-eu's | Keep both, renamed [ OrderEu ] ]
- Stays in the     2 sources, 1 area (a merge moves the six kinds; these stay in the archived space)
+ Same name        Order: [ Keep client-globex's ▾ | Take client-globex-eu's | Keep both, renamed [        ] ]
+ Copied           the sources eu_shop_db, eu_ads (into client-globex; client-globex's own of the same name stay)
+ Stays in the     1 known question, 1 field set (these stay in the archived space)
  archived space
  People           Kim opens client-globex-eu and not client-globex.
                   Give Kim the same role in client-globex?   ( ) Yes   ( ) No
@@ -185,10 +195,11 @@ Merge client-globex-eu into client-globex
  [ Merge on my branch ]
 ```
 
-- **Moves everything** of the space's own (the six kinds), as moves: identity kept, History says "moved from client-globex-eu".
+- **Moves everything** of the space's own (the six kinds and its links kept in files of their own), as moves: identity kept, History says "moved from client-globex-eu". Its entities keep their areas (Part 3).
+- **Copies its sources** into A, every one A has no source of that name for (B6); A's own of that name are A's. The merge's answer and the card say which.
 - **Then archives A-EU at Publish** (archived, never deleted). A-EU's files are left as they were (decision 6), so Restore gives it back whole.
 - **A-EU's people are not added to A by themselves:** the review asks, per merge, yes or no. Publish waits for the answer.
-- **Clashes** (the same name on both sides) are shown, with three choices each: keep A's (A-EU's stays in the archive), take A-EU's (it replaces A's on your branch), or keep both with A-EU's renamed (the new name you type; the definitions that move with it follow the new name). Publish waits for every choice. A choice may be changed until Publish: the move an earlier choice made is taken back out of A first, so there is no Undo and redo.
+- **Clashes** (the same name on both sides) are shown, with three choices each: keep A's (A-EU's stays in the archive), take A-EU's (it replaces A's on your branch), or keep both with A-EU's renamed (the new name you type, nothing filled in for you; every definition the merge moved from A-EU that named it, a link's `to`, a word's `means`, a guardrail's `applies_to`, follows the new name in the same save, and back when the choice changes: B5). Publish waits for every choice. A choice may be changed until Publish: the move an earlier choice made is taken back out of A first, so there is no Undo and redo.
 - **Things added to A-EU on `main` later** are moved too, at Update my branch; Publish refuses a merge whose space gained something since the last Update ("client-globex-eu has 2 new things since your last Update my branch: update first, so they move too").
 - **Who accepts:** archiving is the workspace's owner's, so a branch with a merge is published by the workspace's owner (decision 8).
 
@@ -200,10 +211,13 @@ A split is a new space on your branch plus moves of the definitions you tick. It
 
 ```
 Split client-globex…
- New space   [ globex-eu ]    who opens it: Lee (Owner)  [change]
- Move        [x] Order  [x] Region  [x] Refund  [ ] Campaign  [ ] Customer  …   12 ticked
+ New space   [ Globex EU ]    who opens it: Lee (Owner)  [change]
+ Move        [x] Order  [x] Region  [x] Refund  [ ] Campaign  [ ] Customer  [ ] OR-002 guardrail  …   12 ticked
+             (an entity's guardrails, words and links go with it)
  [ Split on my branch ]
 ```
+
+The new space is called what was typed ("Globex EU": its manifest's `name:`), its id made from it (`globex-eu`), on its `main` with the space (walk 1). The sheet lists entities, words, metrics, guardrails, actions and functions.
 
 ---
 
@@ -235,7 +249,9 @@ Needs you › asked of you
 │ client-globex renamed Globex US                                    asked 18 Dec 10:30 │
 │                                                                                       │
 │  New space    globex-eu · opens for Lee (Owner)                                       │
-│  Moves        client-globex → globex-eu: Order, Region, Refund, … (12)                │
+│  Moves        client-globex → globex-eu: Order, Region, Refund, OR-001 (came with     │
+│               Order), … (12) · the source shop_db copied into globex-eu, kept in      │
+│               client-globex too · Order in the area Sales                             │
 │  Left behind  Order, as a retired stub (Campaign links to it)                         │
 │  Pointed      client-northwind › NW-3 now names globex-eu:entity:Order                │
 │  Rename       client-globex → "Globex US"                                             │
@@ -250,10 +266,11 @@ Needs you › asked of you
 - **With `--require-review`,** never your own: the banner says Ask for review where Publish was.
 - **Other saves:** per space, the saves on the branch that aren't the change of structure's own (page edits, an AI's); they are published with it. **After this:** the errors and warnings the spaces it touches would hold, checked with the branch laid over `main`.
 - **The header's chip** ("Branch · 3 · Publish") in a space the branch's structure touches opens the banner's one Publish (or Ask for review), not that space's own.
-- **The banner** on every page of the workspace, for its person:
+- **The banner** on every page of the workspace, for its person, only while their branch changes spaces:
   ```
   Your branch changes spaces · new globex-eu · 12 moves · 1 rename   Publish   Update my branch   Undo…
   ```
+- **Where it starts** (walk 5): Move to… on a definition's page (an entity, a word, a metric or a function on the Logic page, a guardrail, an action); New space on my branch, Split… and Merge into… in the header's ⋯ menu, where the person may change the space. No bar on every Home.
 
 ---
 
@@ -326,6 +343,9 @@ propose_patch  op: split_space  { new_space, names: [{kind, name}], reason }
 ```
 
 - **It always waits for a person,** like `add_template`, whatever the connection may write. The answer says so: "Suggested: split client-globex into globex-eu with 12 definitions. It waits for Priya on the page; nothing changed."
+- **A move is checked when it is sent** (S14), as the preview checks it, against `main` and the person's branch: one that can't go says what it needs ("This move can't go as it is: … move the entity Order too. Send the move again with what it needs in `names`."), and nothing is kept.
+- **The description tells AIs to move, never to copy** (S13): "To put a definition in another space, send move: never an add there and a delete here, which makes a second definition and loses who decided it."
+- **An archived space isn't there** to an AI, over HTTP or stdio (S15): not in `spaces`, and `summary` answers "no space named '…'". A stdio session reads the list once, when it starts.
 - **Accepting it is when any new space is made,** on the branch of whoever accepts it.
 - **Who may suggest:** Suggester or better in every space it names, as a move needs. A Reader is refused with access Part 5's sentence.
 - The tool's description says each op, and that it waits for a person.
@@ -384,7 +404,8 @@ propose_patch  op: split_space  { new_space, names: [{kind, name}], reason }
 - **AIs:** `move`, `merge_space` and `split_space` are queued and change nothing until a person accepts; a Reader's AI is refused.
 - **On a bucket** (`tests/structure_bucket.rs`, the real program on the stand-in bucket): Priya's week (a space on her branch listed `branch`, the move, Sam's change followed, Publish, a server that opens the bucket after has it all, list `live`, records gone); an interrupted publish finished by a second server (step 3 refused, the server killed, a second server on an empty folder shows "2 of 3 steps", Update, Finish; a third server has both changes and one place for the definition).
 - **A space that both gains and loses** (four steps, add to both then remove from both), **the preview** (a move that can't go alone names what it needs; a preview writes nothing), **the card's lines**, **the event**, **a template start**, **a changed merge choice**, and **the command line** (`tests/structure.rs`).
-- Unit tests: the record's write-if-unchanged; a long branch id's record name; who sees a space on a branch; a stub's text; a rename.
+- **The release review's findings** (`tests/structure.rs`): an entity takes its guardrails, words, a link in a file of its own (and that link's guardrail), the source it reads (copied) and its area, and its stub asks nothing; keep both, renamed, points what the merge moved at the new name and back; the words people and AIs are given (move not copy, a move checked when an AI sends it, no `uses:` hint, "an entity", a move up into a base is promote's, a split keeps the typed name); the page (a metric moves as a metric, the ⋯ menu, no pre-filled name); a Services space merges into a SaaS one, an archived space is gone over stdio, and `space --help` says every command.
+- Unit tests: the record's write-if-unchanged; a long branch id's record name; who sees a space on a branch; a stub's text; a rename; W163's sentence for a definition moved to another space, and a stub's questions not to settle.
 
 ---
 
