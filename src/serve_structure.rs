@@ -130,7 +130,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
                 spaces.push(json!({ "id": s.id, "role": r.word(), "may_move": r >= Role::Suggester }));
             }
         }
-        let may_cancel = structure::publish::current(&ws).ok().flatten().is_some_and(|(p, _)| owner || p.draft == draft);
+        let may_cancel = structure::publish::current(&ws).ok().flatten().is_some_and(|(p, _)| sees(&p, &draft));
         return json_response_private(200, &json!({ "on": on, "mine": mine, "asked_of_me": asked, "publishing": publishing, "may_cancel": may_cancel, "suggested": suggested, "spaces": spaces, "may_make_space": reach.may_make_space(), "review_required": ctx.require_review }));
     }
     if *method != Method::Post {
@@ -228,10 +228,10 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
             })
             .map(|_| "Asked for a review: it waits in the Needs you of whoever may accept it".to_string())
         }
-        // Cancel a publish in progress: its branch's person, or the workspace's owner (security review, S5); to
-        // anybody else there is none
+        // Cancel a publish in progress: its branch's person, the workspace's owner, or whoever may accept the branch
+        // (who may have begun it by accepting it: security review S5 and its re-check); to anybody else there is none
         "/api/structure/cancel" => match structure::publish::current(&ws).ok().flatten() {
-            Some((p, _)) if owner || p.draft == draft => structure::publish::cancel(&ws).map(|p| format!("Stopped publishing {}'s branch after {} of {} steps: those stay done, nothing is in neither place, and Publish (or an Accept) begins it again", p.person, p.done(), p.steps.len())),
+            Some((p, _)) if sees(&p, &draft) => structure::publish::cancel(&ws).map(|p| format!("Stopped publishing {}'s branch after {} of {} steps: those stay done, nothing is in neither place, and Publish (or an Accept) begins it again", p.person, p.done(), p.steps.len())),
             _ => Err("no publish is in progress".into()),
         },
         // a save on the person's own branch, in a space its structure touches, taken out from the banner (a save the
@@ -280,6 +280,10 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
                         Err(format!("{}'s branch changed since you opened it: look at it again, then Accept", r.person))
                     } else if p == "/api/structure/accept" && seen.is_empty() && r.asked.as_ref().is_some_and(|a| !a.seen.is_empty() && a.seen != seen_now) {
                         Err(format!("{}'s branch changed since they asked for a review: look at it again, then Accept", r.person))
+                    } else if structure::publish::current(&ws).ok().flatten().is_some_and(|(b, _)| b.draft != whose && !sees(&b, &draft)) {
+                        // another branch's publish, which this caller may not see: no names, no branch, no steps
+                        // (security re-check, N2)
+                        Err("Another publish is in progress in this workspace: try again shortly.".to_string())
                     } else {
                         structure::publish::start(&ws, &whose, &by, &cfg_for, &may_publish).map(|p| format!("Published {}'s branch in {} steps: every agent reads it now", p.person, p.steps.len()))
                     }
