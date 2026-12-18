@@ -167,7 +167,7 @@ The preview (`/api/structure/preview`) plans the move and writes nothing; Move o
   `use:` names the new home the way a rule names another space's definition (`space:kind:name`). No new key. W163 takes such a `use:` as written.
 - **Pointed at its new home:** every rule in any space that names it by reference (`defined("client-globex:entity:Order")`, `accepted(...)`) is changed on your branch to the new home, and the card lists each. A link or a metric in the old space can't name another space's definition (format 5 has no such link): that is what the stub is for.
 - **Its grade** is given again at Publish by whoever publishes it, as for any publish. Its decided facts travel in its text.
-- **Refused:** a definition that comes from a base (`uses:`), one kept in `private/`, a private one asked by an AI without `include_private`, a shipped space, a target that already has the name (outside a merge, Part 4), and a target archived or gone. A space may both gain and lose on one branch (decision 7).
+- **Refused:** a definition that comes from a base (`uses:`), one kept in `private/`, a private one asked by an AI without `include_private`, a shipped space, a target that already has the name (outside a merge, Part 4), a target archived or gone, and a move that would leave the old space with no entity at all (E000: a space needs one; merge it instead). A space may both gain and lose on one branch (decision 7).
 
 ---
 
