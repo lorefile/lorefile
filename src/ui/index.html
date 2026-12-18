@@ -415,7 +415,7 @@ button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:dis
 .res{display:flex;gap:var(--sp-3);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}
 .banner{background:var(--warn-soft);color:var(--warn);border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4)}.banner.bad{background:var(--stop-soft);color:var(--stop)}
 /* changing spaces on a branch: the banner over every screen, the card's lists, the move/split/merge sheet */
-.st-banner{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:baseline;background:var(--accent-soft, var(--warn-soft));border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-3)}.st-banner .st-sp{flex:1}.st-card{margin-bottom:var(--sp-3)}.st-card ul{margin:var(--sp-1) 0 0;padding-left:var(--sp-4)}.st-sheet{position:fixed;inset:10% 15% auto 15%;max-height:75vh;overflow:auto;z-index:60;background:var(--bg, #fff);box-shadow:0 8px 40px rgba(0,0,0,.25);border-radius:var(--r-card);padding:var(--sp-4)}.st-sheet label{display:block}
+.st-banner{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:baseline;background:var(--accent-soft, var(--warn-soft));border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-3)}.st-banner .st-sp{flex:1 1 16em}.st-card{margin-bottom:var(--sp-3)}.st-card ul{margin:var(--sp-1) 0 0;padding-left:var(--sp-4)}.st-sheet{position:fixed;inset:10% 15% auto 15%;max-height:75vh;overflow:auto;z-index:60;background:var(--bg, #fff);box-shadow:0 8px 40px rgba(0,0,0,.25);border-radius:var(--r-card);padding:var(--sp-4)}.st-sheet label{display:block}
 /* format 5 (format 5 spec D6, E8; format freeze 3a, 3b): a retired definition, extra values no check reads, previews, the move */
 .banner.retired{background:var(--tint);color:var(--ink);display:flex;flex-direction:column;gap:var(--sp-1)}
 .is-retired,.is-retired .title-s,.is-retired .f-name,.is-retired .say-ro,.is-retired .say-text{color:var(--ink-2)}
@@ -9415,8 +9415,9 @@ async function structureBanner(v){
   if (!O || O.error || !SPACES || SPACES.single || READING) return;
   if (STRUCT_AT !== LOADED_AT) await loadStructure();
   const S = STRUCT; if (!S || (!S.on && !S.mine && !S.publishing)) return;
-  const m = v.querySelector('.main'); if (!m) return;
-  const old = m.querySelector('.st-wrap'); if (old) old.remove();
+  // the reading column, or the plate page of Home and the Graph (`.pl-wrap`)
+  const m = v.querySelector('.main') || v.querySelector('.pl-wrap'); if (!m) return;
+  const old = v.querySelector('.st-wrap'); if (old) old.remove();
   let h = '';
   const p = S.publishing;
   if (p) h += `<div class="st-banner" role="status"><span class="st-sp"><b>${esc(p.words)}</b>${p.stopped ? ` · ${esc(p.stopped)}` : ''}</span><button type="button" class="small" onclick="stDo('finish',{draft:${jq(p.draft)}})">Finish</button></div>`;
