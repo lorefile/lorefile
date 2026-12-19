@@ -414,6 +414,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The 0.4.29 security review, S1: a space made on a branch and marked internal keeps the mark once it is published;
+    /// one taken back leaves the list whole.
+    #[test]
+    fn a_space_published_from_a_branch_keeps_its_internal_mark() {
+        let d = workspace("branch");
+        for id in ["customer-new", "customer-gone"] {
+            std::fs::create_dir_all(d.join(id)).unwrap();
+            std::fs::write(d.join(id).join("ontology.yaml"), format!("name: {}\nformat: 5\n", id)).unwrap();
+            crate::structure::list_branch(&d, id, Some("Priya")).unwrap();
+            workspace::set_internal(&d, id, true, "Dana").unwrap();
+        }
+        // published: live, and still marked
+        crate::structure::list_branch(&d, "customer-new", None).unwrap();
+        let list = crate::space_list::read(&d).unwrap();
+        assert!(list.spaces["customer-new"].internal && list.spaces["customer-new"].state == crate::space_list::State::Live, "{:?}", list.spaces["customer-new"]);
+        assert!(refusal(&d, "customer-new").is_some());
+        // taken back, its folder gone: nothing of it is left on the list
+        std::fs::remove_dir_all(d.join("customer-gone")).unwrap();
+        crate::structure::list_branch(&d, "customer-gone", None).unwrap();
+        assert!(!crate::space_list::read(&d).unwrap().spaces.contains_key("customer-gone"));
+        assert_eq!(workspace::internal(&d).unwrap(), ["customer-new"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_maker_reaches_its_own_spaces_or_every_one() {
         assert!(maker_reaches(None, "a") && maker_reaches(Some(&["a".to_string()]), "a") && !maker_reaches(Some(&["a".to_string()]), "b"));

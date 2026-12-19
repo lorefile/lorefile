@@ -367,8 +367,11 @@ pub fn hidden(records: &dyn Records, who: Viewer) -> Vec<String> {
 }
 
 /// A plain folder's list of spaces: `id` marked as made on `by`'s branch, or (`None`) its entry gone, as a live
-/// space has none there. A bucket's list is changed by `bucket::relist` instead.
+/// space has none there. A space published with the internal mark (customer keys, Part 4.1) keeps it: its entry stays,
+/// live, marked, so publishing never takes the mark off (the 0.4.29 security review, S1). One whose folder is gone
+/// (taken back) leaves the list whole. A bucket's list is changed by `bucket::relist` instead.
 pub fn list_branch(root: &Path, id: &str, by: Option<&str>) -> Result<(), String> {
+    let still_there = crate::spaces::has_manifest(&root.join(id));
     crate::space_list::change(root, |l| {
         match by {
             Some(b) => {
@@ -376,11 +379,13 @@ pub fn list_branch(root: &Path, id: &str, by: Option<&str>) -> Result<(), String
                 e.state = crate::space_list::State::Branch;
                 e.by = Some(b.to_string());
             }
-            None => {
-                if l.spaces.get(id).is_some_and(|e| e.state == crate::space_list::State::Branch) {
+            None => match l.spaces.get_mut(id).filter(|e| e.state == crate::space_list::State::Branch) {
+                Some(e) if e.internal && still_there => *e = crate::space_list::Entry { internal: true, ..Default::default() },
+                Some(_) => {
                     l.spaces.remove(id);
                 }
-            }
+                None => {}
+            },
         }
         Ok(())
     })
