@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.29 (2026-12-20)
 
-Customer keys, experimental ([the spec](specs/2026-12-19-client-data-with-context.md)): a business that serves customers through its own server (its MCP server, or the AI in its own app) gives each customer's AI its context, server to server. A **customer key** reads one space, read only, never a private definition, with ten read tools at most, and its answers never name Lorefile. The operator's onboarding code makes and revokes them on `/api/keys` with a **key-making key**, and every make says what the key will see. The owner marks the operator's own business **internal**: no key is made for it or for a space built on it, and a key whose space comes to build on one is paused. When a key or a person is given a space whose base they can't open, Lorefile says how much they read through it. Lorefile still never reads a warehouse row or holds a warehouse login. The file format is still 5, no check's verdict changes, and no W or E code is added.
+Three things. **Customer keys** (experimental): a business that serves customers through its own server gives each customer's AI its context, server to server, with a key that reads one space and nothing else, made and revoked by API; the business's own side can be marked internal so no key ever reaches it. **An AI suggests a space per customer** when one space mixes the business's own definitions with a customer's (W195). And **you see your own save on any server** of a workspace kept in a bucket. The file format is still 5, no check's verdict changes, and one warning is added (W195).
 
 ### Upgrading from 0.4.28
 
@@ -12,28 +12,18 @@ Customer keys, experimental ([the spec](specs/2026-12-19-client-data-with-contex
 - **New commands**: `lorefile token add --customer <space>` and `--makes-keys`, `lorefile token preview <name>`, `lorefile space internal <id> [--off]`. `token list` and `space list` say which tokens are customer keys and which spaces are internal.
 - **Answers gain**: `kind` and `made_by` in the tokens' list (`TokenRow::kind`, `TokenRow::made_by`); `internal`, `customer_keys` and `reads_internal` on each space of `/api/workspace/spaces`; `notes` on `/api/team` after a person is added or their access changes; `pauses` on `/api/draft/saves`.
 - **Events**: `key_made` and `key_revoked` (`Event::KeyMade`, `Event::KeyRevoked`), each also a line in `.lorefile/team-log.jsonl`. A webhook or log that lists kinds sees two more.
-- **Library**: `TokenSpec::customer`, `TokenSpec::makes_keys`, `Tokens::preview`, `Workspace::set_internal`, `Workspace::internal`.
+- **Library**: `TokenSpec::customer`, `TokenSpec::makes_keys`, `Tokens::preview`, `Workspace::set_internal`, `Workspace::internal`. `stability/api.txt` gains nine lines and `stability/cli.txt` eight, all experimental; nothing in either is removed or changed.
+- **W195**: `lorefile validate`, `summary` and a save's answer may now name W195, a warning (format 5 is frozen): a space that validated before validates now.
+- **MCP**: the instructions an AI that may suggest gets at `initialize` gain one passage, after the modelling rules (a connection that only reads doesn't get it). `summary` may add a line of its own after what is still wrong, "A layout of spaces to suggest (W195): …". A save's answer lists W195 in `diagnostics` with its `fix`, as a question (like W177 to W180), never in `still_open`.
 - The hosted app's part (letting customer keys through its own door) comes after it moves onto this release.
 
-### Checks whose answer changes
+### New: customer keys
 
-None. Every pinned verdict holds.
-
-### Known issues
-
-- **A customer key's answers are made nameless word by word**: Lorefile's own sentences have plain forms, and its name anywhere else, a space's own text included, is sent as "this server". A space whose own descriptions name Lorefile is therefore changed in what a customer key reads.
-- **A private definition asked for by its exact name** is answered as one that isn't shown, as for any caller without private definitions: a customer who guesses a private name learns that something by that name is hidden.
-
-<!-- 0.4.29 part 2 -->
-
-An AI suggests a space for each customer. When one space holds the business's own definitions beside a customer's (an agency's retainers and invoices beside `AcmeOrders`, `AcmeSpendGoogleDma` and ten more), an AI connected over MCP now suggests a better layout on its own: one internal space for the business's own side, a shared base for what every customer has in common, and one space per customer that builds on it. It only suggests: the ops that do it wait for a person. The file format is still 5, no check's verdict changes, and one warning is added (W195).
-
-### Upgrading from 0.4.28
-
-- Nothing to do. `lorefile validate`, `summary` and a save's answer may now name W195, a warning (format 5 is frozen): a space that validated before validates now.
-- **MCP**: the instructions an AI that may suggest gets at `initialize` gain one passage, after the modelling rules (a connection that only reads doesn't get it). `summary` may add a line of its own after what is still wrong, "A layout of spaces to suggest (W195): …". A save's answer lists W195 in `diagnostics` with its `fix`, as a question (like W177 to W180), never in `still_open`.
+Customer keys, experimental ([the spec](specs/2026-12-19-client-data-with-context.md)): a business that serves customers through its own server (its MCP server, or the AI in its own app) gives each customer's AI its context, server to server. A **customer key** reads one space, read only, never a private definition, with ten read tools at most, and its answers never name Lorefile. The operator's onboarding code makes and revokes them on `/api/keys` with a **key-making key**, and every make says what the key will see. The owner marks the operator's own business **internal**: no key is made for it or for a space built on it, and a key whose space comes to build on one is paused. When a key or a person is given a space whose base they can't open, Lorefile says how much they read through it. Lorefile still never reads a warehouse row or holds a warehouse login.
 
 ### New: a space per customer, suggested
+
+An AI suggests a space for each customer. When one space holds the business's own definitions beside a customer's (an agency's retainers and invoices beside `AcmeOrders`, `AcmeSpendGoogleDma` and ten more), an AI connected over MCP now suggests a better layout on its own: one internal space for the business's own side, a shared base for what every customer has in common, and one space per customer that builds on it. It only suggests: the ops that do it wait for a person.
 
 ```
 BEFORE (0.4.28)                                 AFTER
@@ -48,21 +38,21 @@ validate: 0 warnings. No AI suggested            W195: 12 entities start with `A
 - **W195** says when a space looks like that, with a fix that says the same: five or more of the space's own entities whose names start with one word that names nothing else, beside other entities, when the space writes that word as a name: with a capital in the middle of a sentence more often than in lower case, or in the dataset they read or in a client's row ("12 entities start with `Acme` … and read one dataset: they look like one customer's"), or one shape defined under two customers' names, each starting two entities or more ("`AcmeOrders` has the same fields as `GlobexOrders` …: define `Orders` once in a shared base"). An area's word, an entity's name, a plain word (`Daily`, `Raw`, `Client`), a system the business reads (`Shopify`, a shipped pack, a kind of source, one of the space's sources) the space's own name, and a word the space writes in lower case (`GateAssignment` beside "one gate assignment") stay quiet, and so do a space of one customer's entities alone, what a base brings, and retired and private entities.
 - **A question, never a fix**: the save's answer says to look and never to change something only to silence it, and the corrected suggestion is never sent round again for W195 alone.
 
+### Fixed
+
+- **You see your own save on any server.** On a workspace kept in a bucket with several servers, as on a hosted app, each server asks the bucket for news at most every two seconds. A person, or their AI, who saved through one server and read through another a moment later could miss their own save for up to two seconds, and an AI then saved it twice or said it wasn't there. A read by somebody who can save (a person signed in on the page, or an AI or app whose key can suggest or write) now asks the bucket first. When nothing moved, the bucket answers "the same" without sending the file. Reads by a read-only key, and by nobody in particular, keep the two-second pace. One server alone is unchanged.
+
 ### Checks whose answer changes
 
 None. Every pinned verdict holds. W195 is a new warning from `validate`, never an error. No shipped example, pack or business template has it.
 
 ### Known issues
 
+- **A customer key's answers are made nameless word by word**: Lorefile's own sentences have plain forms, and its name anywhere else, a space's own text included, is sent as "this server". A space whose own descriptions name Lorefile is therefore changed in what a customer key reads.
+- **A private definition asked for by its exact name** is answered as one that isn't shown, as for any caller without private definitions: a customer who guesses a private name learns that something by that name is hidden.
 - **There is no way yet to say "these stay here".** When the user declines, W195 stays in `validate` and `summary`; the AI is told not to ask again in that conversation, but a new conversation may suggest it again.
 - **The first words are told apart by lists and by how the space writes them**: plain words and well-known systems, and a word written as a name. A system the lists don't know, written with a capital ("rows from Recharge") and with five entities named after it, is taken for a customer; the AI suggests, and the user says no. A customer's name that nothing writes as a name (no description, binding or row says it) is not found.
 - The known issues of 0.4.28 still hold.
-
-<!-- 0.4.29 part 3 -->
-
-### Fixed
-
-- **You see your own save on any server.** On a workspace kept in a bucket with several servers, as on a hosted app, each server asks the bucket for news at most every two seconds. A person, or their AI, who saved through one server and read through another a moment later could miss their own save for up to two seconds, and an AI then saved it twice or said it wasn't there. A read by somebody who can save (a person signed in on the page, or an AI or app whose key can suggest or write) now asks the bucket first. When nothing moved, the bucket answers "the same" without sending the file. Reads by a read-only key, and by nobody in particular, keep the two-second pace. One server alone is unchanged.
 
 ## 0.4.28 (2026-12-20)
 
