@@ -944,10 +944,12 @@ impl Book {
     /// several such reads at once each ask in parallel. A save going on here is waited for, not skipped: it
     /// may have begun before the other server's save landed.
     fn look_now(&self, moved: &dyn Fn(Moved)) -> Moved {
-        let (generation, left) = {
-            let k = locked(&self.known);
-            (k.generation, self.changes(&k.current).is_ok_and(|c| !c.is_empty()))
-        };
+        // a bucket that didn't answer the last time, or something here to put right: the usual pace, with its
+        // pause while the bucket is down, so a slow bucket never holds up every read
+        if self.looked.try_lock().is_ok_and(|l| !l.1) || self.problem().is_some() {
+            return self.look(LOOK, moved);
+        }
+        let generation = locked(&self.known).generation;
         let asked = self.bucket.get(CURRENT, generation, LOOK_LIMIT);
         if let Ok(mut looked) = self.looked.try_lock() {
             *looked = (Some(Instant::now()), asked.is_ok());
@@ -955,16 +957,24 @@ impl Book {
         match asked {
             Err(e) => {
                 self.say(Some(self.down(e)));
-                return Moved::default();
+                Moved::default()
             }
-            Ok(Got::Same) if !left && self.problem().is_none() => return Moved::default(),
-            Ok(_) => {}
+            // nothing new in the bucket: whatever anybody saved is here. What is left here unsaved is the usual
+            // look's to put right, at its pace, so a read never takes the gate for it
+            Ok(Got::Same) => Moved::default(),
+            // the news, brought in once: reads that asked at the same moment find it here already and go on. Settling
+            // asks the bucket itself, so news newer than this is brought in with it
+            Ok(got) => {
+                let _alone = self.gate.write().unwrap_or_else(|e| e.into_inner());
+                let mut k = locked(&self.known);
+                if let (Got::File { generation: g, .. }, Some(have)) = (&got, k.generation) {
+                    if have >= *g {
+                        return Moved::default();
+                    }
+                }
+                self.settle_and_tell(&mut k, moved).unwrap_or_default()
+            }
         }
-        // settled again even when a save here settled since: it may have asked the bucket before the news
-        // landed. Settling asks the bucket itself, which costs nothing more when it has it already
-        let _alone = self.gate.write().unwrap_or_else(|e| e.into_inner());
-        let mut k = locked(&self.known);
-        self.settle_and_tell(&mut k, moved).unwrap_or_default()
     }
 
     /// When it is time, or something was left here unsaved: ask the bucket, and bring in what is new.

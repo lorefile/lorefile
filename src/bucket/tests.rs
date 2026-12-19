@@ -740,3 +740,55 @@ fn a_save_through_one_server_is_read_at_once_through_the_other() {
     t.b.read_in_now(None, &nothing, |_| ());
     assert!(has_rosa());
 }
+
+/// A bucket that doesn't answer: a read now asks once, then waits out `LOOK_DOWN` like any read, so a slow or
+/// failing bucket never holds up every request (0.4.29 review).
+#[test]
+fn a_read_now_waits_while_the_bucket_is_down() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let t = two("read-now-down");
+    t.b.read_in(None, &nothing, |_| ());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    t.bucket.rule(move |c| {
+        if !c.write {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        Act::Say(503)
+    });
+    let began = std::time::Instant::now();
+    for _ in 0..5 {
+        t.b.read_in_now(None, &nothing, |_| ());
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "asked once, then it waits");
+    assert!(began.elapsed() < Duration::from_secs(3), "{:?}", began.elapsed());
+    t.bucket.well();
+}
+
+/// Many reads at once right after another server saved: the news is brought in once, and the others find it here.
+#[test]
+fn reads_at_once_bring_the_news_in_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let t = two("read-now-many");
+    t.a.read_in(None, &nothing, |_| ());
+    t.b.read_in(None, &nothing, |_| ());
+    t.a.write(&nothing, |_| drop(team::add(&t.dir("a"), "Rosa").map_err(|e| e.to_string()).unwrap())).unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    t.bucket.rule(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Act::Do
+    });
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| t.b.read_in_now(None, &nothing, |_| ()));
+        }
+    });
+    assert!(team::list(&t.dir("b")).unwrap().iter().any(|r| r.name == "Rosa"));
+    // eight small questions, and one settle's worth of calls: never a settle for each read
+    let n = asked.load(Ordering::SeqCst);
+    assert!(n <= 16, "{} calls to the bucket for 8 reads", n);
+    t.bucket.well();
+}
