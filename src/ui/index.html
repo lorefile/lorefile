@@ -5993,17 +5993,22 @@ async function entIndex(){
   const url = listUrl('entity', { q, groups: q ? '' : 1, fold: F.length ? JSON.stringify(F) : '' }), near = ENT_NEAR; ENT_NEAR = '';
   const EL = near ? await lstOpenNear('ents', url, 300, near) : await lstOpen('ents', url, 300);
   LIST_REDRAW.ents = () => redrawEntIndex();
-  let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', EL) + lstHead(EL);
+  // the filter box goes by every entity of the space, folded ones too: folding never takes it away
+  const every = Array.isArray(EL.extra.groups) ? EL.extra.groups.reduce((n, s) => n + (s.count || 0), 0) : 0;
+  let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', every > EL.total ? { ...EL, total: every } : EL) + lstHead(EL);
   const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span>${depth ? '↳ ' : ''}${esc(t.name)}</span>${retiredTag(t.retired)}${privateTag(t.private)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap}</span>` : ''}</button>`; };
   const by = {}; EL.rows.forEach((t, i) => (by[t.group] = by[t.group] || []).push([t, i]));
   // each area's count and fields with no plain words from the server, a top area's with its sub-areas' added in
   const canFold = !q && Array.isArray(EL.extra.groups), shut = (g) => canFold && isFolded(g), G = {};
   const add = (g, s) => { const o = G[g.toLowerCase()] = G[g.toLowerCase()] || { n: 0, gaps: 0 }; o.n += s.count || 0; o.gaps += s.gaps || 0; };
   for (const s of (canFold ? EL.extra.groups : [])) { add(s.group, s); if (isSubArea(s.group)) add(areaTop(s.group), s); }
+  // one heading alone (one area, or Types in a space with no areas) is not offered a fold; one folded before still
+  // shows its button, so it can be opened
+  const lone = Object.keys(G).length <= 1;
   // a heading: a button with its chevron and count where there is something to fold, else its words alone
   const head = (g, sub) => {
     const s = G[String(g).toLowerCase()], name = sub ? areaSub(g) : g, tag = (x) => sub ? `<h5 class="idx-sub">${x}</h5>` : `<h4>${x}</h4>`;
-    if (!canFold || !s || !s.n) return tag(esc(name));
+    if (!canFold || !s || !s.n || (lone && !shut(g))) return tag(esc(name));
     const closed = shut(g), gaps = closed && s.gaps ? plural(s.gaps, 'field') + ' with no plain words' : '';
     const say = `${name}, ${plural(s.n, 'entity', 'entities')}${gaps ? ', ' + gaps : ''}`;
     return tag(`<button type="button" id="ef-${skey(g)}" class="idx-fold" aria-expanded="${!closed}" aria-label="${esc(say)}" onclick="entFold(${jq(g)},this.id)">${icon(closed ? 'chevron-left' : 'chevron-down', closed ? 'sm flip' : 'sm')}<span class="idx-name">${esc(name)}<span class="idx-n">${s.n}</span></span>${gaps ? `<span class="gap" title="${esc(gaps)}">${s.gaps}</span>` : ''}</button>`);

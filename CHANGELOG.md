@@ -2,11 +2,11 @@
 
 ## 0.4.28 (2026-12-20)
 
-The Entities list folds by area. Each area heading and sub-area heading in Build › Entities is now a button: click it, or press Enter or Space on it, to fold or open it. A heading says how many entities it holds and, while folded, keeps the orange count of their fields with no plain words, so nothing that needs a person hides. What is folded is kept per space in this browser; opening an entity opens its area; a typed filter shows every match unfolded. A large space pages only the areas that are open. The file format is still 5, no check's verdict changes, and no W or E code is added.
+The Entities list folds by area. In Build › Entities, each area heading and sub-area heading with entities in it is now a button: click it, or press Enter or Space on it, to fold or open it. A space with a single heading (one area, or none) has nothing to fold, and while a filter is typed the headings are plain. A heading says how many entities it holds and, while folded, keeps the orange count of their fields with no plain words, so nothing that needs a person hides. What is folded is kept per space in this browser; opening an entity opens its area; a typed filter shows every match unfolded. A large space pages only the areas that are open. The file format is still 5, no check's verdict changes, and no W or E code is added.
 
 ### Upgrading from 0.4.27
 
-- Nothing to do. The page's list answer for entities (`/api/list?kind=entity`) takes two optional parameters: `groups=1` adds every area's count, and `fold=` (a JSON list of area names, `["Sales", "Ops / Desk"]`) leaves those areas' entities out of the rows and says where each folded heading sits. Without them it answers as before. The other Build lists are unchanged.
+- Nothing to do. The page's list answer for entities (`/api/list?kind=entity`) takes two optional parameters. `groups=1` adds each area that has entities, as `{group, count, gaps}`: how many entities, and how many of their fields have no plain words. `fold=`, a JSON list of area names (`["Sales", "Ops / Desk"]`, case aside), leaves those areas' entities, and those of the sub-areas declared under them, out of the rows and the total, and says before which row each folded heading sits (`folded: [{group, at}]`); anything but a list of names is a 400. Without them it answers as before. The other Build lists are unchanged.
 
 ### Checks whose answer changes
 

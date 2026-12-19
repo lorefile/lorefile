@@ -271,3 +271,123 @@ fn the_page_folds_each_area_heading() {
         assert!(!function(f).contains("idx-fold"), "{} keeps its plain headings", f);
     }
 }
+
+/// The page's fold code itself, run in node against a stand-in for the list answer (the review of 0.4.28 asked for
+/// the code to run, not only to be found): fold and open, a folded area takes its declared sub-area, the orange count
+/// on a folded heading only, kept per space; a typed filter folds nothing; opening an entity opens its area; folding
+/// never takes the filter box away; a heading alone has nothing to fold unless it was folded before; an area named
+/// with markup is escaped.
+#[test]
+fn the_fold_code_runs_in_node() {
+    let has_node = std::process::Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_node {
+        assert!(std::env::var_os("CI").is_none(), "node is needed for the fold checks, and CI has it");
+        return;
+    }
+    let cut = |from: &str, to: &str| -> String {
+        let a = PAGE.find(from).unwrap_or_else(|| panic!("{}", from));
+        let b = a + PAGE[a..].find(to).unwrap_or_else(|| panic!("{}", to));
+        PAGE[a..b].to_string()
+    };
+    let folds = cut("// ---------- the Entities list folds by area (0.4.28)", "async function renderThings(v){");
+    let lst_box = cut("const lstBox = ", "\nfunction lstType");
+    let stubs = r#"
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const jq = (s) => esc(JSON.stringify(String(s ?? '')));
+const icon = (name, cls) => `[${name}]`;
+const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
+const retiredWords = () => '', retiredTag = () => '', privateTag = () => '';
+const skey = (s) => String(s).replace(/[^\w-]/g, '_');
+const areaTop = (a) => String(a || '').split(' / ')[0];
+const areaSub = (a) => { const i = String(a || '').indexOf(' / '); return i < 0 ? '' : String(a).slice(i + 3); };
+const LS = {};
+const localStorage = { getItem: k => LS[k] ?? null, setItem: (k, v) => { LS[k] = v; }, removeItem: k => { delete LS[k]; } };
+const store = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+const keep = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+let O = null;
+const planeKey = () => O.space.id;
+const ro = () => false, facts = () => ({ types: [1] }), PAGED = () => false, LIST_PAGE = 100;
+let route = { screen: 'entities', arg: '' };
+const LQ = {}, LIST_REDRAW = {}; let LISTS = {}; let ENTS = [], DECL = {}, URLS = [];
+function answer(p){
+  let names = ENTS.filter(e => !p.q || e[0].toLowerCase().includes(p.q.toLowerCase()));
+  const out = {};
+  if (p.groups === '1') { const at = {}, g = []; for (const e of names) { if (!(e[1] in at)) { at[e[1]] = g.length; g.push({ group: e[1], count: 0, gaps: 0 }); } g[at[e[1]]].count++; g[at[e[1]]].gaps += e[2]; } out.groups = g; }
+  const F = p.fold ? JSON.parse(p.fold) : [];
+  if (F.length) {
+    const is = a => F.some(f => f.toLowerCase() === a.toLowerCase()), kept = [], marks = [], shown = new Set();
+    for (const e of names) { const g = e[1], top = areaTop(g), head = (DECL[g] === top && is(top)) ? top : is(g) ? g : null; if (head) { if (!shown.has(head)) { shown.add(head); marks.push({ group: head, at: kept.length }); } } else kept.push(e); }
+    names = kept; out.folded = marks;
+  }
+  out.total = names.length; out.rows = names.map(e => ({ name: e[0], group: e[1], fields: 4, described: 4 - e[2] }));
+  return out;
+}
+const listUrl = (kind, ps) => '/api/list?kind=' + kind + Object.entries(ps).filter(([, v]) => v !== '' && v != null).map(([k, v]) => '&' + k + '=' + encodeURIComponent(v)).join('');
+async function lstOpen(id, url){ URLS.push(url); const r = answer(Object.fromEntries(new URL('http://x' + url).searchParams)); return LISTS[id] = { id, url, start: 0, rows: r.rows, total: r.total, extra: r }; }
+const lstOpenNear = (id, url) => lstOpen(id, url);
+const lstHead = () => '', lstFoot = () => '', lstAt = (L, i) => `data-li="${L.id}:${i}"`;
+const panel = { innerHTML: '' };
+const document = { querySelector: (s) => s === '#view > .list .panel-scroll' ? panel : null };
+const $ = () => null, wireLists = () => {}, render = async () => { panel.innerHTML = await entIndex(); };
+"#;
+    let body = r#"
+const heads = (h) => [...h.matchAll(/class="idx-fold" aria-expanded="(\w+)" aria-label="([^"]*)"/g)].map(m => (m[1] === 'true' ? 'open ' : 'FOLDED ') + m[2]);
+const rows = (h) => (h.match(/class="item /g) || []).length;
+const has = (h, re) => re.test(h);
+(async () => {
+  const out = {};
+  // Acme: Sales (60 entities) with Sales / Leads declared under it (5), Ops (50), and 5 in no area: 120 in all
+  O = { space: { id: 'acme' }, domains: [{ name: 'Sales' }, { name: 'Sales / Leads', top: 'Sales' }, { name: 'Ops' }] };
+  DECL = { 'Sales / Leads': 'Sales' };
+  ENTS = [];
+  for (let i = 0; i < 60; i++) ENTS.push(['Sale' + i, 'Sales', i < 3 ? 1 : 0]);
+  for (let i = 0; i < 5; i++) ENTS.push(['Lead' + i, 'Sales / Leads', 2]);
+  for (let i = 0; i < 50; i++) ENTS.push(['Op' + i, 'Ops', 0]);
+  for (let i = 0; i < 5; i++) ENTS.push(['Note' + i, 'Other', 0]);
+  let h = await entIndex();
+  out.open = { heads: heads(h), rows: rows(h), box: has(h, /Filter entities/) };
+  await entFold('Sales', 'ef-Sales'); h = panel.innerHTML;
+  out.foldSales = { heads: heads(h), rows: rows(h), stored: LS['lorefile-folds:acme'], box: has(h, /Filter entities/), sent: URLS[URLS.length - 1], orange: has(h, /<span class="gap" title="13 fields with no plain words">13<\/span><\/button>/) };
+  LQ.ents = 'o'; h = await entIndex(); LQ.ents = '';
+  out.filter = { buttons: heads(h).length, sent: URLS[URLS.length - 1] };
+  setFolds(['Sales', 'Ops']); entReveal('Sales / Leads'); out.reveal = entFolds();
+  setFolds([]);
+  // a space with no areas: Types alone, nothing to fold; folded before, it can still be opened
+  O = { space: { id: 'solo' }, domains: [] }; DECL = {}; LISTS = {};
+  ENTS = [['A', 'Types', 0], ['B', 'Types', 1]];
+  h = await entIndex(); out.lone = { buttons: heads(h).length, rows: rows(h), plain: has(h, /<h4>Types<\/h4>/) };
+  setFolds(['Types']); h = await entIndex(); out.loneFolded = { heads: heads(h), rows: rows(h) };
+  setFolds([]);
+  // an area named with markup is escaped
+  O = { space: { id: 'mark' }, domains: [{ name: '<img src=x onerror=alert(1)>' }, { name: 'Ops' }] };
+  ENTS = [['X', '<img src=x onerror=alert(1)>', 0], ['Y', 'Ops', 0]];
+  h = await entIndex(); out.escaped = !h.includes('<img') && h.includes('&lt;img src=x onerror=alert(1)&gt;');
+  console.log(JSON.stringify(out));
+})().catch(e => { console.error(e); process.exit(1); });
+"#;
+    let script = format!("{}\n{}\n{}\n{}", stubs, lst_box, folds, body);
+    let out = std::process::Command::new("node").arg("-e").arg(&script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let got: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{}: {}", e, String::from_utf8_lossy(&out.stdout)));
+    // all open: a button on each heading with entities, a top area's count with its sub-area's, every row, the box
+    assert_eq!(got["open"]["heads"], serde_json::json!(["open Sales, 65 entities", "open Leads, 5 entities", "open Ops, 50 entities", "open Other, 5 entities"]), "{}", got);
+    assert_eq!((got["open"]["rows"].as_u64(), got["open"]["box"].as_bool()), (Some(120), Some(true)), "{}", got);
+    // Sales folded: its declared sub-area goes with it, its 65 rows leave, the orange count (3 + 5 × 2) shows on it,
+    // it is kept for this space, the server is sent the fold, and the filter box stays with 55 rows open
+    assert_eq!(got["foldSales"]["heads"], serde_json::json!(["FOLDED Sales, 65 entities, 13 fields with no plain words", "open Ops, 50 entities", "open Other, 5 entities"]), "{}", got);
+    assert_eq!(got["foldSales"]["rows"], 55);
+    assert_eq!(got["foldSales"]["stored"], "[\"Sales\"]");
+    assert_eq!(got["foldSales"]["orange"], true, "{}", got);
+    assert!(got["foldSales"]["sent"].as_str().unwrap().ends_with("&groups=1&fold=%5B%22Sales%22%5D"), "{}", got);
+    assert_eq!(got["foldSales"]["box"], true, "folding never takes the filter box away: {}", got);
+    // a typed filter: plain headings, no fold sent, no counts asked
+    assert_eq!(got["filter"]["buttons"], 0, "{}", got);
+    assert_eq!(got["filter"]["sent"], "/api/list?kind=entity&q=o", "{}", got);
+    // opening an entity in Sales / Leads opens Sales (its area), and leaves Ops folded
+    assert_eq!(got["reveal"], serde_json::json!(["Ops"]));
+    // a heading alone has nothing to fold; folded before, its button shows so it opens again
+    assert_eq!(got["lone"], serde_json::json!({ "buttons": 0, "rows": 2, "plain": true }), "{}", got);
+    assert_eq!(got["loneFolded"]["heads"], serde_json::json!(["FOLDED Types, 2 entities, 1 field with no plain words"]), "{}", got);
+    assert_eq!(got["loneFolded"]["rows"], 0);
+    assert_eq!(got["escaped"], true, "an area's name is escaped: {}", got);
+}
