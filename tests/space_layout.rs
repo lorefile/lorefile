@@ -51,7 +51,7 @@ fn answer(reply: &Value) -> Value {
     serde_json::from_str(&text(reply)).unwrap_or_else(|_| json!({ "text": text(reply) }))
 }
 
-const FOUR: [&str; 4] = ["AcmeOrders", "AcmeRefunds", "AcmeSessions", "AcmeSpendGoogleDma"];
+const FOUR: [&str; 4] = ["AcmeOrders", "AcmeRefunds", "AcmeSessions", "AcmeShipments"];
 
 /// What every AI that may suggest is told at `initialize`: when to suggest the layout, what it is, that it is only
 /// suggested, and which ops do it. (A connection that only reads: `mcp::tests::a_reader_hears_the_kinds_sentence_for_reading`.)
@@ -61,12 +61,13 @@ fn the_instructions_say_when_and_how_to_suggest_the_layout() {
     let r = talk(&dir, &[]);
     let words = r[0]["result"]["instructions"].as_str().unwrap();
     for said in [
-        "When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading its own dataset), suggest a layout of spaces to the user, and never make it unasked:",
+        "When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading where its own tables are), suggest a layout of spaces to the user, and never make it unasked:",
         "one internal space for the business's own side;",
-        "a shared base for what every customer has in common, its entities named for what they are (`SpendGoogleDma`, not `AcmeSpendGoogleDma`), with the customer's dataset written `{{dataset}}` in each binding's table;",
-        "one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { dataset: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics.",
+        "a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer;",
+        "one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics.",
         "Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another.",
         "(W195)",
+        "When the business reads them side by side and no customer reads its own, keep one space and make each customer's table a kind of one entity (`extends`), as below.",
     ] {
         assert!(words.contains(said), "missing {:?} in {}", said, words);
     }
@@ -86,7 +87,7 @@ fn the_save_that_makes_the_fifth_hears_it_with_its_fix() {
     assert_eq!(w.len(), 1, "{}", a);
     assert!(w[0]["message"].as_str().unwrap().starts_with("5 entities start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 2 more): they look like one customer's"), "{}", w[0]);
     let fix = w[0]["fix"].as_str().unwrap();
-    assert!(fix.starts_with("Tell the user what you saw and suggest a layout of spaces; change nothing unless they agree.") && fix.contains("`split_space {new_space, names: [{kind, name}]}`"), "{}", fix);
+    assert!(fix.starts_with("Tell the user what you saw and suggest a layout; change nothing unless they agree.") && fix.contains("`{{customer_tables}}`") && fix.contains("a `default:` that names no customer") && fix.contains("`split_space {new_space, names: [{kind, name}]}`"), "{}", fix);
     assert!(a["still_open"].is_null(), "a layout is never the agent's to fix alone: {}", a);
     let id = a["queued"].as_str().expect("queued for a person").to_string();
     let note = a["note"].as_str().unwrap();
@@ -104,10 +105,10 @@ fn the_save_that_makes_the_fifth_hears_it_with_its_fix() {
 /// own, apart from what is wrong (and after it, when something is); `lorefile validate` says it too.
 #[test]
 fn summary_and_validate_say_it_of_a_space_that_looks_mixed() {
-    let dir = space("summary", &["AcmeCustomers", "AcmeOrders", "AcmeRefunds", "AcmeSessions", "AcmeSpendGoogleDma", "AcmeSpendMetaDaily"]);
+    let dir = space("summary", &["AcmeCustomers", "AcmeOrders", "AcmeRefunds", "AcmeSessions", "AcmeShipments", "AcmeReturns"]);
     let summary = text(&talk(&dir, &[call(1, "summary", json!({}))])[1]);
     assert!(summary.contains("\n\nA layout of spaces to suggest (W195): 6 entities start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 3 more): they look like one customer's"), "{}", summary);
-    assert!(summary.contains("keeps them apart (`split_space`). Suggest the layout to the user: one internal space for the business's own side, a shared base for what every customer has in common, and a space per customer built on it; change nothing unless they agree.\n"), "{}", summary);
+    assert!(summary.contains("each can be a kind of one shared entity (`extends`). Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side); change nothing unless they agree.\n"), "{}", summary);
     assert!(!summary.contains("Still wrong in how this space is modelled"), "nothing in it is wrong: {}", summary);
     // with something wrong too: that paragraph first, the layout after it
     fs::write(dir.join("types/retainer.yaml"), "entity: Retainer\ndescription: One retainer of the agency.\nproperties: { monthly_fee: number }\n").unwrap();
@@ -118,4 +119,39 @@ fn summary_and_validate_say_it_of_a_space_that_looks_mixed() {
     let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success() && out.contains("W195") && out.contains("6 entities start with `Acme`"), "a warning, never an error: {}", out);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// 0.4.29 review: an AI that may not suggest here (a token that only reads; a customer key the same way) never
+/// hears the layout of spaces in `summary`; one that may suggest still does.
+#[test]
+fn summary_says_it_only_to_an_ai_that_may_suggest() {
+    use std::io::Read;
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+    const LOGIN: &str = "space-layout-login-0123456789abcdef";
+    const AGENT: &str = "space-layout-agent-0123456789abcdef";
+    let port = 7429;
+    let dir = space("http", &["AcmeCustomers", "AcmeOrders", "AcmeRefunds", "AcmeSessions", "AcmeShipments", "AcmeReturns"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["token", "add", "reports", "--level", "read", "--json", "--dir"]).arg(&dir).output().unwrap();
+    let reader = serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))["token"].as_str().unwrap().to_string();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--token", LOGIN, "--agent-token", AGENT, "--no-examples"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let summary = |bearer: &str| -> String {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"summary","arguments":{}}}).to_string();
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        write!(s, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{}", port, bearer, body.len(), body).unwrap();
+        let mut raw = Vec::new();
+        let _ = s.read_to_end(&mut raw);
+        String::from_utf8_lossy(&raw).into_owned()
+    };
+    let (full, read) = (summary(AGENT), summary(&reader));
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(full.contains("A layout of spaces to suggest (W195)"), "{}", full);
+    assert!(read.contains("200 OK") && read.contains("Acme") && !read.contains("W195") && !read.contains("split_space"), "{}", read);
 }

@@ -1594,6 +1594,8 @@ const PLAIN_FIRST_WORDS: &[&str] = &[
     "customer", "client", "user", "account", "member", "person", "people", "contact", "employee", "staff", "team", "partner", "vendor", "supplier", "agency", "company", "business", "organization", "organisation", "org", "brand", "store", "shop", "location", "site", "region", "market", "country", "city", "tenant", "workspace", "project", "program", "portfolio",
     "product", "item", "sku", "variant", "catalog", "catalogue", "inventory", "stock", "warehouse", "order", "sale", "purchase", "invoice", "payment", "refund", "return", "subscription", "contract", "deal", "lead", "opportunity", "quote", "price", "pricing", "cost", "revenue", "margin", "fee", "tax", "discount", "promo", "promotion", "coupon", "offer", "shipment", "shipping", "delivery", "fulfillment", "fulfilment",
     "campaign", "ad", "ads", "creative", "media", "spend", "marketing", "channel", "web", "website", "app", "mobile", "email", "sms", "push", "social", "search", "display", "video", "tv", "ctv", "ott", "radio", "print", "affiliate", "influencer", "seo", "sem", "ppc", "cpc", "cpm", "roas", "kpi", "metric", "measurement", "attribution", "experiment", "lift", "holdout", "geo", "dma", "zip", "survey", "study", "model", "mmm", "mta",
+    "growth", "finance", "ops", "operations", "engineering", "eng", "design", "support", "success", "legal", "talent", "recruiting", "procurement", "purchasing", "logistics", "accounting", "payroll", "admin", "executive", "exec", "leadership", "management", "analytics", "insight", "research", "security", "compliance", "risk", "treasury", "infra", "infrastructure", "platform", "devops", "partnership", "department", "division", "unit", "office", "hq", "headquarters",
+    "emea", "apac", "amer", "americas", "latam", "nam", "nordic", "nordics", "dach", "benelux", "mena", "anz", "north", "south", "east", "west", "central", "northeast", "northwest", "southeast", "southwest", "midwest", "europe", "asia", "africa", "oceania", "pacific", "atlantic", "usa",
     "session", "visit", "pageview", "page", "click", "impression", "conversion", "signup", "login", "message", "ticket", "case", "task", "job", "run", "step", "workflow", "pipeline", "sync", "import", "export", "file", "document", "doc", "note", "comment", "review", "rating", "feedback", "question", "answer", "decision", "rule", "policy", "setting", "config", "configuration", "status", "state", "type", "kind", "category", "group", "segment", "cohort", "tag", "label", "list", "map", "mapping", "lookup", "link", "relation", "data", "dataset", "table", "source", "feed", "stream", "metadata", "schema",
 ];
 
@@ -1618,14 +1620,19 @@ const SYSTEM_WORDS: &[&str] = &[
 ///   (`SYSTEM_WORDS`, a shipped pack, a kind of source, one of the space's sources or bases), nor the space's own
 ///   name. The space writes the word as a name (`NameUse`): with a capital in the middle of a sentence more often
 ///   than in lower case, or never in lower case and in the dataset those entities read or in a row (a client's row
-///   `acme`), so `GateAssignment` beside "one gate assignment" stays quiet. The space holds other entities too: a
-///   space of one customer's entities is that customer's space.
-/// - Two such words (each written as a name), each starting two of the space's entities or more, with an entity under each that has the
-///   same rest of its name and the same fields (`AcmeSpendGoogleDma`, `GlobexSpendGoogleDma`): one shape defined
-///   twice. Two kinds of one parent (`extends`) or two that read the same table are other shapes, and stay quiet.
+///   `acme`), so `GateAssignment` beside "one gate assignment" stays quiet; and a word the space writes as its own
+///   ("our Insights product", "Insights, our …", "Stella's own", a name in the space's own description) is the
+///   business, never a customer. The space holds other entities too: a space of one customer's entities is that
+///   customer's space.
+/// - Two such words (each written as a name), each starting two of the space's entities or more, with an entity
+///   under each that has the same rest of its name and the same fields (`AcmeOrders`, `GlobexOrders`): one shape
+///   defined twice. Two that read the same table are another shape, and stay quiet.
 ///
-/// Only the space's own entities in use count: never one a base brings, a retired one or a private one, so the
-/// words never name what a caller may not see. Linear in the space.
+/// Either message names both shapes Lorefile keeps: a space per customer on a shared base when each customer reads
+/// its own, kinds of one entity in one space when the business reads them side by side (KINDS_RULE). Only the
+/// space's own entities in use count: never one a base brings, a kind (`extends`: already the shape for reading them
+/// side by side), a retired one or a private one, so the words never name what a caller may not see. Linear in the
+/// space.
 fn space_layout(ont: &Ontology, r: &mut Report) {
     // (its first word folded, as written, the rest of its name as written), for a name of two words or more
     let parts = |name: &str| -> Option<(String, String, String)> {
@@ -1645,7 +1652,8 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
     if own.len() < 4 {
         return;
     }
-    let named: Vec<Option<(String, String, String)>> = own.iter().map(|t| parts(&t.name)).collect();
+    // a kind (`extends`) is the shape for a business that reads its customers' tables side by side: never counted
+    let named: Vec<Option<(String, String, String)>> = own.iter().map(|t| if t.parent.is_some() || t.extends.is_some() { None } else { parts(&t.name) }).collect();
     let mut by_word: indexmap::IndexMap<String, Vec<usize>> = indexmap::IndexMap::new();
     for (i, p) in named.iter().enumerate() {
         if let Some((w, _, _)) = p {
@@ -1734,7 +1742,7 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
             "W195",
             &first.file,
             ("entity", &first.name),
-            format!("{} entities start with `{}` ({}){}: they look like one customer's (or one brand's, store's or region's), beside the rest of this space. A space for that customer, built on a shared base, keeps them apart (`split_space`)", members.len(), shown_word(members[0], word), and_words(&names), read_together(ont, &set, members.iter().map(|&i| own[i]))),
+            format!("{} entities start with `{}` ({}){}: they look like one customer's (or one brand's, store's or region's), beside the rest of this space. When each customer reads its own, a space for that customer, built on a shared base, keeps them apart (`split_space`); when the business reads them side by side, each can be a kind of one shared entity (`extends`)", members.len(), shown_word(members[0], word), and_words(&names), read_together(ont, &set, members.iter().map(|&i| own[i]))),
         );
     }
     // one shape under two words: the same rest of the name and the same fields
@@ -1796,14 +1804,23 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
         }
     }
     let tops: Vec<usize> = (0..words.len()).map(|k| top(&mut joined, k)).collect();
+    // each group's words and the shapes they share, gathered once (0.4.29 review: once per group, it was not linear)
+    let mut group_words: HashMap<usize, Vec<String>> = HashMap::new();
+    for (k, w) in words.iter().enumerate() {
+        group_words.entry(tops[k]).or_default().push(format!("`{}`", shown_word(by_word[w.as_str()][0], w)));
+    }
+    let mut group_shapes: HashMap<usize, HashSet<String>> = HashMap::new();
+    for (x, _, s) in &twins {
+        group_shapes.entry(tops[word_of(*x)]).or_default().insert(folded_name(s));
+    }
     let mut said: HashSet<usize> = HashSet::new();
     for &(a, b, ref rest) in &twins {
         let group = tops[word_of(a)];
         if !said.insert(group) {
             continue;
         }
-        let in_group: Vec<String> = words.iter().enumerate().filter(|(k, _)| tops[*k] == group).map(|(_, w)| format!("`{}`", shown_word(by_word[w.as_str()][0], w))).collect();
-        let shapes: HashSet<String> = twins.iter().filter(|(x, _, _)| tops[word_of(*x)] == group).map(|(_, _, s)| folded_name(s)).collect();
+        let in_group = &group_words[&group];
+        let shapes = &group_shapes[&group];
         let mut listed: Vec<&str> = in_group.iter().take(4).map(String::as_str).collect();
         let rest_of = format!("{} more", in_group.len().saturating_sub(4));
         if in_group.len() > 4 {
@@ -1815,7 +1832,7 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
             "W195",
             &ta.file,
             ("entity", &ta.name),
-            format!("`{}` has the same fields as `{}`{}: {} look like {} customers (or brands, stores or regions) with one shape. Define `{}` once in a shared base, with each one's dataset as a `{{{{dataset}}}}` param, and give each a space that builds on it (`split_space`, `move`)", ta.name, tb.name, more, and_words(&listed), if in_group.len() == 2 { "two" } else { "several" }, rest),
+            format!("`{}` has the same fields as `{}`{}: {} look like {} customers (or brands, stores or regions) with one shape. Define `{}` once: when each customer reads its own, in a shared base that each builds on in a space of its own, with where its tables are as a `{{{{customer_tables}}}}` param (`split_space`, `move`); when the business reads them side by side, as one entity with each one's table a kind of it (`extends`)", ta.name, tb.name, more, and_words(&listed), if in_group.len() == 2 { "two" } else { "several" }, rest),
         );
     }
 }
@@ -1823,11 +1840,14 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
 /// How a space writes some words (W195): as a name (with a capital in the middle of a sentence), as a plain word (in
 /// lower case), and in its rows. Read from what nobody but its own people may see is left out: the descriptions of
 /// the space, its areas, its own sources, and its own entities and their fields, and the rows of those entities
-/// (the first `NAME_ROWS`). Words in backticks are code, never counted. Linear in the space.
+/// (the first `NAME_ROWS`). Words in backticks are code, never counted. A word the space writes as its own ("our
+/// Insights product", "Insights, our …", "Stella's own", or a name in the space's own description) is the business's
+/// (`ours`). Linear in the space.
 struct NameUse {
     capital: HashMap<String, usize>,
     lower: HashMap<String, usize>,
     in_rows: HashSet<String>,
+    ours: HashSet<String>,
 }
 
 /// How many rows W195 reads for a customer's name (a client's row `acme`), whatever the space's size.
@@ -1835,20 +1855,21 @@ const NAME_ROWS: usize = 2_000;
 
 impl NameUse {
     fn of(ont: &Ontology, set: &crate::private::PrivateSet, own: &[&crate::schema::TypeDef], hidden: &[bool], words: &HashSet<String>) -> NameUse {
-        let mut u = NameUse { capital: HashMap::new(), lower: HashMap::new(), in_rows: HashSet::new() };
+        let mut u = NameUse { capital: HashMap::new(), lower: HashMap::new(), in_rows: HashSet::new(), ours: HashSet::new() };
         use crate::private::Kind as P;
-        u.read(&ont.manifest.description, words);
+        // the space's own description names the business: its names there are the business's
+        u.read(&ont.manifest.description, words, true);
         for d in ont.manifest.domains.iter().filter(|d| !set.is_private(P::Area, &d.name)) {
-            u.read(&d.description, words);
+            u.read(&d.description, words, false);
         }
         for s in ont.sources.values().filter(|s| !s.file.starts_with("uses/") && !set.is_private(P::Source, &s.connection)) {
-            u.read(&s.description, words);
+            u.read(&s.description, words, false);
         }
         let mut rows = 0;
         for (t, _) in own.iter().zip(hidden).filter(|(_, h)| !**h) {
-            u.read(&t.description, words);
+            u.read(&t.description, words, false);
             for (f, p) in t.own_properties().filter(|(f, _)| !set.is_private(P::Field, &format!("{}.{}", t.name, f))) {
-                u.read(&p.normalize().description, words);
+                u.read(&p.normalize().description, words, false);
                 for row in t.instances.iter().take(NAME_ROWS.saturating_sub(rows)) {
                     if let Some(v) = row.get(f).and_then(|v| v.as_str()) {
                         u.in_rows.extend(v.split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).map(folded_name).filter(|x| words.contains(x)));
@@ -1861,17 +1882,28 @@ impl NameUse {
     }
 
     /// Counts each word of `words` in `text`: with a capital, when it is not the first of a sentence; in lower case.
-    fn read(&mut self, text: &str, words: &HashSet<String>) {
+    /// One the text writes as the business's own goes in `ours`; with `space`, every name it writes does.
+    fn read(&mut self, text: &str, words: &HashSet<String>, space: bool) {
+        let raws: Vec<&str> = text.split_whitespace().collect();
+        let bare = |raw: &str| raw.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
         let mut starts = true;
-        for raw in text.split_whitespace() {
+        for (k, raw) in raws.iter().enumerate() {
             let tail = raw.trim_end_matches(['"', '\'', ')', ']', '”', '’', '*']);
-            let ends = tail.ends_with(['.', '!', '?', ':']) || raw == "-" || raw == "*";
+            let ends = tail.ends_with(['.', '!', '?', ':']) || *raw == "-" || *raw == "*";
             let t = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’');
+            let possessive = t.ends_with("'s") || t.ends_with("’s");
             let t = t.strip_suffix("'s").or_else(|| t.strip_suffix("’s")).unwrap_or(t).trim_matches(|c: char| !c.is_alphanumeric());
             if !raw.contains('`') && !t.is_empty() && t.chars().all(char::is_alphanumeric) {
                 let f = folded_name(t);
                 if words.contains(&f) {
-                    if t.chars().next().is_some_and(char::is_lowercase) {
+                    let lower = t.chars().next().is_some_and(char::is_lowercase);
+                    let (prev, next) = (k.checked_sub(1).map(|j| bare(raws[j])), raws.get(k + 1).map(|n| bare(n)));
+                    // "our Insights product", "Insights, our analytics product", "Stella's own"
+                    let own = prev.as_deref() == Some("our") || (tail.ends_with(',') && next.as_deref() == Some("our")) || (possessive && next.as_deref() == Some("own"));
+                    if own || (space && !lower) {
+                        self.ours.insert(f.clone());
+                    }
+                    if lower {
                         *self.lower.entry(f).or_default() += 1;
                     } else if !starts {
                         *self.capital.entry(f).or_default() += 1;
@@ -1882,9 +1914,12 @@ impl NameUse {
         }
     }
 
-    /// Whether `word` reads as somebody's name: written with a capital more often than in lower case, or never in
-    /// lower case and in the dataset `members` read or in a row.
+    /// Whether `word` reads as somebody's name, never the business's own: written with a capital more often than in
+    /// lower case, or never in lower case and in where `members` read (a schema, dataset or database) or in a row.
     fn names_someone<'a>(&self, word: &str, members: impl Iterator<Item = &'a crate::schema::TypeDef>, ont: &Ontology) -> bool {
+        if self.ours.contains(word) {
+            return false;
+        }
         let (capital, lower) = (self.capital.get(word).copied().unwrap_or(0), self.lower.get(word).copied().unwrap_or(0));
         if capital > lower {
             return true;
@@ -1896,20 +1931,25 @@ impl NameUse {
         self.in_rows.contains(word)
             || members.filter_map(|t| t.source.as_ref()).any(|b| {
                 b.table.rsplit_once('.').is_some_and(|(d, _)| has(d))
-                    || ont.sources.get(&b.connection).is_some_and(|s| ["dataset", "project", "schema", "database"].iter().any(|k| s.config.get(*k).and_then(|v| v.as_str()).is_some_and(has)))
+                    || ont.sources.get(&b.connection).is_some_and(|s| PLACE_KEYS.iter().any(|k| s.config.get(*k).and_then(|v| v.as_str()).is_some_and(has)))
             })
     }
 }
 
-/// " and read one dataset" or " and read one source" (W195): what the bound ones of some entities read, when two
-/// or more are bound and every one reads the same. A binding hidden from the caller (a private source) says nothing.
+/// Where a source says its tables are, in any warehouse's words (W195): BigQuery's dataset and project, Snowflake's
+/// and Postgres's database and schema, Databricks's catalog.
+const PLACE_KEYS: [&str; 5] = ["dataset", "project", "schema", "database", "catalog"];
+
+/// " and their tables are in one place" or " and read one source" (W195): what the bound ones of some entities read,
+/// when two or more are bound and every one reads the same. A place is the part of a table's name before its last
+/// dot (a schema, a dataset), or else what the source says. A binding hidden from the caller says nothing.
 fn read_together<'a>(ont: &Ontology, set: &crate::private::PrivateSet, ts: impl Iterator<Item = &'a crate::schema::TypeDef>) -> &'static str {
     let mut seen: Vec<(&str, Option<String>)> = Vec::new();
     for t in ts {
         let Some(b) = t.source.as_ref().filter(|b| ont.sources.contains_key(&b.connection) && !set.binding_hidden(&t.name)) else { continue };
         let dataset = match b.table.rsplit_once('.') {
             Some((d, _)) if !d.trim().is_empty() => Some(d.trim().to_string()),
-            _ => ont.sources.get(&b.connection).and_then(|s| s.config.get("dataset")).and_then(|d| d.as_str()).map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+            _ => ont.sources.get(&b.connection).and_then(|s| PLACE_KEYS.iter().find_map(|k| s.config.get(*k).and_then(|d| d.as_str()))).map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
         };
         seen.push((b.connection.as_str(), dataset));
     }
@@ -1917,7 +1957,7 @@ fn read_together<'a>(ont: &Ontology, set: &crate::private::PrivateSet, ts: impl 
         return "";
     }
     if seen[0].1.is_some() && seen.iter().all(|s| s.1 == seen[0].1) {
-        " and read one dataset"
+        " and their tables are in one place"
     } else {
         " and read one source"
     }
@@ -2375,7 +2415,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W180" => "Read the one already there (`describe`). If it is the same thing, add to it instead: fields with `add_property`, rows with `set_row`, a link with `add_relationship`, and leave the new one out. If it is a kind of it, say `extends`. If it is different, say how in its description.".to_string(),
         "W179" => "Check each fact is in what the link shows. A fact you learned in an email, a call or a chat cites that (`source: {kind: gmail, ref}`), or both (`source: [{…}, {…}]`): never a link that doesn't say it. If you can't open the link, ask the user where each fact came from; never guess.".to_string(),
         "W194" => "If you wrote this description in this suggestion, shorten it. If a person wrote it, leave it as it is unless you were asked to change it, and tell the user it is long. Either way, when you change it: say what it is in a paragraph (propose_patch `set_type_description`, `set_property_description` or `set_relationship_description`, 2,000 characters at most), keep the thread or the document behind a link in it, and save what was decided as a decision (`add_decision`). Never cut a person's words short to make it fit.".to_string(),
-        "W195" => "Tell the user what you saw and suggest a layout of spaces; change nothing unless they agree. One internal space for the business's own side. A shared base for what every customer has in common, its entities named for what they are (`SpendGoogleDma`, not `AcmeSpendGoogleDma`), with the customer's dataset written `{{dataset}}` in each binding's table and declared once in the base's `ontology.yaml` (`params: { dataset: { description: … } }`). One space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { dataset: … }` in its `ontology.yaml`) and holds only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. If they say these belong where they are (the business's own, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
+        "W195" => "Tell the user what you saw and suggest a layout; change nothing unless they agree. When each customer reads its own data (or must never see another's): one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset or database) written `{{customer_tables}}` in each binding's table, and declared once in the base's `ontology.yaml` with a `default:` that names no customer, as every pack does (`params: { customer_tables: { description: …, default: \"<customer_tables>\" } }`), so the base still validates alone; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. When the business reads them side by side and no customer reads its own: keep one space, and make each customer's table a kind of one shared entity (`extends`, each with its own source). If they say these belong where they are (the business's own, a product, a team, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
         "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),
         "W101" => "Say what it is: a `description:` in its file.".to_string(),
         _ => return None,

@@ -63,7 +63,7 @@ const LAYOUT_HEAD: &str = "\n\nA layout of spaces to suggest (W195):";
 const LAYOUT_TAIL: &str = "change nothing unless they agree.\n";
 /// The layout of spaces an agent suggests (0.4.29, W195), after MODEL_RULES: the business's own side, a shared
 /// base, one space per customer built on it. Only suggested: the ops that do it wait for a person.
-const SPACES_RULE: &str = " When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading its own dataset), suggest a layout of spaces to the user, and never make it unasked: one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`SpendGoogleDma`, not `AcmeSpendGoogleDma`), with the customer's dataset written `{{dataset}}` in each binding's table; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { dataset: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another. `summary` and a save's answer say when a space looks like this (W195). If the user keeps them in one space, make each customer's table a kind of one entity (`extends`), as below.";
+const SPACES_RULE: &str = " When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading where its own tables are), suggest a layout of spaces to the user, and never make it unasked: one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another. `summary` and a save's answer say when a space looks like this (W195). When the business reads them side by side and no customer reads its own, keep one space and make each customer's table a kind of one entity (`extends`), as below.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 /// "This answer is wrong" (0.4.22): what an AI does when its person says an answer was wrong. A person files the
@@ -2216,7 +2216,18 @@ impl<'a> Server<'a> {
         }
         let said: Vec<String> = layout.iter().take(2).map(|d| format!("{}.", d.message.trim_end_matches('.'))).collect();
         let more = if layout.len() > 2 { format!(" ({} more like these.)", layout.len() - 2) } else { String::new() };
-        format!("{} {}{} Suggest the layout to the user: one internal space for the business's own side, a shared base for what every customer has in common, and a space per customer built on it; {}", LAYOUT_HEAD, said.join(" "), more, LAYOUT_TAIL)
+        format!("{} {}{} Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side); {}", LAYOUT_HEAD, said.join(" "), more, LAYOUT_TAIL)
+    }
+
+    /// `summary`'s answer without the layout of spaces it suggests (W195), for a caller that can't suggest one here:
+    /// a connection that only reads, a Reader, a customer key (0.4.29 review).
+    fn without_layout(mut r: Json) -> Json {
+        let Some(t) = r["content"][0]["text"].as_str() else { return r };
+        let Some(i) = t.find(LAYOUT_HEAD) else { return r };
+        let end = t[i..].find(LAYOUT_TAIL).map(|k| i + k + LAYOUT_TAIL.len()).unwrap_or(t.len());
+        let text = format!("{}{}", &t[..i], &t[end..]);
+        r["content"][0]["text"] = json!(text);
+        r
     }
 
     fn summary_text(ont: &Ontology, budget: usize) -> String {
@@ -5413,9 +5424,12 @@ impl Hub<'_> {
                     private: args.get("include_private").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))),
                 };
                 let templates_offered = name == "summary" && self.tools.has("list_templates");
+                // a layout of spaces (W195) is suggested by an AI that may suggest here, never by a reader or a customer key
+                let layout_out = name == "summary" && (self.customer || !self.can_propose || self.suggest_refusal(&space).is_some());
                 let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| {
                     let r = srv.call_tool(name, &args);
-                    if templates_offered { srv.with_templates_line(&args, r) } else { r }
+                    let r = if templates_offered { srv.with_templates_line(&args, r) } else { r };
+                    if layout_out { Server::without_layout(r) } else { r }
                 });
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer
                 let note = |hub: &mut Self, mut r: Json| {

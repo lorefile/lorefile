@@ -59,8 +59,8 @@ fn internal() -> Vec<(String, String)> {
 
 const ACME: [(&str, &str); 6] = [
     ("AcmeOrders", "total: number"),
-    ("AcmeSpendGoogleDma", "date: date, dma: string, spend: number"),
-    ("AcmeSpendMetaDaily", "date: date, spend: number"),
+    ("AcmeShipments", "date: date, region: string, weight: number"),
+    ("AcmeReturns", "date: date, reason: string"),
     ("AcmeSessions", "date: date, sessions: integer"),
     ("AcmeRefunds", "amount: number"),
     ("AcmeCustomers", "email_domain: string"),
@@ -82,13 +82,13 @@ fn five_entities_named_after_one_customer_beside_the_rest_are_said_once() {
     assert_eq!(w.len(), 1, "{:?}", w);
     assert_eq!(
         w[0],
-        "AcmeCustomers: 6 entities start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 3 more) and read one dataset: they look like one customer's (or one brand's, store's or region's), beside the rest of this space. A space for that customer, built on a shared base, keeps them apart (`split_space`)"
+        "AcmeCustomers: 6 entities start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 3 more) and their tables are in one place: they look like one customer's (or one brand's, store's or region's), beside the rest of this space. When each customer reads its own, a space for that customer, built on a shared base, keeps them apart (`split_space`); when the business reads them side by side, each can be a kind of one shared entity (`extends`)"
     );
     // not bound yet: the names alone say it
     let files = with(internal(), ACME.iter().map(|(n, f)| entity(n, f, None)));
     let w = said(&borrowed(&files));
     assert!(w.len() == 1 && w[0].contains("start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 3 more): they look like one customer's"), "{:?}", w);
-    // bound to one source, no dataset in the tables or the source: one source
+    // bound to one source, no place in the tables or the source: one source
     let mut files = with(internal(), ACME.iter().map(|(n, f)| entity(n, f, Some(&n.to_lowercase()))));
     files[1].1 = "connection: ops_wh\nkind: bigquery\n".into();
     assert!(said(&borrowed(&files))[0].contains("and 3 more) and read one source: "));
@@ -98,7 +98,7 @@ fn five_entities_named_after_one_customer_beside_the_rest_are_said_once() {
 fn the_fix_suggests_the_layout_and_names_the_ops() {
     let d = super::Diag { level: super::Level::Warning, code: "W195", message: String::new(), file: String::new(), subject: None, pair: None };
     let fix = super::fix_for(&d).unwrap();
-    for part in ["Tell the user", "change nothing unless they agree", "One internal space", "`SpendGoogleDma`, not `AcmeSpendGoogleDma`", "`{{dataset}}`", "`uses: [{ space: <base> }]`", "`split_space", "`move", "Never an add in one space and a delete in another", "don't ask again"] {
+    for part in ["Tell the user", "change nothing unless they agree", "one internal space", "`Orders`, not `AcmeOrders`", "`{{customer_tables}}`", "its schema, dataset or database", "a `default:` that names no customer", "so the base still validates alone", "kind of one shared entity (`extends`", "`uses: [{ space: <base> }]`", "`split_space", "`move", "Never an add in one space and a delete in another", "don't ask again"] {
         assert!(fix.contains(part), "{:?} in {}", part, fix);
     }
     assert!(!super::agent_fixes(&d), "the agent suggests it: it never fixes it by itself");
@@ -143,7 +143,7 @@ fn ordinary_first_words_are_quiet() {
 }
 
 /// A word the space writes as a plain word, or never as a name, is no customer's: an airport's `GateAssignment`,
-/// `GateSchedule` … beside "One gate assignment". A row or the dataset read says it is one.
+/// `GateSchedule` … beside "One gate assignment". A row or the place its tables are says it is one.
 #[test]
 fn a_word_never_written_as_a_name_is_quiet() {
     let rests = ["Assignment", "Schedule", "Event", "Record", "Request", "Inspection"];
@@ -155,7 +155,7 @@ fn a_word_never_written_as_a_name_is_quiet() {
     // in lower case more often than with a capital: still a plain word
     let mostly = |r: &str| if r == "Event" { "Kept for the Gate team.".to_string() } else { plain(r) };
     assert!(said(&borrowed(&nouns(&mostly, &|_| None))).is_empty());
-    // never in lower case, and in the dataset its entities read, or in a row: a name
+    // never in lower case, and in the place its entities' tables are, or in a row: a name
     let bare = |r: &str| format!("{} rows.", r);
     assert!(said(&borrowed(&nouns(&bare, &|_| None))).is_empty(), "nothing says it is a name");
     assert_eq!(said(&borrowed(&nouns(&bare, &|r| Some(format!("gate_marketing.{}", r.to_lowercase()))))).len(), 1);
@@ -203,20 +203,20 @@ fn what_a_base_brings_a_retired_or_a_private_entity_is_never_counted() {
 
 #[test]
 fn one_shape_under_two_customers_names_is_said_once_for_the_pair() {
-    let shapes = |word: &str| vec![entity(&format!("{}SpendGoogleDma", word), "date: date, dma: string, spend: number", None), entity(&format!("{}Orders", word), "total: number, placed_on: date", None)];
+    let shapes = |word: &str| vec![entity(&format!("{}Shipments", word), "date: date, region: string, weight: number", None), entity(&format!("{}Orders", word), "total: number, placed_on: date", None)];
     let files = with(with(internal(), shapes("Acme")), shapes("Globex"));
     let w = said(&borrowed(&files));
     assert_eq!(w.len(), 1, "{:?}", w);
     assert_eq!(
         w[0],
-        "AcmeOrders: `AcmeOrders` has the same fields as `GlobexOrders`, and 1 more of their entities match the same way: `Acme` and `Globex` look like two customers (or brands, stores or regions) with one shape. Define `Orders` once in a shared base, with each one's dataset as a `{{dataset}}` param, and give each a space that builds on it (`split_space`, `move`)"
+        "AcmeOrders: `AcmeOrders` has the same fields as `GlobexOrders`, and 1 more of their entities match the same way: `Acme` and `Globex` look like two customers (or brands, stores or regions) with one shape. Define `Orders` once: when each customer reads its own, in a shared base that each builds on in a space of its own, with where its tables are as a `{{customer_tables}}` param (`split_space`, `move`); when the business reads them side by side, as one entity with each one's table a kind of it (`extends`)"
     );
     // three customers: one warning names all three
     let files = with(with(with(internal(), shapes("Acme")), shapes("Globex")), shapes("Initech"));
     let w = said(&borrowed(&files));
     assert!(w.len() == 1 && w[0].contains(": `Acme`, `Globex` and `Initech` look like several customers"), "{:?}", w);
     // with five of one customer's: both are said
-    let files = with(with(internal(), ACME.iter().map(|(n, f)| entity(n, f, None))), [entity("GlobexSpendGoogleDma", "date: date, dma: string, spend: number", None), entity("GlobexOrders", "total: number", None)]);
+    let files = with(with(internal(), ACME.iter().map(|(n, f)| entity(n, f, None))), [entity("GlobexShipments", "date: date, region: string, weight: number", None), entity("GlobexOrders", "total: number", None)]);
     let w = said(&borrowed(&files));
     assert!(w.len() == 2 && w[0].contains("6 entities start with `Acme`") && w[1].contains("`AcmeOrders` has the same fields as `GlobexOrders`"), "{:?}", w);
 }
@@ -224,21 +224,55 @@ fn one_shape_under_two_customers_names_is_said_once_for_the_pair() {
 #[test]
 fn other_shapes_under_two_words_are_quiet() {
     // one entity under each word: W116 already says it
-    let files = with(internal(), [entity("AcmeSpendGoogleDma", "date: date, spend: number", None), entity("GlobexSpendGoogleDma", "date: date, spend: number", None)]);
+    let files = with(internal(), [entity("AcmeShipments", "date: date, weight: number", None), entity("GlobexShipments", "date: date, weight: number", None)]);
     assert!(said(&borrowed(&files)).is_empty());
     // different fields
-    let files = with(internal(), [entity("AcmeSpend", "date: date, spend: number", None), entity("AcmeOrders", "total: number", None), entity("GlobexSpend", "week: date, cost: number, clicks: integer", None), entity("GlobexOrders", "count: integer", None)]);
+    let files = with(internal(), [entity("AcmeVisits", "date: date, visits: number", None), entity("AcmeOrders", "total: number", None), entity("GlobexVisits", "week: date, cost: number, clicks: integer", None), entity("GlobexOrders", "count: integer", None)]);
     assert!(said(&borrowed(&files)).is_empty());
     // kinds of one entity, each with its own table: the shape of one space that reads both side by side
-    let mut files = with(internal(), [entity("SpendGoogleDma", "date: date, dma: string, spend: number", None)]);
+    let mut files = with(internal(), [entity("Shipments", "date: date, region: string, weight: number", None)]);
     for word in ["Acme", "Globex"] {
-        files.push((format!("types/{}_spend.yaml", word.to_lowercase()), format!("entity: {}SpendGoogleDma\ndescription: d\nextends: SpendGoogleDma\nsource: {{ connection: ops_wh, table: {}.spend }}\n", word, word.to_lowercase())));
+        files.push((format!("types/{}_shipments.yaml", word.to_lowercase()), format!("entity: {}Shipments\ndescription: d\nextends: Shipments\nsource: {{ connection: ops_wh, table: {}.shipments }}\n", word, word.to_lowercase())));
         files.push(entity(&format!("{}Orders", word), if word == "Acme" { "total: number" } else { "count: integer" }, None));
     }
     assert!(said(&borrowed(&files)).is_empty(), "{:?}", said(&borrowed(&files)));
     // plain words with one shape (a day's and a month's numbers)
     let files = with(internal(), [entity("DailySales", "date: date, total: number", None), entity("DailySpend", "date: date, spend: number", None), entity("MonthlySales", "date: date, total: number", None), entity("MonthlySpend", "date: date, spend: number", None)]);
     assert!(said(&borrowed(&files)).is_empty());
+}
+
+/// 0.4.29 review: kinds of one entity, each customer's table with its own source, are the shape the AI is told to
+/// keep when the business reads them side by side: never counted.
+#[test]
+fn kinds_of_shared_entities_are_never_counted() {
+    let mut files = internal();
+    for template in ["Orders", "Refunds", "Sessions", "Customers", "Spend"] {
+        files.push(entity(template, "date: date, total: number", None));
+        for word in ["Acme", "Globex"] {
+            files.push((format!("types/{}_{}.yaml", word.to_lowercase(), template.to_lowercase()), format!("entity: {}{}\ndescription: The {} of {}, as its shop exports them.\nextends: {}\nsource: {{ connection: ops_wh, table: {}.{} }}\n", word, template, template.to_lowercase(), word, template, word.to_lowercase(), template.to_lowercase())));
+        }
+    }
+    assert!(said(&borrowed(&files)).is_empty(), "{:?}", said(&borrowed(&files)));
+}
+
+/// 0.4.29 review: the business's own side is no customer: a team, a department or a region, a product of its own
+/// ("Lumen, our analytics product", "our Lumen product"), its own name ("Lumen's own"), or a name its space's own
+/// description gives.
+#[test]
+fn the_business_own_side_is_quiet() {
+    let rests = ["Orders", "Refunds", "Customers", "Sessions", "Payouts", "Disputes"];
+    let six = |word: &str, text: &dyn Fn(&str) -> String| with(internal(), rests.iter().map(|r| described(&format!("{}{}", word, r), &text(r), "n: number", None)));
+    for word in ["Growth", "Finance", "Ops", "Emea", "Apac", "North"] {
+        assert!(said(&borrowed(&six(word, &|r: &str| format!("The {} rows for the {} team.", r.to_lowercase(), word)))).is_empty(), "{}", word);
+    }
+    let named = |r: &str| format!("The {} rows for Lumen, as it exports them.", r.to_lowercase());
+    assert_eq!(said(&borrowed(&six("Lumen", &named))).len(), 1, "a name, until the space says it is its own");
+    assert!(said(&borrowed(&six("Lumen", &|r: &str| if r == "Orders" { "Orders for our Lumen product.".to_string() } else { named(r) }))).is_empty());
+    assert!(said(&borrowed(&six("Lumen", &|r: &str| if r == "Orders" { "The orders of Lumen, our analytics product.".to_string() } else { named(r) }))).is_empty());
+    assert!(said(&borrowed(&six("Lumen", &|r: &str| if r == "Orders" { "Lumen's own orders, for Lumen.".to_string() } else { named(r) }))).is_empty());
+    let mut files = six("Lumen", &named);
+    files[0].1 = "name: analytics\nformat: 5\ndescription: Lumen's analytics workspace, with its users and their sessions.\n".into();
+    assert!(said(&borrowed(&files)).is_empty(), "named by the space's own description");
 }
 
 /// Every shipped example and pack (and the demos) holds no W195: none of them mixes one customer's definitions
